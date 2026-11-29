@@ -36,7 +36,10 @@ use crate::{
 
 mod typed;
 
-pub use typed::{Credit, SECTION as TYPED_QUERIES_SECTION, SECTION_VERSION as TYPED_QUERIES_VERSION, TypedQueries};
+pub use typed::{
+    Credit, SECTION as TYPED_QUERIES_SECTION, SECTION_VERSION as TYPED_QUERIES_VERSION,
+    TypedQueries,
+};
 
 pub const ROWS_PER_COUNTRY: usize = 200_000;
 pub const EPOCHS: usize = 5;
@@ -309,7 +312,9 @@ pub fn train(
     }
     drop(renderer);
     if !in_countries {
-        countries.codes.extend(typed::stated_countries(&read_in, read_in.values().sum()));
+        countries
+            .codes
+            .extend(typed::stated_countries(&read_in, read_in.values().sum()));
     }
     report.typed_queries = typed::rows(&countries, |row| {
         shuffled.push(Shuffled {

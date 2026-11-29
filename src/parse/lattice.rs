@@ -619,11 +619,15 @@ impl LatticeTagger {
     }
 
     pub fn cut(&self, tokens: &Tokens) -> Tokens {
-        if tokens.words.iter().any(|word| word.chars().any(is_unspaced)) {
-            cut::cut(tokens, &self.dictionaries)
-        } else {
-            tokens.clone()
-        }
+        self.cut_unspaced(tokens).unwrap_or_else(|| tokens.clone())
+    }
+
+    fn cut_unspaced(&self, tokens: &Tokens) -> Option<Tokens> {
+        tokens
+            .words
+            .iter()
+            .any(|word| word.chars().any(is_unspaced))
+            .then(|| cut::cut(tokens, &self.dictionaries))
     }
 
     pub fn dictionaries(&self) -> &Dictionaries {
@@ -833,7 +837,15 @@ impl LatticeTagger {
                 paths = addresses;
             }
         }
-        let cut = self.cut(tokens);
+        let cut = self.cut_unspaced(tokens);
+        let cut_units = cut.as_ref().map(Units::of);
+        let (words, units) = cut
+            .as_ref()
+            .zip(cut_units.as_ref())
+            .filter(|(_, units)| units.len() == lattice.units.len())
+            .map_or((&tokens.words, &lattice.units), |(cut, units)| {
+                (&cut.words, units)
+            });
         paths
             .into_iter()
             .take(n)
@@ -842,12 +854,6 @@ impl LatticeTagger {
                 let (pieces, corrections) = lattice
                     .units
                     .corrected_pieces(&path.segments(lattice), &lattice.corrections);
-                let cut_units = Units::of(&cut);
-                let (words, units) = if cut_units.len() == lattice.units.len() {
-                    (&cut.words, &cut_units)
-                } else {
-                    (&tokens.words, &lattice.units)
-                };
                 ParsedQuery {
                     tokens: words
                         .iter()

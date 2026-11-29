@@ -86,7 +86,18 @@ fn held(countries: &Countries, country: &str, territory: &str) -> bool {
 
 fn row(text: &str) -> (bool, Row) {
     let columns: Vec<&str> = text.split('\t').collect();
-    let [kind, country, _, _, address_line, words, breaks, joiners, labels, free] = columns[..]
+    let [
+        kind,
+        country,
+        _,
+        _,
+        address_line,
+        words,
+        breaks,
+        joiners,
+        labels,
+        free,
+    ] = columns[..]
     else {
         panic!("{PATH} has ten columns a line: {text}");
     };
@@ -147,9 +158,12 @@ pub(super) fn rows(
     for text in BufReader::new(decoder).lines() {
         let text = text.unwrap_or_else(|_| panic!("{PATH} is UTF-8 zstd"));
         let mut columns = text.splitn(5, '\t');
-        let (Some(_), Some(country), Some(territory), Some(dataset)) =
-            (columns.next(), columns.next(), columns.next(), columns.next())
-        else {
+        let (Some(_), Some(country), Some(territory), Some(dataset)) = (
+            columns.next(),
+            columns.next(),
+            columns.next(),
+            columns.next(),
+        ) else {
             continue;
         };
         if text.starts_with('#') || !held(countries, country, territory) {

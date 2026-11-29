@@ -196,7 +196,7 @@ A whole query counts ten times and each autocomplete cut of a search box query f
 A word the labels tie to nothing may take any label but postcode, a filler word beside a number may be a name of nothing, a house number or a unit, and a word of the near list may be a name of nothing, a unit or a street.
 A row whose own country is among a query's candidate countries is read right only in that country.
 The file is versioned and a test pins its xxh3 checksum.
-The build writes the version, the checksum, the lines it took and the licence of every data set those lines were written from into the Pack section `parse/typed_queries` and into the build report.
+The build writes the version, checksum, source data sets, line counts and available licence metadata into the Pack section `parse/typed_queries` and into the build report.
 The lines come only from records outside the sealed and dev test folds of the parser evaluation, so those folds stay a fair test of every Pack.
 
 Rejected.
@@ -212,6 +212,7 @@ Weights trained by `train` on that Pack's sample are byte for byte the weights o
 Regional Packs built with this code, scored on the dev fold of their countries against the planet Pack with the same weights.
 Japan, `japan-261120` with the OpenAddresses Japan data sets, A1 +9.2, A2 +1.3, A3 +3.3, A4 +6.5.
 Monaco with OpenAddresses, A1 +0.0, A2 +0.0, A3 +3.8, A4 +6.5.
+The Monaco cut without OpenAddresses trained with 301 rendered rows and 25,668 typed rows. Its scores against the planet Pack changed by −6.4, +0.0, −0.8 and −1.9. With the same cut and F8 weights the changes were −9.5, −9.9, −3.3 and −7.2.
 Estonia, Latvia and Luxembourg in one Pack without OpenAddresses, A1 +1.5, A2 +0.8, A3 +1.4, A4 +2.0 over the three and Lithuania.
 
 ### Street type abbreviations expand but St before a number or at the start is left as Saint

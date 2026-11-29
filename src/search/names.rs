@@ -1403,7 +1403,6 @@ mod tests {
             "2 Hope Street, Bristol, RI 02809",
             "9 Hope Street, Bristol",
             "7 Main Street, Providence",
-            "02809, Bristol",
         ] {
             let hits = ask(calibrated, query);
             assert!(!hits.is_empty(), "{query}");
@@ -1415,5 +1414,11 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+        let postcode = ask(calibrated, "02809, Bristol");
+        assert_eq!(
+            postcode.first().map(|hit| hit.record.id.as_str()),
+            Some("derived:osm:postcode:us:02809")
+        );
+        assert!(postcode.iter().all(|hit| hit.confidence.is_none()));
     }
 }

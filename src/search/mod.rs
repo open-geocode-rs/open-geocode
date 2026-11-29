@@ -4697,9 +4697,15 @@ impl TextSearcher {
             });
             if let Some(joint) = joint {
                 let gap = joint - explanation.best;
+                let unit_matches = cx.readings[found.reading]
+                    .plan
+                    .unit
+                    .as_ref()
+                    .is_some_and(|unit| parts.unit.contains(unit));
                 scored.push(Scored {
                     gap,
                     score: gap + STRUCTURED_W * found.support as f32 / 1000.0,
+                    unit_matches,
                     found,
                 });
             }
@@ -4713,6 +4719,7 @@ impl TextSearcher {
                 .total_cmp(&left.score)
                 .then(right.found.form.cmp(&left.found.form))
                 .then(right.found.support.cmp(&left.found.support))
+                .then(right.unit_matches.cmp(&left.unit_matches))
                 .then(left.found.hit.record_id.cmp(&right.found.hit.record_id))
         });
         let best = scored[0].found.point;
@@ -9572,6 +9579,7 @@ struct Spot {
 }
 
 struct Scored {
+    unit_matches: bool,
     gap: f32,
     score: f32,
     found: StructuredFound,
