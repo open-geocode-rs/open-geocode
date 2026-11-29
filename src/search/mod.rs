@@ -1120,7 +1120,7 @@ impl TextSearcher {
             &Filters::new(options.layer.as_deref(), &options.countries, bbox),
             focus,
             limit.max(2),
-            Parses::Numbered,
+            Parses::AddressLine,
             None,
             None,
             |session, plan, postcode, hit| {
@@ -5509,9 +5509,13 @@ impl TextSearcher {
         let mut plans = Vec::<QueryPlan>::new();
         let mut scores = Vec::<f32>::new();
         let mut pieces = Vec::<Vec<Tagged>>::new();
-        let (parsed, explanation) = self
-            .tagger
-            .parse_explained_n(query_text, STRUCTURED_READINGS);
+        let (parsed, explanation) = if parses == Parses::AddressLine {
+            self.tagger
+                .parse_address_line_n(query_text, STRUCTURED_READINGS)
+        } else {
+            self.tagger
+                .parse_explained_n(query_text, STRUCTURED_READINGS)
+        };
         let mut from_text = Vec::<bool>::new();
         let breaks = Tokens::new(query_text).breaks;
         for (index, parsed) in parsed.into_iter().enumerate() {
@@ -5530,7 +5534,7 @@ impl TextSearcher {
                 from_text.push(index < lattice::N_BEST);
             }
         }
-        if parses == Parses::Numbered
+        if parses != Parses::All
             && plans
                 .first()
                 .is_some_and(|plan| plan.house_number.is_some())
@@ -9263,6 +9267,7 @@ fn agreement(agrees: Option<bool>) -> Agreement {
 enum Parses {
     All,
     Numbered,
+    AddressLine,
 }
 
 #[derive(Clone, Copy)]

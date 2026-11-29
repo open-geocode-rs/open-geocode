@@ -34,6 +34,10 @@ use crate::{
     },
 };
 
+mod typed;
+
+pub use typed::{Credit, SECTION as TYPED_QUERIES_SECTION, SECTION_VERSION as TYPED_QUERIES_VERSION, TypedQueries};
+
 pub const ROWS_PER_COUNTRY: usize = 200_000;
 pub const EPOCHS: usize = 5;
 const SEED: u64 = 1;
@@ -88,6 +92,8 @@ pub struct Report {
     pub lattice_file_bytes: u64,
     pub lattice_file_shards: usize,
     pub pack_prefaulted: bool,
+    #[serde(default)]
+    pub typed_queries: TypedQueries,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -256,6 +262,8 @@ pub fn train(
     let candidates = sample.candidates(&mut random);
     let in_countries = candidates.keys().any(Option::is_some);
     let mut drawn_rows = 0;
+    let mut countries = typed::Countries::default();
+    let mut read_in = BTreeMap::<Option<CountryCode>, usize>::new();
     for (country, candidates) in candidates {
         scratch.check_cancelled()?;
         if country.is_none() && in_countries {
@@ -278,6 +286,7 @@ pub fn train(
             drawn.sort_unstable_by_key(|(rank, _)| *rank);
             let quota = quota(draw).expect("only kinds with a quota are drawn");
             for (_, row) in drawn.into_iter().take(quota) {
+                *read_in.entry(row.country).or_default() += 1;
                 shuffled.push(Shuffled {
                     key: random.next(),
                     seq: drawn_rows,
@@ -288,17 +297,29 @@ pub fn train(
             }
         }
         let name = match country {
-            Some(id) => pack
-                .records()
-                .names(id)?
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| format!("record {id}")),
+            Some(id) => {
+                countries.codes.extend(pack.country_code(id));
+                let name = pack.records().names(id)?.into_iter().next();
+                countries.names.extend(name.clone());
+                name.unwrap_or_else(|| format!("record {id}"))
+            }
             None => "none".to_string(),
         };
         *report.rows_by_country.entry(name).or_default() += rows;
     }
     drop(renderer);
+    if !in_countries {
+        countries.codes.extend(typed::stated_countries(&read_in, read_in.values().sum()));
+    }
+    report.typed_queries = typed::rows(&countries, |row| {
+        shuffled.push(Shuffled {
+            key: random.next(),
+            seq: drawn_rows,
+            row,
+        })?;
+        drawn_rows += 1;
+        Ok(())
+    })?;
 
     let shards = TRAIN_SHARDS;
     report.shards = shards;
@@ -352,6 +373,8 @@ pub fn train(
                 .map(|row| Learned {
                     lattice: tagger.lattice(&row.tokens, &row.suppression),
                     gold: row.gold,
+                    free: row.free,
+                    country: row.country,
                 })
                 .collect::<Vec<_>>();
             for row in built {
@@ -395,7 +418,7 @@ pub fn train(
                         scratch.check_cancelled()?;
                     }
                     cache.visit(index as usize, |row| {
-                        model.learn(&row.lattice, &row.gold);
+                        model.learn(&row.lattice, &row.gold, &row.free, row.country);
                     })?;
                 }
                 Ok((model.averaged(), model.weights, at.elapsed().as_secs_f64()))
@@ -433,6 +456,8 @@ fn shuffled_order(len: usize, random: &mut Random) -> Vec<u32> {
 #[derive(Debug, Clone, PartialEq)]
 struct Learned {
     gold: Vec<Label>,
+    free: Vec<u8>,
+    country: Option<CountryCode>,
     lattice: Lattice,
 }
 
@@ -440,6 +465,13 @@ impl Spill for Learned {
     fn encode(&self, out: &mut Vec<u8>) {
         put_u64(out, self.gold.len() as u64);
         out.extend(self.gold.iter().map(|label| *label as u8));
+        put_u64(out, self.free.len() as u64);
+        out.extend(self.free.iter().copied());
+        put_u64(
+            out,
+            self.country
+                .map_or(0, |country| u64::from(country.to_u16()) + 1),
+        );
         self.lattice.encode(out);
     }
 
@@ -453,8 +485,18 @@ impl Spill for Learned {
             };
             gold.push(*label);
         }
+        let mut free = Vec::new();
+        for _ in 0..get_u64(input)? {
+            free.push(get_u8(input)?);
+        }
+        let country = get_u64(input)?
+            .checked_sub(1)
+            .and_then(|code| u16::try_from(code).ok())
+            .and_then(CountryCode::from_u16);
         Ok(Self {
             gold,
+            free,
+            country,
             lattice: Lattice::decode(input)?,
         })
     }
@@ -600,6 +642,8 @@ impl Spill for Shuffled {
 pub(super) struct Row {
     pub tokens: Tokens,
     pub gold: Vec<Label>,
+    pub free: Vec<u8>,
+    pub country: Option<CountryCode>,
     pub suppression: Suppression,
     pub block_address: bool,
 }
@@ -633,6 +677,14 @@ impl Spill for Row {
             put_u64(out, *end as u64);
         }
         out.push(u8::from(self.block_address));
+        put_u64(out, self.free.len() as u64);
+        out.extend(self.free.iter().copied());
+        out.push(u8::from(self.suppression.1));
+        put_u64(
+            out,
+            self.country
+                .map_or(0, |country| u64::from(country.to_u16()) + 1),
+        );
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
@@ -675,11 +727,23 @@ impl Spill for Row {
             let end = get_u64(input)? as usize;
             suppression.hide(*field, start, end);
         }
+        let block_address = get_u8(input)? != 0;
+        let mut free = Vec::new();
+        for _ in 0..get_u64(input)? {
+            free.push(get_u8(input)?);
+        }
+        suppression.1 = get_u8(input)? != 0;
+        let country = get_u64(input)?
+            .checked_sub(1)
+            .and_then(|code| u16::try_from(code).ok())
+            .and_then(CountryCode::from_u16);
         Ok(Self {
             tokens,
             gold,
+            free,
+            country,
             suppression,
-            block_address: get_u8(input)? != 0,
+            block_address,
         })
     }
 
@@ -719,9 +783,21 @@ impl Model {
         }
     }
 
-    fn learn(&mut self, lattice: &Lattice, gold: &[Label]) {
+    fn learn(
+        &mut self,
+        lattice: &Lattice,
+        gold: &[Label],
+        free: &[u8],
+        country: Option<CountryCode>,
+    ) {
         let gold = lattice.units.expand(gold);
-        let gradient = Gradient::of(lattice, &self.weights, &gold);
+        let free = lattice
+            .units
+            .token_of
+            .iter()
+            .map(|token| free.get(*token).copied().unwrap_or(0))
+            .collect::<Vec<_>>();
+        let gradient = Gradient::of(lattice, &self.weights, &gold, &free, country);
         for (feature, (values, set)) in gradient.edge {
             for (label, value) in values.into_iter().enumerate() {
                 if set & (1 << label) == 0 {
@@ -803,10 +879,18 @@ struct Gradient {
 }
 
 impl Gradient {
-    fn of(lattice: &Lattice, weights: &Weights, gold: &[Label]) -> Self {
+    fn of(
+        lattice: &Lattice,
+        weights: &Weights,
+        gold: &[Label],
+        free: &[u8],
+        country: Option<CountryCode>,
+    ) -> Self {
         let countries = decode::countries(lattice);
+        let known = country.filter(|country| countries.contains(&Some(*country)));
+        let wrong = |at: usize| known.is_some_and(|known| countries[at] != Some(known));
         let order = span_order(lattice);
-        let golds = gold_labels(lattice, gold);
+        let golds = gold_labels(lattice, gold, free);
         let readings = countries
             .iter()
             .map(|country| {
@@ -818,19 +902,27 @@ impl Gradient {
             })
             .collect::<Vec<_>>();
         let total = |gold: bool| {
-            log_sum(readings.iter().map(
-                |(all, constrained)| {
-                    if gold { constrained.log_z } else { all.log_z }
-                },
-            ))
+            log_sum(
+                readings
+                    .iter()
+                    .enumerate()
+                    .map(|(at, (all, constrained))| match gold {
+                        true if wrong(at) => f64::NEG_INFINITY,
+                        true => constrained.log_z,
+                        false => all.log_z,
+                    }),
+            )
         };
         let (all_z, gold_z) = (total(false), total(true));
         let mut gradient = Self::default();
         if !gold_z.is_finite() {
             return gradient;
         }
-        for (country, (all, constrained)) in countries.iter().zip(&readings) {
+        for (at, (country, (all, constrained))) in countries.iter().zip(&readings).enumerate() {
             for (reading, sign, z) in [(constrained, 1.0, gold_z), (all, -1.0, all_z)] {
+                if sign > 0.0 && wrong(at) {
+                    continue;
+                }
                 let share = (reading.log_z - z).exp();
                 if share < MIN_GRADIENT {
                     continue;
@@ -860,17 +952,18 @@ fn span_order(lattice: &Lattice) -> Vec<usize> {
     order
 }
 
-fn gold_labels(lattice: &Lattice, gold: &[Label]) -> Vec<u8> {
+fn gold_labels(lattice: &Lattice, gold: &[Label], free: &[u8]) -> Vec<u8> {
     lattice
         .spans
         .iter()
         .map(|span| {
-            let units = &gold[span.start..span.end];
-            match units.first() {
-                None => u8::MAX,
-                Some(first) if units.iter().all(|unit| unit == first) => 1 << *first as u8,
-                Some(_) => 0,
-            }
+            (span.start..span.end).fold(u8::MAX, |allowed, unit| {
+                allowed
+                    & match free[unit] {
+                        0 => 1 << gold[unit] as u8,
+                        choices => choices,
+                    }
+            })
         })
         .collect()
 }
@@ -1116,7 +1209,12 @@ impl Tally {
         let results = rows
             .par_iter()
             .map(|row| {
-                let lattice = tagger.lattice(&row.tokens, &Suppression::default());
+                let shown = if row.suppression.is_address_line() {
+                    Suppression::address_line()
+                } else {
+                    Suppression::default()
+                };
+                let lattice = tagger.lattice(&row.tokens, &shown);
                 decode::best(&lattice, weights, 1, None)
                     .into_iter()
                     .next()
@@ -1325,6 +1423,40 @@ fn insert_area(groups: &mut Vec<Group>, label: Label, words: &Tokens) {
             joiner: None,
         },
     );
+}
+
+const QUERY_WORDS: &str = include_str!("data/query_words.txt");
+const NUMBER_MARKERS: &str = include_str!("data/house_number_markers.txt");
+const NUMBER_MARKER_SHARE: f64 = 0.2;
+
+fn number_markers() -> &'static [String] {
+    static MARKERS: OnceLock<Vec<String>> = OnceLock::new();
+    MARKERS.get_or_init(|| {
+        NUMBER_MARKERS
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(role, _)| matches!(*role, "terminal" | "both"))
+            .map(|(_, marker)| marker.to_string())
+            .collect()
+    })
+}
+
+const COUNTRY_SHARE: f64 = 0.45;
+const ADDRESS_LINE_SHARE: f64 = 0.1;
+const BARE_STREET_SHARE: f64 = 0.2;
+const QUERY_WORD_SHARE: f64 = 0.2;
+const CUT_LAST_WORD_SHARE: f64 = 0.25;
+
+fn query_words() -> &'static [(String, bool)] {
+    static WORDS: OnceLock<Vec<(String, bool)>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        QUERY_WORDS
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(phrase, side)| (phrase.to_string(), side == "before"))
+            .collect()
+    })
 }
 
 const ALT_NAME_SHARE: f64 = 0.3;
@@ -1610,6 +1742,18 @@ impl<'a> Renderer<'a> {
         random: &mut Random,
     ) -> Option<Row> {
         let has_subject = fields.house.is_some() || fields.street.is_some();
+        let address_line = fields.house_number.is_some()
+            && fields.street.is_some()
+            && random.chance(ADDRESS_LINE_SHARE);
+        if address_line {
+            fields.locality = None;
+            fields.suburb = None;
+            fields.island = None;
+            fields.district = None;
+            fields.region = None;
+            fields.postcode = None;
+            fields.country = None;
+        }
         if has_subject && random.chance(0.2) {
             fields.locality = None;
         }
@@ -1624,7 +1768,7 @@ impl<'a> Renderer<'a> {
         if random.chance(0.5) && fields.subject != Some(Slot::Region) {
             fields.region = None;
         }
-        if random.chance(0.8) && fields.subject != Some(Slot::Country) {
+        if random.chance(1.0 - COUNTRY_SHARE) && fields.subject != Some(Slot::Country) {
             fields.country = None;
         }
         if let Some(street) = fields.street.as_mut()
@@ -1655,6 +1799,50 @@ impl<'a> Renderer<'a> {
                 if !other.is_empty() {
                     word.clone_from(&other[random.below(other.len() as u64) as usize]);
                 }
+            }
+        }
+        if let Some(street) = fields.street.as_mut()
+            && random.chance(BARE_STREET_SHARE)
+        {
+            let dictionaries = self.tagger.dictionaries();
+            let named = street
+                .words
+                .iter()
+                .map(|word| !dictionaries.contains(Field::StreetType, word))
+                .collect::<Vec<_>>();
+            if named.contains(&true) && named.contains(&false) {
+                let mut bare = Tokens::default();
+                for ((word, joiner), named) in street.words.iter().zip(&street.joiners).zip(named) {
+                    if named {
+                        bare.push(word.clone(), false, *joiner);
+                    }
+                }
+                *street = bare;
+            }
+        }
+        if let Some(number) = fields.house_number.as_mut()
+            && random.chance(NUMBER_MARKER_SHARE)
+        {
+            let script = [&fields.street, &fields.locality, &fields.suburb]
+                .into_iter()
+                .flatten()
+                .flat_map(|name| name.words.iter())
+                .flat_map(|word| word.chars())
+                .find(|character| is_unspaced(*character))
+                .map(|character| unicode_script::UnicodeScript::script(&character));
+            let markers = number_markers()
+                .iter()
+                .filter(|marker| {
+                    marker
+                        .chars()
+                        .next()
+                        .map(|character| unicode_script::UnicodeScript::script(&character))
+                        == script
+                })
+                .collect::<Vec<_>>();
+            if script.is_some() && !markers.is_empty() {
+                let marker = markers[random.below(markers.len() as u64) as usize];
+                number.push(marker.clone(), false, None);
             }
         }
         if let Some(number) = fields.house_number.as_mut()
@@ -1769,6 +1957,44 @@ impl<'a> Renderer<'a> {
         }
         self.seen
             .add_noise(&self.unit_words, &fields, &mut groups, random);
+        if !address_line && random.chance(QUERY_WORD_SHARE) {
+            let script = groups
+                .iter()
+                .flat_map(|group| group.words.words.iter())
+                .flat_map(|word| word.chars())
+                .find(|character| character.is_alphabetic())
+                .map(|character| unicode_script::UnicodeScript::script(&character));
+            let written = query_words()
+                .iter()
+                .filter(|(phrase, _)| {
+                    phrase
+                        .chars()
+                        .find(|c| c.is_alphabetic())
+                        .map(|character| unicode_script::UnicodeScript::script(&character))
+                        == script
+                })
+                .collect::<Vec<_>>();
+            if !written.is_empty()
+                && let (phrase, before) = written[random.below(written.len() as u64) as usize]
+                && let Some(words) = words(phrase)
+            {
+                let group = Group {
+                    label: Label::Other,
+                    words,
+                    break_before: false,
+                    joiner: None,
+                };
+                if *before {
+                    if let Some(first) = groups.first_mut() {
+                        first.break_before = false;
+                        first.joiner = None;
+                    }
+                    groups.insert(0, group);
+                } else {
+                    groups.push(group);
+                }
+            }
+        }
         let keep_breaks = random.chance(KEEP_BREAKS_SHARE);
         let mut tokens = Tokens::default();
         let mut gold = Vec::new();
@@ -1802,9 +2028,25 @@ impl<'a> Renderer<'a> {
                 suppression.hide(field, start, tokens.len());
             }
         }
+        if address_line {
+            suppression = Suppression(std::mem::take(&mut suppression.0), true);
+        }
+        if tokens.len() > 1
+            && !address_line
+            && random.chance(CUT_LAST_WORD_SHARE)
+            && let Some(last) = tokens.words.last_mut()
+        {
+            let chars = last.chars().count() as u64;
+            if chars > 1 {
+                let kept = 1 + random.below(chars - 1) as usize;
+                *last = last.chars().take(kept).collect();
+            }
+        }
         (!tokens.is_empty()).then_some(Row {
             tokens,
             gold,
+            free: Vec::new(),
+            country,
             suppression,
             block_address: false,
         })
@@ -2524,6 +2766,8 @@ mod tests {
         let row = Row {
             gold: vec![Label::HouseNumber; tokens.len()],
             tokens,
+            free: Vec::new(),
+            country: None,
             suppression,
             block_address: true,
         };
@@ -2653,6 +2897,8 @@ mod tests {
         let row = |text: &str, gold: Vec<Label>| Row {
             tokens: Tokens::new(text),
             gold,
+            free: Vec::new(),
+            country: None,
             suppression: Suppression::default(),
             block_address: false,
         };
@@ -2670,7 +2916,12 @@ mod tests {
         let mut model = Model::from_weights(Weights::zero());
         for _ in 0..10 {
             for row in &rows {
-                model.learn(&tagger.lattice(&row.tokens, &row.suppression), &row.gold);
+                model.learn(
+                    &tagger.lattice(&row.tokens, &row.suppression),
+                    &row.gold,
+                    &[],
+                    None,
+                );
             }
         }
         let mut tally = Tally::default();
@@ -2713,6 +2964,8 @@ mod tests {
             let tokens = Tokens::new(text);
             Learned {
                 gold: vec![Label::Other; tokens.len()],
+                free: Vec::new(),
+                country: None,
                 lattice: tagger.lattice(&tokens, &Suppression::default()),
             }
         })

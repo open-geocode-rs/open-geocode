@@ -432,3 +432,26 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
+
+========================================================================
+OpenStreetMap and OpenAddresses
+https://www.openstreetmap.org/copyright
+https://openaddresses.io/
+Typed queries (src/parse/lattice/data/typed_queries.tsv.zst)
+========================================================================
+
+Each line of the typed queries file is a query written from one
+OpenStreetMap or OpenAddresses record, with the label of each word. The
+fourth column names the data set of that record.
+
+The lines of data set `osm` are © OpenStreetMap contributors, available
+under the Open Database License 1.0
+(https://opendatacommons.org/licenses/odbl/1-0/).
+
+The lines of a data set `openaddresses:<source>` are under the licence of
+that OpenAddresses source, as listed in catalog/licences.json, with the
+attribution it states there.
+
+A Pack whose parser was trained on these lines names, in its
+parse/typed_queries section, each data set it took lines from and that
+data set's licence.

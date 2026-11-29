@@ -1,4 +1,5 @@
 mod abbreviations;
+mod cut;
 mod decode;
 pub mod dictionary;
 mod features;
@@ -38,6 +39,7 @@ const TWO_EDIT_CHARS: usize = 8;
 const MAX_TWO_EDIT_CHARS: usize = 16;
 const MAX_FUZZY_CHARS: usize = 32;
 const MIN_FUZZY_POI_CHARS: usize = 6;
+const MIN_PREFIX_CHARS: usize = 2;
 const FIELD_BREAKS: [char; 4] = [',', ';', '\n', '|'];
 pub const JOINERS: [char; 3] = ['.', '/', '-'];
 
@@ -396,7 +398,8 @@ impl Units {
             let single = end - start == 1;
             for (unit, correction) in (start..end).zip(&by_unit[start..end]) {
                 let word = &self.tokens.words[unit];
-                let joins = self.glued[unit] && (unit > start || (single && open_run));
+                let joins = self.glued[unit]
+                    && (unit > start || (single && open_run) || label == Label::Street);
                 match pieces.last_mut() {
                     Some(last) if joins && last.label == label => {
                         last.token.push_str(word);
@@ -510,9 +513,14 @@ pub struct Explanation {
 }
 
 fn signed_allows(lattice: &Lattice, signed: &[bool], span: &decode::Span, label: Label) -> bool {
-    label == Label::Unit
-        || !(span.start..span.end)
-            .any(|unit| signed.get(lattice.units.token_of[unit]) == Some(&true))
+    let after_sign = |unit: usize| signed.get(lattice.units.token_of[unit]) == Some(&true);
+    if !(span.start..span.end).any(after_sign) {
+        return true;
+    }
+    let numbered_before = lattice.units.tokens.words[..span.start]
+        .iter()
+        .any(|word| word.chars().any(is_numeral));
+    label == Label::Unit || (label == Label::HouseNumber && !numbered_before)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -610,6 +618,14 @@ impl LatticeTagger {
         }
     }
 
+    pub fn cut(&self, tokens: &Tokens) -> Tokens {
+        if tokens.words.iter().any(|word| word.chars().any(is_unspaced)) {
+            cut::cut(tokens, &self.dictionaries)
+        } else {
+            tokens.clone()
+        }
+    }
+
     pub fn dictionaries(&self) -> &Dictionaries {
         &self.dictionaries
     }
@@ -656,12 +672,29 @@ impl LatticeTagger {
         query: &str,
         n: usize,
     ) -> (Vec<ParsedQuery>, Option<Explanation>) {
+        self.parse_explained_in(query, n, &Suppression::default())
+    }
+
+    pub fn parse_address_line_n(
+        &self,
+        query: &str,
+        n: usize,
+    ) -> (Vec<ParsedQuery>, Option<Explanation>) {
+        self.parse_explained_in(query, n, &Suppression::address_line())
+    }
+
+    fn parse_explained_in(
+        &self,
+        query: &str,
+        n: usize,
+        suppression: &Suppression,
+    ) -> (Vec<ParsedQuery>, Option<Explanation>) {
         let tokens = Tokens::new(query);
         if tokens.is_empty() {
             return (Vec::new(), None);
         }
         let signed = after_number_sign(query);
-        let lattice = self.lattice(&tokens, &Suppression::default());
+        let lattice = self.lattice(&tokens, suppression);
         let mut parsed = self.parse_lattice(&tokens, &lattice, n, &signed);
         let mut explanation = Explanation {
             best: parsed.first().map_or(0.0, |parse| parse.score),
@@ -679,7 +712,7 @@ impl LatticeTagger {
         };
         let country = &tokens.words[at..];
         let prefix = tokens.prefix(at);
-        let prefix_lattice = self.lattice(&prefix, &Suppression::default());
+        let prefix_lattice = self.lattice(&prefix, suppression);
         let signed_prefix = &explanation.signed[..at.min(explanation.signed.len())];
         for mut reading in self.parse_lattice(&prefix, &prefix_lattice, n, signed_prefix) {
             let words = country.iter().map(|word| Tagged {
@@ -691,8 +724,9 @@ impl LatticeTagger {
             reading
                 .corrections
                 .extend(std::iter::repeat_n(None, country.len()));
-            if !parsed.iter().any(|held| held.tokens == reading.tokens) {
-                parsed.push(reading);
+            match parsed.iter_mut().find(|held| held.tokens == reading.tokens) {
+                Some(held) => held.score = held.score.max(reading.score),
+                None => parsed.push(reading),
             }
         }
         parsed.sort_by(|left, right| right.score.total_cmp(&left.score));
@@ -799,6 +833,7 @@ impl LatticeTagger {
                 paths = addresses;
             }
         }
+        let cut = self.cut(tokens);
         paths
             .into_iter()
             .take(n)
@@ -807,11 +842,16 @@ impl LatticeTagger {
                 let (pieces, corrections) = lattice
                     .units
                     .corrected_pieces(&path.segments(lattice), &lattice.corrections);
+                let cut_units = Units::of(&cut);
+                let (words, units) = if cut_units.len() == lattice.units.len() {
+                    (&cut.words, &cut_units)
+                } else {
+                    (&tokens.words, &lattice.units)
+                };
                 ParsedQuery {
-                    tokens: tokens
-                        .words
+                    tokens: words
                         .iter()
-                        .zip(lattice.units.collapse(&labels))
+                        .zip(units.collapse(&labels))
                         .map(|(token, label)| Tagged {
                             token: token.clone(),
                             label,
@@ -923,12 +963,14 @@ impl LatticeTagger {
                 let mut area = false;
                 let mut street = false;
                 let mut dominant: Option<(Field, u64)> = None;
+                let mut uses = Vec::new();
                 for field in Field::NAMES {
                     if suppression.hides(field, start, end) {
                         continue;
                     }
                     if let Some((hit, name)) = self.lookup(field, &mut key) {
                         evidence = true;
+                        uses.push((field, hit.entry.count, hit.distance));
                         street |= field == Field::Street;
                         if let (Some(name), Some(label)) = (name, field_label(field)) {
                             corrections.push((start, end, label, name));
@@ -955,6 +997,27 @@ impl LatticeTagger {
                 }
                 if let Some((field, _)) = dominant {
                     set.dominant_field(field);
+                }
+                if uses.len() > 1 {
+                    let total = uses.iter().map(|(_, count, _)| count).sum::<u64>();
+                    for (field, count, _) in &uses {
+                        set.dictionary_share(*field, *count, total);
+                    }
+                }
+                let numbered = glued && key.key.starts_with(is_numeral);
+                if end == tokens.len() && !numbered && key.key.chars().count() >= MIN_PREFIX_CHARS {
+                    for field in Field::NAMES {
+                        let exact = uses
+                            .iter()
+                            .any(|(used, _, distance)| *used == field && *distance == 0);
+                        if !exact
+                            && !suppression.hides(field, start, end)
+                            && self.dictionaries.begins(field, &key.key)
+                        {
+                            evidence = true;
+                            set.dictionary_prefix(field);
+                        }
+                    }
                 }
                 if !street && !suppression.hides(Field::Street, start, end) {
                     let held = |field: Field| {
@@ -1036,6 +1099,9 @@ impl LatticeTagger {
         }
         for span in &mut spans {
             features::ground(span);
+            if suppression.1 {
+                span.features.push(features::address_line());
+            }
         }
         let candidates = countries.top(MAX_CANDIDATE_COUNTRIES, &self.weights);
         let mut lattice = Lattice::new(units, spans, candidates);
@@ -1398,7 +1464,7 @@ fn expand_key(key: &str) -> String {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Suppression(Vec<(Field, usize, usize)>);
+pub(crate) struct Suppression(Vec<(Field, usize, usize)>, bool);
 
 impl Suppression {
     pub(crate) fn hide(&mut self, field: Field, start: usize, end: usize) {
@@ -1414,7 +1480,16 @@ impl Suppression {
                     (field, start, end)
                 })
                 .collect(),
+            self.1,
         )
+    }
+
+    pub(crate) fn address_line() -> Self {
+        Self(Vec::new(), true)
+    }
+
+    pub(crate) fn is_address_line(&self) -> bool {
+        self.1
     }
 
     fn hides(&self, field: Field, start: usize, end: usize) -> bool {

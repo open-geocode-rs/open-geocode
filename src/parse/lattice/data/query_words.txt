@@ -1,0 +1,527 @@
+# Words people type around an address or a place name in a search box,
+# "map", "where is", "postcode", by language, each with the side of the
+# query it is written on. Counted from typed queries, kept when a phrase
+# was typed for 20 or more records and does not begin like a country
+# name of its language. The training writer adds them to its rows as
+# words that name nothing.
+# af
+waar	before
+waar le	before
+poskode	before
+poskode	after
+# am
+map	after
+የፖስታ ኮድ	before
+መንገድ	after
+# ar
+خريطة	before
+الرمز البريدي	before
+خريطة	after
+العنوان	before
+الرمز	before
+خريطة الرمز البريدي	before
+بريد	before
+على الخريطة	after
+الرمز البريدي	after
+أين يقع	before
+أين	before
+بقطر	after
+رمز بريدي	after
+# ar-Latn
+ramz baridi	before
+masr	after
+shari	before
+tariq	before
+sharee	before
+carte	after
+nahj	before
+map	after
+kharitat	before
+ayn	before
+postal code	before
+localisation	after
+# ay
+markana	after
+# az
+unvan	after
+poct indeksi	after
+poct kodu	after
+poct indeksi	before
+unvan xəritə	after
+# be
+паштовы індэкс	before
+паштовы індэкс	after
+карта	after
+# bg
+пощенски код	before
+карта	after
+пощенски код	after
+карта	before
+# bg-Latn
+poshtenski kod	before
+# bi
+map	before
+# bn
+মানচিত্র	after
+খুঁজুন	after
+কোথায়	after
+রোড	after
+নম্বর	after
+ডাক কোড খুঁজুন	after
+# bn-Latn
+map	after
+# bs
+postanski broj	before
+mapa	after
+postanski broj	after
+karta	after
+lokacija	after
+postanski kod	before
+posta mapa	after
+# ca
+mapa	after
+on es	before
+mapa	before
+on	before
+# cnr
+crnoj gori	after
+gdje je	before
+mapa	before
+mapa	after
+# cs
+mapa	after
+psc	before
+postovni smerovaci cislo	after
+psc mapa	after
+# da
+kort	after
+postnummer	after
+postnummer	before
+postdistrikt	after
+# de
+karte	after
+postleitzahl	before
+postleitzahl	after
+lage	after
+ort	after
+wo ist	before
+haltestelle	after
+# dz
+find	before
+map	after
+where	before
+on map	after
+map	before
+# el
+ταχυδρομικός κώδικας	before
+χάρτης	before
+ταχυδρομικός κώδικας	after
+τκ	before
+where	before
+# el-Latn
+tachydromikos kodikas	before
+# en
+map	after
+find	before
+where	before
+map	before
+postcode	before
+postcode	after
+postal code	before
+postal code	after
+address	after
+on map	after
+find postcode	before
+sgssi	after
+look	before
+on the map	after
+bvi	after
+code	after
+lookup	after
+find code	before
+zip code	before
+postcode map	after
+tci	after
+atlantic	after
+plot	before
+directions	before
+gabs	after
+map search	after
+postal	after
+eircode	after
+find postal code	before
+eircode	before
+identifier	before
+provo	after
+locate	before
+postcode lookup	before
+sgssi	before
+address	before
+# es
+mapa	after
+codigo postal	before
+codigo	before
+ubicacion	before
+mapa	before
+localidad	before
+buscar codigo postal	before
+ubicacion	after
+codigo postal	after
+mvd	after
+direccion	after
+buscar	before
+cod postal	before
+como llegar	before
+referencia	before
+ubicacion postal	after
+codigo mapa	after
+cpa	before
+psje	before
+mapa postal	before
+mapa postal	after
+pje	before
+el mapa	after
+numero	before
+centro comercial	before
+# et
+kaart	after
+asukoht	after
+kaardil	after
+postiindeks	before
+# fa
+نقشه	before
+کد پستی	before
+موقعیت	before
+# fa-Latn
+kod posti	before
+# fi
+kartta	after
+postinumero	before
+postinumero	after
+kartalla	after
+postinumerohaku	before
+postialue	after
+# fo
+kort	before
+postnummar	before
+kort	after
+postnummar	after
+stad	after
+# fr
+carte	after
+ou	before
+carte	before
+code postal	before
+localisation	after
+adresse	before
+lieu	after
+numero	before
+localiser	before
+code postal	after
+rca	after
+localisation	before
+itineraire vers	before
+adresse	after
+lieu dit	before
+lieu	before
+chercher	before
+rechercher	before
+code	before
+recherche	before
+emplacement	after
+# gn
+pe	after
+ycua satipe	after
+# he
+מפה	after
+מיקוד	before
+מפת	before
+מיקום	before
+מפת מיקוד	before
+# he-Latn
+mikud	before
+# hr
+karta	after
+postanski broj	before
+postanski kod	before
+postanski broj	after
+# ht
+kote	after
+adres enkoni	before
+adres enkoni	after
+kod postal	before
+# hu
+terkep	after
+iranyitoszam	after
+iranyitoszam	before
+terkep iranyitoszam	after
+# hy
+հասցե	after
+փոստային կոդ	after
+# id
+nomor	before
+kode	before
+lokasi	before
+peta	before
+lokasi	after
+pada peta	after
+# is
+postnumer	before
+postnumer	after
+kort	before
+kort	after
+stadur	after
+stadsetning	before
+finna postnumer	before
+# it
+dove si trova	before
+mappa	after
+codice postale	before
+codice postale	after
+mappa	before
+mappa di	before
+# ja
+地図	after
+検索	after
+の場所	after
+# kk
+индексін іздеу	after
+орны	after
+картада	after
+индекс дерегі	after
+индексі	after
+# km
+map	before
+# km-Latn
+lekh praisani	before
+# ko
+위치	after
+우편번호 조회	after
+우편번호	after
+우편번호 검색	after
+# ky
+карта	after
+почта индекси	after
+индекс картада	after
+# ky-Latn
+pochta indeksi	before
+# lb
+sichen	after
+kaart	after
+postleitzuel	after
+# lo
+ແຜນທີ່	after
+ຢູ່ໃສ	after
+find	before
+map	after
+# lo-Latn
+map	after
+# lt
+zemelapis	after
+pasto kodas	before
+pasto kodas	after
+zemelapyje	after
+pasto	before
+vieta	after
+pasto indeksas	before
+# lv
+karte	after
+pasta indekss	after
+pasta indekss	before
+# mk
+поштенски број	before
+# mn
+байршил	after
+тоот	after
+зам	after
+хаана	after
+шуудангийн код	after
+# ms
+peta	before
+poskod	before
+carian poskod	before
+alamat	before
+bsb	after
+# mt
+kodici postali	before
+mappa	before
+fittex kodici	before
+fejn jinsab	before
+kodici postali	after
+fejn tinsab	before
+# my
+တည်နေရာ	after
+ဘယ်မှာ လဲ	after
+# ne
+हुलाक कोड	after
+मार्ग	after
+# nl
+kaart	after
+kaart	before
+postcode	before
+locatie	after
+postcode	after
+zoek postcode	before
+# no
+kart	after
+postnummer	before
+postnr	before
+# ny
+ili kuti	after
+nambala	before
+msewu wa	before
+uli kuti	after
+kuli kuti	after
+# om
+karaa	before
+# pl
+mapa	after
+kod pocztowy	after
+kod pocztowy	before
+kod	before
+poczta	before
+# ps
+نقشه	after
+# pt
+mapa	after
+onde fica	before
+localizacao	after
+codigo postal	before
+cep	before
+localidade	before
+mapa	before
+localizar	before
+numero	before
+como chegar	before
+pesquisar	before
+codigo postal	after
+localizacao	before
+morada	before
+# ro
+harta	after
+cod postal	before
+cod postal	after
+localizare	after
+cautare cod	before
+indice postal	before
+# ru
+дом	before
+расположение	after
+почтовый индекс	before
+почтовый индекс	after
+# sk
+mapa	after
+psc	before
+psc	after
+postove cislo	after
+# sl
+zemljevid	after
+postna stevilka	before
+postna stevilka	after
+lokacija	after
+posta zemljevid	after
+postna koda	before
+# sn
+iripi	after
+nhamba	before
+iripi kuepworth	after
+# so
+goobta	before
+goobta	after
+# sq
+kodi postar	before
+harte	after
+harta	before
+kerko kodin	before
+kodi postar	after
+harte	before
+# sr
+поштански број	before
+мапа	after
+# sr-Latn
+postanski broj	before
+mapa	after
+# ss
+ikuphi	before
+inombolo	before
+iphi	before
+ikuphi	after
+uphi umgwaco	before
+ngifuna	before
+# st
+hokae	after
+tsela ea	before
+# sv
+karta	after
+postnummer	before
+postnummer	after
+postnummer karta	after
+# sw
+ramani ya	before
+eneo	before
+tafuta	before
+namba	before
+# tg
+харита	after
+ҷойи	before
+харита куҷост	after
+куҷост	after
+ҷой	after
+ҷустуҷӯи	before
+# tg-Latn
+map	after
+# th
+แผนที่	after
+ที่ตั้ง	before
+ค้นหา	before
+อยู่ที่ไหน	after
+ค้นหารหัส	before
+รหัสไปรษณีย์	before
+แผนที	before
+# ti
+ኣብ ካርታ	after
+# tk
+oy	after
+salgy	after
+yerlesyan yer	after
+karta	after
+asgabatdaky	before
+pocta kody	after
+# tn
+ntlo ya	before
+# tr
+posta kodu	after
+adres	after
+harita	after
+posta kodu	before
+ta	after
+# uk
+поштовий індекс	before
+карта	after
+поштовий індекс	after
+# ur
+میں	after
+کا مقام	after
+# uz
+uy	after
+manzil	after
+xarita	after
+joylashuvi	after
+pochta kodi	after
+pochta indeksi	after
+indeks xaritada	after
+hududida	after
+# vi
+ma	before
+dau	after
+# xh
+iphi	before
+# zh
+位置	after
+邮编	after
+地址	after
+的位置	after
+邮政编码	after
+邮政编码	before
+# zu
+inombolo	before

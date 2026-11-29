@@ -33,7 +33,7 @@ og is an alternative to commercial API quotas and to the days-long builds of Pel
 
 **Features**
 
-- **Parser:** semi-Markov CRF, trained on every build from the addresses it serves.
+- **Parser:** semi-Markov CRF, trained on every build from the addresses it serves and from labelled typed queries of its countries.
 - **Search:** Tantivy index and FST dictionaries, with Levenshtein-automata typo tolerance and Unicode transliteration across scripts. Free-form or structured input.
 - **Reverse:** Hilbert-packed R-trees and point-in-polygon on real admin boundaries, returning the nearest address with its full locality, region and country.
 - **Results:** calibrated confidence, plus a rooftop, interpolated or street-level accuracy tier.

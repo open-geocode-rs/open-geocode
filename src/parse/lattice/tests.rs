@@ -681,8 +681,8 @@ fn every_token_of_the_normalized_query_gets_one_label_in_order() {
             tagged
                 .iter()
                 .map(|tagged| tagged.token.as_str())
-                .collect::<Vec<_>>(),
-            normalized.split_whitespace().collect::<Vec<_>>(),
+                .collect::<String>(),
+            normalized.split_whitespace().collect::<String>(),
             "{query}"
         );
     }

@@ -393,16 +393,26 @@ impl Weights {
         }
         let schema = reader.u64()?;
         let (features, labels, states) = (reader.u32()?, reader.u32()?, reader.u32()?);
-        if schema != features::schema()
-            || features as usize != features::COUNT
-            || labels as usize != LABELS
-            || states as usize != STATES
+        let (old_schema, field_at, field_rows) = features::schema_before_field();
+        let before_field = schema == old_schema
+            && features as usize + field_rows == features::COUNT
+            && labels as usize == LABELS
+            && states as usize == STATES;
+        if !before_field
+            && (schema != features::schema()
+                || features as usize != features::COUNT
+                || labels as usize != LABELS
+                || states as usize != STATES)
         {
             return Err(Error::Decode(
                 "parser weights were trained for another feature layout; retrain them",
             ));
         }
-        let edge = reader.floats(features::COUNT * LABELS)?;
+        let mut edge = reader.floats(features as usize * LABELS)?;
+        if before_field {
+            let at = field_at * LABELS;
+            edge.splice(at..at, std::iter::repeat_n(0.0, field_rows * LABELS));
+        }
         let global = reader.floats(STATES * STATES)?;
         let mut countries = BTreeMap::new();
         for _ in 0..reader.u32()? {

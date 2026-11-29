@@ -67,7 +67,7 @@ use crate::{
     },
     parse::lattice::{
         CountryCode, dictionary_key,
-        train::{self, Sampler},
+        train::{self, Sampler, TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION},
         weights::{WEIGHTS_SECTION, WEIGHTS_VERSION},
     },
     record::{
@@ -2038,6 +2038,12 @@ impl<'a> Run<'a> {
             stats
                 .sections
                 .insert(WEIGHTS_SECTION.to_string(), bytes.len() as u64);
+            let typed = training.typed_queries.to_bytes();
+            sealed.add_section(TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION, &typed)?;
+            stats.bytes = sealed.bytes();
+            stats
+                .sections
+                .insert(TYPED_QUERIES_SECTION.to_string(), typed.len() as u64);
         }
         let scratch = Arc::clone(&self.scratch);
         self.sample_saved = None;

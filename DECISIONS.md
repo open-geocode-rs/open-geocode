@@ -184,6 +184,36 @@ Evidence.
 
 The skip is the in_countries check, which continues past the None country.
 
+### Every Pack trains on the typed queries of its own countries
+
+Where. `rows` in `src/parse/lattice/train/typed.rs`, `train` in `src/parse/lattice/train.rs`, the file `src/parse/lattice/data/typed_queries.tsv.zst`.
+
+Besides the rows the writer renders from the Pack's records, every build trains on queries written the way people type them, with the label of each word.
+A line is taken when it was written in one of the countries the Pack's sample draws from, matched by the country's code or by the name of its country record.
+A planet Pack takes every line, and a city Pack the lines of its country.
+A Pack with no country records, such as a city cut inside its country's boundary, takes the countries that at least a tenth of its rendered rows are read in, as their addresses state them.
+A whole query counts ten times and each autocomplete cut of a search box query four times, which makes typed rows about a third of a planet Pack's rows.
+A word the labels tie to nothing may take any label but postcode, a filler word beside a number may be a name of nothing, a house number or a unit, and a word of the near list may be a name of nothing, a unit or a street.
+A row whose own country is among a query's candidate countries is read right only in that country.
+The file is versioned and a test pins its xxh3 checksum.
+The build writes the version, the checksum, the lines it took and the licence of every data set those lines were written from into the Pack section `parse/typed_queries` and into the build report.
+The lines come only from records outside the sealed and dev test folds of the parser evaluation, so those folds stay a fair test of every Pack.
+
+Rejected.
+
+- **Align the raw queries in every build.** The labels come from tying each query word to a field of the record it was written from, which reads the planet Pack and the record fields that a regional build has not got. The parts an unspaced word is cut into also depend on the Pack's dictionaries, so a regional Pack would label the same query another way. The labelled file is made once and read the same way by every build.
+- **Train on the rendered rows alone.** On the dev fold that gained A1 +1.7, A2 +4.2, A3 +1.6 and A4 +3.3 word accuracy over the weights trained before, against +6.5, +5.0, +6.5 and +8.8 with the typed queries.
+- **Typed rows once each beside 200,000 rendered rows a country.** Three times over at that size they scored A1 +5.6 and A4 +7.6 on the dev fold against +6.2 and +10.0 at a fifth of the size, because 16.6 million rendered rows drown 1.8 million typed ones.
+
+Evidence.
+
+Dev fold of the parser evaluation, word accuracy, planet Pack built from `planet-261026` with OpenAddresses, against the weights it shipped with.
+Weights trained by `train` on that Pack's sample are byte for byte the weights of the evaluation's own training run, A1 93.35 (+6.53), A2 95.21 (+4.98), A3 90.89 (+6.53), A4 87.65 (+8.82).
+Regional Packs built with this code, scored on the dev fold of their countries against the planet Pack with the same weights.
+Japan, `japan-261120` with the OpenAddresses Japan data sets, A1 +9.2, A2 +1.3, A3 +3.3, A4 +6.5.
+Monaco with OpenAddresses, A1 +0.0, A2 +0.0, A3 +3.8, A4 +6.5.
+Estonia, Latvia and Luxembourg in one Pack without OpenAddresses, A1 +1.5, A2 +0.8, A3 +1.4, A4 +2.0 over the three and Lithuania.
+
 ### Street type abbreviations expand but St before a number or at the start is left as Saint
 
 Where. `expand_address_abbreviations` in `src/pack/text_index.rs`.
