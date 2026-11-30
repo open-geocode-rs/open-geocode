@@ -36,6 +36,9 @@ use crate::{
 
 mod typed;
 
+#[cfg(test)]
+pub(crate) use typed::with_full_corpus;
+
 pub use typed::{
     Credit, SECTION as TYPED_QUERIES_SECTION, SECTION_VERSION as TYPED_QUERIES_VERSION,
     TypedQueries,

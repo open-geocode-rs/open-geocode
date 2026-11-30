@@ -971,12 +971,13 @@ mod tests {
         let dir = TempDir::new("names");
         let input = dir.join("fixture.osm.pbf");
         write_pbf(&input, &elements());
-        build_osm_pack(&BuildOsmOptions {
+        let options = BuildOsmOptions {
             inputs: vec![input],
             pack: dir.join("pack"),
             ..BuildOsmOptions::default()
-        })
-        .expect("build");
+        };
+        // Postcode routing depends on the parser ranking from the production training set.
+        crate::parse::lattice::train::with_full_corpus(|| build_osm_pack(&options)).expect("build");
         dir
     });
 

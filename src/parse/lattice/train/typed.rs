@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader},
 };
 
 use serde::{Deserialize, Serialize};
@@ -143,6 +143,83 @@ fn row(text: &str) -> (bool, Row) {
 
 pub(super) fn rows(
     countries: &Countries,
+    each: impl FnMut(Row) -> Result<()>,
+) -> Result<TypedQueries> {
+    #[cfg(test)]
+    if !FULL_CORPUS.get() {
+        return rows_from(
+            countries,
+            || fixture().lines().map(|line| Ok(line.to_owned())),
+            each,
+        );
+    }
+    rows_from(countries, corpus, each)
+}
+
+fn corpus() -> impl Iterator<Item = io::Result<String>> {
+    let decoder = zstd::Decoder::new(BYTES).unwrap_or_else(|_| panic!("{PATH} is zstd"));
+    BufReader::new(decoder).lines()
+}
+
+#[cfg(test)]
+thread_local! {
+    static FULL_CORPUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_full_corpus<T>(build: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FULL_CORPUS.set(self.0);
+        }
+    }
+
+    let _restore = Restore(FULL_CORPUS.replace(true));
+    build()
+}
+
+#[cfg(test)]
+fn fixture() -> &'static str {
+    use std::sync::OnceLock;
+
+    // Tiny Packs exercise the trainer without tying unrelated tests to its full corpus cost.
+    static FIXTURE: OnceLock<String> = OnceLock::new();
+    const LINES_PER_COUNTRY: usize = 256;
+    FIXTURE.get_or_init(|| {
+        let mut counts = BTreeMap::<String, usize>::new();
+        let mut fixture = String::new();
+        for line in corpus() {
+            let line = line.unwrap_or_else(|_| panic!("{PATH} is UTF-8 zstd"));
+            let mut columns = line.splitn(4, '\t');
+            let (Some(kind), Some(country), Some(territory)) =
+                (columns.next(), columns.next(), columns.next())
+            else {
+                continue;
+            };
+            if kind.starts_with('#') {
+                continue;
+            }
+            let key = if country.is_empty() {
+                territory
+            } else {
+                country
+            };
+            let count = counts.entry(key.to_owned()).or_default();
+            if *count < LINES_PER_COUNTRY {
+                *count += 1;
+                fixture.push_str(&line);
+                fixture.push('\n');
+            }
+        }
+        fixture
+    })
+}
+
+fn rows_from<Lines: Iterator<Item = io::Result<String>>>(
+    countries: &Countries,
+    lines: impl FnOnce() -> Lines,
     mut each: impl FnMut(Row) -> Result<()>,
 ) -> Result<TypedQueries> {
     let mut typed = TypedQueries {
@@ -154,9 +231,8 @@ pub(super) fn rows(
     if countries.codes.is_empty() && countries.names.is_empty() {
         return Ok(typed);
     }
-    let decoder = zstd::Decoder::new(BYTES).unwrap_or_else(|_| panic!("{PATH} is zstd"));
     let mut datasets = BTreeMap::<String, usize>::new();
-    for text in BufReader::new(decoder).lines() {
+    for text in lines() {
         let text = text.unwrap_or_else(|_| panic!("{PATH} is UTF-8 zstd"));
         let mut columns = text.splitn(5, '\t');
         let (Some(_), Some(country), Some(territory), Some(dataset)) = (
@@ -267,6 +343,6 @@ mod tests {
     }
 
     fn rows_with(countries: &Countries, each: impl FnMut(Row) -> Result<()>) -> TypedQueries {
-        rows(countries, each).expect("rows")
+        rows_from(countries, corpus, each).expect("rows")
     }
 }
