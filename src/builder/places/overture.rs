@@ -32,7 +32,7 @@ const STAC: &str = "https://stac.overturemaps.org/";
 const ASSETS: &str = "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/";
 const CALENDAR: &str = "https://docs.overturemaps.org/release-calendar.json";
 pub(in crate::builder) const PUBLICATION_POLICY: u8 = 5;
-const CACHE_VERSION: u8 = 2;
+const CACHE_VERSION: u8 = 3;
 const SHARED_PIN_MIN_ROWS: u32 = 25;
 const VERIFIED_PIN_TOLERANCE_M: f64 = 15.0;
 
@@ -376,23 +376,31 @@ fn encode_cutline(polygon: &Value) -> Option<([f64; 4], Vec<u8>)> {
     Some((bounds, shape))
 }
 
+struct Coverage {
+    bounds: [f64; 4],
+    cutline: Option<usize>,
+}
+
 pub(in crate::builder) struct Footprint {
     bounds: Vec<[f64; 4]>,
+    coverage: Vec<Coverage>,
     cutlines: Vec<Vec<u8>>,
     key: u128,
 }
 
 impl Footprint {
-    pub(in crate::builder) fn load<'a>(
-        bounds: Vec<[f64; 4]>,
-        paths: impl Iterator<Item = &'a Path>,
-    ) -> Result<Self> {
+    pub(in crate::builder) fn load(inputs: &[(Vec<[f64; 4]>, Option<&Path>)]) -> Result<Self> {
         let mut cutlines = Vec::new();
-        let mut boxes = Vec::new();
-        let mut keys = Vec::new();
-        for path in paths {
+        let mut coverage = Vec::new();
+        for (bounds, path) in inputs {
+            let Some(path) = path else {
+                coverage.extend(bounds.iter().map(|&bounds| Coverage {
+                    bounds,
+                    cutline: None,
+                }));
+                continue;
+            };
             let bytes = fs::read(path)?;
-            keys.push(xxhash_rust::xxh3::xxh3_128(&bytes));
             let invalid = || {
                 Error::BadInput(format!(
                     "Overture boundary {} must contain valid GeoJSON polygons",
@@ -404,60 +412,58 @@ impl Footprint {
             if polygons.is_empty() {
                 return Err(invalid());
             }
+            let before = coverage.len();
             for polygon in polygons {
                 let (bbox, shape) = encode_cutline(polygon).ok_or_else(invalid)?;
-                boxes.push(bbox);
+                for pbf in bounds.iter().filter(|pbf| intersects(pbf, &bbox)) {
+                    coverage.push(Coverage {
+                        bounds: [
+                            pbf[0].max(bbox[0]),
+                            pbf[1].max(bbox[1]),
+                            pbf[2].min(bbox[2]),
+                            pbf[3].min(bbox[3]),
+                        ],
+                        cutline: Some(cutlines.len()),
+                    });
+                }
                 cutlines.push(shape);
             }
+            if coverage.len() == before {
+                return Err(Error::BadInput(format!(
+                    "Overture boundary {} does not overlap its OSM input",
+                    path.display()
+                )));
+            }
         }
-        let mut bounds = if cutlines.is_empty() {
-            bounds
-        } else {
-            bounds
-                .iter()
-                .flat_map(|pbf| {
-                    boxes
-                        .iter()
-                        .filter(|bbox| intersects(pbf, bbox))
-                        .map(|bbox| {
-                            [
-                                pbf[0].max(bbox[0]),
-                                pbf[1].max(bbox[1]),
-                                pbf[2].min(bbox[2]),
-                                pbf[3].min(bbox[3]),
-                            ]
-                        })
-                })
-                .collect()
-        };
-        if bounds.is_empty() {
-            return Err(Error::BadInput(
-                "the Overture boundary does not overlap the OSM input".into(),
-            ));
-        }
-        bounds.sort_unstable_by(|a, b| {
-            a.iter()
-                .zip(b)
-                .find_map(|(a, b)| {
-                    let order = a.total_cmp(b);
-                    order.is_ne().then_some(order)
-                })
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let mut bounds = coverage.iter().map(|area| area.bounds).collect::<Vec<_>>();
+        bounds.sort_unstable_by_key(|bounds| bounds.map(f64::to_bits));
         bounds.dedup();
+        let hashes = cutlines
+            .iter()
+            .map(|shape| xxhash_rust::xxh3::xxh3_128(shape))
+            .collect::<Vec<_>>();
+        let mut keys = Vec::with_capacity(coverage.len());
+        for area in &coverage {
+            let mut bytes = [0u8; 49];
+            for (value, slot) in area.bounds.iter().zip(bytes[..32].chunks_exact_mut(8)) {
+                slot.copy_from_slice(&value.to_le_bytes());
+            }
+            if let Some(index) = area.cutline {
+                bytes[32] = 1;
+                bytes[33..].copy_from_slice(&hashes[index].to_le_bytes());
+            }
+            keys.push(xxhash_rust::xxh3::xxh3_128(&bytes));
+        }
         keys.sort_unstable();
         keys.dedup();
         let mut contents = vec![CACHE_VERSION];
-        contents.extend_from_slice(&(bounds.len() as u64).to_le_bytes());
-        for coordinate in bounds.iter().flatten() {
-            contents.extend_from_slice(&coordinate.to_le_bytes());
-        }
         for key in keys {
             contents.extend_from_slice(&key.to_le_bytes());
         }
         let key = xxhash_rust::xxh3::xxh3_128(&contents);
         Ok(Self {
             bounds,
+            coverage,
             cutlines,
             key,
         })
@@ -466,9 +472,12 @@ impl Footprint {
     fn includes(&self, row: &RawPlace) -> bool {
         self.cutlines.is_empty()
             || row.lon.zip(row.lat).is_none_or(|(lon, lat)| {
-                self.cutlines
-                    .iter()
-                    .any(|shape| containment::covers(shape, lon, lat))
+                self.coverage.iter().any(|area| {
+                    intersects(&area.bounds, &[lon, lat, lon, lat])
+                        && area.cutline.is_none_or(|index| {
+                            containment::covers(&self.cutlines[index], lon, lat)
+                        })
+                })
             })
     }
 
@@ -728,17 +737,26 @@ fn dataset(sources: &[Source]) -> Option<String> {
     root.then(|| format!("{}{}", licences::OVERTURE_PREFIX, names.join("+")))
 }
 
-fn address_after_unit(address: &str) -> (&str, Option<&str>) {
-    if let Some((prefix, street)) = address.split_once(',')
-        && let Some((label, unit)) = prefix.split_once(char::is_whitespace)
-        && ["unit", "suite", "apt", "ste"]
+fn address_with_unit(address: &str) -> (&str, Option<&str>) {
+    fn unit(segment: &str) -> Option<&str> {
+        let (label, value) = segment.trim().split_once(char::is_whitespace)?;
+        let value = value.trim().trim_start_matches('#');
+        (["unit", "suite", "apt", "ste"]
             .iter()
             .any(|kind| label.trim_end_matches('.').eq_ignore_ascii_case(kind))
+            && !value.is_empty()
+            && value.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        .then_some(value)
+    }
+    if let Some((prefix, street)) = address.split_once(',')
+        && let Some(value) = unit(prefix)
     {
-        let unit = unit.trim().trim_start_matches('#');
-        if !unit.is_empty() && unit.chars().all(|c| c.is_alphanumeric() || c == '-') {
-            return (street.trim_start(), Some(unit));
-        }
+        return (street.trim_start(), Some(value));
+    }
+    if let Some((street, suffix)) = address.rsplit_once(',')
+        && let Some(value) = unit(suffix)
+    {
+        return (street.trim_end(), Some(value));
     }
     (address, None)
 }
@@ -762,7 +780,7 @@ impl RawAddress {
         let Some(address) = self.freeform.as_deref().map(str::trim) else {
             return false;
         };
-        let (address, _) = address_after_unit(address);
+        let (address, _) = address_with_unit(address);
         if !address.chars().any(char::is_alphabetic) {
             return false;
         }
@@ -786,7 +804,7 @@ impl RawAddress {
     fn components(self) -> Option<AddressComponents> {
         let country = CountryCode::parse(self.country.as_deref()?)?;
         let freeform = self.freeform?;
-        let (address, unit) = address_after_unit(freeform.trim());
+        let (address, unit) = address_with_unit(freeform.trim());
         let (number, street) = address.split_once(char::is_whitespace)?;
         let street = street.trim();
         if !number.bytes().all(|b| b.is_ascii_digit())
@@ -1080,8 +1098,8 @@ mod tests {
             json!({"type": "Polygon", "coordinates": [outer, hole]}).to_string(),
         )
         .unwrap();
-        let polygon = Footprint::load(BOUNDS.to_vec(), std::iter::once(path.as_path())).unwrap();
-        let rectangle = Footprint::load(BOUNDS.to_vec(), std::iter::empty()).unwrap();
+        let polygon = Footprint::load(&[(BOUNDS.to_vec(), Some(path.as_path()))]).unwrap();
+        let rectangle = Footprint::load(&[(BOUNDS.to_vec(), None)]).unwrap();
         let row: RawPlace = serde_json::from_value(feature()).unwrap();
         assert!(rectangle.includes(&row));
         assert!(!polygon.includes(&row));
@@ -1093,6 +1111,34 @@ mod tests {
     }
 
     #[test]
+    fn each_input_is_clipped_to_its_own_cutline() {
+        let temp = TempDir::new("overture-mixed-cutlines");
+        let path = temp.join("cutline.geojson");
+        std::fs::write(&path, json!({
+            "type": "Polygon",
+            "coordinates": [[[-122.4, 47.5], [-122.3, 47.5], [-122.3, 47.7], [-122.4, 47.7], [-122.4, 47.5]]]
+        }).to_string()).unwrap();
+        let clipped = (BOUNDS.to_vec(), Some(path.as_path()));
+        let unbounded = (vec![[7.0, 43.0, 8.0, 44.0]], None);
+        let mixed = Footprint::load(&[clipped.clone(), unbounded.clone()]).unwrap();
+        assert_eq!(
+            mixed.key,
+            Footprint::load(&[unbounded.clone(), clipped.clone()])
+                .unwrap()
+                .key
+        );
+        assert_ne!(mixed.key, Footprint::load(&[clipped]).unwrap().key);
+        assert!(Footprint::load(&[(unbounded.0, Some(path.as_path()))]).is_err());
+        let mut row: RawPlace = serde_json::from_value(feature()).unwrap();
+        assert!(mixed.includes(&row));
+        row.lon = Some(-122.45);
+        assert!(!mixed.includes(&row));
+        row.lon = Some(7.5);
+        row.lat = Some(43.5);
+        assert!(mixed.includes(&row));
+    }
+
+    #[test]
     fn a_cutline_can_span_all_longitudes() {
         let temp = TempDir::new("overture-polar-cutline");
         let path = temp.join("cutline.geojson");
@@ -1100,11 +1146,9 @@ mod tests {
             "type": "Polygon",
             "coordinates": [[[-180.0, -90.0], [180.0, -90.0], [180.0, -60.0], [-180.0, -60.0], [-180.0, -90.0]]]
         }).to_string()).unwrap();
-        let footprint = Footprint::load(
-            vec![[-180.0, -90.0, 180.0, -60.0]],
-            std::iter::once(path.as_path()),
-        )
-        .unwrap();
+        let footprint =
+            Footprint::load(&[(vec![[-180.0, -90.0, 180.0, -60.0]], Some(path.as_path()))])
+                .unwrap();
         for lon in [-170.0, 0.0, 170.0] {
             let mut row: RawPlace = serde_json::from_value(feature()).unwrap();
             row.lon = Some(lon);
@@ -1116,7 +1160,7 @@ mod tests {
     #[test]
     fn reuse_replays_quality_policy_and_discards_a_corrupt_cache() {
         let temp = TempDir::new("overture-cache");
-        let footprint = Footprint::load(BOUNDS.to_vec(), std::iter::empty()).unwrap();
+        let footprint = Footprint::load(&[(BOUNDS.to_vec(), None)]).unwrap();
         let root = temp.join("cache");
         let release = "2026-11-18.0";
         let path = footprint.cache_path(&root, release).unwrap();
@@ -1392,17 +1436,19 @@ mod tests {
     }
 
     #[test]
-    fn a_prefixed_unit_survives_address_parsing() {
-        let mut row = feature();
-        row["address"] = json!({"country": "US", "freeform": "Suite #5B, 10 Pike Street"});
-        let address = decode(row, &mut Report::default())
-            .unwrap()
-            .record
-            .address
-            .unwrap();
-        assert_eq!(address.number, "10");
-        assert_eq!(address.street.as_deref(), Some("Pike Street"));
-        assert_eq!(address.unit.as_deref(), Some("5B"));
+    fn units_before_or_after_the_street_survive_address_parsing() {
+        for freeform in ["Suite #5B, 10 Pike Street", "10 Pike Street, Suite 5B"] {
+            let mut row = feature();
+            row["address"] = json!({"country": "US", "freeform": freeform});
+            let address = decode(row, &mut Report::default())
+                .unwrap()
+                .record
+                .address
+                .unwrap();
+            assert_eq!(address.number, "10");
+            assert_eq!(address.street.as_deref(), Some("Pike Street"));
+            assert_eq!(address.unit.as_deref(), Some("5B"));
+        }
     }
 
     #[test]
@@ -1430,6 +1476,11 @@ mod tests {
         let address = osm.record.address.as_mut().unwrap();
         address.street = Some("South St".into());
         address.unit = Some("1".into());
+        address.postcode = Some("98101".into());
+        assert!(overture_matches(&osm, &imported, [-122.32, 47.6]));
+        imported.record.address.as_mut().unwrap().postcode = Some("98102".into());
+        assert!(!overture_matches(&osm, &imported, [-122.32, 47.6]));
+        imported.record.address.as_mut().unwrap().postcode = Some("98101".into());
         assert!(overture_matches(&osm, &imported, [-122.32, 47.6]));
         imported.record.address.as_mut().unwrap().unit = Some("2".into());
         assert!(!overture_matches(&osm, &imported, [-122.32, 47.6]));

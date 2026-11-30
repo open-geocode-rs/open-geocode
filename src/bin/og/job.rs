@@ -472,6 +472,7 @@ fn run(
     if request.overture {
         for input in &request.inputs {
             let Some(id) = &input.region.osm.id else {
+                overture_boundaries.push(None);
                 continue;
             };
             let path = input.extract.with_extension("pbf.geojson");
@@ -482,7 +483,7 @@ fn run(
                 let url = index.as_ref().context("the index was not read")?.link(id)?;
                 net::cache_cutline(url, &path)?;
             }
-            overture_boundaries.push(path);
+            overture_boundaries.push(Some(path));
         }
     }
     let options = BuildOsmOptions {

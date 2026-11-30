@@ -151,7 +151,7 @@ struct OvertureArgs {
     #[arg(long, value_name = "JSON", requires = "overture")]
     overture_verified: Option<PathBuf>,
 
-    /// Clip Overture Places to this GeoJSON polygon or multipolygon. Repeat to use the union.
+    /// Clip Overture Places to GeoJSON. Give one boundary per input in input order.
     #[arg(
         long = "overture-boundary",
         value_name = "GEOJSON",
@@ -698,7 +698,7 @@ async fn main() -> Result<()> {
                 timezones,
                 overture,
                 overture_verified,
-                overture_boundaries,
+                overture_boundaries: overture_boundaries.into_iter().map(Some).collect(),
                 overture_cache: None,
                 tiger,
                 memory_budget_bytes: memory_budget_mb

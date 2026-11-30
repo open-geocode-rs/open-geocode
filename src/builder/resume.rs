@@ -15,7 +15,7 @@ use crate::{
     pack::{self, SCRATCH_POINTER_FILE},
 };
 
-pub const FORMAT_VERSION: u32 = 11;
+pub const FORMAT_VERSION: u32 = 12;
 const STAMP_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,7 +102,7 @@ pub struct Fingerprint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overture_verified: Option<FileStamp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overture_boundaries: Vec<FileStamp>,
+    pub overture_boundaries: Vec<Option<FileStamp>>,
     #[serde(default)]
     pub timezones: Option<FileStamp>,
     pub imported: Vec<FileStamp>,

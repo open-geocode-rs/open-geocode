@@ -136,7 +136,7 @@ pub struct BuildOsmOptions {
     pub timezones: Option<PathBuf>,
     pub overture: bool,
     pub overture_verified: Option<PathBuf>,
-    pub overture_boundaries: Vec<PathBuf>,
+    pub overture_boundaries: Vec<Option<PathBuf>>,
     pub overture_cache: Option<PathBuf>,
     pub tiger: bool,
 }
@@ -196,6 +196,13 @@ pub fn plan_osm_build(options: &BuildOsmOptions) -> Result<BuildPlan> {
     if !options.overture_boundaries.is_empty() && !options.overture {
         return Err(Error::BadInput(
             "--overture-boundary requires --overture".into(),
+        ));
+    }
+    if !options.overture_boundaries.is_empty()
+        && options.overture_boundaries.len() != options.inputs.len()
+    {
+        return Err(Error::BadInput(
+            "supply one Overture boundary entry per OSM input".into(),
         ));
     }
     if options.overture_verified.is_some() && !options.overture {
@@ -540,7 +547,7 @@ impl<'a> Run<'a> {
         fingerprint.overture_boundaries = options
             .overture_boundaries
             .iter()
-            .map(|path| FileStamp::of(path))
+            .map(|boundary| boundary.as_deref().map(FileStamp::of).transpose())
             .collect::<Result<_>>()?;
         fingerprint.overture_verified = options
             .overture_verified
@@ -548,7 +555,9 @@ impl<'a> Run<'a> {
             .map(crate::builder::resume::FileStamp::of)
             .transpose()?;
         if options.overture && leftover.is_none() {
-            pbf::overture_bounds(&options.inputs)?;
+            for input in &options.inputs {
+                pbf::overture_bounds(input)?;
+            }
             fingerprint.overture = Some(overture::latest_release()?);
         }
         fingerprint.timezones = options
@@ -1571,14 +1580,17 @@ impl<'a> Run<'a> {
     }
 
     fn read_overture(&mut self, release: &str) -> Result<()> {
-        let bounds = pbf::overture_bounds(&self.options.inputs)?;
-        let paths = self
-            .fingerprint
-            .overture_boundaries
-            .iter()
-            .map(|stamp| stamp.path.as_path());
-        let footprint = overture::Footprint::load(bounds, paths)?;
-        for stamp in &self.fingerprint.overture_boundaries {
+        let boundaries = &self.fingerprint.overture_boundaries;
+        let mut inputs = Vec::with_capacity(self.options.inputs.len());
+        for (index, input) in self.options.inputs.iter().enumerate() {
+            let path = boundaries
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(|stamp| stamp.path.as_path());
+            inputs.push((pbf::overture_bounds(input)?, path));
+        }
+        let footprint = overture::Footprint::load(&inputs)?;
+        for stamp in boundaries.iter().flatten() {
             if *stamp != FileStamp::of(&stamp.path)? {
                 return Err(Error::BadInput(
                     "an Overture boundary changed during the build".into(),

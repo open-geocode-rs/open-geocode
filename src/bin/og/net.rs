@@ -169,11 +169,18 @@ pub(crate) fn cache_cutline(pbf: &str, path: &Path) -> Result<()> {
         .strip_suffix("-latest.osm.pbf")
         .with_context(|| format!("{pbf} has no Geofabrik cutline URL"))?;
     let url = format!("{base}.geojson");
-    let bytes = retrying(|| agent().get(&url).call())?
-        .body_mut()
-        .with_config()
-        .limit(16 * 1024 * 1024)
-        .read_to_vec()?;
+    let bytes = retrying(|| {
+        agent()
+            .get(&url)
+            .config()
+            .timeout_recv_body(Some(INDEX_BODY_TIMEOUT))
+            .build()
+            .call()
+    })?
+    .body_mut()
+    .with_config()
+    .limit(16 * 1024 * 1024)
+    .read_to_vec()?;
     let _: serde_json::Value = serde_json::from_slice(&bytes)
         .with_context(|| format!("{url} returned invalid GeoJSON"))?;
     let folder = path.parent().context("cutline path has no parent")?;
@@ -877,6 +884,18 @@ mod tests {
 
         assert!(started.elapsed() < Duration::from_secs(5), "{error:#}");
         assert!(format!("{error:#}").contains("timeout"), "{error:#}");
+    }
+
+    #[test]
+    fn a_cutline_that_stalls_keeps_the_previous_file() {
+        let server = Server::start();
+        server.route("/monaco.geojson", Answer::Stall(b"{".to_vec()));
+        let directory = TempDir::new("stalled-cutline");
+        let path = directory.join("monaco.geojson");
+        fs::write(&path, b"previous").unwrap();
+        let error = cache_cutline(&server.url("/monaco-latest.osm.pbf"), &path).unwrap_err();
+        assert!(format!("{error:#}").contains("timeout"), "{error:#}");
+        assert_eq!(fs::read(&path).unwrap(), b"previous");
     }
 
     #[test]

@@ -393,6 +393,7 @@ pub(in crate::builder) fn same_imported_place(
         .zip(theirs.address.as_ref())
         .is_some_and(|(a, b)| {
             !a.number.eq_ignore_ascii_case(&b.number)
+                || !address_field_agrees(&a.postcode, &b.postcode)
                 || a.unit
                     .as_deref()
                     .zip(b.unit.as_deref())
@@ -509,16 +510,18 @@ fn branch_addresses_agree(own: &AddressComponents, theirs: &AddressComponents) -
 }
 
 fn address_localities_agree(own: &AddressComponents, theirs: &AddressComponents) -> bool {
-    let agree = |own: &Option<String>, theirs: &Option<String>| {
-        let key = |value: &Option<String>| {
-            value
-                .as_deref()
-                .and_then(search_key)
-                .map(|value| value.replace(' ', ""))
-        };
-        own.is_none() || theirs.is_none() || key(own) == key(theirs)
+    address_field_agrees(&own.postcode, &theirs.postcode)
+        && address_field_agrees(&own.locality, &theirs.locality)
+}
+
+fn address_field_agrees(own: &Option<String>, theirs: &Option<String>) -> bool {
+    let key = |value: &Option<String>| {
+        value
+            .as_deref()
+            .and_then(search_key)
+            .map(|value| value.replace(' ', ""))
     };
-    agree(&own.postcode, &theirs.postcode) && agree(&own.locality, &theirs.locality)
+    own.is_none() || theirs.is_none() || key(own) == key(theirs)
 }
 
 pub(super) fn point_of(place: &PoiRecord) -> Option<[f64; 2]> {
