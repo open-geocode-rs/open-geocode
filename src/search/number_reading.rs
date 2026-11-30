@@ -42,9 +42,7 @@ pub(super) struct AddressVariant {
     french: bool,
     witnessed: Option<WrittenAddress>,
     ambiguous: bool,
-    /// The number is the written one without its last group.
     pub(super) partial: bool,
-    /// The street as the index holds it, in each stored form.
     pub(super) streets: Vec<String>,
 }
 
@@ -88,24 +86,18 @@ impl AddressVariant {
         Some(first)
     }
 
-    /// Whether a record holds the whole written number on the written
-    /// street, even when more than one does.
     pub(super) fn holds_written(&self, hits: &[TextSearchHit]) -> bool {
         !self.partial && (self.ambiguous || hits.iter().any(|hit| self.confirms(hit)))
     }
 
-    /// The text before the number, where the deepest area the query names
-    /// ends.
     pub(super) fn area_text(&self) -> &str {
         self.prefix.trim_end()
     }
 
-    /// Whether the query names `hit` last before the number.
     pub(super) fn names_last(&self, hit: &TextSearchHit) -> bool {
         written_street(&self.prefix, &hit.record.name)
     }
 
-    /// Whether `hit` lies on the written street of the written town.
     pub(super) fn on_written_street(&self, hit: &TextSearchHit) -> bool {
         hit.record.layer == Layer::Address.as_str()
             && hit
@@ -117,18 +109,14 @@ impl AddressVariant {
             && self.writes_town(hit)
     }
 
-    /// The written number as the index holds numbers.
     pub(super) fn number(&self) -> &str {
         &self.number
     }
 
-    /// The first group of the written number.
     pub(super) fn written_lead(&self) -> Option<u64> {
         lead(&self.number)
     }
 
-    /// How far the stored number `stored` is from the written one: the
-    /// blocks first, then the houses in a block.
     pub(super) fn number_distance(&self, stored: &str) -> (u64, u64) {
         let groups = |number: &str| {
             search_key(number)
@@ -145,9 +133,6 @@ impl AddressVariant {
         )
     }
 
-    /// The first of `hits` that lies on the written street of the written
-    /// town, preferring one of the written block, to stand for a number no
-    /// record holds.
     pub(super) fn on_street(&self, hits: &[TextSearchHit]) -> Option<TextSearchHit> {
         let block = self.number.split(' ').next()?;
         let on_street = hits.iter().filter(|hit| {
@@ -188,11 +173,6 @@ impl AddressVariant {
         Some(hit)
     }
 
-    /// This reading with its street spelled as registers hold it: the
-    /// longest end of the text before the number that `stored` counts, in
-    /// each of its spellings, the most stored first. None when the text is
-    /// unspaced and no end of it is a stored street, with or without a field
-    /// marker, so no record can confirm this reading.
     pub(super) fn into_stored(self, stored: impl Fn(&str) -> u64) -> Vec<Self> {
         if !self.prefix.chars().any(crate::parse::lattice::is_unspaced) {
             return vec![self];
@@ -289,10 +269,6 @@ impl AddressVariant {
                     && self.writes_town(hit)))
     }
 
-    /// The text before the street ends in the record's town, or in the end
-    /// of it ("早良区" for 福岡市早良区, "奥出雲町" for 仁多郡奥出雲町), with or
-    /// without its kind ("延岡" for 延岡市): the query names the place
-    /// itself, however its words were labelled.
     fn writes_town(&self, hit: &TextSearchHit) -> bool {
         let address = &hit.record.address;
         let (Some(street), Some(town)) = (
@@ -618,17 +594,6 @@ static FIELD_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"大?字").expect("valid field name marker"));
 const MAX_VARIANTS: usize = 8;
 
-/// The other ways the address `query` may be written in a register.
-///
-/// Its house number is the first number that follows a name and is no
-/// numbered area ("3丁目"); what comes after it (a building, a room) is
-/// left out. The number's markers are read away ("30番3号" is 30-3). A
-/// bare leading number after the name is also read as a numbered area
-/// ("千代田3-30-3" is 千代田3丁目 30-3). Numbered areas are spelled in digits
-/// and in numerals, and a field name ("字荒下鼻", or all after "大字高井"
-/// in "大字高井字神田") is also left out, with its markers. Last
-/// come the readings without the number's last group, for a register that
-/// holds the lot ("1151") and not its branch ("1151-1").
 pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
     let mut variants = Vec::<AddressVariant>::new();
     variants.extend(alternate(query));
@@ -733,8 +698,6 @@ pub(super) fn named_small_area(query: &str, hits: Vec<TextSearchHit>) -> Vec<Tex
     hits
 }
 
-/// How far apart two records of one written address may lie and still be
-/// one place held by two sources.
 const SAME_ADDRESS_M: f64 = 100.0;
 
 #[derive(Clone)]
@@ -755,7 +718,6 @@ impl WrittenAddress {
     }
 }
 
-/// One written address, whichever source's record holds it.
 fn written_address(hit: &TextSearchHit) -> WrittenAddress {
     let address = &hit.record.address;
     WrittenAddress {
@@ -843,13 +805,10 @@ fn ends_with_number_continuation(text: &str) -> bool {
     text.ends_with(|character: char| character.is_numeric() || "-‐‑–－/／".contains(character))
 }
 
-/// The first group of a house number ("12" of "12-3").
 pub(super) fn lead(number: &str) -> Option<u64> {
     search_key(number)?.split(' ').next()?.parse().ok()
 }
 
-/// Whether `text` ends in the place `name`, written whole: nothing comes
-/// before it, or the name of a larger place that ends in its marker ("県").
 fn ends_with_place(text: &str, name: &str) -> bool {
     text.strip_suffix(name).is_some_and(|before| {
         before.is_empty()
@@ -860,9 +819,6 @@ fn ends_with_place(text: &str, name: &str) -> bool {
     })
 }
 
-/// `text` as one key: field markers dropped, numbered areas in digits and
-/// the small ケ written as ケ, so "字野辺三丁目" and "野辺3丁目", and
-/// "龍ヶ崎市" and "龍ケ崎市", compare equal.
 fn compact(text: &str) -> Option<String> {
     search_key(&FIELD_NAME.replace_all(&numbered_area::in_digits(text), "")).map(|key| {
         key.chars()
@@ -883,8 +839,6 @@ pub(super) fn written_street(prefix: &str, street: &str) -> bool {
     })
 }
 
-/// `text` as written, and without a subdivision at its end ("養老甲" is
-/// also 養老), when something is left before it.
 fn area_ends(text: &str) -> Vec<&str> {
     let text = text.trim_end();
     let mut ends = vec![text];
@@ -900,8 +854,6 @@ fn same_number(stored: &str, reading: &str) -> bool {
     STORED_NUMBER.is_match(stored) && search_key(stored).as_deref() == Some(reading)
 }
 
-/// Whether another way of writing the query is worth a search: no answer
-/// yet is an address whose house number, street and town all agree.
 pub(super) fn allows_retry<'a>(
     layer: Option<&str>,
     hits: impl Iterator<Item = &'a TextSearchHit>,

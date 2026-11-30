@@ -66,7 +66,6 @@ fn in_numerals(value: u32) -> Option<String> {
     }
 }
 
-/// The marker a bare leading number of "name 3-30-3" stands for.
 pub(super) fn first_marker() -> &'static str {
     MARKERS.lines().next().unwrap_or_default()
 }
@@ -75,15 +74,10 @@ pub(super) fn starts_with_marker(text: &str) -> bool {
     MARKERS.lines().any(|marker| text.starts_with(marker))
 }
 
-/// `text` with its numbered areas written in digits, to compare two
-/// spellings of one name.
 pub(super) fn in_digits(text: &str) -> String {
     respell(text, false)
 }
 
-/// The other ways a register spells street name `word`: its numbered
-/// areas in digits and in numerals, and a bare number that ends it
-/// ("内野6") read as the first numbered area ("内野6丁目").
 pub(super) fn respellings(word: &str) -> Vec<String> {
     let mut found = spellings(word);
     let name = word.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -128,9 +122,6 @@ fn respell(text: &str, numerals: bool) -> String {
     spelled
 }
 
-/// `text` with every numbered area ("3丁目", "五条") written the ways a
-/// register spells it, in digits and in numerals. `text` itself comes
-/// first.
 pub(super) fn spellings(text: &str) -> Vec<String> {
     let mut spellings = vec![text.to_owned()];
     if !text.chars().any(is_unspaced) {

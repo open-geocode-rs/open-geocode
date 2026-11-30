@@ -1341,6 +1341,7 @@ mod tests {
                 path: rows(&dir),
                 entry: None,
                 area: None,
+                meta: None,
             }],
             rows: 5,
             variants: 3,

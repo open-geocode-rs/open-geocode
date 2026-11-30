@@ -253,25 +253,14 @@ const POSTCODE_RECORD_LIMIT: usize = 16;
 const RANK_WINDOW_FACTOR: usize = 3;
 const MAX_RANK_WINDOW: usize = 256;
 const TIE_WINDOW: usize = 1_024;
-/// The most index documents and houses read to find a stand-in house on a street.
 const STREET_DOCUMENTS: usize = 64;
 const STREET_HOUSES: usize = 512;
-/// How far a stored block number may be from the written one and still name
-/// a neighbouring house; past it the middle of the street stands in.
 pub(super) const NEAR_NUMBERS: u64 = 5;
-/// The most characters of a last word still being typed that are completed
-/// from the answers to the words before it when they alone find nothing.
 const SHORT_LAST_WORD: usize = 2;
-/// The most addresses of one street under the written number kept to
-/// confirm it.
 const STREET_EXACT: usize = 8;
-/// The most written readings searched again for an address the first search
-/// did not settle.
 const MAX_RETRIES: usize = 4;
-/// The most texts searched for the area a query names before its number.
 const MAX_AREAS: usize = 4;
 const MAX_TOWN_TEXTS: usize = 8;
-/// How far from a place without a box its named area may lie.
 const AREA_REACH_M: f64 = 20_000.0;
 const RANGE_SCORE: Score = 1e-3;
 const NAME_BOOST: Score = 5.5;
@@ -620,13 +609,6 @@ impl TextSearcher {
         Ok(lead_with(hits, chosen, options.limit))
     }
 
-    /// The addresses of the written street and town, read straight from the
-    /// index: those under the written number, and the one that stands for a
-    /// number no record holds. That is the one numbered nearest the written
-    /// number when the written number is numbered like the street's (inside
-    /// the range of its stored numbers, or within `NEAR_NUMBERS` of one),
-    /// else the one nearest the middle of the street's addresses. None when
-    /// the index holds no address of the written street in the written town.
     fn list_street(
         &self,
         reading: &number_reading::AddressVariant,
@@ -868,10 +850,6 @@ impl TextSearcher {
         })
     }
 
-    /// The neighbourhood the query names last before its number, inside the
-    /// coarser place the search answered, for a number whose street or house
-    /// no record holds: the answer stays at the deepest level the query
-    /// names and the Pack holds.
     fn named_area(
         &self,
         options: &TextSearchOptions,
@@ -9859,8 +9837,6 @@ fn count<T>(items: impl Iterator<Item = T>) -> u8 {
     items.count().min(usize::from(u8::MAX)) as u8
 }
 
-/// The addresses of a written street: those under the written number, and
-/// the one that stands for it when none is.
 struct Listed {
     exact: Vec<TextSearchHit>,
     stand_in: Option<TextSearchHit>,
@@ -9929,7 +9905,6 @@ fn lead_with(
     hits
 }
 
-/// An answer above the street level: a town, district, region or country.
 fn coarse(hit: &TextSearchHit) -> bool {
     ![
         Layer::Address,
@@ -9942,7 +9917,6 @@ fn coarse(hit: &TextSearchHit) -> bool {
     .any(|layer| hit.record.layer == layer.as_str())
 }
 
-/// Whether `inner` lies in `outer`'s box, or near its point when it has none.
 fn within(inner: &TextSearchHit, outer: &TextSearchHit) -> bool {
     let Some(point) = inner.record.point else {
         return false;
