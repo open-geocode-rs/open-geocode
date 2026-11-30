@@ -422,36 +422,30 @@ pub fn train(
         }
     }
 
-    let mut mixed = Weights::zero();
-    let mut averages = Vec::with_capacity(EPOCHS);
-    for epoch in 0..EPOCHS {
-        let results = caches
-            .par_iter()
-            .enumerate()
-            .map(|(shard, cache)| -> Result<_> {
-                let mut order = Random::new(SEED ^ ((epoch as u64) << 32 | shard as u64));
-                let mut model = Model::from_weights(mixed.clone());
-                let at = Instant::now();
-                for (seen, index) in shuffled_order(cache.len(), &mut order)
-                    .into_iter()
-                    .enumerate()
-                {
-                    if seen % LATTICE_BATCH == 0 {
-                        scratch.check_cancelled()?;
-                    }
-                    cache.visit(index as usize, |row| {
-                        model.learn(&row.lattice, &row.gold, &row.free, row.country);
-                    })?;
+    let results = caches
+        .par_iter()
+        .enumerate()
+        .map(|(shard, cache)| -> Result<_> {
+            let mut order = Random::new(SEED ^ shard as u64);
+            let mut model = Model::from_weights(Weights::zero());
+            let at = Instant::now();
+            for (seen, index) in shuffled_order(cache.len(), &mut order)
+                .into_iter()
+                .enumerate()
+            {
+                if seen % LATTICE_BATCH == 0 {
+                    scratch.check_cancelled()?;
                 }
-                Ok((model.averaged(), model.weights, at.elapsed().as_secs_f64()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        report.learn_seconds += results.iter().map(|result| result.2).sum::<f64>() / shards as f64;
-        mixed = Weights::mean(results.iter().map(|result| &result.1));
-        averages.push(Weights::mean(results.iter().map(|result| &result.0)));
-    }
+                cache.visit(index as usize, |row| {
+                    model.learn(&row.lattice, &row.gold, &row.free, row.country);
+                })?;
+            }
+            Ok((model.averaged(), at.elapsed().as_secs_f64()))
+        })
+        .collect::<Result<Vec<_>>>()?;
     drop(caches);
-    let weights = Weights::mean(averages.iter());
+    report.learn_seconds = results.iter().map(|(_, seconds)| seconds).sum::<f64>() / shards as f64;
+    let weights = Weights::mean(results.iter().map(|(weights, _)| weights));
     report.accuracy = evaluate_file(&tagger, &weights, &held_out)?;
     report.countries = weights.countries().map(|code| code.to_string()).collect();
     report.trained = true;

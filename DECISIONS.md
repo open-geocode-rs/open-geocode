@@ -223,8 +223,8 @@ Rejected.
 
 Where. `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/parse/lattice/train.rs`.
 
-Training runs a fixed 4 shards side by side and mixes their weights each epoch.
-More shards see fewer rows between two mixes and converge slower.
+Training runs four shards in parallel and averages their weights after the single epoch.
+More shards leave fewer rows for each model to learn from before averaging.
 The count is fixed instead of read from the core count so a build trains the same weights on every machine.
 A Pack that renders fewer than 1,000 rows skips training and parses with the built-in hand-set weights, because too few rows teach a model less than those weights already know.
 
