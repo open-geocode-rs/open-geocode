@@ -2855,11 +2855,6 @@ fn find_repeated_houses(
     datasets: &Datasets,
     report: &mut BuilderReport,
 ) -> Result<ExternalSorter<(u64, u64)>> {
-    let mut houses = ExternalSorter::<House>::new(scratch, "houses", memory, budget);
-    for (at, address) in book.items().enumerate() {
-        houses.push(address?.house(at as u64))?;
-    }
-    let mut verdicts = ExternalSorter::new(scratch, "house-verdicts", memory, budget);
     let import_of = datasets
         .names()
         .iter()
@@ -2878,19 +2873,20 @@ fn find_repeated_houses(
                 .is_some_and(|import| import.parcels)
         })
         .collect::<Vec<_>>();
-    let numbering = |house: &House| {
-        parcels
-            .get(house.dataset as usize)
-            .copied()
-            .unwrap_or(false)
-    };
+    let is_parcel = |dataset: u32| parcels.get(dataset as usize).copied().unwrap_or(false);
+    let mut houses = ExternalSorter::<House>::new(scratch, "houses", memory, budget);
+    for (at, address) in book.items().enumerate() {
+        let address = address?;
+        houses.push(address.house(at as u64, is_parcel(address.source.dataset)))?;
+    }
+    let mut verdicts = ExternalSorter::new(scratch, "house-verdicts", memory, budget);
     let mut kept: Vec<House> = Vec::new();
     for house in houses.finish()? {
         let house = house?;
         if kept.first().is_some_and(|first| first.key != house.key) {
             kept.clear();
         }
-        let kind = numbering(&house);
+        let kind = is_parcel(house.dataset);
         let distance = |kept: &House| {
             crate::util::geo::haversine_m(
                 kept.point[0],
@@ -2902,7 +2898,7 @@ fn find_repeated_houses(
         let repeated = house.imported
             && kept
                 .iter()
-                .filter(|kept| numbering(kept) == kind)
+                .filter(|kept| is_parcel(kept.dataset) == kind)
                 .any(|kept| {
                     distance(kept) <= REPEATED_HOUSE_RADIUS_M
                         || (kept.same_source(&house)
@@ -2912,7 +2908,7 @@ fn find_repeated_houses(
         let disputed = if house.imported && !repeated {
             kept.iter()
                 .filter(|kept| {
-                    numbering(kept) == kind
+                    is_parcel(kept.dataset) == kind
                         && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
                         && !kept.other_house(&house)
                 })
@@ -3838,6 +3834,81 @@ mod tests {
                 panic!("unexpected error {error}");
             };
             assert_eq!(message, expected);
+        }
+    }
+
+    #[test]
+    fn nearby_lots_in_different_small_areas_survive_deduplication() {
+        let dir = temp_dir("parcel-small-areas");
+        let input = dir.join("town.osm.pbf");
+        write_pbf(
+            &input,
+            &[
+                vec![node(
+                    1,
+                    37.0656,
+                    140.8998,
+                    &[("place", "town"), ("name", "いわき市")],
+                )],
+                Vec::new(),
+                Vec::new(),
+            ],
+        );
+        let path = dir.join("parcels.csv");
+        fs::write(
+            &path,
+            concat!(
+                "LON,LAT,NUMBER,STREET,AREA,CITY,REGION\n",
+                "140.8996627,37.0654869,2-2,平幕ノ内,字広畑,いわき市,福島県\n",
+                "140.8997961,37.0655766,2-2,平幕ノ内,字田中,いわき市,福島県\n",
+                "140.8997961,37.0655766,2-2,平幕ノ内,字田中,いわき市,福島県\n",
+                "140.8997961,37.0655766,2-2,平幕ノ内,,いわき市,福島県\n",
+            ),
+        )
+        .expect("parcel fixture");
+        let pack = dir.join("pack");
+        let report = build_osm_pack(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: pack.clone(),
+            addresses: Some(Arc::new(addresses::AddressFiles(vec![
+                addresses::AddressFile {
+                    dataset: "parcels".to_owned(),
+                    path,
+                    entry: None,
+                    area: None,
+                    meta: Some(crate::record::DatasetMeta {
+                        parcels: true,
+                        ..Default::default()
+                    }),
+                },
+            ]))),
+            ..Default::default()
+        })
+        .expect("build parcel Pack");
+        assert_eq!(report.imports[0].accepted, 4);
+        assert_eq!(report.imports[0].duplicates, 1);
+        assert_eq!(report.imports[0].disputes, 0);
+        let searcher = TextSearcher::open(&pack).expect("searcher");
+        for (area, id) in [("字広畑", "parcels:row:1"), ("字田中", "parcels:row:2")] {
+            let hits = searcher
+                .search(&TextSearchOptions {
+                    query: format!("福島県いわき市平幕ノ内{area}2-2"),
+                    limit: 1,
+                    layer: Some("address".to_owned()),
+                    countries: Vec::new(),
+                    focus: None,
+                    bbox: None,
+                })
+                .expect("geocode parcel");
+            let [hit] = hits.as_slice() else {
+                panic!("expected one parcel for {area}: {hits:?}");
+            };
+            assert_eq!(hit.record.id, id);
+            assert_eq!(hit.record.address.areas, [area]);
+            assert_eq!(
+                hit.matched.housenumber,
+                Some(crate::api::PartMatch::Matched)
+            );
         }
     }
 

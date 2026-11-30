@@ -389,7 +389,7 @@ impl PendingAddress {
         self.order[..CELL_KEY_LEN] == other.order[..CELL_KEY_LEN]
     }
 
-    pub(super) fn house(&self, at: u64) -> House {
+    pub(super) fn house(&self, at: u64, parcel: bool) -> House {
         let fields = self.fields();
         let normalized = |value: Option<&str>| value.and_then(crate::util::fold::search_key);
         let mut key = self.order[CELL_KEY_LEN..self.street_len].to_vec();
@@ -406,6 +406,12 @@ impl PendingAddress {
                 put_order_text(&mut bytes, Some(&area));
                 bytes
             });
+        let locality = normalized(fields.locality);
+        if parcel {
+            put_order_text(&mut key, locality.as_deref());
+            put_order_text(&mut key, normalized(fields.region).as_deref());
+            key.extend_from_slice(&areas);
+        }
         House {
             key: xxhash_rust::xxh3::xxh3_128(&key),
             imported: self.source.object_type == ObjectType::Row,
@@ -417,7 +423,7 @@ impl PendingAddress {
                 .postcode
                 .and_then(crate::text_index::compact_postcode)
                 .map(|postcode| hash(postcode.as_bytes())),
-            locality: normalized(fields.locality).map(|locality| hash(locality.as_bytes())),
+            locality: locality.map(|locality| hash(locality.as_bytes())),
             areas: (!areas.is_empty()).then(|| hash(&areas)),
         }
     }
@@ -1932,7 +1938,7 @@ mod tests {
                 pending
             );
             assert!(input.is_empty());
-            let house = pending.house(seq as u64 * 3);
+            let house = pending.house(seq as u64 * 3, false);
             round_trip(&house);
             previous = Some(pending);
         }
