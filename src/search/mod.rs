@@ -844,6 +844,7 @@ impl TextSearcher {
         if !self.pack.records().holds_parcels() {
             return Ok(None);
         }
+        let prefecture = number_reading::stated_prefecture(query);
         let readings = self.readings_stored_in(query, field);
         let mut stand_in = None;
         let mut listings = HashSet::<(Vec<String>, String)>::new();
@@ -858,15 +859,51 @@ impl TextSearcher {
             let Some(listed) = self.list_street(reading, true, filters)? else {
                 continue;
             };
-            let named = number_reading::named_small_area(query, listed.exact);
-            if let Some(hit) = reading.unique_confirmed(named) {
-                return Ok(Some(hit));
+            let mut scoped = Vec::new();
+            for mut hit in listed.exact {
+                if reading.on_written_street(&hit) && self.parcel_in_prefecture(&hit, prefecture)? {
+                    hit.matched.housenumber = Some(PartMatch::Matched);
+                    hit.matched.street = Some(PartMatch::Matched);
+                    hit.matched.locality = Some(PartMatch::Matched);
+                    scoped.push(hit);
+                }
             }
-            if stand_in.is_none() {
-                stand_in = listed.stand_in;
+            let named = number_reading::named_small_area(query, scoped);
+            if !named.is_empty() {
+                return Ok(reading.unique_confirmed(named));
+            }
+            if stand_in.is_none()
+                && let Some(hit) = listed.stand_in
+                && hit.matched.housenumber != Some(PartMatch::Matched)
+                && self.parcel_in_prefecture(&hit, prefecture)?
+            {
+                stand_in = Some(hit);
             }
         }
         Ok(stand_in.filter(|_| !numbered))
+    }
+
+    fn parcel_in_prefecture(&self, hit: &TextSearchHit, stated: Option<&str>) -> Result<bool> {
+        let Some(stated) = stated else {
+            return Ok(true);
+        };
+        if let Some(region) = hit.record.address.region.as_deref()
+            && number_reading::is_prefecture(region)
+        {
+            return Ok(stated == region.trim());
+        }
+        let Some(context) = self.pack.boundary_context(hit.record_id)? else {
+            return Ok(true);
+        };
+        for tier in [PlaceLayer::SubRegion, PlaceLayer::Region] {
+            if let Some(region) = context.admin_context.get(tier) {
+                let names = self.pack.records().names(region)?;
+                if names.iter().any(|name| number_reading::is_prefecture(name)) {
+                    return Ok(names.iter().any(|name| name.trim() == stated));
+                }
+            }
+        }
+        Ok(true)
     }
 
     fn listed_hit(
