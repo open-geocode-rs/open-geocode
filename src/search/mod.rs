@@ -436,10 +436,19 @@ impl TextSearcher {
 
     pub fn search(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
         let mut hits = self.search_at(options, Depth::Query)?;
-        if self.places || !number_reading::allows_retry(options.layer.as_deref(), hits.iter()) {
+        if self.places {
             return Ok(hits);
         }
-        let Some(mut reading) = number_reading::address_variant(&options.query) else {
+        let layer = options.layer.as_deref();
+        let reading =
+            number_reading::french_variant(&options.query, layer, hits.first()).or_else(|| {
+                if number_reading::allows_retry(layer, hits.iter()) {
+                    number_reading::address_variant(&options.query)
+                } else {
+                    None
+                }
+            });
+        let Some(mut reading) = reading else {
             return Ok(hits);
         };
         let alternative = TextSearchOptions {

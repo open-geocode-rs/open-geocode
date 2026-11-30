@@ -40,9 +40,14 @@ static STORED_NUMBER: LazyLock<Regex> =
 pub(super) struct AddressVariant {
     pub(super) query: String,
     number: String,
-    prefix: String,
+    position: Position,
     witnessed: Option<RecordId>,
     ambiguous: bool,
+}
+
+enum Position {
+    Final { prefix: String },
+    FrenchLeading,
 }
 
 impl AddressVariant {
@@ -50,7 +55,9 @@ impl AddressVariant {
         Self {
             query: format!("{prefix}{}", number.replace(' ', "-")),
             number,
-            prefix: prefix.to_owned(),
+            position: Position::Final {
+                prefix: prefix.to_owned(),
+            },
             witnessed: None,
             ambiguous: false,
         }
@@ -114,14 +121,63 @@ impl AddressVariant {
                 .address
                 .housenumber
                 .as_deref()
-                .is_some_and(|stored| same_number(stored, &self.number))
-            && hit
-                .record
-                .address
-                .street
-                .as_deref()
-                .is_some_and(|street| written_street(&self.prefix, street))
+                .is_some_and(|stored| match &self.position {
+                    Position::Final { prefix } => {
+                        same_number(stored, &self.number)
+                            && hit
+                                .record
+                                .address
+                                .street
+                                .as_deref()
+                                .is_some_and(|street| written_street(prefix, street))
+                    }
+                    Position::FrenchLeading => {
+                        hit.features.country == crate::parse::lattice::CountryCode::parse("FR")
+                            && stored
+                                .split_whitespace()
+                                .collect::<String>()
+                                .eq_ignore_ascii_case(&self.number)
+                    }
+                })
     }
+}
+
+static FRENCH_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\A\s*([0-9]{1,8})\s+(bis|ter|quater|quinquies)(\s+\p{L}.*)\z")
+        .expect("valid French house-number suffix pattern")
+});
+
+pub(super) fn french_variant(
+    query: &str,
+    layer: Option<&str>,
+    first: Option<&TextSearchHit>,
+) -> Option<AddressVariant> {
+    if layer.is_some_and(|layer| layer != Layer::Address.as_str())
+        || first.is_some_and(|hit| {
+            !hit.fallback
+                && hit.record.layer == Layer::Address.as_str()
+                && hit.matched.housenumber == Some(PartMatch::Matched)
+                && hit.matched.street == Some(PartMatch::Matched)
+                && ![
+                    hit.matched.locality,
+                    hit.matched.postcode,
+                    hit.matched.region,
+                    hit.matched.country,
+                ]
+                .contains(&Some(PartMatch::Unmatched))
+        })
+    {
+        return None;
+    }
+    let captures = FRENCH_SUFFIX.captures(query)?;
+    let number = format!("{}{}", &captures[1], captures[2].to_ascii_lowercase());
+    Some(AddressVariant {
+        query: format!("{number}{}", &captures[3]),
+        number,
+        position: Position::FrenchLeading,
+        witnessed: None,
+        ambiguous: false,
+    })
 }
 
 pub(super) fn address_variant(query: &str) -> Option<AddressVariant> {
@@ -196,7 +252,17 @@ pub(super) fn allows_retry<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{alternate, same_number, written_street};
+    use super::{alternate, french_variant, same_number, written_street};
+
+    #[test]
+    fn french_retry_joins_only_a_leading_detached_house_suffix() {
+        let variant =
+            french_variant("  6 BIS Rue du Mont, Jouhe", None, None).expect("leading number");
+        assert_eq!(variant.query, "6bis Rue du Mont, Jouhe");
+        assert!(french_variant("6bis Rue du Mont", None, None).is_none());
+        assert!(french_variant("1 Rue du 8 bis Mars", None, None).is_none());
+        assert!(french_variant("6 bis Rue du Mont", Some("street"), None).is_none());
+    }
 
     #[test]
     fn only_reads_the_final_number_expression() {
