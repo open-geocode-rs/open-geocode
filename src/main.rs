@@ -39,7 +39,7 @@ use open_geocode::{
         },
         lattice::LatticeTagger,
     },
-    record::Layer,
+    record::{DatasetMeta, Layer},
     resources,
     reverse::{self, PackReverseGeocoder},
     runtime::{DEFAULT_SHUTDOWN_TIMEOUT_SECS, ServeOptions, serve},
@@ -226,9 +226,12 @@ enum PackCommand {
 
         /// Add the address points of a file: OpenAddresses GeoJSON, one
         /// feature per line, or CSV with LON, LAT, NUMBER and STREET columns,
-        /// gzipped or not. `DATASET=PATH` names the dataset its records
-        /// come from; a bare path is named by its file name. Repeat it to add
-        /// several.
+        /// gzipped or not, with an optional AREA column for the small area
+        /// (字) the address lies in. `DATASET=PATH` names the dataset its
+        /// records come from; a bare path is named by its file name. Repeat
+        /// it to add several. A `PATH.meta.json` beside the file may state
+        /// its licence (`licence`, `url`, `attribution`) and that its
+        /// numbers are land parcel numbers (`"numbers": "parcel"`).
         #[arg(long = "addresses", value_name = "[DATASET=]PATH")]
         address_files: Vec<String>,
 
@@ -921,14 +924,57 @@ fn address_files_of(files: &[String]) -> Result<Vec<AddressFile>> {
                     (name, path)
                 }
             };
+            let meta = address_file_meta(&path)?;
             Ok(AddressFile {
                 dataset,
                 path,
                 entry: None,
                 area: None,
+                meta,
             })
         })
         .collect()
+}
+
+fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".meta.json");
+    let beside = PathBuf::from(beside);
+    let text = match std::fs::read_to_string(&beside) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read {}", beside.display()));
+        }
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stated {
+        licence: Option<String>,
+        url: Option<String>,
+        attribution: Option<String>,
+        numbers: Option<String>,
+    }
+    let stated: Stated = serde_json::from_str(&text)
+        .with_context(|| format!("{} is not an address file description", beside.display()))?;
+    let parcels = match stated.numbers.as_deref() {
+        None | Some("house") => false,
+        Some("parcel") => true,
+        Some(other) => anyhow::bail!(
+            "{}: numbers is \"house\" or \"parcel\", not {other:?}",
+            beside.display()
+        ),
+    };
+    let licence =
+        stated
+            .licence
+            .or_else(|| stated.url.clone())
+            .map(|name| open_geocode::licences::Licence {
+                name,
+                url: stated.url,
+                attribution: stated.attribution,
+            });
+    Ok(Some(DatasetMeta { licence, parcels }))
 }
 
 fn parse_fixture(command: ParseFixtureCommand) -> Result<()> {

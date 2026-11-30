@@ -1367,6 +1367,7 @@ impl<'a> Run<'a> {
                 None => false,
             };
             let mut dataset = None;
+            let parcels = file.meta.as_ref().is_some_and(|meta| meta.parcels);
             let imported = addresses::read_file_prepared(
                 file,
                 |record| {
@@ -1393,7 +1394,7 @@ impl<'a> Run<'a> {
                 },
                 |address| {
                     let id = *dataset.get_or_insert_with(|| build.datasets.id(&file.dataset));
-                    build.push_address(address, id)?;
+                    build.push_address(address, id, !parcels)?;
                     Ok(None)
                 },
             )?;
@@ -1681,6 +1682,13 @@ impl<'a> Run<'a> {
         )?;
         writer.set_area_tags(area_tags);
         writer.set_country_codes(country_codes);
+        writer.set_dataset_meta(
+            self.imports
+                .iter()
+                .flatten()
+                .filter_map(|file| Some((file.dataset.clone(), file.meta.clone()?)))
+                .collect(),
+        );
         if self.options.tiger
             && subdivision_codes
                 .values()
@@ -2259,7 +2267,7 @@ impl Build {
         }
         for item in ready {
             match item {
-                Ready::Address(address) => self.push_address(address, 0)?,
+                Ready::Address(address) => self.push_address(address, 0, true)?,
                 Ready::Record(record) => self.push(*record, None)?,
             }
         }
@@ -2277,9 +2285,13 @@ impl Build {
         open(&mut self.places, "places")?.push(PendingNamed::place(place, self.seq - 1)?)
     }
 
-    fn push_address(&mut self, address: PendingAddress, dataset: u32) -> Result<()> {
+    fn push_address(&mut self, address: PendingAddress, dataset: u32, votes: bool) -> Result<()> {
         let fields = address.fields();
-        for name in [fields.locality, fields.place].into_iter().flatten() {
+        for name in [fields.locality, fields.place]
+            .into_iter()
+            .flatten()
+            .filter(|_| votes)
+        {
             self.town_votes
                 .as_mut()
                 .ok_or_else(|| missing("the towns the addresses name"))?
@@ -2298,7 +2310,7 @@ impl Build {
                 ObjectType::Row => self.datasets.id(&address.source.dataset),
                 _ => 0,
             };
-            return self.push_address(PendingAddress::new(&address, 0, 0)?, dataset);
+            return self.push_address(PendingAddress::new(&address, 0, 0)?, dataset, true);
         }
         if let Record::Street(street) = record {
             self.seq += 1;
@@ -2778,12 +2790,27 @@ fn find_repeated_houses(
                 .position(|import| import.dataset == *name)
         })
         .collect::<Vec<_>>();
+    let parcels = import_of
+        .iter()
+        .map(|import| {
+            import
+                .and_then(|at| report.imports.get(at))
+                .is_some_and(|import| import.parcels)
+        })
+        .collect::<Vec<_>>();
+    let numbering = |house: &House| {
+        parcels
+            .get(house.dataset as usize)
+            .copied()
+            .unwrap_or(false)
+    };
     let mut kept: Vec<House> = Vec::new();
     for house in houses.finish()? {
         let house = house?;
         if kept.first().is_some_and(|first| first.key != house.key) {
             kept.clear();
         }
+        let kind = numbering(&house);
         let distance = |kept: &House| {
             crate::util::geo::haversine_m(
                 kept.point[0],
@@ -2793,16 +2820,21 @@ fn find_repeated_houses(
             )
         };
         let repeated = house.imported
-            && kept.iter().any(|kept| {
-                distance(kept) <= REPEATED_HOUSE_RADIUS_M
-                    || (kept.same_source(&house)
-                        && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
-                        && !kept.other_house(&house))
-            });
+            && kept
+                .iter()
+                .filter(|kept| numbering(kept) == kind)
+                .any(|kept| {
+                    distance(kept) <= REPEATED_HOUSE_RADIUS_M
+                        || (kept.same_source(&house)
+                            && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
+                            && !kept.other_house(&house))
+                });
         let disputed = if house.imported && !repeated {
             kept.iter()
                 .filter(|kept| {
-                    distance(kept) <= DISPUTED_HOUSE_RADIUS_M && !kept.other_house(&house)
+                    numbering(kept) == kind
+                        && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
+                        && !kept.other_house(&house)
                 })
                 .min_by(|left, right| distance(left).total_cmp(&distance(right)))
                 .map(|kept| kept.at)
@@ -3663,6 +3695,7 @@ mod tests {
                         path,
                         entry: None,
                         area: area.map(str::to_string),
+                        meta: None,
                     }
                 };
                 let mut files = vec![file(
@@ -3982,6 +4015,7 @@ mod tests {
                     path,
                     entry: None,
                     area: Some("CA-ON".to_string()),
+                    meta: None,
                 },
             ]))),
             ..BuildOsmOptions::default()
@@ -6240,12 +6274,14 @@ mod tests {
                 path: first,
                 entry: None,
                 area: None,
+                meta: None,
             },
             addresses::AddressFile {
                 dataset: "openaddresses:second".to_string(),
                 path: second,
                 entry: None,
                 area: None,
+                meta: None,
             },
         ]
     }
@@ -7251,6 +7287,7 @@ mod tests {
                     path: csv,
                     entry: None,
                     area: None,
+                    meta: None,
                 },
             ]))),
             ..BuildOsmOptions::default()

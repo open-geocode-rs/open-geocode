@@ -2,16 +2,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::{
-    api::PartMatch,
-    pack::{PointPrecision, RecordId},
-    record::Layer,
-    util::fold::search_key,
-};
+use crate::{api::PartMatch, pack::PointPrecision, record::Layer, util::fold::search_key};
 
 use super::{TextSearchHit, numbered_area};
 
 const MARKERS: &str = include_str!("../parse/lattice/data/house_number_markers.txt");
+const PLACE_MARKERS: &str = include_str!("../parse/lattice/data/glue_markers.txt");
+const SUBDIVISIONS: &str = include_str!("../parse/lattice/data/area_subdivision_markers.txt");
 const DIGITS: &str = "[0-9０-９]{1,8}";
 const DASH: &str = "[-‐‑–－]";
 
@@ -37,17 +34,18 @@ static QUERY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
 static STORED_NUMBER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"\A{DIGITS}(?:{DASH}{DIGITS}){{0,3}}\z")).unwrap());
 
+#[derive(Clone)]
 pub(super) struct AddressVariant {
     pub(super) query: String,
     number: String,
-    position: Position,
-    witnessed: Option<RecordId>,
+    prefix: String,
+    french: bool,
+    witnessed: Option<WrittenAddress>,
     ambiguous: bool,
-}
-
-enum Position {
-    Final { prefix: String },
-    FrenchLeading,
+    /// The number is the written one without its last group.
+    pub(super) partial: bool,
+    /// The street as the index holds it, in each stored form.
+    pub(super) streets: Vec<String>,
 }
 
 impl AddressVariant {
@@ -55,11 +53,12 @@ impl AddressVariant {
         Self {
             query: format!("{prefix}{}", number.replace(' ', "-")),
             number,
-            position: Position::Final {
-                prefix: prefix.to_owned(),
-            },
+            prefix: prefix.to_owned(),
+            french: false,
             witnessed: None,
             ambiguous: false,
+            partial: false,
+            streets: Vec::new(),
         }
     }
 
@@ -69,26 +68,265 @@ impl AddressVariant {
         }
         let mut confirmed = hits.into_iter().filter(|hit| self.confirms(hit));
         let mut first = confirmed.next()?;
-        if self.witnessed.is_some_and(|id| id != first.record_id)
-            || confirmed.any(|hit| hit.record_id != first.record_id)
+        let address = written_address(&first);
+        if self
+            .witnessed
+            .as_ref()
+            .is_some_and(|seen| !seen.same(&address))
+            || confirmed.any(|hit| !written_address(&hit).same(&address))
         {
             return None;
         }
         first.confidence = None;
+        let matched = &mut first.matched;
+        matched.housenumber.get_or_insert(PartMatch::Matched);
+        matched.street.get_or_insert(PartMatch::Matched);
+        matched.locality.get_or_insert(PartMatch::Matched);
+        if self.partial {
+            first.matched.housenumber = Some(PartMatch::Partial);
+        }
         Some(first)
     }
 
+    /// Whether a record holds the whole written number on the written
+    /// street, even when more than one does.
+    pub(super) fn holds_written(&self, hits: &[TextSearchHit]) -> bool {
+        !self.partial && (self.ambiguous || hits.iter().any(|hit| self.confirms(hit)))
+    }
+
+    /// The text before the number, where the deepest area the query names
+    /// ends.
+    pub(super) fn area_text(&self) -> &str {
+        self.prefix.trim_end()
+    }
+
+    /// Whether the query names `hit` last before the number.
+    pub(super) fn names_last(&self, hit: &TextSearchHit) -> bool {
+        written_street(&self.prefix, &hit.record.name)
+    }
+
+    /// Whether `hit` lies on the written street of the written town.
+    pub(super) fn on_written_street(&self, hit: &TextSearchHit) -> bool {
+        hit.record.layer == Layer::Address.as_str()
+            && hit
+                .record
+                .address
+                .street
+                .as_deref()
+                .is_some_and(|street| written_street(&self.prefix, street))
+            && self.writes_town(hit)
+    }
+
+    /// The written number as the index holds numbers.
+    pub(super) fn number(&self) -> &str {
+        &self.number
+    }
+
+    /// The first group of the written number.
+    pub(super) fn written_lead(&self) -> Option<u64> {
+        lead(&self.number)
+    }
+
+    /// How far the stored number `stored` is from the written one: the
+    /// blocks first, then the houses in a block.
+    pub(super) fn number_distance(&self, stored: &str) -> (u64, u64) {
+        let groups = |number: &str| {
+            search_key(number)
+                .unwrap_or_default()
+                .split(' ')
+                .map(|group| group.parse::<u64>().unwrap_or(u64::MAX / 2))
+                .collect::<Vec<_>>()
+        };
+        let (written, stored) = (groups(&self.number), groups(stored));
+        let at = |groups: &[u64], index: usize| groups.get(index).copied().unwrap_or(0);
+        (
+            at(&written, 0).abs_diff(at(&stored, 0)),
+            at(&written, 1).abs_diff(at(&stored, 1)),
+        )
+    }
+
+    /// The first of `hits` that lies on the written street of the written
+    /// town, preferring one of the written block, to stand for a number no
+    /// record holds.
+    pub(super) fn on_street(&self, hits: &[TextSearchHit]) -> Option<TextSearchHit> {
+        let block = self.number.split(' ').next()?;
+        let on_street = hits.iter().filter(|hit| {
+            hit.record.layer == Layer::Address.as_str()
+                && !hit.fallback
+                && hit.record.point.is_some_and(|point| {
+                    matches!(
+                        point.precision,
+                        PointPrecision::Point | PointPrecision::Centroid
+                    )
+                })
+                && hit
+                    .record
+                    .address
+                    .street
+                    .as_deref()
+                    .is_some_and(|street| written_street(&self.prefix, street))
+                && self.writes_town(hit)
+        });
+        let in_block = |hit: &&TextSearchHit| {
+            hit.record
+                .address
+                .housenumber
+                .as_deref()
+                .and_then(search_key)
+                .is_some_and(|number| number.split(' ').next() == Some(block))
+        };
+        let mut hit = on_street
+            .clone()
+            .find(in_block)
+            .or_else(|| on_street.clone().next())?
+            .clone();
+        hit.confidence = None;
+        hit.matched.housenumber = Some(match in_block(&&hit) {
+            true => PartMatch::Partial,
+            false => PartMatch::Unmatched,
+        });
+        Some(hit)
+    }
+
+    /// This reading with its street spelled as registers hold it: the
+    /// longest end of the text before the number that `stored` counts, in
+    /// each of its spellings, the most stored first. None when the text is
+    /// unspaced and no end of it is a stored street, with or without a field
+    /// marker, so no record can confirm this reading.
+    pub(super) fn into_stored(self, stored: impl Fn(&str) -> u64) -> Vec<Self> {
+        if !self.prefix.chars().any(crate::parse::lattice::is_unspaced) {
+            return vec![self];
+        }
+        let keys = area_ends(&self.prefix)
+            .into_iter()
+            .filter_map(|prefix| search_key(prefix).map(|key| key.replace(' ', "")))
+            .collect::<Vec<_>>();
+        for (index, key) in keys.iter().enumerate() {
+            if let Some(found) = self.stored_at(key, index > 0, &stored) {
+                return found;
+            }
+        }
+        Vec::new()
+    }
+
+    fn stored_at(
+        &self,
+        key: &str,
+        rewrite: bool,
+        stored: &impl Fn(&str) -> u64,
+    ) -> Option<Vec<Self>> {
+        for (at, _) in key.char_indices() {
+            let end = &key[at..];
+            if end.chars().count() < 2 {
+                break;
+            }
+            let forms = [end.to_owned(), format!("字{end}"), format!("大字{end}")]
+                .into_iter()
+                .map(|text| (stored(&text), text))
+                .filter(|(count, _)| *count > 0)
+                .collect::<Vec<_>>();
+            let held = forms
+                .iter()
+                .map(|(_, text)| text.clone())
+                .collect::<Vec<_>>();
+            let written = forms.into_iter().max_by_key(|(count, _)| *count);
+            let mut spellings = numbered_area::respellings(end)
+                .into_iter()
+                .map(|spelling| (stored(&spelling), spelling, true))
+                .filter(|(count, _, _)| *count > 0)
+                .chain(written.map(|(count, text)| (count, text, false)))
+                .collect::<Vec<_>>();
+            if spellings.is_empty() {
+                continue;
+            }
+            spellings.sort_by_key(|(count, _, _)| std::cmp::Reverse(*count));
+            let mut all = held;
+            all.extend(
+                spellings
+                    .iter()
+                    .filter(|(_, _, respelt)| *respelt)
+                    .map(|(_, spelling, _)| spelling.clone()),
+            );
+            return Some(
+                spellings
+                    .into_iter()
+                    .map(|(_, spelling, respelt)| Self {
+                        query: match respelt || rewrite {
+                            true => {
+                                format!("{}{spelling}{}", &key[..at], self.number.replace(' ', "-"))
+                            }
+                            false => self.query.clone(),
+                        },
+                        streets: all.clone(),
+                        ..self.clone()
+                    })
+                    .collect(),
+            );
+        }
+        None
+    }
+
     pub(super) fn could_add_witness(&self, hit: &TextSearchHit) -> bool {
-        !self.ambiguous && self.witnessed != Some(hit.record_id) && self.matches_written(hit)
+        !self.ambiguous
+            && !self
+                .witnessed
+                .as_ref()
+                .is_some_and(|seen| seen.same(&written_address(hit)))
+            && self.matches_written(hit)
     }
 
     pub(super) fn add_witness(&mut self, hit: &TextSearchHit) {
         if self.confirms(hit) {
-            self.ambiguous = self.witnessed.replace(hit.record_id).is_some();
+            self.ambiguous = self.witnessed.replace(written_address(hit)).is_some();
         }
     }
 
     fn confirms(&self, hit: &TextSearchHit) -> bool {
+        self.matches_written(hit)
+            && (self.reads_right(hit)
+                || (!self.french
+                    && hit.features.country == crate::parse::lattice::CountryCode::parse("JP")
+                    && self.writes_town(hit)))
+    }
+
+    /// The text before the street ends in the record's town, or in the end
+    /// of it ("早良区" for 福岡市早良区, "奥出雲町" for 仁多郡奥出雲町), with or
+    /// without its kind ("延岡" for 延岡市): the query names the place
+    /// itself, however its words were labelled.
+    fn writes_town(&self, hit: &TextSearchHit) -> bool {
+        let address = &hit.record.address;
+        let (Some(street), Some(town)) = (
+            address.street.as_deref().and_then(compact),
+            address.locality.as_deref().and_then(compact),
+        ) else {
+            return false;
+        };
+        let Some(before) = area_ends(&self.prefix).into_iter().find_map(|prefix| {
+            compact(prefix)?
+                .strip_suffix(street.as_str())
+                .map(str::to_owned)
+        }) else {
+            return false;
+        };
+        let before = before.as_str();
+        if before.is_empty() {
+            return true;
+        }
+        let ends = town
+            .char_indices()
+            .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
+            .map(|(at, _)| &town[at..]);
+        ends_with_place(before, town.as_str())
+            || (before.chars().count() >= 2 && town.ends_with(before))
+            || ends.into_iter().any(|end| {
+                let stem = end.strip_suffix(['市', '区', '町', '村']).unwrap_or(end);
+                [end, stem]
+                    .into_iter()
+                    .any(|name| name.chars().count() >= 2 && ends_with_place(before, name))
+            })
+    }
+
+    fn reads_right(&self, hit: &TextSearchHit) -> bool {
         let matched = hit.matched;
         let scope = [matched.locality, matched.region, matched.postcode];
         matched.housenumber == Some(PartMatch::Matched)
@@ -104,7 +342,6 @@ impl AddressVariant {
             .into_iter()
             .flatten()
             .all(|part| part == PartMatch::Matched)
-            && self.matches_written(hit)
     }
 
     fn matches_written(&self, hit: &TextSearchHit) -> bool {
@@ -121,23 +358,22 @@ impl AddressVariant {
                 .address
                 .housenumber
                 .as_deref()
-                .is_some_and(|stored| match &self.position {
-                    Position::Final { prefix } => {
-                        same_number(stored, &self.number)
-                            && hit
-                                .record
-                                .address
-                                .street
-                                .as_deref()
-                                .is_some_and(|street| written_street(prefix, street))
-                    }
-                    Position::FrenchLeading => {
-                        hit.features.country == crate::parse::lattice::CountryCode::parse("FR")
+                .is_some_and(|stored| {
+                    if self.french {
+                        return hit.features.country
+                            == crate::parse::lattice::CountryCode::parse("FR")
                             && stored
                                 .split_whitespace()
                                 .collect::<String>()
-                                .eq_ignore_ascii_case(&self.number)
+                                .eq_ignore_ascii_case(&self.number);
                     }
+                    same_number(stored, &self.number)
+                        && hit
+                            .record
+                            .address
+                            .street
+                            .as_deref()
+                            .is_some_and(|street| written_street(&self.prefix, street))
                 })
     }
 }
@@ -174,14 +410,366 @@ pub(super) fn french_variant(
     Some(AddressVariant {
         query: format!("{number}{}", &captures[3]),
         number,
-        position: Position::FrenchLeading,
+        prefix: String::new(),
+        french: true,
         witnessed: None,
         ambiguous: false,
+        partial: false,
+        streets: Vec::new(),
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum NumberMatch {
+    None,
+    Far,
+    Near,
+    Base,
+    Whole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct WrittenMatch {
+    pub(super) town: bool,
+    pub(super) street: bool,
+    pub(super) small_area: bool,
+    pub(super) number: NumberMatch,
+}
+
+impl WrittenMatch {
+    const NONE: Self = Self {
+        town: false,
+        street: false,
+        small_area: false,
+        number: NumberMatch::None,
+    };
+
+    pub(super) const AREA: Self = Self {
+        town: true,
+        street: true,
+        ..Self::NONE
+    };
+
+    pub(super) fn on_street(self) -> bool {
+        self.town && self.street
+    }
+
+    pub(super) fn below_area(self) -> bool {
+        self.number <= NumberMatch::Far
+    }
+}
+
+pub(super) fn written_match(
+    query: &str,
+    readings: &[AddressVariant],
+    hit: &TextSearchHit,
+) -> WrittenMatch {
+    if hit.record.layer != Layer::Address.as_str() || hit.fallback {
+        return WrittenMatch::NONE;
+    }
+    let written = compact(query).unwrap_or_default();
+    readings
+        .iter()
+        .filter(|reading| !reading.partial)
+        .map(|reading| reading.written_match(&written, hit))
+        .max()
+        .unwrap_or(WrittenMatch::NONE)
+}
+
+impl AddressVariant {
+    fn written_match(&self, written: &str, hit: &TextSearchHit) -> WrittenMatch {
+        let address = &hit.record.address;
+        let street = [&address.street, &address.place]
+            .into_iter()
+            .flatten()
+            .chain(&address.areas)
+            .find(|name| written_street(&self.prefix, name));
+        let town = match (address.locality.as_deref(), street) {
+            (None, street) => street.is_some(),
+            (Some(town), Some(street)) => self.town_before(street, town),
+            (Some(town), None) => names_town(&self.prefix, town),
+        };
+        let number = match (street, address.housenumber.as_deref()) {
+            (Some(_), Some(stored)) if same_number(stored, &self.number) => NumberMatch::Whole,
+            (Some(_), Some(stored)) if self.number_distance(stored).0 == 0 => NumberMatch::Base,
+            (Some(_), Some(stored)) if self.number_distance(stored).0 <= super::NEAR_NUMBERS => {
+                NumberMatch::Near
+            }
+            (Some(_), Some(_)) => NumberMatch::Far,
+            _ => NumberMatch::None,
+        };
+        let deeper = street
+            .and_then(|street| compact(street))
+            .and_then(|street| {
+                written
+                    .find(&street)
+                    .map(|at| &written[at + street.len()..])
+            })
+            .unwrap_or_default();
+        let small_area = address.areas.iter().any(|area| {
+            compact(area).is_some_and(|area| !area.is_empty() && deeper.contains(&area))
+        });
+        WrittenMatch {
+            town,
+            street: street.is_some(),
+            small_area,
+            number,
+        }
+    }
+
+    fn town_before(&self, street: &str, town: &str) -> bool {
+        let Some(street) = compact(street) else {
+            return false;
+        };
+        area_ends(&self.prefix).into_iter().any(|prefix| {
+            compact(prefix)
+                .and_then(|prefix| prefix.strip_suffix(street.as_str()).map(str::to_owned))
+                .is_some_and(|before| before.is_empty() || names_town(&before, town))
+        })
+    }
+}
+
+pub(super) fn place_texts(text: &str) -> Vec<&str> {
+    let text = text.trim_end();
+    let mut cuts = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .filter(|at| {
+            *at > 0
+                && PLACE_MARKERS
+                    .lines()
+                    .filter_map(|line| line.strip_prefix('-'))
+                    .any(|marker| text[..*at].ends_with(marker))
+        })
+        .collect::<Vec<_>>();
+    cuts.insert(0, 0);
+    cuts.push(text.len());
+    let mut texts = cuts[1..cuts.len() - 1]
+        .iter()
+        .rev()
+        .map(|at| &text[..*at])
+        .collect::<Vec<_>>();
+    texts.push(text);
+    texts.extend(cuts.windows(2).map(|pair| &text[pair[0]..pair[1]]));
+    texts.retain(|part| part.chars().count() >= 2);
+    let mut seen = Vec::<&str>::new();
+    texts.retain(|part| {
+        let fresh = !seen.contains(part);
+        seen.push(part);
+        fresh
+    });
+    texts
+}
+
+pub(super) fn ends_in_town(text: &str, town: &str) -> bool {
+    let (Some(text), Some(town)) = (compact(text), compact(town)) else {
+        return false;
+    };
+    town.char_indices()
+        .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
+        .map(|(at, _)| &town[at..])
+        .any(|end| end.chars().count() >= 2 && text.ends_with(end))
+}
+
+pub(super) fn names_town(text: &str, town: &str) -> bool {
+    let (Some(text), Some(town)) = (compact(text), compact(town)) else {
+        return false;
+    };
+    town.char_indices()
+        .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
+        .map(|(at, _)| &town[at..])
+        .any(|end| end.chars().count() >= 2 && text.contains(end))
+}
+
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    let pattern = |role| {
+        markers()
+            .filter(|(position, _)| *position == role || *position == "both")
+            .map(|(_, marker)| regex::escape(marker))
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+    let separators = pattern("separator");
+    let endings = pattern("terminal");
+    Regex::new(&format!(
+        r"{DIGITS}(?:\s*(?:{separators}|{DASH}|[ー−])\s*{DIGITS}){{0,3}}(?:\s*(?:{endings}))?"
+    ))
+    .expect("valid number marker lexicon")
+});
+static SUBDIVISION: LazyLock<Regex> = LazyLock::new(|| {
+    let markers = SUBDIVISIONS
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join("|");
+    Regex::new(&format!(r"(?:第?{DIGITS})?(?:{markers})\z")).expect("valid subdivision markers")
+});
+static SUBDIVISION_START: LazyLock<Regex> = LazyLock::new(|| {
+    let markers = SUBDIVISIONS
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join("|");
+    Regex::new(&format!(r"\A(?:{markers})")).expect("valid subdivision markers")
+});
+static FIELD_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"大?字").expect("valid field name marker"));
+const MAX_VARIANTS: usize = 8;
+
+/// The other ways the address `query` may be written in a register.
+///
+/// Its house number is the first number that follows a name and is no
+/// numbered area ("3丁目"); what comes after it (a building, a room) is
+/// left out. The number's markers are read away ("30番3号" is 30-3). A
+/// bare leading number after the name is also read as a numbered area
+/// ("千代田3-30-3" is 千代田3丁目 30-3). Numbered areas are spelled in digits
+/// and in numerals, and a field name ("字荒下鼻", or all after "大字高井"
+/// in "大字高井字神田") is also left out, with its markers. Last
+/// come the readings without the number's last group, for a register that
+/// holds the lot ("1151") and not its branch ("1151-1").
+pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
+    let mut variants = Vec::<AddressVariant>::new();
+    variants.extend(alternate(query));
+    if !query.chars().any(crate::parse::lattice::is_unspaced) {
+        return variants;
+    }
+    let Some(number) = NUMBER.find_iter(query).find(|number| {
+        !numbered_area::starts_with_marker(&query[number.end()..])
+            && !SUBDIVISION_START.is_match(&query[number.end()..])
+            && query[..number.start()]
+                .trim_end()
+                .ends_with(crate::parse::lattice::is_unspaced)
+    }) else {
+        return variants;
+    };
+    let groups = number
+        .as_str()
+        .split(|c: char| !c.is_numeric())
+        .filter_map(search_key)
+        .collect::<Vec<_>>();
+    let before = query[..number.start()].trim_end();
+    let mut names = Vec::new();
+    if let Some(field) = FIELD_NAME
+        .find_iter(before)
+        .filter(|field| field.as_str() == "字")
+        .last()
+    {
+        let area = &before[..field.start()];
+        names.push(area.to_owned());
+        names.push(FIELD_NAME.replace_all(area, "").into_owned());
+    }
+    names.push(before.to_owned());
+    names.push(FIELD_NAME.replace_all(before, "").into_owned());
+    names.dedup();
+    let mut readings = Vec::<(String, &[String])>::new();
+    for name in &names {
+        let numbered = groups.len() >= 2
+            && groups[0].len() <= 2
+            && !groups[0].starts_with('0')
+            && !name.ends_with(numbered_area::first_marker());
+        if numbered {
+            let area = format!("{name}{}{}", groups[0], numbered_area::first_marker());
+            readings.push((area, &groups[1..]));
+        }
+        readings.push((name.clone(), &groups[..]));
+    }
+    let lots = readings
+        .iter()
+        .filter(|(_, groups)| groups.len() >= 2)
+        .map(|(name, groups)| (name.clone(), &groups[..groups.len() - 1]))
+        .collect::<Vec<_>>();
+    let whole = readings.len();
+    readings.extend(lots);
+    for (at, (name, groups)) in readings.into_iter().enumerate() {
+        let mut variant = AddressVariant::new(&name, groups.join(" "));
+        variant.partial = at >= whole;
+        if variants.len() < MAX_VARIANTS && !variants.iter().any(|v| v.query == variant.query) {
+            variants.push(variant);
+        }
+    }
+    variants
+}
+
+static PARCEL_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"地番|{DIGITS}\s*番地|{DIGITS}\s*番\s*{DIGITS}\s*(?P<end>号|號)?"
+    ))
+    .expect("valid parcel number pattern")
+});
+
+pub(super) fn written_as_house(query: &str) -> bool {
+    PARCEL_NUMBER
+        .captures_iter(query)
+        .any(|found| found.name("end").is_some())
+}
+
+static SMALL_AREA: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?:\A|[^大])字(?P<name>[^0-9０-９\s]+?)(?:{DIGITS}|[甲乙丙丁]|\z)"
+    ))
+    .expect("valid small area pattern")
+});
+
+pub(super) fn named_small_area(query: &str, hits: Vec<TextSearchHit>) -> Vec<TextSearchHit> {
+    let key = |text: &str| search_key(text).map(|key| key.replace(' ', ""));
+    let written = key(query).unwrap_or_default();
+    let named =
+        |hit: &TextSearchHit| {
+            hit.record.address.areas.iter().any(|area| {
+                key(area).is_some_and(|area| !area.is_empty() && written.contains(&area))
+            })
+        };
+    if hits.iter().any(named) {
+        return hits.into_iter().filter(named).collect();
+    }
+    if SMALL_AREA.is_match(query) {
+        return hits
+            .into_iter()
+            .filter(|hit| hit.record.address.areas.is_empty())
+            .collect();
+    }
+    hits
+}
+
+/// How far apart two records of one written address may lie and still be
+/// one place held by two sources.
+const SAME_ADDRESS_M: f64 = 100.0;
+
+#[derive(Clone)]
+struct WrittenAddress {
+    text: String,
+    point: Option<[f64; 2]>,
+}
+
+impl WrittenAddress {
+    fn same(&self, other: &Self) -> bool {
+        self.text == other.text
+            && match (self.point, other.point) {
+                (Some([lon, lat]), Some([other_lon, other_lat])) => {
+                    crate::util::geo::haversine_m(lon, lat, other_lon, other_lat) <= SAME_ADDRESS_M
+                }
+                _ => true,
+            }
+    }
+}
+
+/// One written address, whichever source's record holds it.
+fn written_address(hit: &TextSearchHit) -> WrittenAddress {
+    let address = &hit.record.address;
+    WrittenAddress {
+        text: [&address.housenumber, &address.street, &address.locality]
+            .into_iter()
+            .map(|part| part.as_deref().and_then(search_key).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("|"),
+        point: hit.record.point.map(|point| [point.lon, point.lat]),
+    }
+}
+
 pub(super) fn address_variant(query: &str) -> Option<AddressVariant> {
-    let area = numbered_area::alternate(query);
+    let area = compact_numbered_area(query);
     let written = area.as_deref().unwrap_or(query);
     alternate(written).or_else(|| {
         let area = area?;
@@ -193,6 +781,34 @@ pub(super) fn address_variant(query: &str) -> Option<AddressVariant> {
         Some(AddressVariant::new(prefix, search_key(suffix.as_str())?))
     })
 }
+
+fn compact_numbered_area(query: &str) -> Option<String> {
+    let query = query.trim_end();
+    let normalized = numbered_area::in_digits(query);
+    if normalized != query {
+        return Some(normalized);
+    }
+    let parts = COMPACT_NUMBER.captures(query)?;
+    let number = parts.get(0)?;
+    let prefix = &query[..number.start()];
+    if !prefix.ends_with(crate::parse::lattice::is_unspaced) || parts[1].starts_with(['0', '０']) {
+        return None;
+    }
+    Some(format!(
+        "{prefix}{}{}{}-{}",
+        &parts[1],
+        numbered_area::first_marker(),
+        &parts[2],
+        &parts[3]
+    ))
+}
+
+static COMPACT_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([0-9０-９]{1,2})[-－‐‑–]([0-9０-９]{1,8})[-－‐‑–]([0-9０-９]{1,8})\z").unwrap()
+});
+
+static COMPOUND_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"{DIGITS}(?:{DASH}{DIGITS}){{1,3}}\z")).unwrap());
 
 fn alternate(query: &str) -> Option<AddressVariant> {
     if !markers().any(|(_, marker)| query.contains(marker)) {
@@ -227,32 +843,85 @@ fn ends_with_number_continuation(text: &str) -> bool {
     text.ends_with(|character: char| character.is_numeric() || "-‐‑–－/／".contains(character))
 }
 
-static COMPOUND_END: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"{DIGITS}(?:{DASH}{DIGITS}){{1,3}}\z")).unwrap());
+/// The first group of a house number ("12" of "12-3").
+pub(super) fn lead(number: &str) -> Option<u64> {
+    search_key(number)?.split(' ').next()?.parse().ok()
+}
 
-fn written_street(prefix: &str, street: &str) -> bool {
-    let compact = |text: &str| search_key(text).map(|key| key.replace(' ', ""));
-    compact(street)
-        .is_some_and(|street| compact(prefix).is_some_and(|prefix| prefix.ends_with(&street)))
+/// Whether `text` ends in the place `name`, written whole: nothing comes
+/// before it, or the name of a larger place that ends in its marker ("県").
+fn ends_with_place(text: &str, name: &str) -> bool {
+    text.strip_suffix(name).is_some_and(|before| {
+        before.is_empty()
+            || PLACE_MARKERS
+                .lines()
+                .filter_map(|line| line.strip_prefix('-'))
+                .any(|marker| before.ends_with(marker))
+    })
+}
+
+/// `text` as one key: field markers dropped, numbered areas in digits and
+/// the small ケ written as ケ, so "字野辺三丁目" and "野辺3丁目", and
+/// "龍ヶ崎市" and "龍ケ崎市", compare equal.
+fn compact(text: &str) -> Option<String> {
+    search_key(&FIELD_NAME.replace_all(&numbered_area::in_digits(text), "")).map(|key| {
+        key.chars()
+            .filter(|character| *character != ' ')
+            .map(|character| match character {
+                'ヶ' => 'ケ',
+                other => other,
+            })
+            .collect()
+    })
+}
+
+pub(super) fn written_street(prefix: &str, street: &str) -> bool {
+    compact(street).is_some_and(|street| {
+        area_ends(prefix)
+            .iter()
+            .any(|prefix| compact(prefix).is_some_and(|prefix| prefix.ends_with(&street)))
+    })
+}
+
+/// `text` as written, and without a subdivision at its end ("養老甲" is
+/// also 養老), when something is left before it.
+fn area_ends(text: &str) -> Vec<&str> {
+    let text = text.trim_end();
+    let mut ends = vec![text];
+    if let Some(found) = SUBDIVISION.find(text)
+        && found.start() > 0
+    {
+        ends.push(&text[..found.start()]);
+    }
+    ends
 }
 
 fn same_number(stored: &str, reading: &str) -> bool {
     STORED_NUMBER.is_match(stored) && search_key(stored).as_deref() == Some(reading)
 }
 
+/// Whether another way of writing the query is worth a search: no answer
+/// yet is an address whose house number, street and town all agree.
 pub(super) fn allows_retry<'a>(
     layer: Option<&str>,
     hits: impl Iterator<Item = &'a TextSearchHit>,
 ) -> bool {
     layer.is_none_or(|layer| layer == Layer::Address.as_str())
-        && !hits
-            .into_iter()
-            .any(|hit| !hit.fallback && hit.matched.locality != Some(PartMatch::Unmatched))
+        && !hits.into_iter().any(|hit| {
+            !hit.fallback
+                && hit.matched.housenumber == Some(PartMatch::Matched)
+                && hit.matched.street == Some(PartMatch::Matched)
+                && ![hit.matched.locality, hit.matched.region, hit.matched.unit]
+                    .contains(&Some(PartMatch::Unmatched))
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{alternate, french_variant, same_number, written_street};
+    use super::{
+        alternate, ends_in_town, french_variant, place_texts, same_number, written_as_house,
+        written_street,
+    };
 
     #[test]
     fn french_retry_joins_only_a_leading_detached_house_suffix() {
@@ -305,5 +974,48 @@ mod tests {
     fn corroboration_keeps_the_written_street() {
         assert!(written_street("東京都品川区東大井5丁目", "東大井５丁目"));
         assert!(!written_street("北海道帯広市東９条南１２丁目", "９条"));
+    }
+
+    #[test]
+    fn tells_a_house_number_from_a_parcel_number() {
+        for query in ["安中町９丁目１番１２号", "竹田新町1番14号"] {
+            assert!(written_as_house(query), "{query}");
+        }
+        for query in [
+            "大阪府高槻市大蔵司２丁目１６９番１３２",
+            "上弁財町２８２４番１",
+            "箱田町1142番地1",
+            "山梨県甲府市武田３丁目４１５番",
+            "千代田3-30-3",
+            "高知県佐川町乙2166",
+            "Queen Street 12",
+        ] {
+            assert!(!written_as_house(query), "{query}");
+        }
+    }
+
+    #[test]
+    fn cuts_a_text_at_its_stated_places() {
+        assert_eq!(
+            place_texts("高知県佐川町乙"),
+            ["高知県佐川町", "高知県", "高知県佐川町乙", "佐川町", "乙"]
+                .into_iter()
+                .filter(|text| text.chars().count() >= 2)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            place_texts("石川県宝達志水町"),
+            ["石川県", "石川県宝達志水町", "宝達志水町"]
+        );
+    }
+
+    #[test]
+    fn a_town_ends_the_stated_text() {
+        assert!(ends_in_town("高知県佐川町", "佐川町"));
+        assert!(ends_in_town("高知県佐川町", "高岡郡佐川町"));
+        assert!(ends_in_town("宮城県仙台市", "仙台市"));
+        assert!(!ends_in_town("福岡県", "福岡"));
+        assert!(!ends_in_town("福岡県春日市桜ケ丘", "春日市"));
+        assert!(!ends_in_town("石川県宝達志水町", "町"));
     }
 }

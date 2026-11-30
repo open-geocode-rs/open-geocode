@@ -1153,6 +1153,17 @@ fn serialize_alt_names<S: SerializeStruct>(
 
 pub const OSM_DATASET: &str = "osm";
 
+/// What an imported data set states of itself beside its rows: the licence
+/// its records are served under, and whether its numbers are land parcel
+/// numbers (地番) rather than house numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence: Option<crate::licences::Licence>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parcels: bool,
+}
+
 impl SourceProvenance {
     pub fn imported(dataset: impl Into<String>, row: i64) -> Self {
         Self {

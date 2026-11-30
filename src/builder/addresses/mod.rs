@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{Error, Result},
     record::{
-        AddressComponents, AddressRecord, LocationPrecision, SourceProvenance, point_geometry,
+        AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, SourceProvenance,
+        point_geometry,
     },
 };
 
@@ -48,6 +49,8 @@ pub struct AddressFile {
     /// against that area's boundary: see [`SAMPLE_ROWS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<DatasetMeta>,
 }
 
 pub const SAMPLE_ROWS: usize = 1_000;
@@ -148,6 +151,8 @@ pub struct ImportReport {
     pub rejected: BTreeMap<String, u64>,
     pub duplicates: u64,
     pub disputes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parcels: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,6 +176,7 @@ struct Properties {
     district: Option<String>,
     region: Option<String>,
     postcode: Option<String>,
+    area: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -233,6 +239,7 @@ fn read_rows<P: Send>(
         dataset: file.dataset.clone(),
         path: file.describe(),
         bytes: file.bytes()?,
+        parcels: file.meta.as_ref().is_some_and(|meta| meta.parcels),
         ..ImportReport::default()
     };
     let (input, named) = match &file.entry {
@@ -269,8 +276,8 @@ fn read_rows<P: Send>(
                     file.path.display()
                 )));
             };
-            let [unit, city, district, region, postcode] =
-                ["unit", "city", "district", "region", "postcode"].map(column);
+            let [unit, city, district, region, postcode, area] =
+                ["unit", "city", "district", "region", "postcode", "area"].map(column);
             Box::new(reader.into_records().take(limit).map(move |record| {
                 let record = match record {
                     Ok(record) => record,
@@ -297,6 +304,7 @@ fn read_rows<P: Send>(
                         district: text(district),
                         region: text(region),
                         postcode: text(postcode),
+                        area: text(area),
                     },
                 }))))
             }))
@@ -478,7 +486,7 @@ fn address(
             place: None,
             unit: text(properties.unit),
             locality: text(properties.city).or_else(|| text(properties.district)),
-            areas: Vec::new(),
+            areas: text(properties.area).into_iter().collect(),
             region: text(properties.region),
             postcode: text(properties.postcode),
             country: None,
@@ -508,6 +516,7 @@ mod tests {
                 path,
                 entry: None,
                 area: None,
+                meta: None,
             },
             |record| {
                 records.push(record);
@@ -630,6 +639,7 @@ mod tests {
                     path: missing,
                     entry: None,
                     area: None,
+                    meta: None,
                 },
                 |_| Ok(None)
             )
@@ -654,6 +664,7 @@ mod tests {
                 path: path.clone(),
                 entry: None,
                 area: None,
+                meta: None,
             },
             |record| {
                 let number = record.address.number.parse::<usize>().expect("number");

@@ -527,6 +527,7 @@ mod tests {
                 path: csv,
                 entry: None,
                 area: None,
+                meta: None,
             }],
             rows: 15,
             variants: 2,
