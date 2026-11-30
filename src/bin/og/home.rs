@@ -45,6 +45,10 @@ impl Home {
         self.root.join("openaddresses")
     }
 
+    pub(crate) fn overture_cache_dir(&self) -> PathBuf {
+        self.root.join("overture-cache")
+    }
+
     pub(crate) fn extract_path(&self, region: &Region) -> PathBuf {
         let mut path = self.root.join("pbf");
         for part in region.id.split('/') {

@@ -1084,6 +1084,7 @@ fn record_heap_bytes(record: &Record) -> usize {
         Record::Poi(record) => {
             record.name.len()
                 + strings_heap_bytes(&record.alt_names)
+                + record.gers_aliases.capacity() * std::mem::size_of::<uuid::Uuid>()
                 + record.category.len()
                 + record.address.as_ref().map_or(0, address_heap_bytes)
                 + record.details.as_ref().map_or(0, |details| {
@@ -1225,7 +1226,7 @@ pub(super) fn encode_record(out: &mut Vec<u8>, record: &Record) {
             out.push(record.prominence.to_byte());
             out.push(record.prominence.importance);
             put_u64(out, record.wikidata.map_or(0, u64::from));
-            crate::records::put_aliases(out, &record.aliases)
+            crate::records::put_aliases(out, &record.aliases, &record.gers_aliases)
                 .expect("an alias is an OSM object the builder merged");
             put_opt_str(out, record.brand.as_ref().map(|brand| brand.name.as_str()));
             put_u64(
@@ -1327,41 +1328,50 @@ pub(super) fn decode_record(input: &mut &[u8]) -> Result<Record> {
         .ok_or(Error::Decode("unknown spilled record layer"))?;
     Ok(match layer {
         Layer::Address => return Err(Error::Decode("an address is pending as a record")),
-        Layer::Poi => Record::Poi(PoiRecord {
-            name: get_string(input)?,
-            alt_names: get_strings(input)?,
-            category: get_string(input)?,
-            address: match get_u8(input)? {
-                0 => None,
-                _ => Some(decode_address(input)?),
-            },
-            location_precision: decode_precision(input)?,
-            prominence: Prominence::from_byte(get_u8(input)?, get_u8(input)?),
-            wikidata: spilled_item(input)?,
-            aliases: crate::records::aliases_field(input)?,
-            brand: {
-                let name = get_opt_string(input)?;
-                let wikidata = spilled_item(input)?;
-                name.map(|name| Brand { name, wikidata })
-            },
-            details: PoiDetails {
-                contact: Contact::with_fax(
-                    get_opt_string(input)?,
-                    get_opt_string(input)?,
-                    get_opt_string(input)?,
-                    get_opt_string(input)?,
-                ),
-                opening_hours: get_opt_string(input)?,
-                extent: get_opt_extent(input)?,
-                access: get_entrances(input)?,
-                cuisine: (0..get_u64(input)?)
-                    .map(|_| get_string(input))
-                    .collect::<crate::error::Result<Vec<_>>>()?,
-            }
-            .kept(),
-            source: decode_source(input)?,
-            geometry: decode_geometry(input)?,
-        }),
+        Layer::Poi => {
+            let gers_aliases;
+            let record = PoiRecord {
+                name: get_string(input)?,
+                alt_names: get_strings(input)?,
+                category: get_string(input)?,
+                address: match get_u8(input)? {
+                    0 => None,
+                    _ => Some(decode_address(input)?),
+                },
+                location_precision: decode_precision(input)?,
+                prominence: Prominence::from_byte(get_u8(input)?, get_u8(input)?),
+                wikidata: spilled_item(input)?,
+                aliases: {
+                    let (osm, gers) = crate::records::aliases_field(input)?;
+                    gers_aliases = gers;
+                    osm
+                },
+                gers_aliases,
+                brand: {
+                    let name = get_opt_string(input)?;
+                    let wikidata = spilled_item(input)?;
+                    name.map(|name| Brand { name, wikidata })
+                },
+                details: PoiDetails {
+                    contact: Contact::with_fax(
+                        get_opt_string(input)?,
+                        get_opt_string(input)?,
+                        get_opt_string(input)?,
+                        get_opt_string(input)?,
+                    ),
+                    opening_hours: get_opt_string(input)?,
+                    extent: get_opt_extent(input)?,
+                    access: get_entrances(input)?,
+                    cuisine: (0..get_u64(input)?)
+                        .map(|_| get_string(input))
+                        .collect::<crate::error::Result<Vec<_>>>()?,
+                }
+                .kept(),
+                source: decode_source(input)?,
+                geometry: decode_geometry(input)?,
+            };
+            Record::Poi(record)
+        }
         Layer::Interpolation => {
             let mut fields = [None, None, None, None, None, None];
             for field in &mut fields {
@@ -1805,6 +1815,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }),
             Record::Poi(PoiRecord {
@@ -1819,6 +1830,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }),
         ];
@@ -1957,6 +1969,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         let mut outline = Vec::new();
@@ -2095,6 +2108,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             };
             let pending = PendingNamed::place(

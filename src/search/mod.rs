@@ -12913,6 +12913,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         writer
@@ -12986,6 +12987,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         for record in [
@@ -13028,6 +13030,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             })
         };
@@ -13135,6 +13138,7 @@ mod tests {
                 wikidata,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             })
         };
@@ -13158,6 +13162,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         for record in [
@@ -13194,6 +13199,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         for record in [
@@ -13255,6 +13261,7 @@ mod tests {
                 wikidata: Some(9),
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             })
         };
@@ -13344,6 +13351,7 @@ mod tests {
                     wikidata: None,
                     brand: None,
                     details: None,
+                    gers_aliases: Vec::new(),
                     aliases: Vec::new(),
                 }
                 .into(),
@@ -13373,6 +13381,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         for record in [
@@ -13914,6 +13923,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
         }
@@ -14269,6 +14279,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         let cap = AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS as i64;

@@ -158,6 +158,7 @@ fn write_pack(dir: &Path) {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into(),

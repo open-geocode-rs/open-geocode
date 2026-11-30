@@ -1,8 +1,8 @@
 use std::{
     collections::BTreeMap,
-    fs::File,
-    io::{BufRead, BufReader},
-    path::Path,
+    fs::{self, File},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         LazyLock,
@@ -12,10 +12,13 @@ use std::{
 };
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{
+    builder::osm::containment,
     error::{Error, Result},
     licences,
+    parse::lattice::CountryCode,
     record::{
         AddressComponents, Brand, Contact, LocationPrecision, PoiDetails, PoiRecord,
         SourceProvenance, point_geometry,
@@ -28,7 +31,8 @@ use super::{Identity, Place, normalized_phone, normalized_website};
 const STAC: &str = "https://stac.overturemaps.org/";
 const ASSETS: &str = "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/";
 const CALENDAR: &str = "https://docs.overturemaps.org/release-calendar.json";
-pub(in crate::builder) const PUBLICATION_POLICY: u8 = 4;
+pub(in crate::builder) const PUBLICATION_POLICY: u8 = 5;
+const CACHE_VERSION: u8 = 2;
 const SHARED_PIN_MIN_ROWS: u32 = 25;
 const VERIFIED_PIN_TOLERANCE_M: f64 = 15.0;
 
@@ -36,6 +40,8 @@ const VERIFIED_PIN_TOLERANCE_M: f64 = 15.0;
 pub struct Report {
     pub release: String,
     pub candidates: u64,
+    #[serde(default)]
+    pub admitted: u64,
     pub unknown_licence: u64,
     pub closed_or_low_confidence: u64,
     pub unsupported_category: u64,
@@ -45,6 +51,10 @@ pub struct Report {
     #[serde(default)]
     pub shared_pin: u64,
     pub duplicates: u64,
+    #[serde(default)]
+    pub ambiguous_matches: u64,
+    #[serde(default)]
+    pub cached: bool,
     pub kept: u64,
 }
 
@@ -87,18 +97,29 @@ struct Asset {
     href: String,
 }
 
-pub(in crate::builder) fn latest_release() -> Result<String> {
-    let status = Command::new("duckdb")
+pub(crate) fn check_duckdb() -> Result<()> {
+    let output = Command::new("duckdb")
         .args(["-no-agent", "-version"])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()
+        .output()
         .map_err(|error| duckdb_start_error(&error))?;
-    if !status.success() {
-        return Err(Error::BadInput(format!(
-            "DuckDB version check failed ({status})"
-        )));
+    let version = String::from_utf8_lossy(&output.stdout);
+    let major = version
+        .split_whitespace()
+        .next()
+        .and_then(|version| version.strip_prefix('v'))
+        .and_then(|version| version.split('.').next())
+        .and_then(|major| major.parse::<u32>().ok());
+    if output.status.success() && major.is_some_and(|major| major >= 2) {
+        return Ok(());
     }
+    Err(Error::BadInput(
+        "--overture needs DuckDB CLI 2.0 or later on PATH".into(),
+    ))
+}
+
+pub(in crate::builder) fn latest_release() -> Result<String> {
+    check_duckdb()?;
     current_release(json(&agent(), CALENDAR)?)
 }
 
@@ -250,7 +271,7 @@ fn read_places(
     sql: &str,
     scratch: &Path,
     check: &impl Fn() -> Result<()>,
-    mut row: impl FnMut(RawPlace) -> Result<()>,
+    mut row: impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     let mut child = Command::new("duckdb")
         .args(["-batch", "-bail", "-no-init", "-jsonlines", "-c", sql])
@@ -273,7 +294,7 @@ fn read_places(
             loop {
                 check()?;
                 match received.recv_timeout(Duration::from_millis(200)) {
-                    Ok(line) => row(serde_json::from_str(&line?)?)?,
+                    Ok(line) => row(&line?)?,
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
@@ -296,10 +317,172 @@ fn read_places(
     })
 }
 
+fn cutline_polygons(json: &Value) -> Option<Vec<&Value>> {
+    fn geometry_polygons<'a>(geometry: &'a Value, polygons: &mut Vec<&'a Value>) -> Option<()> {
+        let coordinates = geometry.get("coordinates")?;
+        match geometry.get("type")?.as_str()? {
+            "Polygon" => polygons.push(coordinates),
+            "MultiPolygon" => polygons.extend(coordinates.as_array()?),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    let mut polygons = Vec::new();
+    match json.get("type")?.as_str()? {
+        "FeatureCollection" => {
+            for feature in json.get("features")?.as_array()? {
+                geometry_polygons(feature.get("geometry")?, &mut polygons)?;
+            }
+        }
+        "Feature" => geometry_polygons(json.get("geometry")?, &mut polygons)?,
+        _ => geometry_polygons(json, &mut polygons)?,
+    }
+    Some(polygons)
+}
+
+fn encode_cutline(polygon: &Value) -> Option<([f64; 4], Vec<u8>)> {
+    let rings = polygon.as_array()?.as_slice();
+    let mut vertices = Vec::new();
+    let mut ends = Vec::new();
+    let mut bounds = [180.0_f64, 90.0_f64, -180.0_f64, -90.0_f64];
+    for ring in rings {
+        let ring = ring.as_array()?;
+        let start = vertices.len();
+        for point in ring {
+            let lon = point.get(0)?.as_f64()?;
+            let lat = point.get(1)?.as_f64()?;
+            if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+                return None;
+            }
+            bounds = [
+                bounds[0].min(lon),
+                bounds[1].min(lat),
+                bounds[2].max(lon),
+                bounds[3].max(lat),
+            ];
+            vertices.push([containment::fixed(lon), containment::fixed(lat)]);
+        }
+        if ring.len() < 4 || vertices.get(start) != vertices.last() {
+            return None;
+        }
+        ends.push(u32::try_from(vertices.len()).ok()?);
+    }
+    if ends.is_empty() {
+        return None;
+    }
+    let mut shape = Vec::new();
+    containment::encode_rings(&vertices, &ends, &mut shape);
+    Some((bounds, shape))
+}
+
+pub(in crate::builder) struct Footprint {
+    bounds: Vec<[f64; 4]>,
+    cutlines: Vec<Vec<u8>>,
+    key: u128,
+}
+
+impl Footprint {
+    pub(in crate::builder) fn load<'a>(
+        bounds: Vec<[f64; 4]>,
+        paths: impl Iterator<Item = &'a Path>,
+    ) -> Result<Self> {
+        let mut cutlines = Vec::new();
+        let mut boxes = Vec::new();
+        let mut keys = Vec::new();
+        for path in paths {
+            let bytes = fs::read(path)?;
+            keys.push(xxhash_rust::xxh3::xxh3_128(&bytes));
+            let invalid = || {
+                Error::BadInput(format!(
+                    "Overture boundary {} must contain valid GeoJSON polygons",
+                    path.display()
+                ))
+            };
+            let json: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            let polygons = cutline_polygons(&json).ok_or_else(invalid)?;
+            if polygons.is_empty() {
+                return Err(invalid());
+            }
+            for polygon in polygons {
+                let (bbox, shape) = encode_cutline(polygon).ok_or_else(invalid)?;
+                boxes.push(bbox);
+                cutlines.push(shape);
+            }
+        }
+        let mut bounds = if cutlines.is_empty() {
+            bounds
+        } else {
+            bounds
+                .iter()
+                .flat_map(|pbf| {
+                    boxes
+                        .iter()
+                        .filter(|bbox| intersects(pbf, bbox))
+                        .map(|bbox| {
+                            [
+                                pbf[0].max(bbox[0]),
+                                pbf[1].max(bbox[1]),
+                                pbf[2].min(bbox[2]),
+                                pbf[3].min(bbox[3]),
+                            ]
+                        })
+                })
+                .collect()
+        };
+        if bounds.is_empty() {
+            return Err(Error::BadInput(
+                "the Overture boundary does not overlap the OSM input".into(),
+            ));
+        }
+        bounds.sort_unstable_by(|a, b| {
+            a.iter()
+                .zip(b)
+                .find_map(|(a, b)| {
+                    let order = a.total_cmp(b);
+                    order.is_ne().then_some(order)
+                })
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        bounds.dedup();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut contents = vec![CACHE_VERSION];
+        contents.extend_from_slice(&(bounds.len() as u64).to_le_bytes());
+        for coordinate in bounds.iter().flatten() {
+            contents.extend_from_slice(&coordinate.to_le_bytes());
+        }
+        for key in keys {
+            contents.extend_from_slice(&key.to_le_bytes());
+        }
+        let key = xxhash_rust::xxh3::xxh3_128(&contents);
+        Ok(Self {
+            bounds,
+            cutlines,
+            key,
+        })
+    }
+
+    fn includes(&self, row: &RawPlace) -> bool {
+        self.cutlines.is_empty()
+            || row.lon.zip(row.lat).is_none_or(|(lon, lat)| {
+                self.cutlines
+                    .iter()
+                    .any(|shape| containment::covers(shape, lon, lat))
+            })
+    }
+
+    fn cache_path(&self, root: &Path, release: &str) -> Option<PathBuf> {
+        let worldwide = self.bounds.contains(&[-180.0, -90.0, 180.0, 90.0]);
+        (!worldwide).then(|| root.join(format!("{release}-{:032x}.jsonl.zst", self.key)))
+    }
+}
+
 pub(in crate::builder) fn import(
     release: &str,
-    bounds: &[[f64; 4]],
+    footprint: &Footprint,
     scratch: &Path,
+    cache: &Path,
     verified: &VerifiedPlaces,
     check: impl Fn() -> Result<()>,
     mut emit: impl FnMut(Place) -> Result<()>,
@@ -308,14 +491,73 @@ pub(in crate::builder) fn import(
         release: release.into(),
         ..Report::default()
     };
-    let urls = assets(release, bounds, &check)?;
+    let path = footprint.cache_path(cache, release);
+    let mut visit = |row: RawPlace, report: &mut Report| -> Result<()> {
+        if let Some(place) = row.place(&footprint.bounds, verified, report) {
+            emit(place)?;
+            report.admitted += 1;
+        }
+        Ok(())
+    };
+    if let Some(path) = &path {
+        match File::open(path) {
+            Ok(file) => {
+                let replay = || zstd::stream::read::Decoder::new(file);
+                let mut lines = match replay() {
+                    Ok(reader) => BufReader::new(reader).lines(),
+                    Err(error) => {
+                        let _ = fs::remove_file(path);
+                        return Err(error.into());
+                    }
+                };
+                for line in &mut lines {
+                    check()?;
+                    let decoded = line
+                        .map_err(Error::from)
+                        .and_then(|line| serde_json::from_str(&line).map_err(Error::from));
+                    match decoded {
+                        Ok(row) => visit(row, &mut report)?,
+                        Err(error) => {
+                            let _ = fs::remove_file(path);
+                            return Err(error);
+                        }
+                    }
+                }
+                report.cached = true;
+                return Ok(report);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let urls = assets(release, &footprint.bounds, &check)?;
+    let mut pending = path
+        .as_ref()
+        .map(|_| {
+            fs::create_dir_all(cache)?;
+            let file = tempfile::NamedTempFile::new_in(cache)?;
+            let mut encoder = zstd::stream::write::Encoder::new(file, 3)?;
+            encoder.include_checksum(true)?;
+            Ok::<_, std::io::Error>(encoder)
+        })
+        .transpose()?;
     if !urls.is_empty() {
-        read_places(&query(&urls, bounds), scratch, &check, |row| {
-            if let Some(place) = row.place(bounds, verified, &mut report) {
-                emit(place)?;
+        read_places(&query(&urls, &footprint.bounds), scratch, &check, |line| {
+            let row = serde_json::from_str(line)?;
+            if footprint.includes(&row) {
+                if let Some(encoder) = &mut pending {
+                    writeln!(encoder, "{line}")?;
+                }
+                visit(row, &mut report)?;
             }
             Ok(())
         })?;
+    }
+    if let Some((encoder, path)) = pending.zip(path) {
+        let file = encoder.finish()?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
     }
     Ok(report)
 }
@@ -526,14 +768,12 @@ impl RawAddress {
     }
 
     fn components(self) -> Option<AddressComponents> {
-        let country = self
-            .country
-            .filter(|code| matches!(code.as_str(), "US" | "CA" | "GB" | "AU" | "NZ"))?;
+        let country = CountryCode::parse(self.country.as_deref()?)?;
         let freeform = self.freeform?;
         let (number, street) = freeform.trim().split_once(char::is_whitespace)?;
         let street = street.trim();
         if !number.bytes().all(|b| b.is_ascii_digit())
-            || street.is_empty()
+            || !street.starts_with(char::is_alphabetic)
             || street.contains([',', '#', '/'])
         {
             return None;
@@ -547,7 +787,7 @@ impl RawAddress {
             areas: Vec::new(),
             region: self.region,
             postcode: self.postcode,
-            country: Some(country),
+            country: Some(country.to_string()),
             block_number_len: None,
         })
     }
@@ -680,6 +920,7 @@ impl RawPlace {
                     Contact::stated(self.phone, self.website, self.email),
                     None,
                 ),
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             },
         })
@@ -743,7 +984,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::{
-        builder::osm::resolve_pois,
+        builder::osm::overture_matches,
         pack::{
             Reader, Writer,
             ids::{self, Catalogue},
@@ -797,6 +1038,100 @@ mod tests {
                 evidence: "https://example.org/locations/north-star".into(),
             },
         )]))
+    }
+
+    #[test]
+    fn cutline_keeps_edges_excludes_holes_and_keys_the_cache() {
+        let temp = TempDir::new("overture-cutline");
+        let path = temp.join("cutline.geojson");
+        let outer = json!([
+            [-122.5, 47.5],
+            [-122.1, 47.5],
+            [-122.1, 47.8],
+            [-122.5, 47.8],
+            [-122.5, 47.5]
+        ]);
+        let hole = json!([
+            [-122.35, 47.55],
+            [-122.3, 47.55],
+            [-122.3, 47.65],
+            [-122.35, 47.65],
+            [-122.35, 47.55]
+        ]);
+        std::fs::write(
+            &path,
+            json!({"type": "Polygon", "coordinates": [outer, hole]}).to_string(),
+        )
+        .unwrap();
+        let polygon = Footprint::load(BOUNDS.to_vec(), std::iter::once(path.as_path())).unwrap();
+        let rectangle = Footprint::load(BOUNDS.to_vec(), std::iter::empty()).unwrap();
+        let row: RawPlace = serde_json::from_value(feature()).unwrap();
+        assert!(rectangle.includes(&row));
+        assert!(!polygon.includes(&row));
+        let mut row = row;
+        row.lon = Some(-122.5);
+        assert!(polygon.includes(&row));
+        assert_ne!(polygon.key, rectangle.key);
+        assert_eq!(polygon.bounds, [[-122.5, 47.5, -122.1, 47.8]]);
+    }
+
+    #[test]
+    fn a_cutline_can_span_all_longitudes() {
+        let temp = TempDir::new("overture-polar-cutline");
+        let path = temp.join("cutline.geojson");
+        std::fs::write(&path, json!({
+            "type": "Polygon",
+            "coordinates": [[[-180.0, -90.0], [180.0, -90.0], [180.0, -60.0], [-180.0, -60.0], [-180.0, -90.0]]]
+        }).to_string()).unwrap();
+        let footprint = Footprint::load(
+            vec![[-180.0, -90.0, 180.0, -60.0]],
+            std::iter::once(path.as_path()),
+        )
+        .unwrap();
+        for lon in [-170.0, 0.0, 170.0] {
+            let mut row: RawPlace = serde_json::from_value(feature()).unwrap();
+            row.lon = Some(lon);
+            row.lat = Some(-75.0);
+            assert!(footprint.includes(&row));
+        }
+    }
+
+    #[test]
+    fn reuse_replays_quality_policy_and_discards_a_corrupt_cache() {
+        let temp = TempDir::new("overture-cache");
+        let footprint = Footprint::load(BOUNDS.to_vec(), std::iter::empty()).unwrap();
+        let root = temp.join("cache");
+        let release = "2026-11-18.0";
+        let path = footprint.cache_path(&root, release).unwrap();
+        fs::create_dir(&root).unwrap();
+        let mut writer = zstd::Encoder::new(File::create(&path).unwrap(), 1).unwrap();
+        writeln!(writer, "{}", feature()).unwrap();
+        writer.finish().unwrap();
+        let run = |verification: &VerifiedPlaces, places: &mut Vec<Place>| {
+            import(
+                release,
+                &footprint,
+                &root,
+                &root,
+                verification,
+                || Ok(()),
+                |place| {
+                    places.push(place);
+                    Ok(())
+                },
+            )
+        };
+        let mut places = Vec::new();
+        let rejected = run(&VerifiedPlaces::default(), &mut places).unwrap();
+        assert!(rejected.cached);
+        assert_eq!(rejected.admitted, 0);
+        let accepted = run(&reviewed(), &mut places).unwrap();
+        assert!(accepted.cached);
+        assert_eq!(accepted.admitted, 1);
+        assert_eq!(places.len(), 1);
+        fs::write(&path, b"broken").unwrap();
+        assert!(run(&reviewed(), &mut places).is_err());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -972,10 +1307,10 @@ mod tests {
         let mut osm = imported.clone();
         osm.record.source = SourceProvenance::osm(ObjectType::Node, 42);
         osm.record.alt_names.clear();
-        let similar = resolve_pois(vec![imported.clone(), osm.clone()]);
-        assert_eq!(similar, [osm.record.clone()]);
+        let point = [-122.32, 47.6];
+        assert!(overture_matches(&osm, &imported, point));
         osm.identity.phones.clear();
-        assert_eq!(resolve_pois(vec![imported, osm]).len(), 2);
+        assert!(!overture_matches(&osm, &imported, point));
     }
 
     #[test]
@@ -1017,13 +1352,25 @@ mod tests {
             osm.identity = leader;
             let mut imported = imported.clone();
             imported.identity = member;
-            assert_eq!(resolve_pois(vec![imported, osm.clone()]).len(), 2);
+            assert!(!overture_matches(&osm, &imported, [-122.32, 47.6]));
         }
         assert_eq!(normalized_phone("n/a"), None);
         assert_eq!(
             normalized_phone("+1 (206) 555-0111").as_deref(),
             Some("065550111")
         );
+    }
+
+    #[test]
+    fn a_number_first_address_keeps_its_components_outside_english_speaking_countries() {
+        let mut row = feature();
+        row["address"] =
+            json!({"country": "FR", "freeform": "3 BD GENERAL LECLERC", "locality": "Beausoleil"});
+        let imported = decode(row, &mut Report::default()).unwrap();
+        let address = imported.record.address.unwrap();
+        assert_eq!(address.number, "3");
+        assert_eq!(address.street.as_deref(), Some("BD GENERAL LECLERC"));
+        assert_eq!(address.country.as_deref(), Some("FR"));
     }
 
     #[test]
@@ -1037,12 +1384,9 @@ mod tests {
         let address = osm.record.address.as_mut().unwrap();
         address.street = Some("South St".into());
         address.unit = Some("1".into());
-        assert_eq!(
-            resolve_pois(vec![imported.clone(), osm.clone()]),
-            [osm.record.clone()]
-        );
+        assert!(overture_matches(&osm, &imported, [-122.32, 47.6]));
         imported.record.address.as_mut().unwrap().unit = Some("2".into());
-        assert_eq!(resolve_pois(vec![imported, osm]).len(), 2);
+        assert!(!overture_matches(&osm, &imported, [-122.32, 47.6]));
     }
 
     #[test]

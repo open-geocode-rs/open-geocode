@@ -15,7 +15,7 @@ use crate::{
     pack::{self, SCRATCH_POINTER_FILE},
 };
 
-pub const FORMAT_VERSION: u32 = 10;
+pub const FORMAT_VERSION: u32 = 11;
 const STAMP_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -101,6 +101,8 @@ pub struct Fingerprint {
     pub overture_policy: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overture_verified: Option<FileStamp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overture_boundaries: Vec<FileStamp>,
     #[serde(default)]
     pub timezones: Option<FileStamp>,
     pub imported: Vec<FileStamp>,
@@ -125,6 +127,7 @@ impl Fingerprint {
             overture: None,
             overture_policy: None,
             overture_verified: None,
+            overture_boundaries: Vec::new(),
             timezones: None,
             imported: Vec::new(),
         })
@@ -177,6 +180,9 @@ impl Fingerprint {
         }
         if self.overture_policy != now.overture_policy {
             out.push("the Overture publication policy changed".into());
+        }
+        if self.overture_boundaries != now.overture_boundaries {
+            out.push("the Overture boundaries changed".into());
         }
         match (&self.overture_verified, &now.overture_verified) {
             (Some(was), Some(is)) => was.differences(is, "Overture verification file", &mut out),

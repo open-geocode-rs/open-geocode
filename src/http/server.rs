@@ -2293,6 +2293,7 @@ pub(crate) mod router_tests {
                         wikidata: None,
                         brand: None,
                         details: None,
+                        gers_aliases: Vec::new(),
                         aliases: Vec::new(),
                     }
                     .into(),
@@ -2689,6 +2690,7 @@ pub(crate) mod router_tests {
             wikidata: None,
             brand: None,
             details,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         let stated = PoiDetails::stated(
@@ -2805,6 +2807,7 @@ pub(crate) mod router_tests {
             wikidata: None,
             brand: None,
             details,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         let records: [crate::record::Record; 5] = [
@@ -3294,6 +3297,7 @@ pub(crate) mod router_tests {
                     wikidata: None,
                     brand: None,
                     details: None,
+                    gers_aliases: Vec::new(),
                     aliases: Vec::new(),
                 }
                 .into(),
@@ -3533,6 +3537,7 @@ pub(crate) mod router_tests {
                 wikidata: None,
                 brand: None,
                 details,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into()
@@ -4130,6 +4135,7 @@ pub(crate) mod router_tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into()
@@ -4400,6 +4406,7 @@ pub(crate) mod router_tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
         let abbreviated = AddressRecord {

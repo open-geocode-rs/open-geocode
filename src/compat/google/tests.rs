@@ -200,6 +200,7 @@ fn write_pack(dir: &Path) {
                     // coffee.
                     cuisine: vec!["coffee_shop".to_string(), "french".to_string()],
                 })),
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into(),
@@ -2079,6 +2080,7 @@ fn write_us_pack(pack: &Path) {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into(),
@@ -2289,6 +2291,7 @@ fn write_landmarks(writer: &mut Writer) {
                     wikidata: None,
                     brand: None,
                     details: None,
+                    gers_aliases: Vec::new(),
                     aliases: Vec::new(),
                 }
                 .into(),

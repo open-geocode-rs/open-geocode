@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand, builder::TypedValueParser};
+use clap::{Args, Parser, Subcommand};
 use serde_json::Value;
 
 use open_geocode::{
@@ -141,6 +141,25 @@ enum Commands {
     },
 }
 
+#[derive(Debug, Args)]
+struct OvertureArgs {
+    /// Add openly licensed Overture Maps places. Needs duckdb on PATH.
+    #[arg(long)]
+    overture: bool,
+
+    /// Read reviewed Overture place locations for this release.
+    #[arg(long, value_name = "JSON", requires = "overture")]
+    overture_verified: Option<PathBuf>,
+
+    /// Clip Overture Places to this GeoJSON polygon or multipolygon. Repeat to use the union.
+    #[arg(
+        long = "overture-boundary",
+        value_name = "GEOJSON",
+        requires = "overture"
+    )]
+    overture_boundaries: Vec<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 enum PackCommand {
     /// Build a Pack from an OSM .pbf extract, from a city up to the planet.
@@ -220,14 +239,8 @@ enum PackCommand {
         #[arg(long)]
         openaddresses_non_commercial: bool,
 
-        /// Add openly licensed Overture Maps places. Needs duckdb on PATH.
-        #[arg(long)]
-        overture: bool,
-
-        /// Read reviewed Overture place locations for this release.
-        #[arg(long, value_name = "JSON", requires = "overture",
-              value_parser = clap::builder::PathBufValueParser::new().map(PathBuf::into_boxed_path))]
-        overture_verified: Option<Box<Path>>,
+        #[command(flatten)]
+        overture: Box<OvertureArgs>,
 
         /// Enrich U.S. results with TIGER address ranges and Census codes.
         #[arg(long)]
@@ -658,7 +671,6 @@ async fn main() -> Result<()> {
             openaddresses_zip,
             openaddresses_non_commercial,
             overture,
-            overture_verified,
             tiger,
             address_files,
             qrank,
@@ -673,6 +685,11 @@ async fn main() -> Result<()> {
                 openaddresses_non_commercial,
                 &address_files,
             )?;
+            let OvertureArgs {
+                overture,
+                overture_verified,
+                overture_boundaries,
+            } = *overture;
             let options = BuildOsmOptions {
                 inputs,
                 pack,
@@ -680,7 +697,9 @@ async fn main() -> Result<()> {
                 qrank,
                 timezones,
                 overture,
-                overture_verified: overture_verified.map(PathBuf::from),
+                overture_verified,
+                overture_boundaries,
+                overture_cache: None,
                 tiger,
                 memory_budget_bytes: memory_budget_mb
                     .map(|mb| usize::try_from(mb << 20))

@@ -30,6 +30,7 @@ pub enum BuildStage {
     AssembleWays,
     Boundaries,
     ImportAddresses,
+    ImportOverture,
     ContextRecords,
     Records,
     Indexes,
@@ -46,13 +47,14 @@ pub enum StageUnit {
 }
 
 impl BuildStage {
-    pub const ALL: [BuildStage; 11] = [
+    pub const ALL: [BuildStage; 12] = [
         BuildStage::Scan,
         BuildStage::BoundaryMembers,
         BuildStage::NodeJoin,
         BuildStage::AssembleWays,
         BuildStage::Boundaries,
         BuildStage::ImportAddresses,
+        BuildStage::ImportOverture,
         BuildStage::ContextRecords,
         BuildStage::Records,
         BuildStage::Indexes,
@@ -73,7 +75,7 @@ impl BuildStage {
         match self {
             Self::Scan | Self::ImportAddresses => StageUnit::Bytes,
             Self::BoundaryMembers | Self::NodeJoin | Self::AssembleWays => StageUnit::Blocks,
-            Self::ContextRecords | Self::Records => StageUnit::Records,
+            Self::ImportOverture | Self::ContextRecords | Self::Records => StageUnit::Records,
             Self::Boundaries | Self::Indexes | Self::Parser | Self::StructuredIndex => {
                 StageUnit::None
             }
@@ -88,6 +90,7 @@ impl BuildStage {
             Self::AssembleWays => "assemble ways",
             Self::Boundaries => "build admin boundaries",
             Self::ImportAddresses => "import addresses",
+            Self::ImportOverture => "import Overture Places",
             Self::ContextRecords => "write context records",
             Self::Records => "write records",
             Self::Indexes => "finish Pack indexes",

@@ -194,6 +194,7 @@ pub struct PoiRecord {
     pub brand: Option<Brand>,
     pub details: Option<Box<PoiDetails>>,
     pub aliases: Vec<(ObjectType, i64)>,
+    pub gers_aliases: Vec<uuid::Uuid>,
 }
 
 /// A chain: its name and the number of its `brand:wikidata` item. The item
@@ -1117,13 +1118,18 @@ impl Serialize for PoiRecord {
             None => state.skip_field("opening_hours")?,
         }
         serialize_access(&mut state, self.access())?;
-        if self.aliases.is_empty() {
+        if self.aliases.is_empty() && self.gers_aliases.is_empty() {
             state.skip_field("aliases")?;
         } else {
             let aliases = self
                 .aliases
                 .iter()
                 .map(|(object_type, object_id)| labels::osm_record_id(*object_type, *object_id))
+                .chain(
+                    self.gers_aliases
+                        .iter()
+                        .map(|id| format!("overture:places:{id}")),
+                )
                 .collect::<Vec<_>>();
             state.serialize_field("aliases", &aliases)?;
         }

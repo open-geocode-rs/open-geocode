@@ -43,6 +43,7 @@ pub const SECTION_STRINGS: &str = "records/strings";
 pub const RECORDS_VERSION: u32 = 15;
 const PREVIOUS_RECORDS_VERSION: u32 = 14;
 const OVERTURE_RECORDS_VERSION: u32 = 16;
+const GERS_ALIAS_RECORDS_VERSION: u32 = 17;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogueId {
@@ -294,6 +295,8 @@ pub struct WriterState {
     strings: (String, u64),
     string_ends: (String, u64),
     datasets: Vec<String>,
+    #[serde(default)]
+    has_gers_aliases: bool,
 }
 
 #[derive(Debug)]
@@ -315,6 +318,7 @@ pub struct Writer {
     body: Vec<u8>,
     run: AddressRun,
     datasets: Vec<String>,
+    has_gers_aliases: bool,
 }
 
 #[derive(Debug, Default)]
@@ -477,6 +481,7 @@ impl Writer {
             body: Vec::new(),
             run: AddressRun::default(),
             datasets: Vec::new(),
+            has_gers_aliases: false,
         })
     }
 
@@ -507,6 +512,7 @@ impl Writer {
             strings: file(&mut self.strings.bytes)?,
             string_ends: file(&mut self.strings.ends)?,
             datasets: self.datasets.clone(),
+            has_gers_aliases: self.has_gers_aliases,
         })
     }
 
@@ -561,6 +567,7 @@ impl Writer {
             body: Vec::new(),
             run: AddressRun::default(),
             datasets: state.datasets.clone(),
+            has_gers_aliases: state.has_gers_aliases,
         })
     }
 
@@ -730,7 +737,8 @@ impl Writer {
                 out.push(record.prominence.to_byte());
                 out.push(record.prominence.importance);
                 put_u64(out, record.wikidata.map_or(0, u64::from));
-                put_aliases(out, &record.aliases)?;
+                put_aliases(out, &record.aliases, &record.gers_aliases)?;
+                self.has_gers_aliases |= !record.gers_aliases.is_empty();
                 match &record.brand {
                     Some(brand) => {
                         put_u64(out, u64::from(self.strings.id(&brand.name)?) + 1);
@@ -999,7 +1007,9 @@ impl Writer {
         self.strings.bytes.flush()?;
         self.strings.ends.flush()?;
 
-        let version = if self
+        let version = if self.has_gers_aliases {
+            GERS_ALIAS_RECORDS_VERSION
+        } else if self
             .datasets
             .iter()
             .any(|name| name.starts_with(crate::licences::OVERTURE_PREFIX))
@@ -1067,7 +1077,11 @@ impl Reader {
             .get(SECTION_BLOCKS)
             .map(|section| section.version)
         {
-            Some(version @ (PREVIOUS_RECORDS_VERSION | OVERTURE_RECORDS_VERSION)) => version,
+            Some(
+                version @ (PREVIOUS_RECORDS_VERSION
+                | OVERTURE_RECORDS_VERSION
+                | GERS_ALIAS_RECORDS_VERSION),
+            ) => version,
             _ => RECORDS_VERSION,
         };
         let index = container.section(SECTION_INDEX, version)?;
@@ -1213,6 +1227,7 @@ impl Reader {
                     wikidata: poi.wikidata,
                     brand: poi.brand,
                     details: poi.details,
+                    gers_aliases: poi.gers_aliases,
                     aliases: poi.aliases,
                 })
             }
@@ -1693,10 +1708,11 @@ impl Reader {
                 get_u8(&mut fields)?;
                 get_u8(&mut fields)?;
                 item_field(&mut fields)?;
+                let (osm, gers) = aliases_field(&mut fields)?;
+                ids.extend(osm.into_iter().map(|(kind, alias)| id(kind, alias)));
                 ids.extend(
-                    aliases_field(&mut fields)?
-                        .into_iter()
-                        .map(|(kind, alias)| id(kind, alias)),
+                    gers.iter()
+                        .map(|alias| id(ObjectType::Row, crate::record::gers_object_id(alias))),
                 );
             } else if street {
                 get_u32(&mut fields)?;
@@ -2052,7 +2068,7 @@ impl Reader {
         let alt_names = self.string_list(strings, fields)?;
         let prominence = Prominence::from_byte(get_u8(fields)?, get_u8(fields)?);
         let wikidata = item_field(fields)?;
-        let aliases = aliases_field(fields)?;
+        let (aliases, gers_aliases) = aliases_field(fields)?;
         let brand = match get_u64(fields)? {
             0 => None,
             id => Some(Brand {
@@ -2110,6 +2126,7 @@ impl Reader {
             prominence,
             wikidata,
             aliases,
+            gers_aliases,
             brand,
             details: PoiDetails {
                 contact: Contact::with_fax(phone, website, email, fax),
@@ -2240,6 +2257,7 @@ struct PoiFields<'a> {
     prominence: Prominence,
     wikidata: Option<u32>,
     aliases: Vec<(ObjectType, i64)>,
+    gers_aliases: Vec<uuid::Uuid>,
     brand: Option<Brand>,
     details: Option<Box<PoiDetails>>,
     address: Option<AddressComponents>,
@@ -2415,9 +2433,14 @@ fn skip_address_body(mut body: &[u8]) -> Result<&[u8]> {
 }
 
 const ALIAS_KIND_BITS: u32 = 2;
+const GERS_ALIAS: u64 = 3;
 
-pub(crate) fn put_aliases(out: &mut Vec<u8>, aliases: &[(ObjectType, i64)]) -> Result<()> {
-    put_u64(out, aliases.len() as u64);
+pub(crate) fn put_aliases(
+    out: &mut Vec<u8>,
+    aliases: &[(ObjectType, i64)],
+    gers: &[uuid::Uuid],
+) -> Result<()> {
+    put_u64(out, (aliases.len() + gers.len()) as u64);
     for (object_type, object_id) in aliases {
         let kind = match object_type {
             ObjectType::Node => 0,
@@ -2433,28 +2456,43 @@ pub(crate) fn put_aliases(out: &mut Vec<u8>, aliases: &[(ObjectType, i64)]) -> R
             .ok_or_else(|| Error::Inconsistent(format!("alias {object_id} is out of range")))?;
         put_u64(out, number << ALIAS_KIND_BITS | kind);
     }
+    for id in gers {
+        put_u64(out, GERS_ALIAS);
+        out.extend_from_slice(id.as_bytes());
+    }
     Ok(())
 }
 
-pub(crate) fn aliases_field(fields: &mut &[u8]) -> Result<Vec<(ObjectType, i64)>> {
+type Aliases = (Vec<(ObjectType, i64)>, Vec<uuid::Uuid>);
+
+pub(crate) fn aliases_field(fields: &mut &[u8]) -> Result<Aliases> {
     let count = get_u64(fields)?;
     if count > fields.len() as u64 {
         return Err(Error::Decode("alias list is truncated"));
     }
-    (0..count)
-        .map(|_| {
-            let value = get_u64(fields)?;
-            let object_type = match value & ((1 << ALIAS_KIND_BITS) - 1) {
-                0 => ObjectType::Node,
-                1 => ObjectType::Way,
-                2 => ObjectType::Relation,
-                _ => return Err(Error::Decode("an alias names no kind of object")),
-            };
-            let number = i64::try_from(value >> ALIAS_KIND_BITS)
-                .map_err(|_| Error::Decode("alias is out of range"))?;
-            Ok((object_type, number))
-        })
-        .collect()
+    let mut osm = Vec::new();
+    let mut gers = Vec::new();
+    for _ in 0..count {
+        let value = get_u64(fields)?;
+        let object_type = match value & ((1 << ALIAS_KIND_BITS) - 1) {
+            0 => ObjectType::Node,
+            1 => ObjectType::Way,
+            2 => ObjectType::Relation,
+            GERS_ALIAS if value == GERS_ALIAS => {
+                let (bytes, rest) = fields
+                    .split_first_chunk::<16>()
+                    .ok_or(Error::Decode("a GERS alias is truncated"))?;
+                gers.push(uuid::Uuid::from_bytes(*bytes));
+                *fields = rest;
+                continue;
+            }
+            _ => return Err(Error::Decode("an alias names no kind of object")),
+        };
+        let number = i64::try_from(value >> ALIAS_KIND_BITS)
+            .map_err(|_| Error::Decode("alias is out of range"))?;
+        osm.push((object_type, number));
+    }
+    Ok((osm, gers))
 }
 
 pub(crate) fn put_other_ways(out: &mut Vec<u8>, own: i64, ways: &[i64]) -> Result<()> {
@@ -2788,6 +2826,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }),
             Record::Poi(PoiRecord {
@@ -2802,6 +2841,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }),
         ];
@@ -2875,6 +2915,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         })
     }

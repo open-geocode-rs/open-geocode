@@ -309,10 +309,19 @@ impl Catalogue {
         };
         let mut exact = Vec::new();
         for id in found {
-            if gers_uuid(&records.summary(id)?.id) == Some(requested) {
+            if let crate::record::Record::Poi(poi) = records.record(id)?
+                && (poi
+                    .source
+                    .gers()
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+                    == Some(requested)
+                    || poi.gers_aliases.contains(&requested))
+            {
                 exact.push(id);
             }
         }
+        exact.sort_unstable();
+        exact.dedup();
         Ok(exact)
     }
 
@@ -469,6 +478,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into()
@@ -510,6 +520,7 @@ mod tests {
                         wikidata: None,
                         brand: None,
                         details: None,
+                        gers_aliases: Vec::new(),
                         aliases: Vec::new(),
                     }
                     .into(),
@@ -585,6 +596,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into(),

@@ -209,6 +209,7 @@ fn write_pack(dir: &Path) {
                     cuisine: vec!["coffee_shop".to_string(), "sandwich".to_string()],
                 }
                 .kept(),
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into(),
