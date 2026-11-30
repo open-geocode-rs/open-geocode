@@ -70,7 +70,7 @@ pub(super) fn resolve(
             .partition(|place| place.record.source.gers().is_some());
         let osm = poi::resolve_group(osm);
         let count = (osm.len() + overture.len()) as u64;
-        for place in osm {
+        for mut place in osm {
             let at = point(&place)?;
             let window = point_window(at);
             originals.write(&PendingRecord {
@@ -79,6 +79,11 @@ pub(super) fn resolve(
                 origin: None,
                 body: Record::Poi(place.record.clone()).into(),
             })?;
+            if let Some(postcode) = place.identity.inherited_postcode.take()
+                && let Some(address) = place.record.address.as_mut()
+            {
+                address.postcode = Some(postcode);
+            }
             let mut row = PendingNamed::place(place, sequence)?;
             row.name_len = 0;
             for tile in tiles(window) {
@@ -302,6 +307,11 @@ mod tests {
         place
     }
 
+    fn postcode(mut place: Place, postcode: &str) -> Place {
+        place.record.address.as_mut().unwrap().postcode = Some(postcode.into());
+        place
+    }
+
     #[test]
     fn branch_fixtures_survive_spill_merge_and_exact_id_lookup() {
         let directory = tempfile::tempdir().unwrap();
@@ -380,6 +390,25 @@ mod tests {
                     "6475550114",
                 ),
             ),
+            cafe(17, "Union Coffee", -79.51, "72", None, "6475550115"),
+            postcode(
+                cafe(18, "Union Coffee", -79.51001, "72", None, "6475550115"),
+                "98101",
+            ),
+            imported(
+                107,
+                postcode(
+                    cafe(0, "Union Coffee", -79.5101, "72", None, "6475550115"),
+                    "98101",
+                ),
+            ),
+            imported(
+                108,
+                postcode(
+                    cafe(0, "Union Coffee", -79.5099, "72", None, "6475550115"),
+                    "98102",
+                ),
+            ),
             cafe(15, "Meridian Coffee", 179.9999, "52", None, "6475550113"),
             imported(
                 104,
@@ -405,8 +434,22 @@ mod tests {
                 report.ambiguous_matches,
                 report.kept
             ),
-            (3, 3, 3, 4)
+            (5, 4, 3, 5)
         );
+        let leader = records
+            .iter()
+            .find_map(|record| match record {
+                Record::Poi(place)
+                    if place.source.object_type == ObjectType::Node
+                        && place.source.object_id == 17 =>
+                {
+                    Some(place)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(leader.aliases, [(ObjectType::Node, 18)]);
+        assert_eq!(leader.address.as_ref().unwrap().postcode, None);
         let path = directory.path().join("pack");
         let mut writer = Writer::create(&path).unwrap();
         let parcel_source = "test:parcels";
@@ -449,6 +492,8 @@ mod tests {
             (104, Some(15)),
             (105, None),
             (106, None),
+            (107, Some(17)),
+            (108, None),
         ] {
             let gers = format!("overture:places:{}", uuid::Uuid::from_u128(id));
             let rows = catalogue.find_id(reader.records(), &gers).unwrap();

@@ -1188,6 +1188,7 @@ fn decode_identity(input: &mut &[u8]) -> Result<Identity> {
         websites: get_strings(input)?,
         phones: get_strings(input)?,
         refs: get_strings(input)?,
+        inherited_postcode: None,
     })
 }
 
@@ -1994,6 +1995,7 @@ mod tests {
                 websites: vec!["shell.nl".into()],
                 phones: vec!["501234567".into()],
                 refs: vec!["12".into(), "a".into()],
+                inherited_postcode: None,
             },
         ] {
             let pending = PendingNamed::place(

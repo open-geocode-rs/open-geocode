@@ -9,6 +9,7 @@ pub(super) struct Identity {
     pub websites: Vec<String>,
     pub phones: Vec<String>,
     pub refs: Vec<String>,
+    pub inherited_postcode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

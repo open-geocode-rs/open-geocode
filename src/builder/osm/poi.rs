@@ -284,6 +284,9 @@ pub(super) fn resolve_group(mut places: Vec<Place>) -> Vec<Place> {
             Some(at) => {
                 let leader = &mut leaders[at];
                 let unaddressed = leader.record.address.is_none();
+                if !unaddressed && matching_postcode(leader).is_none() {
+                    leader.identity.inherited_postcode = matching_postcode(&place);
+                }
                 for (own, theirs) in [
                     (&mut leader.identity.websites, place.identity.websites),
                     (&mut leader.identity.phones, place.identity.phones),
@@ -393,7 +396,6 @@ pub(in crate::builder) fn same_imported_place(
         .zip(theirs.address.as_ref())
         .is_some_and(|(a, b)| {
             !a.number.eq_ignore_ascii_case(&b.number)
-                || !address_field_agrees(&a.postcode, &b.postcode)
                 || a.unit
                     .as_deref()
                     .zip(b.unit.as_deref())
@@ -459,6 +461,9 @@ fn conflicting_identifiers(leader: &Place, member: &Place) -> bool {
         !own.is_empty() && !theirs.is_empty() && !own.iter().any(|value| theirs.contains(value))
     };
     items.is_some_and(|(own, theirs)| own != theirs)
+        || matching_postcode(leader)
+            .zip(matching_postcode(member))
+            .is_some_and(|(own, theirs)| own != theirs)
         || disjoint(&leader.identity.websites, &member.identity.websites)
         || disjoint(&leader.identity.phones, &member.identity.phones)
         || disjoint(&leader.identity.refs, &member.identity.refs)
@@ -497,7 +502,7 @@ fn address_key(address: &AddressComponents) -> Option<AddressKey> {
 }
 
 fn same_address(own: &AddressComponents, theirs: &AddressComponents) -> bool {
-    address_key(own) == address_key(theirs) && address_localities_agree(own, theirs)
+    address_key(own) == address_key(theirs) && localities_agree(own, theirs)
 }
 
 fn branch_addresses_agree(own: &AddressComponents, theirs: &AddressComponents) -> Option<bool> {
@@ -506,22 +511,29 @@ fn branch_addresses_agree(own: &AddressComponents, theirs: &AddressComponents) -
         a.unit = None;
         b.unit = None;
     }
-    Some(a == b && address_localities_agree(own, theirs))
+    Some(a == b && localities_agree(own, theirs))
 }
 
-fn address_localities_agree(own: &AddressComponents, theirs: &AddressComponents) -> bool {
-    address_field_agrees(&own.postcode, &theirs.postcode)
-        && address_field_agrees(&own.locality, &theirs.locality)
+fn locality_key(value: &str) -> Option<String> {
+    search_key(value).map(|value| value.replace(' ', ""))
 }
 
-fn address_field_agrees(own: &Option<String>, theirs: &Option<String>) -> bool {
-    let key = |value: &Option<String>| {
-        value
-            .as_deref()
-            .and_then(search_key)
-            .map(|value| value.replace(' ', ""))
-    };
-    key(own).zip(key(theirs)).is_none_or(|(a, b)| a == b)
+fn localities_agree(own: &AddressComponents, theirs: &AddressComponents) -> bool {
+    own.locality
+        .as_deref()
+        .and_then(locality_key)
+        .zip(theirs.locality.as_deref().and_then(locality_key))
+        .is_none_or(|(a, b)| a == b)
+}
+
+fn matching_postcode(place: &Place) -> Option<String> {
+    place
+        .record
+        .address
+        .as_ref()
+        .and_then(|address| address.postcode.as_deref())
+        .and_then(locality_key)
+        .or_else(|| place.identity.inherited_postcode.clone())
 }
 
 pub(super) fn point_of(place: &PoiRecord) -> Option<[f64; 2]> {
@@ -735,6 +747,7 @@ pub(crate) fn emit_poi(candidate: &PoiCandidate, out: &mut Emitted) {
             websites: values(tags, WEBSITE_KEYS, normalized_website),
             phones: values(tags, PHONE_KEYS, normalized_phone),
             refs: values(tags, &["ref"], search_key),
+            inherited_postcode: None,
         },
     });
 }
@@ -1271,6 +1284,7 @@ mod tests {
                 websites: vec!["shell.nl/peize".into(), "shell.nl/stations".into()],
                 phones: vec!["501234567".into()],
                 refs: vec!["a12".into()],
+                inherited_postcode: None,
             }
         );
         let plain = emit(&[("name", "Shell"), ("amenity", "fuel"), ("phone", "n/a")]);
