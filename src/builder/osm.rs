@@ -1333,33 +1333,7 @@ impl<'a> Run<'a> {
             self.options.observer.warned(why);
         }
         let files = picked.files;
-        let mut numbering = BTreeMap::new();
-        for file in &files {
-            let parcels = file.meta.as_ref().is_some_and(|meta| meta.parcels);
-            if parcels && file.dataset == OSM_DATASET {
-                return Err(Error::BadOptions(
-                    format!(
-                        "{}: parcel addresses cannot use the native dataset \"{OSM_DATASET}\"",
-                        file.describe()
-                    )
-                    .into(),
-                ));
-            }
-            if let Some((previous, previous_parcels)) =
-                numbering.insert(file.dataset.as_str(), (file, parcels))
-                && previous_parcels != parcels
-            {
-                return Err(Error::BadOptions(
-                    format!(
-                        "dataset {:?} mixes house and parcel addresses in {} and {}",
-                        file.dataset,
-                        previous.describe(),
-                        file.describe()
-                    )
-                    .into(),
-                ));
-            }
-        }
+        dataset_metadata(&files)?;
         let import_bytes = files
             .iter()
             .map(addresses::AddressFile::bytes)
@@ -1709,13 +1683,7 @@ impl<'a> Run<'a> {
         )?;
         writer.set_area_tags(area_tags);
         writer.set_country_codes(country_codes);
-        writer.set_dataset_meta(
-            self.imports
-                .iter()
-                .flatten()
-                .filter_map(|file| Some((file.dataset.clone(), file.meta.clone()?)))
-                .collect(),
-        );
+        writer.set_dataset_meta(dataset_metadata(self.imports.as_deref().unwrap_or(&[]))?);
         if self.options.tiger
             && subdivision_codes
                 .values()
@@ -2794,6 +2762,63 @@ fn replay_address_book(
     Ok(())
 }
 
+fn dataset_metadata(
+    files: &[addresses::AddressFile],
+) -> Result<BTreeMap<String, crate::record::DatasetMeta>> {
+    let mut metadata = BTreeMap::<_, (&addresses::AddressFile, crate::record::DatasetMeta)>::new();
+    for file in files {
+        let incoming = file.meta.clone().unwrap_or_default();
+        if incoming.parcels && file.dataset == OSM_DATASET {
+            return Err(Error::BadOptions(
+                format!(
+                    "{}: parcel addresses cannot use the native dataset \"{OSM_DATASET}\"",
+                    file.describe()
+                )
+                .into(),
+            ));
+        }
+        match metadata.entry(file.dataset.as_str()) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((file, incoming));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let (previous, held) = slot.get_mut();
+                if held.parcels != incoming.parcels {
+                    return Err(Error::BadOptions(
+                        format!(
+                            "dataset {:?} mixes house and parcel addresses in {} and {}",
+                            file.dataset,
+                            previous.describe(),
+                            file.describe()
+                        )
+                        .into(),
+                    ));
+                }
+                if let Some(licence) = incoming.licence {
+                    if held.licence.as_ref().is_some_and(|held| held != &licence) {
+                        return Err(Error::BadOptions(
+                            format!(
+                                "dataset {:?} has conflicting licences in {} and {}",
+                                file.dataset,
+                                previous.describe(),
+                                file.describe()
+                            )
+                            .into(),
+                        ));
+                    }
+                    held.licence = Some(licence);
+                    *previous = file;
+                }
+            }
+        }
+    }
+    Ok(metadata
+        .into_iter()
+        .filter(|(_, (_, meta))| meta.parcels || meta.licence.is_some())
+        .map(|(name, (_, meta))| (name.to_owned(), meta))
+        .collect())
+}
+
 fn find_repeated_houses(
     book: &BookFile<PendingAddress>,
     scratch: &Arc<Scratch>,
@@ -3701,6 +3726,37 @@ mod tests {
                 left_out: Vec::new(),
             })
         }
+    }
+
+    #[test]
+    fn a_dataset_preserves_stated_terms_across_its_files() {
+        let file = |path: &str, licence: Option<&str>| addresses::AddressFile {
+            dataset: "registry".to_owned(),
+            path: PathBuf::from(path),
+            entry: None,
+            area: None,
+            meta: Some(crate::record::DatasetMeta {
+                licence: licence.map(|name| crate::licences::Licence {
+                    name: name.to_owned(),
+                    url: None,
+                    attribution: None,
+                }),
+                parcels: false,
+            }),
+        };
+        let stated = file("licenced.csv", Some("ODbL"));
+        let unstated = file("unstated.csv", None);
+        let matching = file("matching.csv", Some("ODbL"));
+        for files in [
+            [stated.clone(), unstated.clone(), matching.clone()],
+            [unstated, stated.clone(), matching],
+        ] {
+            let selected = dataset_metadata(&files).expect("compatible dataset");
+            assert_eq!(selected.get("registry"), stated.meta.as_ref());
+        }
+        let error = dataset_metadata(&[stated, file("other.csv", Some("CC0"))])
+            .expect_err("conflicting source terms");
+        assert!(error.to_string().contains("has conflicting licences"));
     }
 
     #[test]
