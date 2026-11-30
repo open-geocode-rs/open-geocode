@@ -39,6 +39,7 @@ pub(super) struct AddressVariant {
     pub(super) query: String,
     number: String,
     prefix: String,
+    unit: Option<String>,
     french: bool,
     witnessed: Option<WrittenAddress>,
     ambiguous: bool,
@@ -52,6 +53,7 @@ impl AddressVariant {
             query: format!("{prefix}{}", number.replace(' ', "-")),
             number,
             prefix: prefix.to_owned(),
+            unit: None,
             french: false,
             witnessed: None,
             ambiguous: false,
@@ -66,14 +68,14 @@ impl AddressVariant {
         }
         let mut confirmed = hits.into_iter().filter(|hit| self.confirms(hit));
         let mut first = confirmed.next()?;
-        let address = written_address(&first);
-        if self
-            .witnessed
-            .as_ref()
-            .is_some_and(|seen| !seen.same(&address))
-            || confirmed.any(|hit| !written_address(&hit).same(&address))
+        let mut addresses = self.witnessed.iter().cloned().collect::<Vec<_>>();
+        for address in std::iter::once(written_address(&first))
+            .chain(confirmed.map(|hit| written_address(&hit)))
         {
-            return None;
+            if addresses.iter().any(|seen| !seen.same(&address)) {
+                return None;
+            }
+            addresses.push(address);
         }
         first.confidence = None;
         let matched = &mut first.matched;
@@ -82,6 +84,9 @@ impl AddressVariant {
         matched.locality.get_or_insert(PartMatch::Matched);
         if self.partial {
             first.matched.housenumber = Some(PartMatch::Partial);
+        }
+        if self.unit.is_some() {
+            first.matched.unit = Some(PartMatch::Matched);
         }
         Some(first)
     }
@@ -111,6 +116,27 @@ impl AddressVariant {
 
     pub(super) fn number(&self) -> &str {
         &self.number
+    }
+
+    pub(super) fn matches_number(&self, stored: &str) -> bool {
+        same_number(stored, &self.number)
+    }
+
+    pub(super) fn unit_match(&self, stored: Option<&str>) -> Option<PartMatch> {
+        let sought = self.unit.as_deref()?;
+        Some(match stored.and_then(search_key) {
+            Some(stated) if super::names_unit(&stated, sought) => PartMatch::Matched,
+            _ => PartMatch::Unmatched,
+        })
+    }
+
+    fn written_number(&self) -> String {
+        let mut number = self.number.replace(' ', "-");
+        if let Some(unit) = &self.unit {
+            number.push_str(" #");
+            number.push_str(unit);
+        }
+        number
     }
 
     pub(super) fn written_lead(&self) -> Option<u64> {
@@ -170,6 +196,9 @@ impl AddressVariant {
             true => PartMatch::Partial,
             false => PartMatch::Unmatched,
         });
+        if let Some(unit) = self.unit_match(hit.record.address.unit.as_deref()) {
+            hit.matched.unit = Some(unit);
+        }
         Some(hit)
     }
 
@@ -233,7 +262,7 @@ impl AddressVariant {
                     .map(|(_, spelling, respelt)| Self {
                         query: match respelt || rewrite {
                             true => {
-                                format!("{}{spelling}{}", &key[..at], self.number.replace(' ', "-"))
+                                format!("{}{spelling}{}", &key[..at], self.written_number())
                             }
                             false => self.query.clone(),
                         },
@@ -343,7 +372,9 @@ impl AddressVariant {
                                 .collect::<String>()
                                 .eq_ignore_ascii_case(&self.number);
                     }
-                    same_number(stored, &self.number)
+                    self.matches_number(stored)
+                        && self.unit_match(hit.record.address.unit.as_deref())
+                            != Some(PartMatch::Unmatched)
                         && hit
                             .record
                             .address
@@ -358,6 +389,16 @@ static FRENCH_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\A\s*([0-9]{1,8})\s+(bis|ter|quater|quinquies)(\s+\p{L}.*)\z")
         .expect("valid French house-number suffix pattern")
 });
+
+pub(super) fn is_french_suffix(letters: &[char]) -> bool {
+    ["quater", "quinquies"].iter().any(|suffix| {
+        letters.len() == suffix.len()
+            && letters
+                .iter()
+                .map(char::to_ascii_lowercase)
+                .eq(suffix.chars())
+    })
+}
 
 pub(super) fn french_variant(
     query: &str,
@@ -387,6 +428,7 @@ pub(super) fn french_variant(
         query: format!("{number}{}", &captures[3]),
         number,
         prefix: String::new(),
+        unit: None,
         french: true,
         witnessed: None,
         ambiguous: false,
@@ -466,7 +508,12 @@ impl AddressVariant {
             (Some(town), None) => names_town(&self.prefix, town),
         };
         let number = match (street, address.housenumber.as_deref()) {
-            (Some(_), Some(stored)) if same_number(stored, &self.number) => NumberMatch::Whole,
+            (Some(_), Some(stored))
+                if self.matches_number(stored)
+                    && self.unit_match(address.unit.as_deref()) != Some(PartMatch::Unmatched) =>
+            {
+                NumberMatch::Whole
+            }
             (Some(_), Some(stored)) if self.number_distance(stored).0 == 0 => NumberMatch::Base,
             (Some(_), Some(stored)) if self.number_distance(stored).0 <= super::NEAR_NUMBERS => {
                 NumberMatch::Near
@@ -601,8 +648,13 @@ pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
         return variants;
     }
     let Some(number) = NUMBER.find_iter(query).find(|number| {
-        !numbered_area::starts_with_marker(&query[number.end()..])
-            && !SUBDIVISION_START.is_match(&query[number.end()..])
+        let after = &query[number.end()..];
+        !numbered_area::starts_with_marker(after)
+            && !SUBDIVISION_START.is_match(after)
+            && !after.starts_with(char::is_numeric)
+            && !after.trim_start().starts_with(|character| {
+                matches!(character, 'ー' | '−') || number_joiner(character)
+            })
             && query[..number.start()]
                 .trim_end()
                 .ends_with(crate::parse::lattice::is_unspaced)
@@ -615,6 +667,11 @@ pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
         .filter_map(search_key)
         .collect::<Vec<_>>();
     let before = query[..number.start()].trim_end();
+    let unit = query[number.end()..]
+        .trim_start()
+        .strip_prefix('#')
+        .and_then(search_key)
+        .and_then(|words| words.split_whitespace().next().map(str::to_owned));
     let mut names = Vec::new();
     if let Some(field) = FIELD_NAME
         .find_iter(before)
@@ -649,6 +706,10 @@ pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
     readings.extend(lots);
     for (at, (name, groups)) in readings.into_iter().enumerate() {
         let mut variant = AddressVariant::new(&name, groups.join(" "));
+        if let Some(unit) = &unit {
+            variant.unit = Some(unit.clone());
+            variant.query = format!("{name}{}", variant.written_number());
+        }
         variant.partial = at >= whole;
         if variants.len() < MAX_VARIANTS && !variants.iter().any(|v| v.query == variant.query) {
             variants.push(variant);
@@ -802,7 +863,11 @@ fn alternate(query: &str) -> Option<AddressVariant> {
 }
 
 fn ends_with_number_continuation(text: &str) -> bool {
-    text.ends_with(|character: char| character.is_numeric() || "-‐‑–－/／".contains(character))
+    text.ends_with(|character: char| character.is_numeric() || number_joiner(character))
+}
+
+fn number_joiner(character: char) -> bool {
+    "-‐‑–－/／".contains(character)
 }
 
 pub(super) fn lead(number: &str) -> Option<u64> {
@@ -871,8 +936,8 @@ pub(super) fn allows_retry<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        alternate, ends_in_town, french_variant, place_texts, same_number, written_as_house,
-        written_street,
+        address_variants, alternate, ends_in_town, french_variant, place_texts, same_number,
+        written_as_house, written_street,
     };
 
     #[test]
@@ -919,6 +984,29 @@ mod tests {
         assert!(same_number("１－１２", "1 12"));
         for stored in ["1/12", "1 12", "12-1", "1-12;2", "1-12A"] {
             assert!(!same_number(stored, "1 12"), "{stored}");
+        }
+    }
+
+    #[test]
+    fn number_recovery_preserves_signed_units_and_rejects_slash_continuations() {
+        let query = "高槻市大蔵司二丁目1-12 #7";
+        let variants = address_variants(query);
+        let full = variants
+            .iter()
+            .find(|variant| !variant.partial)
+            .expect("written number");
+        assert_eq!(full.query, query);
+        assert_eq!(
+            full.unit_match(Some("7")),
+            Some(crate::api::PartMatch::Matched)
+        );
+        assert_eq!(
+            full.unit_match(Some("9")),
+            Some(crate::api::PartMatch::Unmatched)
+        );
+        assert!(variants.into_iter().flat_map(|variant| variant.into_stored(|street| u64::from(street == "大蔵司2丁目"))).all(|variant| variant.query.ends_with(" #7")));
+        for query in ["高槻市大蔵司二丁目1-12/7", "高槻市大蔵司二丁目1-12 ／7"] {
+            assert_eq!(address_variants(query).len(), 0, "{query}");
         }
     }
 

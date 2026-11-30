@@ -18,6 +18,7 @@ static NUMBERED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 const NUMERALS: &str = "〇一二三四五六七八九";
+const MAX_MIXED_ORDINALS: usize = 3;
 
 fn ordinal(value: &str) -> Option<u32> {
     if let Some(digits) = value
@@ -75,7 +76,7 @@ pub(super) fn starts_with_marker(text: &str) -> bool {
 }
 
 pub(super) fn in_digits(text: &str) -> String {
-    respell(text, false)
+    respell(text, |_| false)
 }
 
 pub(super) fn respellings(word: &str) -> Vec<String> {
@@ -97,10 +98,10 @@ pub(super) fn respellings(word: &str) -> Vec<String> {
     found
 }
 
-fn respell(text: &str, numerals: bool) -> String {
+fn respell(text: &str, numerals: impl Fn(usize) -> bool) -> String {
     let mut spelled = String::new();
     let mut at = 0;
-    for parts in NUMBERED.captures_iter(text) {
+    for (index, parts) in NUMBERED.captures_iter(text).enumerate() {
         let (Some(number), Some(marker)) = (parts.get(1), parts.get(2)) else {
             continue;
         };
@@ -108,7 +109,7 @@ fn respell(text: &str, numerals: bool) -> String {
             c.is_numeric() || "〇零一二三四五六七八九十百千万億兆壱弐参拾".contains(c)
         });
         let value = ordinal(number.as_str()).filter(|_| !continues);
-        let respelled = match (value, numerals) {
+        let respelled = match (value, numerals(index)) {
             (Some(value), true) => in_numerals(value),
             (Some(value), false) => Some(value.to_string()),
             (None, _) => None,
@@ -127,10 +128,17 @@ pub(super) fn spellings(text: &str) -> Vec<String> {
     if !text.chars().any(is_unspaced) {
         return spellings;
     }
-    for numerals in [false, true] {
-        let spelled = respell(text, numerals);
+    let mut add = |spelled| {
         if !spellings.contains(&spelled) {
             spellings.push(spelled);
+        }
+    };
+    add(respell(text, |_| false));
+    add(respell(text, |_| true));
+    let ordinals = NUMBERED.find_iter(text).count();
+    if (2..=MAX_MIXED_ORDINALS).contains(&ordinals) {
+        for form in 1..(1 << ordinals) - 1 {
+            add(respell(text, |index| form & (1 << index) != 0));
         }
     }
     spellings
@@ -151,7 +159,21 @@ mod tests {
             ),
             (
                 "篠路五条4丁目",
-                vec!["篠路五条4丁目", "篠路5条4丁目", "篠路五条四丁目"],
+                vec![
+                    "篠路五条4丁目",
+                    "篠路5条4丁目",
+                    "篠路五条四丁目",
+                    "篠路5条四丁目",
+                ],
+            ),
+            (
+                "篠路五条四丁目",
+                vec![
+                    "篠路五条四丁目",
+                    "篠路5条4丁目",
+                    "篠路五条4丁目",
+                    "篠路5条四丁目",
+                ],
             ),
             ("安中町二百二十一丁目", vec!["安中町二百二十一丁目"]),
             ("菩提町５丁", vec!["菩提町５丁", "菩提町5丁", "菩提町五丁"]),

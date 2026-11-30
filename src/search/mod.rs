@@ -508,7 +508,7 @@ impl TextSearcher {
             if listings.contains(&listing) {
                 continue;
             }
-            if let Some(listed) = self.list_street(reading, false)? {
+            if let Some(listed) = self.list_street(reading, false, &filters)? {
                 listings.insert(listing);
                 held |= reading.holds_written(&listed.exact);
                 confirmed = reading.unique_confirmed(listed.exact);
@@ -558,7 +558,7 @@ impl TextSearcher {
             .map(written)
             .any(|key| key.on_street() && key.number == NumberMatch::Whole);
         if !number_reading::written_as_house(&options.query) {
-            candidates.extend(self.parcel_answer(&options.query, held || whole)?);
+            candidates.extend(self.parcel_answer(&options.query, held || whole, &filters)?);
         }
         candidates.retain(&allowed);
         let mut best = written_best(&options.query, &variants, candidates);
@@ -613,6 +613,7 @@ impl TextSearcher {
         &self,
         reading: &number_reading::AddressVariant,
         parcels: bool,
+        filters: &Filters<'_>,
     ) -> Result<Option<Listed>> {
         if reading.streets.is_empty() {
             return Ok(None);
@@ -638,8 +639,16 @@ impl TextSearcher {
             })
             .collect::<Vec<_>>();
         let searcher = self.reader.searcher();
+        let japan_only = !filters.countries.is_empty();
+        let in_bounds = |record_id| -> Result<bool> {
+            let Some(bbox) = filters.bbox else {
+                return Ok(true);
+            };
+            let (_, lon, lat) = self.pack.records().point(record_id)?;
+            Ok(bbox.contains(lon, lat))
+        };
         let on_street = || -> Vec<(Occur, Box<dyn Query>)> {
-            vec![
+            let mut clauses = vec![
                 (
                     Occur::Must,
                     Box::new(BooleanQuery::new(
@@ -657,7 +666,27 @@ impl TextSearcher {
                     ),
                     false => self.parcel_clause(),
                 },
-            ]
+            ];
+            if japan_only {
+                clauses.extend(
+                    self.countries_query(&["JP".to_owned()])
+                        .map(|country| (Occur::Must, country)),
+                );
+            }
+            clauses.extend(
+                filters
+                    .bbox
+                    .map(|bbox| (Occur::Must, self.bbox_query(bbox))),
+            );
+            clauses
+        };
+        let list = |query: BooleanQuery| {
+            let collector = TopDocs::with_limit(STREET_DOCUMENTS);
+            if parcels {
+                searcher.search(&query, &collector)
+            } else {
+                self.house_search(&searcher, &query, &collector)
+            }
         };
         let mut numbered = on_street();
         numbered.push((
@@ -668,11 +697,7 @@ impl TextSearcher {
             )),
         ));
         let mut exact = Vec::new();
-        for (_, doc) in self.house_search(
-            &searcher,
-            &BooleanQuery::new(numbered),
-            &TopDocs::with_limit(STREET_DOCUMENTS),
-        )? {
+        for (_, doc) in list(BooleanQuery::new(numbered))? {
             let (first, count) = self.document_records(&searcher, doc)?;
             let country = self.document_country(&searcher, doc)?;
             if !reading.on_written_street(&self.listed_hit(first, country)?) {
@@ -680,31 +705,35 @@ impl TextSearcher {
             }
             self.pack
                 .records()
-                .address_numbers(first, count, |record_id, stated, _| {
-                    if reading.number_distance(stated) == (0, 0) && exact.len() < STREET_EXACT {
+                .address_numbers(first, count, |record_id, stated, unit| {
+                    if exact.len() < STREET_EXACT
+                        && reading.matches_number(stated)
+                        && reading.unit_match(unit) != Some(PartMatch::Unmatched)
+                        && in_bounds(record_id)?
+                    {
                         exact.push((record_id, country));
                     }
                     Ok(())
                 })?;
         }
-        let query = BooleanQuery::new(on_street());
         let mut nearest = None::<((u64, u64), RecordId, Option<CountryCode>)>;
         let mut points = Vec::new();
         let mut range = None::<(u64, u64)>;
         let mut found = !exact.is_empty();
-        for (_, doc) in
-            self.house_search(&searcher, &query, &TopDocs::with_limit(STREET_DOCUMENTS))?
-        {
+        for (_, doc) in list(BooleanQuery::new(on_street()))? {
             let (first, count) = self.document_records(&searcher, doc)?;
             let country = self.document_country(&searcher, doc)?;
             let probe = self.listed_hit(first, country)?;
             if !reading.on_written_street(&probe) {
                 continue;
             }
-            found = true;
             self.pack
                 .records()
                 .address_numbers(first, count, |record_id, stated, _| {
+                    if !in_bounds(record_id)? {
+                        return Ok(());
+                    }
+                    found = true;
                     let far = reading.number_distance(stated);
                     if let Some(lead) = number_reading::lead(stated) {
                         range =
@@ -782,7 +811,7 @@ impl TextSearcher {
                     .address
                     .housenumber
                     .as_deref()
-                    .is_some_and(|stored| reading.number_distance(stored) == (0, 0));
+                    .is_some_and(|stored| !reading.partial && reading.matches_number(stored));
                 hit.matched.housenumber = Some(match (exact, block) {
                     (true, _) => PartMatch::Matched,
                     (false, true) => PartMatch::Partial,
@@ -790,12 +819,20 @@ impl TextSearcher {
                 });
                 hit.matched.street = Some(PartMatch::Matched);
                 hit.matched.locality = Some(PartMatch::Matched);
+                if let Some(unit) = reading.unit_match(hit.record.address.unit.as_deref()) {
+                    hit.matched.unit = Some(unit);
+                }
                 hit
             });
         Ok(Some(Listed { exact, stand_in }))
     }
 
-    fn parcel_answer(&self, query: &str, numbered: bool) -> Result<Option<TextSearchHit>> {
+    fn parcel_answer(
+        &self,
+        query: &str,
+        numbered: bool,
+        filters: &Filters<'_>,
+    ) -> Result<Option<TextSearchHit>> {
         let Some(field) = self.fields.parcel_street else {
             return Ok(None);
         };
@@ -813,7 +850,7 @@ impl TextSearcher {
             if !listings.insert(listing) {
                 continue;
             }
-            let Some(listed) = self.list_street(reading, true)? else {
+            let Some(listed) = self.list_street(reading, true, filters)? else {
                 continue;
             };
             let named = number_reading::named_small_area(query, listed.exact);
@@ -3850,7 +3887,9 @@ impl TextSearcher {
             .collect::<Vec<_>>();
         if let Some(unit) = unit {
             let searcher = self.reader.searcher();
-            let documents = searcher.num_docs() as f32;
+            let documents = tantivy::query::Bm25StatisticsProvider::total_num_docs(
+                &self.house_statistics(&searcher)?,
+            )? as f32;
             let found = searcher.doc_freq(&Term::from_field_text(
                 self.fields.address_number,
                 &number.text,
@@ -3910,19 +3949,23 @@ impl TextSearcher {
         query: &dyn Query,
         collector: &C,
     ) -> tantivy::Result<C::Fruit> {
+        searcher.search_with_statistics_provider(
+            query,
+            collector,
+            &self.house_statistics(searcher)?,
+        )
+    }
+
+    fn house_statistics<'a>(&self, searcher: &'a Searcher) -> tantivy::Result<HouseStatistics<'a>> {
         let parcel_docs = searcher.doc_freq(&Term::from_field_text(
             self.fields.layer,
             crate::text_index::PARCEL_LAYER,
         ))?;
-        searcher.search_with_statistics_provider(
-            query,
-            collector,
-            &HouseStatistics {
-                searcher,
-                parcel_docs,
-                layer: self.fields.layer,
-            },
-        )
+        Ok(HouseStatistics {
+            searcher,
+            parcel_docs,
+            layer: self.fields.layer,
+        })
     }
 
     fn parcel_clause(&self) -> (Occur, Box<dyn Query>) {
@@ -4951,15 +4994,15 @@ impl TextSearcher {
             let hit = match form {
                 FORM_STREET => self.street_answer(&searcher, spot, &street_ranking, &mut keep)?,
                 _ => {
-                    let doc = self.best_tied_document(&searcher, plan, &spot.tied)?;
-                    let Some(address) = self.doc_address(doc) else {
-                        continue;
-                    };
                     let ranking = match spot.head.base {
                         true => base_ranking
                             .as_ref()
                             .expect("a base ranking for a base number"),
                         false => &ranking,
+                    };
+                    let doc = self.best_tied_document(&searcher, plan, ranking, &spot.tied)?;
+                    let Some(address) = self.doc_address(doc) else {
+                        continue;
                     };
                     let mut key = RankKey::text(0.0);
                     key.stated = form >= FORM_RANGE_START;
@@ -5654,6 +5697,7 @@ impl TextSearcher {
         &self,
         searcher: &Searcher,
         plan: &QueryPlan,
+        ranking: &Ranking,
         tied: &[DocId],
     ) -> Result<DocId> {
         let Some(&first) = tied.first() else {
@@ -5663,12 +5707,22 @@ impl TextSearcher {
             return Ok(first);
         }
         let records = self.pack.records();
-        let mut best = (0, first);
+        let mut best = ((0, false), first);
         for &doc in tied {
             let Some(address) = self.doc_address(doc) else {
                 continue;
             };
-            let (record_id, _) = self.document_records(searcher, address)?;
+            let (record_id, count) = self.document_records(searcher, address)?;
+            let mut unit = false;
+            if ranking.unit.is_some() {
+                for (record, _) in self.hit_records(record_id, count, ranking)? {
+                    let record = self.pack.record_summary(record)?;
+                    if unit_match(&record, ranking) == Some(PartMatch::Matched) {
+                        unit = true;
+                        break;
+                    }
+                }
+            }
             let street = match records.record(record_id)? {
                 Record::Address(record) => record.address.street.or(record.address.place),
                 Record::Poi(PoiRecord {
@@ -5698,8 +5752,8 @@ impl TextSearcher {
                             .any(|form| words.contains(form))
                 })
                 .count();
-            if held > best.0 {
-                best = (held, doc);
+            if (held, unit) > best.0 {
+                best = ((held, unit), doc);
             }
         }
         Ok(best.1)
@@ -10124,7 +10178,8 @@ fn clean_query(query: &str) -> String {
                     || (before.is_ascii_digit()
                         && character.is_alphabetic()
                         && spaced(character)
-                        && run_after >= 4)
+                        && run_after >= 4
+                        && !number_reading::is_french_suffix(&characters[at..at + run_after]))
                     || (before.is_lowercase() && character.is_uppercase() && lower_before >= 4);
                 if split && !piece.is_empty() {
                     words.push(std::mem::take(&mut piece));
@@ -13072,6 +13127,102 @@ mod tests {
         );
     }
 
+    #[test]
+    fn french_retries_send_the_joined_suffix_to_the_parser() {
+        for (suffix, joined) in [("quater", "6quater"), ("quinquies", "6quinquies")] {
+            let written = format!("6 {suffix} Rue du Mont, Jouhe");
+            let variant = number_reading::french_variant(&written, None, None).expect("retry");
+            assert_eq!(
+                clean_query(&variant.query),
+                format!("{joined} Rue du Mont, Jouhe")
+            );
+        }
+        assert_eq!(clean_query("6Broadway"), "6 Broadway");
+    }
+
+    static PARCEL_ONLY: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-parcel-only", |writer| {
+            writer.set_dataset_meta(
+                [(
+                    "registry:lot".to_owned(),
+                    crate::record::DatasetMeta {
+                        licence: None,
+                        parcels: true,
+                    },
+                )]
+                .into(),
+            );
+            let mut parcel =
+                address_record("", "", "1-12-8", "篠路五条4丁目", Some("札幌市"), None);
+            parcel.source = SourceProvenance::imported("registry:lot", 1);
+            writer
+                .write(&located(parcel, [141.365, 43.136]).into(), None)
+                .expect("parcel");
+        })
+    });
+
+    #[test]
+    fn a_parcel_only_pack_recovers_the_stored_spelling_and_checks_every_number_group() {
+        let searcher = TextSearcher::open(&*PARCEL_ONLY).expect("searcher");
+        for (number, matched) in [
+            ("1-12-8", PartMatch::Matched),
+            ("1-12-7", PartMatch::Partial),
+        ] {
+            let hits = searcher
+                .search(&TextSearchOptions {
+                    query: format!("札幌市篠路五条四丁目{number}"),
+                    limit: 1,
+                    layer: Some("address".to_owned()),
+                    countries: Vec::new(),
+                    focus: None,
+                    bbox: None,
+                })
+                .expect("lookup");
+            assert_eq!(
+                hits.iter()
+                    .map(|hit| (hit.record.id.as_str(), hit.matched.housenumber))
+                    .collect::<Vec<_>>(),
+                [("registry:lot:row:1", Some(matched))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_reading_requires_every_confirmed_record_to_be_near_the_others() {
+        let searcher = TextSearcher::open(&*PARCEL_ONLY).expect("searcher");
+        let query = "札幌市篠路五条四丁目1-12-8";
+        let [middle]: [_; 1] = searcher
+            .search(&TextSearchOptions {
+                query: query.to_owned(),
+                limit: 1,
+                layer: Some("address".to_owned()),
+                countries: Vec::new(),
+                focus: None,
+                bbox: None,
+            })
+            .expect("search")
+            .try_into()
+            .unwrap_or_else(|hits: Vec<_>| panic!("expected one hit, got {}", hits.len()));
+        let reading = number_reading::address_variants(query).remove(0);
+        let mut north = middle.clone();
+        north.record.point.as_mut().expect("north point").lat += 0.0007;
+        let mut south = middle.clone();
+        south.record.point.as_mut().expect("south point").lat -= 0.0007;
+        assert_eq!(
+            reading
+                .unique_confirmed(vec![middle.clone(), north.clone()])
+                .expect("records within 100 m")
+                .record
+                .point,
+            middle.record.point,
+        );
+        assert!(
+            reading
+                .unique_confirmed(vec![middle, north, south])
+                .is_none()
+        );
+    }
+
     static PARCELS: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-parcels", |writer| {
             writer.set_dataset_meta(
@@ -13099,11 +13250,51 @@ mod tests {
                 (1, "1-12", "大蔵司二丁目", [135.6100, 34.8700]),
                 (2, "169-132", "大蔵司二丁目", [135.5959, 34.8618]),
                 (3, "1142", "大字原", [135.5907, 34.8853]),
+                (4, "31-57", "真上町二丁目", [135.61, 34.86]),
+                (5, "31-57", "真上町二丁目", [135.63, 34.86]),
             ] {
                 let mut parcel = address_record("", "", number, street, Some("高槻市"), None);
                 parcel.source = SourceProvenance::imported("registry:parcels", row);
                 writer
                     .write(&located(parcel, point).into(), None)
+                    .expect("parcel");
+            }
+            let countries = [
+                ("JP", "日本", 201, [135.63, 34.87]),
+                ("KR", "한국", 202, [129.02, 35.10]),
+            ]
+            .map(|(code, name, id, at)| {
+                let country = place(
+                    writer,
+                    PlaceLayer::Country,
+                    name,
+                    ObjectType::Relation,
+                    id,
+                    at,
+                    None,
+                );
+                (
+                    country,
+                    CountryCode::parse(code).expect("country code"),
+                    at,
+                    id,
+                )
+            });
+            writer.set_country_codes(
+                countries
+                    .iter()
+                    .map(|(country, code, _, _)| (*country, *code))
+                    .collect(),
+            );
+            for (country, _, at, row) in countries {
+                let mut parcel =
+                    address_record("", "", "14-23", "富田町三丁目", Some("高槻市"), None);
+                parcel.source = SourceProvenance::imported("registry:parcels", row);
+                writer
+                    .write(
+                        &located(parcel, at).into(),
+                        chain(&[(PlaceLayer::Country, country)]),
+                    )
                     .expect("parcel");
             }
         })
@@ -13179,6 +13370,66 @@ mod tests {
             })
             .expect("search outside the parcel's bounds");
         assert!(outside.is_empty());
+    }
+
+    #[test]
+    fn a_box_disambiguates_parcels_with_the_same_written_address() {
+        let searcher = TextSearcher::open(&*PARCELS).expect("searcher");
+        for (longitude, expected) in [
+            (135.61, "registry:parcels:row:4"),
+            (135.63, "registry:parcels:row:5"),
+        ] {
+            let hits = searcher
+                .search(&TextSearchOptions {
+                    query: "高槻市真上町二丁目31-57".into(),
+                    limit: 1,
+                    layer: Some("address".into()),
+                    countries: Vec::new(),
+                    focus: None,
+                    bbox: Some(BoundingBox {
+                        min_lon: longitude - 0.001,
+                        max_lon: longitude + 0.001,
+                        min_lat: 34.859,
+                        max_lat: 34.861,
+                    }),
+                })
+                .expect("search in box");
+            assert_eq!(
+                hits.first().map(|hit| hit.record.id.as_str()),
+                Some(expected)
+            );
+            assert_eq!(hits[0].matched.housenumber, Some(PartMatch::Matched));
+        }
+    }
+
+    #[test]
+    fn a_parcel_uses_its_record_country_when_search_is_scoped() {
+        let searcher = TextSearcher::open(&*PARCELS).expect("searcher");
+        let query = TextSearchOptions {
+            query: "高槻市富田町三丁目14-23".into(),
+            limit: 1,
+            layer: Some("address".into()),
+            countries: vec!["JP".to_owned()],
+            focus: None,
+            bbox: None,
+        };
+        let hits = searcher.search(&query).expect("search in Japan");
+        assert_eq!(
+            hits.first().map(|hit| hit.record.id.as_str()),
+            Some("registry:parcels:row:201")
+        );
+        let hits = searcher
+            .search(&TextSearchOptions {
+                bbox: Some(BoundingBox {
+                    min_lon: 129.01,
+                    max_lon: 129.03,
+                    min_lat: 35.09,
+                    max_lat: 35.11,
+                }),
+                ..query
+            })
+            .expect("search outside Japan");
+        assert_eq!(hits.len(), 0);
     }
 
     static STATED: LazyLock<TempDir> = LazyLock::new(|| {
@@ -18207,6 +18458,17 @@ mod tests {
             );
             writer.write(&record.into(), None).expect("address");
         }
+        for (id, street, unit) in [
+            ("osm:node:401", "Cedar Square", Some("1")),
+            ("osm:node:402", "Sequoia Square", None),
+            ("osm:node:403", "Cedar Square", Some("2")),
+        ] {
+            let mut unit_record = address_record(id, "", "22", street, Some("Vancouver"), None);
+            unit_record.address.unit = unit.map(str::to_owned);
+            writer
+                .write(&located(unit_record, [-123.12, 49.28]).into(), None)
+                .expect("address");
+        }
     }
 
     fn first_ids(searcher: &TextSearcher, query: &str) -> Vec<String> {
@@ -18269,6 +18531,17 @@ mod tests {
             structured_answer(&searcher, "Mobilheimplatz B XI 19, Sankt Andrä am Zicksee"),
             (vec!["osm:node:202".to_string()], true)
         );
+    }
+
+    #[test]
+    fn a_written_unit_breaks_a_structured_tie_between_address_documents() {
+        let searcher = TextSearcher::open(&*STRUCTURED).expect("searcher");
+        for (unit, record) in [(1, "osm:node:401"), (2, "osm:node:403")] {
+            assert_eq!(
+                structured_answer(&searcher, &format!("22 Cedar Square #{unit}, Vancouver")),
+                (vec![record.to_owned()], true),
+            );
+        }
     }
 
     #[test]

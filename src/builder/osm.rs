@@ -1333,6 +1333,33 @@ impl<'a> Run<'a> {
             self.options.observer.warned(why);
         }
         let files = picked.files;
+        let mut numbering = BTreeMap::new();
+        for file in &files {
+            let parcels = file.meta.as_ref().is_some_and(|meta| meta.parcels);
+            if parcels && file.dataset == OSM_DATASET {
+                return Err(Error::BadOptions(
+                    format!(
+                        "{}: parcel addresses cannot use the native dataset \"{OSM_DATASET}\"",
+                        file.describe()
+                    )
+                    .into(),
+                ));
+            }
+            if let Some((previous, previous_parcels)) =
+                numbering.insert(file.dataset.as_str(), (file, parcels))
+                && previous_parcels != parcels
+            {
+                return Err(Error::BadOptions(
+                    format!(
+                        "dataset {:?} mixes house and parcel addresses in {} and {}",
+                        file.dataset,
+                        previous.describe(),
+                        file.describe()
+                    )
+                    .into(),
+                ));
+            }
+        }
         let import_bytes = files
             .iter()
             .map(addresses::AddressFile::bytes)
@@ -3673,6 +3700,60 @@ mod tests {
                 files: self.files.clone(),
                 left_out: Vec::new(),
             })
+        }
+    }
+
+    #[test]
+    fn a_parcel_import_requires_a_separate_dataset_name() {
+        let dir = temp_dir("parcel-import-names");
+        let input = dir.join("town.osm.pbf");
+        write_pbf(&input, &town());
+        let file = |dataset: &str, name: &str, parcels: bool| addresses::AddressFile {
+            dataset: dataset.to_owned(),
+            path: dir.join(name),
+            entry: None,
+            area: None,
+            meta: parcels.then_some(crate::record::DatasetMeta {
+                licence: None,
+                parcels: true,
+            }),
+        };
+        let reserved = file(OSM_DATASET, "reserved.csv", true);
+        let house = file("registry", "houses.csv", false);
+        let parcel = file("registry", "parcels.csv", true);
+        for (name, files, expected) in [
+            (
+                "reserved",
+                vec![reserved.clone()],
+                format!(
+                    "{}: parcel addresses cannot use the native dataset \"osm\"",
+                    reserved.describe()
+                ),
+            ),
+            (
+                "mixed",
+                vec![house.clone(), parcel.clone()],
+                format!(
+                    "dataset \"registry\" mixes house and parcel addresses in {} and {}",
+                    house.describe(),
+                    parcel.describe()
+                ),
+            ),
+        ] {
+            let error = build_osm_pack(&BuildOsmOptions {
+                inputs: vec![input.clone()],
+                pack: dir.join(name),
+                addresses: Some(Arc::new(RecordingSource {
+                    files,
+                    ..RecordingSource::default()
+                })),
+                ..BuildOsmOptions::default()
+            })
+            .expect_err("invalid parcel dataset");
+            let Error::BadOptions(message) = error else {
+                panic!("unexpected error {error}");
+            };
+            assert_eq!(message, expected);
         }
     }
 
