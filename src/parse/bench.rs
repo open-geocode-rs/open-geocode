@@ -30,38 +30,10 @@ use crate::parse::{
         dictionary::{Dictionaries, Field},
         dictionary_key,
     },
-    legacy::LegacyTagger,
     types::{Label, Tagger},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
-pub enum TaggerKind {
-    /// The old comma-based query parser ([`LegacyTagger`]).
-    Legacy,
-    /// The lattice parser, which reads a Pack.
-    Lattice,
-}
-
-impl TaggerKind {
-    pub fn system_name(self) -> &'static str {
-        match self {
-            TaggerKind::Legacy => "og-legacy",
-            TaggerKind::Lattice => "og-lattice",
-        }
-    }
-
-    fn open(self, pack: Option<&Path>) -> Result<Box<dyn Tagger>> {
-        match self {
-            TaggerKind::Legacy => Ok(Box::new(LegacyTagger)),
-            TaggerKind::Lattice => open_lattice(pack),
-        }
-    }
-}
-
-fn open_lattice(pack: Option<&Path>) -> Result<Box<dyn Tagger>> {
-    let pack = pack.context("--tagger lattice needs --pack")?;
-    Ok(Box::new(LatticeTagger::open(pack)?))
-}
+const OG_PARSER: &str = "og-lattice";
 
 pub fn predictions_path(root: &Path, country: &str, variant: Variant) -> PathBuf {
     root.join(format!("{country}.{}.tsv", variant.name()))
@@ -70,10 +42,9 @@ pub fn predictions_path(root: &Path, country: &str, variant: Variant) -> PathBuf
 #[derive(Debug, Clone)]
 pub struct ParseBenchOptions {
     pub gold: PathBuf,
-    pub predictions: PathBuf,
+    pub predictions: Option<PathBuf>,
     pub countries: Vec<String>,
-    pub pack: Option<PathBuf>,
-    pub taggers: Vec<TaggerKind>,
+    pub pack: PathBuf,
     pub baselines: Option<Vec<String>>,
     pub show_misses: usize,
     pub coverage: bool,
@@ -176,36 +147,28 @@ struct VariantCounts {
 }
 
 pub fn run_parse_bench(options: &ParseBenchOptions) -> Result<ParseBenchReport> {
-    ensure!(
-        !options.taggers.is_empty(),
-        "at least one --tagger is needed"
-    );
     let files = country_files(&options.gold, &options.countries)?;
-    let baselines = match &options.baselines {
-        Some(baselines) => baselines.clone(),
-        None => discover_baselines(&options.predictions)?,
+    let baselines = match (&options.predictions, &options.baselines) {
+        (Some(root), Some(baselines)) => baselines
+            .iter()
+            .map(|name| (name.clone(), root.join(name)))
+            .collect(),
+        (Some(root), None) => discover_baselines(root)?
+            .into_iter()
+            .map(|name| (name.clone(), root.join(&name)))
+            .collect::<Vec<_>>(),
+        (None, None) => Vec::new(),
+        (None, Some(_)) => anyhow::bail!("--baseline needs --predictions"),
     };
-    let mut taggers = Vec::new();
-    for kind in &options.taggers {
-        taggers.push((kind.system_name(), kind.open(options.pack.as_deref())?));
-    }
-    let coverage_tagger = if options.coverage {
-        let pack = options.pack.as_deref().context("--coverage needs --pack")?;
-        Some(LatticeTagger::open(pack)?)
-    } else {
-        None
-    };
-    let mut systems = taggers
-        .iter()
-        .map(|(name, _)| name.to_string())
-        .collect::<Vec<_>>();
-    systems.extend(baselines.iter().cloned());
+    let tagger = LatticeTagger::open(&options.pack)?;
+    let mut systems = vec![OG_PARSER.to_owned()];
+    systems.extend(baselines.iter().map(|(name, _)| name.clone()));
 
     let mut counts: Vec<VariantCounts> = Vec::new();
     let mut misses = Vec::new();
     for file in &files {
         let gold = read_rows(&file.path)?;
-        let coverage = coverage_tagger.as_ref().map(|tagger| {
+        let coverage = options.coverage.then(|| {
             gold.iter()
                 .map(|row| Coverage::of(row, tagger.dictionaries()))
                 .collect::<Vec<_>>()
@@ -239,28 +202,25 @@ pub fn run_parse_bench(options: &ParseBenchOptions) -> Result<ParseBenchReport> 
                     }
                 };
             let mut variant_misses = Vec::new();
-            for (index, (name, tagger)) in taggers.iter().enumerate() {
-                for (line, row) in rows.iter().enumerate() {
-                    let tagged = tagger.tag(&row.query());
-                    let aligned = tagged.len() == row.tokens.len()
-                        && tagged
-                            .iter()
-                            .zip(&row.tokens)
-                            .all(|(left, right)| left.token == right.token);
-                    let predicted = aligned
-                        .then(|| tagged.iter().map(|tagged| tagged.label).collect::<Vec<_>>());
-                    add_row(name, line, &row.labels(), predicted.as_deref());
-                    if index == 0 && options.show_misses > 0 {
-                        let miss = miss(file, variant, line + 1, row, predicted.as_deref());
-                        if miss.wrong > 0 {
-                            variant_misses.push(miss);
-                        }
+            for (line, row) in rows.iter().enumerate() {
+                let tagged = tagger.tag(&row.query());
+                let aligned = tagged.len() == row.tokens.len()
+                    && tagged
+                        .iter()
+                        .zip(&row.tokens)
+                        .all(|(left, right)| left.token == right.token);
+                let predicted =
+                    aligned.then(|| tagged.iter().map(|tagged| tagged.label).collect::<Vec<_>>());
+                add_row(OG_PARSER, line, &row.labels(), predicted.as_deref());
+                if options.show_misses > 0 {
+                    let miss = miss(file, variant, line + 1, row, predicted.as_deref());
+                    if miss.wrong > 0 {
+                        variant_misses.push(miss);
                     }
                 }
             }
-            for baseline in &baselines {
-                let path =
-                    predictions_path(&options.predictions.join(baseline), &file.country, variant);
+            for (baseline, root) in &baselines {
+                let path = predictions_path(root, &file.country, variant);
                 ensure!(
                     path.is_file(),
                     "{} is missing, so {baseline} cannot be scored on the same rows; \
@@ -770,10 +730,9 @@ mod tests {
     fn options(gold: PathBuf, predictions: PathBuf, show_misses: usize) -> ParseBenchOptions {
         ParseBenchOptions {
             gold,
-            predictions,
+            predictions: Some(predictions),
             countries: Vec::new(),
-            pack: None,
-            taggers: vec![TaggerKind::Legacy],
+            pack: crate::runtime::router_tests::KING.to_path_buf(),
             baselines: None,
             show_misses,
             coverage: false,
@@ -828,7 +787,7 @@ mod tests {
         }
 
         let report = run_parse_bench(&options(gold, predictions, 5)).expect("report");
-        assert_eq!(report.systems, vec!["og-legacy", "base"]);
+        assert_eq!(report.systems, vec!["og-lattice", "base"]);
         assert_eq!(report.variants, vec!["as-is", "stripped", "messy"]);
         assert_eq!(report.groups.len(), 9);
         let group = |country: &str, variant: &str| {
@@ -842,7 +801,7 @@ mod tests {
         assert_eq!(us.rows, 2);
         assert_eq!(us.systems["base"].rows_correct, 1);
         assert_eq!(us.systems["base"].full_parse_accuracy, 0.5);
-        assert_eq!(us.systems["og-legacy"].rows, 2);
+        assert_eq!(us.systems["og-lattice"].rows, 2);
         let all = group("all", "messy");
         assert_eq!(all.rows, 3);
         assert_eq!(all.systems["base"].rows_correct, 2);
@@ -852,7 +811,7 @@ mod tests {
         assert!(markdown.contains("| us | as-is | 2 |"), "{markdown}");
         assert!(markdown.contains("| all | messy | 3 |"), "{markdown}");
         assert!(markdown.contains("### Per-label F1 (%)"), "{markdown}");
-        assert!(markdown.contains("Worst rows for og-legacy"), "{markdown}");
+        assert!(markdown.contains("Worst rows for og-lattice"), "{markdown}");
     }
 
     #[test]

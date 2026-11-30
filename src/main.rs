@@ -37,7 +37,7 @@ use open_geocode::{
     pack::{Reader, RecordId},
     parse::{
         bench::{
-            ParseBenchOptions, TaggerKind, align_predictions, mapping::Scheme, normalize_fixtures,
+            ParseBenchOptions, align_predictions, mapping::Scheme, normalize_fixtures,
             run_parse_bench, write_queries,
         },
         lattice::LatticeTagger,
@@ -433,41 +433,33 @@ enum ParseCommand {
         query: String,
     },
 
-    /// Score address parsing per token against the gold rows, as-is,
-    /// stripped of commas and messy, beside stored baseline predictions for
-    /// the same rows.
+    /// Score the Pack parser on supplied gold rows and optional baselines.
     Bench {
         /// Gold directory, <cc>.tsv per country.
-        #[arg(long, default_value = "fixtures/parse/gold")]
+        #[arg(long)]
         gold: PathBuf,
 
         /// Root of stored baseline predictions, <baseline>/<cc>.<variant>.tsv.
-        #[arg(long, default_value = "fixtures/parse/predictions")]
-        predictions: PathBuf,
+        #[arg(long)]
+        predictions: Option<PathBuf>,
 
         /// Countries to score, comma-separated; default every gold file.
         #[arg(long, value_delimiter = ',')]
         countries: Vec<String>,
 
-        /// Pack directory or Pack file, for taggers that read one.
+        /// Pack directory or Pack file.
         #[arg(long)]
-        pack: Option<PathBuf>,
-
-        /// og tagger to score. Repeat to compare several.
-        #[arg(long = "tagger", value_enum, default_values_t = [TaggerKind::Legacy])]
-        taggers: Vec<TaggerKind>,
+        pack: PathBuf,
 
         /// Baseline to score. Repeat for several; default every one stored.
-        #[arg(long = "baseline")]
+        #[arg(long = "baseline", requires = "predictions")]
         baselines: Vec<String>,
 
-        /// List this many of the first tagger's worst rows per variant.
+        /// List this many of the Pack parser's worst rows per variant.
         #[arg(long, default_value_t = 0)]
         show_misses: usize,
 
-        /// Also score every system apart on the rows whose locality, region
-        /// and street names the Pack's dictionaries all hold, and on the
-        /// others. Needs --pack.
+        /// Also group scores by whether the Pack knows the row's names.
         #[arg(long)]
         coverage: bool,
 
@@ -524,14 +516,14 @@ enum ParseFixtureCommand {
         countries: Vec<String>,
 
         /// Gold directory to write <cc>.tsv into.
-        #[arg(long, default_value = "fixtures/parse/gold")]
+        #[arg(long)]
         output: PathBuf,
     },
 
     /// Write each gold row's query in every variant, one per line, as
     /// <cc>.as-is.txt, <cc>.stripped.txt and <cc>.messy.txt.
     Queries {
-        #[arg(long, default_value = "fixtures/parse/gold")]
+        #[arg(long)]
         gold: PathBuf,
 
         /// Countries to export, comma-separated; default every gold file.
@@ -549,7 +541,7 @@ enum ParseFixtureCommand {
         #[arg(long, value_enum, default_value_t = Scheme::Libpostal)]
         scheme: Scheme,
 
-        #[arg(long, default_value = "fixtures/parse/gold")]
+        #[arg(long)]
         gold: PathBuf,
 
         /// Countries to align, comma-separated; default every gold file.
@@ -560,8 +552,7 @@ enum ParseFixtureCommand {
         #[arg(long)]
         input: PathBuf,
 
-        /// Prediction directory for this baseline, for example
-        /// fixtures/parse/predictions/libpostal.
+        /// Output directory for the baseline predictions.
         #[arg(long)]
         output: PathBuf,
     },
@@ -818,7 +809,6 @@ async fn main() -> Result<()> {
             predictions,
             countries,
             pack,
-            taggers,
             baselines,
             show_misses,
             coverage,
@@ -829,7 +819,6 @@ async fn main() -> Result<()> {
                 predictions,
                 countries,
                 pack,
-                taggers,
                 baselines: (!baselines.is_empty()).then_some(baselines),
                 show_misses,
                 coverage,
