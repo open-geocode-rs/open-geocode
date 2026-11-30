@@ -728,6 +728,21 @@ fn dataset(sources: &[Source]) -> Option<String> {
     root.then(|| format!("{}{}", licences::OVERTURE_PREFIX, names.join("+")))
 }
 
+fn address_after_unit(address: &str) -> (&str, Option<&str>) {
+    if let Some((prefix, street)) = address.split_once(',')
+        && let Some((label, unit)) = prefix.split_once(char::is_whitespace)
+        && ["unit", "suite", "apt", "ste"]
+            .iter()
+            .any(|kind| label.trim_end_matches('.').eq_ignore_ascii_case(kind))
+    {
+        let unit = unit.trim().trim_start_matches('#');
+        if !unit.is_empty() && unit.chars().all(|c| c.is_alphanumeric() || c == '-') {
+            return (street.trim_start(), Some(unit));
+        }
+    }
+    (address, None)
+}
+
 impl RawAddress {
     fn has_building_number(&self) -> bool {
         static NUMBERED: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -747,6 +762,7 @@ impl RawAddress {
         let Some(address) = self.freeform.as_deref().map(str::trim) else {
             return false;
         };
+        let (address, _) = address_after_unit(address);
         if !address.chars().any(char::is_alphabetic) {
             return false;
         }
@@ -770,7 +786,8 @@ impl RawAddress {
     fn components(self) -> Option<AddressComponents> {
         let country = CountryCode::parse(self.country.as_deref()?)?;
         let freeform = self.freeform?;
-        let (number, street) = freeform.trim().split_once(char::is_whitespace)?;
+        let (address, unit) = address_after_unit(freeform.trim());
+        let (number, street) = address.split_once(char::is_whitespace)?;
         let street = street.trim();
         if !number.bytes().all(|b| b.is_ascii_digit())
             || !street.starts_with(char::is_alphabetic)
@@ -782,7 +799,7 @@ impl RawAddress {
             number: number.into(),
             street: Some(street.into()),
             place: None,
-            unit: None,
+            unit: unit.map(str::to_owned),
             locality: self.locality,
             areas: Vec::new(),
             region: self.region,
@@ -1262,6 +1279,7 @@ mod tests {
             );
         }
         for (country, address) in [
+            ("US", "Unit 5, 10 Pike Street"),
             ("BR", "Rua Gomes de Carvalho 1575"),
             ("IT", "Via della Valtiera, 5"),
             ("ID", "Jl. Ahmad Wahid No.235, RT.13"),
@@ -1371,6 +1389,34 @@ mod tests {
         assert_eq!(address.number, "3");
         assert_eq!(address.street.as_deref(), Some("BD GENERAL LECLERC"));
         assert_eq!(address.country.as_deref(), Some("FR"));
+    }
+
+    #[test]
+    fn a_prefixed_unit_survives_address_parsing() {
+        let mut row = feature();
+        row["address"] = json!({"country": "US", "freeform": "Suite #5B, 10 Pike Street"});
+        let address = decode(row, &mut Report::default())
+            .unwrap()
+            .record
+            .address
+            .unwrap();
+        assert_eq!(address.number, "10");
+        assert_eq!(address.street.as_deref(), Some("Pike Street"));
+        assert_eq!(address.unit.as_deref(), Some("5B"));
+    }
+
+    #[test]
+    fn empty_websites_do_not_block_osm_matches() {
+        let mut osm = decode(feature(), &mut Report::default()).unwrap();
+        osm.record.source = SourceProvenance::osm(ObjectType::Node, 42);
+        osm.identity.websites.push("example.org/north".into());
+        for website in ["", "http://", " https://www./// "] {
+            let mut row = feature();
+            row["website"] = json!(website);
+            let imported = decode(row, &mut Report::default()).unwrap();
+            assert!(imported.identity.websites.is_empty());
+            assert!(overture_matches(&osm, &imported, [-122.32, 47.6]));
+        }
     }
 
     #[test]

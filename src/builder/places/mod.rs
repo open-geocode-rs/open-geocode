@@ -18,13 +18,14 @@ pub(super) struct Place {
 }
 
 pub(super) fn normalized_website(value: &str) -> Option<String> {
-    let value = value.to_lowercase();
+    let value = value.trim().to_lowercase();
     let value = value
         .strip_prefix("https://")
         .or_else(|| value.strip_prefix("http://"))
         .unwrap_or(&value);
     let value = value.strip_prefix("www.").unwrap_or(value);
-    Some(value.trim_end_matches('/').to_string())
+    let value = value.trim_end_matches('/');
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 pub(super) fn normalized_phone(value: &str) -> Option<String> {
