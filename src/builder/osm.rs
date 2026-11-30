@@ -1540,10 +1540,30 @@ impl<'a> Run<'a> {
             .ok_or_else(|| missing("the addresses"))?;
         self.sorted
             .insert("addresses".to_string(), sorter_report(&addresses));
+        let parcel_sources: HashSet<_> = self
+            .imports
+            .iter()
+            .flatten()
+            .filter(|file| file.meta.as_ref().is_some_and(|meta| meta.parcels))
+            .map(|file| file.dataset.as_str())
+            .collect();
+        let parcels: Vec<_> = self
+            .build
+            .datasets
+            .names()
+            .iter()
+            .map(|name| parcel_sources.contains(name.as_str()))
+            .collect();
         self.address_book = Some(write_address_book(
             addresses,
             &self.scratch,
             &mut self.build.report.slash_numbers,
+            |address| {
+                parcels
+                    .get(address.source.dataset as usize)
+                    .copied()
+                    .unwrap_or(false)
+            },
         )?);
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
         Ok(())
@@ -1598,7 +1618,14 @@ impl<'a> Run<'a> {
                 );
                 let slash_numbers = &mut self.build.report.slash_numbers;
                 overlapped(
-                    |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, emit),
+                    |emit| {
+                        slash::read_slash_numbers(
+                            addresses.finish()?,
+                            slash_numbers,
+                            |_| false,
+                            emit,
+                        )
+                    },
                     |address| runs.push(address, None),
                 )?;
                 let (postcodes, lent, book) = runs.finish()?;
@@ -2728,10 +2755,11 @@ fn write_address_book(
     addresses: ExternalSorter<PendingAddress>,
     scratch: &Arc<Scratch>,
     slash_numbers: &mut SlashNumberCounts,
+    is_parcel: impl Fn(&PendingAddress) -> bool + Sync,
 ) -> Result<BookFile<PendingAddress>> {
     let mut book = Book::create(scratch, "address-book")?;
     overlapped(
-        |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, emit),
+        |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, &is_parcel, emit),
         |address| book.push(address).map(drop),
     )?;
     book.finish()
