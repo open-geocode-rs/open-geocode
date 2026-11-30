@@ -1854,12 +1854,7 @@ async fn a_stopped_batch_answers_stopped_never_in_progress() {
 #[tokio::test]
 async fn a_start_whose_record_fails_to_save_leaves_no_run_and_starts_again() {
     let pack = pack("batch-start-save-fails");
-    // Runner load can exhaust the lookup deadline after the job is unblocked.
-    let limits = Limits {
-        lookup_timeout_ms: std::num::NonZeroU64::new(5_000).expect("positive timeout"),
-        ..Limits::DEFAULT
-    };
-    let state = pack.state(limits);
+    let state = pack.state(Limits::DEFAULT);
     let router = build_router(state.clone(), None, None);
     let created = send(
         &router,
