@@ -151,23 +151,13 @@ Evidence.
 
 A test has a baseline that glued 26 th and dropped york.
 
-### Parser training uses 200,000 rows per country
+### Parser training uses an 85,000-row basis and one epoch
 
-Where. `ROWS_PER_COUNTRY` in `src/parse/lattice/train.rs`.
+Where. `ROWS_PER_COUNTRY` and `EPOCHS` in `src/parse/lattice/train.rs`.
 
-ROWS_PER_COUNTRY is 200,000 training rows for each country of the Pack.
-This was measured on the Japan Pack, where 200,000 rows label the held-out rows and the libpostal bench as well as 400,000 rows do.
-A budget of 100,000 rows labelled both worse.
+The basis scales the sampling quotas for each record type in a country. Smaller samples use the rows available. The Pack trains once and embeds the resulting weights.
 
-Rejected.
-
-- **100,000 rows per country (the figure Deepparse trains on).** Labelled worse than 200,000 on the Japan Pack, on held-out rows and on the libpostal bench.
-- **400,000 rows per country.** No better than 200,000 on the same checks, so it only adds cost.
-
-Evidence.
-
-Japan Pack.
-100,000 rows was worse, 200,000 matched 400,000, on held-out rows and the libpostal bench.
+On the saved planet sample, the 85,000 basis with the smaller typed-query mix presented 11,077,457 rows. With the French suffix retry, the one-epoch experiment scored 92,396 first results within 100 m out of 96,000 and trained in 16m 38s. The 200,000-basis, five-epoch reference scored 92,405 with the same retry and trained in 55m 58s. This experiment varied the recipe using the same saved geographic data.
 
 ### Rows with no country are skipped when the Pack has countries
 
@@ -192,7 +182,7 @@ Besides the rows the writer renders from the Pack's records, every build trains 
 A line is taken when it was written in one of the countries the Pack's sample draws from, matched by the country's code or by the name of its country record.
 A planet Pack takes every line, and a city Pack the lines of its country.
 A Pack with no country records, such as a city cut inside its country's boundary, takes the countries that at least a tenth of its rendered rows are read in, as their addresses state them.
-A whole query counts ten times and each autocomplete cut of a search box query four times, which makes typed rows about a third of a planet Pack's rows.
+A stable hash gives a whole query five or six presentations and a cut autocomplete query two or three. This retains the source examples and puts typed queries at about a third of the planet training rows.
 A word the labels tie to nothing may take any label but postcode, a filler word beside a number may be a name of nothing, a house number or a unit, and a word of the near list may be a name of nothing, a unit or a street.
 A row whose own country is among a query's candidate countries is read right only in that country.
 The file is versioned and a test pins its xxh3 checksum.

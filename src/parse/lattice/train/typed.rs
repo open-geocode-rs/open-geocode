@@ -23,6 +23,7 @@ const BYTES: &[u8] = include_bytes!("../data/typed_queries.tsv.zst");
 const QUERY_REPEAT: usize = 10;
 const CUT_REPEAT: usize = 4;
 const STATED_SHARE: usize = 10;
+const REPEAT_SHARE_PER_MILLE: usize = 545;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TypedQueries {
@@ -172,7 +173,10 @@ pub(super) fn rows(
         typed.lines += 1;
         *datasets.entry(dataset.to_string()).or_default() += 1;
         let (cut, row) = row(&text);
-        let repeat = if cut { CUT_REPEAT } else { QUERY_REPEAT };
+        let full_repeat = if cut { CUT_REPEAT } else { QUERY_REPEAT };
+        let scaled = full_repeat * REPEAT_SHARE_PER_MILLE;
+        let draw = xxhash_rust::xxh3::xxh3_64_with_seed(text.as_bytes(), 1) % 1000;
+        let repeat = scaled / 1000 + usize::from(draw < (scaled % 1000) as u64);
         for _ in 1..repeat {
             each(row.clone())?;
         }

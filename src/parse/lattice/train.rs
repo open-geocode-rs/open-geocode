@@ -41,8 +41,8 @@ pub use typed::{
     TypedQueries,
 };
 
-pub const ROWS_PER_COUNTRY: usize = 200_000;
-pub const EPOCHS: usize = 5;
+pub const ROWS_PER_COUNTRY: usize = 85_000;
+pub const EPOCHS: usize = 1;
 const SEED: u64 = 1;
 const MIN_TRAIN_ROWS: usize = 1_000;
 const TRAIN_SHARDS: usize = 4;
@@ -212,6 +212,8 @@ impl Sampler {
         for ((country, draw), reservoir) in self.reservoirs {
             let mut ids = reservoir.ids;
             random.shuffle(&mut ids);
+            let quota = quota(draw).expect("only sampled kinds have reservoirs");
+            ids.truncate((quota as f64 * OVERSAMPLE).ceil() as usize);
             countries.entry(country).or_default().extend(
                 ids.into_iter()
                     .enumerate()
