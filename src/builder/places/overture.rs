@@ -153,17 +153,23 @@ fn agent() -> ureq::Agent {
 }
 
 fn json<T: serde::de::DeserializeOwned>(agent: &ureq::Agent, url: &str) -> Result<T> {
-    let fetch = |error: ureq::Error| Error::Fetch {
-        url: url.into(),
-        message: error.to_string(),
-    };
+    serde_json::from_slice(&json_body(agent, url)?).map_err(|error| fetch_error(url, &error))
+}
+
+#[inline(never)]
+fn json_body(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
     agent
         .get(url)
         .call()
-        .map_err(&fetch)?
-        .body_mut()
-        .read_json()
-        .map_err(fetch)
+        .and_then(|mut response| response.body_mut().read_to_vec())
+        .map_err(|error| fetch_error(url, &error))
+}
+
+fn fetch_error(url: &str, error: &dyn std::fmt::Display) -> Error {
+    Error::Fetch {
+        url: url.into(),
+        message: error.to_string(),
+    }
 }
 
 fn intersects(a: &[f64; 4], b: &[f64; 4]) -> bool {
