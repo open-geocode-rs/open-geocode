@@ -144,6 +144,25 @@ enum Commands {
     },
 }
 
+#[derive(Debug, Args)]
+struct OvertureArgs {
+    /// Add openly licensed Overture Maps places. Needs duckdb on PATH.
+    #[arg(long)]
+    overture: bool,
+
+    /// Read reviewed Overture place locations for this release.
+    #[arg(long, value_name = "JSON", requires = "overture")]
+    overture_verified: Option<PathBuf>,
+
+    /// Clip Overture Places to GeoJSON. Give one boundary per input in input order.
+    #[arg(
+        long = "overture-boundary",
+        value_name = "GEOJSON",
+        requires = "overture"
+    )]
+    overture_boundaries: Vec<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 enum PackCommand {
     /// Build a Pack from an OSM .pbf extract, from a city up to the planet.
@@ -222,6 +241,9 @@ enum PackCommand {
         /// them at all stay out.
         #[arg(long)]
         openaddresses_non_commercial: bool,
+
+        #[command(flatten)]
+        overture: Box<OvertureArgs>,
 
         /// Enrich U.S. results with TIGER address ranges and Census codes.
         #[arg(long)]
@@ -659,6 +681,7 @@ async fn main() -> Result<()> {
             openaddresses,
             openaddresses_zip,
             openaddresses_non_commercial,
+            overture,
             tiger,
             japan_chiban,
             address_files,
@@ -675,12 +698,21 @@ async fn main() -> Result<()> {
                 japan_chiban,
                 &address_files,
             )?;
+            let OvertureArgs {
+                overture,
+                overture_verified,
+                overture_boundaries,
+            } = *overture;
             let options = BuildOsmOptions {
                 inputs,
                 pack,
                 addresses,
                 qrank,
                 timezones,
+                overture,
+                overture_verified,
+                overture_boundaries: overture_boundaries.into_iter().map(Some).collect(),
+                overture_cache: None,
                 tiger,
                 memory_budget_bytes: memory_budget_mb
                     .map(|mb| usize::try_from(mb << 20))
@@ -1014,11 +1046,15 @@ fn inspect_pack(
     } else if let Some(layer) = layer {
         serde_json::to_value(reader.records_json_by_layer(&layer, limit)?)?
     } else {
-        serde_json::json!({
+        let mut info = serde_json::json!({
             "path": reader.path().display().to_string(),
             "manifest": reader.manifest(),
             "sections": reader.section_sizes(),
-        })
+        });
+        if let Some(notices) = reader.overture_notices()? {
+            info["overture_notices"] = Value::String(notices);
+        }
+        info
     };
 
     write_json(&output)
@@ -1032,10 +1068,10 @@ fn inspect_record_by_source_id_json(
     let Some(catalogue) = Catalogue::open(reader.container())? else {
         bail!("this Pack has no id catalogue: rebuild it, or inspect by --row");
     };
-    let Some((object_type, object_id)) = ids::parse(source_id)? else {
+    if ids::parse(source_id)?.is_none() {
         bail!("only places and areas are found by id; {source_id} is neither");
-    };
-    let found = catalogue.find(reader.records(), object_type, object_id)?;
+    }
+    let found = catalogue.find_id(reader.records(), source_id)?;
     match found.as_slice() {
         [] => bail!("no place, area or street has id {source_id}"),
         [record_id] => inspect_record_json(reader, *record_id, include_context),

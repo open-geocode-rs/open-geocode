@@ -28,6 +28,7 @@ pub(super) enum Step {
     Input { index: usize, pass: Pass },
     Boundaries,
     ImportAddresses,
+    ImportOverture,
     Contexts,
     Streets,
     AddressBook,
@@ -59,6 +60,7 @@ impl Step {
         steps.extend([
             Self::Boundaries,
             Self::ImportAddresses,
+            Self::ImportOverture,
             Self::Contexts,
             Self::Streets,
             Self::AddressBook,
@@ -81,6 +83,7 @@ impl Step {
             },
             Self::Boundaries => BuildStage::Boundaries,
             Self::ImportAddresses => BuildStage::ImportAddresses,
+            Self::ImportOverture => BuildStage::ImportOverture,
             Self::Contexts | Self::Streets | Self::AddressBook | Self::Houses | Self::Addresses => {
                 BuildStage::ContextRecords
             }

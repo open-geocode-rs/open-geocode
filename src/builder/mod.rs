@@ -1,6 +1,12 @@
 pub mod addresses;
 pub mod memory;
 pub mod osm;
+mod places;
+
+#[doc(hidden)]
+pub fn check_overture_duckdb() -> crate::error::Result<()> {
+    places::overture::check_duckdb()
+}
 pub mod plan;
 pub mod progress;
 pub mod qrank;

@@ -194,6 +194,7 @@ pub struct PoiRecord {
     pub brand: Option<Brand>,
     pub details: Option<Box<PoiDetails>>,
     pub aliases: Vec<(ObjectType, i64)>,
+    pub gers_aliases: Vec<uuid::Uuid>,
 }
 
 /// A chain: its name and the number of its `brand:wikidata` item. The item
@@ -1040,6 +1041,9 @@ impl Serialize for PlaceRecord {
 
 impl PoiRecord {
     pub fn id(&self) -> String {
+        if let Some(gers) = self.source.gers() {
+            return format!("overture:places:{gers}");
+        }
         labels::record_id(
             &self.source.dataset,
             self.source.object_type,
@@ -1114,13 +1118,18 @@ impl Serialize for PoiRecord {
             None => state.skip_field("opening_hours")?,
         }
         serialize_access(&mut state, self.access())?;
-        if self.aliases.is_empty() {
+        if self.aliases.is_empty() && self.gers_aliases.is_empty() {
             state.skip_field("aliases")?;
         } else {
             let aliases = self
                 .aliases
                 .iter()
                 .map(|(object_type, object_id)| labels::osm_record_id(*object_type, *object_id))
+                .chain(
+                    self.gers_aliases
+                        .iter()
+                        .map(|id| format!("overture:places:{id}")),
+                )
                 .collect::<Vec<_>>();
             state.serialize_field("aliases", &aliases)?;
         }
@@ -1153,6 +1162,10 @@ fn serialize_alt_names<S: SerializeStruct>(
 
 pub const OSM_DATASET: &str = "osm";
 
+pub(crate) fn gers_object_id(id: &uuid::Uuid) -> i64 {
+    (xxhash_rust::xxh3::xxh3_64(id.as_bytes()) & ((1 << 62) - 1)) as i64
+}
+
 /// What an imported data set states of itself beside its rows: the licence
 /// its records are served under, and whether its numbers are land parcel
 /// numbers (地番) rather than house numbers.
@@ -1165,6 +1178,17 @@ pub struct DatasetMeta {
 }
 
 impl SourceProvenance {
+    pub(crate) fn gers(&self) -> Option<&str> {
+        if self.object_type != ObjectType::Row {
+            return None;
+        }
+        self.tags.as_ref()?.get("gers").map(String::as_str)
+    }
+
+    pub(crate) fn set_gers(&mut self, gers: String) {
+        self.tags = Some(BTreeMap::from([("gers".into(), gers)]));
+    }
+
     pub fn imported(dataset: impl Into<String>, row: i64) -> Self {
         Self {
             dataset: dataset.into(),

@@ -169,6 +169,7 @@ xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 # Compresses build scratch blocks: 2-5x less spill disk and I/O at zstd-1
 # speeds far above the scratch disk's. Already in the tree through Tantivy.
 zstd = { version = "0.14", default-features = false }
+tempfile = "3"
 ph = { version = "=0.11.0", default-features = false, features = ["xxhash-rust"] }
 shapefile = { version = "0.9.0", features = ["geo-types"] }
 

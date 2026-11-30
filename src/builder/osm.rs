@@ -4,7 +4,7 @@ mod admin_levels;
 mod book;
 mod boundary;
 mod checkpoint;
-mod containment;
+pub(crate) mod containment;
 mod emit;
 mod emitted;
 mod geometry;
@@ -13,6 +13,10 @@ mod locations;
 mod pbf;
 mod place;
 mod poi;
+mod poi_merge;
+pub use super::places::overture::Report as OvertureReport;
+#[cfg(test)]
+pub(super) use poi::same_imported_place as overture_matches;
 mod postcode;
 mod scan;
 mod slash;
@@ -46,6 +50,7 @@ use crate::{
     alloc,
     builder::{
         addresses::{self, AddressFile, AddressSource},
+        places::{Identity, Place, overture},
         plan::{BuildPlan, ItemCounts, Scanned, plan_build_holding},
         progress::{BuildObserver, BuildStage, Progress, TerminalObserver},
         qrank::QRank,
@@ -129,6 +134,10 @@ pub struct BuildOsmOptions {
     pub imported_rows: u64,
     pub qrank: Option<PathBuf>,
     pub timezones: Option<PathBuf>,
+    pub overture: bool,
+    pub overture_verified: Option<PathBuf>,
+    pub overture_boundaries: Vec<Option<PathBuf>>,
+    pub overture_cache: Option<PathBuf>,
     pub tiger: bool,
 }
 
@@ -149,6 +158,10 @@ impl Default for BuildOsmOptions {
             imported_rows: 0,
             qrank: None,
             timezones: None,
+            overture: false,
+            overture_verified: None,
+            overture_boundaries: Vec::new(),
+            overture_cache: None,
             tiger: false,
         }
     }
@@ -170,12 +183,33 @@ impl fmt::Debug for BuildOsmOptions {
             .field("addresses", &self.addresses)
             .field("qrank", &self.qrank)
             .field("timezones", &self.timezones)
+            .field("overture", &self.overture)
+            .field("overture_verified", &self.overture_verified)
+            .field("overture_boundaries", &self.overture_boundaries)
+            .field("overture_cache", &self.overture_cache)
             .field("tiger", &self.tiger)
             .finish_non_exhaustive()
     }
 }
 
 pub fn plan_osm_build(options: &BuildOsmOptions) -> Result<BuildPlan> {
+    if !options.overture_boundaries.is_empty() && !options.overture {
+        return Err(Error::BadInput(
+            "--overture-boundary requires --overture".into(),
+        ));
+    }
+    if !options.overture_boundaries.is_empty()
+        && options.overture_boundaries.len() != options.inputs.len()
+    {
+        return Err(Error::BadInput(
+            "supply one Overture boundary entry per OSM input".into(),
+        ));
+    }
+    if options.overture_verified.is_some() && !options.overture {
+        return Err(Error::BadInput(
+            "--overture-verified requires --overture".into(),
+        ));
+    }
     if options.inputs.is_empty() {
         return Err(Error::BadInput(
             "a build needs at least one input".to_string(),
@@ -507,13 +541,31 @@ impl<'a> Run<'a> {
                 .as_ref()
                 .map(|source| format!("{source:?}")),
         )?;
+        let leftover = settle_leftovers(options)?;
         fingerprint.tiger = options.tiger;
+        fingerprint.overture_policy = options.overture.then_some(overture::PUBLICATION_POLICY);
+        fingerprint.overture_boundaries = options
+            .overture_boundaries
+            .iter()
+            .map(|boundary| boundary.as_deref().map(FileStamp::of).transpose())
+            .collect::<Result<_>>()?;
+        fingerprint.overture_verified = options
+            .overture_verified
+            .as_deref()
+            .map(crate::builder::resume::FileStamp::of)
+            .transpose()?;
+        if options.overture && leftover.is_none() {
+            for input in &options.inputs {
+                pbf::overture_bounds(input)?;
+            }
+            fingerprint.overture = Some(overture::latest_release()?);
+        }
         fingerprint.timezones = options
             .timezones
             .as_deref()
             .map(crate::builder::resume::FileStamp::of)
             .transpose()?;
-        match settle_leftovers(options)? {
+        match leftover {
             Some(found) => Self::resume(options, plan, fingerprint, &found),
             None => {
                 if options.leftover == Leftover::Resume {
@@ -679,6 +731,15 @@ impl<'a> Run<'a> {
                 )
                 .into(),
             ));
+        }
+        if options.overture {
+            fingerprint.overture =
+                Some(manifest.fingerprint.overture.clone().ok_or_else(|| {
+                    Error::BadOptions(
+                        "the stopped build did not use --overture; pass --fresh to change it"
+                            .into(),
+                    )
+                })?);
         }
         let differences = manifest.fingerprint.differences(&fingerprint);
         if !differences.is_empty() {
@@ -876,6 +937,7 @@ impl<'a> Run<'a> {
             },
             Step::Boundaries => self.boundaries(),
             Step::ImportAddresses => self.import_addresses(),
+            Step::ImportOverture => self.import_overture(),
             Step::Contexts => self.order_contexts(),
             Step::Streets => {
                 self.join_streets()?;
@@ -1508,6 +1570,77 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    fn import_overture(&mut self) -> Result<()> {
+        let present = self.fingerprint.overture.is_some();
+        self.progress
+            .start(BuildStage::ImportOverture, (!present).then_some(0))?;
+        if let Some(release) = self.fingerprint.overture.clone() {
+            self.read_overture(&release)?;
+        }
+        self.progress.finish(BuildStage::ImportOverture);
+        Ok(())
+    }
+
+    fn read_overture(&mut self, release: &str) -> Result<()> {
+        let boundaries = &self.fingerprint.overture_boundaries;
+        let mut inputs = Vec::with_capacity(self.options.inputs.len());
+        for (index, input) in self.options.inputs.iter().enumerate() {
+            let path = boundaries
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(|stamp| stamp.path.as_path());
+            inputs.push((pbf::overture_bounds(input)?, path));
+        }
+        let footprint = overture::Footprint::load(&inputs)?;
+        for stamp in boundaries.iter().flatten() {
+            if *stamp != FileStamp::of(&stamp.path)? {
+                return Err(Error::BadInput(
+                    "an Overture boundary changed during the build".into(),
+                ));
+            }
+        }
+        let verified = if let Some(stamp) = &self.fingerprint.overture_verified {
+            let verified = overture::VerifiedPlaces::load(&stamp.path, release)?;
+            if *stamp != crate::builder::resume::FileStamp::of(&stamp.path)? {
+                return Err(Error::BadInput(
+                    "the Overture verification file changed during the build".into(),
+                ));
+            }
+            verified
+        } else {
+            overture::VerifiedPlaces::default()
+        };
+        let progress = &self.progress;
+        let build = &mut self.build;
+        let default_cache = self.options.pack.join("overture-cache");
+        let cache = self
+            .options
+            .overture_cache
+            .as_deref()
+            .unwrap_or(&default_cache);
+        let report = overture::import(
+            release,
+            &footprint,
+            self.scratch.path(),
+            cache,
+            &verified,
+            || progress.check(),
+            |place| {
+                build.push_place(place)?;
+                progress.advance(1);
+                Ok(())
+            },
+        )?;
+        if report.unknown_licence > 0 {
+            self.options.observer.warned(&format!(
+                "Overture {release}: left out {} Places rows without approved source licences",
+                report.unknown_licence
+            ));
+        }
+        build.report.overture = Some(report);
+        Ok(())
+    }
+
     fn resolve_places(&mut self) -> Result<()> {
         let phase = Instant::now();
         let places = self
@@ -1518,7 +1651,36 @@ impl<'a> Run<'a> {
         self.sorted
             .insert("places".to_string(), sorter_report(&places));
         let records = open(&mut self.build.records, "records")?;
-        let merged = resolve_places(places, records, &mut self.build.seq)?;
+        let mut overture = self.build.report.overture.take();
+        let report = &mut self.build.report;
+        let mut emit = |place: crate::record::PoiRecord| {
+            if place.source.gers().is_some() {
+                if !report.datasets.contains(&place.source.dataset) {
+                    report.datasets.push(place.source.dataset.clone());
+                }
+                report.accept_poi(&place);
+            }
+            emit_resolved_place(records, &mut self.build.seq, place)
+        };
+        let merged = match overture.as_mut() {
+            Some(report) if report.admitted > 0 => poi_merge::resolve(
+                places,
+                &self.scratch,
+                &self.memory,
+                self.budget,
+                report,
+                &mut emit,
+            )?,
+            _ => resolve_name_groups(places, &mut |group| {
+                let places = poi::resolve_group(group);
+                let count = places.len() as u64;
+                for place in places {
+                    emit(place.record)?;
+                }
+                Ok(count)
+            })?,
+        };
+        self.build.report.overture = overture;
         self.build.report.accepted.places_merged = merged;
         self.build.report.phases.street_join_ms += phase.elapsed().as_millis();
         Ok(())
@@ -2085,6 +2247,18 @@ impl<'a> Run<'a> {
         let structured = Instant::now();
         crate::structured::add_to(&mut sealed, &scratch, &self.memory, self.budget)?;
         crate::ids::add_to(&mut sealed, &scratch, &self.memory, self.budget)?;
+        if self
+            .build
+            .report
+            .overture
+            .as_ref()
+            .is_some_and(|report| report.kept + report.duplicates > 0)
+        {
+            let notices = crate::licences::OVERTURE_NOTICES.as_bytes();
+            let section = crate::pack::OVERTURE_NOTICES_SECTION;
+            sealed.add_section(section, 1, notices)?;
+            stats.sections.insert(section.into(), notices.len() as u64);
+        }
         if self.options.tiger {
             let counties = tiger::counties_for_pack(&sealed.path(), &self.options.pack)?;
             let sections =
@@ -2302,7 +2476,7 @@ impl Build {
         Ok(())
     }
 
-    fn push_place(&mut self, place: poi::Place) -> Result<()> {
+    fn push_place(&mut self, place: Place) -> Result<()> {
         self.seq += 1;
         open(&mut self.places, "places")?.push(PendingNamed::place(place, self.seq - 1)?)
     }
@@ -2340,9 +2514,9 @@ impl Build {
                 .push(PendingNamed::new(street, self.seq - 1)?);
         }
         if let Record::Poi(record) = record {
-            return self.push_place(poi::Place {
+            return self.push_place(Place {
                 record,
-                identity: poi::Identity::default(),
+                identity: Identity::default(),
             });
         }
         let [lon, lat] = record.display_point().ok_or_else(|| {
@@ -2624,42 +2798,42 @@ fn read_chunks<T: book::Entry + Send + Sync>(
         .collect()
 }
 
-fn resolve_places(
+#[inline(never)]
+fn resolve_name_groups(
     places: ExternalSorter<PendingNamed>,
-    records: &mut ExternalSorter<PendingRecord>,
-    seq: &mut u64,
+    emit: &mut dyn FnMut(Vec<Place>) -> Result<u64>,
 ) -> Result<u64> {
     let mut merged = 0;
-    let mut flush = |group: &mut Vec<poi::Place>| -> Result<()> {
-        let count = group.len();
-        let resolved = poi::resolve(std::mem::take(group));
-        merged += (count - resolved.len()) as u64;
-        for place in resolved {
-            let [lon, lat] = Record::Poi(place.clone())
-                .display_point()
-                .ok_or_else(|| Error::BadGeometry(format!("place {} has no point", place.id())))?;
-            records.push(PendingRecord {
-                key: hilbert_key(quantize(lon)?, quantize(lat)?),
-                seq: *seq,
-                origin: None,
-                body: Record::Poi(place).into(),
-            })?;
-            *seq += 1;
-        }
-        Ok(())
-    };
     let mut group = Vec::new();
     let mut name = None::<Vec<u8>>;
     for pending in places.finish()? {
         let pending = pending?;
         if name.as_deref() != Some(pending.name_key()) {
-            flush(&mut group)?;
+            let count = group.len() as u64;
+            merged += count - emit(std::mem::take(&mut group))?;
             name = Some(pending.name_key().to_vec());
         }
         group.push(pending.into_place());
     }
-    flush(&mut group)?;
-    Ok(merged)
+    Ok(merged + group.len() as u64 - emit(group)?)
+}
+
+fn emit_resolved_place(
+    records: &mut ExternalSorter<PendingRecord>,
+    seq: &mut u64,
+    place: crate::record::PoiRecord,
+) -> Result<()> {
+    let [lon, lat] = Record::Poi(place.clone())
+        .display_point()
+        .ok_or_else(|| Error::BadGeometry(format!("place {} has no point", place.id())))?;
+    records.push(PendingRecord {
+        key: hilbert_key(quantize(lon)?, quantize(lat)?),
+        seq: *seq,
+        origin: None,
+        body: Record::Poi(place).into(),
+    })?;
+    *seq += 1;
+    Ok(())
 }
 
 fn join_streets(
@@ -7733,7 +7907,7 @@ mod tests {
 
         let refused = build_osm_pack(&options).expect_err("refused");
         let message = refused.to_string();
-        assert!(message.contains("import addresses"), "{message}");
+        assert!(message.contains("import Overture Places"), "{message}");
         assert!(
             message.contains("--resume") && message.contains("--fresh"),
             "{message}"

@@ -706,6 +706,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             };
             writer.write(&poi.into(), context).expect("POI");

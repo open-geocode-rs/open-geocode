@@ -1101,6 +1101,7 @@ pub(crate) mod tests {
                     wikidata: None,
                     brand: None,
                     details: None,
+                    gers_aliases: Vec::new(),
                     aliases: Vec::new(),
                 }
                 .into(),
@@ -1121,6 +1122,7 @@ pub(crate) mod tests {
                     wikidata: None,
                     brand: None,
                     details: None,
+                    gers_aliases: Vec::new(),
                     aliases: Vec::new(),
                 }
                 .into(),
@@ -1156,6 +1158,7 @@ pub(crate) mod tests {
                     wikidata: None,
                     brand: None,
                     details: None,
+                    gers_aliases: Vec::new(),
                     aliases: Vec::new(),
                 }
                 .into(),

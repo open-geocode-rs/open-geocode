@@ -1766,6 +1766,7 @@ mod tests {
             wikidata: None,
             brand: None,
             details: None,
+            gers_aliases: Vec::new(),
             aliases: Vec::new(),
         });
         assert_eq!(
