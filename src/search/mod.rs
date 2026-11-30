@@ -73,6 +73,7 @@ pub struct TextSearcher {
     fields: Fields,
     tagger: Arc<LatticeTagger>,
     columns: Arc<HashMap<SegmentId, SegmentColumns>>,
+    parcel_statistics: Arc<ParcelStatistics>,
     confidence: Option<confidence::Model>,
     ranker: Option<Ranker>,
     places: bool,
@@ -317,10 +318,13 @@ impl TextSearcher {
         );
         let mut columns = HashMap::new();
         let mut segments = Vec::new();
+        let mut parcel_statistics = ParcelStatistics::default();
         for segment in reader.searcher().segment_readers() {
             let base = segments.last().map_or(0, |(_, _, end)| *end);
             segments.push((segment.segment_id(), base, base + segment.max_doc()));
             let fast_fields = segment.fast_fields();
+            let country_code = fast_fields.str(COUNTRY_CODE_FIELD)?;
+            parcel_statistics.read(segment, fields.layer, country_code.as_ref())?;
             columns.insert(
                 segment.segment_id(),
                 SegmentColumns {
@@ -331,7 +335,7 @@ impl TextSearcher {
                     interpolation_end: fast_fields.u64(INTERPOLATION_END_FIELD)?,
                     rank_postcode: fast_fields.str(RANK_POSTCODE_FIELD)?,
                     area_postcode: fast_fields.str(AREA_POSTCODE_FIELD)?,
-                    country_code: fast_fields.str(COUNTRY_CODE_FIELD)?,
+                    country_code,
                     min_lon: fast_fields.i64(MIN_LON_FIELD)?,
                     min_lat: fast_fields.i64(MIN_LAT_FIELD)?,
                     max_lon: fast_fields.i64(MAX_LON_FIELD)?,
@@ -352,6 +356,7 @@ impl TextSearcher {
             fields,
             tagger,
             columns: Arc::new(columns),
+            parcel_statistics: Arc::new(parcel_statistics),
             confidence,
             ranker,
             places: false,
@@ -3888,7 +3893,7 @@ impl TextSearcher {
         if let Some(unit) = unit {
             let searcher = self.reader.searcher();
             let documents = tantivy::query::Bm25StatisticsProvider::total_num_docs(
-                &self.house_statistics(&searcher)?,
+                &self.house_statistics(&searcher),
             )? as f32;
             let found = searcher.doc_freq(&Term::from_field_text(
                 self.fields.address_number,
@@ -3949,23 +3954,16 @@ impl TextSearcher {
         query: &dyn Query,
         collector: &C,
     ) -> tantivy::Result<C::Fruit> {
-        searcher.search_with_statistics_provider(
-            query,
-            collector,
-            &self.house_statistics(searcher)?,
-        )
+        searcher.search_with_statistics_provider(query, collector, &self.house_statistics(searcher))
     }
 
-    fn house_statistics<'a>(&self, searcher: &'a Searcher) -> tantivy::Result<HouseStatistics<'a>> {
-        let parcel_docs = searcher.doc_freq(&Term::from_field_text(
-            self.fields.layer,
-            crate::text_index::PARCEL_LAYER,
-        ))?;
-        Ok(HouseStatistics {
+    fn house_statistics<'a>(&'a self, searcher: &'a Searcher) -> HouseStatistics<'a> {
+        HouseStatistics {
             searcher,
-            parcel_docs,
+            parcels: &self.parcel_statistics,
             layer: self.fields.layer,
-        })
+            country: self.fields.country_code,
+        }
     }
 
     fn parcel_clause(&self) -> (Occur, Box<dyn Query>) {
@@ -6138,22 +6136,44 @@ impl TextSearcher {
         let mut plans = Vec::<QueryPlan>::new();
         let mut scores = Vec::<f32>::new();
         let mut pieces = Vec::<Vec<Tagged>>::new();
+        let compound_unit = query_text.rfind('#').and_then(|at| {
+            let before = &query_text[..at];
+            if self.places || !before.contains(char::is_numeric) {
+                return None;
+            }
+            let signed = &query_text[at..];
+            let unit = number_reading::signed_unit(signed)?;
+            let key = search_key(unit)?;
+            if !key.contains(' ') {
+                return None;
+            }
+            let following = &signed[1..].trim_start()[unit.len()..];
+            Some((format!("{before}{following}"), key))
+        });
+        let parsing_text = compound_unit.as_ref().map_or(query_text, |(text, _)| text);
         let (parsed, explanation) = if parses == Parses::AddressLine {
             self.tagger
-                .parse_address_line_n(query_text, STRUCTURED_READINGS)
+                .parse_address_line_n(parsing_text, STRUCTURED_READINGS)
         } else {
             self.tagger
-                .parse_explained_n(query_text, STRUCTURED_READINGS)
+                .parse_explained_n(parsing_text, STRUCTURED_READINGS)
         };
         let mut from_text = Vec::<bool>::new();
-        let breaks = Tokens::new(query_text).breaks;
+        let breaks = Tokens::new(parsing_text).breaks;
         for (index, parsed) in parsed.into_iter().enumerate() {
             let written = self.written_country(&parsed.pieces);
             let read = country_not_town(parsed.pieces, written, parsed.country);
-            let plan =
+            let mut plan =
                 QueryPlan::from_tagged(&read, &parsed.corrections, &breaks, context, |word| {
                     self.tagger.dictionaries().describes_street(word)
                 });
+            if let Some(plan) = &mut plan
+                && plan.house_number.is_some()
+                && let Some((_, unit)) = &compound_unit
+            {
+                plan.unit = Some(unit.clone());
+                plan.unit_words = unit.split_whitespace().map(str::to_owned).collect();
+            }
             if let Some(plan) = plan.map(|plan| self.with_number_forms(plan)).transpose()?
                 && !plans.contains(&plan)
             {
@@ -9624,7 +9644,10 @@ fn unit_rank(record: &Summary, ranking: &Ranking) -> u8 {
 }
 
 fn names_unit(stated: &str, sought: &str) -> bool {
-    stated.split_whitespace().any(|word| word == sought)
+    stated == sought
+        || stated
+            .split_once(' ')
+            .is_some_and(|(designator, unit)| designates_unit(designator) && unit == sought)
 }
 
 fn unit_match(record: &Summary, ranking: &Ranking) -> Option<PartMatch> {
@@ -12302,8 +12325,54 @@ use phrase_prefix::PhrasePrefix;
 
 struct HouseStatistics<'a> {
     searcher: &'a Searcher,
-    parcel_docs: u64,
+    parcels: &'a ParcelStatistics,
     layer: Field,
+    country: Field,
+}
+
+#[derive(Default)]
+struct ParcelStatistics {
+    documents: u64,
+    by_country: HashMap<String, u64>,
+}
+
+impl ParcelStatistics {
+    fn read(
+        &mut self,
+        segment: &SegmentReader,
+        layer: Field,
+        country: Option<&StrColumn>,
+    ) -> Result<()> {
+        let term = Term::from_field_text(layer, crate::text_index::PARCEL_LAYER);
+        let index = segment.inverted_index(layer)?;
+        self.documents += u64::from(index.doc_freq(&term)?);
+        let Some(country) = country else {
+            return Ok(());
+        };
+        let Some(mut parcels) = index.read_postings(&term, IndexRecordOption::Basic)? else {
+            return Ok(());
+        };
+        let mut counts = vec![0u64; country.num_terms()];
+        while parcels.doc() != tantivy::TERMINATED {
+            for ordinal in country.term_ords(parcels.doc()) {
+                if let Some(count) = counts.get_mut(ordinal as usize) {
+                    *count += 1;
+                }
+            }
+            parcels.advance();
+        }
+        let mut code = String::new();
+        for (ordinal, count) in counts
+            .into_iter()
+            .enumerate()
+            .filter(|(_, count)| *count > 0)
+        {
+            if country.ord_to_str(ordinal as u64, &mut code)? {
+                *self.by_country.entry(code.clone()).or_default() += count;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl tantivy::query::Bm25StatisticsProvider for HouseStatistics<'_> {
@@ -12314,20 +12383,28 @@ impl tantivy::query::Bm25StatisticsProvider for HouseStatistics<'_> {
     fn total_num_docs(&self) -> tantivy::Result<u64> {
         Ok(
             tantivy::query::Bm25StatisticsProvider::total_num_docs(self.searcher)?
-                .saturating_sub(self.parcel_docs),
+                .saturating_sub(self.parcels.documents),
         )
     }
 
     fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
         let held = self.searcher.doc_freq(term)?;
-        let parcel_layer = term.field() == self.layer
-            && term.value().as_str().is_some_and(|layer| {
-                layer == Layer::Address.as_str() || layer == crate::text_index::PARCEL_LAYER
-            });
-        Ok(match parcel_layer {
-            true => held.saturating_sub(self.parcel_docs),
-            false => held,
-        })
+        let field = term.field();
+        let value = term.value();
+        let parcels = match value.as_str() {
+            Some(layer)
+                if field == self.layer
+                    && (layer == Layer::Address.as_str()
+                        || layer == crate::text_index::PARCEL_LAYER) =>
+            {
+                self.parcels.documents
+            }
+            Some(country) if field == self.country => {
+                self.parcels.by_country.get(country).copied().unwrap_or(0)
+            }
+            _ => 0,
+        };
+        Ok(held.saturating_sub(parcels))
     }
 }
 
@@ -13430,6 +13507,102 @@ mod tests {
             })
             .expect("search outside Japan");
         assert_eq!(hits.len(), 0);
+    }
+
+    static PARCEL_COUNTRIES: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-parcel-countries", |writer| {
+            writer.set_dataset_meta(
+                [(
+                    "registry".to_owned(),
+                    crate::record::DatasetMeta {
+                        licence: None,
+                        parcels: true,
+                    },
+                )]
+                .into(),
+            );
+            let countries = [
+                ("JP", "Japan", 1, [135.63, 34.87]),
+                ("KR", "Korea", 2, [129.02, 35.10]),
+            ]
+            .map(|(code, name, id, point)| {
+                let country = place(
+                    writer,
+                    PlaceLayer::Country,
+                    name,
+                    ObjectType::Relation,
+                    id,
+                    point,
+                    None,
+                );
+                (
+                    country,
+                    CountryCode::parse(code).expect("country code"),
+                    id,
+                    point,
+                )
+            });
+            writer.set_country_codes(
+                countries
+                    .iter()
+                    .map(|(id, code, ..)| (*id, *code))
+                    .collect(),
+            );
+            for (country, _, id, point) in countries {
+                let house =
+                    address_record(&format!("osm:node:{id}"), "", "8", "Pine Road", None, None);
+                writer
+                    .write(
+                        &located(house, point).into(),
+                        chain(&[(PlaceLayer::Country, country)]),
+                    )
+                    .expect("house");
+                for (row, street) in ["Oak Road", "Pear Road", "Elm Road", "Holly Road"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut parcel = address_record("", "", "8", street, None, None);
+                    parcel.source = SourceProvenance::imported("registry", id * 10 + row as i64);
+                    writer
+                        .write(
+                            &located(parcel, point).into(),
+                            chain(&[(PlaceLayer::Country, country)]),
+                        )
+                        .expect("parcel");
+                }
+            }
+        })
+    });
+
+    #[test]
+    fn houses_use_only_nonparcel_country_postings_when_scored() {
+        use tantivy::query::Bm25StatisticsProvider;
+
+        let searcher = TextSearcher::open(&*PARCEL_COUNTRIES)
+            .expect("searcher")
+            .without_structured();
+        let index = searcher.reader.searcher();
+        let statistics = searcher.house_statistics(&index);
+        for (country, expected) in [("JP", "osm:node:1"), ("KR", "osm:node:2")] {
+            let term = Term::from_field_text(searcher.fields.country_code, country);
+            assert_eq!(statistics.doc_freq(&term).expect("country frequency"), 1);
+            let hits = searcher
+                .search(&TextSearchOptions {
+                    query: "8 Pine Road".to_owned(),
+                    limit: 1,
+                    layer: Some("address".to_owned()),
+                    countries: vec![country.to_owned()],
+                    focus: None,
+                    bbox: None,
+                })
+                .expect("house search in the requested country");
+            assert_eq!(
+                hits.iter()
+                    .map(|hit| hit.record.id.as_str())
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
     }
 
     static STATED: LazyLock<TempDir> = LazyLock::new(|| {
@@ -18462,6 +18635,7 @@ mod tests {
             ("osm:node:401", "Cedar Square", Some("1")),
             ("osm:node:402", "Sequoia Square", None),
             ("osm:node:403", "Cedar Square", Some("2")),
+            ("osm:node:404", "Cedar Square", Some("Unit 2-7")),
         ] {
             let mut unit_record = address_record(id, "", "22", street, Some("Vancouver"), None);
             unit_record.address.unit = unit.map(str::to_owned);
@@ -18542,6 +18716,19 @@ mod tests {
                 (vec![record.to_owned()], true),
             );
         }
+    }
+
+    #[test]
+    fn a_compound_signed_unit_selects_the_entire_unit_in_both_search_paths() {
+        let searcher = TextSearcher::open(&*STRUCTURED).expect("searcher");
+        assert_eq!(
+            structured_answer(&searcher, "22 Cedar Square #2-7, Vancouver"),
+            (vec!["osm:node:404".to_string()], true),
+        );
+        assert_eq!(
+            geocode(&searcher, "22 Cedar Square #2-7", Some("Vancouver"), None).as_deref(),
+            Some("osm:node:404"),
+        );
     }
 
     #[test]

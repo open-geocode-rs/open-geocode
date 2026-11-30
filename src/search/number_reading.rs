@@ -123,9 +123,9 @@ impl AddressVariant {
     }
 
     pub(super) fn unit_match(&self, stored: Option<&str>) -> Option<PartMatch> {
-        let sought = self.unit.as_deref()?;
+        let sought = self.unit.as_deref().and_then(search_key)?;
         Some(match stored.and_then(search_key) {
-            Some(stated) if super::names_unit(&stated, sought) => PartMatch::Matched,
+            Some(stated) if super::names_unit(&stated, &sought) => PartMatch::Matched,
             _ => PartMatch::Unmatched,
         })
     }
@@ -641,6 +641,20 @@ static FIELD_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"大?字").expect("valid field name marker"));
 const MAX_VARIANTS: usize = 8;
 
+pub(super) fn signed_unit(after: &str) -> Option<&str> {
+    after
+        .trim_start()
+        .strip_prefix('#')?
+        .trim_start()
+        .split(|character: char| {
+            !(character.is_alphanumeric()
+                || number_joiner(character)
+                || matches!(character, '.' | '_'))
+        })
+        .next()
+        .filter(|unit| unit.starts_with(char::is_alphanumeric))
+}
+
 pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
     let mut variants = Vec::<AddressVariant>::new();
     variants.extend(alternate(query));
@@ -667,11 +681,7 @@ pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
         .filter_map(search_key)
         .collect::<Vec<_>>();
     let before = query[..number.start()].trim_end();
-    let unit = query[number.end()..]
-        .trim_start()
-        .strip_prefix('#')
-        .and_then(search_key)
-        .and_then(|words| words.split_whitespace().next().map(str::to_owned));
+    let unit = signed_unit(&query[number.end()..]);
     let mut names = Vec::new();
     if let Some(field) = FIELD_NAME
         .find_iter(before)
@@ -706,8 +716,8 @@ pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
     readings.extend(lots);
     for (at, (name, groups)) in readings.into_iter().enumerate() {
         let mut variant = AddressVariant::new(&name, groups.join(" "));
-        if let Some(unit) = &unit {
-            variant.unit = Some(unit.clone());
+        if let Some(unit) = unit {
+            variant.unit = Some(unit.to_owned());
             variant.query = format!("{name}{}", variant.written_number());
         }
         variant.partial = at >= whole;
@@ -1004,9 +1014,38 @@ mod tests {
             full.unit_match(Some("9")),
             Some(crate::api::PartMatch::Unmatched)
         );
+        assert_eq!(
+            full.unit_match(Some("7-2")),
+            Some(crate::api::PartMatch::Unmatched)
+        );
         assert!(variants.into_iter().flat_map(|variant| variant.into_stored(|street| u64::from(street == "大蔵司2丁目"))).all(|variant| variant.query.ends_with(" #7")));
         for query in ["高槻市大蔵司二丁目1-12/7", "高槻市大蔵司二丁目1-12 ／7"] {
             assert_eq!(address_variants(query).len(), 0, "{query}");
+        }
+    }
+
+    #[test]
+    fn recovery_preserves_the_complete_written_unit() {
+        let query = "高槻市大蔵司二丁目1-12 #7-2";
+        let variants = address_variants(query);
+        let full = variants
+            .iter()
+            .find(|variant| !variant.partial)
+            .expect("written number");
+        assert_eq!(full.query, query);
+        assert_eq!(
+            full.clone()
+                .into_stored(|street| u64::from(street == "大蔵司2丁目"))[0]
+                .query,
+            "高槻市大蔵司2丁目1-12 #7-2",
+        );
+        for (stored, expected) in [
+            ("7-2", crate::api::PartMatch::Matched),
+            ("Unit 7-2", crate::api::PartMatch::Matched),
+            ("7", crate::api::PartMatch::Unmatched),
+            ("7-3", crate::api::PartMatch::Unmatched),
+        ] {
+            assert_eq!(full.unit_match(Some(stored)), Some(expected), "{stored}");
         }
     }
 
