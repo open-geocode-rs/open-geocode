@@ -445,8 +445,9 @@ impl Footprint {
         let mut keys = Vec::with_capacity(coverage.len());
         for area in &coverage {
             let mut bytes = [0u8; 49];
-            for (value, slot) in area.bounds.iter().zip(bytes[..32].chunks_exact_mut(8)) {
-                slot.copy_from_slice(&value.to_le_bytes());
+            let (words, _) = bytes[..32].as_chunks_mut::<8>();
+            for (value, slot) in area.bounds.into_iter().zip(words) {
+                *slot = value.to_le_bytes();
             }
             if let Some(index) = area.cutline {
                 bytes[32] = 1;
