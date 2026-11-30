@@ -223,8 +223,7 @@ impl PackReverseGeocoder {
         let fresh = || (Context::default(), Vec::<RecordId>::new());
         let found = match layer {
             Layer::Address => self
-                .spatial
-                .address_candidates(lon, lat, options.radius_m, limit)?
+                .house_candidates(lon, lat, options.radius_m, limit)?
                 .iter()
                 .map(|candidate| {
                     let (mut context, mut ids) = fresh();
@@ -357,7 +356,7 @@ impl PackReverseGeocoder {
         context: &mut Context,
         context_record_ids: &mut Vec<RecordId>,
     ) -> Result<Option<GeocodeResult>> {
-        let candidates = self.spatial.address_candidates(
+        let candidates = self.house_candidates(
             options.lon,
             options.lat,
             options.radius_m,
@@ -370,6 +369,27 @@ impl PackReverseGeocoder {
             .corroborated_zip(first, &candidates[1..])?
             .unwrap_or(first);
         self.address_at(options, candidate, context, context_record_ids)
+    }
+
+    fn house_candidates(
+        &self,
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+        limit: usize,
+    ) -> Result<Vec<spatial_index::PointCandidate>> {
+        let records = self.pack.records();
+        if records.holds_parcels() {
+            let houses =
+                self.spatial
+                    .address_candidates_where(lon, lat, radius_m, limit, |id| {
+                        Ok(!records.is_parcel(id)?)
+                    })?;
+            if !houses.is_empty() {
+                return Ok(houses);
+            }
+        }
+        self.spatial.address_candidates(lon, lat, radius_m, limit)
     }
 
     fn corroborated_zip<'a>(

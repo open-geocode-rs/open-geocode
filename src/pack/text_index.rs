@@ -117,6 +117,20 @@ pub enum Prepared {
     Address(Box<Document>, Numbers),
 }
 
+/// The layer term an address of a land parcel data set is indexed under
+/// beside `address`, so a search reaches parcels only when it asks for them.
+pub const PARCEL_LAYER: &str = "parcel";
+const PARCEL_STREET_FIELD: &str = "parcel_street";
+const PARCEL_NUMBER_FIELD: &str = "parcel_number";
+
+impl Prepared {
+    pub fn mark_parcel(&mut self) {
+        if let Prepared::Address(document, _) = self {
+            document.layers.push(PARCEL_LAYER.to_string());
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Numbers {
     units: Vec<String>,
@@ -188,6 +202,11 @@ pub struct Fields {
     pub name_words: Field,
     pub place_rank: Field,
     pub prominence: Field,
+    /// The street and numbers of a land parcel, kept apart from the
+    /// address fields so parcels leave house-number search and its scores
+    /// as they are. Absent in a Pack built before parcels.
+    pub parcel_street: Option<Field>,
+    pub parcel_number: Option<Field>,
 }
 
 /// The smallest box holding a document's records, in 1e-7 degrees, the
@@ -543,6 +562,8 @@ impl Fields {
             name_words: schema.get_field(NAME_WORDS_FIELD)?,
             place_rank: schema.get_field(PLACE_RANK_FIELD)?,
             prominence: schema.get_field(PROMINENCE_FIELD)?,
+            parcel_street: schema.get_field(PARCEL_STREET_FIELD).ok(),
+            parcel_number: schema.get_field(PARCEL_NUMBER_FIELD).ok(),
         })
     }
 
@@ -600,6 +621,28 @@ impl Fields {
         for layer in &projected.layers {
             document.add_text(self.layer, layer);
         }
+        if let Some(country) = &projected.country_code {
+            document.add_text(self.country_code, country);
+        }
+        if let (Some(street), Some(number)) = (self.parcel_street, self.parcel_number)
+            && projected.layers.iter().any(|layer| layer == PARCEL_LAYER)
+        {
+            add_text_if_present(
+                &mut document,
+                street,
+                unique_words(&projected.streets.join(" ")).as_deref(),
+            );
+            for term in numbers.terms {
+                document.add_text(number, &term);
+            }
+            if let Some(extent) = projected.extent {
+                document.add_i64(self.min_lon, extent.min_lon.into());
+                document.add_i64(self.min_lat, extent.min_lat.into());
+                document.add_i64(self.max_lon, extent.max_lon.into());
+                document.add_i64(self.max_lat, extent.max_lat.into());
+            }
+            return document;
+        }
         let units = unique_parts(numbers.units);
         let content_text = std::iter::once(projected.content_text.as_str())
             .chain(units.iter().map(String::as_str))
@@ -647,9 +690,6 @@ impl Fields {
         }
         if let Some(postcode) = &projected.area_postcode {
             document.add_text(self.area_postcode, postcode);
-        }
-        if let Some(country) = &projected.country_code {
-            document.add_text(self.country_code, country);
         }
         if let Some(extent) = projected.extent {
             document.add_i64(self.min_lon, extent.min_lon.into());
@@ -964,6 +1004,8 @@ fn build_schema() -> (Schema, Fields) {
     let name_words = builder.add_u64_field(NAME_WORDS_FIELD, FAST);
     let place_rank = builder.add_u64_field(PLACE_RANK_FIELD, FAST);
     let prominence = builder.add_u64_field(PROMINENCE_FIELD, FAST);
+    let parcel_street = builder.add_text_field(PARCEL_STREET_FIELD, searchable_text_options());
+    let parcel_number = builder.add_text_field(PARCEL_NUMBER_FIELD, exact_string_options());
     let schema = builder.build();
     let fields = Fields {
         record_id,
@@ -993,6 +1035,8 @@ fn build_schema() -> (Schema, Fields) {
         name_words,
         place_rank,
         prominence,
+        parcel_street: Some(parcel_street),
+        parcel_number: Some(parcel_number),
     };
     (schema, fields)
 }

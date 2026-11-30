@@ -991,6 +991,7 @@ impl App {
                 leftover: Leftover::Resume,
                 openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
                 tiger: false,
+                japan_chiban: false,
             },
             Arc::clone(&self.home),
         ));

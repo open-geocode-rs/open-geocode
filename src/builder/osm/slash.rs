@@ -135,7 +135,11 @@ impl Votes {
     }
 }
 
-pub(super) fn read_cell(cell: &mut [PendingAddress], counts: &mut SlashNumberCounts) -> Result<()> {
+fn read_cell(
+    cell: &mut [PendingAddress],
+    counts: &mut SlashNumberCounts,
+    is_parcel: impl Fn(&PendingAddress) -> bool,
+) -> Result<()> {
     let mut groups = Vec::new();
     let mut start = 0;
     for index in 1..=cell.len() {
@@ -151,12 +155,13 @@ pub(super) fn read_cell(cell: &mut [PendingAddress], counts: &mut SlashNumberCou
     for (group_index, group) in groups.iter().enumerate() {
         if !cell[group.clone()]
             .iter()
-            .any(|pending| parse_slash(pending.fields().number).is_some())
+            .any(|pending| !is_parcel(pending) && parse_slash(pending.fields().number).is_some())
         {
             continue;
         }
         let plain = cell[group.clone()]
             .iter()
+            .filter(|pending| !is_parcel(pending))
             .filter_map(|pending| {
                 Some((
                     leading_number(pending.fields().number.trim())?,
@@ -165,6 +170,9 @@ pub(super) fn read_cell(cell: &mut [PendingAddress], counts: &mut SlashNumberCou
             })
             .collect::<Vec<_>>();
         for index in group.clone() {
+            if is_parcel(&cell[index]) {
+                continue;
+            }
             let fields = cell[index].fields();
             let Some(slash) = parse_slash(fields.number) else {
                 continue;
@@ -216,18 +224,19 @@ pub(super) fn read_cell(cell: &mut [PendingAddress], counts: &mut SlashNumberCou
 pub(super) fn read_slash_numbers(
     addresses: impl Iterator<Item = Result<PendingAddress>>,
     counts: &mut SlashNumberCounts,
+    is_parcel: impl Fn(&PendingAddress) -> bool,
     mut emit: impl FnMut(PendingAddress) -> Result<()>,
 ) -> Result<()> {
     let mut cell: Vec<PendingAddress> = Vec::new();
     for address in addresses {
         let address = address?;
         if cell.first().is_some_and(|first| !first.same_cell(&address)) {
-            read_cell(&mut cell, counts)?;
+            read_cell(&mut cell, counts, &is_parcel)?;
             cell.drain(..).try_for_each(&mut emit)?;
         }
         cell.push(address);
     }
-    read_cell(&mut cell, counts)?;
+    read_cell(&mut cell, counts, &is_parcel)?;
     cell.drain(..).try_for_each(emit)
 }
 
@@ -273,7 +282,7 @@ mod tests {
             .collect::<Vec<_>>();
         cell.sort();
         let mut counts = SlashNumberCounts::default();
-        read_cell(&mut cell, &mut counts).expect("read");
+        read_cell(&mut cell, &mut counts, |_| false).expect("read");
         let numbers = cell
             .iter()
             .map(|pending| {
@@ -386,6 +395,35 @@ mod tests {
     }
 
     #[test]
+    fn slash_recovery_keeps_parcel_numbers_and_ignores_their_votes() {
+        let mut cell = vec![
+            pending(1, "1182", "Eruera Street", -38.1383),
+            pending(2, "2/1182", "Eruera Street", -38.1383).numbered(2, 1),
+            pending(3, "1367", "Eruera Street", -38.1384),
+            pending(4, "10/1367", "Eruera Street", -38.1384),
+            pending(5, "3000", "Albert Street", -38.1383).numbered(5, 1),
+            pending(6, "2/3000", "Albert Street", -38.1383),
+        ];
+        cell.sort();
+        let mut counts = SlashNumberCounts::default();
+        read_cell(&mut cell, &mut counts, |row| row.source.dataset == 1).expect("read");
+        let address = |seq| {
+            cell.iter()
+                .find(|row| row.seq == seq)
+                .expect("row")
+                .address()
+        };
+        assert_eq!(address(2).number, "2/1182");
+        assert_eq!(address(2).unit, None);
+        assert_eq!(address(4).number, "1367");
+        assert_eq!(address(4).unit.as_deref(), Some("10"));
+        assert_eq!(address(6).number, "2/3000");
+        assert_eq!(address(6).unit, None);
+        assert_eq!(counts.unit_first, 1);
+        assert_eq!(counts.unresolved, 1);
+    }
+
+    #[test]
     fn an_addr_unit_tag_wins_over_the_slash_unit() {
         let mut cell = vec![
             pending(1, "1367", "Eruera Street", -38.1383),
@@ -395,7 +433,7 @@ mod tests {
         address.unit = Some("Flat 10".to_string());
         cell[1] = cell[1].restated(&address);
         cell.sort();
-        read_cell(&mut cell, &mut SlashNumberCounts::default()).expect("read");
+        read_cell(&mut cell, &mut SlashNumberCounts::default(), |_| false).expect("read");
         let units = cell
             .iter()
             .map(|pending| pending.address().unit)

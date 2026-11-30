@@ -1,0 +1,9 @@
+# Markers of a subdivision written between an area and its number that a
+# register leaves out of the area's name, with or without a number before
+# them ("養老甲1024" is 養老, "堀切第14地割16" is 堀切).
+# ja
+甲
+乙
+丙
+丁
+地割

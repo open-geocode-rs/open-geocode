@@ -129,6 +129,8 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 rayon = "1.12"
 # Per-country postcode patterns in the parser.
 regex = "1.12"
+# Verifies the pinned Japan chiban download using the TLS backend already in the tree.
+ring = "0.17"
 rstar = "0.13"
 # Hashes the integer keys of hot maps (a training gradient's feature ids)
 # without SipHash's cost; nothing here hashes input an attacker controls.

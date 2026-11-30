@@ -151,23 +151,13 @@ Evidence.
 
 A test has a baseline that glued 26 th and dropped york.
 
-### Parser training uses 200,000 rows per country
+### Parser training uses an 85,000-row basis and one epoch
 
-Where. `ROWS_PER_COUNTRY` in `src/parse/lattice/train.rs`.
+Where. `ROWS_PER_COUNTRY` and `EPOCHS` in `src/parse/lattice/train.rs`.
 
-ROWS_PER_COUNTRY is 200,000 training rows for each country of the Pack.
-This was measured on the Japan Pack, where 200,000 rows label the held-out rows and the libpostal bench as well as 400,000 rows do.
-A budget of 100,000 rows labelled both worse.
+The basis scales the sampling quotas for each record type in a country. Smaller samples use the rows available. The Pack trains once and embeds the resulting weights.
 
-Rejected.
-
-- **100,000 rows per country (the figure Deepparse trains on).** Labelled worse than 200,000 on the Japan Pack, on held-out rows and on the libpostal bench.
-- **400,000 rows per country.** No better than 200,000 on the same checks, so it only adds cost.
-
-Evidence.
-
-Japan Pack.
-100,000 rows was worse, 200,000 matched 400,000, on held-out rows and the libpostal bench.
+On the saved planet sample, the 85,000 basis with the smaller typed-query mix presented 11,077,457 rows. With the French suffix retry, the one-epoch experiment scored 92,396 first results within 100 m out of 96,000 and trained in 16m 38s. The 200,000-basis, five-epoch reference scored 92,405 with the same retry and trained in 55m 58s. This experiment varied the recipe using the same saved geographic data.
 
 ### Rows with no country are skipped when the Pack has countries
 
@@ -183,6 +173,37 @@ Rejected.
 Evidence.
 
 The skip is the in_countries check, which continues past the None country.
+
+### Every Pack trains on the typed queries of its own countries
+
+Where. `rows` in `src/parse/lattice/train/typed.rs`, `train` in `src/parse/lattice/train.rs`, the file `src/parse/lattice/data/typed_queries.tsv.zst`.
+
+Besides the rows the writer renders from the Pack's records, every build trains on queries written the way people type them, with the label of each word.
+A line is taken when it was written in one of the countries the Pack's sample draws from, matched by the country's code or by the name of its country record.
+A planet Pack takes every line, and a city Pack the lines of its country.
+A Pack with no country records, such as a city cut inside its country's boundary, takes the countries that at least a tenth of its rendered rows are read in, as their addresses state them.
+A stable hash gives a whole query five or six presentations and a cut autocomplete query two or three. This retains the source examples and puts typed queries at about a third of the planet training rows.
+A word the labels tie to nothing may take any label but postcode, a filler word beside a number may be a name of nothing, a house number or a unit, and a word of the near list may be a name of nothing, a unit or a street.
+A row whose own country is among a query's candidate countries is read right only in that country.
+The file is versioned and a test pins its xxh3 checksum.
+The build writes the version, checksum, source data sets, line counts and available licence metadata into the Pack section `parse/typed_queries` and into the build report.
+The lines come only from records outside the sealed and dev test folds of the parser evaluation, so those folds stay a fair test of every Pack.
+
+Rejected.
+
+- **Align the raw queries in every build.** The labels come from tying each query word to a field of the record it was written from, which reads the planet Pack and the record fields that a regional build has not got. The parts an unspaced word is cut into also depend on the Pack's dictionaries, so a regional Pack would label the same query another way. The labelled file is made once and read the same way by every build.
+- **Train on the rendered rows alone.** On the dev fold that gained A1 +1.7, A2 +4.2, A3 +1.6 and A4 +3.3 word accuracy over the weights trained before, against +6.5, +5.0, +6.5 and +8.8 with the typed queries.
+- **Typed rows once each beside 200,000 rendered rows a country.** Three times over at that size they scored A1 +5.6 and A4 +7.6 on the dev fold against +6.2 and +10.0 at a fifth of the size, because 16.6 million rendered rows drown 1.8 million typed ones.
+
+Evidence.
+
+Dev fold of the parser evaluation, word accuracy, planet Pack built from `planet-261026` with OpenAddresses, against the weights it shipped with.
+Weights trained by `train` on that Pack's sample are byte for byte the weights of the evaluation's own training run, A1 93.35 (+6.53), A2 95.21 (+4.98), A3 90.89 (+6.53), A4 87.65 (+8.82).
+Regional Packs built with this code, scored on the dev fold of their countries against the planet Pack with the same weights.
+Japan, `japan-261120` with the OpenAddresses Japan data sets, A1 +9.2, A2 +1.3, A3 +3.3, A4 +6.5.
+Monaco with OpenAddresses, A1 +0.0, A2 +0.0, A3 +3.8, A4 +6.5.
+The Monaco cut without OpenAddresses trained with 301 rendered rows and 25,668 typed rows. Its scores against the planet Pack changed by −6.4, +0.0, −0.8 and −1.9. With the same cut and F8 weights the changes were −9.5, −9.9, −3.3 and −7.2.
+Estonia, Latvia and Luxembourg in one Pack without OpenAddresses, A1 +1.5, A2 +0.8, A3 +1.4, A4 +2.0 over the three and Lithuania.
 
 ### Street type abbreviations expand but St before a number or at the start is left as Saint
 
@@ -202,8 +223,8 @@ Rejected.
 
 Where. `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/parse/lattice/train.rs`.
 
-Training runs a fixed 4 shards side by side and mixes their weights each epoch.
-More shards see fewer rows between two mixes and converge slower.
+Training runs four shards in parallel and averages their weights after the single epoch.
+More shards leave fewer rows for each model to learn from before averaging.
 The count is fixed instead of read from the core count so a build trains the same weights on every machine.
 A Pack that renders fewer than 1,000 rows skips training and parses with the built-in hand-set weights, because too few rows teach a model less than those weights already know.
 

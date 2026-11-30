@@ -33,7 +33,7 @@ og is an alternative to commercial API quotas and to the days-long builds of Pel
 
 **Features**
 
-- **Parser:** semi-Markov CRF, trained on every build from the addresses it serves.
+- **Parser:** semi-Markov CRF trained during the Pack build from sampled map records and bundled, labelled queries for its countries. The completed Pack embeds the parser weights.
 - **Search:** Tantivy index and FST dictionaries, with Levenshtein-automata typo tolerance and Unicode transliteration across scripts. Free-form or structured input.
 - **Reverse:** Hilbert-packed R-trees and point-in-polygon on real admin boundaries, returning the nearest address with its full locality, region and country.
 - **Results:** calibrated confidence, plus a rooftop, interpolated or street-level accuracy tier.
@@ -139,6 +139,8 @@ This version reads Pack schema 11. Deploy it with a schema-11 Pack built by
 this version. Existing schema-10 Packs require rebuilding before the upgrade.
 
 `og build --tiger` (or `open-geocode pack build --tiger`) adds U.S. address ranges and Census geography from the 2026 release. It caches county address-range and face archives and state Census-block archives under `<PACK>/tiger`. The Pack stores range references to existing streets and compact Census codes. Forward and reverse estimates can use those ranges. For vendor responses, a ZIP Code Tabulation Area can fill a missing ZIP after source and street postcodes.
+`og build --japan-chiban` (or `open-geocode pack build --japan-chiban`) adds Japanese land registry lot points (地番). It verifies and caches the [versioned dataset](https://github.com/open-geocode-rs/open-geocode/releases/tag/japan-chiban-2026-11) under `<PACK>/japan-chiban`. The first download is about 400 MB.
+
 A build leaves out the OpenAddresses data sets whose licence forbids commercial use or serving them at all, judged by the licence each job states, and warns of each one.
 `open-geocode pack build --openaddresses-non-commercial` takes the non-commercial ones too, for a Pack used only for non-commercial purposes.
 `open-geocode pack build --timezones <file>` gives each result the timezone it lies in, from the timezone boundaries of [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder): the GeoJSON file inside `timezones.geojson.zip` of a release, unpacked.

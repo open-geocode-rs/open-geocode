@@ -67,7 +67,7 @@ use crate::{
     },
     parse::lattice::{
         CountryCode, dictionary_key,
-        train::{self, Sampler},
+        train::{self, Sampler, TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION},
         weights::{WEIGHTS_SECTION, WEIGHTS_VERSION},
     },
     record::{
@@ -1333,6 +1333,7 @@ impl<'a> Run<'a> {
             self.options.observer.warned(why);
         }
         let files = picked.files;
+        dataset_metadata(&files)?;
         let import_bytes = files
             .iter()
             .map(addresses::AddressFile::bytes)
@@ -1367,6 +1368,7 @@ impl<'a> Run<'a> {
                 None => false,
             };
             let mut dataset = None;
+            let parcels = file.meta.as_ref().is_some_and(|meta| meta.parcels);
             let imported = addresses::read_file_prepared(
                 file,
                 |record| {
@@ -1393,7 +1395,7 @@ impl<'a> Run<'a> {
                 },
                 |address| {
                     let id = *dataset.get_or_insert_with(|| build.datasets.id(&file.dataset));
-                    build.push_address(address, id)?;
+                    build.push_address(address, id, !parcels)?;
                     Ok(None)
                 },
             )?;
@@ -1538,10 +1540,30 @@ impl<'a> Run<'a> {
             .ok_or_else(|| missing("the addresses"))?;
         self.sorted
             .insert("addresses".to_string(), sorter_report(&addresses));
+        let parcel_sources: HashSet<_> = self
+            .imports
+            .iter()
+            .flatten()
+            .filter(|file| file.meta.as_ref().is_some_and(|meta| meta.parcels))
+            .map(|file| file.dataset.as_str())
+            .collect();
+        let parcels: Vec<_> = self
+            .build
+            .datasets
+            .names()
+            .iter()
+            .map(|name| parcel_sources.contains(name.as_str()))
+            .collect();
         self.address_book = Some(write_address_book(
             addresses,
             &self.scratch,
             &mut self.build.report.slash_numbers,
+            |address| {
+                parcels
+                    .get(address.source.dataset as usize)
+                    .copied()
+                    .unwrap_or(false)
+            },
         )?);
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
         Ok(())
@@ -1596,7 +1618,14 @@ impl<'a> Run<'a> {
                 );
                 let slash_numbers = &mut self.build.report.slash_numbers;
                 overlapped(
-                    |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, emit),
+                    |emit| {
+                        slash::read_slash_numbers(
+                            addresses.finish()?,
+                            slash_numbers,
+                            |_| false,
+                            emit,
+                        )
+                    },
                     |address| runs.push(address, None),
                 )?;
                 let (postcodes, lent, book) = runs.finish()?;
@@ -1681,6 +1710,7 @@ impl<'a> Run<'a> {
         )?;
         writer.set_area_tags(area_tags);
         writer.set_country_codes(country_codes);
+        writer.set_dataset_meta(dataset_metadata(self.imports.as_deref().unwrap_or(&[]))?);
         if self.options.tiger
             && subdivision_codes
                 .values()
@@ -2038,6 +2068,12 @@ impl<'a> Run<'a> {
             stats
                 .sections
                 .insert(WEIGHTS_SECTION.to_string(), bytes.len() as u64);
+            let typed = training.typed_queries.to_bytes();
+            sealed.add_section(TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION, &typed)?;
+            stats.bytes = sealed.bytes();
+            stats
+                .sections
+                .insert(TYPED_QUERIES_SECTION.to_string(), typed.len() as u64);
         }
         let scratch = Arc::clone(&self.scratch);
         self.sample_saved = None;
@@ -2253,7 +2289,7 @@ impl Build {
         }
         for item in ready {
             match item {
-                Ready::Address(address) => self.push_address(address, 0)?,
+                Ready::Address(address) => self.push_address(address, 0, true)?,
                 Ready::Record(record) => self.push(*record, None)?,
             }
         }
@@ -2271,9 +2307,13 @@ impl Build {
         open(&mut self.places, "places")?.push(PendingNamed::place(place, self.seq - 1)?)
     }
 
-    fn push_address(&mut self, address: PendingAddress, dataset: u32) -> Result<()> {
+    fn push_address(&mut self, address: PendingAddress, dataset: u32, votes: bool) -> Result<()> {
         let fields = address.fields();
-        for name in [fields.locality, fields.place].into_iter().flatten() {
+        for name in [fields.locality, fields.place]
+            .into_iter()
+            .flatten()
+            .filter(|_| votes)
+        {
             self.town_votes
                 .as_mut()
                 .ok_or_else(|| missing("the towns the addresses name"))?
@@ -2292,7 +2332,7 @@ impl Build {
                 ObjectType::Row => self.datasets.id(&address.source.dataset),
                 _ => 0,
             };
-            return self.push_address(PendingAddress::new(&address, 0, 0)?, dataset);
+            return self.push_address(PendingAddress::new(&address, 0, 0)?, dataset, true);
         }
         if let Record::Street(street) = record {
             self.seq += 1;
@@ -2715,10 +2755,11 @@ fn write_address_book(
     addresses: ExternalSorter<PendingAddress>,
     scratch: &Arc<Scratch>,
     slash_numbers: &mut SlashNumberCounts,
+    is_parcel: impl Fn(&PendingAddress) -> bool + Sync,
 ) -> Result<BookFile<PendingAddress>> {
     let mut book = Book::create(scratch, "address-book")?;
     overlapped(
-        |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, emit),
+        |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, &is_parcel, emit),
         |address| book.push(address).map(drop),
     )?;
     book.finish()
@@ -2749,6 +2790,63 @@ fn replay_address_book(
     Ok(())
 }
 
+fn dataset_metadata(
+    files: &[addresses::AddressFile],
+) -> Result<BTreeMap<String, crate::record::DatasetMeta>> {
+    let mut metadata = BTreeMap::<_, (&addresses::AddressFile, crate::record::DatasetMeta)>::new();
+    for file in files {
+        let incoming = file.meta.clone().unwrap_or_default();
+        if incoming.parcels && file.dataset == OSM_DATASET {
+            return Err(Error::BadOptions(
+                format!(
+                    "{}: parcel addresses cannot use the native dataset \"{OSM_DATASET}\"",
+                    file.describe()
+                )
+                .into(),
+            ));
+        }
+        match metadata.entry(file.dataset.as_str()) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((file, incoming));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let (previous, held) = slot.get_mut();
+                if held.parcels != incoming.parcels {
+                    return Err(Error::BadOptions(
+                        format!(
+                            "dataset {:?} mixes house and parcel addresses in {} and {}",
+                            file.dataset,
+                            previous.describe(),
+                            file.describe()
+                        )
+                        .into(),
+                    ));
+                }
+                if let Some(licence) = incoming.licence {
+                    if held.licence.as_ref().is_some_and(|held| held != &licence) {
+                        return Err(Error::BadOptions(
+                            format!(
+                                "dataset {:?} has conflicting licences in {} and {}",
+                                file.dataset,
+                                previous.describe(),
+                                file.describe()
+                            )
+                            .into(),
+                        ));
+                    }
+                    held.licence = Some(licence);
+                    *previous = file;
+                }
+            }
+        }
+    }
+    Ok(metadata
+        .into_iter()
+        .filter(|(_, (_, meta))| meta.parcels || meta.licence.is_some())
+        .map(|(name, (_, meta))| (name.to_owned(), meta))
+        .collect())
+}
+
 fn find_repeated_houses(
     book: &BookFile<PendingAddress>,
     scratch: &Arc<Scratch>,
@@ -2757,11 +2855,6 @@ fn find_repeated_houses(
     datasets: &Datasets,
     report: &mut BuilderReport,
 ) -> Result<ExternalSorter<(u64, u64)>> {
-    let mut houses = ExternalSorter::<House>::new(scratch, "houses", memory, budget);
-    for (at, address) in book.items().enumerate() {
-        houses.push(address?.house(at as u64))?;
-    }
-    let mut verdicts = ExternalSorter::new(scratch, "house-verdicts", memory, budget);
     let import_of = datasets
         .names()
         .iter()
@@ -2772,12 +2865,28 @@ fn find_repeated_houses(
                 .position(|import| import.dataset == *name)
         })
         .collect::<Vec<_>>();
+    let parcels = import_of
+        .iter()
+        .map(|import| {
+            import
+                .and_then(|at| report.imports.get(at))
+                .is_some_and(|import| import.parcels)
+        })
+        .collect::<Vec<_>>();
+    let is_parcel = |dataset: u32| parcels.get(dataset as usize).copied().unwrap_or(false);
+    let mut houses = ExternalSorter::<House>::new(scratch, "houses", memory, budget);
+    for (at, address) in book.items().enumerate() {
+        let address = address?;
+        houses.push(address.house(at as u64, is_parcel(address.source.dataset)))?;
+    }
+    let mut verdicts = ExternalSorter::new(scratch, "house-verdicts", memory, budget);
     let mut kept: Vec<House> = Vec::new();
     for house in houses.finish()? {
         let house = house?;
         if kept.first().is_some_and(|first| first.key != house.key) {
             kept.clear();
         }
+        let kind = is_parcel(house.dataset);
         let distance = |kept: &House| {
             crate::util::geo::haversine_m(
                 kept.point[0],
@@ -2787,16 +2896,21 @@ fn find_repeated_houses(
             )
         };
         let repeated = house.imported
-            && kept.iter().any(|kept| {
-                distance(kept) <= REPEATED_HOUSE_RADIUS_M
-                    || (kept.same_source(&house)
-                        && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
-                        && !kept.other_house(&house))
-            });
+            && kept
+                .iter()
+                .filter(|kept| is_parcel(kept.dataset) == kind)
+                .any(|kept| {
+                    distance(kept) <= REPEATED_HOUSE_RADIUS_M
+                        || (kept.same_source(&house)
+                            && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
+                            && !kept.other_house(&house))
+                });
         let disputed = if house.imported && !repeated {
             kept.iter()
                 .filter(|kept| {
-                    distance(kept) <= DISPUTED_HOUSE_RADIUS_M && !kept.other_house(&house)
+                    is_parcel(kept.dataset) == kind
+                        && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
+                        && !kept.other_house(&house)
                 })
                 .min_by(|left, right| distance(left).total_cmp(&distance(right)))
                 .map(|kept| kept.at)
@@ -3638,6 +3752,166 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_dataset_preserves_stated_terms_across_its_files() {
+        let file = |path: &str, licence: Option<&str>| addresses::AddressFile {
+            dataset: "registry".to_owned(),
+            path: PathBuf::from(path),
+            entry: None,
+            area: None,
+            meta: Some(crate::record::DatasetMeta {
+                licence: licence.map(|name| crate::licences::Licence {
+                    name: name.to_owned(),
+                    url: None,
+                    attribution: None,
+                }),
+                parcels: false,
+            }),
+        };
+        let stated = file("licenced.csv", Some("ODbL"));
+        let unstated = file("unstated.csv", None);
+        let matching = file("matching.csv", Some("ODbL"));
+        for files in [
+            [stated.clone(), unstated.clone(), matching.clone()],
+            [unstated, stated.clone(), matching],
+        ] {
+            let selected = dataset_metadata(&files).expect("compatible dataset");
+            assert_eq!(selected.get("registry"), stated.meta.as_ref());
+        }
+        let error = dataset_metadata(&[stated, file("other.csv", Some("CC0"))])
+            .expect_err("conflicting source terms");
+        assert!(error.to_string().contains("has conflicting licences"));
+    }
+
+    #[test]
+    fn a_parcel_import_requires_a_separate_dataset_name() {
+        let dir = temp_dir("parcel-import-names");
+        let input = dir.join("town.osm.pbf");
+        write_pbf(&input, &town());
+        let file = |dataset: &str, name: &str, parcels: bool| addresses::AddressFile {
+            dataset: dataset.to_owned(),
+            path: dir.join(name),
+            entry: None,
+            area: None,
+            meta: parcels.then_some(crate::record::DatasetMeta {
+                licence: None,
+                parcels: true,
+            }),
+        };
+        let reserved = file(OSM_DATASET, "reserved.csv", true);
+        let house = file("registry", "houses.csv", false);
+        let parcel = file("registry", "parcels.csv", true);
+        for (name, files, expected) in [
+            (
+                "reserved",
+                vec![reserved.clone()],
+                format!(
+                    "{}: parcel addresses cannot use the native dataset \"osm\"",
+                    reserved.describe()
+                ),
+            ),
+            (
+                "mixed",
+                vec![house.clone(), parcel.clone()],
+                format!(
+                    "dataset \"registry\" mixes house and parcel addresses in {} and {}",
+                    house.describe(),
+                    parcel.describe()
+                ),
+            ),
+        ] {
+            let error = build_osm_pack(&BuildOsmOptions {
+                inputs: vec![input.clone()],
+                pack: dir.join(name),
+                addresses: Some(Arc::new(RecordingSource {
+                    files,
+                    ..RecordingSource::default()
+                })),
+                ..BuildOsmOptions::default()
+            })
+            .expect_err("invalid parcel dataset");
+            let Error::BadOptions(message) = error else {
+                panic!("unexpected error {error}");
+            };
+            assert_eq!(message, expected);
+        }
+    }
+
+    #[test]
+    fn nearby_lots_in_different_small_areas_survive_deduplication() {
+        let dir = temp_dir("parcel-small-areas");
+        let input = dir.join("town.osm.pbf");
+        write_pbf(
+            &input,
+            &[
+                vec![node(
+                    1,
+                    37.0656,
+                    140.8998,
+                    &[("place", "town"), ("name", "いわき市")],
+                )],
+                Vec::new(),
+                Vec::new(),
+            ],
+        );
+        let path = dir.join("parcels.csv");
+        fs::write(
+            &path,
+            concat!(
+                "LON,LAT,NUMBER,STREET,AREA,CITY,REGION\n",
+                "140.8996627,37.0654869,2-2,平幕ノ内,字広畑,いわき市,福島県\n",
+                "140.8997961,37.0655766,2-2,平幕ノ内,字田中,いわき市,福島県\n",
+                "140.8997961,37.0655766,2-2,平幕ノ内,字田中,いわき市,福島県\n",
+                "140.8997961,37.0655766,2-2,平幕ノ内,,いわき市,福島県\n",
+            ),
+        )
+        .expect("parcel fixture");
+        let pack = dir.join("pack");
+        let report = build_osm_pack(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: pack.clone(),
+            addresses: Some(Arc::new(addresses::AddressFiles(vec![
+                addresses::AddressFile {
+                    dataset: "parcels".to_owned(),
+                    path,
+                    entry: None,
+                    area: None,
+                    meta: Some(crate::record::DatasetMeta {
+                        parcels: true,
+                        ..Default::default()
+                    }),
+                },
+            ]))),
+            ..Default::default()
+        })
+        .expect("build parcel Pack");
+        assert_eq!(report.imports[0].accepted, 4);
+        assert_eq!(report.imports[0].duplicates, 1);
+        assert_eq!(report.imports[0].disputes, 0);
+        let searcher = TextSearcher::open(&pack).expect("searcher");
+        for (area, id) in [("字広畑", "parcels:row:1"), ("字田中", "parcels:row:2")] {
+            let hits = searcher
+                .search(&TextSearchOptions {
+                    query: format!("福島県いわき市平幕ノ内{area}2-2"),
+                    limit: 1,
+                    layer: Some("address".to_owned()),
+                    countries: Vec::new(),
+                    focus: None,
+                    bbox: None,
+                })
+                .expect("geocode parcel");
+            let [hit] = hits.as_slice() else {
+                panic!("expected one parcel for {area}: {hits:?}");
+            };
+            assert_eq!(hit.record.id, id);
+            assert_eq!(hit.record.address.areas, [area]);
+            assert_eq!(
+                hit.matched.housenumber,
+                Some(crate::api::PartMatch::Matched)
+            );
+        }
+    }
+
     struct Imported {
         built: Built,
         source: Arc<RecordingSource>,
@@ -3657,6 +3931,7 @@ mod tests {
                         path,
                         entry: None,
                         area: area.map(str::to_string),
+                        meta: None,
                     }
                 };
                 let mut files = vec![file(
@@ -3976,6 +4251,7 @@ mod tests {
                     path,
                     entry: None,
                     area: Some("CA-ON".to_string()),
+                    meta: None,
                 },
             ]))),
             ..BuildOsmOptions::default()
@@ -5305,6 +5581,10 @@ mod tests {
             ("language_names", 1),
             ("manifest", 1),
             ("parse/*", 4),
+            ("parse/*", 1),
+            ("parse/*", 4),
+            ("parse/*", 1),
+            ("parse/*", 4),
             ("places/*", 3),
             ("plate_codes", 1),
             ("postcode_addresses", 1),
@@ -6230,12 +6510,14 @@ mod tests {
                 path: first,
                 entry: None,
                 area: None,
+                meta: None,
             },
             addresses::AddressFile {
                 dataset: "openaddresses:second".to_string(),
                 path: second,
                 entry: None,
                 area: None,
+                meta: None,
             },
         ]
     }
@@ -7241,6 +7523,7 @@ mod tests {
                     path: csv,
                     entry: None,
                     area: None,
+                    meta: None,
                 },
             ]))),
             ..BuildOsmOptions::default()

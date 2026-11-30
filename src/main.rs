@@ -23,7 +23,10 @@ use open_geocode::{
     },
     builder::{
         BuildOsmOptions, Leftover,
-        addresses::{AddressFile, AddressFiles, AddressSource, AddressSources},
+        addresses::{
+            AddressFile, AddressFiles, AddressSource, AddressSources, address_file_meta,
+            japan_chiban::JapanChiban,
+        },
         build_planned_osm_pack, plan_osm_build,
     },
     calibration,
@@ -224,11 +227,19 @@ enum PackCommand {
         #[arg(long)]
         tiger: bool,
 
+        /// Add Japanese land registry lot points. Downloads and verifies the pinned
+        /// chiban dataset in <PACK>/japan-chiban for reuse on later builds.
+        #[arg(long)]
+        japan_chiban: bool,
+
         /// Add the address points of a file: OpenAddresses GeoJSON, one
         /// feature per line, or CSV with LON, LAT, NUMBER and STREET columns,
-        /// gzipped or not. `DATASET=PATH` names the dataset its records
-        /// come from; a bare path is named by its file name. Repeat it to add
-        /// several.
+        /// gzipped or not, with an optional AREA column for the small area
+        /// (字) the address lies in. `DATASET=PATH` names the dataset its
+        /// records come from; a bare path is named by its file name. Repeat
+        /// it to add several. A `PATH.meta.json` beside the file may state
+        /// its licence (`licence`, `url`, `attribution`) and that its
+        /// numbers are land parcel numbers (`"numbers": "parcel"`).
         #[arg(long = "addresses", value_name = "[DATASET=]PATH")]
         address_files: Vec<String>,
 
@@ -649,6 +660,7 @@ async fn main() -> Result<()> {
             openaddresses_zip,
             openaddresses_non_commercial,
             tiger,
+            japan_chiban,
             address_files,
             qrank,
             timezones,
@@ -660,6 +672,7 @@ async fn main() -> Result<()> {
                 openaddresses,
                 openaddresses_zip.as_deref(),
                 openaddresses_non_commercial,
+                japan_chiban,
                 &address_files,
             )?;
             let options = BuildOsmOptions {
@@ -878,6 +891,7 @@ fn address_sources(
     openaddresses: bool,
     collection: Option<&Path>,
     non_commercial: bool,
+    japan_chiban: bool,
     files: &[String],
 ) -> Result<Option<Arc<dyn AddressSource>>> {
     let mut sources: Vec<Arc<dyn AddressSource>> = Vec::new();
@@ -891,8 +905,19 @@ fn address_sources(
             Collection::new(collection).non_commercial(non_commercial),
         ));
     }
+    let files = address_files_of(files)?;
+    if japan_chiban {
+        anyhow::ensure!(
+            files
+                .iter()
+                .all(|file| file.dataset != JapanChiban::DATASET),
+            "--japan-chiban already imports the {} dataset",
+            JapanChiban::DATASET
+        );
+        sources.push(Arc::new(JapanChiban::new(pack)));
+    }
     if !files.is_empty() {
-        sources.push(Arc::new(AddressFiles(address_files_of(files)?)));
+        sources.push(Arc::new(AddressFiles(files)));
     }
     Ok(match sources.len() {
         0 => None,
@@ -921,11 +946,13 @@ fn address_files_of(files: &[String]) -> Result<Vec<AddressFile>> {
                     (name, path)
                 }
             };
+            let meta = address_file_meta(&path)?;
             Ok(AddressFile {
                 dataset,
                 path,
                 entry: None,
                 area: None,
+                meta,
             })
         })
         .collect()
@@ -1286,6 +1313,27 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn address_metadata_requires_terms_for_attribution() {
+        let dir = crate::test_support::TempDir::new("address-metadata");
+        let source = dir.join("addresses.csv");
+        let metadata = dir.join("addresses.csv.meta.json");
+        std::fs::write(&metadata, r#"{"attribution":"Publisher"}"#).expect("write metadata");
+        assert!(super::address_file_meta(&source).is_err());
+        for text in [
+            r#"{"licence":"ODbL","attribution":"Publisher"}"#,
+            r#"{"url":"https://example.test/terms","attribution":"Publisher"}"#,
+        ] {
+            std::fs::write(&metadata, text).expect("write metadata");
+            let licence = super::address_file_meta(&source)
+                .expect("valid metadata")
+                .expect("metadata")
+                .licence
+                .expect("licence");
+            assert_eq!(licence.attribution.as_deref(), Some("Publisher"));
+        }
+    }
+
     fn build_budget(value: Option<&str>) -> Result<Option<u64>, clap::Error> {
         let mut args = vec![
             "open-geocode",
@@ -1371,6 +1419,7 @@ mod tests {
                 false,
                 openaddresses_zip.as_deref(),
                 openaddresses_non_commercial,
+                false,
                 &[],
             )
             .expect("sources")

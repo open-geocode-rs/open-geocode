@@ -182,6 +182,7 @@ impl AddressSource for OpenAddresses {
                     path: self.download(source)?,
                     entry: None,
                     area: Some(area.clone()),
+                    meta: None,
                 })
             })
             .collect::<Result<_>>()?;
@@ -406,6 +407,7 @@ impl AddressSource for Collection {
                     path: self.path.clone(),
                     entry: Some(entry.clone()),
                     area: Some(area.clone()),
+                    meta: None,
                 })
             })
             .collect();
