@@ -2016,6 +2016,7 @@ dependencies = [
  "ratatui",
  "rayon",
  "regex",
+ "ring",
  "rstar 0.13.1",
  "rustc-hash",
  "serde",

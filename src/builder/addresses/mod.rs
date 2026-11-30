@@ -1,3 +1,4 @@
+pub mod japan_chiban;
 pub mod openaddresses;
 
 use std::{
@@ -75,6 +76,64 @@ impl AddressFile {
             None => self.path.display().to_string(),
         }
     }
+}
+
+/// Read the optional metadata beside an address file.
+pub fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".meta.json");
+    let beside = PathBuf::from(beside);
+    let text = match std::fs::read_to_string(&beside) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(Error::IoPath {
+                action: "failed to read",
+                path: beside,
+                source: error,
+            });
+        }
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stated {
+        licence: Option<String>,
+        url: Option<String>,
+        attribution: Option<String>,
+        numbers: Option<String>,
+    }
+    let stated: Stated = serde_json::from_str(&text).map_err(|error| {
+        Error::BadInput(format!(
+            "{} is not an address file description: {error}",
+            beside.display()
+        ))
+    })?;
+    let parcels = match stated.numbers.as_deref() {
+        None | Some("house") => false,
+        Some("parcel") => true,
+        Some(other) => {
+            return Err(Error::BadInput(format!(
+                "{}: numbers is \"house\" or \"parcel\", not {other:?}",
+                beside.display()
+            )));
+        }
+    };
+    if stated.attribution.is_some() && stated.licence.is_none() && stated.url.is_none() {
+        return Err(Error::BadInput(format!(
+            "{}: attribution needs a licence or URL",
+            beside.display()
+        )));
+    }
+    let licence =
+        stated
+            .licence
+            .or_else(|| stated.url.clone())
+            .map(|name| crate::licences::Licence {
+                name,
+                url: stated.url,
+                attribution: stated.attribution,
+            });
+    Ok(Some(DatasetMeta { licence, parcels }))
 }
 
 struct ZipEntry {

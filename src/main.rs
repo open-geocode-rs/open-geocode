@@ -23,7 +23,10 @@ use open_geocode::{
     },
     builder::{
         BuildOsmOptions, Leftover,
-        addresses::{AddressFile, AddressFiles, AddressSource, AddressSources},
+        addresses::{
+            AddressFile, AddressFiles, AddressSource, AddressSources, address_file_meta,
+            japan_chiban::JapanChiban,
+        },
         build_planned_osm_pack, plan_osm_build,
     },
     calibration,
@@ -39,7 +42,7 @@ use open_geocode::{
         },
         lattice::LatticeTagger,
     },
-    record::{DatasetMeta, Layer},
+    record::Layer,
     resources,
     reverse::{self, PackReverseGeocoder},
     runtime::{DEFAULT_SHUTDOWN_TIMEOUT_SECS, ServeOptions, serve},
@@ -223,6 +226,11 @@ enum PackCommand {
         /// Enrich U.S. results with TIGER address ranges and Census codes.
         #[arg(long)]
         tiger: bool,
+
+        /// Add Japanese land registry lot points. Downloads and verifies the pinned
+        /// chiban dataset in <PACK>/japan-chiban for reuse on later builds.
+        #[arg(long)]
+        japan_chiban: bool,
 
         /// Add the address points of a file: OpenAddresses GeoJSON, one
         /// feature per line, or CSV with LON, LAT, NUMBER and STREET columns,
@@ -652,6 +660,7 @@ async fn main() -> Result<()> {
             openaddresses_zip,
             openaddresses_non_commercial,
             tiger,
+            japan_chiban,
             address_files,
             qrank,
             timezones,
@@ -663,6 +672,7 @@ async fn main() -> Result<()> {
                 openaddresses,
                 openaddresses_zip.as_deref(),
                 openaddresses_non_commercial,
+                japan_chiban,
                 &address_files,
             )?;
             let options = BuildOsmOptions {
@@ -881,6 +891,7 @@ fn address_sources(
     openaddresses: bool,
     collection: Option<&Path>,
     non_commercial: bool,
+    japan_chiban: bool,
     files: &[String],
 ) -> Result<Option<Arc<dyn AddressSource>>> {
     let mut sources: Vec<Arc<dyn AddressSource>> = Vec::new();
@@ -894,8 +905,19 @@ fn address_sources(
             Collection::new(collection).non_commercial(non_commercial),
         ));
     }
+    let files = address_files_of(files)?;
+    if japan_chiban {
+        anyhow::ensure!(
+            files
+                .iter()
+                .all(|file| file.dataset != JapanChiban::DATASET),
+            "--japan-chiban already imports the {} dataset",
+            JapanChiban::DATASET
+        );
+        sources.push(Arc::new(JapanChiban::new(pack)));
+    }
     if !files.is_empty() {
-        sources.push(Arc::new(AddressFiles(address_files_of(files)?)));
+        sources.push(Arc::new(AddressFiles(files)));
     }
     Ok(match sources.len() {
         0 => None,
@@ -934,52 +956,6 @@ fn address_files_of(files: &[String]) -> Result<Vec<AddressFile>> {
             })
         })
         .collect()
-}
-
-fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".meta.json");
-    let beside = PathBuf::from(beside);
-    let text = match std::fs::read_to_string(&beside) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(error).with_context(|| format!("failed to read {}", beside.display()));
-        }
-    };
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Stated {
-        licence: Option<String>,
-        url: Option<String>,
-        attribution: Option<String>,
-        numbers: Option<String>,
-    }
-    let stated: Stated = serde_json::from_str(&text)
-        .with_context(|| format!("{} is not an address file description", beside.display()))?;
-    let parcels = match stated.numbers.as_deref() {
-        None | Some("house") => false,
-        Some("parcel") => true,
-        Some(other) => anyhow::bail!(
-            "{}: numbers is \"house\" or \"parcel\", not {other:?}",
-            beside.display()
-        ),
-    };
-    anyhow::ensure!(
-        stated.attribution.is_none() || stated.licence.is_some() || stated.url.is_some(),
-        "{}: attribution needs a licence or URL",
-        beside.display()
-    );
-    let licence =
-        stated
-            .licence
-            .or_else(|| stated.url.clone())
-            .map(|name| open_geocode::licences::Licence {
-                name,
-                url: stated.url,
-                attribution: stated.attribution,
-            });
-    Ok(Some(DatasetMeta { licence, parcels }))
 }
 
 fn parse_fixture(command: ParseFixtureCommand) -> Result<()> {
@@ -1443,6 +1419,7 @@ mod tests {
                 false,
                 openaddresses_zip.as_deref(),
                 openaddresses_non_commercial,
+                false,
                 &[],
             )
             .expect("sources")
