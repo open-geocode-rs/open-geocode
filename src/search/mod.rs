@@ -9970,10 +9970,7 @@ fn lead_with(
     chosen: Option<TextSearchHit>,
     limit: usize,
 ) -> Vec<TextSearchHit> {
-    let Some(hit) = chosen.filter(|hit| {
-        hits.first()
-            .is_none_or(|first| first.record_id != hit.record_id)
-    }) else {
+    let Some(hit) = chosen else {
         return hits;
     };
     hits.retain(|existing| existing.record_id != hit.record_id);
@@ -13215,6 +13212,29 @@ mod tests {
             );
         }
         assert_eq!(clean_query("6Broadway"), "6 Broadway");
+    }
+
+    #[test]
+    fn a_confirmed_retry_replaces_stale_metadata_on_the_leading_hit() {
+        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+        let mut hits = searcher
+            .search(&TextSearchOptions {
+                query: "77 Dunmore Avenue".to_owned(),
+                limit: 1,
+                layer: None,
+                countries: Vec::new(),
+                focus: None,
+                bbox: None,
+            })
+            .expect("address search");
+        let mut confirmed = hits[0].clone();
+        assert_eq!(confirmed.record.id, "osm:node:17");
+        assert_eq!(confirmed.matched.housenumber, Some(PartMatch::Matched));
+        confirmed.confidence = None;
+        hits[0].matched.housenumber = Some(PartMatch::Partial);
+        hits[0].confidence = Some(0.5);
+
+        assert_eq!(lead_with(hits, Some(confirmed.clone()), 1), [confirmed]);
     }
 
     static PARCEL_ONLY: LazyLock<TempDir> = LazyLock::new(|| {
