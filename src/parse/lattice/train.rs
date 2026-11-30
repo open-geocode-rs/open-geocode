@@ -318,6 +318,7 @@ pub fn train(
             .codes
             .extend(typed::stated_countries(&read_in, read_in.values().sum()));
     }
+    let typed_start = drawn_rows;
     report.typed_queries = typed::rows(&countries, |row| {
         shuffled.push(Shuffled {
             key: random.next(),
@@ -336,11 +337,22 @@ pub fn train(
         .collect::<Result<Vec<_>>>()?;
     let mut train_rows = 0;
     for item in shuffled.finish()? {
-        let Shuffled { row, .. } = item?;
+        let Shuffled { row, seq, .. } = item?;
         report.rendered_rows += 1;
         report.house_number_rows += usize::from(row.gold.contains(&Label::HouseNumber));
         report.block_address_rows += usize::from(row.block_address);
-        if random.chance(HELD_OUT_SHARE) {
+        let sampled = random.chance(HELD_OUT_SHARE);
+        let reserve = if seq >= typed_start {
+            let mut key = xxhash_rust::xxh3::Xxh3::new();
+            for word in &row.tokens.words {
+                key.update(word.as_bytes());
+                key.update(&[0]);
+            }
+            key.digest() % 1000 < (HELD_OUT_SHARE * 1000.0) as u64
+        } else {
+            sampled
+        };
+        if reserve {
             held_out.write(&row)?;
         } else {
             parts[train_rows % shards].write(&row)?;
@@ -1231,16 +1243,26 @@ impl Tally {
             .collect::<Vec<_>>();
         for (row, labels) in rows.iter().zip(&results) {
             self.rows += 1;
-            self.whole += usize::from(*labels == row.gold);
-            for (gold, label) in row.gold.iter().zip(labels) {
+            let mut whole = labels.len() == row.gold.len();
+            for (index, gold) in row.gold.iter().enumerate() {
                 let counts = self.by_label.entry(*gold).or_default();
                 counts.1 += 1;
                 self.tokens += 1;
-                if gold == label {
+                let free = row.free.get(index).copied().unwrap_or(0);
+                let right = labels.get(index).is_some_and(|label| {
+                    if free == 0 {
+                        label == gold
+                    } else {
+                        free & (1 << *label as u8) != 0
+                    }
+                });
+                if right {
                     counts.0 += 1;
                     self.right += 1;
                 }
+                whole &= right;
             }
+            self.whole += usize::from(whole);
         }
     }
 

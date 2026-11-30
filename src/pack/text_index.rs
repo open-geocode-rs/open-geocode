@@ -621,6 +621,9 @@ impl Fields {
         for layer in &projected.layers {
             document.add_text(self.layer, layer);
         }
+        if let Some(country) = &projected.country_code {
+            document.add_text(self.country_code, country);
+        }
         if let (Some(street), Some(number)) = (self.parcel_street, self.parcel_number)
             && projected.layers.iter().any(|layer| layer == PARCEL_LAYER)
         {
@@ -687,9 +690,6 @@ impl Fields {
         }
         if let Some(postcode) = &projected.area_postcode {
             document.add_text(self.area_postcode, postcode);
-        }
-        if let Some(country) = &projected.country_code {
-            document.add_text(self.country_code, country);
         }
         if let Some(extent) = projected.extent {
             document.add_i64(self.min_lon, extent.min_lon.into());

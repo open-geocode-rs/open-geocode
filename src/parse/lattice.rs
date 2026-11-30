@@ -513,14 +513,9 @@ pub struct Explanation {
 }
 
 fn signed_allows(lattice: &Lattice, signed: &[bool], span: &decode::Span, label: Label) -> bool {
-    let after_sign = |unit: usize| signed.get(lattice.units.token_of[unit]) == Some(&true);
-    if !(span.start..span.end).any(after_sign) {
-        return true;
-    }
-    let numbered_before = lattice.units.tokens.words[..span.start]
-        .iter()
-        .any(|word| word.chars().any(is_numeral));
-    label == Label::Unit || (label == Label::HouseNumber && !numbered_before)
+    label == Label::Unit
+        || !(span.start..span.end)
+            .any(|unit| signed.get(lattice.units.token_of[unit]) == Some(&true))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -965,6 +965,11 @@ fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
             beside.display()
         ),
     };
+    anyhow::ensure!(
+        stated.attribution.is_none() || stated.licence.is_some() || stated.url.is_some(),
+        "{}: attribution needs a licence or URL",
+        beside.display()
+    );
     let licence =
         stated
             .licence
@@ -1331,6 +1336,27 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn address_metadata_requires_terms_for_attribution() {
+        let dir = crate::test_support::TempDir::new("address-metadata");
+        let source = dir.join("addresses.csv");
+        let metadata = dir.join("addresses.csv.meta.json");
+        std::fs::write(&metadata, r#"{"attribution":"Publisher"}"#).expect("write metadata");
+        assert!(super::address_file_meta(&source).is_err());
+        for text in [
+            r#"{"licence":"ODbL","attribution":"Publisher"}"#,
+            r#"{"url":"https://example.test/terms","attribution":"Publisher"}"#,
+        ] {
+            std::fs::write(&metadata, text).expect("write metadata");
+            let licence = super::address_file_meta(&source)
+                .expect("valid metadata")
+                .expect("metadata")
+                .licence
+                .expect("licence");
+            assert_eq!(licence.attribution.as_deref(), Some("Publisher"));
+        }
+    }
 
     fn build_budget(value: Option<&str>) -> Result<Option<u64>, clap::Error> {
         let mut args = vec![

@@ -407,6 +407,10 @@ fn a_number_after_the_number_sign_is_a_unit() {
             "{query}"
         );
     }
+    let best = &tagger.parse("District Ave #300, Burlington, MA")[0];
+    assert!(best.words(Label::HouseNumber).next().is_none());
+    assert_eq!(best.words(Label::Unit).collect::<Vec<_>>(), ["300"]);
+
     assert_eq!(
         super::after_number_sign("#5 Main St"),
         [false, false, false]
