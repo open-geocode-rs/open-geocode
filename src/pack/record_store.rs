@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{BufWriter, Write},
     path::PathBuf,
@@ -21,7 +22,7 @@ use crate::{
     parse::lattice::CountryCode,
     record::{
         AccessPoint, AddressComponents, AddressRecord, Brand, Building, Contact,
-        DERIVED_FROM_ADDRESS_RECORDS, DerivedSourceProvenance, Entrance, Extent,
+        DERIVED_FROM_ADDRESS_RECORDS, DatasetMeta, DerivedSourceProvenance, Entrance, Extent,
         InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
         LocationPrecision, OSM_DATASET, ObjectType, PlaceRecord, PoiDetails, PoiRecord,
         PostcodeRecord, Prominence, Record, RoadClass, SourceProvenance, StreetRecord,
@@ -39,6 +40,8 @@ use crate::{
 pub const SECTION_INDEX: &str = "records/index";
 pub const SECTION_BLOCKS: &str = "records/blocks";
 pub const SECTION_DATASETS: &str = "records/datasets";
+const SECTION_PARCEL_DATASETS: &str = "records/parcel_datasets";
+const PARCEL_DATASETS_VERSION: u32 = 1;
 pub const SECTION_STRINGS: &str = "records/strings";
 pub const RECORDS_VERSION: u32 = 15;
 const PREVIOUS_RECORDS_VERSION: u32 = 14;
@@ -297,6 +300,8 @@ pub struct WriterState {
     datasets: Vec<String>,
     #[serde(default)]
     has_gers_aliases: bool,
+    #[serde(default)]
+    dataset_meta: BTreeMap<String, DatasetMeta>,
 }
 
 #[derive(Debug)]
@@ -319,6 +324,7 @@ pub struct Writer {
     run: AddressRun,
     datasets: Vec<String>,
     has_gers_aliases: bool,
+    dataset_meta: BTreeMap<String, DatasetMeta>,
 }
 
 #[derive(Debug, Default)]
@@ -482,6 +488,7 @@ impl Writer {
             run: AddressRun::default(),
             datasets: Vec::new(),
             has_gers_aliases: false,
+            dataset_meta: BTreeMap::new(),
         })
     }
 
@@ -513,7 +520,20 @@ impl Writer {
             string_ends: file(&mut self.strings.ends)?,
             datasets: self.datasets.clone(),
             has_gers_aliases: self.has_gers_aliases,
+            dataset_meta: self.dataset_meta.clone(),
         })
+    }
+
+    pub fn set_dataset_meta(&mut self, meta: BTreeMap<String, DatasetMeta>) {
+        self.dataset_meta = meta;
+    }
+
+    pub fn parcel_datasets(&self) -> Vec<String> {
+        self.dataset_meta
+            .iter()
+            .filter(|(_, meta)| meta.parcels)
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     pub fn files(&self) -> Vec<PathBuf> {
@@ -568,6 +588,7 @@ impl Writer {
             run: AddressRun::default(),
             datasets: state.datasets.clone(),
             has_gers_aliases: state.has_gers_aliases,
+            dataset_meta: state.dataset_meta.clone(),
         })
     }
 
@@ -1027,20 +1048,26 @@ impl Writer {
         pack.add_file(SECTION_BLOCKS, version, self.blocks.get_ref().path())?;
 
         let mut datasets = Vec::new();
+        let mut parcels = Vec::with_capacity(self.datasets.len());
         put_u64(&mut datasets, self.datasets.len() as u64);
         for dataset in &self.datasets {
             put_str(&mut datasets, dataset);
-            match crate::licences::of(dataset) {
-                Some(licence) => {
-                    datasets.push(1);
-                    put_str(&mut datasets, &licence.name);
-                    put_opt_str(&mut datasets, licence.url.as_deref());
-                    put_opt_str(&mut datasets, licence.attribution.as_deref());
-                }
-                None => datasets.push(0),
+            let meta = self.dataset_meta.get(dataset);
+            let licence = meta
+                .and_then(|meta| meta.licence.clone())
+                .or_else(|| crate::licences::of(dataset));
+            parcels.push(u8::from(meta.is_some_and(|meta| meta.parcels)));
+            datasets.push(u8::from(licence.is_some()));
+            if let Some(licence) = licence {
+                put_str(&mut datasets, &licence.name);
+                put_opt_str(&mut datasets, licence.url.as_deref());
+                put_opt_str(&mut datasets, licence.attribution.as_deref());
             }
         }
         pack.add(SECTION_DATASETS, version, &datasets)?;
+        if parcels.contains(&1) {
+            pack.add(SECTION_PARCEL_DATASETS, PARCEL_DATASETS_VERSION, &parcels)?;
+        }
 
         let strings = &self.strings;
         pack.begin(SECTION_STRINGS, version)?;
@@ -1068,6 +1095,7 @@ pub struct Reader {
     text_start: usize,
     datasets: Arc<Vec<String>>,
     licences: Arc<Vec<Option<Licence>>>,
+    parcels: Arc<Vec<bool>>,
 }
 
 impl Reader {
@@ -1099,17 +1127,27 @@ impl Reader {
                 let name = get_str(&mut input)?.to_string();
                 let licence = match get_u8(&mut input)? {
                     0 => None,
-                    _ => Some(Licence {
+                    1 => Some(Licence {
                         name: get_str(&mut input)?.to_string(),
                         url: get_opt_string(&mut input)?,
                         attribution: get_opt_string(&mut input)?,
                     }),
+                    _ => return Err(Error::Decode("unknown dataset licence flag")),
                 };
                 datasets.push((name, licence));
             }
             datasets
         };
         let (datasets, licences): (Vec<_>, Vec<_>) = datasets.into_iter().unzip();
+        let parcels = if container.sections().contains_key(SECTION_PARCEL_DATASETS) {
+            let bytes = container.section(SECTION_PARCEL_DATASETS, PARCEL_DATASETS_VERSION)?;
+            if bytes.len() != datasets.len() || bytes.as_slice().iter().any(|&flag| flag > 1) {
+                return Err(Error::Decode("invalid parcel dataset table"));
+            }
+            bytes.as_slice().iter().map(|&flag| flag == 1).collect()
+        } else {
+            vec![false; datasets.len()]
+        };
 
         let record_count =
             read_u64_le(&index, 0).ok_or(Error::Decode("records index is truncated"))?;
@@ -1172,6 +1210,7 @@ impl Reader {
             text_start,
             datasets: Arc::new(datasets),
             licences: Arc::new(licences),
+            parcels: Arc::new(parcels),
         })
     }
 
@@ -1289,6 +1328,30 @@ impl Reader {
         }
         let index = self.datasets.iter().position(|known| known == dataset)?;
         self.licences.get(index).cloned().flatten()
+    }
+
+    pub fn holds_parcels(&self) -> bool {
+        self.parcels.contains(&true)
+    }
+
+    pub fn is_parcel(&self, id: RecordId) -> Result<bool> {
+        if !self.holds_parcels() {
+            return Ok(false);
+        }
+        Ok(self
+            .header(id)?
+            .dataset
+            .and_then(|index| self.parcels.get(index as usize).copied())
+            .unwrap_or(false))
+    }
+
+    /// Whether the numbers of `dataset` are land parcel numbers (地番).
+    pub fn parcels(&self, dataset: &str) -> bool {
+        self.datasets
+            .iter()
+            .position(|known| known == dataset)
+            .and_then(|index| self.parcels.get(index).copied())
+            .unwrap_or(false)
     }
 
     pub fn summary(&self, id: RecordId) -> Result<Summary> {

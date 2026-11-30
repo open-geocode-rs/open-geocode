@@ -47,8 +47,11 @@ impl Query for PhrasePrefix {
             )));
         }
         let bm25 = match enable_scoring {
-            EnableScoring::Enabled { searcher, .. } if self.head.len() > 1 => {
-                Some(Bm25Weight::for_terms(searcher, &self.head)?)
+            EnableScoring::Enabled {
+                statistics_provider,
+                ..
+            } if self.head.len() > 1 => {
+                Some(Bm25Weight::for_terms(statistics_provider, &self.head)?)
             }
             _ => None,
         };

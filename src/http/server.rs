@@ -4581,6 +4581,107 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn parcel_geocode_requires_a_unique_location_in_the_stated_prefecture() {
+        use crate::record::{PlaceLayer, PlaceRecord, Record};
+
+        let dir = TempDir::new("parcel-geocode");
+        let pack = dir.join("pack");
+        let mut writer = Writer::create(&pack).expect("writer");
+        writer.set_dataset_meta(BTreeMap::from([(
+            "registry".to_owned(),
+            crate::record::DatasetMeta {
+                licence: None,
+                parcels: true,
+            },
+        )]));
+        let osaka = writer
+            .write(
+                &Record::Place(
+                    PlaceLayer::SubRegion,
+                    PlaceRecord {
+                        alt_names: Vec::new(),
+                        name: "大阪府".to_owned(),
+                        place_type: "admin_level:4".to_owned(),
+                        geometry: point_geometry(135.52, 34.68),
+                        source: SourceProvenance::osm(ObjectType::Relation, 1),
+                        prominence: Default::default(),
+                        wikidata: None,
+                    },
+                ),
+                None,
+            )
+            .expect("prefecture");
+        for (row, number, lon) in [
+            (1, "31-57", 135.61),
+            (2, "31-57", 135.63),
+            (3, "42-53", 135.62),
+        ] {
+            writer
+                .write(
+                    &AddressRecord {
+                        building: None,
+                        access: Vec::new(),
+                        disputed: false,
+                        street_postcodes: Vec::new(),
+                        address: AddressComponents {
+                            number: number.to_owned(),
+                            block_number_len: None,
+                            street: Some("真上町二丁目".to_owned()),
+                            place: None,
+                            unit: None,
+                            locality: Some("高槻市".to_owned()),
+                            areas: Vec::new(),
+                            region: (row != 3).then(|| "大阪府".to_owned()),
+                            postcode: None,
+                            country: None,
+                        },
+                        geometry: point_geometry(lon, 34.86),
+                        location_precision: LocationPrecision::Point,
+                        source: SourceProvenance::imported("registry", row),
+                    }
+                    .into(),
+                    within(&[(PlaceLayer::SubRegion, osaka)]),
+                )
+                .expect("parcel");
+        }
+        writer.finish().expect("finish");
+
+        let router = build_router(open(&pack, &dir.join("jobs"), Limits::DEFAULT), None, None);
+        for (query, bbox, expected) in [
+            ("高槻市真上町二丁目31-57", "", None),
+            (
+                "大阪府高槻市真上町二丁目31-57",
+                "&bbox=135.609,34.859,135.611,34.861",
+                Some("registry:row:1"),
+            ),
+            ("大阪府高槻市真上町二丁目42-53", "", Some("registry:row:3")),
+            ("京都府高槻市真上町二丁目42-53", "", None),
+            (
+                "京都府高槻市真上町二丁目31-57",
+                "&bbox=135.609,34.859,135.611,34.861",
+                None,
+            ),
+        ] {
+            let query = serde_urlencoded::to_string([("q", query)]).expect("encode query");
+            let uri = format!("/geocode?{query}&layer=address&limit=1{bbox}");
+            let reply = send(router.clone(), request("GET", &uri)).await;
+            assert_eq!(reply.status, StatusCode::OK, "{uri}");
+            let body = reply.json();
+            let features = body["features"].as_array().expect("features");
+            match expected {
+                Some(id) => {
+                    let [feature] = features.as_slice() else {
+                        panic!("expected one parcel: {body}");
+                    };
+                    assert_eq!(feature["properties"]["id"], id);
+                    assert_eq!(feature["properties"]["match"]["housenumber"], "matched");
+                }
+                None => assert!(features.is_empty(), "{body}"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_geocode_result_says_how_the_query_matched_it_on_every_form() {
         let dir = TempDir::new("query-match");
         let router = build_router(features_state(&dir), None, None);

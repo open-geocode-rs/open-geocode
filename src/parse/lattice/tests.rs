@@ -407,6 +407,10 @@ fn a_number_after_the_number_sign_is_a_unit() {
             "{query}"
         );
     }
+    let best = &tagger.parse("District Ave #300, Burlington, MA")[0];
+    assert!(best.words(Label::HouseNumber).next().is_none());
+    assert_eq!(best.words(Label::Unit).collect::<Vec<_>>(), ["300"]);
+
     assert_eq!(
         super::after_number_sign("#5 Main St"),
         [false, false, false]
@@ -681,8 +685,8 @@ fn every_token_of_the_normalized_query_gets_one_label_in_order() {
             tagged
                 .iter()
                 .map(|tagged| tagged.token.as_str())
-                .collect::<Vec<_>>(),
-            normalized.split_whitespace().collect::<Vec<_>>(),
+                .collect::<String>(),
+            normalized.split_whitespace().collect::<String>(),
             "{query}"
         );
     }

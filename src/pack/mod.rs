@@ -633,6 +633,10 @@ impl Writer {
         self.dictionaries.set_country_codes(codes);
     }
 
+    pub fn set_dataset_meta(&mut self, meta: BTreeMap<String, crate::record::DatasetMeta>) {
+        self.records.set_dataset_meta(meta);
+    }
+
     pub fn set_subdivision_codes(&mut self, codes: HashMap<RecordId, String>) {
         self.subdivision_codes = codes;
     }
@@ -687,6 +691,7 @@ impl Writer {
             context_names: Arc::clone(&self.context_names),
             country_codes: Arc::clone(&self.country_codes),
             postcode_areas: Arc::clone(&self.postcode_areas),
+            parcels: Arc::new(self.records.parcel_datasets()),
         }
     }
 
@@ -1660,6 +1665,7 @@ pub struct BatchPreparer {
     context_names: Arc<HashMap<RecordId, Vec<String>>>,
     country_codes: Arc<HashMap<RecordId, CountryCode>>,
     postcode_areas: Arc<PostcodeAreas>,
+    parcels: Arc<Vec<String>>,
 }
 
 impl BatchPreparer {
@@ -1682,16 +1688,22 @@ impl BatchPreparer {
                     .and_then(|context| context.admin_context.country_record_id())
                     .and_then(|id| self.country_codes.get(&id))
                     .map(CountryCode::as_str);
+                let mut document =
+                    self.fields
+                        .prepare(record_id, &record, &names, &self.postcode_areas, country);
+                let parcel = matches!(&record, Record::Address(address)
+                    if self.parcels.contains(&address.source.dataset));
+                if parcel {
+                    document.mark_parcel();
+                }
                 Ok(PreparedRecord {
-                    document: self.fields.prepare(
-                        record_id,
-                        &record,
-                        &names,
-                        &self.postcode_areas,
-                        country,
-                    ),
-                    names: (!matches!(&record, Record::Poi(poi) if poi.source.gers().is_some()))
-                        .then(|| RecordNames::of(&record)),
+                    document,
+                    names: if parcel {
+                        Some(RecordNames::default())
+                    } else {
+                        (!matches!(&record, Record::Poi(poi) if poi.source.gers().is_some()))
+                            .then(|| RecordNames::of(&record))
+                    },
                     record,
                     context,
                 })

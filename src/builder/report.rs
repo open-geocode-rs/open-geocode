@@ -11,7 +11,7 @@ use crate::{
     util::geo::point_lon_lat,
 };
 
-pub const BUILD_REPORT_SCHEMA_VERSION: u32 = 24;
+pub const BUILD_REPORT_SCHEMA_VERSION: u32 = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ReportInput {

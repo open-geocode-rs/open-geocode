@@ -252,8 +252,8 @@ mod tests {
         builder::places::Identity,
         pack::{Reader, Writer, ids},
         record::{
-            AddressComponents, LocationPrecision, ObjectType, Record, SourceProvenance,
-            point_geometry,
+            AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, ObjectType, Record,
+            SourceProvenance, point_geometry,
         },
     };
 
@@ -409,12 +409,37 @@ mod tests {
         );
         let path = directory.path().join("pack");
         let mut writer = Writer::create(&path).unwrap();
+        let parcel_source = "test:parcels";
+        writer.set_dataset_meta(std::collections::BTreeMap::from([(
+            parcel_source.into(),
+            DatasetMeta {
+                parcels: true,
+                licence: None,
+            },
+        )]));
+        let fixture = cafe(0, "Parcel fixture", 139.7, "31", None, "6475550110").record;
+        writer
+            .write(
+                &Record::Address(AddressRecord {
+                    address: fixture.address.unwrap(),
+                    building: None,
+                    street_postcodes: Vec::new(),
+                    geometry: fixture.geometry,
+                    location_precision: LocationPrecision::Point,
+                    source: SourceProvenance::imported(parcel_source, 1),
+                    disputed: false,
+                    access: Vec::new(),
+                }),
+                None,
+            )
+            .unwrap();
         for record in records {
             writer.write(&record, None).unwrap();
         }
         writer.finish().unwrap();
         let reader = Reader::open(&path).unwrap();
         reader.verify().unwrap();
+        assert!(reader.records().is_parcel(0).unwrap());
         let catalogue = ids::Catalogue::open(reader.container()).unwrap().unwrap();
         for (id, expected) in [
             (100, Some(11)),

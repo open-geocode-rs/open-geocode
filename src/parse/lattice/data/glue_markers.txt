@@ -1,0 +1,63 @@
+# Address markers at which a word of a script written without spaces is cut
+# into its parts. A bare phrase is a part of its own ("丁目" in "3丁目"),
+# "-phrase" ends the part before it ("市" in "和泉市"), and "phrase-" begins
+# a part ("ถนน" in "ถนนสุขุมวิท"). The admin types of admin_types.txt that
+# are written attached cut the same way and are not repeated here.
+# ja
+丁目
+番地
+番
+号
+-都
+-道
+-府
+-県
+-市
+-区
+-町
+-村
+-郡
+# zh
+號
+巷
+弄
+-市
+-區
+-路
+-街
+-道
+-村
+# th
+ถนน-
+ซอย-
+ตรอก-
+หมู่-
+หมู่บ้าน-
+ตำบล-
+แขวง-
+บ้านเลขที่
+เลขที่
+# km
+ផ្លូវ-
+ភូមិ-
+ឃុំ-
+សង្កាត់-
+ស្រុក-
+ខណ្ឌ-
+ក្រុង-
+ខេត្ត-
+ផ្ទះលេខ
+លេខ
+# lo
+ຖະໜົນ-
+ບ້ານ-
+ເມືອງ-
+ແຂວງ-
+# my
+-လမ်း
+-ရပ်ကွက်
+-မြို့နယ်
+-မြို့
+-တိုင်းဒေသကြီး
+-ပြည်နယ်
+အမှတ်

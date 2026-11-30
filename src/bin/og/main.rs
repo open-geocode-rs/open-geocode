@@ -124,6 +124,10 @@ enum Command {
         /// Enrich U.S. results with TIGER address ranges and Census codes.
         #[arg(long)]
         tiger: bool,
+
+        /// Add Japanese land registry lot points from the pinned chiban release.
+        #[arg(long)]
+        japan_chiban: bool,
     },
     /// Serve a Pack's HTTP API.
     Serve {
@@ -157,6 +161,7 @@ fn main() -> Result<()> {
             overture,
             overture_verified,
             tiger,
+            japan_chiban,
         }) => {
             let memory_budget_bytes = memory_budget_mb
                 .map(|mb| usize::try_from(mb << 20))
@@ -180,6 +185,7 @@ fn main() -> Result<()> {
                     overture,
                     overture_verified,
                     tiger,
+                    japan_chiban,
                 },
             )
         }
@@ -228,6 +234,7 @@ struct Flags {
     overture: bool,
     overture_verified: Option<PathBuf>,
     tiger: bool,
+    japan_chiban: bool,
 }
 
 fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result<()> {
@@ -241,6 +248,7 @@ fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result
         overture,
         overture_verified,
         tiger,
+        japan_chiban,
     } = flags;
     let tree = regions::tree();
     let mut picked: Vec<&'static Region> = Vec::new();
@@ -296,6 +304,7 @@ fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result
         overture,
         overture_verified,
         tiger,
+        japan_chiban,
     };
     let pack = request.pack.clone();
     let mut job = BuildJob::start(request, Arc::new(home));
@@ -646,6 +655,7 @@ mod tests {
             overture: false,
             overture_verified: None,
             tiger: false,
+            japan_chiban: false,
         };
         let progress = crate::job::Progress::of(&request);
         let build_held_at_first_stage = progress.steps.lock().unwrap();

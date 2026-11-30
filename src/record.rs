@@ -1166,6 +1166,17 @@ pub(crate) fn gers_object_id(id: &uuid::Uuid) -> i64 {
     (xxhash_rust::xxh3::xxh3_64(id.as_bytes()) & ((1 << 62) - 1)) as i64
 }
 
+/// What an imported data set states of itself beside its rows: the licence
+/// its records are served under, and whether its numbers are land parcel
+/// numbers (地番) rather than house numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatasetMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence: Option<crate::licences::Licence>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parcels: bool,
+}
+
 impl SourceProvenance {
     pub(crate) fn gers(&self) -> Option<&str> {
         if self.object_type != ObjectType::Row {

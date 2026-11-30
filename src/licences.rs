@@ -1,11 +1,11 @@
 use std::{collections::HashMap, sync::OnceLock};
 
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{openaddresses::DATASET_PREFIX, record::OSM_DATASET};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Licence {
     pub name: String,
     pub url: Option<String>,

@@ -350,6 +350,18 @@ impl Dictionaries {
         self.map(field).contains_key(key)
     }
 
+    pub fn begins(&self, field: Field, prefix: &str) -> bool {
+        let fst = self.map(field).as_fst();
+        let mut node = fst.root();
+        for &byte in prefix.as_bytes() {
+            let Some(index) = node.find_input(byte) else {
+                return false;
+            };
+            node = fst.node(node.transition(index).addr);
+        }
+        !node.is_empty()
+    }
+
     pub fn describes_street(&self, key: &str) -> bool {
         self.contains(Field::StreetType, key)
             || self.contains(Field::Directional, key)

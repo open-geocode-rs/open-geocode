@@ -110,6 +110,7 @@ pub(crate) struct BuildRequest {
     pub overture: bool,
     pub overture_verified: Option<PathBuf>,
     pub tiger: bool,
+    pub japan_chiban: bool,
 }
 
 pub(crate) struct Built {
@@ -486,6 +487,25 @@ fn run(
             overture_boundaries.push(Some(path));
         }
     }
+
+    use open_geocode::builder::addresses::{
+        AddressSource, AddressSources, japan_chiban::JapanChiban,
+    };
+
+    let openaddresses = if request.openaddresses {
+        Some(Arc::new(OpenAddresses::from_env(home.openaddresses_dir())?) as Arc<dyn AddressSource>)
+    } else {
+        None
+    };
+    let chiban = request
+        .japan_chiban
+        .then(|| Arc::new(JapanChiban::new(&request.pack)) as Arc<dyn AddressSource>);
+    let addresses = match (openaddresses, chiban) {
+        (Some(openaddresses), Some(chiban)) => {
+            Some(Arc::new(AddressSources(vec![openaddresses, chiban])) as Arc<dyn AddressSource>)
+        }
+        (source, None) | (None, source) => source,
+    };
     let options = BuildOsmOptions {
         inputs: request
             .inputs
@@ -507,11 +527,7 @@ fn run(
             offset,
         }),
         cancel: Arc::clone(cancel),
-        addresses: if request.openaddresses {
-            Some(Arc::new(OpenAddresses::from_env(home.openaddresses_dir())?))
-        } else {
-            None
-        },
+        addresses,
         imported_rows: if request.openaddresses {
             request
                 .inputs

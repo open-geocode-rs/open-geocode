@@ -993,6 +993,7 @@ impl App {
                 overture: false,
                 overture_verified: None,
                 tiger: false,
+                japan_chiban: false,
             },
             Arc::clone(&self.home),
         ));

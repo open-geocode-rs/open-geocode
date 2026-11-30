@@ -1,3 +1,4 @@
+pub mod japan_chiban;
 pub mod openaddresses;
 
 use std::{
@@ -14,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{Error, Result},
     record::{
-        AddressComponents, AddressRecord, LocationPrecision, SourceProvenance, point_geometry,
+        AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, SourceProvenance,
+        point_geometry,
     },
 };
 
@@ -48,6 +50,8 @@ pub struct AddressFile {
     /// against that area's boundary: see [`SAMPLE_ROWS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<DatasetMeta>,
 }
 
 pub const SAMPLE_ROWS: usize = 1_000;
@@ -72,6 +76,64 @@ impl AddressFile {
             None => self.path.display().to_string(),
         }
     }
+}
+
+/// Read the optional metadata beside an address file.
+pub fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".meta.json");
+    let beside = PathBuf::from(beside);
+    let text = match std::fs::read_to_string(&beside) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(Error::IoPath {
+                action: "failed to read",
+                path: beside,
+                source: error,
+            });
+        }
+    };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stated {
+        licence: Option<String>,
+        url: Option<String>,
+        attribution: Option<String>,
+        numbers: Option<String>,
+    }
+    let stated: Stated = serde_json::from_str(&text).map_err(|error| {
+        Error::BadInput(format!(
+            "{} is not an address file description: {error}",
+            beside.display()
+        ))
+    })?;
+    let parcels = match stated.numbers.as_deref() {
+        None | Some("house") => false,
+        Some("parcel") => true,
+        Some(other) => {
+            return Err(Error::BadInput(format!(
+                "{}: numbers is \"house\" or \"parcel\", not {other:?}",
+                beside.display()
+            )));
+        }
+    };
+    if stated.attribution.is_some() && stated.licence.is_none() && stated.url.is_none() {
+        return Err(Error::BadInput(format!(
+            "{}: attribution needs a licence or URL",
+            beside.display()
+        )));
+    }
+    let licence =
+        stated
+            .licence
+            .or_else(|| stated.url.clone())
+            .map(|name| crate::licences::Licence {
+                name,
+                url: stated.url,
+                attribution: stated.attribution,
+            });
+    Ok(Some(DatasetMeta { licence, parcels }))
 }
 
 struct ZipEntry {
@@ -148,6 +210,8 @@ pub struct ImportReport {
     pub rejected: BTreeMap<String, u64>,
     pub duplicates: u64,
     pub disputes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parcels: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,6 +235,7 @@ struct Properties {
     district: Option<String>,
     region: Option<String>,
     postcode: Option<String>,
+    area: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -233,6 +298,7 @@ fn read_rows<P: Send>(
         dataset: file.dataset.clone(),
         path: file.describe(),
         bytes: file.bytes()?,
+        parcels: file.meta.as_ref().is_some_and(|meta| meta.parcels),
         ..ImportReport::default()
     };
     let (input, named) = match &file.entry {
@@ -269,8 +335,8 @@ fn read_rows<P: Send>(
                     file.path.display()
                 )));
             };
-            let [unit, city, district, region, postcode] =
-                ["unit", "city", "district", "region", "postcode"].map(column);
+            let [unit, city, district, region, postcode, area] =
+                ["unit", "city", "district", "region", "postcode", "area"].map(column);
             Box::new(reader.into_records().take(limit).map(move |record| {
                 let record = match record {
                     Ok(record) => record,
@@ -297,6 +363,7 @@ fn read_rows<P: Send>(
                         district: text(district),
                         region: text(region),
                         postcode: text(postcode),
+                        area: text(area),
                     },
                 }))))
             }))
@@ -478,7 +545,7 @@ fn address(
             place: None,
             unit: text(properties.unit),
             locality: text(properties.city).or_else(|| text(properties.district)),
-            areas: Vec::new(),
+            areas: text(properties.area).into_iter().collect(),
             region: text(properties.region),
             postcode: text(properties.postcode),
             country: None,
@@ -508,6 +575,7 @@ mod tests {
                 path,
                 entry: None,
                 area: None,
+                meta: None,
             },
             |record| {
                 records.push(record);
@@ -630,6 +698,7 @@ mod tests {
                     path: missing,
                     entry: None,
                     area: None,
+                    meta: None,
                 },
                 |_| Ok(None)
             )
@@ -654,6 +723,7 @@ mod tests {
                 path: path.clone(),
                 entry: None,
                 area: None,
+                meta: None,
             },
             |record| {
                 let number = record.address.number.parse::<usize>().expect("number");

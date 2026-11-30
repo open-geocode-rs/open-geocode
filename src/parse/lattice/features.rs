@@ -85,6 +85,9 @@ const BLOCKS: &[(&str, &[&str])] = &[
         "grounding",
         &["no_locality", "no_region", "no_country", "no_postcode"],
     ),
+    ("field", &["address_line"]),
+    ("dict_share", &FIELD_BY_SHARE),
+    ("dict_prefix", &DICT_FIELDS),
 ];
 
 const PHRASE_KINDS: [&str; 8] = [
@@ -111,6 +114,28 @@ const DICT_COVER: [&str; 10] = [
     "poi:inside",
 ];
 
+const FIELD_BY_SHARE: [&str; 20] = [
+    "locality:under_10",
+    "locality:under_50",
+    "locality:under_90",
+    "locality:most",
+    "region:under_10",
+    "region:under_50",
+    "region:under_90",
+    "region:most",
+    "street:under_10",
+    "street:under_50",
+    "street:under_90",
+    "street:most",
+    "country:under_10",
+    "country:under_50",
+    "country:under_90",
+    "country:most",
+    "poi:under_10",
+    "poi:under_50",
+    "poi:under_90",
+    "poi:most",
+];
 const DICT_FIELDS: [&str; 5] = ["locality", "region", "street", "country", "poi"];
 const FIELD_BY_DISTANCE: [&str; 15] = [
     "locality:0",
@@ -232,6 +257,9 @@ enum Block {
     DictDominant,
     StreetAlias,
     Grounding,
+    Field,
+    DictShare,
+    DictPrefix,
 }
 
 const fn offset(block: Block) -> u32 {
@@ -244,7 +272,8 @@ const fn offset(block: Block) -> u32 {
     offset as u32
 }
 
-const NAMED: usize = offset(Block::Grounding) as usize + 4;
+const NAMED: usize = offset(Block::DictPrefix) as usize + 5;
+const NAMED_BEFORE_FIELD: usize = offset(Block::Field) as usize;
 const AFFIX_SIZES: [usize; 3] = [2, 3, 4];
 pub(super) const AFFIX_BUCKETS: usize = 1_024;
 const AFFIX_BLOCKS: usize = 2 * AFFIX_SIZES.len();
@@ -338,6 +367,23 @@ pub(super) fn name(id: u32) -> String {
         first += names.len();
     }
     format!("unknown:{id}")
+}
+
+pub(super) fn address_line() -> u32 {
+    id(Block::Field, 0)
+}
+
+pub(super) fn schema_before_field() -> (u64, usize, usize) {
+    let names = (0..COUNT as u32)
+        .filter(|id| !(NAMED_BEFORE_FIELD..NAMED).contains(&(*id as usize)))
+        .map(name)
+        .collect::<Vec<_>>()
+        .join("\n");
+    (
+        xxhash_rust::xxh3::xxh3_64(names.as_bytes()),
+        NAMED_BEFORE_FIELD,
+        NAMED - NAMED_BEFORE_FIELD,
+    )
 }
 
 pub(super) fn schema() -> u64 {
@@ -586,6 +632,25 @@ impl FeatureSet {
                     self.push(Block::DictLevel, index);
                 }
             }
+        }
+    }
+
+    pub(super) fn dictionary_share(&mut self, field: Field, count: u64, total: u64) {
+        let Some(field_index) = field_index(field) else {
+            return;
+        };
+        let bucket = match count * 100 / total.max(1) {
+            0..10 => 0,
+            10..50 => 1,
+            50..90 => 2,
+            _ => 3,
+        };
+        self.push(Block::DictShare, field_index * 4 + bucket);
+    }
+
+    pub(super) fn dictionary_prefix(&mut self, field: Field) {
+        if let Some(field_index) = field_index(field) {
+            self.push(Block::DictPrefix, field_index);
         }
     }
 
