@@ -521,7 +521,7 @@ fn address_field_agrees(own: &Option<String>, theirs: &Option<String>) -> bool {
             .and_then(search_key)
             .map(|value| value.replace(' ', ""))
     };
-    own.is_none() || theirs.is_none() || key(own) == key(theirs)
+    key(own).zip(key(theirs)).is_none_or(|(a, b)| a == b)
 }
 
 pub(super) fn point_of(place: &PoiRecord) -> Option<[f64; 2]> {

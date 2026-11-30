@@ -148,9 +148,9 @@ The build reads the current supported Overture release. For catalog regions,
 including any buffer in that polygon. For your own PBF, pass
 `open-geocode pack build --input FILE --pack DIR --overture --overture-boundary REGION.geojson`
 to clip to a GeoJSON polygon or multipolygon. For multiple inputs, supply one
-boundary per input in input order. With no boundary flags, each input uses its
-PBF header rectangles.
-The planet build uses the world extent.
+boundary per input in input order. Every PBF needs a header bounding box. An
+explicit boundary clips Overture places within that box. The planet build uses
+the world extent.
 
 Regional builds cache compressed candidate rows by Overture release and footprint
 under `$OG_HOME/overture-cache` or, for `open-geocode pack build`, under

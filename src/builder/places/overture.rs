@@ -415,7 +415,9 @@ impl Footprint {
             let before = coverage.len();
             for polygon in polygons {
                 let (bbox, shape) = encode_cutline(polygon).ok_or_else(invalid)?;
-                for pbf in bounds.iter().filter(|pbf| intersects(pbf, &bbox)) {
+                for pbf in bounds.iter().filter(|pbf| {
+                    intersects(pbf, &bbox) && containment::intersects_box(&shape, **pbf)
+                }) {
                     coverage.push(Coverage {
                         bounds: [
                             pbf[0].max(bbox[0]),
@@ -741,7 +743,7 @@ fn dataset(sources: &[Source]) -> Option<String> {
 fn address_with_unit(address: &str) -> (&str, Option<&str>) {
     fn unit(segment: &str) -> Option<&str> {
         let (label, value) = segment.trim().split_once(char::is_whitespace)?;
-        let value = value.trim().trim_start_matches('#');
+        let value = value.trim().trim_start_matches('#').trim_start();
         (["unit", "suite", "apt", "ste"]
             .iter()
             .any(|kind| label.trim_end_matches('.').eq_ignore_ascii_case(kind))
@@ -803,12 +805,20 @@ impl RawAddress {
     }
 
     fn components(self) -> Option<AddressComponents> {
-        let country = CountryCode::parse(self.country.as_deref()?)?;
+        let country = match self.country.as_deref() {
+            Some(value) => Some(CountryCode::parse(value)?.to_string()),
+            None => None,
+        };
         let freeform = self.freeform?;
         let (address, unit) = address_with_unit(freeform.trim());
         let (number, street) = address.split_once(char::is_whitespace)?;
         let street = street.trim();
-        if !number.bytes().all(|b| b.is_ascii_digit())
+        let mut digits = number.as_bytes();
+        if digits.last().is_some_and(u8::is_ascii_alphabetic) {
+            digits = &digits[..digits.len() - 1];
+        }
+        if digits.is_empty()
+            || !digits.iter().all(u8::is_ascii_digit)
             || !street.starts_with(char::is_alphabetic)
             || street.contains([',', '#', '/'])
         {
@@ -823,7 +833,7 @@ impl RawAddress {
             areas: Vec::new(),
             region: self.region,
             postcode: self.postcode,
-            country: Some(country.to_string()),
+            country,
             block_number_len: None,
         })
     }
@@ -1076,6 +1086,19 @@ mod tests {
         )]))
     }
 
+    fn assert_disjoint(result: Result<Footprint>, path: &Path) {
+        let Err(Error::BadInput(message)) = result else {
+            panic!("expected a bad input error for the disjoint cutline");
+        };
+        assert_eq!(
+            message,
+            format!(
+                "Overture boundary {} does not overlap its OSM input",
+                path.display()
+            )
+        );
+    }
+
     #[test]
     fn cutline_keeps_edges_excludes_holes_and_keys_the_cache() {
         let temp = TempDir::new("overture-cutline");
@@ -1109,6 +1132,13 @@ mod tests {
         assert!(polygon.includes(&row));
         assert_ne!(polygon.key, rectangle.key);
         assert_eq!(polygon.bounds, [[-122.5, 47.5, -122.1, 47.8]]);
+        assert_disjoint(
+            Footprint::load(&[(vec![[-122.34, 47.56, -122.31, 47.64]], Some(&path))]),
+            &path,
+        );
+        let bounds = [-122.35, 47.56, -122.31, 47.64];
+        let touching = Footprint::load(&[(vec![bounds], Some(&path))]).unwrap();
+        assert_eq!(touching.bounds, [bounds]);
     }
 
     #[test]
@@ -1129,7 +1159,7 @@ mod tests {
                 .key
         );
         assert_ne!(mixed.key, Footprint::load(&[clipped]).unwrap().key);
-        assert!(Footprint::load(&[(unbounded.0, Some(path.as_path()))]).is_err());
+        assert_disjoint(Footprint::load(&[(unbounded.0, Some(&path))]), &path);
         let mut row: RawPlace = serde_json::from_value(feature()).unwrap();
         assert!(mixed.includes(&row));
         row.lon = Some(-122.45);
@@ -1437,18 +1467,24 @@ mod tests {
     }
 
     #[test]
-    fn units_before_or_after_the_street_survive_address_parsing() {
-        for freeform in ["Suite #5B, 10 Pike Street", "10 Pike Street, Suite 5B"] {
+    fn street_numbers_and_units_survive_address_parsing() {
+        for (freeform, number, country) in [
+            ("Suite #5B, 10 Pike Street", "10", Some("US")),
+            ("10 Pike Street, Suite 5B", "10", Some("US")),
+            ("10A Pike Street, Suite # 5B", "10A", None),
+        ] {
             let mut row = feature();
-            row["address"] = json!({"country": "US", "freeform": freeform});
+            row["address"] = json!({"country": country, "freeform": freeform, "postcode": "98102"});
             let address = decode(row, &mut Report::default())
                 .unwrap()
                 .record
                 .address
                 .unwrap();
-            assert_eq!(address.number, "10");
+            assert_eq!(address.number, number);
             assert_eq!(address.street.as_deref(), Some("Pike Street"));
             assert_eq!(address.unit.as_deref(), Some("5B"));
+            assert_eq!(address.postcode.as_deref(), Some("98102"));
+            assert_eq!(address.country.as_deref(), country);
         }
     }
 
@@ -1478,6 +1514,8 @@ mod tests {
         address.street = Some("South St".into());
         address.unit = Some("1".into());
         address.postcode = Some("98101".into());
+        assert!(overture_matches(&osm, &imported, [-122.32, 47.6]));
+        imported.record.address.as_mut().unwrap().postcode = Some(String::new());
         assert!(overture_matches(&osm, &imported, [-122.32, 47.6]));
         imported.record.address.as_mut().unwrap().postcode = Some("98102".into());
         assert!(!overture_matches(&osm, &imported, [-122.32, 47.6]));
