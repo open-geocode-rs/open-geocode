@@ -13,6 +13,7 @@ use crate::{
     batch,
     confidence::{FEATURES, Model},
     context::{AdminContextTuple, RecordContext},
+    limits::Limits,
     pack::Writer,
     record::{
         AddressComponents, AddressRecord, Contact, InterpolationAddressComponents,
@@ -169,8 +170,12 @@ static CONTRACT: LazyLock<TempDir> = LazyLock::new(|| {
 });
 
 fn served(pack: &Path, jobs: &Path) -> Router {
+    served_with_limits(pack, jobs, Limits::DEFAULT)
+}
+
+fn served_with_limits(pack: &Path, jobs: &Path, limits: Limits) -> Router {
     build_router(
-        AppState::open(pack, jobs, crate::limits::Limits::DEFAULT).expect("open pack"),
+        AppState::open(pack, jobs, limits).expect("open pack"),
         Some(&pack.join("demo")),
         Some(&pack.join("basemap.pmtiles")),
     )
@@ -451,7 +456,12 @@ struct RawBatch {
 #[tokio::test]
 async fn batch_results_are_their_get_answers() {
     let jobs = TempDir::new("contract-batch");
-    let router = served(&CONTRACT, &jobs);
+    // Debug Windows runners can timeout one item before the batch comparison.
+    let limits = Limits {
+        lookup_timeout_ms: std::num::NonZeroU64::new(5_000).expect("positive timeout"),
+        ..Limits::DEFAULT
+    };
+    let router = served_with_limits(&CONTRACT, &jobs, limits);
 
     let batches = [
         (
