@@ -5,7 +5,8 @@
 //! reading `open-geocode parse query` prints first.
 //!
 //! With `--coverage`, input is `id<TAB>street<TAB>town<TAB>region` and the
-//! output says whether the Pack's dictionaries hold each name.
+//! output says whether the Pack's dictionaries hold each supplied name.
+//! Supply the street name with any separate civic number removed.
 
 use std::{
     io::{BufRead, BufWriter, Write},
@@ -74,7 +75,7 @@ fn main() -> Result<()> {
             let dictionaries = tagger.dictionaries();
             json!({
                 "id": id,
-                "street_known": known_street(dictionaries, street),
+                "street_known": known(dictionaries, Field::Street, street),
                 "town_known": known(dictionaries, Field::Locality, town),
                 "region_known": if region.is_empty() {
                     None
@@ -110,12 +111,4 @@ fn main() -> Result<()> {
 
 fn known(dictionaries: &Dictionaries, field: Field, name: &str) -> bool {
     dictionary_key(name).is_some_and(|key| dictionaries.contains(field, &key))
-}
-
-fn known_street(dictionaries: &Dictionaries, line: &str) -> bool {
-    let words = line
-        .split_whitespace()
-        .filter(|word| !word.chars().any(|c| c.is_numeric()))
-        .collect::<Vec<_>>();
-    !words.is_empty() && known(dictionaries, Field::Street, &words.join(" "))
 }

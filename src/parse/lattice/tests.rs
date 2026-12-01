@@ -837,3 +837,41 @@ fn embedded_profile_uses_postcode_and_exact_region_evidence() {
     assert_eq!(bias("Pune, Maharashtra 411001", india), ln2);
     assert_eq!(bias("Maharashtra, Pune, 411001", india), 0.5 * ln2);
 }
+
+#[test]
+fn a_marked_city_obeys_the_same_constraints_in_parsing_and_explanation() {
+    let dictionaries = Dictionaries::from_entries([(Field::Locality, "москва", entry(100, "RU"))])
+        .with_areas(&[("москва", &[1])], &[]);
+    let tagger = LatticeTagger::new(dictionaries, Weights::zero().with_transition_profile());
+    let (parsed, explanation) = tagger.parse_explained("г. москва");
+    assert_eq!(labels(&parsed[0].tokens), [Label::Locality; 2]);
+    let explanation = explanation.expect("city explanation");
+    let only_moscow = |label| {
+        move |word: &str| {
+            if word == "москва" {
+                LabelSet::default().with(label)
+            } else {
+                LabelSet::default()
+            }
+        }
+    };
+    assert!(
+        tagger
+            .explain(&explanation, only_moscow(Label::Locality))
+            .is_some()
+    );
+    assert!(
+        tagger
+            .explain(&explanation, only_moscow(Label::Street))
+            .is_none()
+    );
+
+    let (parsed, explanation) = tagger.parse_explained("г. #москва");
+    assert_eq!(parsed[0].tokens[1].label, Label::Unit);
+    let explanation = explanation.expect("signed explanation");
+    assert!(
+        tagger
+            .explain(&explanation, only_moscow(Label::Unit))
+            .is_some()
+    );
+}

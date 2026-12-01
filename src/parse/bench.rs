@@ -160,6 +160,10 @@ pub fn run_parse_bench(options: &ParseBenchOptions) -> Result<ParseBenchReport> 
         (None, None) => Vec::new(),
         (None, Some(_)) => anyhow::bail!("--baseline needs --predictions"),
     };
+    ensure!(
+        baselines.iter().all(|(name, _)| name != OG_PARSER),
+        "a baseline cannot be named {OG_PARSER}; rename that prediction directory"
+    );
     let tagger = LatticeTagger::open(&options.pack)?;
     let mut systems = vec![OG_PARSER.to_owned()];
     systems.extend(baselines.iter().map(|(name, _)| name.clone()));
@@ -812,6 +816,26 @@ mod tests {
         assert!(markdown.contains("| all | messy | 3 |"), "{markdown}");
         assert!(markdown.contains("### Per-label F1 (%)"), "{markdown}");
         assert!(markdown.contains("Worst rows for og-lattice"), "{markdown}");
+    }
+
+    #[test]
+    fn the_parser_name_is_reserved_in_discovered_and_explicit_baselines() {
+        let root = TempDir::new("parse-bench-reserved-baseline");
+        let gold = root.join("gold");
+        let predictions = root.join("predictions");
+        fs::create_dir_all(&gold).expect("gold directory");
+        fs::create_dir_all(predictions.join(OG_PARSER)).expect("prediction directory");
+        fs::write(gold.join("us.tsv"), "en\tus\tmain/street\n").expect("gold");
+        let mut options = options(gold, predictions, 0);
+        for baselines in [None, Some(vec![OG_PARSER.to_owned()])] {
+            options.baselines = baselines;
+            let error = run_parse_bench(&options).expect_err("reserved baseline");
+            assert!(
+                error
+                    .to_string()
+                    .contains("a baseline cannot be named og-lattice")
+            );
+        }
     }
 
     #[test]

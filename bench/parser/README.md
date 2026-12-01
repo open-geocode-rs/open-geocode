@@ -2,7 +2,9 @@
 
 The parser comparison from [PR #241](https://github.com/open-geocode-rs/open-geocode/pull/241) uses frozen Common Crawl inputs, blind annotations, and archived predictions from the default and Senzing libpostal models.
 
-Extract `og-parser-benchmark.tar.zst`. It contains the corpus, predictions, scoring scripts, pinned Python requirements, and a checksum manifest. Use a Pack containing the parser weights to evaluate.
+The archived Common Crawl replay requires a copy of `og-parser-benchmark.tar.zst`. The repository does not provide a public download link for this bundle. If you have a copy, verify the digest below before extracting it. It contains the corpus, predictions, scoring scripts, pinned Python requirements, and a checksum manifest. Use a Pack containing the parser weights to evaluate.
+
+For a comparison you can run from this checkout with your own structured data, use the [exact field scorer](#exact-field-comparison-on-structured-sources).
 
 Bundle SHA-256 `8974b343d982ff35a308a0b59d98a8742b4077e1508f78d5ab5adf8f513b021f`.
 
@@ -24,6 +26,8 @@ For a custom token-level benchmark, use `open-geocode parse bench --pack PACK --
 The web benchmark scores spans against field annotations from the source pages.
 A website can put an entire civic address, including house number or unit, in
 one street field. Recovery of the finer roles cannot be measured on those spans.
+Dictionary coverage is a separate diagnostic. It looks up the supplied street name without removing digit-bearing words. When a page combines the street and house number, a coverage miss means the combined field did not match a dictionary name.
+
 The headline in `blind.json` estimates exact matches for displayed addresses
 using the archived semantic review and equally weighting the 23 included
 countries. The available-annotation scores are a separate measure. Runs on

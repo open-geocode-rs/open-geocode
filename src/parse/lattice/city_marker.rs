@@ -1,7 +1,7 @@
 use super::{Field, Lattice, LatticeTagger};
 
 impl LatticeTagger {
-    pub(super) fn explicit_city_labels(&self, lattice: &Lattice) -> Vec<bool> {
+    pub(super) fn explicit_city_labels(&self, lattice: &Lattice, signed: &[bool]) -> Vec<bool> {
         if self.weights.profile.is_none()
             || !lattice
                 .candidates
@@ -25,6 +25,9 @@ impl LatticeTagger {
                 .filter(|(start, end, _)| {
                     *start == at + 1
                         && (*end == tokens.words.len() || tokens.breaks[*end])
+                        && !units.token_of[at..*end]
+                            .iter()
+                            .any(|&token| signed.get(token) == Some(&true))
                         && self
                             .dictionaries
                             .contains(Field::Locality, &units.key(*start, *end))

@@ -1006,7 +1006,7 @@ impl<'a> Reading<'a> {
         order: &[usize],
         edges: Vec<[f64; LABELS]>,
     ) -> Self {
-        let table = weights.transitions(country);
+        let table = weights.transitions_for(lattice, country);
         let mut transitions = [[0.0; STATES]; STATES];
         for (previous, row) in transitions.iter_mut().enumerate() {
             for (next, value) in row.iter_mut().enumerate() {

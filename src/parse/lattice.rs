@@ -511,6 +511,7 @@ impl ParsedQuery {
 pub struct Explanation {
     lattice: Lattice,
     signed: Vec<bool>,
+    cities: Vec<bool>,
     pub best: f32,
 }
 
@@ -518,6 +519,20 @@ fn signed_allows(lattice: &Lattice, signed: &[bool], span: &decode::Span, label:
     label == Label::Unit
         || !(span.start..span.end)
             .any(|unit| signed.get(lattice.units.token_of[unit]) == Some(&true))
+}
+
+fn reading_allows(
+    lattice: &Lattice,
+    signed: &[bool],
+    cities: &[bool],
+    span: &decode::Span,
+    label: Label,
+) -> bool {
+    signed_allows(lattice, signed, span, label)
+        && (label == Label::Locality
+            || !cities
+                .get(span.start..span.end)
+                .is_some_and(|labels| labels.contains(&true)))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -698,11 +713,13 @@ impl LatticeTagger {
         }
         let signed = after_number_sign(query);
         let lattice = self.lattice(&tokens, suppression);
-        let mut parsed = self.parse_lattice(&tokens, &lattice, n, &signed);
+        let cities = self.explicit_city_labels(&lattice, &signed);
+        let mut parsed = self.parse_lattice(&tokens, &lattice, n, &signed, &cities);
         let mut explanation = Explanation {
             best: parsed.first().map_or(0.0, |parse| parse.score),
             lattice,
             signed,
+            cities,
         };
         let Some(at) = self.trailing_country(&tokens).filter(|&at| {
             !explanation
@@ -717,7 +734,10 @@ impl LatticeTagger {
         let prefix = tokens.prefix(at);
         let prefix_lattice = self.lattice(&prefix, suppression);
         let signed_prefix = &explanation.signed[..at.min(explanation.signed.len())];
-        for mut reading in self.parse_lattice(&prefix, &prefix_lattice, n, signed_prefix) {
+        let prefix_cities = self.explicit_city_labels(&prefix_lattice, signed_prefix);
+        for mut reading in
+            self.parse_lattice(&prefix, &prefix_lattice, n, signed_prefix, &prefix_cities)
+        {
             let words = country.iter().map(|word| Tagged {
                 token: word.clone(),
                 label: Label::Country,
@@ -760,10 +780,15 @@ impl LatticeTagger {
             .map(|word| labels(word))
             .collect::<Vec<_>>();
         let allows = |span: &decode::Span, label: Label| {
-            signed_allows(lattice, &explanation.signed, span, label)
-                && allowed[span.start..span.end]
-                    .iter()
-                    .all(|set| set.is_empty() || set.contains(label))
+            reading_allows(
+                lattice,
+                &explanation.signed,
+                &explanation.cities,
+                span,
+                label,
+            ) && allowed[span.start..span.end]
+                .iter()
+                .all(|set| set.is_empty() || set.contains(label))
         };
         decode::best_allowed(lattice, &self.weights, &allows).map(|path| path.score)
     }
@@ -811,7 +836,8 @@ impl LatticeTagger {
             return Vec::new();
         }
         let lattice = self.lattice(tokens, &Suppression::default());
-        self.parse_lattice(tokens, &lattice, n, &[])
+        let cities = self.explicit_city_labels(&lattice, &[]);
+        self.parse_lattice(tokens, &lattice, n, &[], &cities)
     }
 
     fn parse_lattice(
@@ -820,20 +846,16 @@ impl LatticeTagger {
         lattice: &Lattice,
         n: usize,
         signed: &[bool],
+        cities: &[bool],
     ) -> Vec<ParsedQuery> {
         if n == 0 {
             return Vec::new();
         }
-        let evidence = self.explicit_city_labels(lattice);
         let flat = |span: &decode::Span, label: Label| {
-            signed_allows(lattice, signed, span, label)
-                && (label == Label::Locality
-                    || !evidence
-                        .get(span.start..span.end)
-                        .is_some_and(|labels| labels.contains(&true)))
+            reading_allows(lattice, signed, cities, span, label)
         };
         let allows: Option<decode::Allows<'_>> =
-            (signed.contains(&true) || !evidence.is_empty()).then_some(&flat);
+            (signed.contains(&true) || !cities.is_empty()).then_some(&flat);
         let mut paths = decode::best(lattice, &self.weights, n, allows);
         if !paths.iter().all(|path| self.is_one_address(lattice, path)) {
             let addresses = decode::best(lattice, &self.weights, n.max(CONSTRAINED_PATHS), allows)
