@@ -1,13 +1,3 @@
-//! Opens a Pack once and labels one address per input line.
-//!
-//! Input is `id<TAB>text` per line on stdin. Output is one JSON object per
-//! line on stdout with the first reading of `LatticeTagger::parse`, the same
-//! reading `open-geocode parse query` prints first.
-//!
-//! With `--coverage`, input is `id<TAB>street<TAB>town<TAB>region` and the
-//! output says whether the Pack's dictionaries hold each supplied name.
-//! Supply the street name with any separate civic number removed.
-
 use std::{
     io::{BufRead, BufWriter, Write},
     path::PathBuf,

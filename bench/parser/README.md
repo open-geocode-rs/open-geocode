@@ -27,6 +27,7 @@ The web benchmark scores spans against field annotations from the source pages.
 A website can put an entire civic address, including house number or unit, in
 one street field. Recovery of the finer roles cannot be measured on those spans.
 Dictionary coverage is a separate diagnostic. It looks up the supplied street name without removing digit-bearing words. When a page combines the street and house number, a coverage miss means the combined field did not match a dictionary name.
+The runner's `--coverage` mode reads `id<TAB>street<TAB>town<TAB>region`.
 
 The headline in `blind.json` estimates exact matches for displayed addresses
 using the archived semantic review and equally weighting the 23 included
@@ -44,6 +45,7 @@ result varies across runs.
 
 Use `score_fields.py` with Python 3.11 or newer. Each gold row is an
 independently structured source record rendered as a query.
+The OG runner reads `id<TAB>query` and writes one top-ranked parse per JSON line.
 
     {"id":"register:17","query":"12 King Street, Bristol","source":"example-register","form":"comma","fields":{"house_number":"12","street":"King Street","locality":"Bristol"},"absent":["unit"]}
 
