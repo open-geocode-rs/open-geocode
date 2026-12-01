@@ -140,7 +140,7 @@ For better address coverage, use `--openaddresses` for every build where OpenAdd
 | `--openaddresses` | OpenAddresses address points | API token in `OA_TOKEN` |
 | `--tiger` | U.S. street address ranges and Census geography | U.S. coverage |
 | `--japan-chiban` | Japanese land registry lot points (地番) | Japan coverage |
-| `--overture` | Named places from Overture Maps | DuckDB CLI 2.0 or later on `PATH` |
+| `--overture` | Named places from Overture Maps | [DuckDB CLI 2.0 or later](https://duckdb.org/install/) on `PATH` |
 
 The v1.0.0 binaries support OpenAddresses and TIGER. Use a [build from source](#build-from-source) for Japan chiban and Overture Places.
 
@@ -156,49 +156,11 @@ They are derived from OpenStreetMap and under its licence, and an answer that na
 
 ### Overture Maps Places
 
-Add `--overture` to either build command for Overture Maps Places. Install the
-[DuckDB CLI 2.0 or later](https://duckdb.org/install/) on PATH. The same option
-works for regional extracts and the planet.
+Add `--overture` to a regional or planet build.
 
 ```sh
 og build --region planet --overture
 ```
-
-The build reads the current supported Overture release. For catalog regions,
-`og build` clips Overture points to Geofabrik's published extract polygon,
-including any buffer in that polygon. For your own PBF, pass
-`open-geocode pack build --input FILE --pack DIR --overture --overture-boundary REGION.geojson`
-to clip to a GeoJSON polygon or multipolygon. For multiple inputs, supply one
-boundary per input in input order. Every PBF needs a header bounding box. An
-explicit boundary clips Overture places within that box. The planet build uses
-the world extent.
-
-Regional builds cache compressed candidate rows by Overture release and footprint
-under `$OG_HOME/overture-cache` or, for `open-geocode pack build`, under
-`<PACK>/overture-cache`. A rebuild checks for a new release and reuses the cached
-rows when the release and footprint match. The planet build streams its rows.
-
-The importer screens named POIs in supported categories with approved source licences and a raw
-confidence of at least 0.80 (0.77 for individually reviewed Foursquare listings). To enter the Pack, a POI
-needs either a first-party AllThePlaces store location with a numbered address
-and a POI name containing its brand, or a reviewed location supplied with
-`--overture-verified`. Closed POIs are excluded. Pins with 25 or more records
-and at least two distinct names require
-individual review. The matcher considers nearby OSM POIs across names. A
-confirmed match keeps the OSM record and lets its Overture GERS ID resolve to it.
-If several records qualify for the same match, the records stay separate and
-the build report counts the ambiguity. `open-geocode pack inspect`
-shows the data notices and accepts `--id overture:places:<GERS UUID>`.
-Serve Overture Packs with a release that supports Overture Places.
-
-Both build commands accept `--overture-verified FILE` alongside `--overture`.
-The JSON file contains the exact Overture `release` and a `places` array.
-Each entry has an Overture GERS UUID in `id`, the verified `name`, the verified
-coordinates in `lon` and `lat`, and an HTTP(S) source URL in `evidence`. Add
-an entry after checking that the public venue is open at that location against
-a current official source or two independent sources. The builder checks the
-name and a 15-meter pin tolerance. It uses the evidence file at build time
-and publishes the approved Overture record under its original licences.
 
 ## Build from source
 
