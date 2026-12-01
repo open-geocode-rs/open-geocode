@@ -4,7 +4,7 @@ The speed benchmark behind the README's Speed table. It runs open-geocode,
 Photon and Pelias on the Netherlands, all built from the same OpenStreetMap
 extract (2026-11-01). They run one at a time on the same machine.
 
-For address parsing, see the [Common Crawl comparison with libpostal](parser/README.md).
+For address parsing, see the [Common Crawl and structured-field comparisons with libpostal](parser/README.md).
 
 ## Run
 

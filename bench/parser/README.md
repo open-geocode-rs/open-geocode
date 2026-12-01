@@ -15,6 +15,61 @@ Bundle SHA-256 `8974b343d982ff35a308a0b59d98a8742b4077e1508f78d5ab5adf8f513b021f
     .venv/bin/python -m pip install -r requirements.txt
     OG_BENCH_PYTHON="$PWD/.venv/bin/python" bash run.sh "$og_runner" "$pack" "$PWD/results"
 
-The runner verifies that the parser uses the Pack’s embedded weights before labelling the inputs. The archived predictions let the same scorer compare all three systems without installing libpostal. See `results/score/results.json` for the available-annotation scores and `results/blind.json` for the blind-review estimates.
+The runner verifies the embedded weights and reports the runtime transition profile before labelling the inputs. The archived predictions let the same scorer compare all three systems without installing libpostal. See `results/score/results.json` for the available-annotation scores and `results/blind.json` for the blind-review estimates.
 
 For a custom token-level benchmark, use `open-geocode parse bench --pack PACK --gold DIR` and add `--predictions DIR` to score stored baselines on the same rows.
+
+## What the numbers mean
+
+The web benchmark scores spans against field annotations from the source pages.
+A website can put an entire civic address, including house number or unit, in
+one street field. Recovery of the finer roles cannot be measured on those spans.
+The headline in `blind.json` estimates exact matches for displayed addresses
+using the archived semantic review and equally weighting the 23 included
+countries. The available-annotation scores are a separate measure. Runs on
+this corpus that inform weight selection are development results. A separate
+corpus is needed to verify generalization.
+
+Report both aggregate and per-country changes, with counts of previously
+correct parses that broke. Report coordinate-scored geocoding and latency
+separately from parser accuracy.
+
+## Exact field comparison on structured sources
+
+Use `score_fields.py` with Python 3.11 or newer. Each gold row is an
+independently structured source record rendered as a query.
+
+    {"id":"register:17","query":"12 King Street, Bristol","source":"example-register","form":"comma","fields":{"house_number":"12","street":"King Street","locality":"Bristol"},"absent":["unit"]}
+
+Use these field names where the source supports them: `house_number`, `unit`,
+`street`, `locality`, `region`, `postcode`, and `country`. Supply a field only
+if it is written and known from the source. List fields in `absent` only when
+the query is known to omit them. An unknown field contributes no score.
+Explicit absence has its own denominator. A whole-query exact match requires
+that every supplied field and absence check succeeds.
+
+OG is scored using its emitted pieces. The libpostal output maps `road` to
+`street`, `city` to `locality`, and `state` to `region`. For `au-council`,
+`suburb` can supply locality. For `jp-abr`, `city_district` can supply locality
+and `suburb` can supply the register's `street` slot for town/chōme. Use those
+source names only when the reference has that meaning. Matching folds case,
+width, accents, and punctuation. Labels are compared as emitted, without
+inferring hidden components from a coarser output field.
+
+    python3 bench/parser/score_fields.py jobs gold.jsonl > jobs.tsv
+    "$og_runner" --pack "$pack" < jobs.tsv > og.jsonl
+    "$default_python" bench/parser/run_libpostal.py < jobs.tsv > default.jsonl
+    "$senzing_python" bench/parser/run_libpostal.py < jobs.tsv > senzing.jsonl
+    python3 bench/parser/score_fields.py score gold.jsonl \
+      --model og og og.jsonl \
+      --model libpostal-default libpostal default.jsonl \
+      --model libpostal-senzing libpostal senzing.jsonl
+
+Point the two Python variables at environments with their respective libpostal
+builds and model data. Record the corpus hash, Pack fingerprint, OG revision
+and runtime profile, and both libpostal builds and model versions. Freeze the
+source records, known fields, and query forms before comparing predictions.
+To measure regressions against a prior OG run, pass it as another `--model`
+and name it with `--baseline`. The scorer requires every model to return a
+prediction row for every gold ID and reports hashes, counts by source and
+format, and paired fixes and regressions.
