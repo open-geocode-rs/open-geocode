@@ -4,8 +4,9 @@ use crate::error::{Error, Result};
 
 use super::{
     CountryCode,
-    decode::{END, LABELS, START, STATES, Span},
+    decode::{END, LABELS, Lattice, START, STATES, Span},
     features,
+    transition_profile::TransitionProfile,
 };
 use crate::{container::Container, parse::types::Label};
 
@@ -18,6 +19,7 @@ pub struct Weights {
     pub(super) edge: Vec<f32>,
     pub(super) global: Vec<f32>,
     pub(super) countries: BTreeMap<CountryCode, Vec<f32>>,
+    pub(super) profile: Option<TransitionProfile>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -72,6 +74,7 @@ impl Weights {
             edge: vec![0.0; features::COUNT * LABELS],
             global: vec![0.0; STATES * STATES],
             countries: BTreeMap::new(),
+            profile: None,
         }
     }
 
@@ -317,12 +320,43 @@ impl Weights {
         self.countries.keys().copied()
     }
 
+    pub(super) fn with_transition_profile(mut self) -> Self {
+        self.profile = Some(TransitionProfile::from_countries(&self.countries));
+        self
+    }
+
+    /// Identifies the runtime transition profile applied to the embedded weights.
+    pub fn transition_profile(&self) -> Option<&'static str> {
+        self.profile
+            .is_some()
+            .then_some("f8-address-transitions-v1")
+    }
+
     pub fn transitions(&self, country: Option<CountryCode>) -> Transitions<'_> {
+        self.transitions_with_evidence(country, None)
+    }
+
+    pub(super) fn transitions_for(
+        &self,
+        lattice: &Lattice,
+        country: Option<CountryCode>,
+    ) -> Transitions<'_> {
+        self.transitions_with_evidence(country, Some(lattice))
+    }
+
+    fn transitions_with_evidence(
+        &self,
+        country: Option<CountryCode>,
+        lattice: Option<&Lattice>,
+    ) -> Transitions<'_> {
         Transitions {
             global: &self.global,
-            country: country
-                .and_then(|country| self.countries.get(&country))
-                .map(Vec::as_slice),
+            country: country.and_then(|country| {
+                self.profile
+                    .as_ref()
+                    .and_then(|profile| profile.transitions(country, lattice))
+                    .or_else(|| self.countries.get(&country).map(Vec::as_slice))
+            }),
         }
     }
 
@@ -428,6 +462,7 @@ impl Weights {
             edge,
             global,
             countries,
+            profile: None,
         })
     }
 

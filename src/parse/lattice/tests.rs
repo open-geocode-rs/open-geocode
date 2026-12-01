@@ -804,3 +804,36 @@ fn a_number_glued_to_a_unit_or_level_word_is_one_token_of_that_kind() {
     assert_eq!(tagger.glued_phrase("4og5"), None);
     assert_eq!(tagger.glued_phrase("og"), None);
 }
+
+#[test]
+fn embedded_profile_uses_postcode_and_exact_region_evidence() {
+    use Label::{Locality, Region};
+
+    let gb = code("GB");
+    let india = code("IN");
+    let mut weights = Weights::zero();
+    for country in [gb, india] {
+        weights
+            .countries
+            .insert(country, vec![0.0; decode::STATES * decode::STATES]);
+    }
+    let embedded = weights.to_bytes();
+    let tagger = LatticeTagger::new(
+        Dictionaries::from_entries([(Field::Region, "maharashtra", entry(100, "IN"))]),
+        weights.with_transition_profile(),
+    );
+    assert_eq!(tagger.weights().to_bytes(), embedded);
+    let bias = |query, country| {
+        let lattice = tagger.lattice(&Tokens::new(query), &Suppression::default());
+        tagger
+            .weights()
+            .transitions_for(&lattice, Some(country))
+            .get(Locality as usize, Region as usize)
+    };
+    let ln2 = std::f32::consts::LN_2;
+    assert_eq!(bias("Victoria, Mahe", gb), 0.0);
+    assert_eq!(bias("London SW1A 1AA", gb), 2.0 * ln2);
+    assert_eq!(bias("Pune 411001", india), 0.5 * ln2);
+    assert_eq!(bias("Pune, Maharashtra 411001", india), ln2);
+    assert_eq!(bias("Maharashtra, Pune, 411001", india), 0.5 * ln2);
+}

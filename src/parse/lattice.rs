@@ -1,10 +1,12 @@
 mod abbreviations;
+mod city_marker;
 mod cut;
 mod decode;
 pub mod dictionary;
 mod features;
 pub mod postcode;
 pub mod train;
+mod transition_profile;
 pub mod weights;
 
 use std::{collections::HashMap, fmt, path::Path, rc::Rc, sync::OnceLock};
@@ -601,7 +603,9 @@ impl LatticeTagger {
 
     pub fn from_container(container: &Container) -> Result<Self> {
         let dictionaries = Dictionaries::open(container)?;
-        let weights = Weights::from_container(container)?.unwrap_or_else(Weights::built_in);
+        let weights = Weights::from_container(container)?
+            .map(Weights::with_transition_profile)
+            .unwrap_or_else(Weights::built_in);
         Ok(Self::new(dictionaries, weights))
     }
 
@@ -820,8 +824,16 @@ impl LatticeTagger {
         if n == 0 {
             return Vec::new();
         }
-        let flat = |span: &decode::Span, label: Label| signed_allows(lattice, signed, span, label);
-        let allows: Option<decode::Allows<'_>> = signed.contains(&true).then_some(&flat);
+        let evidence = self.explicit_city_labels(lattice);
+        let flat = |span: &decode::Span, label: Label| {
+            signed_allows(lattice, signed, span, label)
+                && (label == Label::Locality
+                    || !evidence
+                        .get(span.start..span.end)
+                        .is_some_and(|labels| labels.contains(&true)))
+        };
+        let allows: Option<decode::Allows<'_>> =
+            (signed.contains(&true) || !evidence.is_empty()).then_some(&flat);
         let mut paths = decode::best(lattice, &self.weights, n, allows);
         if !paths.iter().all(|path| self.is_one_address(lattice, path)) {
             let addresses = decode::best(lattice, &self.weights, n.max(CONSTRAINED_PATHS), allows)

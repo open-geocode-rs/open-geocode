@@ -856,6 +856,7 @@ impl Model {
         Weights {
             edge: average(&self.weights.edge, &self.totals.edge),
             global: average(&self.weights.global, &self.totals.global),
+            profile: None,
             countries: self
                 .weights
                 .countries

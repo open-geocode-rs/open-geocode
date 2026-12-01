@@ -39,13 +39,17 @@ fn main() -> Result<()> {
     let embedded = container.section(WEIGHTS_SECTION, WEIGHTS_VERSION)?;
     let tagger = LatticeTagger::open(&pack)?;
     anyhow::ensure!(
-        tagger.weights() == &Weights::from_bytes(embedded.as_slice())?,
+        tagger.weights().to_bytes() == Weights::from_bytes(embedded.as_slice())?.to_bytes(),
         "runtime weights differ from embedded weights"
     );
     eprintln!(
         "embedded weights: {} bytes, checksum {:016x}",
         embedded.len(),
         xxhash_rust::xxh3::xxh3_64(embedded.as_slice())
+    );
+    eprintln!(
+        "runtime transition profile: {}",
+        tagger.weights().transition_profile().unwrap_or("none")
     );
     eprintln!("opened in {:.3}s", opened.elapsed().as_secs_f64());
 

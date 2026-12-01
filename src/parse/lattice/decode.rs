@@ -335,7 +335,7 @@ pub(super) fn decode(
     allows: Option<Allows<'_>>,
 ) -> Vec<Path> {
     let k = k.max(1);
-    let transitions = weights.transitions(country);
+    let transitions = weights.transitions_for(lattice, country);
     let mut cells = vec![vec![Vec::<Entry>::new(); STATES]; lattice.len + 1];
     cells[0][START].push(Entry {
         score: 0.0,
