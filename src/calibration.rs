@@ -9,7 +9,6 @@ use crate::{
     confidence::{Example, Model},
     error::{Error, Result},
     pack,
-    parse::bench::variant::{Rng, abbreviation, typo},
     rank::{self, Ranker},
     record::{AddressRecord, Layer},
     search::{TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher},
@@ -17,6 +16,10 @@ use crate::{
     util::geo::haversine_m,
     util::{fold::search_key, geo::point_lon_lat},
 };
+
+mod variant;
+
+use variant::{Rng, abbreviation, typo};
 
 const ANSWERS_PER_QUERY: usize = 3;
 const BUSINESS_NAMES: usize = 64;

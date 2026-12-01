@@ -859,7 +859,6 @@ impl Model {
         Weights {
             edge: average(&self.weights.edge, &self.totals.edge),
             global: average(&self.weights.global, &self.totals.global),
-            profile: None,
             countries: self
                 .weights
                 .countries
@@ -1006,7 +1005,7 @@ impl<'a> Reading<'a> {
         order: &[usize],
         edges: Vec<[f64; LABELS]>,
     ) -> Self {
-        let table = weights.transitions_for(lattice, country);
+        let table = weights.transitions(country);
         let mut transitions = [[0.0; STATES]; STATES];
         for (previous, row) in transitions.iter_mut().enumerate() {
             for (next, value) in row.iter_mut().enumerate() {

@@ -134,23 +134,6 @@ Rejected.
 - **Try all spellings of a span with equal priority.** "verwaltungsgemeinschaft stockach" would resolve to the city "stockach" instead of the district.
 - **Fuzzy lookup on short spans, POIs of one short word, or unspaced scripts.** One edit reaches many other names or places.
 
-### Parser benchmark aligns characters and generates fixed variants
-
-Where. `align_components` in `src/parse/bench/align.rs`; `Rng` and `messy` in `src/parse/bench/variant.rs`.
-
-A baseline's output is aligned to the gold tokens character by character with a longest common subsequence, so a parser that splits, joins or drops punctuation differently is still scored on og's tokens.
-A lowercased Turkish İ is i plus a combining dot, an accent and never a word break.
-Messy variants use SplitMix64 seeded from a fixed seed and the row's own text, so the same row is perturbed the same way wherever it sits in the file and the variants never change with a dependency.
-
-Rejected.
-
-- **Compare tokens directly.** A baseline that glued 26 th or dropped york would not line up with og's tokens.
-- **A random number crate for the perturbations.** A dependency update could change the generated variants.
-
-Evidence.
-
-A test has a baseline that glued 26 th and dropped york.
-
 ### Parser training uses an 85,000-row basis and one epoch
 
 Where. `ROWS_PER_COUNTRY` and `EPOCHS` in `src/parse/lattice/train.rs`.
@@ -236,33 +219,6 @@ Rejected.
 Evidence.
 
 TRAIN_SHARDS is 4 and MIN_TRAIN_ROWS is 1,000.
-
-### F8 applies transition adjustments when opening embedded parser weights
-
-Where. `src/parse/lattice/transition_profile.rs` and `src/parse/lattice/city_marker.rs`.
-
-The decoder uses the embedded model and applies the same runtime profile in the
-standalone parser and in search. The Pack format and serialized weights are
-unchanged. The UK adjustment requires a matching postcode shape in the query.
-The additional Indian transition increase requires an exact Indian region next
-to an Indian postcode. Explicit Russian and Ukrainian city markers apply only
-when followed by a known locality bounded by the field delimiter or query end.
-
-Rejected.
-
-- **Increase the US transitions further on matching region and postcode shapes.**
-  The trial misread a Montenegro address containing `ME` as a US address.
-- **Rerank only the top three parses.** A deeper decode recovered the correct
-  reading on 868 of the 875 Japanese cases whose top three lacked it.
-
-Evidence.
-
-On the unchanged 23-country Common Crawl development comparison, the profile
-raised the estimate from 90.20% to 90.38% over the guarded precursor, fixing
-241 queries and breaking 36 without a country-level net parsing decline.
-On a separate 768-query city-marker comparison, the profile fixed 120 exact
-parses and broke none.
-
 
 ## Search
 

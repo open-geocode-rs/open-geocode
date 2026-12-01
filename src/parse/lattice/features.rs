@@ -298,19 +298,6 @@ pub(super) fn chain_region() -> u32 {
     id(Block::Chain, 3)
 }
 
-pub(super) fn is_exact_region_in(span: &Span, country: CountryCode) -> bool {
-    let region = field_index(Field::Region).expect("region field");
-    span.features.contains(&id(Block::DictDistance, region * 3))
-        && span
-            .country_features
-            .contains(&(country, id(Block::DictInCountry, region)))
-}
-
-pub(super) fn is_postcode_country(feature: u32) -> bool {
-    let start = offset(Block::PostcodeCountry);
-    (start..start + 3).contains(&feature)
-}
-
 pub(super) fn ground(span: &mut Span) {
     let distance = |field: Field| {
         let index = field_index(field).expect("a name field") as u32;
