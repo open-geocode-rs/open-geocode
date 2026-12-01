@@ -15,7 +15,7 @@ Bundle SHA-256 `8974b343d982ff35a308a0b59d98a8742b4077e1508f78d5ab5adf8f513b021f
     .venv/bin/python -m pip install -r requirements.txt
     OG_BENCH_PYTHON="$PWD/.venv/bin/python" bash run.sh "$og_runner" "$pack" "$PWD/results"
 
-The runner verifies the embedded weights and reports the runtime transition profile before labelling the inputs. The archived predictions let the same scorer compare all three systems without installing libpostal. See `results/score/results.json` for the available-annotation scores and `results/blind.json` for the blind-review estimates.
+The runner verifies the embedded weights and reports the runtime transition profile before labelling the inputs. The archived predictions let the same scorer compare all three systems without installing libpostal. For an OG diagnostic baseline on the same Pack, pass `--embedded-only` to the native runner to use the serialized weights without the runtime profile. See `results/score/results.json` for the available-annotation scores and `results/blind.json` for the blind-review estimates.
 
 For a custom token-level benchmark, use `open-geocode parse bench --pack PACK --gold DIR` and add `--predictions DIR` to score stored baselines on the same rows.
 

@@ -25,11 +25,13 @@ use serde_json::json;
 fn main() -> Result<()> {
     let mut pack = None;
     let mut coverage = false;
+    let mut embedded_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--pack" => pack = Some(PathBuf::from(args.next().context("--pack needs a path")?)),
             "--coverage" => coverage = true,
+            "--embedded-only" => embedded_only = true,
             other => bail!("unknown argument {other}"),
         }
     }
@@ -37,9 +39,13 @@ fn main() -> Result<()> {
     let opened = Instant::now();
     let container = open_geocode::container::Container::open(&pack)?;
     let embedded = container.section(WEIGHTS_SECTION, WEIGHTS_VERSION)?;
-    let tagger = LatticeTagger::open(&pack)?;
+    let mut tagger = LatticeTagger::open(&pack)?;
+    let raw = Weights::from_bytes(embedded.as_slice())?;
+    if embedded_only {
+        tagger.set_weights(raw.clone());
+    }
     anyhow::ensure!(
-        tagger.weights().to_bytes() == Weights::from_bytes(embedded.as_slice())?.to_bytes(),
+        tagger.weights().to_bytes() == raw.to_bytes(),
         "runtime weights differ from embedded weights"
     );
     eprintln!(
