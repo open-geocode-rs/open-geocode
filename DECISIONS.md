@@ -134,23 +134,6 @@ Rejected.
 - **Try all spellings of a span with equal priority.** "verwaltungsgemeinschaft stockach" would resolve to the city "stockach" instead of the district.
 - **Fuzzy lookup on short spans, POIs of one short word, or unspaced scripts.** One edit reaches many other names or places.
 
-### Parser benchmark aligns characters and generates fixed variants
-
-Where. `align_components` in `src/parse/bench/align.rs`; `Rng` and `messy` in `src/parse/bench/variant.rs`.
-
-A baseline's output is aligned to the gold tokens character by character with a longest common subsequence, so a parser that splits, joins or drops punctuation differently is still scored on og's tokens.
-A lowercased Turkish İ is i plus a combining dot, an accent and never a word break.
-Messy variants use SplitMix64 seeded from a fixed seed and the row's own text, so the same row is perturbed the same way wherever it sits in the file and the variants never change with a dependency.
-
-Rejected.
-
-- **Compare tokens directly.** A baseline that glued 26 th or dropped york would not line up with og's tokens.
-- **A random number crate for the perturbations.** A dependency update could change the generated variants.
-
-Evidence.
-
-A test has a baseline that glued 26 th and dropped york.
-
 ### Parser training uses an 85,000-row basis and one epoch
 
 Where. `ROWS_PER_COUNTRY` and `EPOCHS` in `src/parse/lattice/train.rs`.
