@@ -185,6 +185,25 @@ pub(crate) fn covers(block: &[u8], lon: f64, lat: f64) -> bool {
     inside
 }
 
+pub(crate) fn intersects_box(shape: &[u8], bounds: [f64; 4]) -> bool {
+    let [west, south, east, north] = bounds.map(|value| degrees(fixed(value)));
+    let corners = [[west, south], [east, south], [east, north], [west, north]];
+    if corners.iter().any(|&[lon, lat]| covers(shape, lon, lat)) {
+        return true;
+    }
+    let inside =
+        |[lon, lat]: [f64; 2]| (west..=east).contains(&lon) && (south..=north).contains(&lat);
+    let block = Block::of(shape);
+    block.edges_between(south, north).any(|edge| {
+        let start = block.vertex(edge);
+        let end = block.vertex(edge + 1);
+        inside(start)
+            || inside(end)
+            || (0..4)
+                .any(|side| crossing(corners[side], corners[(side + 1) % 4], start, end).is_some())
+    })
+}
+
 pub(crate) fn extent(block: &[u8]) -> [f64; 4] {
     let u32_at = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().expect("4 bytes"));
     let f64_at = |at: usize| f64::from_le_bytes(block[at..at + 8].try_into().expect("8 bytes"));

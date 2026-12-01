@@ -9,5 +9,6 @@
 !about.hbs
 !src
 !catalog/places.json
-!catalog/licences.json
+!catalog/licences.json.zst
+!catalog/overture-notices
 !catalog/categories.json.zst

@@ -11,6 +11,7 @@ use rstar::{
 use serde::Deserialize;
 
 use crate::{
+    builder::places::{Identity, Place, normalized_phone, normalized_website},
     record::{
         AddressComponents, AddressRecord, Brand, Contact, Entrance, LocationPrecision, ObjectType,
         PoiDetails, PoiRecord, Record, SourceProvenance, point_geometry,
@@ -205,30 +206,23 @@ pub(crate) fn count_left_out(tags: &BTreeMap<String, String>, drawn: Drawn, out:
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Identity {
-    pub outline: Option<Vec<u8>>,
-    pub nodes: Vec<i64>,
-    pub websites: Vec<String>,
-    pub phones: Vec<String>,
-    pub refs: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Place {
-    pub record: PoiRecord,
-    pub identity: Identity,
-}
-
 pub(crate) fn outline(geometry: &MultiPolygon<f64>) -> Vec<u8> {
     let mut block = Vec::new();
     containment::encode_shape(geometry, &mut block);
     block
 }
 
-pub(crate) fn resolve(mut places: Vec<Place>) -> Vec<PoiRecord> {
+#[cfg(test)]
+pub(crate) fn resolve(places: Vec<Place>) -> Vec<PoiRecord> {
+    resolve_group(places)
+        .into_iter()
+        .map(|place| place.record)
+        .collect()
+}
+
+pub(super) fn resolve_group(mut places: Vec<Place>) -> Vec<Place> {
     if places.len() < 2 {
-        return places.into_iter().map(|place| place.record).collect();
+        return places;
     }
     let drawn = |place: &PoiRecord| match place.source.object_type {
         ObjectType::Relation => 2,
@@ -290,6 +284,9 @@ pub(crate) fn resolve(mut places: Vec<Place>) -> Vec<PoiRecord> {
             Some(at) => {
                 let leader = &mut leaders[at];
                 let unaddressed = leader.record.address.is_none();
+                if !unaddressed && matching_postcode(leader).is_none() {
+                    leader.identity.inherited_postcode = matching_postcode(&place);
+                }
                 for (own, theirs) in [
                     (&mut leader.identity.websites, place.identity.websites),
                     (&mut leader.identity.phones, place.identity.phones),
@@ -331,7 +328,7 @@ pub(crate) fn resolve(mut places: Vec<Place>) -> Vec<PoiRecord> {
             }
         }
     }
-    leaders.into_iter().map(|place| place.record).collect()
+    leaders
 }
 
 fn one_place(leader: &Place, member: &Place, point: [f64; 2]) -> bool {
@@ -364,15 +361,109 @@ fn one_place(leader: &Place, member: &Place, point: [f64; 2]) -> bool {
     ((kind || item) && within()) || (kind && (addressed() || touch()))
 }
 
-fn conflict(leader: &Place, member: &Place) -> bool {
+pub(super) const OVERTURE_MATCH_RADIUS_M: f64 = 75.0;
+
+pub(in crate::builder) fn same_imported_place(
+    leader: &Place,
+    member: &Place,
+    [lon, lat]: [f64; 2],
+) -> bool {
     let (own, theirs) = (&leader.record, &member.record);
-    let addresses = own.address.as_ref().zip(theirs.address.as_ref());
+    if own.source.gers().is_some() && own.source.gers() == theirs.source.gers() {
+        return true;
+    }
+    if own.category != theirs.category || conflicting_identifiers(leader, member) {
+        return false;
+    }
+    let Some(distance) = point_of(own)
+        .map(|[own_lon, own_lat]| crate::util::geo::haversine_m(own_lon, own_lat, lon, lat))
+        .filter(|distance| *distance <= OVERTURE_MATCH_RADIUS_M)
+    else {
+        return false;
+    };
+    let folded = crate::util::fold::search_key;
+    let shared_brand = own
+        .brand
+        .as_ref()
+        .zip(theirs.brand.as_ref())
+        .is_some_and(|(a, b)| match (a.wikidata, b.wikidata) {
+            (Some(a), Some(b)) => a == b,
+            _ => folded(&a.name).is_some_and(|brand| folded(&b.name).as_ref() == Some(&brand)),
+        });
+    let different_branch = own
+        .address
+        .as_ref()
+        .zip(theirs.address.as_ref())
+        .is_some_and(|(a, b)| {
+            !a.number.eq_ignore_ascii_case(&b.number)
+                || a.unit
+                    .as_deref()
+                    .zip(b.unit.as_deref())
+                    .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+        });
+    if different_branch {
+        return false;
+    }
+    let same_name = folded(&own.name).is_some_and(|name| {
+        std::iter::once(&theirs.name)
+            .chain(&theirs.alt_names)
+            .any(|other| folded(other).as_ref() == Some(&name))
+    }) || folded(&theirs.name).is_some_and(|name| {
+        own.alt_names
+            .iter()
+            .any(|other| folded(other).as_ref() == Some(&name))
+    });
+    if same_name && shared_brand && distance <= 15.0 {
+        return true;
+    }
+    let address_match = own
+        .address
+        .as_ref()
+        .zip(theirs.address.as_ref())
+        .and_then(|(a, b)| branch_addresses_agree(a, b));
+    if address_match == Some(false) {
+        return false;
+    }
+    if same_name
+        && leader
+            .identity
+            .outline
+            .as_deref()
+            .is_some_and(|outline| containment::covers(outline, lon, lat))
+    {
+        return true;
+    }
+    let same_phone = leader
+        .identity
+        .phones
+        .iter()
+        .any(|phone| phone.len() >= 7 && member.identity.phones.contains(phone));
+    let shared_address = address_match == Some(true);
+    ((same_phone || shared_address) && (same_name || shared_brand))
+        || (same_phone && shared_address)
+}
+
+fn conflict(leader: &Place, member: &Place) -> bool {
+    conflicting_addresses(&leader.record, &member.record) || conflicting_identifiers(leader, member)
+}
+
+fn conflicting_addresses(own: &PoiRecord, theirs: &PoiRecord) -> bool {
+    own.address
+        .as_ref()
+        .zip(theirs.address.as_ref())
+        .is_some_and(|(own, theirs)| !same_address(own, theirs))
+}
+
+fn conflicting_identifiers(leader: &Place, member: &Place) -> bool {
+    let (own, theirs) = (&leader.record, &member.record);
     let items = own.wikidata.zip(theirs.wikidata);
     let disjoint = |own: &[String], theirs: &[String]| {
         !own.is_empty() && !theirs.is_empty() && !own.iter().any(|value| theirs.contains(value))
     };
-    addresses.is_some_and(|(own, theirs)| !same_address(own, theirs))
-        || items.is_some_and(|(own, theirs)| own != theirs)
+    items.is_some_and(|(own, theirs)| own != theirs)
+        || matching_postcode(leader)
+            .zip(matching_postcode(member))
+            .is_some_and(|(own, theirs)| own != theirs)
         || disjoint(&leader.identity.websites, &member.identity.websites)
         || disjoint(&leader.identity.phones, &member.identity.phones)
         || disjoint(&leader.identity.refs, &member.identity.refs)
@@ -411,21 +502,41 @@ fn address_key(address: &AddressComponents) -> Option<AddressKey> {
 }
 
 fn same_address(own: &AddressComponents, theirs: &AddressComponents) -> bool {
-    let agree = |own: &Option<String>, theirs: &Option<String>| {
-        let key = |value: &Option<String>| {
-            value
-                .as_deref()
-                .and_then(search_key)
-                .map(|value| value.replace(' ', ""))
-        };
-        own.is_none() || theirs.is_none() || key(own) == key(theirs)
-    };
-    address_key(own) == address_key(theirs)
-        && agree(&own.postcode, &theirs.postcode)
-        && agree(&own.locality, &theirs.locality)
+    address_key(own) == address_key(theirs) && localities_agree(own, theirs)
 }
 
-fn point_of(place: &PoiRecord) -> Option<[f64; 2]> {
+fn branch_addresses_agree(own: &AddressComponents, theirs: &AddressComponents) -> Option<bool> {
+    let (mut a, mut b) = (address_key(own)?, address_key(theirs)?);
+    if a.unit.is_none() || b.unit.is_none() {
+        a.unit = None;
+        b.unit = None;
+    }
+    Some(a == b && localities_agree(own, theirs))
+}
+
+fn locality_key(value: &str) -> Option<String> {
+    search_key(value).map(|value| value.replace(' ', ""))
+}
+
+fn localities_agree(own: &AddressComponents, theirs: &AddressComponents) -> bool {
+    own.locality
+        .as_deref()
+        .and_then(locality_key)
+        .zip(theirs.locality.as_deref().and_then(locality_key))
+        .is_none_or(|(a, b)| a == b)
+}
+
+fn matching_postcode(place: &Place) -> Option<String> {
+    place
+        .record
+        .address
+        .as_ref()
+        .and_then(|address| address.postcode.as_deref())
+        .and_then(locality_key)
+        .or_else(|| place.identity.inherited_postcode.clone())
+}
+
+pub(super) fn point_of(place: &PoiRecord) -> Option<[f64; 2]> {
     crate::util::geo::point_lon_lat(&place.geometry)
 }
 
@@ -619,6 +730,7 @@ pub(crate) fn emit_poi(candidate: &PoiCandidate, out: &mut Emitted) {
             cuisine: cuisine(tags),
         }
         .kept(),
+        gers_aliases: Vec::new(),
         aliases: Vec::new(),
     };
     out.report.accept_poi(&record);
@@ -632,24 +744,10 @@ pub(crate) fn emit_poi(candidate: &PoiCandidate, out: &mut Emitted) {
                 nodes.dedup();
                 nodes
             },
-            websites: values(tags, WEBSITE_KEYS, |value| {
-                let value = value.to_lowercase();
-                let value = value
-                    .strip_prefix("https://")
-                    .or_else(|| value.strip_prefix("http://"))
-                    .unwrap_or(&value);
-                let value = value.strip_prefix("www.").unwrap_or(value);
-                Some(value.trim_end_matches('/').to_string())
-            }),
-            phones: values(tags, PHONE_KEYS, |value| {
-                let digits = value
-                    .chars()
-                    .filter(char::is_ascii_digit)
-                    .collect::<Vec<_>>();
-                let tail = &digits[digits.len().saturating_sub(9)..];
-                Some(tail.iter().collect())
-            }),
+            websites: values(tags, WEBSITE_KEYS, normalized_website),
+            phones: values(tags, PHONE_KEYS, normalized_phone),
             refs: values(tags, &["ref"], search_key),
+            inherited_postcode: None,
         },
     });
 }
@@ -728,6 +826,7 @@ mod tests {
                 wikidata: None,
                 brand: None,
                 details: None,
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             },
             identity: Identity {
@@ -1185,6 +1284,7 @@ mod tests {
                 websites: vec!["shell.nl/peize".into(), "shell.nl/stations".into()],
                 phones: vec!["501234567".into()],
                 refs: vec!["a12".into()],
+                inherited_postcode: None,
             }
         );
         let plain = emit(&[("name", "Shell"), ("amenity", "fuel"), ("phone", "n/a")]);

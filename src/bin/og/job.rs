@@ -107,6 +107,8 @@ pub(crate) struct BuildRequest {
     pub force: bool,
     pub leftover: Leftover,
     pub openaddresses: bool,
+    pub overture: bool,
+    pub overture_verified: Option<PathBuf>,
     pub tiger: bool,
     pub japan_chiban: bool,
 }
@@ -297,6 +299,15 @@ fn build_step(stage: BuildStage) -> Step {
                 "leaving out the ones OSM already has.",
             ],
         ),
+        BuildStage::ImportOverture => (
+            "Imported",
+            "Importing",
+            "Overture Places",
+            [
+                "Read the Overture release or a cached regional extract.",
+                "Keep the places that meet the import rules.",
+            ],
+        ),
         BuildStage::ContextRecords => (
             "Wrote",
             "Writing",
@@ -398,6 +409,9 @@ fn run(
     progress: &Arc<Progress>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Built> {
+    if request.overture {
+        open_geocode::builder::check_overture_duckdb()?;
+    }
     let mut offset = 0;
     let mut index = None;
     for input in request.inputs.iter().filter(|input| input.download) {
@@ -438,6 +452,11 @@ fn run(
             return Err(error);
         }
         progress.finish(check_step);
+        match fs::remove_file(input.extract.with_extension("pbf.geojson")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
         net::complete(&partial, &input.extract)?;
         let mut md5 = input.extract.clone().into_os_string();
         md5.push(".md5");
@@ -448,6 +467,25 @@ fn run(
             .to_string_lossy();
         fs::write(&md5, format!("{}  {name}\n", published.md5))?;
         offset += 2;
+    }
+
+    let mut overture_boundaries = Vec::new();
+    if request.overture {
+        for input in &request.inputs {
+            let Some(id) = &input.region.osm.id else {
+                overture_boundaries.push(None);
+                continue;
+            };
+            let path = input.extract.with_extension("pbf.geojson");
+            if input.download || !path.is_file() {
+                if index.is_none() {
+                    index = Some(net::Index::fetch(net::GEOFABRIK_INDEX)?);
+                }
+                let url = index.as_ref().context("the index was not read")?.link(id)?;
+                net::cache_cutline(url, &path)?;
+            }
+            overture_boundaries.push(Some(path));
+        }
     }
 
     use open_geocode::builder::addresses::{
@@ -500,6 +538,10 @@ fn run(
         } else {
             0
         },
+        overture: request.overture,
+        overture_verified: request.overture_verified.clone(),
+        overture_boundaries,
+        overture_cache: Some(home.overture_cache_dir()),
         tiger: request.tiger,
         ..BuildOsmOptions::default()
     };
@@ -531,6 +573,7 @@ fn run(
             finished_at,
             pack_format: open_geocode::pack::PACK_SCHEMA_VERSION,
             openaddresses: request.openaddresses,
+            overture: request.overture,
         })?;
     }
     Ok(Built {

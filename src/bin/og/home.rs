@@ -45,6 +45,10 @@ impl Home {
         self.root.join("openaddresses")
     }
 
+    pub(crate) fn overture_cache_dir(&self) -> PathBuf {
+        self.root.join("overture-cache")
+    }
+
     pub(crate) fn extract_path(&self, region: &Region) -> PathBuf {
         let mut path = self.root.join("pbf");
         for part in region.id.split('/') {
@@ -198,6 +202,8 @@ pub(crate) struct BuildRecord {
     pub pack_format: u32,
     #[serde(default)]
     pub openaddresses: bool,
+    #[serde(default)]
+    pub overture: bool,
 }
 
 const ESTIMATE_RANGE: f64 = 4.0;
@@ -220,6 +226,7 @@ pub(crate) fn estimate(
         .filter(|record| {
             record.pack_format == open_geocode::pack::PACK_SCHEMA_VERSION
                 && record.openaddresses == openaddresses
+                && !record.overture
         })
         .filter(|record| distance(record) <= ESTIMATE_RANGE.ln())
         .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;

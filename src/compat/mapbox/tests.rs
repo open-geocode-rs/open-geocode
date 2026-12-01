@@ -211,6 +211,7 @@ fn write_toronto(writer: &mut Writer) {
                     cuisine: Vec::new(),
                 }
                 .kept(),
+                gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             }
             .into(),
