@@ -237,6 +237,33 @@ Evidence.
 
 TRAIN_SHARDS is 4 and MIN_TRAIN_ROWS is 1,000.
 
+### F8 applies transition adjustments when opening embedded parser weights
+
+Where. `src/parse/lattice/transition_profile.rs` and `src/parse/lattice/city_marker.rs`.
+
+The decoder uses the embedded model and applies the same runtime profile in the
+standalone parser and in search. The Pack format and serialized weights are
+unchanged. The UK adjustment requires a matching postcode shape in the query.
+The additional Indian transition increase requires an exact Indian region next
+to an Indian postcode. Explicit Russian and Ukrainian city markers apply only
+when followed by a known locality bounded by the field delimiter or query end.
+
+Rejected.
+
+- **Increase the US transitions further on matching region and postcode shapes.**
+  The trial misread a Montenegro address containing `ME` as a US address.
+- **Rerank only the top three parses.** A deeper decode recovered the correct
+  reading on 868 of the 875 Japanese cases whose top three lacked it.
+
+Evidence.
+
+On the unchanged 23-country Common Crawl development comparison, the profile
+raised the estimate from 90.20% to 90.38% over the guarded precursor, fixing
+241 queries and breaking 36 without a country-level net parsing decline.
+On a separate 768-query city-marker comparison, the profile fixed 120 exact
+parses and broke none.
+
+
 ## Search
 
 ### A flat or unit scores nothing and only breaks ties
@@ -2240,29 +2267,3 @@ Rejected.
 Evidence.
 
 The planet's counted build fit its 1.6 billion needed nodes in a 20 GiB budget and peaked at 65 GiB of scratch and Pack, so 80 GB free must pass the check.
-
-### F8 applies transition adjustments when opening embedded parser weights
-
-Where. `src/parse/lattice/transition_profile.rs` and `src/parse/lattice/city_marker.rs`.
-
-The decoder uses the embedded model and applies the same runtime profile in the
-standalone parser and in search. The Pack format and serialized weights are
-unchanged. The UK adjustment requires a matching postcode shape in the query.
-The additional Indian transition increase requires an exact Indian region next
-to an Indian postcode. Explicit Russian and Ukrainian city markers apply only
-when followed by a known locality bounded by the field delimiter or query end.
-
-Rejected.
-
-- **Increase the US transitions further on matching region and postcode shapes.**
-  The trial misread a Montenegro address containing `ME` as a US address.
-- **Rerank only the top three parses.** A deeper decode recovered the correct
-  reading on 868 of the 875 Japanese cases whose top three lacked it.
-
-Evidence.
-
-On the unchanged 23-country Common Crawl development comparison, the profile
-raised the estimate from 90.20% to 90.38% over the guarded precursor, fixing
-241 queries and breaking 36 without a country-level net parsing decline.
-On a separate 768-query city-marker comparison, the profile fixed 120 exact
-parses and broke none.

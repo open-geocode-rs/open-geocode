@@ -30,8 +30,19 @@ UNIT_PREFIX = re.compile(r"^(?:unit|flat|apt\.?|apartment)\b[\s.#:-]*", re.IGNOR
 def normalize(field, value):
     if field == "unit":
         value = UNIT_PREFIX.sub("", value.strip())
-    value = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", value).casefold())
-    return "".join(c for c in value if c.isalnum())
+    value = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", value).casefold())
+    normalized = []
+    preserve_marks = False
+    for char in value:
+        if char.isalnum():
+            normalized.append(char)
+            preserve_marks = not unicodedata.name(char, "").startswith("LATIN ")
+        elif unicodedata.category(char).startswith("M"):
+            if preserve_marks:
+                normalized.append(char)
+        else:
+            preserve_marks = False
+    return "".join(normalized)
 
 
 def load(path):
@@ -104,7 +115,7 @@ def compare(parts, kind, source, expected, absent):
             values[field].append(value)
     actual = {field: normalize(field, " ".join(parts)) for field, parts in values.items()}
     present_ok = {field: actual.get(field, "") == value for field, value in expected.items()}
-    absent_ok = {field: not actual.get(field) for field in absent}
+    absent_ok = {field: not any(value.strip() for value in values[field]) for field in absent}
     return present_ok, absent_ok
 
 

@@ -53,7 +53,8 @@ OG is scored using its emitted pieces. The libpostal output maps `road` to
 `suburb` can supply locality. For `jp-abr`, `city_district` can supply locality
 and `suburb` can supply the register's `street` slot for town/chōme. Use those
 source names only when the reference has that meaning. Matching folds case,
-width, accents, and punctuation. Labels are compared as emitted, without
+width, Latin accents, and punctuation. It preserves combining marks in other
+scripts, including Japanese voicing marks and Indic vowel signs. Labels are compared as emitted, without
 inferring hidden components from a coarser output field.
 
     python3 bench/parser/score_fields.py jobs gold.jsonl > jobs.tsv
