@@ -114,26 +114,47 @@ How it was measured, and how to run it again: [bench/](bench/).
 
 ## Quickstart
 
-Install the prebuilt binaries for Linux, macOS or Windows from the [v1.0.0 release](https://github.com/open-geocode-rs/open-geocode/releases/tag/v1.0.0). They run without Rust or Cargo.
-
-To build `og` from source with Cargo, clone the repository and run the install command from the checkout root.
-
-```sh
-git clone --recurse-submodules https://github.com/open-geocode-rs/open-geocode.git
-cd open-geocode
-cargo install --locked --path . --features tui --bin og
-```
-
-Build and serve a Pack.
+[Install `og`](https://opengeocode.com/docs/installation/) for Linux, macOS, or Windows. Build and serve the Ontario Pack.
 
 ```sh
 og build --region canada/ontario
 og serve canada-ontario
 ```
 
-Ontario's 2 million addresses build in about a minute on a 24-core machine, then the API serves on `http://127.0.0.1:8080`.
-`GET /version` returns the server version and the Pack it serves: content id, schema version, and which og version built it and when.
-Add `--openaddresses` to `og build` to merge in OpenAddresses points (needs an API token in `OA_TOKEN`).
+In a second terminal, geocode a Toronto address.
+
+```sh
+curl 'http://127.0.0.1:8080/geocode?q=10+King+Street+Toronto'
+```
+
+For better address coverage, see [how to add OpenAddresses](#add-data-sources). Run `og` without arguments for the interactive interface.
+
+## Build a Pack
+
+### Add data sources
+
+For better address coverage, use `--openaddresses` for every build where OpenAddresses has data. It adds address points missing from OpenStreetMap.
+
+| Flag | Adds | Requires |
+| --- | --- | --- |
+| `--openaddresses` | OpenAddresses address points | API token in `OA_TOKEN` |
+| `--tiger` | U.S. street address ranges and Census geography | U.S. coverage |
+| `--japan-chiban` | Japanese land registry lot points (地番) | Japan coverage |
+| `--overture` | Named places from Overture Maps | DuckDB CLI 2.0 or later on `PATH` |
+
+The v1.0.0 binaries support OpenAddresses and TIGER. Use a [build from source](#build-from-source) for Japan chiban and Overture Places.
+
+`og build --tiger` (or `open-geocode pack build --tiger`) adds U.S. address ranges and Census geography from the 2026 release. It caches county address-range and face archives and state Census-block archives under `<PACK>/tiger`. The Pack stores range references to existing streets and compact Census codes. Forward and reverse estimates can use those ranges. For vendor responses, a ZIP Code Tabulation Area can fill a missing ZIP after source and street postcodes.
+
+`og build --japan-chiban` (or `open-geocode pack build --japan-chiban`) adds Japanese land registry lot points (地番). It verifies and caches the [versioned dataset](https://github.com/open-geocode-rs/open-geocode/releases/tag/japan-chiban-2026-11) under `<PACK>/japan-chiban`. The first download is about 400 MB.
+
+A build leaves out the OpenAddresses data sets whose licence forbids commercial use or serving them at all, judged by the licence each job states, and warns of each one.
+`open-geocode pack build --openaddresses-non-commercial` takes the non-commercial ones too, for a Pack used only for non-commercial purposes.
+
+`open-geocode pack build --timezones <file>` gives each result the timezone it lies in, from the timezone boundaries of [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder): the GeoJSON file inside `timezones.geojson.zip` of a release, unpacked.
+They are derived from OpenStreetMap and under its licence, and an answer that names a timezone credits them.
+
+### Overture Maps Places
 
 Add `--overture` to either build command for Overture Maps Places. Install the
 [DuckDB CLI 2.0 or later](https://duckdb.org/install/) on PATH. The same option
@@ -166,7 +187,7 @@ and at least two distinct names require
 individual review. The matcher considers nearby OSM POIs across names. A
 confirmed match keeps the OSM record and lets its Overture GERS ID resolve to it.
 If several records qualify for the same match, the records stay separate and
-the build report counts the ambiguity. Overture Places contributes POIs only. `open-geocode pack inspect`
+the build report counts the ambiguity. `open-geocode pack inspect`
 shows the data notices and accepts `--id overture:places:<GERS UUID>`.
 Serve Overture Packs with a release that supports Overture Places.
 
@@ -179,20 +200,24 @@ a current official source or two independent sources. The builder checks the
 name and a 15-meter pin tolerance. It uses the evidence file at build time
 and publishes the approved Overture record under its original licences.
 
+## Build from source
+
+To build both CLI binaries from source, clone the repository and run the install command from the checkout root.
+
+```sh
+git clone --recurse-submodules https://github.com/open-geocode-rs/open-geocode.git
+cd open-geocode
+cargo install --locked --path . --features tui --bin og --bin open-geocode
+```
+
+## Pack compatibility
+
 This version reads Pack schema 11. Deploy it with a schema-11 Pack built by
 this version. Existing schema-10 Packs require rebuilding before the upgrade.
 
-`og build --tiger` (or `open-geocode pack build --tiger`) adds U.S. address ranges and Census geography from the 2026 release. It caches county address-range and face archives and state Census-block archives under `<PACK>/tiger`. The Pack stores range references to existing streets and compact Census codes. Forward and reverse estimates can use those ranges. For vendor responses, a ZIP Code Tabulation Area can fill a missing ZIP after source and street postcodes.
-`og build --japan-chiban` (or `open-geocode pack build --japan-chiban`) adds Japanese land registry lot points (地番). It verifies and caches the [versioned dataset](https://github.com/open-geocode-rs/open-geocode/releases/tag/japan-chiban-2026-11) under `<PACK>/japan-chiban`. The first download is about 400 MB.
+`GET /version` returns the server version, the Pack's content ID and schema version, and the version and build time recorded in the Pack.
 
-A build leaves out the OpenAddresses data sets whose licence forbids commercial use or serving them at all, judged by the licence each job states, and warns of each one.
-`open-geocode pack build --openaddresses-non-commercial` takes the non-commercial ones too, for a Pack used only for non-commercial purposes.
-`open-geocode pack build --timezones <file>` gives each result the timezone it lies in, from the timezone boundaries of [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder): the GeoJSON file inside `timezones.geojson.zip` of a release, unpacked.
-They are derived from OpenStreetMap and under its licence, and an answer that names a timezone credits them.
-
-Run `og` with no arguments for the interactive interface: pick a region, build it, search it, and geocode CSV files.
-
-### Docker
+## Docker
 
 The image includes `open-geocode` and uses it as its entrypoint. To build a Pack from a local `.osm.pbf`, pass `pack build` and mount a writable output directory. On Linux, use your host UID and GID so the container can write to the bind mount.
 
