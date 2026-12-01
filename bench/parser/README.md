@@ -32,7 +32,9 @@ corpus is needed to verify generalization.
 
 Report both aggregate and per-country changes, with counts of previously
 correct parses that broke. Report coordinate-scored geocoding and latency
-separately from parser accuracy.
+separately from parser accuracy. Use the same Pack and query set for coordinate
+comparisons. Repeat close results and report the observed range when the first
+result varies across runs.
 
 ## Exact field comparison on structured sources
 
