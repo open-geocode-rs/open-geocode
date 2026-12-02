@@ -428,7 +428,11 @@ fn parse_toc(bytes: &[u8]) -> Result<BTreeMap<String, SectionInfo>> {
     }
     let version = u32::from_le_bytes(bytes[8..12].try_into().expect("header slice"));
     if version != CONTAINER_VERSION {
-        return Err(Error::UnsupportedVersion { found: version });
+        return Err(Error::UnsupportedFormat {
+            part: "container".to_string(),
+            found: version,
+            expected: CONTAINER_VERSION,
+        });
     }
     let trailer = bytes.len() - TRAILER_BYTES;
     if &bytes[trailer + 16..] != TRAILER_MAGIC {
@@ -596,8 +600,15 @@ mod tests {
             container.raw_section("gamma").expect("raw").as_slice(),
             b"from a file"
         );
-        let error = container.section("alpha", 2).unwrap_err().to_string();
-        assert!(error.contains("rebuild the Pack"), "{error}");
+        let older = container.section("alpha", 4).unwrap_err().to_string();
+        assert!(older.contains("older than this og reads (4)"), "{older}");
+        assert!(older.contains("rebuild the Pack"), "{older}");
+        let newer = container.section("alpha", 2).unwrap_err().to_string();
+        assert!(newer.contains("newer than this og reads (2)"), "{newer}");
+        assert!(
+            newer.contains("update og from https://opengeocode.com/docs/installation/"),
+            "{newer}"
+        );
         assert!(container.section("missing", 1).is_err());
     }
 
