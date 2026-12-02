@@ -25,10 +25,10 @@ pub enum Error {
     #[error("not an open-geocode Pack file")]
     NotAPack,
 
-    #[error("Pack container version {found} is unsupported; rebuild the Pack")]
+    #[error("{}", format_mismatch("container", *found, crate::pack::container::CONTAINER_VERSION))]
     UnsupportedVersion { found: u32 },
 
-    #[error("the Pack's {part} is format {found} and this og reads {expected}; rebuild the Pack")]
+    #[error("{}", format_mismatch(part, *found, *expected))]
     UnsupportedFormat {
         part: String,
         found: u32,
@@ -145,6 +145,21 @@ impl From<std::num::TryFromIntError> for Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+const INSTALL_URL: &str = "https://opengeocode.com/docs/installation/";
+const DOWNLOAD_URL: &str = "https://opengeocode.com/docs/guides/download-packs/";
+
+fn format_mismatch(part: &str, found: u32, expected: u32) -> String {
+    if found > expected {
+        format!(
+            "the Pack's {part} is format {found}, newer than this og reads ({expected}); update og from {INSTALL_URL}"
+        )
+    } else {
+        format!(
+            "the Pack's {part} is format {found}, older than this og reads ({expected}); download a current Pack from {DOWNLOAD_URL} or rebuild the Pack"
+        )
+    }
+}
 
 impl Error {
     /// Whether the caller sent something the library could never answer, as
