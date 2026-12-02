@@ -20,7 +20,7 @@ use crate::util::codec::{get_string, get_u32, get_u64, put_str, put_u64, read_u6
 
 const MAGIC: &[u8; 8] = b"OGPACK01";
 const TRAILER_MAGIC: &[u8; 8] = b"OGPACKTC";
-const CONTAINER_VERSION: u32 = 2;
+pub(crate) const CONTAINER_VERSION: u32 = 2;
 const HEADER_BYTES: u64 = 16;
 const TRAILER_BYTES: usize = 24;
 const SECTION_ALIGN: u64 = 64;
@@ -596,8 +596,31 @@ mod tests {
             container.raw_section("gamma").expect("raw").as_slice(),
             b"from a file"
         );
-        let error = container.section("alpha", 2).unwrap_err().to_string();
-        assert!(error.contains("rebuild the Pack"), "{error}");
+        let older = container.section("alpha", 4).unwrap_err().to_string();
+        assert!(older.contains("older than this og reads (4)"), "{older}");
+        assert!(older.contains("rebuild the Pack"), "{older}");
+        let newer = container.section("alpha", 2).unwrap_err().to_string();
+        assert!(newer.contains("newer than this og reads (2)"), "{newer}");
+        assert!(
+            newer.contains("update og from https://opengeocode.com/docs/installation/"),
+            "{newer}"
+        );
+        let container_newer = Error::UnsupportedVersion {
+            found: CONTAINER_VERSION + 1,
+        }
+        .to_string();
+        assert!(
+            container_newer.contains("update og from"),
+            "{container_newer}"
+        );
+        let container_older = Error::UnsupportedVersion {
+            found: CONTAINER_VERSION - 1,
+        }
+        .to_string();
+        assert!(
+            container_older.contains("rebuild the Pack"),
+            "{container_older}"
+        );
         assert!(container.section("missing", 1).is_err());
     }
 
