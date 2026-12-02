@@ -4059,33 +4059,40 @@ impl TextSearcher {
             });
         };
         crate::stop::check()?;
-        let first_query = first_plan.text();
+        let unanswered = Answer {
+            text: first_plan.text(),
+            plan: first_plan.clone(),
+            hits: Vec::new(),
+        };
         let numbered = Numbered::of(first_plan);
         let named = choose::Named::of(first_plan);
-        let countries = self.stated_places(&first_plan.context).countries;
         let order = match (numbered, pieces.first()) {
             (Numbered::No, Some(best)) if !self.places => {
                 self.name_order(query_text, best, filters, focus)?
             }
             _ => None,
         };
-        let stated = first_plan
-            .context
-            .iter()
-            .map(|part| part.label)
-            .collect::<Vec<_>>();
-        let finish = |(query, mut hits): (String, Vec<TextSearchHit>),
+        let finish = |Answer {
+                          text,
+                          plan,
+                          mut hits,
+                      }: Answer,
                       order: Option<names::NameOrder>| {
+            let stated = plan
+                .context
+                .iter()
+                .map(|part| part.label)
+                .collect::<Vec<_>>();
             for hit in &mut hits {
                 unjudged_unmatched(&stated, &mut hit.matched);
             }
             Variants {
-                query,
+                query: text,
                 hits,
                 numbered,
                 order,
                 named,
-                countries,
+                countries: self.stated_places(&plan.context).countries,
             }
         };
         let placed = self.known_area_words(
@@ -4157,11 +4164,11 @@ impl TextSearcher {
             let answer = self.structured_stage(&cx, &mut accept, &mut declined)?;
             let spent = start.elapsed();
             let settles = match (&answer, &order) {
-                (Some(answer), Some(order)) => self.answers_first(order, &answer.1)?,
+                (Some(answer), Some(order)) => self.answers_first(order, &answer.hits)?,
                 _ => true,
             };
             match answer {
-                Some(answer) if answer.1.len() >= wanted && settles => {
+                Some(answer) if answer.hits.len() >= wanted && settles => {
                     return Ok(finish(answer, order));
                 }
                 Some(answer) => first = Some(answer),
@@ -4197,11 +4204,8 @@ impl TextSearcher {
             self.explain(explanation, &session, &mut pool)?;
         }
         pool.weigh(&readings);
-        if let Some(structured) = &self.structured
-            && let Some(reading) = readings.first()
-        {
-            let named = self.named_places(structured, reading);
-            Self::pool_named(structured, &named, &mut pool);
+        if let Some(structured) = &self.structured {
+            self.pool_named(structured, &readings, &mut pool);
         }
         if let Some(pooled) = pooled {
             pooled.clear();
@@ -4214,31 +4218,35 @@ impl TextSearcher {
                 }
             }
         }
-        let (query, hits) = match self.ranker.as_ref().filter(|_| numbered == Numbered::Yes) {
+        let pooled = match self.ranker.as_ref().filter(|_| numbered == Numbered::Yes) {
             Some(ranker) => pool.ranked(ranker, &readings, limit),
             None => pool.chosen(&readings, limit),
         }
-        .unwrap_or((first_query, Vec::new()));
-        if hits.is_empty()
+        .unwrap_or(unanswered);
+        if pooled.hits.is_empty()
             && first.is_none()
             && let Some(declined) = declined
         {
             let (hits, _) =
                 self.structured_judged(&declined.plan, declined.hits, &search, &session)?;
-            return Ok(finish((declined.text, hits), order));
+            return Ok(finish(Answer { hits, ..declined }, order));
         }
         Ok(finish(
             match first {
-                Some((query, mut first)) => {
-                    for hit in hits {
-                        if !first.iter().any(|held| held.record_id == hit.record_id) {
-                            first.push(hit);
+                Some(mut first) => {
+                    for hit in pooled.hits {
+                        if !first
+                            .hits
+                            .iter()
+                            .any(|held| held.record_id == hit.record_id)
+                        {
+                            first.hits.push(hit);
                         }
                     }
-                    first.truncate(limit);
-                    (query, first)
+                    first.hits.truncate(limit);
+                    first
                 }
-                None => (query, hits),
+                None => pooled,
             },
             order,
         ))
@@ -4248,8 +4256,8 @@ impl TextSearcher {
         &self,
         cx: &StructuredContext<'_, '_>,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
-        declined: &mut Option<Declined>,
-    ) -> Result<Option<(String, Vec<TextSearchHit>)>> {
+        declined: &mut Option<Answer>,
+    ) -> Result<Option<Answer>> {
         let streets = cx.readings[..cx.parsed]
             .iter()
             .enumerate()
@@ -4271,19 +4279,14 @@ impl TextSearcher {
             true => (Vec::new(), 0),
             false => self.structured_found(cx, &readings, numbers, accept)?,
         };
-        let named = cx
-            .readings
-            .first()
-            .map(|reading| self.named_places(cx.structured, reading))
-            .unwrap_or_default();
-        Self::structured_named(cx.structured, &named, &mut found);
+        self.structured_named(cx.structured, cx.readings, &mut found);
         if found.is_empty() {
             let all = cx.readings[..cx.parsed]
                 .iter()
                 .enumerate()
                 .collect::<Vec<_>>();
             found = self.structured_areas(cx, &all)?;
-            Self::structured_named(cx.structured, &named, &mut found);
+            self.structured_named(cx.structured, cx.readings, &mut found);
         }
         let Some(explained) = self.structured_explained(cx, explanation, found)? else {
             return Ok(None);
@@ -4320,13 +4323,7 @@ impl TextSearcher {
                 .take(cx.search.limit)
                 .collect::<Vec<_>>()
         };
-        let decline = |hits: Vec<TextSearchHit>| {
-            Some(Declined {
-                text: reading.text.clone(),
-                plan: reading.plan.clone(),
-                hits,
-            })
-        };
+        let decline = |hits: Vec<TextSearchHit>| Some(Answer::of(reading, hits));
         if logistic(&P_STRUCTURED, &features) - logistic(&P_TEXT, &features) < STRUCTURED_DELTA {
             *declined = decline(hits_of(explained));
             return Ok(None);
@@ -4351,7 +4348,7 @@ impl TextSearcher {
         }
         #[cfg(test)]
         LAST_STRUCTURED.with(|last| last.set(true));
-        Ok(Some((reading.text.clone(), hits)))
+        Ok(Some(Answer::of(reading, hits)))
     }
 
     fn structured_judged(
@@ -10332,10 +10329,20 @@ struct StructuredContext<'a, 'b> {
     probabilities: Vec<f32>,
 }
 
-struct Declined {
+struct Answer {
     text: String,
     plan: QueryPlan,
     hits: Vec<TextSearchHit>,
+}
+
+impl Answer {
+    fn of(reading: &Reading, hits: Vec<TextSearchHit>) -> Self {
+        Self {
+            text: reading.text.clone(),
+            plan: reading.plan.clone(),
+            hits,
+        }
+    }
 }
 
 struct StructuredFound {
@@ -10751,7 +10758,7 @@ impl Pool {
             .any(|candidate| !candidate.contradicted)
     }
 
-    fn chosen(self, readings: &[Reading], limit: usize) -> Option<(String, Vec<TextSearchHit>)> {
+    fn chosen(self, readings: &[Reading], limit: usize) -> Option<Answer> {
         let best = self
             .candidates
             .iter()
@@ -10799,15 +10806,10 @@ impl Pool {
                 add(candidate.hit, &mut hits);
             }
         }
-        Some((readings[reading].text.clone(), hits))
+        Some(Answer::of(&readings[reading], hits))
     }
 
-    fn ranked(
-        self,
-        ranker: &Ranker,
-        readings: &[Reading],
-        limit: usize,
-    ) -> Option<(String, Vec<TextSearchHit>)> {
+    fn ranked(self, ranker: &Ranker, readings: &[Reading], limit: usize) -> Option<Answer> {
         let mut scored = self
             .candidates
             .into_iter()
@@ -10829,7 +10831,7 @@ impl Pool {
                 hits.push(hit);
             }
         }
-        Some((readings[reading].text.clone(), hits))
+        Some(Answer::of(&readings[reading], hits))
     }
 }
 
@@ -17928,6 +17930,214 @@ mod tests {
                 in_town(us, texas, highlands_tx),
             )
             .expect("street");
+    }
+
+    static SHARED_CODE: LazyLock<TempDir> =
+        LazyLock::new(|| corpus("search-shared-code", write_shared_code));
+
+    fn write_shared_code(writer: &mut Writer) {
+        use crate::record::PlaceLayer::{Country, Locality, Region};
+
+        let (here, there) = ([-122.08, 37.42], [-113.6, 49.13]);
+        let us = place(
+            writer,
+            Country,
+            "United States",
+            ObjectType::Relation,
+            8101,
+            here,
+            None,
+        );
+        let canada = place(
+            writer,
+            Country,
+            "Canada",
+            ObjectType::Relation,
+            8102,
+            there,
+            None,
+        );
+        writer.set_country_codes(
+            [
+                (us, CountryCode::parse("US").expect("code")),
+                (canada, CountryCode::parse("CA").expect("code")),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let california = place(
+            writer,
+            Region,
+            "California",
+            ObjectType::Relation,
+            8103,
+            here,
+            chain(&[(Country, us)]),
+        );
+        let alberta = place(
+            writer,
+            Region,
+            "Alberta",
+            ObjectType::Relation,
+            8104,
+            there,
+            chain(&[(Country, canada)]),
+        );
+        let mountain_view_us = place(
+            writer,
+            Locality,
+            "Mountain View",
+            ObjectType::Relation,
+            8105,
+            here,
+            chain(&[(Country, us), (Region, california)]),
+        );
+        let mountain_view_ca = place(
+            writer,
+            Locality,
+            "Mountain View",
+            ObjectType::Node,
+            8106,
+            there,
+            chain(&[(Country, canada), (Region, alberta)]),
+        );
+        writer.set_context_names(
+            [
+                (us, "United States"),
+                (canada, "Canada"),
+                (california, "California"),
+                (alberta, "Alberta"),
+                (mountain_view_us, "Mountain View"),
+                (mountain_view_ca, "Mountain View"),
+            ]
+            .into_iter()
+            .map(|(id, name)| (id, vec![name.to_string()]))
+            .collect(),
+        );
+        let mut address = located(
+            address_record(
+                "osm:node:8110",
+                "",
+                "1600",
+                "Amphitheatre Parkway",
+                None,
+                None,
+            ),
+            here,
+        );
+        address.address.region = Some("CA".to_string());
+        writer
+            .write(
+                &address.into(),
+                chain(&[
+                    (Country, us),
+                    (Region, california),
+                    (Locality, mountain_view_us),
+                ]),
+            )
+            .expect("address");
+        let mut elsewhere = located(
+            address_record(
+                "osm:node:8111",
+                "",
+                "1600",
+                "Amphitheatre Parkway",
+                None,
+                None,
+            ),
+            [-114.07, 51.05],
+        );
+        elsewhere.address.region = Some("AB".to_string());
+        writer
+            .write(
+                &elsewhere.into(),
+                chain(&[(Country, canada), (Region, alberta)]),
+            )
+            .expect("address elsewhere");
+    }
+
+    fn shared_code_reading(searcher: &TextSearcher, text: &str) -> Reading {
+        Reading {
+            plan: reading_plan(searcher, text),
+            pieces: tagged(text),
+            text: text.to_string(),
+            score: 0.0,
+        }
+    }
+
+    fn pooled(hits: Vec<TextSearchHit>, reading: usize) -> Vec<Candidate> {
+        hits.into_iter()
+            .map(|hit| Candidate {
+                hit,
+                reading,
+                confirmed: false,
+                contradicted: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_answer_is_judged_by_the_reading_that_found_it() {
+        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
+        let structured = searcher.structured.as_ref().expect("structured index");
+        let address =
+            "1600/house_number amphitheatre/street parkway/street mountain/locality view/locality";
+        let readings = ["ca/country", "ca/region"]
+            .map(|code| shared_code_reading(&searcher, &format!("{address} {code}")));
+        let hits = answer_plan(&searcher, &readings[1].plan);
+        assert_eq!(
+            hits.first().map(|hit| hit.record.id.as_str()),
+            Some("osm:node:8110")
+        );
+        let mut pool = Pool {
+            candidates: pooled(hits, 1),
+        };
+        searcher.pool_named(structured, &readings, &mut pool);
+        let answer = pool.chosen(&readings, 5).expect("an answer");
+        assert_eq!(answer.hits[0].record.id, "osm:node:8110");
+        assert_eq!(answer.plan, readings[1].plan);
+        assert!(
+            searcher
+                .stated_places(&answer.plan.context)
+                .countries
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_answer_in_a_named_town_outranks_one_from_a_reading_that_names_none() {
+        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
+        let structured = searcher.structured.as_ref().expect("structured index");
+        let readings = [
+            "1600/house_number amphitheatre/street parkway/street mountain/locality view/locality ca/region",
+            "1600/house_number amphitheatre/street parkway/street mountain/street view/street ca/street",
+        ]
+        .map(|text| shared_code_reading(&searcher, text));
+        let anywhere = answer_plan(
+            &searcher,
+            &reading_plan(
+                &searcher,
+                "1600/house_number amphitheatre/street parkway/street",
+            ),
+        );
+        let mut found = anywhere
+            .iter()
+            .map(|hit| hit.record.id.as_str())
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        assert_eq!(found, ["osm:node:8110", "osm:node:8111"]);
+        let mut pool = Pool {
+            candidates: pooled(answer_plan(&searcher, &readings[0].plan), 0)
+                .into_iter()
+                .chain(pooled(anywhere, 1))
+                .collect(),
+        };
+        searcher.pool_named(structured, &readings, &mut pool);
+        assert!(
+            pool.candidates
+                .iter()
+                .all(|candidate| candidate.hit.record.id == "osm:node:8110")
+        );
     }
 
     #[test]
