@@ -56,32 +56,68 @@ impl NamedPlaces {
         levels
     }
 
-    fn keep<T>(
+    fn holds_at(
         &self,
         structured: &StructuredIndex,
-        items: &mut Vec<T>,
-        point_of: impl Fn(&T) -> Option<[f64; 2]>,
-        country_of: impl Fn(&T) -> Option<String>,
-    ) {
-        if self.is_empty() {
-            return;
-        }
-        let holds = |item: &T, level: Level| {
-            point_of(item).is_some_and(|point| {
-                self.holds(structured, point, country_of(item).as_deref(), level)
-            })
-        };
-        for level in self.levels() {
-            if items.iter().any(|item| holds(item, level)) {
-                items.retain(|item| holds(item, level));
-                return;
-            }
-        }
-        items.clear();
+        point: Option<[f64; 2]>,
+        country: Option<&str>,
+        level: Level,
+    ) -> bool {
+        self.levels().contains(&level)
+            && point.is_some_and(|point| self.holds(structured, point, country, level))
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+fn keep_named<T>(
+    structured: &StructuredIndex,
+    named: &[NamedPlaces],
+    items: &mut Vec<T>,
+    reading_of: impl Fn(&T) -> usize,
+    record_of: impl Fn(&T) -> RecordId,
+    point_of: impl Fn(&T) -> Option<[f64; 2]>,
+    country_of: impl Fn(&T) -> Option<String>,
+) {
+    if named.first().is_none_or(NamedPlaces::is_empty) {
+        return;
+    }
+    let mut found_by = HashMap::<RecordId, Vec<usize>>::new();
+    for item in items.iter() {
+        found_by
+            .entry(record_of(item))
+            .or_default()
+            .push(reading_of(item));
+    }
+    let stated = |item: &T| {
+        let found = found_by.get(&record_of(item));
+        named
+            .iter()
+            .enumerate()
+            .filter(move |&(index, places)| {
+                (index == 0 || found.is_some_and(|found| found.contains(&index)))
+                    && !places.is_empty()
+            })
+            .map(|(_, places)| places)
+    };
+    let holds = |item: &T, level: Level| {
+        stated(item).any(|places| {
+            places.holds_at(
+                structured,
+                point_of(item),
+                country_of(item).as_deref(),
+                level,
+            )
+        })
+    };
+    for level in Level::ORDER {
+        if items.iter().any(|item| holds(item, level)) {
+            items.retain(|item| holds(item, level));
+            return;
+        }
+    }
+    items.clear();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Level {
     All,
     Postcode,
@@ -90,6 +126,8 @@ enum Level {
 }
 
 impl Level {
+    const ORDER: [Self; 4] = [Self::All, Self::Postcode, Self::Town, Self::Country];
+
     fn keeps(self, label: Label) -> bool {
         match self {
             Self::All => matches!(label, Label::Postcode | Label::Locality),
@@ -249,23 +287,64 @@ impl TextSearcher {
         NamedPlaces { country, groups }
     }
 
-    pub(super) fn structured_named(
+    pub(super) fn named_by_reading(
+        &self,
         structured: &StructuredIndex,
-        named: &NamedPlaces,
+        readings: &[Reading],
+        used: impl IntoIterator<Item = usize>,
+    ) -> Vec<NamedPlaces> {
+        let used = used.into_iter().collect::<std::collections::BTreeSet<_>>();
+        readings
+            .iter()
+            .enumerate()
+            .map(
+                |(index, reading)| match index == 0 || used.contains(&index) {
+                    true => self.named_places(structured, reading),
+                    false => NamedPlaces::default(),
+                },
+            )
+            .collect()
+    }
+
+    pub(super) fn structured_named(
+        &self,
+        structured: &StructuredIndex,
+        readings: &[Reading],
         found: &mut Vec<StructuredFound>,
     ) {
-        named.keep(
+        let named = self.named_by_reading(
             structured,
+            readings,
+            found.iter().map(|found| found.reading),
+        );
+        keep_named(
+            structured,
+            &named,
             found,
+            |found| found.reading,
+            |found| found.hit.record_id,
             |found| Some(found.point),
             |found| hit_country(&found.hit),
         );
     }
 
-    pub(super) fn pool_named(structured: &StructuredIndex, named: &NamedPlaces, pool: &mut Pool) {
-        named.keep(
+    pub(super) fn pool_named(
+        &self,
+        structured: &StructuredIndex,
+        readings: &[Reading],
+        pool: &mut Pool,
+    ) {
+        let named = self.named_by_reading(
             structured,
+            readings,
+            pool.candidates.iter().map(|candidate| candidate.reading),
+        );
+        keep_named(
+            structured,
+            &named,
             &mut pool.candidates,
+            |candidate| candidate.reading,
+            |candidate| candidate.hit.record_id,
             |candidate| {
                 candidate
                     .hit
