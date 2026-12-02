@@ -25,6 +25,9 @@ pub enum Error {
     #[error("not an open-geocode Pack file")]
     NotAPack,
 
+    #[error("{}", format_mismatch("container", *found, crate::pack::container::CONTAINER_VERSION))]
+    UnsupportedVersion { found: u32 },
+
     #[error("{}", format_mismatch(part, *found, *expected))]
     UnsupportedFormat {
         part: String,

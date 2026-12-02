@@ -20,7 +20,7 @@ use crate::util::codec::{get_string, get_u32, get_u64, put_str, put_u64, read_u6
 
 const MAGIC: &[u8; 8] = b"OGPACK01";
 const TRAILER_MAGIC: &[u8; 8] = b"OGPACKTC";
-const CONTAINER_VERSION: u32 = 2;
+pub(crate) const CONTAINER_VERSION: u32 = 2;
 const HEADER_BYTES: u64 = 16;
 const TRAILER_BYTES: usize = 24;
 const SECTION_ALIGN: u64 = 64;
@@ -428,11 +428,7 @@ fn parse_toc(bytes: &[u8]) -> Result<BTreeMap<String, SectionInfo>> {
     }
     let version = u32::from_le_bytes(bytes[8..12].try_into().expect("header slice"));
     if version != CONTAINER_VERSION {
-        return Err(Error::UnsupportedFormat {
-            part: "container".to_string(),
-            found: version,
-            expected: CONTAINER_VERSION,
-        });
+        return Err(Error::UnsupportedVersion { found: version });
     }
     let trailer = bytes.len() - TRAILER_BYTES;
     if &bytes[trailer + 16..] != TRAILER_MAGIC {
@@ -608,6 +604,22 @@ mod tests {
         assert!(
             newer.contains("update og from https://opengeocode.com/docs/installation/"),
             "{newer}"
+        );
+        let container_newer = Error::UnsupportedVersion {
+            found: CONTAINER_VERSION + 1,
+        }
+        .to_string();
+        assert!(
+            container_newer.contains("update og from"),
+            "{container_newer}"
+        );
+        let container_older = Error::UnsupportedVersion {
+            found: CONTAINER_VERSION - 1,
+        }
+        .to_string();
+        assert!(
+            container_older.contains("rebuild the Pack"),
+            "{container_older}"
         );
         assert!(container.section("missing", 1).is_err());
     }
