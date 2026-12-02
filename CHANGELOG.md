@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.1.0](https://github.com/open-geocode-rs/open-geocode/compare/v1.0.0...v1.1.0) (2026-12-02)
+
+
+### Features
+
+* add global Overture Maps Places import ([#240](https://github.com/open-geocode-rs/open-geocode/issues/240)) ([575c428](https://github.com/open-geocode-rs/open-geocode/commit/575c42806f7736be187f224ee0a062b3d302f641))
+
+
+### Bug Fixes
+
+* **build:** hold a build to its memory budget and train the parser in less time ([#235](https://github.com/open-geocode-rs/open-geocode/issues/235)) ([6db3b2e](https://github.com/open-geocode-rs/open-geocode/commit/6db3b2eeba71c17fe76dba4e4e4e88f7b8e6fd53))
+* **pack:** a Pack too new for og says to update og, not to rebuild ([#247](https://github.com/open-geocode-rs/open-geocode/issues/247)) ([beb8fb5](https://github.com/open-geocode-rs/open-geocode/commit/beb8fb5d5487502fdba5867b590f36f8e579bd71))
+* **search:** an answer from a later reading is judged by the places it names ([#243](https://github.com/open-geocode-rs/open-geocode/issues/243)) ([73715f6](https://github.com/open-geocode-rs/open-geocode/commit/73715f6c1f60f218e85187890b0ca463b1dc31c4))
+* **search:** autocomplete finds postcodes, towns named with their area, and famous places beside near ones ([#236](https://github.com/open-geocode-rs/open-geocode/issues/236)) ([a7f50d2](https://github.com/open-geocode-rs/open-geocode/commit/a7f50d2a3f200627b08dbd20e3272be1d6770bb0))
+* **serve:** og serve on port 0 names and uses the port it got ([#232](https://github.com/open-geocode-rs/open-geocode/issues/232)) ([75079b1](https://github.com/open-geocode-rs/open-geocode/commit/75079b14c0869b9528dfdb8b54997903c0b0dd6d))
+
+
+### Performance Improvements
+
+* **build:** fold the vendored word lists once per process ([#230](https://github.com/open-geocode-rs/open-geocode/issues/230)) ([dade22c](https://github.com/open-geocode-rs/open-geocode/commit/dade22c9dab1aec4c192a42114e5198c772f74cd))
+* **pack:** Packs are 21% smaller with the same answers ([#244](https://github.com/open-geocode-rs/open-geocode/issues/244)) ([d4bf486](https://github.com/open-geocode-rs/open-geocode/commit/d4bf4862c4e7d020a09507ebd5bbfcd1194d7f4a))
+
 ## [1.0.0](https://github.com/open-geocode-rs/open-geocode/compare/v0.1.0...v1.0.0) (2026-11-23)
 
 
