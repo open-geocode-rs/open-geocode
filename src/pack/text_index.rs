@@ -1588,7 +1588,7 @@ impl PostcodeAreas {
         }
     }
 
-    /// The nearest postcode within [`POSTCODE_AREA_RADIUS_M`] of a
+    /// The nearest postcode within `POSTCODE_AREA_RADIUS_M` of a
     /// `[lon, lat]` point, compacted. Tied centroids must agree on the code.
     pub fn nearest(&self, [lon, lat]: [f64; 2]) -> Option<&str> {
         let mut neighbors = self

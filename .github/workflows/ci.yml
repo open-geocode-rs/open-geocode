@@ -47,6 +47,9 @@ jobs:
       - name: Check lints with the og interface
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+      - name: Build the library documentation
+        run: cargo doc --locked --lib --all-features --no-deps
+
       - name: Verify the crates.io package
         run: cargo package --locked --all-features -p open-geocode
 

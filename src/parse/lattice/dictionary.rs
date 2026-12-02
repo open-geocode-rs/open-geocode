@@ -417,7 +417,7 @@ impl Dictionaries {
     }
 
     /// The record ids of the areas named `key`; empty when it names none, or
-    /// more than [`MAX_AREAS_PER_NAME`].
+    /// more than `MAX_AREAS_PER_NAME`.
     pub fn areas(&self, key: &str) -> Vec<u32> {
         listed(&self.areas, &self.area_ids, key)
     }

@@ -121,8 +121,7 @@ pub struct TextSearchOptions {
     /// needs none; one covering several is narrowed with it.
     pub countries: Vec<String>,
     /// Where the caller is, `[lon, lat]`: of answers the query cannot tell
-    /// apart, the nearer first (see [`TieBreak::focus_band`]). It never
-    /// outranks what the query states.
+    /// apart, the nearer first. It never outranks what the query states.
     pub focus: Option<[f64; 2]>,
     pub bbox: Option<BoundingBox>,
 }
@@ -7847,7 +7846,7 @@ impl TextSearcher {
     /// The address reading takes a town's or street's words in a name
     /// ("Rijksmuseum Twenthe") for where it is, and passes the place over.
     /// Where the place `words` name lies, as `/places` finds it by name
-    /// (exact names first): the nearest within [`BIAS_RADIUS_M`] of `focus`,
+    /// (exact names first): the nearest within `BIAS_RADIUS_M` of `focus`,
     /// and the best known anywhere. A region or a country is too wide to
     /// search around.
     /// Near, a town's name must be the words; with `prefix`, a POI's need
@@ -10156,9 +10155,8 @@ impl Completion {
     ];
 }
 
-/// The retrieval passes of [`TextSearcher::search_variants`], in order,
-/// strictest first. The order is also how strongly a hit found by each
-/// answers the query.
+/// Retrieval passes ordered by how strongly a hit answers the query,
+/// strictest first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pass {
     #[default]
