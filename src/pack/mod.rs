@@ -37,6 +37,7 @@ pub type RecordId = u64;
 
 pub mod container;
 pub mod context;
+pub mod context_postings;
 pub mod enclosing;
 pub mod ids;
 mod publication;
@@ -50,7 +51,7 @@ pub const PACK_FILE: &str = "pack.ogp";
 pub const AUDIT_DIR: &str = "audit";
 pub const REJECTIONS_FILE: &str = "rejections.jsonl";
 pub const BUILD_REPORT_FILE: &str = "build-report.json";
-pub const PACK_SCHEMA_VERSION: u32 = 11;
+pub const PACK_SCHEMA_VERSION: u32 = 12;
 
 pub(crate) const OVERTURE_NOTICES_SECTION: &str = "overture/notices";
 const MANIFEST_SECTION: &str = "manifest";

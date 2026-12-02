@@ -9,12 +9,13 @@ use std::{
 use crate::error::{Error, Result};
 use rstar::{RTree, primitives::GeomWithData};
 use tantivy::{
-    Index, IndexWriter, TantivyDocument,
-    directory::MmapDirectory,
+    Index, IndexWriter, ReloadPolicy, TantivyDocument,
     directory::{
         Directory, FileHandle, RamDirectory, WatchCallback, WatchHandle, WritePtr,
         error::{DeleteError, OpenReadError, OpenWriteError},
     },
+    directory::{ManagedDirectory, MmapDirectory},
+    index::SegmentComponent,
     indexer::merge_indices,
     merge_policy::NoMergePolicy,
     schema::{FAST, Field, IndexRecordOption, STRING, Schema, TextFieldIndexing, TextOptions},
@@ -22,6 +23,7 @@ use tantivy::{
 
 use crate::{
     container::{self, Bytes, Container},
+    context_postings,
     extsort::Scratch,
     memory::{Budget, Reservation},
     pack::RecordId,
@@ -35,7 +37,7 @@ use crate::{
 };
 
 pub const TEXT_SECTION_PREFIX: &str = "text/";
-pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 15;
+pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 16;
 pub(crate) const POSTCODE_AREA_RADIUS_M: f64 = 10_000.0;
 
 /// Tantivy needs at least 15 MB per indexing thread (it uses fewer threads
@@ -47,6 +49,7 @@ const MAX_INDEX_PARTS: usize = 16;
 const CHUNK_DOCUMENTS: u64 = 8_192;
 const DIRECTORY: &str = "text";
 const MERGED_DIR: &str = "merged";
+const COMPACT_DIR: &str = "compact";
 
 fn part_dir(part: usize) -> String {
     format!("part-{part}")
@@ -457,6 +460,12 @@ impl Writer {
             self.merge()?;
         }
         let merged = self.path.join(MERGED_DIR);
+        let compact = self.path.join(COMPACT_DIR);
+        if compact.exists() {
+            self.scratch.remove_dir(&compact)?;
+        }
+        let compact = create_dir(&compact)?;
+        let context = self.compact(&merged, &compact)?;
         let mut files = fs::read_dir(&merged)?
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<io::Result<Vec<_>>>()?;
@@ -477,8 +486,17 @@ impl Writer {
                 pack.add(&section, TEXT_INDEX_SCHEMA_VERSION, &store)?;
                 continue;
             }
+            let compacted = compact.join(name);
+            let file = if compacted.exists() { compacted } else { file };
             bytes += fs::metadata(&file)?.len();
             pack.add_file(&section, TEXT_INDEX_SCHEMA_VERSION, &file)?;
+        }
+        for (section, data) in [
+            (context_postings::TERMS_SECTION, &context.terms),
+            (context_postings::POSTINGS_SECTION, &context.postings),
+        ] {
+            bytes += u64::try_from(data.len())?;
+            pack.add(section, context_postings::CONTEXT_POSTINGS_VERSION, data)?;
         }
         let Self {
             parts,
@@ -494,6 +512,44 @@ impl Writer {
             document_count,
             bytes,
         })
+    }
+
+    fn compact(&self, merged: &Path, compact: &Path) -> Result<context_postings::Built> {
+        let index = Index::open_in_dir(merged)?;
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()?;
+        let searcher = reader.searcher();
+        let segments = searcher.segment_readers();
+        if segments.len() > 1 {
+            return Err(Error::Inconsistent(format!(
+                "the merged text index has {} segments",
+                segments.len()
+            )));
+        }
+        let built = context_postings::build(segments.first(), self.fields.context_text)?;
+        if let Some(segment) = index.searchable_segments()?.first() {
+            let open = |path: &Path| {
+                MmapDirectory::open(path)
+                    .map_err(|error| Error::Inconsistent(format!("text index directory: {error}")))
+            };
+            let source = open(merged)?;
+            let target = ManagedDirectory::wrap(Box::new(open(compact)?))?;
+            for component in [
+                SegmentComponent::Postings,
+                SegmentComponent::Terms,
+                SegmentComponent::Positions,
+            ] {
+                context_postings::drop_field(
+                    &source,
+                    &target,
+                    &segment.relative_path(component),
+                    self.fields.context_text,
+                )?;
+            }
+        }
+        Ok(built)
     }
 
     pub fn merge(&mut self) -> Result<()> {

@@ -6,7 +6,13 @@ use std::{
     sync::{Arc, LazyLock, OnceLock},
 };
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    util::{
+        bits::{self, BitWriter},
+        codec::{read_u32_le, read_u64_le},
+    },
+};
 use fst::{
     Map, MapBuilder, Streamer,
     raw::{Fst, Node, Output},
@@ -30,6 +36,10 @@ pub const DICTIONARY_VERSION: u32 = 4;
 pub const AREAS_SECTION: &str = "parse/areas";
 pub const AREA_IDS_SECTION: &str = "parse/area_ids";
 pub const NESTING_SECTION: &str = "parse/nesting";
+pub const NESTING_VERSION: u32 = 5;
+const NESTING_BLOCK: usize = 128;
+const NESTING_ENTRY: usize = 13;
+const NESTING_HEADER: usize = 8;
 pub const REGION_GROUPS_SECTION: &str = "parse/region_groups";
 pub const REGIONS_SECTION: &str = "parse/regions";
 pub const REGION_IDS_SECTION: &str = "parse/region_ids";
@@ -211,7 +221,7 @@ pub struct Dictionaries {
     maps: Vec<Map<Bytes>>,
     areas: Map<Bytes>,
     area_ids: Bytes,
-    nesting: Bytes,
+    nesting: Nesting,
     region_groups: Bytes,
     regions: Map<Bytes>,
     region_ids: Bytes,
@@ -225,7 +235,7 @@ impl fmt::Debug for Dictionaries {
             debug.field(field.section(), &self.len(field));
         }
         debug.field(AREAS_SECTION, &self.areas.len());
-        debug.field(NESTING_SECTION, &(self.nesting.len() / 8));
+        debug.field(NESTING_SECTION, &self.nesting.count);
         debug.field(REGION_GROUPS_SECTION, &(self.region_groups.len() / 8));
         debug.finish()
     }
@@ -252,15 +262,18 @@ impl Dictionaries {
             }
         };
         let mut dictionaries = Self::from_maps(maps);
-        if let (Some(areas), Some(area_ids), Some(nesting)) = (
-            section(AREAS_SECTION)?,
-            section(AREA_IDS_SECTION)?,
-            section(NESTING_SECTION)?,
-        ) {
+        let nesting = if container.sections().contains_key(NESTING_SECTION) {
+            Some(container.section(NESTING_SECTION, NESTING_VERSION)?)
+        } else {
+            None
+        };
+        if let (Some(areas), Some(area_ids), Some(nesting)) =
+            (section(AREAS_SECTION)?, section(AREA_IDS_SECTION)?, nesting)
+        {
             dictionaries.areas =
                 Map::new(areas).map_err(|_| Error::Decode("invalid dictionary map in the Pack"))?;
             dictionaries.area_ids = area_ids;
-            dictionaries.nesting = nesting;
+            dictionaries.nesting = Nesting::new(nesting)?;
         }
         if let Some(region_groups) = section(REGION_GROUPS_SECTION)? {
             dictionaries.region_groups = region_groups;
@@ -308,7 +321,7 @@ impl Dictionaries {
             maps,
             areas: empty_values(),
             area_ids: Bytes::empty(),
-            nesting: Bytes::empty(),
+            nesting: Nesting::empty(),
             region_groups: Bytes::empty(),
             regions: empty_values(),
             region_ids: Bytes::empty(),
@@ -325,12 +338,16 @@ impl Dictionaries {
         let (map, ids) = area_sections(lists);
         self.areas = Map::new(Bytes::new(map)).expect("valid FST");
         self.area_ids = Bytes::new(ids);
-        self.nesting = Bytes::new(nesting_section(
-            nesting
-                .iter()
-                .map(|&(left, right)| nesting_pair(left, right))
-                .collect(),
-        ));
+        self.nesting = Nesting::new(Bytes::new(
+            nesting_section(
+                nesting
+                    .iter()
+                    .map(|&(left, right)| nesting_pair(left, right))
+                    .collect(),
+            )
+            .expect("nesting section"),
+        ))
+        .expect("valid nesting");
         self
     }
 
@@ -464,31 +481,10 @@ impl Dictionaries {
     /// named in one address: two different places, one of each, lie one in
     /// the other. One place named twice is not.
     pub fn nest(&self, left: &[u32], right: &[u32]) -> bool {
-        let pairs = self.nesting.len() / 8;
-        let pair_at = |index: usize| {
-            u64::from_le_bytes(
-                self.nesting[index * 8..index * 8 + 8]
-                    .try_into()
-                    .expect("eight bytes"),
-            )
-        };
         left.iter().any(|left| {
-            right.iter().any(|right| {
-                if left == right {
-                    return false;
-                }
-                let wanted = nesting_pair(*left, *right);
-                let (mut low, mut high) = (0, pairs);
-                while low < high {
-                    let middle = (low + high) / 2;
-                    match pair_at(middle).cmp(&wanted) {
-                        std::cmp::Ordering::Less => low = middle + 1,
-                        std::cmp::Ordering::Greater => high = middle,
-                        std::cmp::Ordering::Equal => return true,
-                    }
-                }
-                false
-            })
+            right
+                .iter()
+                .any(|right| left != right && self.nesting.contains(nesting_pair(*left, *right)))
         })
     }
 
@@ -602,10 +598,119 @@ fn nesting_pair(left: u32, right: u32) -> u64 {
     (u64::from(left.min(right)) << 32) | u64::from(left.max(right))
 }
 
-fn nesting_section(mut pairs: Vec<u64>) -> Vec<u8> {
+fn nesting_section(mut pairs: Vec<u64>) -> Result<Vec<u8>> {
     pairs.sort_unstable();
     pairs.dedup();
-    pairs.iter().flat_map(|pair| pair.to_le_bytes()).collect()
+    let mut section = u64::try_from(pairs.len())?.to_le_bytes().to_vec();
+    let mut data = Vec::new();
+    for block in pairs.chunks(NESTING_BLOCK) {
+        let (Some(&first), Some(&last)) = (block.first(), block.last()) else {
+            continue;
+        };
+        let width = bits::width(last - first);
+        section.extend_from_slice(&first.to_le_bytes());
+        section.push(u8::try_from(width)?);
+        section.extend_from_slice(&u32::try_from(data.len())?.to_le_bytes());
+        let mut writer = BitWriter::new(&mut data);
+        for pair in block {
+            writer.put(pair - first, width);
+        }
+        writer.finish();
+    }
+    section.extend_from_slice(&data);
+    section.extend_from_slice(&[0; bits::PADDING]);
+    Ok(section)
+}
+
+struct Nesting {
+    bytes: Bytes,
+    count: usize,
+    data_start: usize,
+}
+
+impl Nesting {
+    fn empty() -> Self {
+        Self {
+            bytes: Bytes::empty(),
+            count: 0,
+            data_start: 0,
+        }
+    }
+
+    fn new(bytes: Bytes) -> Result<Self> {
+        let inconsistent = || Error::Inconsistent(format!("{NESTING_SECTION} is inconsistent"));
+        let count = usize::try_from(read_u64_le(&bytes, 0).ok_or_else(inconsistent)?)?;
+        let blocks = count.div_ceil(NESTING_BLOCK);
+        let data_start = blocks
+            .checked_mul(NESTING_ENTRY)
+            .and_then(|directory| directory.checked_add(NESTING_HEADER))
+            .filter(|start| *start <= bytes.len())
+            .ok_or_else(inconsistent)?;
+        let nesting = Self {
+            count,
+            data_start,
+            bytes,
+        };
+        let data_bits = (nesting.bytes.len() - data_start)
+            .checked_mul(8)
+            .ok_or_else(inconsistent)?;
+        for block in 0..blocks {
+            let (_, width, offset) = nesting.entry(block).ok_or_else(inconsistent)?;
+            let values = NESTING_BLOCK.min(count - block * NESTING_BLOCK);
+            let end = offset
+                .checked_mul(8)
+                .and_then(|start| start.checked_add(values * width as usize))
+                .ok_or_else(inconsistent)?;
+            if width > u64::BITS || end > data_bits {
+                return Err(inconsistent());
+            }
+        }
+        Ok(nesting)
+    }
+
+    fn entry(&self, block: usize) -> Option<(u64, u32, usize)> {
+        let at = NESTING_HEADER + block * NESTING_ENTRY;
+        let first = read_u64_le(&self.bytes, at)?;
+        let width = u32::from(*self.bytes.get(at + 8)?);
+        let offset = usize::try_from(read_u32_le(&self.bytes, at + 9)?).ok()?;
+        Some((first, width, offset))
+    }
+
+    fn contains(&self, wanted: u64) -> bool {
+        let blocks = self.count.div_ceil(NESTING_BLOCK);
+        let (mut low, mut high) = (0, blocks);
+        while low < high {
+            let middle = (low + high) / 2;
+            match self.entry(middle) {
+                Some((first, _, _)) if first <= wanted => low = middle + 1,
+                Some(_) => high = middle,
+                None => return false,
+            }
+        }
+        let Some((first, width, offset)) = low.checked_sub(1).and_then(|block| self.entry(block))
+        else {
+            return false;
+        };
+        let Some(data) = self.bytes.get(self.data_start + offset..) else {
+            return false;
+        };
+        let block_start = (low - 1) * NESTING_BLOCK;
+        let (mut low, mut high) = (0, NESTING_BLOCK.min(self.count - block_start));
+        while low < high {
+            let middle = (low + high) / 2;
+            let Some(value) = bits::get(data, middle * width as usize, width)
+                .and_then(|delta| first.checked_add(delta))
+            else {
+                return false;
+            };
+            match value.cmp(&wanted) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => return true,
+            }
+        }
+        false
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1096,7 +1201,7 @@ impl Builder {
                 }
             }
         }
-        pack.add(NESTING_SECTION, DICTIONARY_VERSION, &nesting_section(pairs))?;
+        pack.add(NESTING_SECTION, NESTING_VERSION, &nesting_section(pairs)?)?;
         let mut groups = region_groups
             .iter()
             .flat_map(|(region, groups)| groups.iter().map(move |group| (*region, *group)))
@@ -1985,5 +2090,78 @@ mod tests {
             ]
         );
         assert_eq!(names.country, CountryCode::parse("CA"));
+    }
+
+    fn nesting(pairs: &[u64]) -> Nesting {
+        Nesting::new(Bytes::new(
+            nesting_section(pairs.to_vec()).expect("section"),
+        ))
+        .expect("valid")
+    }
+
+    #[test]
+    fn nesting_finds_every_pair_and_no_other() {
+        let pairs = (0..300u64)
+            .map(|index| (index / 7) << 32 | (index * 3 + 1))
+            .chain([0, u64::MAX])
+            .collect::<Vec<_>>();
+        let set = nesting(&pairs);
+        assert_eq!(set.count, pairs.len());
+        let mut sorted = pairs;
+        sorted.sort_unstable();
+        for (index, pair) in sorted.iter().enumerate() {
+            assert!(
+                set.contains(*pair),
+                "pair {index} at a block edge or inside"
+            );
+            if index + 1 < sorted.len() && pair + 1 < sorted[index + 1] {
+                assert!(
+                    !set.contains(pair + 1),
+                    "between pairs {index} and the next"
+                );
+            }
+        }
+        let wide = nesting(&[0, u64::MAX]);
+        assert!(wide.contains(0) && wide.contains(u64::MAX) && !wide.contains(1));
+        let empty = nesting(&[]);
+        assert!(!empty.contains(0));
+        let tail = nesting(&[5, 9]);
+        assert!(!tail.contains(4) && !tail.contains(10) && tail.contains(9));
+    }
+
+    #[test]
+    fn nesting_holds_across_a_block_edge() {
+        let pairs = (0..NESTING_BLOCK as u64 * 2 + 1)
+            .map(|index| nesting_pair(index as u32, index as u32 + 1_000_000))
+            .collect::<Vec<_>>();
+        let set = nesting(&pairs);
+        for index in [0, 127, 128, 255, 256] {
+            assert!(set.contains(pairs[index]));
+            assert!(!set.contains(pairs[index] + 1));
+        }
+        let dictionaries =
+            Dictionaries::empty().with_areas(&[], &[(127, 1_000_127), (1_000_128, 128)]);
+        assert!(dictionaries.nest(&[127], &[1_000_127]) && dictionaries.nest(&[128], &[1_000_128]));
+        assert!(!dictionaries.nest(&[127], &[1_000_128]) && !dictionaries.nest(&[127], &[127]));
+    }
+
+    #[test]
+    fn a_damaged_nesting_section_is_an_error() {
+        let bytes = nesting_section((0..300).collect()).expect("section");
+        let open = |bytes: &[u8]| Nesting::new(Bytes::new(bytes.to_vec()));
+        assert!(open(&bytes).is_ok());
+        assert!(open(&bytes[..7]).is_err());
+        assert!(open(&bytes[..NESTING_HEADER + 3 * NESTING_ENTRY - 1]).is_err());
+        let data_start = NESTING_HEADER + 3 * NESTING_ENTRY;
+        assert!(open(&bytes[..data_start + 1]).is_err());
+        let mut wide = bytes.clone();
+        wide[NESTING_HEADER + 8] = 65;
+        assert!(open(&wide).is_err());
+        let mut far = bytes.clone();
+        far[NESTING_HEADER + 9..NESTING_HEADER + 13].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(open(&far).is_err());
+        let mut huge = bytes;
+        huge[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(open(&huge).is_err());
     }
 }

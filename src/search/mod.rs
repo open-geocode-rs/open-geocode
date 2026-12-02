@@ -29,6 +29,7 @@ use tantivy::{
 use crate::{
     api::{Accuracy, Address, Highlight, PartMatch, QueryMatch},
     confidence::{Agreement, Features},
+    context_postings::ContextPostings,
     labels,
     pack::{self, Point, PointPrecision, RecordId, Source, Summary},
     parse::{
@@ -71,6 +72,7 @@ pub struct TextSearcher {
     spatial: spatial_index::Reader,
     reader: IndexReader,
     fields: Fields,
+    context: Arc<ContextPostings>,
     tagger: Arc<LatticeTagger>,
     columns: Arc<HashMap<SegmentId, SegmentColumns>>,
     parcel_statistics: Arc<ParcelStatistics>,
@@ -310,6 +312,8 @@ impl TextSearcher {
         let schema = index.schema();
         let fields = Fields::from_schema(&schema)?;
         let reader = index.reader()?;
+        let context = Arc::new(ContextPostings::open(pack.container())?);
+        context.check(&reader.searcher())?;
         let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
         let tagger = Arc::new(LatticeTagger::from_container(pack.container())?);
         pack.container().prefault_sections(
@@ -354,6 +358,7 @@ impl TextSearcher {
             pack,
             reader,
             fields,
+            context,
             tagger,
             columns: Arc::new(columns),
             parcel_statistics: Arc::new(parcel_statistics),
@@ -394,6 +399,69 @@ impl TextSearcher {
 
     pub fn describes_street(&self, word: &str) -> bool {
         self.tagger.dictionaries().describes_street(word)
+    }
+
+    fn term_query(&self, term: Term, option: IndexRecordOption) -> Box<dyn Query> {
+        if term.field() == self.fields.context_text {
+            return Box::new(context::ContextTermQuery::new(
+                Arc::clone(&self.context),
+                term,
+                option.has_freq(),
+            ));
+        }
+        Box::new(TermQuery::new(term, option))
+    }
+
+    fn word_prefix_query(&self, term: Term, max_expansions: u32) -> Box<dyn Query> {
+        if term.field() == self.fields.context_text {
+            return Box::new(context::ContextPrefixQuery::new(
+                Arc::clone(&self.context),
+                &term,
+                max_expansions,
+            ));
+        }
+        let mut query = PhrasePrefixQuery::new(vec![term]);
+        query.set_max_expansions(max_expansions);
+        Box::new(query)
+    }
+
+    fn doc_freq(&self, searcher: &Searcher, term: &Term) -> Result<u64> {
+        if term.field() == self.fields.context_text {
+            return self.context.doc_freq(term.serialized_value_bytes());
+        }
+        Ok(searcher.doc_freq(term)?)
+    }
+
+    fn visit_terms<A: tantivy_fst::Automaton<State: Clone>>(
+        &self,
+        searcher: &Searcher,
+        field: Field,
+        automaton: impl Fn() -> A,
+        from: &[u8],
+        until: Option<&[u8]>,
+        visit: &mut dyn FnMut(&[u8], u64) -> Result<bool>,
+    ) -> Result<()> {
+        if field == self.fields.context_text {
+            let context = &self.context;
+            return context.visit(automaton(), from, until, &mut |key, value| {
+                visit(key, context.doc_freq_of(value)?)
+            });
+        }
+        for segment in searcher.segment_readers() {
+            let index = segment.inverted_index(field)?;
+            let builder = index.terms().search(automaton()).ge(from);
+            let builder = match until {
+                Some(until) => builder.lt(until),
+                None => builder,
+            };
+            let mut terms = builder.into_stream()?;
+            while terms.advance() {
+                if !visit(terms.key(), u64::from(terms.value().doc_freq))? {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn best_parse(&self, query: &str) -> Option<lattice::ParsedQuery> {
@@ -2817,12 +2885,13 @@ impl TextSearcher {
         else {
             return Ok(Vec::new());
         };
-        let mut area =
-            PhrasePrefixQuery::new(vec![Term::from_field_text(self.fields.context_text, town)]);
-        area.set_max_expansions(TOWN_PREFIX_MAX_EXPANSIONS);
+        let area = self.word_prefix_query(
+            Term::from_field_text(self.fields.context_text, town),
+            TOWN_PREFIX_MAX_EXPANSIONS,
+        );
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
             (Occur::Must, street_query),
-            (Occur::Must, Box::new(area)),
+            (Occur::Must, area),
         ]));
         let ranking = Ranking {
             query_words: QueryWords::new(&options.query),
@@ -2904,10 +2973,13 @@ impl TextSearcher {
             (Occur::Must, Box::new(BooleanQuery::new(layers))),
         ];
         if let Some(town) = town {
-            let mut area =
-                PhrasePrefixQuery::new(vec![Term::from_field_text(self.fields.context_text, town)]);
-            area.set_max_expansions(TOWN_PREFIX_MAX_EXPANSIONS);
-            clauses.push((Occur::Must, Box::new(area)));
+            clauses.push((
+                Occur::Must,
+                self.word_prefix_query(
+                    Term::from_field_text(self.fields.context_text, town),
+                    TOWN_PREFIX_MAX_EXPANSIONS,
+                ),
+            ));
         }
         let ranking = Ranking {
             query_words: QueryWords::new(&options.query),
@@ -3245,10 +3317,10 @@ impl TextSearcher {
         areas: &AreaWords,
     ) -> Box<dyn Query> {
         let weight = areas.stand_ins.get(word).copied().unwrap_or_default();
-        let as_written = Box::new(TermQuery::new(
+        let as_written = self.term_query(
             Term::from_field_text(self.fields.context_text, word),
             IndexRecordOption::Basic,
-        ));
+        );
         let mut alternatives: Vec<Box<dyn Query>> = vec![
             what,
             Box::new(ConstScoreQuery::new(as_written, weight)),
@@ -3283,7 +3355,7 @@ impl TextSearcher {
             }
             let mut idf = f64::INFINITY;
             for field in [field, self.fields.context_text] {
-                let found = searcher.doc_freq(&Term::from_field_text(field, word))? as f64;
+                let found = self.doc_freq(&searcher, &Term::from_field_text(field, word))? as f64;
                 // Tantivy's BM25 idf.
                 idf = idf.min((1.0 + (documents - found + 0.5) / (found + 0.5)).ln());
             }
@@ -3552,7 +3624,10 @@ impl TextSearcher {
         let mut known = HashSet::new();
         for word in words {
             if !known.contains(word)
-                && searcher.doc_freq(&Term::from_field_text(self.fields.context_text, word))? > 0
+                && self.doc_freq(
+                    &searcher,
+                    &Term::from_field_text(self.fields.context_text, word),
+                )? > 0
             {
                 known.insert(word.clone());
             }
@@ -3663,10 +3738,10 @@ impl TextSearcher {
     }
 
     fn area_term_query(&self, word: &str) -> Box<dyn Query> {
-        Box::new(TermQuery::new(
+        self.term_query(
             Term::from_field_text(self.fields.context_text, word),
             IndexRecordOption::WithFreqs,
-        ))
+        )
     }
 
     fn fields_query(
@@ -3697,7 +3772,7 @@ impl TextSearcher {
         spellings: &Spellings,
     ) -> Box<dyn Query> {
         let term = |text: &str, option| -> Box<dyn Query> {
-            Box::new(TermQuery::new(Term::from_field_text(field, text), option))
+            self.term_query(Term::from_field_text(field, text), option)
         };
         let Some(spelt) = spellings.words.get(&(field, word.to_string())) else {
             return term(word, option);
@@ -3757,8 +3832,7 @@ impl TextSearcher {
                     let respelt = numbered_area::respellings(word)
                         .into_iter()
                         .filter(|text| {
-                            searcher
-                                .doc_freq(&Term::from_field_text(field, text))
+                            self.doc_freq(&searcher, &Term::from_field_text(field, text))
                                 .is_ok_and(|documents| documents > 0)
                         })
                         .collect::<Vec<_>>();
@@ -3820,29 +3894,26 @@ impl TextSearcher {
         prefix: &str,
         corrected: Option<&str>,
     ) -> Result<Vec<String>> {
-        let written = searcher.doc_freq(&Term::from_field_text(field, word))?;
+        let written = self.doc_freq(searcher, &Term::from_field_text(field, word))?;
         let upper = utf8_prefix_end(prefix);
         let mut found = HashMap::<Vec<u8>, (u8, u64)>::new();
-        for segment in searcher.segment_readers() {
-            let index = segment.inverted_index(field)?;
-            let mut terms = index
-                .terms()
-                .search(Levenshtein(dfa))
-                .ge(prefix)
-                .lt(&upper)
-                .into_stream()?;
-            while terms.advance() {
-                let term = terms.key();
+        self.visit_terms(
+            searcher,
+            field,
+            || Levenshtein(dfa),
+            prefix.as_bytes(),
+            Some(&upper),
+            &mut |term, documents| {
                 if term == word.as_bytes() || Some(term) == corrected.map(str::as_bytes) {
-                    continue;
+                    return Ok(true);
                 }
                 let Distance::Exact(distance) = dfa.eval(term) else {
-                    continue;
+                    return Ok(true);
                 };
-                found.entry(term.to_vec()).or_insert((distance, 0)).1 +=
-                    u64::from(terms.value().doc_freq);
-            }
-        }
+                found.entry(term.to_vec()).or_insert((distance, 0)).1 += documents;
+                Ok(true)
+            },
+        )?;
         let mut found = found
             .into_iter()
             .filter(|(_, (_, docs))| *docs > written)
@@ -7559,10 +7630,7 @@ impl TextSearcher {
             for term in terms {
                 either.push((
                     Occur::Should,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(field, term),
-                        IndexRecordOption::Basic,
-                    )),
+                    self.term_query(Term::from_field_text(field, term), IndexRecordOption::Basic),
                 ));
             }
             Box::new(BooleanQuery::new(either))
@@ -7701,19 +7769,24 @@ impl TextSearcher {
     ) -> Result<Option<(Vec<String>, bool)>> {
         let searcher = self.reader.searcher();
         let mut used = HashMap::<Vec<u8>, u64>::new();
-        for segment in searcher.segment_readers() {
-            let index = segment.inverted_index(field)?;
-            let mut stream = index.terms().range().ge(prefix.as_bytes()).into_stream()?;
-            while stream.advance() {
-                if !stream.key().starts_with(prefix.as_bytes()) {
-                    break;
+        let mut overflow = false;
+        self.visit_terms(
+            &searcher,
+            field,
+            || tantivy_fst::automaton::AlwaysMatch,
+            prefix.as_bytes(),
+            None,
+            &mut |key, documents| {
+                if !key.starts_with(prefix.as_bytes()) {
+                    return Ok(false);
                 }
-                *used.entry(stream.key().to_vec()).or_default() +=
-                    u64::from(stream.value().doc_freq);
-                if used.len() > MAX_COMPLETION_SCAN {
-                    return Ok(None);
-                }
-            }
+                *used.entry(key.to_vec()).or_default() += documents;
+                overflow = used.len() > MAX_COMPLETION_SCAN;
+                Ok(!overflow)
+            },
+        )?;
+        if overflow {
+            return Ok(None);
         }
         let cap = AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS as usize;
         let mut words = used.into_iter().collect::<Vec<_>>();
@@ -7740,10 +7813,10 @@ impl TextSearcher {
             .map(|form| -> (Occur, Box<dyn Query>) {
                 (
                     Occur::Should,
-                    Box::new(TermQuery::new(
+                    self.term_query(
                         Term::from_field_text(field, &form),
                         IndexRecordOption::WithFreqs,
-                    )),
+                    ),
                 )
             })
             .collect::<Vec<_>>();
@@ -7751,16 +7824,19 @@ impl TextSearcher {
             Typed::Whole => {}
             Typed::Prefix => alternatives.push((
                 Occur::Should,
-                autocomplete_subject_query(field, std::slice::from_ref(&word.to_string())),
+                self.word_prefix_query(
+                    Term::from_field_text(field, word),
+                    AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS,
+                ),
             )),
             Typed::Completions(completions) => {
                 for completion in completions {
                     alternatives.push((
                         Occur::Should,
-                        Box::new(TermQuery::new(
+                        self.term_query(
                             Term::from_field_text(field, completion),
                             IndexRecordOption::Basic,
-                        )),
+                        ),
                     ));
                 }
             }
@@ -8102,10 +8178,7 @@ impl TextSearcher {
         }
         for word in context {
             let either = [self.fields.context_text, self.fields.content_text].map(|field| {
-                Box::new(TermQuery::new(
-                    Term::from_field_text(field, word),
-                    IndexRecordOption::Basic,
-                )) as Box<dyn Query>
+                self.term_query(Term::from_field_text(field, word), IndexRecordOption::Basic)
             });
             clauses.push((Occur::Must, Box::new(BooleanQuery::union(either.into()))));
         }
@@ -12349,6 +12422,8 @@ mod highlight;
 mod named;
 
 mod choose;
+
+mod context;
 
 mod names;
 mod number_reading;
