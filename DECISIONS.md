@@ -1496,6 +1496,27 @@ Rejected.
 - **Count repeated words with field norms off.** Repeats would add to the score so repetition alone could outrank the named record.
 - **Rank postcode only from stated postcodes.** Most addresses state none.
 
+### Area word postings live in their own section as run-length bitmaps
+
+Where. `src/pack/context_postings.rs`, `Writer::compact` in `src/pack/text_index.rs` and `src/search/context.rs`.
+
+The `context_text` field is still indexed by Tantivy while a Pack is built, then its postings move out of the merged segment into `text_context/terms` and `text_context/postings`, and the field's parts are cut from the segment's `.idx`, `.term` and `.pos` files.
+A town's or country's word is on every record in a long run of documents, and Tantivy spends bits on each one, while a bitmap in the standard roaring layout stores a run as two numbers.
+Each list is stored once however many words share it, a word on one document is kept in the term map's value, and a short list is kept as gaps where that is smaller than a bitmap.
+Queries on the field go through `ContextTermQuery` and `ContextPrefixQuery`, which give the same documents, `size_hint` and BM25 scores as `TermQuery` and a one-word `PhrasePrefixQuery`, so every combination with other clauses scores and orders as before.
+
+Rejected.
+
+- **Share equal lists inside Tantivy's own files.** Tantivy's term dictionary stores only where each list starts and takes its end from the next word's start, as a delta from the first word of its block, so a word cannot point at another word's list.
+- **Inline single-document words, one dictionary for all fields, or Elias-Fano lists in the other fields.** Tantivy keeps one dictionary per field, reads every word's list from the postings file and has one fixed list codec, so each needs a fork of Tantivy.
+- **Move every field out of Tantivy.** As bitmaps the other fields shrink by 4 percent together, against 80 percent for `context_text`.
+- **Depend on the `roaring` crate to build the bitmaps.** Its current releases need a newer Rust than og's minimum, and og reads the layout itself to seek without decoding a list.
+
+Evidence.
+
+On planet with equal lists shared, the 2,125 MB of `context_text` postings become 435 MB, and the other fields together go from 4,316 MB to 4,142 MB.
+On the Denmark OSM extract of 2026-11-28, built with `RAYON_NUM_THREADS=16`, `.idx` goes from 20.4 MB to 12.4 MB beside 0.8 MB in the two new sections, and the Pack from 121.4 MB to 114.0 MB, with 0 of 13,148 answers different.
+
 ## HTTP API
 
 ### /places is a batch item and not a /jobs endpoint

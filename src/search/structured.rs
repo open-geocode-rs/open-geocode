@@ -1,7 +1,11 @@
+mod by_cell;
+mod packed;
+mod places;
+
 use std::{
     collections::HashSet,
     fs,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{
         Arc, OnceLock,
@@ -13,14 +17,21 @@ use fst::{Automaton, IntoStreamer, Map, MapBuilder, Streamer};
 use levenshtein_automata::{DFA, Distance, SINK_STATE};
 use memmap2::Mmap;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use tantivy::DocId;
+use xxhash_rust::xxh3::xxh3_64_with_seed;
 
+use self::{
+    by_cell::{CellStreets, CellStreetsWriter},
+    packed::{List, encode_list},
+    places::{PlaceTable, PlaceTableWriter, encode_cells},
+};
 use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, Sorted, Spill},
-    memory::Budget,
+    memory::{Budget, Reservation},
     pack,
     parse::lattice::automaton_builder,
     search::TextSearcher,
@@ -50,11 +61,10 @@ pub(crate) const SECTIONS: [(&str, &str); 7] = [
     ("gazetteer/cells", PLACE_CELLS_FILE),
     ("streets/by_cell", CELL_STREET_FILE),
 ];
-const SECTION_VERSION: u32 = 1;
+const SECTION_VERSION: u32 = 2;
 const LENGTH_BITS: u32 = 24;
 pub(crate) const PLACE_CELLS: usize = 4096;
 pub(crate) const AREA_CELLS: usize = 1024;
-const PLACE_RECORD_BYTES: usize = 24;
 
 const ROW_E7: i64 = 90_000;
 const ROWS: u32 = 20_000;
@@ -148,6 +158,8 @@ struct Meta {
     capped_places: u64,
     place_cells: [u64; 4],
     cell_street_keys: u64,
+    cell_street_names: u64,
+    shared_street_lists: u64,
     entries: u64,
 }
 
@@ -156,18 +168,15 @@ pub struct StructuredIndex {
     lists: Bytes,
     places: Map<Bytes>,
     place_records: Bytes,
+    place_table: PlaceTable,
     place_cells: Bytes,
-    cell_streets: Map<Bytes>,
+    cell_streets: CellStreets,
 }
 
 pub(crate) const LAYER_ADDRESS: u8 = 1;
 pub(crate) const LAYER_INTERPOLATION: u8 = 2;
 pub(crate) const LAYER_STREET: u8 = 3;
 pub(crate) const LAYER_POI: u8 = 4;
-
-fn int_at(bytes: &[u8], at: usize) -> i32 {
-    i32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-}
 
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
@@ -178,7 +187,7 @@ impl std::fmt::Debug for StructuredIndex {
         f.debug_struct("StructuredIndex")
             .field("street_keys", &self.streets.len())
             .field("place_keys", &self.places.len())
-            .field("cell_street_keys", &self.cell_streets.len())
+            .field("street_cells", &self.cell_streets.len())
             .finish_non_exhaustive()
     }
 }
@@ -186,13 +195,13 @@ impl std::fmt::Debug for StructuredIndex {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StreetList {
     pub(crate) country: String,
-    offset: usize,
-    len: usize,
+    street: String,
+    docs: List,
 }
 
 impl StreetList {
     pub(crate) fn len(&self) -> usize {
-        self.len
+        self.docs.len()
     }
 }
 
@@ -201,7 +210,7 @@ pub(crate) struct Place {
     pub(crate) name: String,
     pub(crate) country: String,
     pub(crate) extent: [i32; 4],
-    cells: Option<(usize, usize)>,
+    cells: Option<List>,
 }
 
 impl Place {
@@ -238,13 +247,15 @@ impl StructuredIndex {
             return Ok(None);
         }
         let section = |at: usize| container.section(SECTIONS[at].0, SECTION_VERSION);
+        let place_records = section(4)?;
         Ok(Some(Self {
             streets: Map::new(section(1)?)?,
             lists: section(2)?,
             places: Map::new(section(3)?)?,
-            place_records: section(4)?,
+            place_table: PlaceTable::open(&place_records)?,
+            place_records,
             place_cells: section(5)?,
-            cell_streets: Map::new(section(6)?)?,
+            cell_streets: CellStreets::open(section(6)?)?,
         }))
     }
 
@@ -252,7 +263,7 @@ impl StructuredIndex {
         let mut found = self.street_lists_keyed(street, countries);
         for other in direction_spellings(street) {
             for list in self.street_lists_keyed(&other, countries) {
-                if !found.iter().any(|held| held.offset == list.offset) {
+                if !found.contains(&list) {
                     found.push(list);
                 }
             }
@@ -268,12 +279,21 @@ impl StructuredIndex {
             street,
             true,
             false,
-            &mut |_, country, value| {
-                if country_wanted(countries, country) {
+            &mut |named, country, value| {
+                if !country_wanted(countries, country) {
+                    return true;
+                }
+                let (Ok(offset), Ok(len)) = (
+                    usize::try_from(value >> LENGTH_BITS),
+                    usize::try_from(value & ((1 << LENGTH_BITS) - 1)),
+                ) else {
+                    return true;
+                };
+                if let Some(docs) = List::open(&self.lists, offset, len) {
                     found.push(StreetList {
                         country: String::from_utf8_lossy(country).into_owned(),
-                        offset: (value >> LENGTH_BITS) as usize,
-                        len: (value & ((1 << LENGTH_BITS) - 1)) as usize,
+                        street: String::from_utf8_lossy(named).into_owned(),
+                        docs,
                     });
                 }
                 true
@@ -283,7 +303,7 @@ impl StructuredIndex {
     }
 
     pub(crate) fn list_doc(&self, list: &StreetList, index: usize) -> DocId {
-        u32_at(&self.lists, (list.offset + index) * 4)
+        list.docs.get(&self.lists, index)
     }
 
     pub(crate) fn list_range(
@@ -294,7 +314,7 @@ impl StructuredIndex {
         cell_of: &impl Fn(DocId) -> u32,
     ) -> (usize, usize) {
         let bound = |wanted: u32| {
-            let (mut low, mut high) = (0, list.len);
+            let (mut low, mut high) = (0, list.len());
             while low < high {
                 let middle = (low + high) / 2;
                 if cell_of(self.list_doc(list, middle)) < wanted {
@@ -320,21 +340,17 @@ impl StructuredIndex {
                 if !country_wanted(countries, country) {
                     return true;
                 }
-                let at = value as usize * PLACE_RECORD_BYTES;
-                let Some(bytes) = self.place_records.get(at..at + PLACE_RECORD_BYTES) else {
+                let Some(entry) =
+                    self.place_table
+                        .get(&self.place_records, &self.place_cells, value)
+                else {
                     return true;
                 };
-                let (offset, len) = (u32_at(bytes, 16) as usize, u32_at(bytes, 20) as usize);
                 found.push(Place {
                     name: String::from_utf8_lossy(named).into_owned(),
                     country: String::from_utf8_lossy(country).into_owned(),
-                    extent: [
-                        int_at(bytes, 0),
-                        int_at(bytes, 4),
-                        int_at(bytes, 8),
-                        int_at(bytes, 12),
-                    ],
-                    cells: (len > 0).then_some((offset, len)),
+                    extent: entry.extent,
+                    cells: entry.cells,
                 });
                 true
             },
@@ -343,26 +359,20 @@ impl StructuredIndex {
     }
 
     pub(crate) fn place_cells(&self, place: &Place) -> Vec<u32> {
-        let Some((offset, len)) = place.cells else {
+        let Some(cells) = place.cells else {
             return Vec::new();
         };
-        self.place_cells[offset * 4..(offset + len) * 4]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|bytes| u32::from_le_bytes(*bytes))
-            .collect()
+        cells.values(&self.place_cells).collect()
     }
 
     pub(crate) fn place_holds(&self, place: &Place, cell: u32, lon: i32, lat: i32) -> bool {
-        let Some((offset, len)) = place.cells else {
+        let Some(cells) = place.cells else {
             let [west, south, east, north] = place.extent;
             return (west..=east).contains(&lon) && (south..=north).contains(&lat);
         };
-        let cells = &self.place_cells[offset * 4..(offset + len) * 4];
-        let at = |index: usize| u32_at(cells, index * 4);
+        let at = |index: usize| cells.get(&self.place_cells, index);
         ring(cell).into_iter().any(|near| {
-            let (mut low, mut high) = (0, len);
+            let (mut low, mut high) = (0, cells.len());
             while low < high {
                 let middle = (low + high) / 2;
                 match at(middle).cmp(&near) {
@@ -376,31 +386,8 @@ impl StructuredIndex {
     }
 
     pub(crate) fn streets_in(&self, cells: &[u32], countries: &[String]) -> Vec<String> {
-        let mut found = HashSet::new();
-        for cell in cells {
-            let lower = cell.to_be_bytes();
-            let mut stream = match cell.checked_add(1) {
-                Some(next) => self
-                    .cell_streets
-                    .range()
-                    .ge(lower)
-                    .lt(next.to_be_bytes())
-                    .into_stream(),
-                None => self.cell_streets.range().ge(lower).into_stream(),
-            };
-            while let Some((key, _)) = stream.next() {
-                let rest = &key[4..];
-                let Some(at) = rest.iter().rposition(|byte| *byte == SEPARATOR) else {
-                    continue;
-                };
-                if country_wanted(countries, &rest[at + 1..]) {
-                    found.insert(String::from_utf8_lossy(&rest[..at]).into_owned());
-                }
-            }
-        }
-        let mut found = found.into_iter().collect::<Vec<_>>();
-        found.sort_unstable();
-        found
+        self.cell_streets
+            .streets_in(cells, |country| country_wanted(countries, country))
     }
 }
 
@@ -592,7 +579,7 @@ fn key_chunk(
             for cell in &keyed.cells {
                 chunk
                     .entries
-                    .push((cell_street_key(*cell, street, country), 0));
+                    .push((cell_street_key(street, country), *cell));
             }
         }
         for name in &keyed.names {
@@ -639,7 +626,8 @@ pub fn add_to(
         fs::remove_dir_all(&out)?;
     }
     let keys = ExternalSorter::new(scratch, "structured-keys", memory, share_bytes);
-    build(&sealed.path(), &out, keys)?;
+    let cells = ExternalSorter::new(scratch, "structured-cells", memory, share_bytes);
+    build(&sealed.path(), &out, keys, cells, memory)?;
     let sections = SECTIONS
         .iter()
         .map(|(section, file)| (*section, SECTION_VERSION, out.join(file)))
@@ -649,7 +637,13 @@ pub fn add_to(
     Ok(())
 }
 
-fn build(pack_path: &Path, out: &Path, mut keys: ExternalSorter<Entry>) -> Result<()> {
+fn build(
+    pack_path: &Path,
+    out: &Path,
+    mut keys: ExternalSorter<Entry>,
+    cells: ExternalSorter<(u64, u64)>,
+    memory: &Arc<Budget>,
+) -> Result<()> {
     let pack = Arc::new(pack::Reader::open(pack_path)?);
     let searcher = TextSearcher::from_pack(Arc::clone(&pack))?;
     let segments = searcher.structured_segments();
@@ -695,7 +689,7 @@ fn build(pack_path: &Path, out: &Path, mut keys: ExternalSorter<Entry>) -> Resul
     }
     doc_cells.flush()?;
     drop(doc_cells);
-    merge(keys.finish()?, out, &mut meta)?;
+    merge(keys.finish()?, cells, memory, out, &mut meta)?;
     meta.second_street_keys = second_keys.load(Ordering::Relaxed);
     fs::write(out.join(META_FILE), serde_json::to_vec_pretty(&meta)?)?;
     Ok(())
@@ -725,15 +719,90 @@ impl Spill for Entry {
     }
 }
 
+struct SharedLists {
+    out: fs::File,
+    back: fs::File,
+    pending: Vec<u8>,
+    flushed: u64,
+    seen: FxHashMap<u64, u64>,
+    memory: Reservation,
+    shared: u64,
+}
+
+impl SharedLists {
+    fn create(path: &Path, memory: &Arc<Budget>) -> Result<Self> {
+        let out = fs::File::create(path)?;
+        Ok(Self {
+            back: fs::File::open(path)?,
+            out,
+            pending: Vec::new(),
+            flushed: 0,
+            seen: FxHashMap::default(),
+            memory: Reservation::empty(memory),
+            shared: 0,
+        })
+    }
+
+    fn place(&mut self, encoded: &[u8], len: usize) -> Result<u64> {
+        let hash = xxh3_64_with_seed(encoded, len as u64);
+        if let Some(&offset) = self.seen.get(&hash)
+            && self.holds(offset, encoded)?
+        {
+            self.shared += 1;
+            return Ok(offset);
+        }
+        let offset = self.flushed + self.pending.len() as u64;
+        self.pending.extend_from_slice(encoded);
+        if self.pending.len() >= 1 << 20 {
+            self.flush()?;
+        }
+        let capacity = self.seen.capacity();
+        self.seen.entry(hash).or_insert(offset);
+        if let Some(grown) = self.seen.capacity().checked_sub(capacity) {
+            self.memory
+                .force_grow(grown * (std::mem::size_of::<(u64, u64)>() + 1));
+        }
+        Ok(offset)
+    }
+
+    fn holds(&mut self, offset: u64, encoded: &[u8]) -> Result<bool> {
+        if let Some(at) = offset.checked_sub(self.flushed) {
+            let at = usize::try_from(at)?;
+            return Ok(self.pending.get(at..at + encoded.len()) == Some(encoded));
+        }
+        self.flush()?;
+        if offset + encoded.len() as u64 > self.flushed {
+            return Ok(false);
+        }
+        let mut held = vec![0; encoded.len()];
+        self.back.seek(SeekFrom::Start(offset))?;
+        self.back.read_exact(&mut held)?;
+        Ok(held == encoded)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.out.write_all(&self.pending)?;
+        self.flushed += self.pending.len() as u64;
+        self.pending.clear();
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<u64> {
+        self.flush()?;
+        Ok(self.shared)
+    }
+}
+
 struct Writers {
     streets: MapBuilder<BufWriter<fs::File>>,
     places: MapBuilder<BufWriter<fs::File>>,
-    cell_streets: MapBuilder<BufWriter<fs::File>>,
-    lists: BufWriter<fs::File>,
-    offset: u64,
-    place_records: BufWriter<fs::File>,
+    lists: SharedLists,
+    place_table: PlaceTableWriter,
     place_cells: BufWriter<fs::File>,
     place_offset: u64,
+    cell_streets: CellStreetsWriter,
+    cell_names: ExternalSorter<(u64, u64)>,
+    encoded: Vec<u8>,
     sizes: Vec<u32>,
     doc_cells: Mmap,
 }
@@ -756,13 +825,18 @@ impl Writers {
                     .map(|doc| (self.cell_of(*doc), *doc))
                     .collect::<Vec<_>>();
                 placed.sort_unstable();
-                let length = (placed.len() as u64).min((1 << LENGTH_BITS) - 1);
-                for (_, doc) in &placed[..length as usize] {
-                    self.lists.write_all(&doc.to_le_bytes())?;
+                placed.truncate((1 << LENGTH_BITS) - 1);
+                let ordered = placed.iter().map(|(_, doc)| *doc).collect::<Vec<_>>();
+                self.encoded.clear();
+                encode_list(&mut self.encoded, &ordered)?;
+                let offset = self.lists.place(&self.encoded, ordered.len())?;
+                if offset >> (u64::BITS - LENGTH_BITS) != 0 {
+                    return Err(Error::Inconsistent(
+                        "street lists outgrow their key values".into(),
+                    ));
                 }
                 self.streets
-                    .insert(rest, self.offset << LENGTH_BITS | length)?;
-                self.offset += length;
+                    .insert(rest, offset << LENGTH_BITS | ordered.len() as u64)?;
                 meta.street_keys += 1;
             }
             PLACE_TAG => {
@@ -773,32 +847,35 @@ impl Writers {
                     (west, south, east, north) =
                         (west.min(w), south.min(s), east.max(e), north.max(n));
                 }
-                let (offset, len) = match docs.len() <= PLACE_CELLS {
+                let start = self.place_offset;
+                let long = match docs.len() <= PLACE_CELLS {
                     true => {
-                        for cell in docs.iter() {
-                            self.place_cells.write_all(&cell.to_le_bytes())?;
-                        }
-                        let offset = self.place_offset;
-                        self.place_offset += docs.len() as u64;
-                        (u32::try_from(offset)?, docs.len() as u32)
+                        self.encoded.clear();
+                        let long = encode_cells(&mut self.encoded, docs)?;
+                        self.place_cells.write_all(&self.encoded)?;
+                        self.place_offset += self.encoded.len() as u64;
+                        long
                     }
                     false => {
                         meta.capped_places += 1;
-                        (0, 0)
+                        false
                     }
                 };
-                for value in [west, south, east, north] {
-                    self.place_records.write_all(&value.to_le_bytes())?;
-                }
-                self.place_records.write_all(&offset.to_le_bytes())?;
-                self.place_records.write_all(&len.to_le_bytes())?;
+                self.place_table
+                    .push([west, south, east, north], start, long)?;
                 self.places.insert(rest, meta.place_keys)?;
                 meta.place_keys += 1;
                 self.sizes.push(docs.len() as u32);
             }
             CELL_TAG => {
-                self.cell_streets.insert(rest, 0)?;
-                meta.cell_street_keys += 1;
+                if let Some(at) = rest.iter().position(|byte| *byte == SEPARATOR) {
+                    let name = self.cell_streets.name(&rest[..at], &rest[at + 1..])?;
+                    for cell in docs.iter() {
+                        self.cell_names.push((u64::from(*cell), u64::from(name)))?;
+                    }
+                    meta.cell_street_names += 1;
+                    meta.cell_street_keys += docs.len() as u64;
+                }
             }
             _ => {}
         }
@@ -807,7 +884,13 @@ impl Writers {
     }
 }
 
-fn merge(entries: Sorted<Entry>, out: &Path, meta: &mut Meta) -> Result<()> {
+fn merge(
+    entries: Sorted<Entry>,
+    cell_names: ExternalSorter<(u64, u64)>,
+    memory: &Arc<Budget>,
+    out: &Path,
+    meta: &mut Meta,
+) -> Result<()> {
     let create = |name: &str| -> Result<BufWriter<fs::File>> {
         Ok(BufWriter::with_capacity(
             1 << 20,
@@ -817,12 +900,13 @@ fn merge(entries: Sorted<Entry>, out: &Path, meta: &mut Meta) -> Result<()> {
     let mut writers = Writers {
         streets: MapBuilder::new(create(STREET_FILE)?)?,
         places: MapBuilder::new(create(PLACE_FILE)?)?,
-        cell_streets: MapBuilder::new(create(CELL_STREET_FILE)?)?,
-        lists: create(LISTS_FILE)?,
-        offset: 0,
-        place_records: create(PLACE_RECORDS_FILE)?,
+        lists: SharedLists::create(&out.join(LISTS_FILE), memory)?,
+        place_table: PlaceTableWriter::new(fs::File::create(out.join(PLACE_RECORDS_FILE))?),
         place_cells: create(PLACE_CELLS_FILE)?,
         place_offset: 0,
+        cell_streets: CellStreetsWriter::new(fs::File::create(out.join(CELL_STREET_FILE))?),
+        cell_names,
+        encoded: Vec::new(),
         sizes: Vec::new(),
         doc_cells: map_file(&out.join(DOC_CELLS_FILE))?,
     };
@@ -844,13 +928,47 @@ fn merge(entries: Sorted<Entry>, out: &Path, meta: &mut Meta) -> Result<()> {
     if let Some(held) = current.take() {
         writers.flush(&held, &mut docs, meta)?;
     }
-    writers.lists.flush()?;
-    writers.place_records.flush()?;
-    writers.place_cells.flush()?;
-    writers.streets.finish()?;
-    writers.places.finish()?;
-    writers.cell_streets.finish()?;
-    let mut sizes = std::mem::take(&mut writers.sizes);
+    let Writers {
+        streets,
+        places,
+        lists,
+        place_table,
+        mut place_cells,
+        place_offset,
+        mut cell_streets,
+        cell_names,
+        sizes,
+        ..
+    } = writers;
+    meta.shared_street_lists = lists.finish()?;
+    place_table.finish(place_offset)?;
+    place_cells.flush()?;
+    streets.finish()?;
+    places.finish()?;
+    let mut cell = None;
+    let mut names = Vec::new();
+    for pair in cell_names.finish()? {
+        let (at, name) = pair?;
+        let narrow = |value: u64| {
+            u32::try_from(value).map_err(|_| Error::Inconsistent("street cell out of range".into()))
+        };
+        let (at, name) = (narrow(at)?, narrow(name)?);
+        if cell != Some(at) {
+            if let Some(held) = cell {
+                cell_streets.cell(held, &names)?;
+            }
+            names.clear();
+            cell = Some(at);
+        }
+        if names.last() != Some(&name) {
+            names.push(name);
+        }
+    }
+    if let Some(held) = cell {
+        cell_streets.cell(held, &names)?;
+    }
+    cell_streets.finish()?;
+    let mut sizes = sizes;
     sizes.par_sort_unstable();
     if let Some(&largest) = sizes.last() {
         let at = |share: f64| u64::from(sizes[((sizes.len() - 1) as f64 * share) as usize]);
@@ -916,12 +1034,11 @@ fn place_key(name: &str, country: &str) -> Vec<u8> {
     key
 }
 
-fn cell_street_key(cell: u32, street: &str, country: &str) -> Vec<u8> {
+fn cell_street_key(street: &str, country: &str) -> Vec<u8> {
     let mut key = vec![CELL_TAG];
-    key.extend(cell.to_be_bytes());
-    key.extend(street.as_bytes());
-    key.push(SEPARATOR);
     key.extend(country.as_bytes());
+    key.push(SEPARATOR);
+    key.extend(street.as_bytes());
     key
 }
 
@@ -950,6 +1067,36 @@ mod tests {
                 let near = cell(lon.saturating_add(step_lon), lat.saturating_add(step_lat));
                 assert!(ring.contains(&near), "{near} of {at}");
             }
+        }
+    }
+
+    #[test]
+    fn identical_street_lists_share_one_copy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("lists");
+        let mut lists = SharedLists::create(&path, &Budget::unlimited()).expect("create");
+        let mut placed = Vec::new();
+        let long = (0..129).collect::<Vec<u32>>();
+        for (round, values) in [vec![1], vec![1, 2], long.clone(), vec![1], long, vec![2, 1]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut encoded = Vec::new();
+            encode_list(&mut encoded, &values).expect("encodes");
+            if round == 4 {
+                lists.flush().expect("flush");
+            }
+            let offset = lists.place(&encoded, values.len()).expect("place");
+            placed.push((offset, values));
+        }
+        assert_eq!(placed[3].0, placed[0].0);
+        assert_eq!(placed[4].0, placed[2].0);
+        assert_ne!(placed[5].0, placed[1].0);
+        assert_eq!(lists.finish().expect("finish"), 2);
+        let data = fs::read(&path).expect("read");
+        for (offset, values) in placed {
+            let list = List::open(&data, offset as usize, values.len()).expect("list");
+            assert_eq!(list.values(&data).collect::<Vec<_>>(), values);
         }
     }
 

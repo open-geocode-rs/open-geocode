@@ -18,19 +18,20 @@ use crate::{
     record::{Layer, Record},
     records::{self, BLOCK_RECORDS, dequantize, quantize},
     util::{
-        codec::read_u64_le,
+        bits::{self, BitWriter},
+        codec::{get_u8, get_u64, put_u64, read_u32_le, read_u64_le},
         geo::{EARTH_RADIUS_M, haversine_m, line_parts},
     },
 };
 
-pub const SPATIAL_VERSION: u32 = 3;
+pub const SPATIAL_VERSION: u32 = 4;
 const BLOCKS: &str = "spatial/blocks";
 const LINES: &str = "spatial/lines";
 const CONTEXT: &str = "spatial/context";
 
 const NODE_SIZE: usize = 16;
 const BOX_BYTES: usize = 16;
-const HEADER_BYTES: usize = 9;
+const HEADER_BYTES: usize = 10;
 const LOWER_BOUND_SLACK: f64 = 0.99;
 
 type BoundingBox = [i32; 4];
@@ -79,7 +80,6 @@ struct TreeWriter {
     leaves: BufWriter<ScratchFile>,
     ids: Option<BufWriter<ScratchFile>>,
     count: u64,
-    widest_id: u64,
     parents: Vec<BoundingBox>,
     open: BoundingBox,
     saved: Option<ScratchFile>,
@@ -91,7 +91,6 @@ struct TreeState {
     ids: Option<(String, u64)>,
     parents: (String, u64),
     count: u64,
-    widest_id: u64,
     open: BoundingBox,
 }
 
@@ -107,7 +106,6 @@ impl TreeWriter {
             leaves: create("leaves")?,
             ids: with_ids.then(|| create("ids")).transpose()?,
             count: 0,
-            widest_id: 0,
             parents: Vec::new(),
             open: EMPTY,
             saved: None,
@@ -138,7 +136,6 @@ impl TreeWriter {
             ids: self.ids.as_mut().map(flushed).transpose()?,
             parents: (saved.name(), saved.bytes()),
             count: self.count,
-            widest_id: self.widest_id,
             open: self.open,
         })
     }
@@ -175,7 +172,6 @@ impl TreeWriter {
             leaves: reopen(&state.leaves)?,
             ids: state.ids.as_ref().map(reopen).transpose()?,
             count: state.count,
-            widest_id: state.widest_id,
             parents,
             open: state.open,
             saved: Some(saved),
@@ -188,7 +184,6 @@ impl TreeWriter {
         }
         if let Some(ids) = &mut self.ids {
             ids.write_all(&id.to_le_bytes())?;
-            self.widest_id = self.widest_id.max(id);
         }
         self.open = union(self.open, bbox);
         self.count += 1;
@@ -214,17 +209,30 @@ impl TreeWriter {
                 levels.push(above);
             }
         }
-        let id_width = match &self.ids {
-            None => 0u8,
-            Some(_) if self.widest_id <= u64::from(u32::MAX) => 4,
-            Some(_) => 8,
+        self.leaves.flush()?;
+        if let Some(ids) = &mut self.ids {
+            ids.flush()?;
+        }
+        let nodes = levels.first().map_or(&[][..], Vec::as_slice);
+        let mut offsets = Vec::with_capacity(nodes.len());
+        let mut data_bytes = 0u64;
+        let mut node = Vec::new();
+        self.each_node(nodes, |parent, leaves| {
+            node.clear();
+            encode_node(parent, leaves, self.ids.is_some(), &mut node)?;
+            offsets.push(data_bytes);
+            data_bytes += u64::try_from(node.len())?;
+            Ok(())
+        })?;
+        let offset_width: u8 = if data_bytes <= u64::from(u32::MAX) {
+            4
+        } else {
+            8
         };
 
-        self.leaves.flush()?;
         pack.begin(name, SPATIAL_VERSION)?;
         pack.write_all(&self.count.to_le_bytes())?;
-        pack.write_all(&[id_width])?;
-        std::io::copy(&mut File::open(self.leaves.get_ref().path())?, pack)?;
+        pack.write_all(&[u8::from(self.ids.is_some()), offset_width])?;
         for level in &levels {
             for bbox in level {
                 for value in bbox {
@@ -232,18 +240,121 @@ impl TreeWriter {
                 }
             }
         }
-        if let Some(mut ids) = self.ids.take() {
-            ids.flush()?;
-            let mut input = BufReader::new(File::open(ids.get_ref().path())?);
-            let mut id = [0; 8];
-            for _ in 0..self.count {
-                input.read_exact(&mut id)?;
-                pack.write_all(&id[..usize::from(id_width)])?;
-            }
+        for offset in offsets {
+            pack.write_all(&offset.to_le_bytes()[..usize::from(offset_width)])?;
         }
+        let mut written = 0u64;
+        self.each_node(nodes, |parent, leaves| {
+            node.clear();
+            encode_node(parent, leaves, self.ids.is_some(), &mut node)?;
+            written += u64::try_from(node.len())?;
+            Ok(pack.write_all(&node)?)
+        })?;
+        if written != data_bytes {
+            return Err(Error::Inconsistent(format!(
+                "spatial index {name} encoded {written} bytes after sizing {data_bytes}"
+            )));
+        }
+        pack.write_all(&[0; bits::PADDING])?;
         pack.end()?;
         Ok(self.count)
     }
+
+    fn each_node(
+        &self,
+        parents: &[BoundingBox],
+        mut visit: impl FnMut(BoundingBox, &[Leaf]) -> Result<()>,
+    ) -> Result<()> {
+        let mut leaves = BufReader::new(File::open(self.leaves.get_ref().path())?);
+        let mut ids = self
+            .ids
+            .as_ref()
+            .map(|ids| File::open(ids.get_ref().path()).map(BufReader::new))
+            .transpose()?;
+        let mut node = Vec::with_capacity(NODE_SIZE);
+        let mut item = 0u64;
+        for &parent in parents {
+            node.clear();
+            while node.len() < NODE_SIZE && item < self.count {
+                let mut bytes = [0; BOX_BYTES];
+                leaves.read_exact(&mut bytes)?;
+                let (values, _) = bytes.as_chunks::<4>();
+                let bbox = std::array::from_fn(|at| i32::from_le_bytes(values[at]));
+                let id = match &mut ids {
+                    Some(ids) => {
+                        let mut id = [0; 8];
+                        ids.read_exact(&mut id)?;
+                        u64::from_le_bytes(id)
+                    }
+                    None => item,
+                };
+                node.push((bbox, id));
+                item += 1;
+            }
+            visit(parent, &node)?;
+        }
+        Ok(())
+    }
+}
+
+type Leaf = (BoundingBox, u64);
+
+fn span_width(low: i32, high: i32) -> u32 {
+    u64::try_from(i64::from(high) - i64::from(low)).map_or(0, bits::width)
+}
+
+fn encode_node(
+    parent: BoundingBox,
+    leaves: &[Leaf],
+    with_ids: bool,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let empties = leaves.iter().any(|(bbox, _)| *bbox == EMPTY);
+    let points = leaves
+        .iter()
+        .filter(|(bbox, _)| *bbox != EMPTY)
+        .all(|(bbox, _)| bbox[0] == bbox[2] && bbox[1] == bbox[3]);
+    let (x_width, y_width) = (
+        span_width(parent[0], parent[2]),
+        span_width(parent[1], parent[3]),
+    );
+    let min_id = leaves.iter().map(|(_, id)| *id).min().unwrap_or(0);
+    let id_width = leaves
+        .iter()
+        .map(|(_, id)| bits::width(id - min_id))
+        .max()
+        .unwrap_or(0);
+    out.push(u8::from(points) | (u8::from(empties) << 1));
+    if with_ids {
+        out.push(u8::try_from(id_width)?);
+        put_u64(out, min_id);
+    }
+    let offset = |base: i32, value: i32, width: u32| -> Result<u64> {
+        u64::try_from(i64::from(value) - i64::from(base))
+            .ok()
+            .filter(|offset| bits::width(*offset) <= width)
+            .ok_or_else(|| Error::Inconsistent(format!("leaf box {value} lies outside its node")))
+    };
+    let mut writer = BitWriter::new(out);
+    for (bbox, id) in leaves {
+        let empty = *bbox == EMPTY;
+        if empties {
+            writer.put(u64::from(empty), 1);
+        }
+        if !empty {
+            writer.put(offset(parent[0], bbox[0], x_width)?, x_width);
+            writer.put(offset(parent[1], bbox[1], y_width)?, y_width);
+            if !points {
+                writer.put(offset(parent[0], bbox[2], x_width)?, x_width);
+                writer.put(offset(parent[1], bbox[3], y_width)?, y_width);
+            }
+        }
+        if with_ids {
+            writer.put(id - min_id, id_width);
+        }
+    }
+    writer.finish();
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,68 +496,172 @@ fn line_box(geometry: &Geometry) -> Result<Option<BoundingBox>> {
 
 #[derive(Clone)]
 struct Tree {
+    name: &'static str,
     bytes: Bytes,
     count: usize,
-    id_width: usize,
+    with_ids: bool,
+    offset_width: usize,
     levels: Vec<(usize, usize)>,
-    ids_start: usize,
+    directory_start: usize,
+    data_start: usize,
+}
+
+struct LeafNode {
+    first: usize,
+    len: usize,
+    leaves: [Leaf; NODE_SIZE],
+}
+
+impl LeafNode {
+    fn iter(&self) -> impl DoubleEndedIterator<Item = (usize, &Leaf)> {
+        self.leaves
+            .iter()
+            .take(self.len)
+            .enumerate()
+            .map(|(at, leaf)| (self.first + at, leaf))
+    }
 }
 
 impl Tree {
-    fn open(container: &Container, name: &str) -> Result<Self> {
+    fn open(container: &Container, name: &'static str) -> Result<Self> {
         let bytes = container.section(name, SPATIAL_VERSION)?;
         let inconsistent = || Error::Inconsistent(format!("spatial index {name} is inconsistent"));
         let count = usize::try_from(read_u64_le(&bytes, 0).ok_or_else(inconsistent)?)?;
-        let id_width = usize::from(*bytes.get(8).ok_or_else(inconsistent)?);
-        if ![0, 4, 8].contains(&id_width) {
-            return Err(inconsistent());
-        }
+        let with_ids = match bytes.get(8) {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return Err(inconsistent()),
+        };
+        let offset_width = match bytes.get(9) {
+            Some(4) => 4,
+            Some(8) => 8,
+            _ => return Err(inconsistent()),
+        };
         let mut levels = Vec::new();
-        let mut nodes = 0;
+        let mut nodes = 0usize;
         if count > 0 {
             let mut len = count;
             loop {
                 levels.push((nodes, len));
-                nodes += len;
+                nodes = nodes.checked_add(len).ok_or_else(inconsistent)?;
                 if levels.len() > 1 && len == 1 {
                     break;
                 }
                 len = len.div_ceil(NODE_SIZE);
             }
         }
-        let ids_start = HEADER_BYTES + nodes * BOX_BYTES;
-        if bytes.len() != ids_start + count * id_width {
-            return Err(inconsistent());
-        }
+        let directory_start = (nodes - count)
+            .checked_mul(BOX_BYTES)
+            .and_then(|parents| parents.checked_add(HEADER_BYTES))
+            .ok_or_else(inconsistent)?;
+        let data_start = count
+            .div_ceil(NODE_SIZE)
+            .checked_mul(offset_width)
+            .and_then(|directory| directory.checked_add(directory_start))
+            .filter(|start| *start <= bytes.len())
+            .ok_or_else(inconsistent)?;
         Ok(Self {
+            name,
             bytes,
             count,
-            id_width,
+            with_ids,
+            offset_width,
             levels,
-            ids_start,
+            directory_start,
+            data_start,
         })
     }
 
-    fn bbox(&self, node: usize) -> BoundingBox {
-        let at = HEADER_BYTES + node * BOX_BYTES;
-        std::array::from_fn(|index| {
-            let start = at + index * 4;
-            i32::from_le_bytes(
-                self.bytes[start..start + 4]
-                    .try_into()
-                    .expect("validated tree"),
-            )
-        })
+    fn inconsistent(&self) -> Error {
+        Error::Inconsistent(format!("spatial index {} is inconsistent", self.name))
     }
 
-    fn id(&self, item: usize) -> u64 {
-        if self.id_width == 0 {
-            return item as u64;
+    fn bbox(&self, node: usize) -> Result<BoundingBox> {
+        let at = node
+            .checked_sub(self.count)
+            .and_then(|parent| parent.checked_mul(BOX_BYTES))
+            .and_then(|offset| offset.checked_add(HEADER_BYTES))
+            .filter(|at| at + BOX_BYTES <= self.directory_start)
+            .ok_or_else(|| self.inconsistent())?;
+        let mut bbox = [0; 4];
+        for (index, value) in bbox.iter_mut().enumerate() {
+            let bytes =
+                read_u32_le(&self.bytes, at + index * 4).ok_or_else(|| self.inconsistent())?;
+            *value = i32::from_le_bytes(bytes.to_le_bytes());
         }
-        let at = self.ids_start + item * self.id_width;
-        let mut id = [0; 8];
-        id[..self.id_width].copy_from_slice(&self.bytes[at..at + self.id_width]);
-        u64::from_le_bytes(id)
+        Ok(bbox)
+    }
+
+    fn leaves(&self, node: usize) -> Result<LeafNode> {
+        let first = node
+            .checked_mul(NODE_SIZE)
+            .filter(|first| *first < self.count)
+            .ok_or_else(|| self.inconsistent())?;
+        let parent = self.bbox(self.count + node)?;
+        let entry = self.directory_start + node * self.offset_width;
+        let offset = if self.offset_width == 4 {
+            read_u32_le(&self.bytes, entry).map(u64::from)
+        } else {
+            read_u64_le(&self.bytes, entry)
+        }
+        .ok_or_else(|| self.inconsistent())?;
+        let data = self
+            .bytes
+            .get(self.data_start..)
+            .ok_or_else(|| self.inconsistent())?;
+        let mut input = data
+            .get(usize::try_from(offset)?..)
+            .ok_or_else(|| self.inconsistent())?;
+        let flags = get_u8(&mut input)?;
+        let (points, empties) = (flags & 1 == 1, flags & 2 == 2);
+        let (id_width, min_id) = if self.with_ids {
+            (u32::from(get_u8(&mut input)?), get_u64(&mut input)?)
+        } else {
+            (0, 0)
+        };
+        let (x_width, y_width) = (
+            span_width(parent[0], parent[2]),
+            span_width(parent[1], parent[3]),
+        );
+        let mut bit = (data.len() - input.len()) * 8;
+        let mut take = |width: u32| -> Result<u64> {
+            let value = bits::get(data, bit, width).ok_or_else(|| self.inconsistent())?;
+            bit += width as usize;
+            Ok(value)
+        };
+        let coordinate = |base: i32, offset: u64| -> Result<i32> {
+            i64::try_from(offset)
+                .ok()
+                .and_then(|offset| offset.checked_add(i64::from(base)))
+                .and_then(|value| i32::try_from(value).ok())
+                .ok_or_else(|| self.inconsistent())
+        };
+        let len = NODE_SIZE.min(self.count - first);
+        let mut leaves = [(EMPTY, 0); NODE_SIZE];
+        for (at, leaf) in leaves.iter_mut().take(len).enumerate() {
+            let bbox = if empties && take(1)? == 1 {
+                EMPTY
+            } else {
+                let west = coordinate(parent[0], take(x_width)?)?;
+                let south = coordinate(parent[1], take(y_width)?)?;
+                if points {
+                    [west, south, west, south]
+                } else {
+                    let east = coordinate(parent[0], take(x_width)?)?;
+                    let north = coordinate(parent[1], take(y_width)?)?;
+                    [west, south, east, north]
+                }
+            };
+            let id = if self.with_ids {
+                min_id
+                    .checked_add(take(id_width)?)
+                    .ok_or_else(|| self.inconsistent())?
+            } else {
+                u64::try_from(first + at)?
+            };
+            *leaf = (bbox, id);
+        }
+        Ok(LeafNode { first, len, leaves })
     }
 
     fn intersects_where(
@@ -457,20 +672,23 @@ impl Tree {
         let Some(root) = self.levels.len().checked_sub(1) else {
             return Ok(false);
         };
+        let overlaps = |bbox: BoundingBox| {
+            bbox[0] <= bounds[2]
+                && bounds[0] <= bbox[2]
+                && bbox[1] <= bounds[3]
+                && bounds[1] <= bbox[3]
+        };
         let mut pending = vec![(root, 0)];
         while let Some((level, node)) = pending.pop() {
             let (start, _) = self.levels[level];
-            let bbox = self.bbox(start + node);
-            if bbox[0] > bounds[2]
-                || bounds[0] > bbox[2]
-                || bbox[1] > bounds[3]
-                || bounds[1] > bbox[3]
-            {
+            if !overlaps(self.bbox(start + node)?) {
                 continue;
             }
-            if level == 0 {
-                if matches(self.id(node))? {
-                    return Ok(true);
+            if level == 1 {
+                for (_, (bbox, id)) in self.leaves(node)?.iter().rev() {
+                    if overlaps(*bbox) && matches(*id)? {
+                        return Ok(true);
+                    }
                 }
                 continue;
             }
@@ -481,22 +699,23 @@ impl Tree {
         Ok(false)
     }
 
-    fn nearest(&self, lon: f64, lat: f64, radius_m: f64) -> Nearest<'_> {
+    fn nearest(&self, lon: f64, lat: f64, radius_m: f64) -> Result<Nearest<'_>> {
         let mut pending = BinaryHeap::new();
         if let Some(&(root, _)) = self.levels.last() {
             pending.push(Reverse(Pending {
-                distance_m: lower_bound_m(&self.bbox(root), lon, lat),
+                distance_m: lower_bound_m(&self.bbox(root)?, lon, lat),
                 level: self.levels.len() - 1,
                 index: 0,
+                id: 0,
             }));
         }
-        Nearest {
+        Ok(Nearest {
             tree: self,
             lon,
             lat,
             radius_m,
             pending,
-        }
+        })
     }
 }
 
@@ -512,6 +731,7 @@ struct Pending {
     distance_m: f64,
     level: usize,
     index: usize,
+    id: u64,
 }
 
 impl PartialEq for Pending {
@@ -537,8 +757,36 @@ impl Ord for Pending {
     }
 }
 
+impl Nearest<'_> {
+    fn expand(&mut self, node: &Pending) -> Result<()> {
+        let level = node.level - 1;
+        let mut push = |distance_m: f64, index: usize, id: u64| {
+            if distance_m <= self.radius_m {
+                self.pending.push(Reverse(Pending {
+                    distance_m,
+                    level,
+                    index,
+                    id,
+                }));
+            }
+        };
+        if level == 0 {
+            for (index, (bbox, id)) in self.tree.leaves(node.index)?.iter() {
+                push(lower_bound_m(bbox, self.lon, self.lat), index, *id);
+            }
+            return Ok(());
+        }
+        let (first, len) = self.tree.levels[level];
+        for child in node.index * NODE_SIZE..((node.index + 1) * NODE_SIZE).min(len) {
+            let bbox = self.tree.bbox(first + child)?;
+            push(lower_bound_m(&bbox, self.lon, self.lat), child, 0);
+        }
+        Ok(())
+    }
+}
+
 impl Iterator for Nearest<'_> {
-    type Item = (usize, f64);
+    type Item = Result<(u64, f64)>;
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(Reverse(node)) = self.pending.pop() {
@@ -547,19 +795,11 @@ impl Iterator for Nearest<'_> {
                 return None;
             }
             if node.level == 0 {
-                return Some((node.index, node.distance_m));
+                return Some(Ok((node.id, node.distance_m)));
             }
-            let (first, len) = self.tree.levels[node.level - 1];
-            let children = node.index * NODE_SIZE..((node.index + 1) * NODE_SIZE).min(len);
-            for child in children {
-                let distance_m = lower_bound_m(&self.tree.bbox(first + child), self.lon, self.lat);
-                if distance_m <= self.radius_m {
-                    self.pending.push(Reverse(Pending {
-                        distance_m,
-                        level: node.level - 1,
-                        index: child,
-                    }));
-                }
+            if let Err(error) = self.expand(&node) {
+                self.pending.clear();
+                return Some(Err(error));
             }
         }
         None
@@ -748,17 +988,22 @@ impl Reader {
         };
         while let Some((level, node)) = pending.pop() {
             let (start, _) = self.blocks.levels[level];
-            if !overlaps(self.blocks.bbox(start + node)) {
+            if !overlaps(self.blocks.bbox(start + node)?) {
                 continue;
             }
-            if level == 0 {
-                self.records
-                    .block_points(self.blocks.id(node), |id, layer, lon, lat, _| {
-                        if layer == Layer::Address && overlaps([lon, lat, lon, lat]) {
-                            visit(id, [dequantize(lon), dequantize(lat)])?;
-                        }
-                        Ok(())
-                    })?;
+            if level == 1 {
+                for (_, (block_box, block)) in self.blocks.leaves(node)?.iter() {
+                    if !overlaps(*block_box) {
+                        continue;
+                    }
+                    self.records
+                        .block_points(*block, |id, layer, lon, lat, _| {
+                            if layer == Layer::Address && overlaps([lon, lat, lon, lat]) {
+                                visit(id, [dequantize(lon), dequantize(lat)])?;
+                            }
+                            Ok(())
+                        })?;
+                }
             } else {
                 let (_, count) = self.blocks.levels[level - 1];
                 let children = node * NODE_SIZE..((node + 1) * NODE_SIZE).min(count);
@@ -843,7 +1088,8 @@ impl Reader {
         let mut closest = Closest::new(limit);
         let window = DegreeWindow::around(lat, radius_m);
         let mut tested = 0;
-        for (block, bound) in self.blocks.nearest(lon, lat, radius_m) {
+        for found in self.blocks.nearest(lon, lat, radius_m)? {
+            let (block, bound) = found?;
             if closest.settled(bound) {
                 break;
             }
@@ -851,9 +1097,8 @@ impl Reader {
                 return Ok(None);
             }
             crate::stop::check()?;
-            self.records.block_points(
-                block as u64,
-                |record_id, layer, point_lon, point_lat, line| {
+            self.records
+                .block_points(block, |record_id, layer, point_lon, point_lat, line| {
                     if line || layer != Layer::Poi {
                         return Ok(());
                     }
@@ -877,8 +1122,7 @@ impl Reader {
                         });
                     }
                     Ok(())
-                },
-            )?;
+                })?;
         }
         Ok(Some(closest_candidates(candidates, limit)))
     }
@@ -892,11 +1136,11 @@ impl Reader {
     ) -> Result<Vec<PointCandidate>> {
         let mut candidates = Vec::new();
         let mut closest = Closest::new(limit);
-        for (item, bound) in self.context.nearest(lon, lat, radius_m) {
+        for found in self.context.nearest(lon, lat, radius_m)? {
+            let (record_id, bound) = found?;
             if closest.settled(bound) {
                 break;
             }
-            let record_id = self.context.id(item);
             let (layer, point_lon, point_lat) = self.records.point(record_id)?;
             let distance_m = haversine_m(lon, lat, point_lon, point_lat);
             if distance_m <= radius_m && layer.is_context() {
@@ -923,11 +1167,11 @@ impl Reader {
     ) -> Result<Vec<PointCandidate>> {
         let mut candidates = Vec::new();
         let mut closest = Closest::new(limit);
-        for (item, bound) in self.context.nearest(lon, lat, radius_m) {
+        for found in self.context.nearest(lon, lat, radius_m)? {
+            let (record_id, bound) = found?;
             if closest.settled(bound) {
                 break;
             }
-            let record_id = self.context.id(item);
             let (layer, point_lon, point_lat) = self.records.point(record_id)?;
             let distance_m = haversine_m(lon, lat, point_lon, point_lat);
             if distance_m <= radius_m && keep(layer, record_id)? {
@@ -956,8 +1200,8 @@ impl Reader {
         mut matches: impl FnMut(RecordId) -> Result<bool>,
     ) -> Result<Option<bool>> {
         let mut seen = false;
-        for (item, _) in self.context.nearest(lon, lat, radius_m) {
-            let record_id = self.context.id(item);
+        for found in self.context.nearest(lon, lat, radius_m)? {
+            let (record_id, _) = found?;
             let (point_layer, point_lon, point_lat) = self.records.point(record_id)?;
             if point_layer != layer || haversine_m(lon, lat, point_lon, point_lat) > radius_m {
                 continue;
@@ -980,11 +1224,11 @@ impl Reader {
     ) -> Result<Vec<SegmentCandidate>> {
         let mut candidates = Vec::<SegmentCandidate>::new();
         let mut closest = Closest::new(limit);
-        for (item, bound) in self.lines.nearest(lon, lat, radius_m) {
+        for found in self.lines.nearest(lon, lat, radius_m)? {
+            let (record_id, bound) = found?;
             if closest.settled(bound) {
                 break;
             }
-            let record_id = self.lines.id(item);
             if self.records.header(record_id)?.layer != layer {
                 continue;
             }
@@ -1128,13 +1372,13 @@ impl Reader {
         let mut candidates = Vec::new();
         let mut closest = Closest::new(limit);
         let window = DegreeWindow::around(lat, radius_m);
-        for (block, bound) in self.blocks.nearest(lon, lat, radius_m) {
+        for found in self.blocks.nearest(lon, lat, radius_m)? {
+            let (block, bound) = found?;
             if closest.settled(bound) {
                 break;
             }
-            self.records.block_points(
-                block as u64,
-                |record_id, layer, point_lon, point_lat, line| {
+            self.records
+                .block_points(block, |record_id, layer, point_lon, point_lat, line| {
                     if line {
                         return Ok(());
                     }
@@ -1154,8 +1398,7 @@ impl Reader {
                         });
                     }
                     Ok(())
-                },
-            )?;
+                })?;
         }
         Ok(candidates)
     }
@@ -1656,5 +1899,218 @@ mod tests {
             .expect("read")
             .expect("a line");
         assert!((lon + 79.0).abs() < 1e-9 && (lat - 43.0005).abs() < 1e-6);
+    }
+
+    fn tree(leaves: &[Leaf], with_ids: bool) -> (TempDir, Tree) {
+        let root = TempDir::new("spatial-tree");
+        let scratch = Scratch::create(root.join("scratch")).expect("scratch");
+        let mut writer = TreeWriter::create(&scratch, "test", with_ids).expect("tree");
+        for &(bbox, id) in leaves {
+            writer.push(bbox, id).expect("push");
+        }
+        let path = root.join("pack.ogp");
+        let mut pack = container::Writer::create(&path).expect("pack");
+        writer.finish(&mut pack, LINES).expect("finish");
+        pack.finish().expect("pack finish");
+        let tree = Tree::open(&Container::open(&path).expect("open"), LINES).expect("tree");
+        (root, tree)
+    }
+
+    fn decoded(tree: &Tree) -> Vec<Leaf> {
+        (0..tree.count.div_ceil(NODE_SIZE))
+            .flat_map(|node| {
+                let leaves = tree.leaves(node).expect("node");
+                leaves.iter().map(|(_, leaf)| *leaf).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn assert_round_trip(leaves: &[Leaf], with_ids: bool) -> (TempDir, Tree) {
+        let (root, tree) = tree(leaves, with_ids);
+        let expected = leaves
+            .iter()
+            .enumerate()
+            .map(|(item, &(bbox, id))| (bbox, if with_ids { id } else { item as u64 }))
+            .collect::<Vec<_>>();
+        assert_eq!(tree.count, leaves.len());
+        assert_eq!(decoded(&tree), expected);
+        for (node, children) in expected.chunks(NODE_SIZE).enumerate() {
+            let union = children.iter().map(|(bbox, _)| *bbox).fold(EMPTY, union);
+            assert_eq!(tree.bbox(tree.count + node).expect("parent"), union);
+        }
+        (root, tree)
+    }
+
+    fn point(lon: f64, lat: f64) -> BoundingBox {
+        let (lon, lat) = (quantize(lon).expect("lon"), quantize(lat).expect("lat"));
+        [lon, lat, lon, lat]
+    }
+
+    fn spread(count: u64, id: impl Fn(u64) -> u64) -> Vec<Leaf> {
+        (0..count)
+            .map(|item| {
+                let step = item as f64 * 1e-3;
+                (point(10.0 + step, 55.0 + step / 2.0), id(item))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_tree_round_trips() {
+        let (_root, tree) = assert_round_trip(&[], true);
+        assert!(tree.levels.is_empty());
+        assert!(tree.leaves(0).is_err());
+        assert_eq!(tree.nearest(10.0, 55.0, 1e9).expect("walk").count(), 0);
+        assert!(
+            !tree
+                .intersects_where([i32::MIN, i32::MIN, i32::MAX, i32::MAX], |_| Ok(true))
+                .expect("walk")
+        );
+    }
+
+    #[test]
+    fn a_single_leaf_round_trips() {
+        let (_root, tree) = assert_round_trip(&[(point(10.0, 55.0), 7)], true);
+        let found = tree
+            .nearest(10.0, 55.0, 10.0)
+            .expect("walk")
+            .collect::<Result<Vec<_>>>()
+            .expect("found");
+        assert_eq!(found, vec![(7, 0.0)]);
+        assert_round_trip(&[(point(10.0, 55.0), 7)], false);
+    }
+
+    #[test]
+    fn point_leaves_round_trip_with_narrow_and_wide_ids() {
+        assert_round_trip(&spread(100, |item| 1_000 + item * 3), true);
+        assert_round_trip(
+            &spread(100, |item| u64::from(u32::MAX) + item * 1_000),
+            true,
+        );
+        assert_round_trip(
+            &spread(40, |item| if item % 2 == 0 { 0 } else { u64::MAX - item }),
+            true,
+        );
+        assert_round_trip(&spread(33, |item| item), false);
+    }
+
+    #[test]
+    fn mixed_boxes_round_trip() {
+        let leaves = (0..50)
+            .map(|item| {
+                let base = point(10.0 + item as f64 * 1e-2, 55.0);
+                let bbox = if item % 3 == 0 {
+                    base
+                } else {
+                    [
+                        base[0],
+                        base[1] - 1_000,
+                        base[2] + item * 7_919,
+                        base[3] + 1,
+                    ]
+                };
+                (bbox, 500 - u64::try_from(item).expect("item"))
+            })
+            .collect::<Vec<_>>();
+        assert_round_trip(&leaves, true);
+    }
+
+    #[test]
+    fn empty_leaves_round_trip() {
+        let mut leaves = spread(40, |item| item);
+        for item in [0, 5, 15, 39] {
+            leaves[item].0 = EMPTY;
+        }
+        for leaf in &mut leaves[16..32] {
+            leaf.0 = EMPTY;
+        }
+        leaves[38].0 = [
+            leaves[38].0[0],
+            leaves[38].0[1],
+            leaves[38].0[2] + 5,
+            leaves[38].0[3] + 9,
+        ];
+        let (_root, tree) = assert_round_trip(&leaves, false);
+        assert_eq!(tree.bbox(tree.count + 1).expect("parent"), EMPTY);
+        assert_round_trip(&leaves, true);
+        assert_round_trip(&[(EMPTY, 3)], true);
+    }
+
+    #[test]
+    fn boxes_spanning_the_antimeridian_round_trip() {
+        let leaves = vec![
+            (point(-179.9999999, -89.9), 1),
+            (point(179.9999999, 89.9), 2),
+            (
+                [
+                    point(-180.0, -90.0)[0],
+                    point(-180.0, -90.0)[1],
+                    point(180.0, 90.0)[2],
+                    point(180.0, 90.0)[3],
+                ],
+                3,
+            ),
+            (point(179.5, 0.0), u64::MAX),
+        ];
+        let (_root, tree) = assert_round_trip(&leaves, true);
+        let found = tree
+            .nearest(179.9, 0.0, 200_000.0)
+            .expect("walk")
+            .map(|found| found.expect("found").0)
+            .collect::<Vec<_>>();
+        assert_eq!(found, vec![3, u64::MAX]);
+    }
+
+    #[test]
+    fn nearest_visits_leaves_by_distance() {
+        let leaves = spread(300, |item| item * 11);
+        let (_root, tree) = assert_round_trip(&leaves, true);
+        let found = tree
+            .nearest(10.15, 55.075, 5_000.0)
+            .expect("walk")
+            .collect::<Result<Vec<_>>>()
+            .expect("found");
+        let mut expected = leaves
+            .iter()
+            .enumerate()
+            .map(|(item, (bbox, id))| (lower_bound_m(bbox, 10.15, 55.075), item, *id))
+            .filter(|(distance_m, _, _)| *distance_m <= 5_000.0)
+            .collect::<Vec<_>>();
+        expected.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
+        assert_eq!(
+            found,
+            expected
+                .iter()
+                .map(|&(distance_m, _, id)| (id, distance_m))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_damaged_tree_is_an_error() {
+        let (root, tree) = tree(&spread(40, |item| item), true);
+        let bytes = tree.bytes.to_vec();
+        let open = |bytes: &[u8]| {
+            let path = root.join("damaged.ogp");
+            let mut pack = container::Writer::create(&path).expect("pack");
+            pack.add(LINES, SPATIAL_VERSION, bytes).expect("add");
+            pack.finish().expect("pack finish");
+            let tree = Tree::open(&Container::open(&path).expect("open"), LINES)?;
+            (0..3).try_for_each(|node| tree.leaves(node).map(drop))
+        };
+        assert!(open(&bytes).is_ok());
+        assert!(open(&bytes[..9]).is_err());
+        assert!(open(&bytes[..tree.data_start - 1]).is_err());
+        assert!(open(&bytes[..tree.data_start + 3]).is_err());
+        let mut far = bytes.clone();
+        far[tree.directory_start + 4..tree.directory_start + 8]
+            .copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(open(&far).is_err());
+        let mut wide = bytes.clone();
+        wide[tree.data_start + 1] = 200;
+        assert!(open(&wide).is_err());
+        let mut huge = bytes;
+        huge[..8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(open(&huge).is_err());
     }
 }

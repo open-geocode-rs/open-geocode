@@ -1,23 +1,26 @@
+mod strings;
+
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufReader, BufWriter, Read, Write},
     path::PathBuf,
     sync::Arc,
 };
 
 use crate::error::{Error, Result};
 use geojson::{Geometry, GeometryValue};
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     api::Address,
-    container::{self, Bytes, Container},
-    extsort::{Scratch, ScratchFile},
+    container::{self, Container},
+    extsort::{Delta, ExternalSorter, Scratch, ScratchFile, Spill, Spool},
     licences::Licence,
-    memory::{Budget, Reservation},
+    memory::{Budget, MAX_DERIVED_BUDGET_BYTES, Reservation},
     pack::RecordId,
     parse::lattice::CountryCode,
     record::{
@@ -29,9 +32,11 @@ use crate::{
         point_geometry,
     },
     util::{
+        bits::{BitReader, BitWriter, Code, get, get_rice_run, put_rice_run, width as bit_width},
         codec::{
-            get_i64, get_opt_string, get_str, get_u8, get_u32, get_u64, put_i64, put_opt_str,
-            put_str, put_u64, read_u64_le, unzigzag, zigzag,
+            get_bytes, get_front, get_i64, get_opt_string, get_str, get_u8, get_u32, get_u64,
+            put_bytes, put_front, put_i64, put_opt_str, put_str, put_u64, read_u64_le, unzigzag,
+            zigzag,
         },
         geo::{box_around, line_geometry, line_parts, narrowest_box},
     },
@@ -43,10 +48,7 @@ pub const SECTION_DATASETS: &str = "records/datasets";
 const SECTION_PARCEL_DATASETS: &str = "records/parcel_datasets";
 const PARCEL_DATASETS_VERSION: u32 = 1;
 pub const SECTION_STRINGS: &str = "records/strings";
-pub const RECORDS_VERSION: u32 = 15;
-const PREVIOUS_RECORDS_VERSION: u32 = 14;
-const OVERTURE_RECORDS_VERSION: u32 = 16;
-const GERS_ALIAS_RECORDS_VERSION: u32 = 17;
+pub const RECORDS_VERSION: u32 = 18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogueId {
@@ -58,11 +60,16 @@ pub struct CatalogueId {
 
 pub const BLOCK_RECORDS: u64 = 64;
 const LABEL: &str = "pack-records";
+const STRING_SORT_LABEL: &str = "records-strings";
+const STRING_IDS_LABEL: &str = "records-string-ids";
+const UNIQUE_STRINGS_LABEL: &str = "records-unique-strings";
+const TRANSCODE_BATCH: u64 = 4096;
 const DICTIONARY_ENTRY_OVERHEAD: usize = 48;
 pub const SEGMENT_RECORDS: u64 = 1 << 20;
 const DICTIONARY_BUDGET_FRACTION: usize = 8;
 const COORDINATE_SCALE: f64 = 10_000_000.0;
-const BLOCK_HEADER_BYTES: usize = 18;
+const BLOCK_HEADER_BYTES: usize = 17;
+const COLUMN_LENGTH_BITS: u32 = 13;
 const BLOCK_CENTROIDS: u8 = 1;
 const BLOCK_WAYS: u8 = 2;
 const BLOCK_RELATIONS: u8 = 4;
@@ -84,6 +91,7 @@ const DETAIL_BLOCK_NUMBER: u8 = 8;
 const NUMBER_TEXT: u64 = 1;
 const NUMBER_UNIT: u64 = 2;
 const NUMBER_SHIFT: u32 = 2;
+const ADDRESS_UNIT_FIELD: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceKind {
@@ -97,6 +105,28 @@ enum SourceKind {
 pub struct ContextRef {
     pub tuple_id: u32,
     pub ambiguous: bool,
+}
+
+impl ContextRef {
+    fn code(context: Option<Self>) -> u64 {
+        context.map_or(0, |context| {
+            (u64::from(context.tuple_id) + 1) << 1 | u64::from(context.ambiguous)
+        })
+    }
+
+    fn of_code(code: u64) -> Result<Option<Self>> {
+        if code == 0 {
+            return Ok(None);
+        }
+        let tuple_id = (code >> 1)
+            .checked_sub(1)
+            .and_then(|tuple| u32::try_from(tuple).ok())
+            .ok_or(Error::Decode("context id out of range"))?;
+        Ok(Some(Self {
+            tuple_id,
+            ambiguous: code & 1 == 1,
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -174,15 +204,8 @@ pub struct ContextRecord {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct StringSegment {
-    first: u64,
-    end: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     pub layer: Layer,
-    strings: StringSegment,
     pub lon_e7: i32,
     pub lat_e7: i32,
     pub context: Option<ContextRef>,
@@ -289,8 +312,6 @@ impl Header {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WriterState {
     blocks: (String, u64),
-    blocks_len: u64,
-    block_offsets: (String, u64),
     record_count: u64,
     segments: Vec<(u64, u64)>,
     string_count: u64,
@@ -298,33 +319,80 @@ pub struct WriterState {
     strings: (String, u64),
     string_ends: (String, u64),
     datasets: Vec<String>,
-    #[serde(default)]
-    has_gers_aliases: bool,
-    #[serde(default)]
     dataset_meta: BTreeMap<String, DatasetMeta>,
 }
 
 #[derive(Debug)]
 pub struct Writer {
+    scratch: Arc<Scratch>,
+    budget: Arc<Budget>,
     blocks: BufWriter<ScratchFile>,
-    blocks_len: u64,
-    block_offsets: BufWriter<ScratchFile>,
-    block: Vec<u8>,
-    block_starts: Vec<u32>,
-    block_slots: usize,
+    block: PendingBlock,
+    record_count: u64,
+    strings: StringTable,
+    body: Vec<u8>,
+    refs: Vec<u32>,
+    run: AddressRun,
+    datasets: Vec<String>,
+    dataset_meta: BTreeMap<String, DatasetMeta>,
+}
+
+#[derive(Debug, Default)]
+struct PendingBlock {
+    base: (i32, i32),
+    slots: u64,
     continued: u64,
     centroids: u64,
     ways: u64,
     relations: u64,
     disputed: u64,
-    block_base: (i32, i32),
-    record_count: u64,
-    strings: StringTable,
-    body: Vec<u8>,
-    run: AddressRun,
-    datasets: Vec<String>,
-    has_gers_aliases: bool,
-    dataset_meta: BTreeMap<String, DatasetMeta>,
+    plain_count: u64,
+    plain: Vec<u8>,
+    continuations: Vec<u8>,
+    first: Option<(u64, u64)>,
+    payload: Vec<u8>,
+}
+
+impl PendingBlock {
+    fn flush(&mut self, out: &mut impl Write) -> Result<()> {
+        if self.slots == 0 {
+            return Ok(());
+        }
+        let payload = &mut self.payload;
+        payload.clear();
+        put_i64(payload, i64::from(self.base.0));
+        put_i64(payload, i64::from(self.base.1));
+        put_u64(payload, self.slots);
+        for bitmap in [
+            self.continued,
+            self.centroids,
+            self.ways,
+            self.relations,
+            self.disputed,
+        ] {
+            put_u64(payload, bitmap);
+        }
+        let (context, source) = self.first.unwrap_or_default();
+        put_u64(payload, context);
+        put_u64(payload, source);
+        put_u64(payload, self.plain_count);
+        payload.extend_from_slice(&self.plain);
+        put_u64(payload, u64::from(self.continued.count_ones()));
+        payload.extend_from_slice(&self.continuations);
+        out.write_all(&(payload.len() as u64).to_le_bytes())?;
+        out.write_all(payload)?;
+        self.slots = 0;
+        self.continued = 0;
+        self.centroids = 0;
+        self.ways = 0;
+        self.relations = 0;
+        self.disputed = 0;
+        self.plain_count = 0;
+        self.plain.clear();
+        self.continuations.clear();
+        self.first = None;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -451,6 +519,42 @@ impl StringTable {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Interned {
+    text: Vec<u8>,
+    index: u64,
+}
+
+impl Spill for Interned {
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_bytes(out, &self.text);
+        put_u64(out, self.index);
+    }
+
+    fn decode(input: &mut &[u8]) -> Result<Self> {
+        Ok(Self {
+            text: get_bytes(input)?.to_vec(),
+            index: get_u64(input)?,
+        })
+    }
+
+    fn resident_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.text.capacity()
+    }
+
+    fn encode_after(&self, delta: &mut Delta, out: &mut Vec<u8>) {
+        put_front(out, delta, &self.text);
+        put_u64(out, self.index);
+    }
+
+    fn decode_after(delta: &mut Delta, input: &mut &[u8]) -> Result<Self> {
+        Ok(Self {
+            text: get_front(input, delta)?.to_vec(),
+            index: get_u64(input)?,
+        })
+    }
+}
+
 impl Writer {
     pub fn create(scratch: &Arc<Scratch>, budget: &Arc<Budget>) -> Result<Self> {
         let create = |name: &str| -> Result<BufWriter<ScratchFile>> {
@@ -460,18 +564,10 @@ impl Writer {
             ))
         };
         Ok(Self {
+            scratch: Arc::clone(scratch),
+            budget: Arc::clone(budget),
             blocks: create("records-blocks.bin")?,
-            blocks_len: 0,
-            block_offsets: create("records-block-offsets.bin")?,
-            block: Vec::new(),
-            block_starts: Vec::new(),
-            block_slots: 0,
-            continued: 0,
-            centroids: 0,
-            ways: 0,
-            relations: 0,
-            disputed: 0,
-            block_base: (0, 0),
+            block: PendingBlock::default(),
             record_count: 0,
             strings: StringTable {
                 ids: FxHashMap::default(),
@@ -485,9 +581,9 @@ impl Writer {
                 ends: create("records-string-ends.bin")?,
             },
             body: Vec::new(),
+            refs: Vec::new(),
             run: AddressRun::default(),
             datasets: Vec::new(),
-            has_gers_aliases: false,
             dataset_meta: BTreeMap::new(),
         })
     }
@@ -500,18 +596,14 @@ impl Writer {
         self.strings.count
     }
 
-    /// The store once every record is written, its files flushed, for a
-    /// checkpoint. No record may be written after.
     pub fn state(&mut self) -> Result<WriterState> {
-        self.flush_block()?;
+        self.block.flush(&mut self.blocks)?;
         let file = |file: &mut BufWriter<ScratchFile>| -> Result<(String, u64)> {
             file.flush()?;
             Ok((file.get_ref().name(), file.get_ref().bytes()))
         };
         Ok(WriterState {
             blocks: file(&mut self.blocks)?,
-            blocks_len: self.blocks_len,
-            block_offsets: file(&mut self.block_offsets)?,
             record_count: self.record_count,
             segments: self.strings.segments.clone(),
             string_count: self.strings.count,
@@ -519,7 +611,6 @@ impl Writer {
             strings: file(&mut self.strings.bytes)?,
             string_ends: file(&mut self.strings.ends)?,
             datasets: self.datasets.clone(),
-            has_gers_aliases: self.has_gers_aliases,
             dataset_meta: self.dataset_meta.clone(),
         })
     }
@@ -537,15 +628,10 @@ impl Writer {
     }
 
     pub fn files(&self) -> Vec<PathBuf> {
-        [
-            &self.blocks,
-            &self.block_offsets,
-            &self.strings.bytes,
-            &self.strings.ends,
-        ]
-        .into_iter()
-        .map(|file| file.get_ref().path().to_path_buf())
-        .collect()
+        [&self.blocks, &self.strings.bytes, &self.strings.ends]
+            .into_iter()
+            .map(|file| file.get_ref().path().to_path_buf())
+            .collect()
     }
 
     pub fn restore(
@@ -560,18 +646,10 @@ impl Writer {
             ))
         };
         Ok(Self {
+            scratch: Arc::clone(scratch),
+            budget: Arc::clone(budget),
             blocks: reopen(&state.blocks)?,
-            blocks_len: state.blocks_len,
-            block_offsets: reopen(&state.block_offsets)?,
-            block: Vec::new(),
-            block_starts: Vec::new(),
-            block_slots: 0,
-            continued: 0,
-            centroids: 0,
-            ways: 0,
-            relations: 0,
-            disputed: 0,
-            block_base: (0, 0),
+            block: PendingBlock::default(),
             record_count: state.record_count,
             strings: StringTable {
                 ids: FxHashMap::default(),
@@ -585,9 +663,9 @@ impl Writer {
                 ends: reopen(&state.string_ends)?,
             },
             body: Vec::new(),
+            refs: Vec::new(),
             run: AddressRun::default(),
             datasets: state.datasets.clone(),
-            has_gers_aliases: state.has_gers_aliases,
             dataset_meta: state.dataset_meta.clone(),
         })
     }
@@ -614,52 +692,61 @@ impl Writer {
             if self.strings.segment_full(self.record_count) {
                 self.strings.start_segment(self.record_count);
             }
-            self.flush_block()?;
-            self.block_base = point;
+            self.block.flush(&mut self.blocks)?;
+            self.block.base = point;
             self.run.open = false;
         }
 
         let mut body = std::mem::take(&mut self.body);
         body.clear();
-        let slot = 1u64 << self.block_slots;
+        self.refs.clear();
+        let slot = 1u64 << self.block.slots;
         if let Record::Address(address) = record
             && address.disputed
         {
-            self.disputed |= slot;
+            self.block.disputed |= slot;
         }
         match record {
             Record::Address(address) if self.run.continues(address, context) => {
-                self.encode_continuation(&mut body, address, point)?;
-                self.continued |= slot;
+                self.encode_continuation(address, point)?;
+                let block = &mut self.block;
+                block.continued |= slot;
                 if address.location_precision == LocationPrecision::Centroid {
-                    self.centroids |= slot;
+                    block.centroids |= slot;
                 }
                 match address.source.object_type {
-                    ObjectType::Node => {}
-                    ObjectType::Way => self.ways |= slot,
-                    ObjectType::Relation => self.relations |= slot,
-                    ObjectType::Row => {}
+                    ObjectType::Node | ObjectType::Row => {}
+                    ObjectType::Way => block.ways |= slot,
+                    ObjectType::Relation => block.relations |= slot,
                 }
             }
             _ => {
-                self.block_starts.push(
-                    u32::try_from(self.block.len())
-                        .map_err(|_| Error::Inconsistent("record block exceeds 4 GiB".into()))?,
-                );
                 self.encode_body(&mut body, record, point, context)?;
+                let block = &mut self.block;
+                put_bytes(&mut block.plain, &body);
+                put_u64(&mut block.plain, self.refs.len() as u64);
+                for id in &self.refs {
+                    put_u64(&mut block.plain, u64::from(*id));
+                }
+                block.plain_count += 1;
                 match record {
                     Record::Address(address) => self.run.start(address, context, point),
                     _ => self.run.open = false,
                 }
             }
         }
-        self.block.extend_from_slice(&body);
-        self.block_slots += 1;
+        self.block.slots += 1;
         self.body = body;
 
         let id = self.record_count;
         self.record_count += 1;
         Ok(id)
+    }
+
+    fn put_string(&mut self, value: &str) -> Result<()> {
+        let id = self.strings.id(value)?;
+        self.refs.push(id);
+        Ok(())
     }
 
     fn encode_body(
@@ -692,15 +779,21 @@ impl Writer {
             tag |= TAG_LINE;
         }
         out.push(tag);
-        put_i64(out, i64::from(point.0) - i64::from(self.block_base.0));
-        put_i64(out, i64::from(point.1) - i64::from(self.block_base.1));
-        put_u64(
-            out,
-            context.map_or(0, |context| {
-                (u64::from(context.tuple_id) + 1) << 1 | u64::from(context.ambiguous)
-            }),
-        );
-        put_u64(out, source_value);
+        put_i64(out, i64::from(point.0) - i64::from(self.block.base.0));
+        put_i64(out, i64::from(point.1) - i64::from(self.block.base.1));
+        let context = ContextRef::code(context);
+        match self.block.first {
+            None => {
+                self.block.first = Some((context, source_value));
+            }
+            Some((first_context, first_source)) => {
+                put_i64(out, context.wrapping_sub(first_context) as i64);
+                put_i64(
+                    out,
+                    unzigzag(source_value).wrapping_sub(unzigzag(first_source)),
+                );
+            }
+        }
         match record {
             Record::Address(record) if record.source.object_type == ObjectType::Row => {
                 put_u64(out, u64::from(self.dataset_id(&record.source.dataset)?));
@@ -711,7 +804,7 @@ impl Writer {
                     .gers()
                     .ok_or(Error::Decode("imported POI has no GERS ID"))?;
                 put_u64(out, u64::from(self.dataset_id(&record.source.dataset)?));
-                put_u64(out, u64::from(self.strings.id(gers)?));
+                self.put_string(gers)?;
             }
             _ => {}
         }
@@ -741,7 +834,7 @@ impl Writer {
                     out[present_at] |= ADDRESS_DETAILS;
                     out.push(details);
                     if let Some(name) = name {
-                        put_u64(out, u64::from(self.strings.id(name)?));
+                        self.put_string(name)?;
                     }
                     if let Some(length) = record.address.block_number_len {
                         put_u64(out, u64::from(length.get()));
@@ -752,17 +845,17 @@ impl Writer {
                 }
             }
             Record::Poi(record) => {
-                put_u64(out, u64::from(self.strings.id(&record.name)?));
-                put_u64(out, u64::from(self.strings.id(&record.category)?));
+                self.put_string(&record.name)?;
+                self.put_string(&record.category)?;
                 self.put_strings(out, &record.alt_names)?;
                 out.push(record.prominence.to_byte());
                 out.push(record.prominence.importance);
                 put_u64(out, record.wikidata.map_or(0, u64::from));
                 put_aliases(out, &record.aliases, &record.gers_aliases)?;
-                self.has_gers_aliases |= !record.gers_aliases.is_empty();
                 match &record.brand {
                     Some(brand) => {
-                        put_u64(out, u64::from(self.strings.id(&brand.name)?) + 1);
+                        put_u64(out, 1);
+                        self.put_string(&brand.name)?;
                         put_u64(out, brand.wikidata.map_or(0, u64::from));
                     }
                     None => put_u64(out, 0),
@@ -794,7 +887,7 @@ impl Writer {
                 }
                 if let Some(fax) = contact.and_then(|contact| contact.fax.as_deref()) {
                     out[details_at] |= POI_FAX;
-                    put_u64(out, u64::from(self.strings.id(fax)?));
+                    self.put_string(fax)?;
                 }
                 match &record.address {
                     Some(address) => {
@@ -822,7 +915,7 @@ impl Writer {
                     ],
                 )?;
                 let range = &record.interpolation;
-                put_u64(out, u64::from(self.strings.id(&range.kind)?));
+                self.put_string(&range.kind)?;
                 put_u64(out, u64::from(range.start));
                 put_u64(out, u64::from(range.end.wrapping_sub(range.start)));
                 put_u64(out, u64::from(range.step));
@@ -830,7 +923,7 @@ impl Writer {
                 put_i64(out, record.anchor_node_ids[1]);
             }
             Record::Street(record) => {
-                put_u64(out, u64::from(self.strings.id(&record.name)?));
+                self.put_string(&record.name)?;
                 self.put_strings(out, &record.alt_names)?;
                 self.put_optional_strings(out, &[record.locality.as_deref()])?;
                 out.push(record.road_class.to_byte());
@@ -843,15 +936,15 @@ impl Writer {
                         record.source.derived_from
                     )));
                 }
-                put_u64(out, u64::from(self.strings.id(&record.postcode)?));
+                self.put_string(&record.postcode)?;
                 put_u64(
                     out,
                     record.country.map_or(0, |country| country.to_u16().into()),
                 );
             }
             Record::Place(_, record) => {
-                put_u64(out, u64::from(self.strings.id(&record.name)?));
-                put_u64(out, u64::from(self.strings.id(&record.place_type)?));
+                self.put_string(&record.name)?;
+                self.put_string(&record.place_type)?;
                 self.put_strings(out, &record.alt_names)?;
                 out.push(record.prominence.to_byte());
                 out.push(record.prominence.importance);
@@ -860,16 +953,7 @@ impl Writer {
         }
 
         if let Some(parts) = line {
-            put_u64(out, parts.len() as u64);
-            let mut previous = point;
-            for part in parts {
-                put_u64(out, part.len() as u64);
-                for position in part {
-                    put_i64(out, i64::from(position.0) - i64::from(previous.0));
-                    put_i64(out, i64::from(position.1) - i64::from(previous.1));
-                    previous = position;
-                }
-            }
+            put_line(out, point, &parts);
         }
         Ok(())
     }
@@ -885,33 +969,29 @@ impl Writer {
         u32::try_from(index).map_err(|_| Error::Inconsistent("too many imported datasets".into()))
     }
 
-    fn encode_continuation(
-        &mut self,
-        out: &mut Vec<u8>,
-        record: &AddressRecord,
-        point: (i32, i32),
-    ) -> Result<()> {
-        let run = &mut self.run;
-        put_i64(out, i64::from(point.0) - i64::from(run.point.0));
-        put_i64(out, i64::from(point.1) - i64::from(run.point.1));
-        put_i64(out, record.source.object_id.wrapping_sub(run.object_id));
+    fn encode_continuation(&mut self, record: &AddressRecord, point: (i32, i32)) -> Result<()> {
         let address = &record.address;
-        let unit = if address.unit.is_some() {
-            NUMBER_UNIT
-        } else {
-            0
-        };
         let number = match plain_number(&address.number) {
             Some(number) => {
-                let delta = zigzag(i64::from(number) - i64::from(run.number));
-                run.number = number;
+                let delta = zigzag(i64::from(number) - i64::from(self.run.number));
+                self.run.number = number;
                 delta << NUMBER_SHIFT
             }
             None => u64::from(self.strings.id(&address.number)?) << NUMBER_SHIFT | NUMBER_TEXT,
         };
-        put_u64(out, number | unit);
-        if let Some(unit) = &address.unit {
-            put_u64(out, u64::from(self.strings.id(unit)?));
+        let unit = address
+            .unit
+            .as_deref()
+            .map(|unit| self.strings.id(unit))
+            .transpose()?;
+        let run = &mut self.run;
+        let out = &mut self.block.continuations;
+        put_i64(out, i64::from(point.0) - i64::from(run.point.0));
+        put_i64(out, i64::from(point.1) - i64::from(run.point.1));
+        put_i64(out, record.source.object_id.wrapping_sub(run.object_id));
+        put_u64(out, number | if unit.is_some() { NUMBER_UNIT } else { 0 });
+        if let Some(unit) = unit {
+            put_u64(out, u64::from(unit));
         }
         run.point = point;
         run.object_id = record.source.object_id;
@@ -919,7 +999,7 @@ impl Writer {
     }
 
     fn put_address(&mut self, out: &mut Vec<u8>, address: &AddressComponents) -> Result<usize> {
-        put_u64(out, u64::from(self.strings.id(&address.number)?));
+        self.put_string(&address.number)?;
         let present_at = out.len();
         self.put_optional_strings(
             out,
@@ -947,7 +1027,7 @@ impl Writer {
         for entrance in access {
             put_i64(out, i64::from(entrance.at[0]) - i64::from(point.0));
             put_i64(out, i64::from(entrance.at[1]) - i64::from(point.1));
-            put_u64(out, u64::from(self.strings.id(&entrance.kind)?));
+            self.put_string(&entrance.kind)?;
         }
         Ok(())
     }
@@ -955,7 +1035,7 @@ impl Writer {
     fn put_strings(&mut self, out: &mut Vec<u8>, values: &[String]) -> Result<()> {
         put_u64(out, values.len() as u64);
         for value in values {
-            put_u64(out, u64::from(self.strings.id(value)?));
+            self.put_string(value)?;
         }
         Ok(())
     }
@@ -969,83 +1049,18 @@ impl Writer {
         }
         out.push(present);
         for value in values.iter().flatten() {
-            put_u64(out, u64::from(self.strings.id(value)?));
+            self.put_string(value)?;
         }
-        Ok(())
-    }
-
-    fn flush_block(&mut self) -> Result<()> {
-        if self.block_slots == 0 {
-            return Ok(());
-        }
-        self.block_offsets
-            .write_all(&self.blocks_len.to_le_bytes())?;
-        let width = if self.block.len() <= usize::from(u16::MAX) {
-            2
-        } else {
-            4
-        };
-        let bitmaps = [
-            (BLOCK_CENTROIDS, self.centroids),
-            (BLOCK_WAYS, self.ways),
-            (BLOCK_RELATIONS, self.relations),
-            (BLOCK_DISPUTED, self.disputed),
-        ];
-        let flags = bitmaps
-            .iter()
-            .filter(|(_, bitmap)| *bitmap != 0)
-            .fold(0, |flags, (flag, _)| flags | flag);
-        let mut header = Vec::with_capacity(BLOCK_HEADER_BYTES + 24);
-        header.extend_from_slice(&self.block_base.0.to_le_bytes());
-        header.extend_from_slice(&self.block_base.1.to_le_bytes());
-        header.push(width as u8);
-        header.push(flags);
-        header.extend_from_slice(&self.continued.to_le_bytes());
-        for (_, bitmap) in bitmaps.iter().filter(|(_, bitmap)| *bitmap != 0) {
-            header.extend_from_slice(&bitmap.to_le_bytes());
-        }
-        for start in &self.block_starts {
-            header.extend_from_slice(&start.to_le_bytes()[..width]);
-        }
-        self.blocks.write_all(&header)?;
-        self.blocks.write_all(&self.block)?;
-        self.blocks_len += (header.len() + self.block.len()) as u64;
-        self.block.clear();
-        self.block_starts.clear();
-        self.block_slots = 0;
-        self.continued = 0;
-        self.centroids = 0;
-        self.ways = 0;
-        self.relations = 0;
-        self.disputed = 0;
         Ok(())
     }
 
     pub fn finish(mut self, pack: &mut container::Writer) -> Result<()> {
-        self.flush_block()?;
+        self.block.flush(&mut self.blocks)?;
         self.blocks.flush()?;
-        self.block_offsets.flush()?;
         self.strings.bytes.flush()?;
         self.strings.ends.flush()?;
 
-        let version = if self.has_gers_aliases {
-            GERS_ALIAS_RECORDS_VERSION
-        } else if self
-            .datasets
-            .iter()
-            .any(|name| name.starts_with(crate::licences::OVERTURE_PREFIX))
-        {
-            OVERTURE_RECORDS_VERSION
-        } else {
-            RECORDS_VERSION
-        };
-        pack.begin(SECTION_INDEX, version)?;
-        pack.write_all(&self.record_count.to_le_bytes())?;
-        std::io::copy(&mut File::open(self.block_offsets.get_ref().path())?, pack)?;
-        pack.write_all(&self.blocks_len.to_le_bytes())?;
-        pack.end()?;
-
-        pack.add_file(SECTION_BLOCKS, version, self.blocks.get_ref().path())?;
+        let ids = self.write_strings(pack)?;
 
         let mut datasets = Vec::new();
         let mut parcels = Vec::with_capacity(self.datasets.len());
@@ -1064,35 +1079,408 @@ impl Writer {
                 put_opt_str(&mut datasets, licence.attribution.as_deref());
             }
         }
-        pack.add(SECTION_DATASETS, version, &datasets)?;
+        pack.add(SECTION_DATASETS, RECORDS_VERSION, &datasets)?;
         if parcels.contains(&1) {
             pack.add(SECTION_PARCEL_DATASETS, PARCEL_DATASETS_VERSION, &parcels)?;
         }
 
-        let strings = &self.strings;
-        pack.begin(SECTION_STRINGS, version)?;
-        pack.write_all(&(strings.segments.len() as u64).to_le_bytes())?;
-        for (first_record, first_string) in &strings.segments {
-            pack.write_all(&first_record.to_le_bytes())?;
-            pack.write_all(&first_string.to_le_bytes())?;
+        self.write_blocks(pack, ids)
+    }
+
+    fn sorter_share(&self) -> usize {
+        self.budget.limit().min(MAX_DERIVED_BUDGET_BYTES)
+    }
+
+    fn write_strings(
+        &self,
+        pack: &mut container::Writer,
+    ) -> Result<crate::extsort::Sorted<(u64, u64)>> {
+        let mut sorter = ExternalSorter::<Interned>::new(
+            &self.scratch,
+            STRING_SORT_LABEL,
+            &self.budget,
+            self.sorter_share(),
+        );
+        let mut text =
+            BufReader::with_capacity(1 << 20, File::open(self.strings.bytes.get_ref().path())?);
+        let mut ends =
+            BufReader::with_capacity(1 << 20, File::open(self.strings.ends.get_ref().path())?);
+        let mut start = 0u64;
+        for index in 0..self.strings.count {
+            let mut end = [0; 8];
+            ends.read_exact(&mut end)?;
+            let end = u64::from_le_bytes(end);
+            let len = end
+                .checked_sub(start)
+                .and_then(|len| usize::try_from(len).ok())
+                .ok_or_else(|| Error::Inconsistent("record string offsets go back".into()))?;
+            let mut bytes = vec![0; len];
+            text.read_exact(&mut bytes)?;
+            sorter.push(Interned { text: bytes, index })?;
+            start = end;
         }
-        pack.write_all(&strings.count.to_le_bytes())?;
-        std::io::copy(&mut File::open(strings.ends.get_ref().path())?, pack)?;
-        std::io::copy(&mut File::open(strings.bytes.get_ref().path())?, pack)?;
+
+        let mut unique = Spool::<Interned>::create(&self.scratch, UNIQUE_STRINGS_LABEL)?;
+        let mut ids = ExternalSorter::<(u64, u64)>::new(
+            &self.scratch,
+            STRING_IDS_LABEL,
+            &self.budget,
+            self.sorter_share(),
+        );
+        let mut sampler = strings::Sampler::new(self.strings.count);
+        let mut previous: Option<Vec<u8>> = None;
+        let mut unique_count = 0u64;
+        for item in sorter.finish()? {
+            let item = item?;
+            if previous.as_deref() != Some(item.text.as_slice()) {
+                sampler.push(&item.text);
+                unique.write(&Interned {
+                    text: item.text.clone(),
+                    index: unique_count,
+                })?;
+                unique_count += 1;
+                previous = Some(item.text);
+            }
+            ids.push((item.index, unique_count - 1))?;
+        }
+        if u32::try_from(unique_count).is_err() {
+            return Err(Error::Inconsistent(
+                "the Pack holds more strings than a record can name".into(),
+            ));
+        }
+
+        let compressor = sampler.train();
+        pack.begin(SECTION_STRINGS, RECORDS_VERSION)?;
+        pack.write_all(&strings::header(&compressor, unique_count))?;
+        let directory = BufWriter::new(ScratchFile::create(
+            &self.scratch,
+            LABEL,
+            "records-string-directory.bin",
+        )?);
+        let mut encoder = strings::Encoder::new(compressor, BufWriter::new(&mut *pack), directory);
+        for item in unique.into_reader()? {
+            encoder.push(&item?.text)?;
+        }
+        let (mut data, mut directory, count) = encoder.finish()?;
+        data.flush()?;
+        drop(data);
+        directory.flush()?;
+        if count != unique_count {
+            return Err(Error::Inconsistent("the string table lost a string".into()));
+        }
+        std::io::copy(&mut File::open(directory.get_ref().path())?, pack)?;
+        pack.end()?;
+        ids.finish()
+    }
+
+    fn write_blocks(
+        &self,
+        pack: &mut container::Writer,
+        ids: crate::extsort::Sorted<(u64, u64)>,
+    ) -> Result<()> {
+        let mut input =
+            BufReader::with_capacity(1 << 20, File::open(self.blocks.get_ref().path())?);
+        let mut offsets = BufWriter::new(ScratchFile::create(
+            &self.scratch,
+            LABEL,
+            "records-block-offsets.bin",
+        )?);
+        let block_count = self.record_count.div_ceil(BLOCK_RECORDS);
+        let mut ids = ids;
+        let mut written = 0u64;
+        let mut block = 0u64;
+        let mut memory = Reservation::empty(&self.budget);
+        pack.begin(SECTION_BLOCKS, RECORDS_VERSION)?;
+        let segments = &self.strings.segments;
+        for (at, &(first_record, first_string)) in segments.iter().enumerate() {
+            let (end_record, end_string) = segments
+                .get(at + 1)
+                .copied()
+                .unwrap_or((self.record_count, self.strings.count));
+            if first_record != block * BLOCK_RECORDS || end_string < first_string {
+                return Err(Error::Inconsistent(
+                    "record string segments do not start on a block".into(),
+                ));
+            }
+            memory.release_all();
+            let len = usize::try_from(end_string - first_string)?;
+            memory.force_grow(len * std::mem::size_of::<u32>());
+            let mut local = Vec::with_capacity(len);
+            for expected in first_string..end_string {
+                let (index, global) = ids.next().ok_or_else(|| {
+                    Error::Inconsistent("a record string has no global id".into())
+                })??;
+                if index != expected {
+                    return Err(Error::Inconsistent(
+                        "record string ids are out of order".into(),
+                    ));
+                }
+                local.push(u32::try_from(global)?);
+            }
+            let end_block = end_record.div_ceil(BLOCK_RECORDS);
+            while block < end_block {
+                let batch_end = (block + TRANSCODE_BATCH).min(end_block);
+                let payloads = (block..batch_end)
+                    .map(|_| read_payload(&mut input))
+                    .collect::<Result<Vec<_>>>()?;
+                let encoded = payloads
+                    .par_iter()
+                    .map(|payload| transcode(payload, &local))
+                    .collect::<Result<Vec<_>>>()?;
+                for bytes in encoded {
+                    offsets.write_all(&written.to_le_bytes())?;
+                    pack.write_all(&bytes)?;
+                    written += bytes.len() as u64;
+                }
+                block = batch_end;
+            }
+        }
+        if block != block_count || ids.next().is_some() {
+            return Err(Error::Inconsistent(
+                "record blocks do not match their string segments".into(),
+            ));
+        }
+        pack.end()?;
+        offsets.flush()?;
+
+        pack.begin(SECTION_INDEX, RECORDS_VERSION)?;
+        pack.write_all(&self.record_count.to_le_bytes())?;
+        std::io::copy(&mut File::open(offsets.get_ref().path())?, pack)?;
+        pack.write_all(&written.to_le_bytes())?;
         pack.end()
     }
+}
+
+fn read_payload(input: &mut impl Read) -> Result<Vec<u8>> {
+    let mut len = [0; 8];
+    input.read_exact(&mut len)?;
+    let mut payload = vec![0; usize::try_from(u64::from_le_bytes(len))?];
+    input.read_exact(&mut payload)?;
+    Ok(payload)
+}
+
+fn put_line(out: &mut Vec<u8>, point: (i32, i32), parts: &[Vec<(i32, i32)>]) {
+    put_u64(out, parts.len() as u64);
+    for part in parts {
+        put_u64(out, part.len() as u64);
+    }
+    let mut bits = BitWriter::new(out);
+    let mut previous = point;
+    let (mut xs, mut ys) = (Vec::new(), Vec::new());
+    for part in parts {
+        xs.clear();
+        ys.clear();
+        for &position in part {
+            xs.push(zigzag(i64::from(position.0) - i64::from(previous.0)));
+            ys.push(zigzag(i64::from(position.1) - i64::from(previous.1)));
+            previous = position;
+        }
+        put_rice_run(&mut bits, &xs);
+        put_rice_run(&mut bits, &ys);
+    }
+    bits.finish();
+}
+
+fn ref_width(palette_len: u64) -> u32 {
+    bit_width(palette_len.saturating_sub(1))
+}
+
+fn transcode(payload: &[u8], local: &[u32]) -> Result<Vec<u8>> {
+    let corrupt = || Error::Inconsistent("a spilled record block is corrupt".into());
+    let input = &mut &payload[..];
+    let coordinate = |input: &mut &[u8]| i32::try_from(get_i64(input)?).map_err(|_| corrupt());
+    let base = (coordinate(input)?, coordinate(input)?);
+    let slots = get_u64(input)?;
+    let [continued, centroids, ways, relations, disputed] = [
+        get_u64(input)?,
+        get_u64(input)?,
+        get_u64(input)?,
+        get_u64(input)?,
+        get_u64(input)?,
+    ];
+    let first_context = get_u64(input)?;
+    let first_source = get_u64(input)?;
+    let global = |id: u64| -> Result<u32> {
+        usize::try_from(id)
+            .ok()
+            .and_then(|id| local.get(id))
+            .copied()
+            .ok_or_else(|| {
+                Error::Inconsistent("a record names a string outside its segment".into())
+            })
+    };
+    let plain_count = get_u64(input)?;
+    if slots == 0
+        || slots > BLOCK_RECORDS
+        || plain_count + u64::from(continued.count_ones()) != slots
+    {
+        return Err(corrupt());
+    }
+    let mut palette = Vec::new();
+    let mut plain = Vec::new();
+    for _ in 0..plain_count {
+        let body = get_bytes(input)?;
+        let refs = (0..get_u64(input)?)
+            .map(|_| global(get_u64(input)?))
+            .collect::<Result<Vec<_>>>()?;
+        palette.extend_from_slice(&refs);
+        plain.push((body, refs));
+    }
+    let continuation_count = get_u64(input)?;
+    if continuation_count != u64::from(continued.count_ones()) {
+        return Err(corrupt());
+    }
+    let mut continuations = Vec::new();
+    for _ in 0..continuation_count {
+        let dx = get_u64(input)?;
+        let dy = get_u64(input)?;
+        let object = get_u64(input)?;
+        let mut code = get_u64(input)?;
+        let unit = (code & NUMBER_UNIT != 0)
+            .then(|| global(get_u64(input)?))
+            .transpose()?;
+        if code & NUMBER_TEXT != 0 {
+            let text = global(code >> NUMBER_SHIFT)?;
+            palette.push(text);
+            code = u64::from(text) << NUMBER_SHIFT | (code & (NUMBER_TEXT | NUMBER_UNIT));
+        }
+        palette.extend(unit);
+        continuations.push((dx, dy, object, code, unit));
+    }
+    if !input.is_empty() {
+        return Err(corrupt());
+    }
+    palette.sort_unstable();
+    palette.dedup();
+    let width = ref_width(palette.len() as u64);
+    let index = |id: u32| -> Result<u64> {
+        palette
+            .binary_search(&id)
+            .map(|index| index as u64)
+            .map_err(|_| corrupt())
+    };
+
+    let mut bodies = Vec::new();
+    let mut starts = Vec::with_capacity(plain.len());
+    for (body, refs) in &plain {
+        starts.push(bodies.len() as u64);
+        bodies.extend_from_slice(body);
+        let total = refs.len() as u64 * u64::from(width);
+        let mut packed = BitWriter::new(&mut bodies);
+        packed.put(0, ((8 - total % 8) % 8) as u32);
+        for id in refs.iter().rev() {
+            packed.put(index(*id)?, width);
+        }
+        packed.finish();
+    }
+
+    let bitmaps = [
+        (BLOCK_CENTROIDS, centroids),
+        (BLOCK_WAYS, ways),
+        (BLOCK_RELATIONS, relations),
+        (BLOCK_DISPUTED, disputed),
+    ];
+    let flags = bitmaps
+        .iter()
+        .filter(|(_, bitmap)| *bitmap != 0)
+        .fold(0, |flags, (flag, _)| flags | flag);
+    let mut out = Vec::with_capacity(bodies.len() + 64);
+    out.extend_from_slice(&base.0.to_le_bytes());
+    out.extend_from_slice(&base.1.to_le_bytes());
+    out.push(flags);
+    out.extend_from_slice(&continued.to_le_bytes());
+    for (_, bitmap) in bitmaps.iter().filter(|(_, bitmap)| *bitmap != 0) {
+        out.extend_from_slice(&bitmap.to_le_bytes());
+    }
+    put_u64(&mut out, bodies.len() as u64);
+    put_u64(&mut out, first_context);
+    put_u64(&mut out, first_source);
+    let start_width = bit_width(bodies.len() as u64);
+    let mut packed = BitWriter::new(&mut out);
+    for start in starts.iter().skip(1) {
+        packed.put(*start, start_width);
+    }
+    packed.finish();
+    put_palette(&mut out, &palette);
+
+    if !continuations.is_empty() {
+        let mut columns: [Vec<u64>; 4] = Default::default();
+        for (dx, dy, object, code, unit) in &continuations {
+            let number = if code & NUMBER_TEXT != 0 {
+                let text = u32::try_from(code >> NUMBER_SHIFT).map_err(|_| corrupt())?;
+                index(text)? << NUMBER_SHIFT | (code & (NUMBER_TEXT | NUMBER_UNIT))
+            } else {
+                *code
+            };
+            debug_assert_eq!(number & NUMBER_UNIT != 0, unit.is_some());
+            columns[0].push(*dx);
+            columns[1].push(*dy);
+            columns[2].push(number);
+            columns[3].push(*object);
+        }
+        let codes = columns.each_ref().map(|column| Code::choose(column));
+        let mut packed = BitWriter::new(&mut out);
+        for (code, column) in codes.iter().zip(&columns) {
+            code.write(&mut packed);
+            let length = code.cost(column);
+            if length >= 1 << COLUMN_LENGTH_BITS {
+                return Err(corrupt());
+            }
+            packed.put(length, COLUMN_LENGTH_BITS);
+        }
+        for (code, column) in codes.iter().zip(&columns) {
+            for value in column {
+                code.put(&mut packed, *value);
+            }
+        }
+        for (_, _, _, _, unit) in &continuations {
+            if let Some(unit) = unit {
+                packed.put(index(*unit)?, width);
+            }
+        }
+        packed.finish();
+    }
+    out.extend_from_slice(&bodies);
+    Ok(out)
+}
+
+fn put_palette(out: &mut Vec<u8>, ids: &[u32]) {
+    put_u64(out, ids.len() as u64);
+    let Some(&max) = ids.last() else {
+        return;
+    };
+    let max = u64::from(max);
+    let low_width = bit_width((max + 1) / ids.len() as u64).saturating_sub(1);
+    out.push(low_width as u8);
+    let high_zeros = max >> low_width;
+    put_u64(out, high_zeros);
+    let mut bits = BitWriter::new(out);
+    for id in ids {
+        bits.put_low(u64::from(*id), low_width);
+    }
+    bits.finish();
+    let mut bits = BitWriter::new(out);
+    let mut previous = 0;
+    for id in ids {
+        let high = u64::from(*id) >> low_width;
+        let mut zeros = high - previous;
+        while zeros > 0 {
+            let take = zeros.min(u64::from(u64::BITS));
+            bits.put(0, take as u32);
+            zeros -= take;
+        }
+        bits.put(1, 1);
+        previous = high;
+    }
+    bits.finish();
 }
 
 #[derive(Debug, Clone)]
 pub struct Reader {
     record_count: u64,
-    index: Bytes,
-    blocks: Bytes,
-    strings: Bytes,
-    segment_count: u64,
-    string_count: u64,
-    ends_start: usize,
-    text_start: usize,
+    index: container::Bytes,
+    blocks: container::Bytes,
+    strings: strings::Table,
     datasets: Arc<Vec<String>>,
     licences: Arc<Vec<Option<Licence>>>,
     parcels: Arc<Vec<bool>>,
@@ -1100,23 +1488,11 @@ pub struct Reader {
 
 impl Reader {
     pub fn open(container: &Container) -> Result<Self> {
-        let version = match container
-            .sections()
-            .get(SECTION_BLOCKS)
-            .map(|section| section.version)
-        {
-            Some(
-                version @ (PREVIOUS_RECORDS_VERSION
-                | OVERTURE_RECORDS_VERSION
-                | GERS_ALIAS_RECORDS_VERSION),
-            ) => version,
-            _ => RECORDS_VERSION,
-        };
-        let index = container.section(SECTION_INDEX, version)?;
-        let blocks = container.section(SECTION_BLOCKS, version)?;
-        let strings = container.section(SECTION_STRINGS, version)?;
+        let index = container.section(SECTION_INDEX, RECORDS_VERSION)?;
+        let blocks = container.section(SECTION_BLOCKS, RECORDS_VERSION)?;
+        let strings = strings::Table::open(container.section(SECTION_STRINGS, RECORDS_VERSION)?)?;
         let datasets = {
-            let bytes = container.section(SECTION_DATASETS, version)?;
+            let bytes = container.section(SECTION_DATASETS, RECORDS_VERSION)?;
             let mut input = bytes.as_slice();
             let count = get_u64(&mut input)?;
             if count > input.len() as u64 {
@@ -1152,7 +1528,11 @@ impl Reader {
         let record_count =
             read_u64_le(&index, 0).ok_or(Error::Decode("records index is truncated"))?;
         let block_count = record_count.div_ceil(BLOCK_RECORDS);
-        if index.len() as u64 != 8 + (block_count + 1) * 8 {
+        let expected = block_count
+            .checked_add(1)
+            .and_then(|entries| entries.checked_mul(8))
+            .and_then(|bytes| bytes.checked_add(8));
+        if Some(index.len() as u64) != expected {
             return Err(Error::Inconsistent(
                 "records index does not match its record count".into(),
             ));
@@ -1162,52 +1542,11 @@ impl Reader {
                 "records index does not match the blocks section".into(),
             ));
         }
-        let truncated = || Error::Decode("string table is truncated");
-        let segment_count = read_u64_le(&strings, 0).ok_or_else(truncated)?;
-        let count_at = usize::try_from(8 + segment_count * 16)?;
-        let mut previous: Option<(u64, u64)> = None;
-        for segment in 0..segment_count {
-            let at = (8 + segment * 16) as usize;
-            let first_record = read_u64_le(&strings, at).ok_or_else(truncated)?;
-            let first_string = read_u64_le(&strings, at + 8).ok_or_else(truncated)?;
-            let ordered = match previous {
-                None => first_record == 0,
-                Some((record, string)) => first_record > record && first_string >= string,
-            };
-            if !ordered || first_record >= record_count {
-                return Err(Error::Inconsistent(
-                    "string table segments do not match the records".into(),
-                ));
-            }
-            previous = Some((first_record, first_string));
-        }
-        if (segment_count == 0) != (record_count == 0) {
-            return Err(Error::Inconsistent(
-                "string table segments do not match the records".into(),
-            ));
-        }
-        let string_count = read_u64_le(&strings, count_at).ok_or_else(truncated)?;
-        let ends_start = count_at + 8;
-        let text_start = ends_start + usize::try_from(string_count * 8)?;
-        let text_len = if string_count == 0 {
-            0
-        } else {
-            read_u64_le(&strings, text_start - 8).ok_or_else(truncated)?
-        };
-        if strings.len() as u64 != text_start as u64 + text_len {
-            return Err(Error::Inconsistent(
-                "string table does not match its offsets".into(),
-            ));
-        }
         Ok(Self {
             record_count,
             index,
             blocks,
             strings,
-            segment_count,
-            string_count,
-            ends_start,
-            text_start,
             datasets: Arc::new(datasets),
             licences: Arc::new(licences),
             parcels: Arc::new(parcels),
@@ -1219,13 +1558,16 @@ impl Reader {
     }
 
     pub fn header(&self, id: RecordId) -> Result<Header> {
-        Ok(self.body(id)?.header)
+        Ok(self.entry(id, false)?.header)
     }
 
     pub fn record(&self, id: RecordId) -> Result<Record> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
-        let geometry = |fields: &mut &[u8]| self.geometry(&header, fields);
+        let Entry {
+            header,
+            mut fields,
+            continued,
+        } = self.body(id)?;
+        let fields = &mut fields;
         let location_precision = if header.centroid {
             LocationPrecision::Centroid
         } else {
@@ -1233,33 +1575,38 @@ impl Reader {
         };
         Ok(match header.layer {
             Layer::Address => {
-                let (mut address, flagged) = self.entry_address(&entry, &mut fields)?;
-                let street_postcodes = self.string_list(header.strings, &mut fields)?;
-                let (building, access) =
-                    self.entry_details(&entry, flagged, &mut fields, &mut address)?;
+                let (mut address, flagged) = self.entry_address(continued.as_ref(), fields)?;
+                let street_postcodes = self.string_list(fields)?;
+                let (building, access) = self.entry_details(
+                    &header,
+                    continued.is_some(),
+                    flagged,
+                    fields,
+                    &mut address,
+                )?;
                 Record::Address(AddressRecord {
                     building,
                     address,
                     street_postcodes,
                     access,
-                    geometry: geometry(&mut fields)?,
+                    geometry: self.geometry(&header, fields)?,
                     location_precision,
                     source: header.provenance(&self.datasets)?,
                     disputed: header.disputed,
                 })
             }
             Layer::Poi => {
-                let poi = self.poi_fields(&header, &mut fields)?;
+                let poi = self.poi_fields(&header, fields)?;
                 let mut source = header.provenance(&self.datasets)?;
                 if let Some(gers) = header.gers {
-                    source.set_gers(self.string(header.strings, gers)?.to_owned());
+                    source.set_gers(self.strings.get(gers)?);
                 }
                 Record::Poi(PoiRecord {
-                    name: poi.name.to_string(),
+                    name: poi.name,
                     alt_names: poi.alt_names,
-                    category: poi.category.to_string(),
+                    category: poi.category,
                     address: poi.address,
-                    geometry: geometry(&mut fields)?,
+                    geometry: self.geometry(&header, fields)?,
                     location_precision,
                     source,
                     prominence: poi.prominence,
@@ -1272,49 +1619,51 @@ impl Reader {
             }
             Layer::Interpolation => {
                 let (address, interpolation, anchor_node_ids) =
-                    self.interpolation_fields(header.strings, &mut fields)?;
+                    self.interpolation_fields(fields)?;
                 Record::Interpolation(InterpolationRecord {
                     address,
                     interpolation,
                     anchor_node_ids,
-                    geometry: geometry(&mut fields)?,
+                    geometry: self.geometry(&header, fields)?,
                     representative_point: [header.lon(), header.lat()],
                     source: header.provenance(&self.datasets)?,
                 })
             }
             Layer::Street => Record::Street(StreetRecord {
-                name: self.string_field(header.strings, &mut fields)?.to_string(),
-                alt_names: self.string_list(header.strings, &mut fields)?,
+                name: self.string_field(fields)?,
+                alt_names: self.string_list(fields)?,
                 locality: {
-                    let [locality] = self.optional_strings(header.strings, &mut fields)?;
+                    let [locality] = self.optional_strings(fields)?;
                     locality
                 },
-                road_class: road_class_field(&mut fields)?,
-                other_ways: other_ways_field(&mut fields, header.object()?.1)?,
-                geometry: geometry(&mut fields)?,
+                road_class: road_class_field(&mut fields.bytes)?,
+                other_ways: other_ways_field(&mut fields.bytes, header.object()?.1)?,
+                geometry: self.geometry(&header, fields)?,
                 representative_point: [header.lon(), header.lat()],
                 source: header.provenance(&self.datasets)?,
             }),
             Layer::Postcode => Record::Postcode(PostcodeRecord {
-                postcode: self.string_field(header.strings, &mut fields)?.to_string(),
-                country: country_field(&mut fields)?,
-                geometry: geometry(&mut fields)?,
+                postcode: self.string_field(fields)?,
+                country: country_field(&mut fields.bytes)?,
+                geometry: self.geometry(&header, fields)?,
                 source: DerivedSourceProvenance::osm_address_records(header.source_value),
             }),
             layer => {
-                let place_layer = layer.place_layer().expect("remaining layers are places");
+                let place_layer = layer
+                    .place_layer()
+                    .ok_or(Error::Decode("record has an unknown layer code"))?;
                 Record::Place(
                     place_layer,
                     PlaceRecord {
-                        name: self.string_field(header.strings, &mut fields)?.to_string(),
-                        place_type: self.string_field(header.strings, &mut fields)?.to_string(),
-                        alt_names: self.string_list(header.strings, &mut fields)?,
+                        name: self.string_field(fields)?,
+                        place_type: self.string_field(fields)?,
+                        alt_names: self.string_list(fields)?,
                         prominence: Prominence::from_byte(
-                            get_u8(&mut fields)?,
-                            get_u8(&mut fields)?,
+                            get_u8(&mut fields.bytes)?,
+                            get_u8(&mut fields.bytes)?,
                         ),
-                        wikidata: item_field(&mut fields)?,
-                        geometry: geometry(&mut fields)?,
+                        wikidata: item_field(&mut fields.bytes)?,
+                        geometry: self.geometry(&header, fields)?,
                         source: header.provenance(&self.datasets)?,
                     },
                 )
@@ -1355,8 +1704,12 @@ impl Reader {
     }
 
     pub fn summary(&self, id: RecordId) -> Result<Summary> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
+        let Entry {
+            header,
+            mut fields,
+            continued,
+        } = self.body(id)?;
+        let fields = &mut fields;
         let source = header.source(&self.datasets)?;
         let mut category = None;
         let mut road_class = None;
@@ -1371,10 +1724,15 @@ impl Reader {
         let mut street_postcode = None;
         let (record_id, name, label) = match header.layer {
             Layer::Address => {
-                let (mut address, flagged) = self.entry_address(&entry, &mut fields)?;
-                street_postcode = agreed_postcode(&self.string_list(header.strings, &mut fields)?);
-                (building, access) =
-                    self.entry_details(&entry, flagged, &mut fields, &mut address)?;
+                let (mut address, flagged) = self.entry_address(continued.as_ref(), fields)?;
+                street_postcode = agreed_postcode(&self.string_list(fields)?);
+                (building, access) = self.entry_details(
+                    &header,
+                    continued.is_some(),
+                    flagged,
+                    fields,
+                    &mut address,
+                )?;
                 stated = Address::from(&address);
                 (
                     header.record_id(&self.datasets)?,
@@ -1383,7 +1741,7 @@ impl Reader {
                 )
             }
             Layer::Poi => {
-                let poi = self.poi_fields(&header, &mut fields)?;
+                let poi = self.poi_fields(&header, fields)?;
                 brand.clone_from(&poi.brand);
                 if let Some(details) = poi.details {
                     (contact, opening_hours) = (details.contact, details.opening_hours);
@@ -1391,24 +1749,21 @@ impl Reader {
                     extent = details.extent;
                     access = details.access;
                 }
-                category = Some(poi.category.to_string());
+                category = Some(poi.category.clone());
                 if let Some(address) = &poi.address {
                     stated = Address::from(address);
                 }
                 (
                     match header.gers {
-                        Some(gers) => {
-                            format!("overture:places:{}", self.string(header.strings, gers)?)
-                        }
+                        Some(gers) => format!("overture:places:{}", self.strings.get(gers)?),
                         None => header.record_id(&self.datasets)?,
                     },
-                    poi.name.to_string(),
-                    crate::labels::poi_label(poi.name, poi.address.as_ref(), None),
+                    poi.name.clone(),
+                    crate::labels::poi_label(&poi.name, poi.address.as_ref(), None),
                 )
             }
             Layer::Interpolation => {
-                let (address, range, anchors) =
-                    self.interpolation_fields(header.strings, &mut fields)?;
+                let (address, range, anchors) = self.interpolation_fields(fields)?;
                 let (_, way_id) = header.object()?;
                 let name = crate::labels::interpolation_name(&address);
                 stated = Address::from(&address);
@@ -1420,13 +1775,13 @@ impl Reader {
             }
             Layer::Street => {
                 let (object_type, object_id) = header.object()?;
-                let name = self.string_field(header.strings, &mut fields)?.to_string();
-                self.string_list(header.strings, &mut fields)?;
-                let [locality] = self.optional_strings(header.strings, &mut fields)?;
-                road_class = Some(road_class_field(&mut fields)?);
-                other_ways_field(&mut fields, object_id)?;
+                let name = self.string_field(fields)?;
+                skip_list(fields)?;
+                let [locality] = self.optional_strings(fields)?;
+                road_class = Some(road_class_field(&mut fields.bytes)?);
+                other_ways_field(&mut fields.bytes, object_id)?;
                 if header.line {
-                    let parts = self.line_points(&header, &mut fields)?;
+                    let parts = line_points(&header, fields)?;
                     extent = narrowest_box(
                         parts
                             .iter()
@@ -1440,22 +1795,25 @@ impl Reader {
                 )
             }
             Layer::Postcode => {
-                let postcode = self.string_field(header.strings, &mut fields)?;
-                stated = Address::postcode(postcode);
+                let postcode = self.string_field(fields)?;
+                stated = Address::postcode(&postcode);
                 (
-                    crate::labels::derived_postcode_id(country_field(&mut fields)?, postcode),
-                    postcode.to_string(),
-                    postcode.to_string(),
+                    crate::labels::derived_postcode_id(
+                        country_field(&mut fields.bytes)?,
+                        &postcode,
+                    ),
+                    postcode.clone(),
+                    postcode,
                 )
             }
             _ => {
-                let name = self.string_field(header.strings, &mut fields)?;
-                let place_type = self.string_field(header.strings, &mut fields)?;
+                let name = self.string_field(fields)?;
+                let place_type = self.string_field(fields)?;
                 let (object_type, object_id) = header.object()?;
                 (
-                    crate::labels::place_record_id(object_type, object_id, place_type),
-                    name.to_string(),
-                    name.to_string(),
+                    crate::labels::place_record_id(object_type, object_id, &place_type),
+                    name.clone(),
+                    name,
                 )
             }
         };
@@ -1482,115 +1840,105 @@ impl Reader {
     }
 
     pub fn postcode(&self, id: RecordId) -> Result<Option<String>> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
+        let fields = &mut fields;
         Ok(match header.layer {
-            Layer::Address => {
-                self.address_components(header.strings, &mut fields)?
-                    .postcode
-            }
+            Layer::Address => self.address_fields(fields)?.0.postcode,
             Layer::Poi => self
-                .poi_fields(&header, &mut fields)?
+                .poi_fields(&header, fields)?
                 .address
                 .and_then(|address| address.postcode),
-            Layer::Interpolation => {
-                self.interpolation_fields(header.strings, &mut fields)?
-                    .0
-                    .postcode
-            }
-            Layer::Postcode => Some(self.string_field(header.strings, &mut fields)?.to_string()),
+            Layer::Interpolation => self.interpolation_fields(fields)?.0.postcode,
+            Layer::Postcode => Some(self.string_field(fields)?),
             _ => None,
         })
     }
 
     pub fn prominence(&self, id: RecordId) -> Result<Option<Prominence>> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
         match header.layer {
             Layer::Poi => Ok(Some(self.poi_fields(&header, &mut fields)?.prominence)),
-            layer if layer.place_layer().is_some() => {
-                Ok(Some(self.place_prominence(header.strings, &mut fields)?))
-            }
+            layer if layer.place_layer().is_some() => Ok(Some(place_prominence(&mut fields)?)),
             _ => Ok(None),
         }
     }
 
     pub fn wikidata(&self, id: RecordId) -> Result<Option<u32>> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
         match header.layer {
             Layer::Poi => Ok(self.poi_fields(&header, &mut fields)?.wikidata),
             layer if layer.place_layer().is_some() => {
-                self.place_prominence(header.strings, &mut fields)?;
-                item_field(&mut fields)
+                place_prominence(&mut fields)?;
+                item_field(&mut fields.bytes)
             }
             _ => Ok(None),
         }
     }
 
-    fn place_prominence(&self, strings: StringSegment, fields: &mut &[u8]) -> Result<Prominence> {
-        get_u32(fields)?;
-        get_u32(fields)?;
-        self.string_list(strings, fields)?;
-        Ok(Prominence::from_byte(get_u8(fields)?, get_u8(fields)?))
-    }
-
     pub fn poi_category_is(&self, id: RecordId, accept: impl Fn(&str) -> bool) -> Result<bool> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
         if header.layer != Layer::Poi {
             return Ok(false);
         }
-        self.string_field(header.strings, &mut fields)?;
-        Ok(accept(self.string_field(header.strings, &mut fields)?))
+        fields.skip_ref()?;
+        Ok(accept(&self.string_field(&mut fields)?))
     }
 
     pub fn place_type(&self, id: RecordId) -> Result<Option<String>> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
         if header.layer.place_layer().is_none() {
             return Ok(None);
         }
-        self.string_field(header.strings, &mut fields)?;
-        Ok(Some(
-            self.string_field(header.strings, &mut fields)?.to_string(),
-        ))
+        fields.skip_ref()?;
+        Ok(Some(self.string_field(&mut fields)?))
     }
 
     pub fn postcodes(&self, id: RecordId) -> Result<Vec<String>> {
-        let entry = self.body(id)?;
-        if entry.header.layer != Layer::Address {
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
+        if header.layer != Layer::Address {
             return Ok(self.postcode(id)?.into_iter().collect());
         }
-        let mut fields = entry.fields;
-        let address = self.address_components(entry.header.strings, &mut fields)?;
+        let address = self.address_fields(&mut fields)?.0;
         match address.postcode {
             Some(postcode) => Ok(vec![postcode]),
-            None => self.string_list(entry.header.strings, &mut fields),
+            None => self.string_list(&mut fields),
         }
     }
 
     pub fn names(&self, id: RecordId) -> Result<Vec<String>> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
-        let strings = header.strings;
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
+        let fields = &mut fields;
         let (name, alt_names) = match header.layer {
             Layer::Address | Layer::Interpolation | Layer::Postcode => return Ok(Vec::new()),
             Layer::Poi => {
-                let poi = self.poi_fields(&header, &mut fields)?;
+                let poi = self.poi_fields(&header, fields)?;
                 (poi.name, poi.alt_names)
             }
             Layer::Street => {
-                let name = self.string_field(strings, &mut fields)?;
-                (name, self.string_list(strings, &mut fields)?)
+                let name = self.string_field(fields)?;
+                (name, self.string_list(fields)?)
             }
             _ => {
-                let name = self.string_field(strings, &mut fields)?;
-                get_u32(&mut fields)?;
-                (name, self.string_list(strings, &mut fields)?)
+                let name = self.string_field(fields)?;
+                fields.skip_ref()?;
+                (name, self.string_list(fields)?)
             }
         };
-        Ok(std::iter::once(name.to_string()).chain(alt_names).collect())
+        Ok(std::iter::once(name).chain(alt_names).collect())
     }
 
     pub fn context_record(&self, id: RecordId) -> Result<Option<ContextRecord>> {
@@ -1612,13 +1960,14 @@ impl Reader {
     /// Line geometry as 1e-7 degree coordinates, `None` for point records.
     /// The lines of a line record, one per part, `None` for a point record.
     pub fn line(&self, id: RecordId) -> Result<Option<Vec<Vec<[i32; 2]>>>> {
-        let entry = self.body(id)?;
-        let (header, mut fields) = (entry.header, entry.fields);
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
         if !header.line {
             return Ok(None);
         }
         self.skip_fields(&header, &mut fields)?;
-        self.line_points(&header, &mut fields).map(Some)
+        line_points(&header, &mut fields).map(Some)
     }
 
     pub fn record_json(&self, id: RecordId) -> Result<Value> {
@@ -1631,79 +1980,43 @@ impl Reader {
         Ok(value)
     }
 
-    fn segment(&self, record_id: RecordId) -> StringSegment {
-        let field = |segment: u64, offset: u64| {
-            read_u64_le(&self.strings, (8 + segment * 16 + offset) as usize)
-                .expect("validated segments")
-        };
-        let (mut low, mut high) = (0, self.segment_count);
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if field(mid, 0) <= record_id {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        let segment = low.saturating_sub(1);
-        StringSegment {
-            first: field(segment, 8),
-            end: if segment + 1 < self.segment_count {
-                field(segment + 1, 8)
-            } else {
-                self.string_count
-            },
-        }
-    }
-
-    fn string(&self, segment: StringSegment, local: u32) -> Result<&str> {
-        let id = segment.first + u64::from(local);
-        if id >= segment.end {
-            return Err(Error::IdOutOfRange {
-                what: "string",
-                id: u64::from(local),
-            });
-        }
-        let end_of = |id: u64| {
-            read_u64_le(&self.strings, self.ends_start + id as usize * 8).expect("validated ends")
-        };
-        let start = if id == 0 { 0 } else { end_of(id - 1) };
-        let bytes = self
-            .strings
-            .get(self.text_start + start as usize..self.text_start + end_of(id) as usize)
-            .ok_or(Error::Decode("string offsets are out of range"))?;
-        std::str::from_utf8(bytes)
-            .map_err(|_| Error::Decode("string table entry is not valid UTF-8"))
-    }
-
     /// Blocks in the store; block `b` holds records `b * 64` up to 64 more.
     pub fn block_count(&self) -> u64 {
         self.record_count.div_ceil(BLOCK_RECORDS)
     }
 
     fn block(&self, block: u64) -> Result<Block<'_>> {
-        let start = read_u64_le(&self.index, (8 + block * 8) as usize).expect("validated index");
-        let end = read_u64_le(&self.index, (16 + block * 8) as usize).expect("validated index");
+        let offset = |entry: u64| {
+            entry
+                .checked_mul(8)
+                .and_then(|at| at.checked_add(8))
+                .and_then(|at| usize::try_from(at).ok())
+                .and_then(|at| read_u64_le(&self.index, at))
+                .and_then(|offset| usize::try_from(offset).ok())
+                .ok_or(Error::Decode("record block is out of range"))
+        };
         let bytes = self
             .blocks
-            .get(start as usize..end as usize)
+            .get(offset(block)?..offset(block + 1)?)
             .ok_or(Error::Decode("record block is out of range"))?;
         let truncated = || Error::Decode("record block is truncated");
-        let count = (self.record_count - block * BLOCK_RECORDS).min(BLOCK_RECORDS) as usize;
-        let header = bytes.get(..BLOCK_HEADER_BYTES).ok_or_else(truncated)?;
-        let width = usize::from(header[8]);
-        if width != 2 && width != 4 {
-            return Err(Error::Decode("record block has an unknown offset width"));
-        }
-        let flags = header[9];
-        let continued = read_u64_le(header, 10).expect("block header");
-        let mut at = BLOCK_HEADER_BYTES;
+        let count = usize::try_from(
+            self.record_count
+                .checked_sub(block * BLOCK_RECORDS)
+                .ok_or(Error::Decode("record block is out of range"))?
+                .min(BLOCK_RECORDS),
+        )?;
+        let (header, mut rest) = bytes
+            .split_at_checked(BLOCK_HEADER_BYTES)
+            .ok_or_else(truncated)?;
+        let flags = header[8];
+        let continued = read_u64_le(header, 9).ok_or_else(truncated)?;
         let mut bitmap = |flag: u8| -> Result<u64> {
             if flags & flag == 0 {
                 return Ok(0);
             }
-            let value = read_u64_le(bytes, at).ok_or_else(truncated)?;
-            at += 8;
+            let value = read_u64_le(rest, 0).ok_or_else(truncated)?;
+            rest = &rest[8..];
             Ok(value)
         };
         let centroids = bitmap(BLOCK_CENTROIDS)?;
@@ -1711,41 +2024,55 @@ impl Reader {
         let relations = bitmap(BLOCK_RELATIONS)?;
         let disputed = bitmap(BLOCK_DISPUTED)?;
         let mask = low_slots(count);
-        if continued & !mask != 0 || continued & 1 != 0 {
+        if continued & !mask != 0 || continued & 1 != 0 || count == 0 {
             return Err(Error::Decode("record block marks a slot it does not have"));
         }
         let plain = count - continued.count_ones() as usize;
-        let bodies_start = at + plain * width;
-        if bytes.len() < bodies_start {
-            return Err(truncated());
-        }
+        let bodies_len = get_u64(&mut rest)?;
+        let first_context = get_u64(&mut rest)?;
+        let first_source = get_u64(&mut rest)?;
+        let start_width = bit_width(bodies_len);
+        let starts_len =
+            usize::try_from(((plain as u64 - 1) * u64::from(start_width)).div_ceil(8))?;
+        let (starts, rest) = rest.split_at_checked(starts_len).ok_or_else(truncated)?;
+        let (mut rest, bodies) = usize::try_from(bodies_len)
+            .ok()
+            .and_then(|len| rest.len().checked_sub(len))
+            .and_then(|at| rest.split_at_checked(at))
+            .ok_or_else(truncated)?;
+        let palette = Palette::read(&mut rest)?;
         Ok(Block {
             first: block * BLOCK_RECORDS,
             base: (
-                i32::from_le_bytes(bytes[0..4].try_into().expect("block header")),
-                i32::from_le_bytes(bytes[4..8].try_into().expect("block header")),
+                i32::from_le_bytes([header[0], header[1], header[2], header[3]]),
+                i32::from_le_bytes([header[4], header[5], header[6], header[7]]),
             ),
-            width,
             count,
+            plain,
             continued,
             centroids,
             ways,
             relations,
             disputed,
-            starts: &bytes[at..bodies_start],
-            bodies: &bytes[bodies_start..],
+            first_context,
+            first_source,
+            start_width,
+            starts,
+            bodies,
+            palette,
+            tail: rest,
         })
     }
 
     pub fn block_ids(&self, block: u64) -> Result<Vec<CatalogueId>> {
         let found = self.block(block)?;
-        let strings = self.segment(found.first);
         let mut ids = Vec::new();
         for slot in 0..found.count {
             if found.is_continued(slot) {
                 continue;
             }
-            let (header, mut fields) = plain_header(found.base, strings, found.plain_body(slot)?)?;
+            let (header, mut fields) = found.plain_header(slot)?;
+            let fields = &mut fields;
             let street = header.layer == Layer::Street;
             let place = header.layer == Layer::Poi || header.layer.place_layer().is_some();
             if !(place || street)
@@ -1763,29 +2090,25 @@ impl Reader {
             };
             ids.push(id(object_type, object_id));
             if header.layer == Layer::Poi {
-                get_u32(&mut fields)?;
-                get_u32(&mut fields)?;
-                for _ in 0..get_u64(&mut fields)? {
-                    get_u32(&mut fields)?;
-                }
-                get_u8(&mut fields)?;
-                get_u8(&mut fields)?;
-                item_field(&mut fields)?;
-                let (osm, gers) = aliases_field(&mut fields)?;
+                fields.skip_ref()?;
+                fields.skip_ref()?;
+                skip_list(fields)?;
+                get_u8(&mut fields.bytes)?;
+                get_u8(&mut fields.bytes)?;
+                item_field(&mut fields.bytes)?;
+                let (osm, gers) = aliases_field(&mut fields.bytes)?;
                 ids.extend(osm.into_iter().map(|(kind, alias)| id(kind, alias)));
                 ids.extend(
                     gers.iter()
                         .map(|alias| id(ObjectType::Row, crate::record::gers_object_id(alias))),
                 );
             } else if street {
-                get_u32(&mut fields)?;
-                for _ in 0..get_u64(&mut fields)? {
-                    get_u32(&mut fields)?;
-                }
-                self.optional_strings::<1>(header.strings, &mut fields)?;
-                road_class_field(&mut fields)?;
+                fields.skip_ref()?;
+                skip_list(fields)?;
+                skip_optional(fields)?;
+                road_class_field(&mut fields.bytes)?;
                 ids.extend(
-                    other_ways_field(&mut fields, object_id)?
+                    other_ways_field(&mut fields.bytes, object_id)?
                         .into_iter()
                         .map(|way| id(ObjectType::Way, way)),
                 );
@@ -1808,12 +2131,11 @@ impl Reader {
         let (block, slot) = self.locate(id)?;
         let (layer, (lon, lat)) = if block.is_continued(slot) {
             let anchor = block.anchor(slot)?;
-            let anchor_body = block.plain_body(anchor)?;
-            let mut point = plain_point(block.base, anchor_body)?;
-            let mut cursor = skip_address_body(anchor_body)?;
-            for _ in anchor + 1..=slot {
-                let continued = read_continuation(&mut cursor)?;
-                point = continued.point(point)?;
+            let mut point = plain_point(block.base, block.plain_body(anchor)?)?;
+            let mut continuations = block.continuations()?;
+            continuations.skip_points(block.continuation_index(anchor))?;
+            for _ in anchor..slot {
+                point = continuations.point(point)?;
             }
             (Layer::Address, point)
         } else {
@@ -1832,20 +2154,19 @@ impl Reader {
         mut visit: impl FnMut(RecordId, Layer, i32, i32, bool) -> Result<()>,
     ) -> Result<()> {
         let block = self.block(block)?;
+        let mut continuations = block.continuations()?;
         let mut previous = block.base;
-        let mut cursor: &[u8] = &[];
         for slot in 0..block.count {
             let (layer, point, line) = if block.is_continued(slot) {
-                let continued = read_continuation(&mut cursor)?;
-                (Layer::Address, continued.point(previous)?, false)
+                (Layer::Address, continuations.point(previous)?, false)
             } else {
                 let body = block.plain_body(slot)?;
                 let tag = *body.first().ok_or(Error::Decode("record body is empty"))?;
-                let layer = layer_of(tag)?;
-                if layer == Layer::Address && block.is_continued(slot + 1) {
-                    cursor = skip_address_body(body)?;
-                }
-                (layer, plain_point(block.base, body)?, tag & TAG_LINE != 0)
+                (
+                    layer_of(tag)?,
+                    plain_point(block.base, body)?,
+                    tag & TAG_LINE != 0,
+                )
             };
             previous = point;
             visit(block.first + slot as u64, layer, point.0, point.1, line)?;
@@ -1864,46 +2185,46 @@ impl Reader {
         let mut number = String::new();
         while id < end {
             let (block, start) = self.locate(id)?;
-            let strings = self.segment(id);
             let stop = (end - block.first).min(block.count as u64) as usize;
             let begin = if block.is_continued(start) {
                 block.anchor(start)?
             } else {
                 start
             };
+            let mut continuations = block.continuations()?;
+            continuations.skip(block.continuation_index(begin))?;
             let mut plain = 0;
-            let mut cursor: &[u8] = &[];
             for slot in begin..stop {
                 let unit;
                 if block.is_continued(slot) {
-                    let continued = read_continuation(&mut cursor)?;
-                    unit = continued.unit;
+                    let (continued, continued_unit) = continuations.number(plain)?;
+                    unit = continued_unit;
                     number.clear();
-                    match continued.number(plain)? {
-                        ContinuedNumber::Text(id) => number.push_str(self.string(strings, id)?),
+                    match continued {
+                        ContinuedNumber::Text(index) => {
+                            number.push_str(&self.resolve(&block.palette, index)?);
+                        }
                         ContinuedNumber::Plain(value) => {
                             plain = value;
                             number.push_str(&value.to_string());
                         }
                     }
                 } else {
-                    let body = block.plain_body(slot)?;
-                    let (header, mut fields) = plain_header(block.base, strings, body)?;
+                    let (header, mut fields) = block.plain_header(slot)?;
                     if header.layer != Layer::Address {
                         continue;
                     }
-                    let text = self.string_field(strings, &mut fields)?;
-                    plain = plain_number(text).unwrap_or(0);
+                    let text = self.string_field(&mut fields)?;
+                    plain = plain_number(&text).unwrap_or(0);
                     number.clear();
-                    number.push_str(text);
-                    unit = unit_id(&mut fields)?;
-                    if block.is_continued(slot + 1) {
-                        cursor = skip_address_body(body)?;
-                    }
+                    number.push_str(&text);
+                    unit = unit_ref(&mut fields)?;
                 }
                 if slot >= start {
-                    let unit = unit.map(|id| self.string(strings, id)).transpose()?;
-                    visit(block.first + slot as u64, &number, unit)?;
+                    let unit = unit
+                        .map(|index| self.resolve(&block.palette, index))
+                        .transpose()?;
+                    visit(block.first + slot as u64, &number, unit.as_deref())?;
                 }
             }
             id = block.first + stop as u64;
@@ -1912,11 +2233,14 @@ impl Reader {
     }
 
     fn body(&self, id: RecordId) -> Result<Entry<'_>> {
+        self.entry(id, true)
+    }
+
+    fn entry(&self, id: RecordId, numbers: bool) -> Result<Entry<'_>> {
         let (block, slot) = self.locate(id)?;
-        let strings = self.segment(id);
         let disputed = block.disputed & 1 << slot != 0;
         if !block.is_continued(slot) {
-            let (mut header, fields) = plain_header(block.base, strings, block.plain_body(slot)?)?;
+            let (mut header, fields) = block.plain_header(slot)?;
             header.disputed = disputed;
             return Ok(Entry {
                 header,
@@ -1926,8 +2250,7 @@ impl Reader {
         }
 
         let anchor = block.anchor(slot)?;
-        let anchor_body = block.plain_body(anchor)?;
-        let (anchor_header, fields) = plain_header(block.base, strings, anchor_body)?;
+        let (anchor_header, fields) = block.plain_header(anchor)?;
         if anchor_header.layer != Layer::Address {
             return Err(Error::Decode(
                 "continued address follows a record of another layer",
@@ -1935,27 +2258,29 @@ impl Reader {
         }
         let mut point = (anchor_header.lon_e7, anchor_header.lat_e7);
         let mut object_id = unzigzag(anchor_header.source_value);
-        let mut plain = {
-            let mut number = fields;
-            plain_number(self.string_field(strings, &mut number)?).unwrap_or(0)
+        let mut plain = if numbers {
+            let index = fields.ref_at(fields.refs)?;
+            plain_number(&self.resolve(&fields.palette, index)?).unwrap_or(0)
+        } else {
+            0
         };
-        let mut cursor = skip_address_body(anchor_body)?;
+        let mut continuations = block.continuations()?;
+        continuations.skip(block.continuation_index(anchor))?;
         let mut last = None;
-        for _ in anchor + 1..=slot {
-            let continued = read_continuation(&mut cursor)?;
-            point = continued.point(point)?;
-            object_id = object_id.wrapping_add(continued.object_delta);
-            let number = continued.number(plain)?;
-            if let ContinuedNumber::Plain(value) = number {
-                plain = value;
+        for _ in anchor..slot {
+            point = continuations.point(point)?;
+            object_id = object_id.wrapping_add(continuations.object_delta()?);
+            if numbers {
+                let (number, unit) = continuations.number(plain)?;
+                if let ContinuedNumber::Plain(value) = number {
+                    plain = value;
+                }
+                last = Some(Continued { number, unit });
             }
-            last = Some((number, continued.unit));
         }
-        let (number, unit) = last.expect("a continued record follows its anchor");
         Ok(Entry {
             header: Header {
                 layer: Layer::Address,
-                strings,
                 lon_e7: point.0,
                 lat_e7: point.1,
                 context: anchor_header.context,
@@ -1971,34 +2296,33 @@ impl Reader {
                 gers: None,
             },
             fields,
-            continued: Some(Continued { number, unit }),
+            continued: last,
         })
     }
 
-    fn string_field(&self, strings: StringSegment, fields: &mut &[u8]) -> Result<&str> {
-        self.string(strings, get_u32(fields)?)
+    fn resolve(&self, palette: &Palette<'_>, index: u32) -> Result<String> {
+        self.strings.get(palette.get(index)?)
     }
 
-    fn string_list(&self, strings: StringSegment, fields: &mut &[u8]) -> Result<Vec<String>> {
-        let count = get_u64(fields)?;
-        if count > fields.len() as u64 {
-            return Err(Error::Decode("string list is truncated"));
-        }
-        (0..count)
-            .map(|_| Ok(self.string_field(strings, fields)?.to_string()))
-            .collect()
+    fn string_field(&self, fields: &mut Fields<'_>) -> Result<String> {
+        let index = fields.next_ref()?;
+        self.resolve(&fields.palette, index)
+    }
+
+    fn string_list(&self, fields: &mut Fields<'_>) -> Result<Vec<String>> {
+        let count = list_len(fields)?;
+        (0..count).map(|_| self.string_field(fields)).collect()
     }
 
     fn optional_strings<const N: usize>(
         &self,
-        strings: StringSegment,
-        fields: &mut &[u8],
+        fields: &mut Fields<'_>,
     ) -> Result<[Option<String>; N]> {
-        let present = get_u8(fields)?;
+        let present = get_u8(&mut fields.bytes)?;
         let mut values: [Option<String>; N] = std::array::from_fn(|_| None);
         for (bit, value) in values.iter_mut().enumerate() {
             if present & (1 << bit) != 0 {
-                *value = Some(self.string_field(strings, fields)?.to_string());
+                *value = Some(self.string_field(fields)?);
             }
         }
         Ok(values)
@@ -2006,19 +2330,18 @@ impl Reader {
 
     fn entry_address(
         &self,
-        entry: &Entry<'_>,
-        fields: &mut &[u8],
+        continued: Option<&Continued>,
+        fields: &mut Fields<'_>,
     ) -> Result<(AddressComponents, bool)> {
-        let strings = entry.header.strings;
-        let (mut address, flagged) = self.address_fields(strings, fields)?;
-        if let Some(continued) = &entry.continued {
+        let (mut address, flagged) = self.address_fields(fields)?;
+        if let Some(continued) = continued {
             address.number = match continued.number {
                 ContinuedNumber::Plain(number) => number.to_string(),
-                ContinuedNumber::Text(id) => self.string(strings, id)?.to_string(),
+                ContinuedNumber::Text(index) => self.resolve(&fields.palette, index)?,
             };
             address.unit = continued
                 .unit
-                .map(|id| self.string(strings, id).map(str::to_string))
+                .map(|index| self.resolve(&fields.palette, index))
                 .transpose()?;
         }
         Ok((address, flagged))
@@ -2026,19 +2349,19 @@ impl Reader {
 
     fn entry_details(
         &self,
-        entry: &Entry<'_>,
+        header: &Header,
+        continued: bool,
         flagged: bool,
-        fields: &mut &[u8],
+        fields: &mut Fields<'_>,
         address: &mut AddressComponents,
     ) -> Result<(Option<Building>, Vec<Entrance>)> {
         if !flagged {
             return Ok((None, Vec::new()));
         }
-        let (building, has_access, block_number_len) =
-            self.details_field(entry.header.strings, fields)?;
+        let (building, has_access, block_number_len) = self.details_field(fields)?;
         address.block_number_len = block_number_len;
-        let access = if has_access && entry.continued.is_none() {
-            self.access_field(&entry.header, fields)?
+        let access = if has_access && !continued {
+            self.access_field(header, fields)?
         } else {
             Vec::new()
         };
@@ -2047,10 +2370,9 @@ impl Reader {
 
     fn details_field(
         &self,
-        strings: StringSegment,
-        fields: &mut &[u8],
+        fields: &mut Fields<'_>,
     ) -> Result<(Option<Building>, bool, Option<std::num::NonZeroU16>)> {
-        let details = get_u8(fields)?;
+        let details = get_u8(&mut fields.bytes)?;
         let building = if details & DETAIL_BUILDING == 0 {
             None
         } else {
@@ -2058,55 +2380,44 @@ impl Reader {
                 name: if details & DETAIL_BUILDING_NAME == 0 {
                     None
                 } else {
-                    Some(self.string_field(strings, fields)?.to_string())
+                    Some(self.string_field(fields)?)
                 },
             })
         };
         let block = (details & DETAIL_BLOCK_NUMBER != 0)
-            .then(|| block_number_len(fields))
+            .then(|| block_number_len(&mut fields.bytes))
             .transpose()?
             .flatten();
         Ok((building, details & DETAIL_ACCESS != 0, block))
     }
 
-    fn access_field(&self, header: &Header, fields: &mut &[u8]) -> Result<Vec<Entrance>> {
-        let count = get_u64(fields)?;
-        if count > fields.len() as u64 {
+    fn access_field(&self, header: &Header, fields: &mut Fields<'_>) -> Result<Vec<Entrance>> {
+        let count = get_u64(&mut fields.bytes)?;
+        if count > fields.bytes.len() as u64 {
             return Err(Error::Decode("entrances are truncated"));
         }
         (0..count)
             .map(|_| {
                 Ok(Entrance {
                     at: [
-                        add_delta(header.lon_e7, get_i64(fields)?)?,
-                        add_delta(header.lat_e7, get_i64(fields)?)?,
+                        add_delta(header.lon_e7, get_i64(&mut fields.bytes)?)?,
+                        add_delta(header.lat_e7, get_i64(&mut fields.bytes)?)?,
                     ],
-                    kind: self.string_field(header.strings, fields)?.to_string(),
+                    kind: self.string_field(fields)?,
                 })
             })
             .collect()
     }
 
-    fn address_components(
-        &self,
-        strings: StringSegment,
-        fields: &mut &[u8],
-    ) -> Result<AddressComponents> {
-        Ok(self.address_fields(strings, fields)?.0)
-    }
-
-    fn address_fields(
-        &self,
-        strings: StringSegment,
-        fields: &mut &[u8],
-    ) -> Result<(AddressComponents, bool)> {
-        let number = self.string_field(strings, fields)?.to_string();
+    fn address_fields(&self, fields: &mut Fields<'_>) -> Result<(AddressComponents, bool)> {
+        let number = self.string_field(fields)?;
         let flagged = fields
+            .bytes
             .first()
             .is_some_and(|present| present & ADDRESS_DETAILS != 0);
         let [street, place, unit, locality, region, postcode, country] =
-            self.optional_strings(strings, fields)?;
-        let areas = self.string_list(strings, fields)?;
+            self.optional_strings(fields)?;
+        let areas = self.string_list(fields)?;
         Ok((
             AddressComponents {
                 block_number_len: None,
@@ -2124,36 +2435,32 @@ impl Reader {
         ))
     }
 
-    fn poi_fields(&self, header: &Header, fields: &mut &[u8]) -> Result<PoiFields<'_>> {
-        let (strings, point) = (header.strings, [header.lon_e7, header.lat_e7]);
-        let name = self.string_field(strings, fields)?;
-        let category = self.string_field(strings, fields)?;
-        let alt_names = self.string_list(strings, fields)?;
-        let prominence = Prominence::from_byte(get_u8(fields)?, get_u8(fields)?);
-        let wikidata = item_field(fields)?;
-        let (aliases, gers_aliases) = aliases_field(fields)?;
-        let brand = match get_u64(fields)? {
+    fn poi_fields(&self, header: &Header, fields: &mut Fields<'_>) -> Result<PoiFields> {
+        let point = [header.lon_e7, header.lat_e7];
+        let name = self.string_field(fields)?;
+        let category = self.string_field(fields)?;
+        let alt_names = self.string_list(fields)?;
+        let prominence =
+            Prominence::from_byte(get_u8(&mut fields.bytes)?, get_u8(&mut fields.bytes)?);
+        let wikidata = item_field(&mut fields.bytes)?;
+        let (aliases, gers_aliases) = aliases_field(&mut fields.bytes)?;
+        let brand = match get_u64(&mut fields.bytes)? {
             0 => None,
-            id => Some(Brand {
-                name: self
-                    .string(
-                        strings,
-                        u32::try_from(id - 1)
-                            .map_err(|_| Error::Decode("brand string id is out of range"))?,
-                    )?
-                    .to_string(),
-                wikidata: item_field(fields)?,
+            1 => Some(Brand {
+                name: self.string_field(fields)?,
+                wikidata: item_field(&mut fields.bytes)?,
             }),
+            _ => return Err(Error::Decode("a POI's brand flag is not 0 or 1")),
         };
-        let flags = fields.first().copied().unwrap_or_default();
-        let [phone, website, email, opening_hours] = self.optional_strings(strings, fields)?;
+        let flags = fields.bytes.first().copied().unwrap_or_default();
+        let [phone, website, email, opening_hours] = self.optional_strings(fields)?;
         let extent = if flags & POI_EXTENT != 0 {
             let mut sides = [0; 4];
             for (side, at) in sides
                 .iter_mut()
                 .zip([point[0], point[1], point[0], point[1]])
             {
-                *side = add_delta(at, get_i64(fields)?)?;
+                *side = add_delta(at, get_i64(&mut fields.bytes)?)?;
             }
             Some(sides)
         } else {
@@ -2165,19 +2472,19 @@ impl Reader {
             Vec::new()
         };
         let cuisine = if flags & POI_CUISINE != 0 {
-            self.string_list(strings, fields)?
+            self.string_list(fields)?
         } else {
             Vec::new()
         };
         let fax = (flags & POI_FAX != 0)
-            .then(|| self.string_field(strings, fields).map(str::to_string))
+            .then(|| self.string_field(fields))
             .transpose()?;
-        let address = match get_u8(fields)? {
+        let address = match get_u8(&mut fields.bytes)? {
             0 => None,
             _ => {
-                let (mut address, flagged) = self.address_fields(strings, fields)?;
+                let (mut address, flagged) = self.address_fields(fields)?;
                 if flagged {
-                    address.block_number_len = block_number_len(fields)?;
+                    address.block_number_len = block_number_len(&mut fields.bytes)?;
                 }
                 Some(address)
             }
@@ -2205,16 +2512,15 @@ impl Reader {
 
     fn interpolation_fields(
         &self,
-        strings: StringSegment,
-        fields: &mut &[u8],
+        fields: &mut Fields<'_>,
     ) -> Result<(InterpolationAddressComponents, InterpolationRange, [i64; 2])> {
-        let [street, place, locality, region, postcode, country] =
-            self.optional_strings(strings, fields)?;
-        let kind = self.string_field(strings, fields)?.to_string();
-        let start = get_u32(fields)?;
-        let end = start.wrapping_add(get_u32(fields)?);
-        let step = get_u32(fields)?;
-        let anchors = [get_i64(fields)?, get_i64(fields)?];
+        let [street, place, locality, region, postcode, country] = self.optional_strings(fields)?;
+        let kind = self.string_field(fields)?;
+        let bytes = &mut fields.bytes;
+        let start = get_u32(bytes)?;
+        let end = start.wrapping_add(get_u32(bytes)?);
+        let step = get_u32(bytes)?;
+        let anchors = [get_i64(bytes)?, get_i64(bytes)?];
         Ok((
             InterpolationAddressComponents {
                 street,
@@ -2234,46 +2540,68 @@ impl Reader {
         ))
     }
 
-    fn skip_fields(&self, header: &Header, fields: &mut &[u8]) -> Result<()> {
+    fn skip_fields(&self, header: &Header, fields: &mut Fields<'_>) -> Result<()> {
         match header.layer {
             Layer::Address => {
-                let (_, flagged) = self.address_fields(header.strings, fields)?;
-                self.string_list(header.strings, fields)?;
-                if flagged && self.details_field(header.strings, fields)?.1 {
-                    self.access_field(header, fields)?;
+                fields.skip_ref()?;
+                let flagged = fields
+                    .bytes
+                    .first()
+                    .is_some_and(|present| present & ADDRESS_DETAILS != 0);
+                skip_optional(fields)?;
+                skip_list(fields)?;
+                skip_list(fields)?;
+                if flagged {
+                    let details = get_u8(&mut fields.bytes)?;
+                    if details & DETAIL_BUILDING_NAME != 0 {
+                        fields.skip_ref()?;
+                    }
+                    if details & DETAIL_BLOCK_NUMBER != 0 {
+                        get_u64(&mut fields.bytes)?;
+                    }
+                    if details & DETAIL_ACCESS != 0 {
+                        let count = get_u64(&mut fields.bytes)?;
+                        if count > fields.bytes.len() as u64 {
+                            return Err(Error::Decode("entrances are truncated"));
+                        }
+                        for _ in 0..count {
+                            get_u64(&mut fields.bytes)?;
+                            get_u64(&mut fields.bytes)?;
+                            fields.skip_ref()?;
+                        }
+                    }
                 }
             }
             Layer::Poi => {
                 self.poi_fields(header, fields)?;
             }
             Layer::Interpolation => {
-                self.interpolation_fields(header.strings, fields)?;
+                self.interpolation_fields(fields)?;
             }
             Layer::Street => {
-                get_u32(fields)?;
-                self.string_list(header.strings, fields)?;
-                self.optional_strings::<1>(header.strings, fields)?;
-                road_class_field(fields)?;
-                other_ways_field(fields, header.object()?.1)?;
+                fields.skip_ref()?;
+                skip_list(fields)?;
+                skip_optional(fields)?;
+                road_class_field(&mut fields.bytes)?;
+                other_ways_field(&mut fields.bytes, header.object()?.1)?;
             }
             Layer::Postcode => {
-                get_u32(fields)?;
-                country_field(fields)?;
+                fields.skip_ref()?;
+                country_field(&mut fields.bytes)?;
             }
             _ => {
-                self.place_prominence(header.strings, fields)?;
-                item_field(fields)?;
+                place_prominence(fields)?;
+                item_field(&mut fields.bytes)?;
             }
         }
         Ok(())
     }
 
-    fn geometry(&self, header: &Header, fields: &mut &[u8]) -> Result<Geometry> {
+    fn geometry(&self, header: &Header, fields: &mut Fields<'_>) -> Result<Geometry> {
         if !header.line {
             return Ok(point_geometry(header.lon(), header.lat()));
         }
-        let parts = self
-            .line_points(header, fields)?
+        let parts = line_points(header, fields)?
             .into_iter()
             .map(|part| {
                 part.into_iter()
@@ -2283,39 +2611,99 @@ impl Reader {
             .collect();
         Ok(line_geometry(parts))
     }
+}
 
-    fn line_points(&self, header: &Header, fields: &mut &[u8]) -> Result<Vec<Vec<[i32; 2]>>> {
-        let part_count = usize::try_from(get_u64(fields)?)?;
-        if part_count == 0 || part_count > fields.len() {
-            return Err(Error::BadGeometry(format!(
-                "stored line geometry has an invalid part count {part_count}"
-            )));
+fn place_prominence(fields: &mut Fields<'_>) -> Result<Prominence> {
+    fields.skip_ref()?;
+    fields.skip_ref()?;
+    skip_list(fields)?;
+    Ok(Prominence::from_byte(
+        get_u8(&mut fields.bytes)?,
+        get_u8(&mut fields.bytes)?,
+    ))
+}
+
+fn list_len(fields: &mut Fields<'_>) -> Result<u64> {
+    let count = get_u64(&mut fields.bytes)?;
+    if count > fields.ref_room() {
+        return Err(Error::Decode("string list is truncated"));
+    }
+    Ok(count)
+}
+
+fn skip_list(fields: &mut Fields<'_>) -> Result<()> {
+    for _ in 0..list_len(fields)? {
+        fields.skip_ref()?;
+    }
+    Ok(())
+}
+
+fn skip_optional(fields: &mut Fields<'_>) -> Result<()> {
+    let present = get_u8(&mut fields.bytes)?;
+    for _ in 0..(present & !ADDRESS_DETAILS).count_ones() {
+        fields.skip_ref()?;
+    }
+    Ok(())
+}
+
+fn unit_ref(fields: &mut Fields<'_>) -> Result<Option<u32>> {
+    let present = get_u8(&mut fields.bytes)?;
+    for bit in 0..ADDRESS_UNIT_FIELD {
+        if present & (1 << bit) != 0 {
+            fields.skip_ref()?;
         }
-        let mut parts = Vec::with_capacity(part_count);
-        let mut previous = [header.lon_e7, header.lat_e7];
-        for _ in 0..part_count {
-            let count = usize::try_from(get_u64(fields)?)?;
-            if count < 2 || count > fields.len() {
+    }
+    (present & (1 << ADDRESS_UNIT_FIELD) != 0)
+        .then(|| fields.next_ref())
+        .transpose()
+}
+
+fn line_points(header: &Header, fields: &mut Fields<'_>) -> Result<Vec<Vec<[i32; 2]>>> {
+    let bytes = &mut fields.bytes;
+    let part_count = usize::try_from(get_u64(bytes)?)?;
+    if part_count == 0 || part_count > bytes.len() {
+        return Err(Error::BadGeometry(format!(
+            "stored line geometry has an invalid part count {part_count}"
+        )));
+    }
+    let counts = (0..part_count)
+        .map(|_| {
+            let count = usize::try_from(get_u64(bytes)?)?;
+            if count < 2 {
                 return Err(Error::BadGeometry(format!(
                     "stored line geometry has an invalid point count {count}"
                 )));
             }
-            let mut points = Vec::with_capacity(count);
-            for _ in 0..count {
-                let lon = add_delta(previous[0], get_i64(fields)?)?;
-                let lat = add_delta(previous[1], get_i64(fields)?)?;
-                previous = [lon, lat];
-                points.push(previous);
-            }
-            parts.push(points);
+            Ok(count)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut input = BitReader::new(bytes);
+    let mut parts = Vec::with_capacity(part_count);
+    let mut previous = [header.lon_e7, header.lat_e7];
+    for count in counts {
+        if count as u64 * 2 > input.remaining() {
+            return Err(Error::BadGeometry(format!(
+                "stored line geometry has an invalid point count {count}"
+            )));
         }
-        Ok(parts)
+        let xs = get_rice_run(&mut input, count)?;
+        let ys = get_rice_run(&mut input, count)?;
+        let mut points = Vec::with_capacity(count);
+        for (x, y) in xs.into_iter().zip(ys) {
+            previous = [
+                add_delta(previous[0], unzigzag(x))?,
+                add_delta(previous[1], unzigzag(y))?,
+            ];
+            points.push(previous);
+        }
+        parts.push(points);
     }
+    Ok(parts)
 }
 
-struct PoiFields<'a> {
-    name: &'a str,
-    category: &'a str,
+struct PoiFields {
+    name: String,
+    category: String,
     alt_names: Vec<String>,
     prominence: Prominence,
     wikidata: Option<u32>,
@@ -2326,18 +2714,144 @@ struct PoiFields<'a> {
     address: Option<AddressComponents>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Palette<'a> {
+    len: usize,
+    low_width: u32,
+    lows: &'a [u8],
+    highs: &'a [u8],
+}
+
+impl<'a> Palette<'a> {
+    fn read(rest: &mut &'a [u8]) -> Result<Self> {
+        let truncated = || Error::Decode("a block's string palette is truncated");
+        let len = usize::try_from(get_u64(rest)?)?;
+        if len == 0 {
+            return Ok(Self {
+                len,
+                low_width: 0,
+                lows: &[],
+                highs: &[],
+            });
+        }
+        let low_width = u32::from(get_u8(rest)?);
+        if low_width > u32::BITS {
+            return Err(Error::Decode("a block's string palette is too wide"));
+        }
+        let high_zeros = get_u64(rest)?;
+        let bytes = |bits: Option<u64>| {
+            bits.and_then(|bits| usize::try_from(bits.div_ceil(8)).ok())
+                .ok_or_else(truncated)
+        };
+        let len_bits = u64::try_from(len)?;
+        let low_bytes = bytes(len_bits.checked_mul(u64::from(low_width)))?;
+        let high_bytes = bytes(len_bits.checked_add(high_zeros))?;
+        let (lows, tail) = rest.split_at_checked(low_bytes).ok_or_else(truncated)?;
+        let (highs, tail) = tail.split_at_checked(high_bytes).ok_or_else(truncated)?;
+        *rest = tail;
+        Ok(Self {
+            len,
+            low_width,
+            lows,
+            highs,
+        })
+    }
+
+    fn get(&self, index: u32) -> Result<u32> {
+        let outside = || Error::Decode("a string reference is outside its block's palette");
+        let index = usize::try_from(index)?;
+        if index >= self.len {
+            return Err(outside());
+        }
+        let low =
+            get(self.lows, index * self.low_width as usize, self.low_width).ok_or_else(outside)?;
+        let (words, tail) = self.highs.as_chunks::<8>();
+        let mut last = [0; 8];
+        last[..tail.len()].copy_from_slice(tail);
+        let mut seen = 0;
+        for (at, word) in words.iter().chain([&last]).enumerate() {
+            let mut word = u64::from_le_bytes(*word);
+            let ones = word.count_ones() as usize;
+            if seen + ones > index {
+                for _ in seen..index {
+                    word &= word - 1;
+                }
+                let high = (at * 64 + word.trailing_zeros() as usize)
+                    .checked_sub(index)
+                    .ok_or_else(outside)?;
+                return u64::try_from(high)
+                    .ok()
+                    .and_then(|high| high.checked_shl(self.low_width))
+                    .and_then(|high| u32::try_from(high | low).ok())
+                    .ok_or_else(outside);
+            }
+            seen += ones;
+        }
+        Err(outside())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Fields<'a> {
+    bytes: &'a [u8],
+    body: &'a [u8],
+    refs: u64,
+    width: u32,
+    palette: Palette<'a>,
+}
+
+impl Fields<'_> {
+    fn ref_at(&self, position: u64) -> Result<u32> {
+        if self.width == 0 {
+            return Ok(0);
+        }
+        let truncated = || Error::Decode("a record's string references are truncated");
+        let start = position
+            .checked_add(1)
+            .and_then(|count| count.checked_mul(u64::from(self.width)))
+            .and_then(|bits| (self.body.len() as u64 * 8).checked_sub(bits))
+            .and_then(|start| usize::try_from(start).ok())
+            .ok_or_else(truncated)?;
+        let index = BitReader::starting_at(self.body, start)?.get(self.width)?;
+        u32::try_from(index).map_err(|_| truncated())
+    }
+
+    fn next_ref(&mut self) -> Result<u32> {
+        let index = self.ref_at(self.refs)?;
+        self.refs += 1;
+        Ok(index)
+    }
+
+    fn skip_ref(&mut self) -> Result<()> {
+        self.next_ref().map(drop)
+    }
+
+    fn ref_room(&self) -> u64 {
+        let bits = self.body.len() as u64 * 8;
+        match u64::from(self.width) {
+            0 => bits,
+            width => (bits / width).saturating_sub(self.refs),
+        }
+    }
+}
+
 struct Block<'a> {
     first: RecordId,
     base: (i32, i32),
-    width: usize,
     count: usize,
+    plain: usize,
     continued: u64,
     centroids: u64,
     ways: u64,
     relations: u64,
     disputed: u64,
+    first_context: u64,
+    first_source: u64,
+    start_width: u32,
     starts: &'a [u8],
     bodies: &'a [u8],
+    palette: Palette<'a>,
+    tail: &'a [u8],
 }
 
 impl<'a> Block<'a> {
@@ -2345,15 +2859,83 @@ impl<'a> Block<'a> {
         slot < self.count && self.continued & 1 << slot != 0
     }
 
+    fn start(&self, rank: usize) -> Result<usize> {
+        if rank == 0 {
+            return Ok(0);
+        }
+        if rank == self.plain {
+            return Ok(self.bodies.len());
+        }
+        let at = (rank - 1) * self.start_width as usize;
+        let start = BitReader::starting_at(self.starts, at)?.get(self.start_width)?;
+        Ok(usize::try_from(start)?)
+    }
+
     fn plain_body(&self, slot: usize) -> Result<&'a [u8]> {
         let rank = slot - (self.continued & low_slots(slot)).count_ones() as usize;
-        let at = rank * self.width;
-        let mut bytes = [0; 4];
-        bytes[..self.width].copy_from_slice(&self.starts[at..at + self.width]);
+        if rank >= self.plain {
+            return Err(Error::Decode("record body is out of range"));
+        }
+        let start = self.start(rank)?;
+        let end = self.start(rank + 1)?;
         self.bodies
-            .get(u32::from_le_bytes(bytes) as usize..)
+            .get(start..end)
             .filter(|body| !body.is_empty())
             .ok_or(Error::Decode("record body is out of range"))
+    }
+
+    fn ref_width(&self) -> u32 {
+        ref_width(self.palette.len as u64)
+    }
+
+    fn plain_header(&self, slot: usize) -> Result<(Header, Fields<'a>)> {
+        let body = self.plain_body(slot)?;
+        let mut bytes = body;
+        let tag = get_u8(&mut bytes)?;
+        let layer = layer_of(tag)?;
+        let lon_e7 = add_delta(self.base.0, get_i64(&mut bytes)?)?;
+        let lat_e7 = add_delta(self.base.1, get_i64(&mut bytes)?)?;
+        let (context, source_value) = if slot == 0 {
+            (self.first_context, self.first_source)
+        } else {
+            let context = self.first_context.wrapping_add(get_i64(&mut bytes)? as u64);
+            let source = zigzag(unzigzag(self.first_source).wrapping_add(get_i64(&mut bytes)?));
+            (context, source)
+        };
+        let source_kind = source_kind_of(tag);
+        let imported = source_kind == SourceKind::Other;
+        let dataset = (imported && matches!(layer, Layer::Address | Layer::Poi))
+            .then(|| get_u32(&mut bytes))
+            .transpose()?;
+        let mut fields = Fields {
+            bytes,
+            body,
+            refs: 0,
+            width: self.ref_width(),
+            palette: self.palette,
+        };
+        let gers = if imported && layer == Layer::Poi {
+            let index = fields.next_ref()?;
+            Some(fields.palette.get(index)?)
+        } else {
+            None
+        };
+        Ok((
+            Header {
+                layer,
+                lon_e7,
+                lat_e7,
+                context: ContextRef::of_code(context)?,
+                disputed: false,
+                centroid: tag & TAG_CENTROID != 0,
+                line: tag & TAG_LINE != 0,
+                source_kind,
+                source_value,
+                dataset,
+                gers,
+            },
+            fields,
+        ))
     }
 
     fn anchor(&self, slot: usize) -> Result<usize> {
@@ -2364,6 +2946,43 @@ impl<'a> Block<'a> {
             ));
         }
         Ok(63 - plain.leading_zeros() as usize)
+    }
+
+    fn continuation_index(&self, slot: usize) -> usize {
+        (self.continued & low_slots(slot)).count_ones() as usize
+    }
+
+    fn continuations(&self) -> Result<Continuations<'a>> {
+        let mut input = BitReader::new(self.tail);
+        let empty = Column {
+            input,
+            code: Code::Packed(0),
+        };
+        let mut columns = [empty; 4];
+        if self.continued == 0 {
+            return Ok(Continuations {
+                columns,
+                units: input,
+                width: 0,
+            });
+        }
+        let mut lengths = [0; 4];
+        for (column, length) in columns.iter_mut().zip(&mut lengths) {
+            column.code = Code::read(&mut input)?;
+            *length = usize::try_from(input.get(COLUMN_LENGTH_BITS)?)?;
+        }
+        let mut at = input.position();
+        for (column, length) in columns.iter_mut().zip(lengths) {
+            column.input = BitReader::starting_at(self.tail, at)?;
+            at = at
+                .checked_add(length)
+                .ok_or(Error::Decode("record block is truncated"))?;
+        }
+        Ok(Continuations {
+            columns,
+            units: BitReader::starting_at(self.tail, at)?,
+            width: self.ref_width(),
+        })
     }
 
     fn source_kind(&self, slot: usize) -> SourceKind {
@@ -2378,33 +2997,48 @@ impl<'a> Block<'a> {
     }
 }
 
-fn low_slots(slot: usize) -> u64 {
-    if slot >= 64 {
-        u64::MAX
-    } else {
-        (1 << slot) - 1
+#[derive(Clone, Copy)]
+struct Column<'a> {
+    input: BitReader<'a>,
+    code: Code,
+}
+
+impl Column<'_> {
+    fn next(&mut self) -> Result<u64> {
+        let (window, available) = self.input.peek();
+        if let Some((value, used)) = self.code.take(window, available) {
+            self.input.skip(used);
+            return Ok(value);
+        }
+        self.code.get(&mut self.input)
     }
 }
 
-struct ContinuedFields {
-    d_lon: i64,
-    d_lat: i64,
-    object_delta: i64,
-    code: u64,
-    unit: Option<u32>,
+struct Continuations<'a> {
+    columns: [Column<'a>; 4],
+    units: BitReader<'a>,
+    width: u32,
 }
 
-impl ContinuedFields {
-    fn point(&self, previous: (i32, i32)) -> Result<(i32, i32)> {
+impl Continuations<'_> {
+    fn point(&mut self, previous: (i32, i32)) -> Result<(i32, i32)> {
+        let [dx, dy, _, _] = &mut self.columns;
         Ok((
-            add_delta(previous.0, self.d_lon)?,
-            add_delta(previous.1, self.d_lat)?,
+            add_delta(previous.0, unzigzag(dx.next()?))?,
+            add_delta(previous.1, unzigzag(dy.next()?))?,
         ))
     }
 
-    fn number(&self, plain: u32) -> Result<ContinuedNumber> {
-        let value = self.code >> NUMBER_SHIFT;
-        Ok(if self.code & NUMBER_TEXT != 0 {
+    fn number(&mut self, plain: u32) -> Result<(ContinuedNumber, Option<u32>)> {
+        let code = self.columns[2].next()?;
+        let unit = (code & NUMBER_UNIT != 0)
+            .then(|| {
+                u32::try_from(self.units.get(self.width)?)
+                    .map_err(|_| Error::Decode("a unit reference is out of range"))
+            })
+            .transpose()?;
+        let value = code >> NUMBER_SHIFT;
+        let number = if code & NUMBER_TEXT != 0 {
             ContinuedNumber::Text(
                 u32::try_from(value).map_err(|_| Error::Decode("house number id out of range"))?,
             )
@@ -2413,37 +3047,67 @@ impl ContinuedFields {
                 u32::try_from(i64::from(plain) + unzigzag(value))
                     .map_err(|_| Error::Decode("house number out of range"))?,
             )
-        })
+        };
+        Ok((number, unit))
     }
-}
 
-fn read_continuation(cursor: &mut &[u8]) -> Result<ContinuedFields> {
-    let d_lon = get_i64(cursor)?;
-    let d_lat = get_i64(cursor)?;
-    let object_delta = get_i64(cursor)?;
-    let code = get_u64(cursor)?;
-    let unit = (code & NUMBER_UNIT != 0)
-        .then(|| get_u32(cursor))
-        .transpose()?;
-    Ok(ContinuedFields {
-        d_lon,
-        d_lat,
-        object_delta,
-        code,
-        unit,
-    })
-}
+    fn object_delta(&mut self) -> Result<i64> {
+        Ok(unzigzag(self.columns[3].next()?))
+    }
 
-fn unit_id(fields: &mut &[u8]) -> Result<Option<u32>> {
-    let present = get_u8(fields)?;
-    for bit in 0..2 {
-        if present & (1 << bit) != 0 {
-            get_u32(fields)?;
+    fn skip_points(&mut self, count: usize) -> Result<()> {
+        let [dx, dy, _, _] = &mut self.columns;
+        for _ in 0..count {
+            dx.next()?;
+            dy.next()?;
         }
+        Ok(())
     }
-    (present & (1 << 2) != 0)
-        .then(|| get_u32(fields))
-        .transpose()
+
+    fn skip(&mut self, count: usize) -> Result<()> {
+        self.skip_points(count)?;
+        let [_, _, number, object] = &mut self.columns;
+        for _ in 0..count {
+            if number.next()? & NUMBER_UNIT != 0 {
+                self.units.get(self.width)?;
+            }
+            object.next()?;
+        }
+        Ok(())
+    }
+}
+
+struct Entry<'a> {
+    header: Header,
+    fields: Fields<'a>,
+    continued: Option<Continued>,
+}
+
+struct Continued {
+    number: ContinuedNumber,
+    unit: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+enum ContinuedNumber {
+    Plain(u32),
+    Text(u32),
+}
+
+fn plain_point(base: (i32, i32), mut body: &[u8]) -> Result<(i32, i32)> {
+    get_u8(&mut body)?;
+    Ok((
+        add_delta(base.0, get_i64(&mut body)?)?,
+        add_delta(base.1, get_i64(&mut body)?)?,
+    ))
+}
+
+fn low_slots(slot: usize) -> u64 {
+    if slot >= 64 {
+        u64::MAX
+    } else {
+        (1 << slot) - 1
+    }
 }
 
 fn block_number_len(fields: &mut &[u8]) -> Result<Option<std::num::NonZeroU16>> {
@@ -2451,48 +3115,6 @@ fn block_number_len(fields: &mut &[u8]) -> Result<Option<std::num::NonZeroU16>> 
         u16::try_from(get_u64(fields)?)
             .map_err(|_| Error::Decode("invalid block number length"))?,
     ))
-}
-
-fn skip_address_body(mut body: &[u8]) -> Result<&[u8]> {
-    let tag = get_u8(&mut body)?;
-    let imported = source_kind_of(tag) == SourceKind::Other;
-    for _ in 0..5 + usize::from(imported) {
-        get_u64(&mut body)?;
-    }
-    let present = get_u8(&mut body)?;
-    for _ in 0..(present & !ADDRESS_DETAILS).count_ones() {
-        get_u64(&mut body)?;
-    }
-    for _ in 0..2 {
-        let strings = get_u64(&mut body)?;
-        if strings > body.len() as u64 {
-            return Err(Error::Decode("string list is truncated"));
-        }
-        for _ in 0..strings {
-            get_u64(&mut body)?;
-        }
-    }
-    let details = if present & ADDRESS_DETAILS != 0 {
-        get_u8(&mut body)?
-    } else {
-        0
-    };
-    if details & DETAIL_BUILDING_NAME != 0 {
-        get_u64(&mut body)?;
-    }
-    if details & DETAIL_BLOCK_NUMBER != 0 {
-        get_u64(&mut body)?;
-    }
-    if details & DETAIL_ACCESS != 0 {
-        let entrances = get_u64(&mut body)?;
-        if entrances > body.len() as u64 {
-            return Err(Error::Decode("entrances are truncated"));
-        }
-        for _ in 0..entrances * 3 {
-            get_u64(&mut body)?;
-        }
-    }
-    Ok(body)
 }
 
 const ALIAS_KIND_BITS: u32 = 2;
@@ -2618,23 +3240,6 @@ fn country_field(fields: &mut &[u8]) -> Result<Option<CountryCode>> {
     }
 }
 
-struct Entry<'a> {
-    header: Header,
-    fields: &'a [u8],
-    continued: Option<Continued>,
-}
-
-struct Continued {
-    number: ContinuedNumber,
-    unit: Option<u32>,
-}
-
-#[derive(Clone, Copy)]
-enum ContinuedNumber {
-    Plain(u32),
-    Text(u32),
-}
-
 fn layer_of(tag: u8) -> Result<Layer> {
     Layer::ALL
         .get(usize::from(tag & TAG_LAYER_MASK))
@@ -2649,59 +3254,6 @@ fn source_kind_of(tag: u8) -> SourceKind {
         2 => SourceKind::Relation,
         _ => SourceKind::Other,
     }
-}
-
-fn plain_point(base: (i32, i32), mut body: &[u8]) -> Result<(i32, i32)> {
-    get_u8(&mut body)?;
-    Ok((
-        add_delta(base.0, get_i64(&mut body)?)?,
-        add_delta(base.1, get_i64(&mut body)?)?,
-    ))
-}
-
-fn plain_header(
-    base: (i32, i32),
-    strings: StringSegment,
-    mut body: &[u8],
-) -> Result<(Header, &[u8])> {
-    let tag = get_u8(&mut body)?;
-    let layer = layer_of(tag)?;
-    let lon_e7 = add_delta(base.0, get_i64(&mut body)?)?;
-    let lat_e7 = add_delta(base.1, get_i64(&mut body)?)?;
-    let context = match get_u64(&mut body)? {
-        0 => None,
-        value => Some(ContextRef {
-            tuple_id: u32::try_from((value >> 1) - 1)
-                .map_err(|_| Error::Decode("context id out of range"))?,
-            ambiguous: value & 1 == 1,
-        }),
-    };
-    let source_value = get_u64(&mut body)?;
-    let source_kind = source_kind_of(tag);
-    let imported = source_kind == SourceKind::Other;
-    let dataset = (imported && matches!(layer, Layer::Address | Layer::Poi))
-        .then(|| get_u32(&mut body))
-        .transpose()?;
-    let gers = (imported && layer == Layer::Poi)
-        .then(|| get_u32(&mut body))
-        .transpose()?;
-    Ok((
-        Header {
-            layer,
-            strings,
-            lon_e7,
-            lat_e7,
-            context,
-            disputed: false,
-            centroid: tag & TAG_CENTROID != 0,
-            line: tag & TAG_LINE != 0,
-            source_kind,
-            source_value,
-            dataset,
-            gers,
-        },
-        body,
-    ))
 }
 
 fn osm_source(source: &SourceProvenance) -> (SourceKind, u64) {
@@ -3664,5 +4216,215 @@ mod tests {
             reader.summary(2).expect("summary").source.dataset,
             "openaddresses:nz/countrywide"
         );
+    }
+
+    fn store_with_budget(records: &[Record], budget: &Arc<Budget>) -> Reader {
+        let root = TempDir::new("records-budget");
+        let scratch = Scratch::create(root.join("scratch")).expect("scratch");
+        let mut writer = Writer::create(&scratch, budget).expect("writer");
+        for record in records {
+            writer.write(record, None).expect("write");
+        }
+        let path = root.join("pack.ogp");
+        let mut pack = container::Writer::create(&path).expect("pack");
+        writer.finish(&mut pack).expect("finish");
+        pack.finish().expect("pack finish");
+        Reader::open(&Container::open(&path).expect("open")).expect("reader")
+    }
+
+    fn postcode(code: &str, count: u64) -> Record {
+        Record::Postcode(PostcodeRecord {
+            postcode: code.into(),
+            country: None,
+            geometry: point_geometry(-79.0, 43.0),
+            source: DerivedSourceProvenance::osm_address_records(count),
+        })
+    }
+
+    #[test]
+    fn palettes_of_no_one_and_many_strings_read_back() {
+        let one = vec![postcode("M5V 1A1", 1)];
+        let same: Vec<Record> = (0..BLOCK_RECORDS + 3)
+            .map(|count| postcode("M5V 1A1", count))
+            .collect();
+        let two: Vec<Record> = (0..BLOCK_RECORDS + 3)
+            .map(|count| postcode(if count % 2 == 0 { "" } else { "東京駅" }, count))
+            .collect();
+        let many: Vec<Record> = (0..BLOCK_RECORDS * 3)
+            .map(|count| postcode(&format!("Ålborg {count} 東京"), count))
+            .collect();
+        for records in [one, same, two, many, sample_records()] {
+            let reader = write_store(&records, &[]);
+            for (id, record) in records.iter().enumerate() {
+                assert_eq!(&reader.record(id as u64).expect("record"), record, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_street_run_with_far_jumps_reads_back() {
+        let base = sample_records().remove(0);
+        let records: Vec<Record> = (0..BLOCK_RECORDS * 2)
+            .map(|index| {
+                let mut record = base.clone();
+                if let Record::Address(address) = &mut record {
+                    let far = index % 9 == 4;
+                    address.address.number = if index % 11 == 7 {
+                        format!("{index}B")
+                    } else if far {
+                        "4000000000".into()
+                    } else {
+                        index.to_string()
+                    };
+                    address.address.unit = (index % 3 == 0).then(|| format!("Unit {index}"));
+                    let lon = dequantize(if far {
+                        1_799_990_000
+                    } else {
+                        -1_799_990_000 + index as i32 * 10
+                    });
+                    address.geometry = point_geometry(lon, -16.5);
+                    address.source = SourceProvenance::osm(
+                        ObjectType::Node,
+                        if far {
+                            i64::MAX - index as i64
+                        } else {
+                            1 + index as i64
+                        },
+                    );
+                }
+                record
+            })
+            .collect();
+        let reader = write_store(&records, &[]);
+        let mut numbers = Vec::new();
+        reader
+            .address_numbers(0, records.len() as u64, |id, number, unit| {
+                numbers.push((id, number.to_string(), unit.map(str::to_string)));
+                Ok(())
+            })
+            .expect("numbers");
+        for (id, record) in records.iter().enumerate() {
+            assert_eq!(&reader.record(id as u64).expect("record"), record, "{id}");
+            let Record::Address(address) = record else {
+                panic!("address");
+            };
+            assert_eq!(
+                numbers[id],
+                (
+                    id as u64,
+                    address.address.number.clone(),
+                    address.address.unit.clone()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn lines_of_one_and_many_parts_read_back() {
+        let street = |id: i64, parts: Vec<Vec<[f64; 2]>>| {
+            Record::Street(StreetRecord {
+                name: String::new(),
+                road_class: RoadClass::Residential,
+                alt_names: Vec::new(),
+                locality: Some("東京".into()),
+                representative_point: parts[0][0],
+                geometry: line_geometry(
+                    parts
+                        .into_iter()
+                        .map(|part| {
+                            part.into_iter()
+                                .map(|[lon, lat]| vec![lon, lat].into())
+                                .collect()
+                        })
+                        .collect(),
+                ),
+                source: SourceProvenance::osm(ObjectType::Way, id),
+                other_ways: Vec::new(),
+            })
+        };
+        let long: Vec<[f64; 2]> = (0..500)
+            .map(|index| {
+                [
+                    dequantize(index * 7_000 - 1_799_000_000),
+                    dequantize(index % 7),
+                ]
+            })
+            .collect();
+        let records = vec![
+            street(1, vec![vec![[0.0, 0.0], [0.0, 0.0]]]),
+            street(
+                2,
+                vec![long.clone(), vec![[180.0, 90.0], [-180.0, -90.0]], long],
+            ),
+            street(3, vec![vec![[-180.0, 0.0], [180.0, 0.0], [-180.0, 0.0]]]),
+        ];
+        let reader = write_store(&records, &[]);
+        for (id, record) in records.iter().enumerate() {
+            assert_eq!(&reader.record(id as u64).expect("record"), record, "{id}");
+            assert!(reader.line(id as u64).expect("line").is_some());
+        }
+    }
+
+    #[test]
+    fn a_small_budget_spills_the_string_sort_and_reads_back() {
+        let budget = Budget::new(1 << 20);
+        let records: Vec<Record> = (0..20_000)
+            .map(|count| {
+                postcode(
+                    &format!("{:08} {}", (count * 7919) % 20_000, "x".repeat(40)),
+                    count,
+                )
+            })
+            .collect();
+        let reader = store_with_budget(&records, &budget);
+        for id in [0, 1, 63, 64, 9_999, 19_999] {
+            assert_eq!(&reader.record(id).expect("record"), &records[id as usize]);
+        }
+    }
+
+    #[test]
+    fn a_corrupt_block_is_an_error_not_a_panic() {
+        let records = sample_records();
+        let root = TempDir::new("records-corrupt");
+        let scratch = Scratch::create(root.join("scratch")).expect("scratch");
+        let mut writer = Writer::create(&scratch, &Budget::unlimited()).expect("writer");
+        for record in &records {
+            writer.write(record, None).expect("write");
+        }
+        let path = root.join("pack.ogp");
+        let mut pack = container::Writer::create(&path).expect("pack");
+        writer.finish(&mut pack).expect("finish");
+        pack.finish().expect("pack finish");
+        let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
+        let blocks = reader.blocks.as_slice().to_vec();
+        for at in 0..blocks.len() {
+            for flip in [0x01, 0x80, 0xff] {
+                let mut bytes = blocks.clone();
+                bytes[at] ^= flip;
+                read_everything(&reader, &bytes);
+            }
+        }
+    }
+
+    fn read_everything(reader: &Reader, blocks: &[u8]) {
+        let mut corrupt = reader.clone();
+        let root = TempDir::new("records-corrupt-probe");
+        let container_path = root.join("pack.ogp");
+        let mut pack = container::Writer::create(&container_path).expect("pack");
+        pack.add("blocks", 1, blocks).expect("section");
+        pack.finish().expect("pack finish");
+        corrupt.blocks = Container::open(&container_path)
+            .expect("open")
+            .section("blocks", 1)
+            .expect("section");
+        for id in 0..corrupt.record_count() {
+            let _ = corrupt.record(id);
+            let _ = corrupt.summary(id);
+            let _ = corrupt.line(id);
+            let _ = corrupt.point(id);
+        }
+        let _ = corrupt.block_ids(0);
+        let _ = corrupt.block_points(0, |_, _, _, _, _| Ok(()));
+        let _ = corrupt.address_numbers(0, corrupt.record_count(), |_, _, _| Ok(()));
     }
 }

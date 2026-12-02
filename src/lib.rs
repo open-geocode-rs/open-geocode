@@ -31,7 +31,8 @@ pub use self::builder::{addresses::openaddresses, memory};
 pub use self::http::{limits, server as runtime};
 pub(crate) use self::pack::tiger;
 pub use self::pack::{
-    container, context, enclosing, ids, record_store as records, spatial_index, text_index,
+    container, context, context_postings, enclosing, ids, record_store as records, spatial_index,
+    text_index,
 };
 pub use self::response as api;
 pub use self::search::{confidence, rank, structured};

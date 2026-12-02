@@ -5751,9 +5751,11 @@ mod tests {
             ("country_codes", 1),
             ("default_languages", 1),
             ("extents", 1),
-            ("gazetteer/*", 1),
+            ("gazetteer/*", 2),
             ("language_names", 1),
             ("manifest", 1),
+            ("parse/*", 4),
+            ("parse/*", 5),
             ("parse/*", 4),
             ("parse/*", 1),
             ("parse/*", 4),
@@ -5762,16 +5764,17 @@ mod tests {
             ("places/*", 3),
             ("plate_codes", 1),
             ("postcode_addresses", 1),
-            ("records/*", 15),
-            ("spatial/*", 3),
-            ("streets/*", 1),
+            ("records/*", 18),
+            ("spatial/*", 4),
+            ("streets/*", 2),
             ("subdivision_codes", 1),
-            ("text/*", 15),
+            ("text/*", 16),
+            ("text_context/*", 1),
         ]
         .map(|(name, version)| (name.to_string(), version));
         assert_eq!(
             (crate::pack::PACK_SCHEMA_VERSION, formats),
-            (11, expected.to_vec())
+            (12, expected.to_vec())
         );
     }
 
