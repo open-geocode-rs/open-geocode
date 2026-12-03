@@ -98,6 +98,7 @@ semicolon_if_nothing_returned = "deny"
 single_match_else = "deny"
 stable_sort_primitive = "deny"
 string_lit_as_bytes = "deny"
+unnecessary_semicolon = "deny"
 unnested_or_patterns = "deny"
 unreadable_literal = "deny"
 

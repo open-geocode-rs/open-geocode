@@ -800,7 +800,7 @@ impl BuilderReport {
         match address.location_precision() {
             LocationPrecision::Point => self.accepted.node_addresses += 1,
             LocationPrecision::Centroid => self.accepted.way_centroid_addresses += 1,
-        };
+        }
 
         if address.address.locality.is_some() {
             self.completeness.city += 1;
