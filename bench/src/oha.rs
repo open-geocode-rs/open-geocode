@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -116,6 +117,45 @@ impl OhaRun {
     }
 }
 
+fn oha_args(shape: Shape, raw: &Path, urls: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "--no-tui",
+        "--output-format",
+        "json",
+        "--worker-threads",
+        &host::LOAD_CORES.to_string(),
+        "-t",
+        REQUEST_TIMEOUT,
+        "-o",
+    ]
+    .map(OsString::from)
+    .into();
+    args.push(raw.into());
+    let shape_args: Vec<String> = match shape {
+        Shape::Sequential { n } => vec!["-c".into(), "1".into(), "-n".into(), n.to_string()],
+        Shape::Warm { n, .. } => vec![
+            "-c".into(),
+            WARM_CONNECTIONS.to_string(),
+            "-n".into(),
+            n.to_string(),
+        ],
+        Shape::Rate { rps, duration } => vec![
+            "-q".into(),
+            format!("{rps}"),
+            "-z".into(),
+            format!("{}s", duration.as_secs()),
+            "-c".into(),
+            RATE_CONNECTIONS.to_string(),
+            "--latency-correction".into(),
+            "-w".into(),
+        ],
+    };
+    args.extend(shape_args.into_iter().map(OsString::from));
+    args.push("--urls-from-file".into());
+    args.push(urls.into());
+    args
+}
+
 impl Oha {
     pub fn new(bin: PathBuf, run_dir: PathBuf) -> Oha {
         Oha {
@@ -136,40 +176,7 @@ impl Oha {
         let raw = self.run_dir.join(&rel);
         std::fs::create_dir_all(raw.parent().unwrap())?;
         let mut cmd = host::load_command(&self.bin);
-        cmd.args([
-            "--no-tui",
-            "--output-format",
-            "json",
-            "--worker-threads",
-            &host::LOAD_CORES.to_string(),
-        ])
-        .args(["-t", REQUEST_TIMEOUT])
-        .arg("-o")
-        .arg(&raw);
-        match shape {
-            Shape::Sequential { n } => {
-                cmd.args(["-c", "1", "-n", &n.to_string()]);
-            }
-            Shape::Warm { n, .. } => {
-                cmd.args(["-c", &WARM_CONNECTIONS.to_string(), "-n", &n.to_string()]);
-            }
-            Shape::Rate { rps, duration } => {
-                cmd.args([
-                    "-q",
-                    &format!("{rps}"),
-                    "-z",
-                    &format!("{}s", duration.as_secs()),
-                ])
-                .args([
-                    "-c",
-                    &RATE_CONNECTIONS.to_string(),
-                    "--latency-correction",
-                    "-w",
-                ]);
-            }
-        }
-        cmd.arg("--urls-from-file")
-            .arg(urls)
+        cmd.args(oha_args(shape, &raw, urls))
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         let limit = match shape {
@@ -211,6 +218,73 @@ mod tests {
 
     fn mixed() -> OhaRun {
         OhaRun::parse(include_str!("testdata/oha-mixed.json"), "x".into()).unwrap()
+    }
+
+    fn args(shape: Shape) -> Vec<String> {
+        oha_args(shape, Path::new("raw/0001-x.json"), Path::new("urls.txt"))
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn sequential_runs_one_connection_back_to_back() {
+        assert_eq!(
+            args(Shape::Sequential { n: 50 }).join(" "),
+            "--no-tui --output-format json --worker-threads 8 -t 10s -o raw/0001-x.json \
+             -c 1 -n 50 --urls-from-file urls.txt"
+        );
+    }
+
+    #[test]
+    fn warm_runs_use_the_warm_connections() {
+        assert_eq!(
+            args(Shape::Warm {
+                n: 900,
+                limit: Duration::from_secs(60)
+            })
+            .join(" "),
+            "--no-tui --output-format json --worker-threads 8 -t 10s -o raw/0001-x.json \
+             -c 16 -n 900 --urls-from-file urls.txt"
+        );
+    }
+
+    #[test]
+    fn rate_runs_hold_a_fixed_arrival_rate_for_whole_seconds() {
+        assert_eq!(
+            args(Shape::Rate {
+                rps: 12.5,
+                duration: Duration::from_millis(30_900)
+            })
+            .join(" "),
+            "--no-tui --output-format json --worker-threads 8 -t 10s -o raw/0001-x.json \
+             -q 12.5 -z 30s -c 256 --latency-correction -w --urls-from-file urls.txt"
+        );
+    }
+
+    #[test]
+    fn rate_runs_measure_latency_from_when_each_request_was_due() {
+        let a = args(Shape::Rate {
+            rps: 100.0,
+            duration: Duration::from_secs(30),
+        });
+        assert!(a.iter().any(|f| f == "--latency-correction"), "{a:?}");
+    }
+
+    #[test]
+    fn rate_runs_wait_for_requests_in_flight_at_the_deadline() {
+        let a = args(Shape::Rate {
+            rps: 100.0,
+            duration: Duration::from_secs(30),
+        });
+        assert!(a.iter().any(|f| f == "-w"), "{a:?}");
+    }
+
+    #[test]
+    fn worker_threads_match_the_load_generator_cores() {
+        let a = args(Shape::Sequential { n: 1 });
+        let i = a.iter().position(|f| f == "--worker-threads").unwrap();
+        assert_eq!(a[i + 1], host::LOAD_CORES.to_string());
     }
 
     #[test]
