@@ -83,6 +83,7 @@ precedence = "deny"
 implicit_saturating_sub = "deny"
 ptr_eq = "deny"
 
+if_not_else = "deny"
 match_bool = "deny"
 semicolon_if_nothing_returned = "deny"
 

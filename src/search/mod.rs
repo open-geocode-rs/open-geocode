@@ -5650,17 +5650,7 @@ impl TextSearcher {
             })
             .flat_map(structured::ring)
             .collect::<Vec<_>>();
-        if !cells.is_empty() {
-            cells.sort_unstable();
-            cells.dedup();
-            if cells.len() >= list.len() {
-                ranges.push((0, list.len()));
-            } else {
-                for cell in cells {
-                    ranges.push(structured.list_range(list, cell, cell, &|doc| self.doc_cell(doc)));
-                }
-            }
-        } else {
+        if cells.is_empty() {
             let extent = |places: &Vec<&Place>| {
                 places
                     .iter()
@@ -5684,6 +5674,16 @@ impl TextSearcher {
                 && smallest.iter().map(|(from, to)| to - from).sum::<usize>() <= EXTENT_READ
             {
                 ranges = smallest;
+            }
+        } else {
+            cells.sort_unstable();
+            cells.dedup();
+            if cells.len() >= list.len() {
+                ranges.push((0, list.len()));
+            } else {
+                for cell in cells {
+                    ranges.push(structured.list_range(list, cell, cell, &|doc| self.doc_cell(doc)));
+                }
             }
         }
         ranges.retain(|(from, to)| from < to);

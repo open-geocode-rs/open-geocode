@@ -473,10 +473,10 @@ fn scoring(properties: &Properties) -> Option<Scoring> {
         .flatten()
         .map(|part| part_score(*part))
         .collect::<Vec<_>>();
-    let query_score = if !stated.is_empty() {
-        stated.iter().sum::<f64>() / stated.len() as f64
-    } else {
+    let query_score = if stated.is_empty() {
         f64::from(properties.confidence?)
+    } else {
+        stated.iter().sum::<f64>() / stated.len() as f64
     };
     let field = |part: Option<PartMatch>| {
         part.and_then(|part| match part {

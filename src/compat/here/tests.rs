@@ -1586,10 +1586,10 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
         }
         let street = score(&matched["street"]).filter(|score| *score > 0.0);
         assert_eq!(field["streets"][0].as_f64(), street, "{at} street");
-        let query_score = if !stated.is_empty() {
-            Some(stated.iter().copied().sum::<f64>() / stated.len() as f64)
-        } else {
+        let query_score = if stated.is_empty() {
             properties["confidence"].as_f64()
+        } else {
+            Some(stated.iter().copied().sum::<f64>() / stated.len() as f64)
         };
         assert_eq!(item["scoring"]["queryScore"].as_f64(), query_score, "{at}");
     } else {
