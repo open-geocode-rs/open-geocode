@@ -168,6 +168,10 @@ impl<'a> Filters<'a> {
         }
     }
 
+    fn named_layer(&self) -> Option<&'a str> {
+        self.layer.map(str::trim).filter(|layer| !layer.is_empty())
+    }
+
     fn admit(&self, hit: &TextSearchHit) -> bool {
         self.bbox.is_none_or(|bbox| {
             hit.record
@@ -2674,11 +2678,7 @@ impl TextSearcher {
                 IndexRecordOption::Basic,
             )),
         )];
-        if let Some(layer) = filters
-            .layer
-            .map(str::trim)
-            .filter(|layer| !layer.is_empty())
-        {
+        if let Some(layer) = filters.named_layer() {
             clauses.push((Occur::Must, self.layer_query(layer)));
         }
         clauses.extend(self.scope_clauses(options));
@@ -2963,15 +2963,7 @@ impl TextSearcher {
         };
         let layers = [Layer::Street, Layer::Interpolation]
             .into_iter()
-            .map(|layer| -> (Occur, Box<dyn Query>) {
-                (
-                    Occur::Should,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(self.fields.layer, layer.as_str()),
-                        IndexRecordOption::Basic,
-                    )),
-                )
-            })
+            .map(|layer| (Occur::Should, self.layer_query(layer.as_str())))
             .collect();
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![
             (Occur::Must, street_query),
@@ -3154,11 +3146,7 @@ impl TextSearcher {
         }
         clauses.push(self.product_clause());
         clauses.push(self.parcel_clause());
-        if let Some(layer) = filters
-            .layer
-            .map(str::trim)
-            .filter(|layer| !layer.is_empty())
-        {
+        if let Some(layer) = filters.named_layer() {
             clauses.push((Occur::Must, self.layer_query(layer)));
         }
         if let Some(countries) = self.countries_query(filters.countries) {
@@ -6449,9 +6437,7 @@ impl TextSearcher {
             && plan.house_number.is_some()
             && !candidates.iter().any(|hit| hit.signals.house_level)
             && filters
-                .layer
-                .map(str::trim)
-                .filter(|layer| !layer.is_empty())
+                .named_layer()
                 .is_none_or(|layer| layer == Layer::Address.as_str());
         if estimated {
             let neighbouring = self
@@ -7699,18 +7685,8 @@ impl TextSearcher {
                 )),
             ));
         }
-        if let Some(layer) = filters
-            .layer
-            .map(str::trim)
-            .filter(|layer| !layer.is_empty())
-        {
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(self.fields.layer, layer),
-                    IndexRecordOption::Basic,
-                )),
-            ));
+        if let Some(layer) = filters.named_layer() {
+            clauses.push((Occur::Must, self.layer_query(layer)));
         }
         if let Some(countries) = self.countries_query(filters.countries) {
             clauses.push((Occur::Must, countries));
