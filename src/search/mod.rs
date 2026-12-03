@@ -12687,13 +12687,9 @@ mod tests {
     ) -> Option<String> {
         searcher
             .geocode_address(&AddressGeocodeOptions {
-                address: address.to_string(),
                 locality: locality.map(str::to_string),
-                region: None,
                 postcode: postcode.map(str::to_string),
-                limit: 10,
-                layer: None,
-                countries: Vec::new(),
+                ..address_options(address, 10)
             })
             .expect("geocode")
             .map(|hit| hit.hit.record.id)
@@ -13745,13 +13741,8 @@ mod tests {
         for limit in [1, 10] {
             let hit = searcher
                 .geocode_address(&AddressGeocodeOptions {
-                    address: "10 King Street".to_string(),
-                    locality: None,
-                    region: None,
                     postcode: Some("N7N 1A1".to_string()),
-                    limit,
-                    layer: None,
-                    countries: Vec::new(),
+                    ..address_options("10 King Street", limit)
                 })
                 .expect("geocode")
                 .map(|hit| hit.hit.record.id);
@@ -13765,13 +13756,8 @@ mod tests {
 
         let hit = searcher
             .geocode_address(&AddressGeocodeOptions {
-                address: "10 Church Street".to_string(),
-                locality: None,
-                region: None,
                 postcode: Some("3902".to_string()),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
+                ..address_options("10 Church Street", 1)
             })
             .expect("geocode")
             .map(|hit| hit.hit.record.id);
@@ -15532,6 +15518,18 @@ mod tests {
         );
     }
 
+    fn address_options(address: &str, limit: usize) -> AddressGeocodeOptions {
+        AddressGeocodeOptions {
+            countries: Vec::new(),
+            address: address.to_string(),
+            locality: None,
+            region: None,
+            postcode: None,
+            limit,
+            layer: None,
+        }
+    }
+
     fn hit_ids(hits: &[TextSearchHit]) -> Vec<&str> {
         hits.iter().map(|hit| hit.record.id.as_str()).collect()
     }
@@ -16073,13 +16071,10 @@ mod tests {
         }
         assert!(ask("50 Queen Street West, Fairview", Some(Layer::Address)).is_empty());
         let filters = AddressGeocodeOptions {
-            address: "50 Queen Street West".to_string(),
             locality: Some("Fairview".to_string()),
             region: Some("Rhode Island".to_string()),
             postcode: Some("02852".to_string()),
-            limit: 1,
-            layer: None,
-            countries: Vec::new(),
+            ..address_options("50 Queen Street West", 1)
         };
         let found = addresses
             .geocode_address(&filters)
@@ -17346,13 +17341,9 @@ mod tests {
         let geocode_in = |address: &str, region: &str| {
             searcher
                 .geocode_address(&AddressGeocodeOptions {
-                    address: address.to_string(),
                     locality: Some("Highlands".to_string()),
                     region: Some(region.to_string()),
-                    postcode: None,
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
+                    ..address_options(address, 5)
                 })
                 .expect("geocode")
                 .map(|found| found.hit.record.id)
@@ -18449,13 +18440,9 @@ mod tests {
 
         let fields = searcher
             .geocode_address(&AddressGeocodeOptions {
-                address: "10 Bayview Avenue".to_string(),
                 locality: Some("Franconia".to_string()),
-                region: None,
                 postcode: Some("22310".to_string()),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
+                ..address_options("10 Bayview Avenue", 1)
             })
             .expect("geocode")
             .expect("a hit")
