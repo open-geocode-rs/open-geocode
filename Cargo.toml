@@ -87,6 +87,7 @@ if_not_else = "deny"
 match_bool = "deny"
 semicolon_if_nothing_returned = "deny"
 single_match_else = "deny"
+unreadable_literal = "deny"
 
 [dependencies]
 # The binaries and the benchmark and fixture tooling, which report a failure

@@ -235,7 +235,7 @@ mod tests {
             start: 0.85,
             end: 0.25,
             zip: Some(2809),
-            line: 2481480,
+            line: 2_481_480,
             step: 2,
             side: b'R',
         };
@@ -244,7 +244,7 @@ mod tests {
         let decoded = Range::read(range.street, &bytes);
         assert_eq!(decoded.postcode().as_deref(), Some("02809"));
         assert_eq!(decoded.side, b'R');
-        assert_eq!(decoded.line, 2481480);
+        assert_eq!(decoded.line, 2_481_480);
         assert_eq!(decoded.fraction(130), None);
         assert_eq!(decoded.fraction(153), None);
         assert!((decoded.fraction(125).unwrap() - 0.538).abs() < 0.000001);

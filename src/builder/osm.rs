@@ -8265,7 +8265,7 @@ mod tests {
             .expect("Ballard");
         assert_eq!(
             reader.records().wikidata(ballard).expect("wikidata"),
-            Some(3428047)
+            Some(3_428_047)
         );
     }
 
