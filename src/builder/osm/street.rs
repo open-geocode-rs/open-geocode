@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     builder::report::CandidateIssue,
-    record::{ObjectType, Record, RoadClass, SourceProvenance, StreetRecord},
+    record::{ObjectType, Record, RoadClass, SortedWayIds, SourceProvenance, StreetRecord},
     util::geo::haversine_m,
     util::geo::{METRES_PER_DEGREE, line_geometry, line_parts},
 };
@@ -63,7 +63,7 @@ pub(crate) fn emit_street(
     let record = street_name(tags).zip(points).and_then(|(name, points)| {
         let built = line_string_geometry(points)?;
         Some(StreetRecord {
-            other_ways: Vec::new(),
+            other_ways: Default::default(),
             alt_names: alternate_names(tags, &name),
             locality: None,
             road_class: tags
@@ -212,14 +212,15 @@ fn join(mut members: Vec<(StreetRecord, &[[f64; 2]])>) -> StreetRecord {
         .unwrap_or(middle);
     let mut members = members.into_iter().map(|(way, _)| way);
     let mut street = members.next().expect("a street has a way");
+    let mut other_ways = std::mem::take(&mut street.other_ways).into_vec();
     let mut parts = line_parts(&street.geometry)
         .into_iter()
         .flatten()
         .map(<[_]>::to_vec)
         .collect::<Vec<_>>();
     for way in members {
-        street.other_ways.push(way.source.object_id);
-        street.other_ways.extend(way.other_ways);
+        other_ways.push(way.source.object_id);
+        other_ways.extend(way.other_ways.into_vec());
         street.road_class = street.road_class.min(way.road_class);
         parts.extend(
             line_parts(&way.geometry)
@@ -237,9 +238,8 @@ fn join(mut members: Vec<(StreetRecord, &[[f64; 2]])>) -> StreetRecord {
         }
     }
     let own = street.source.object_id;
-    street.other_ways.sort_unstable();
-    street.other_ways.dedup();
-    street.other_ways.retain(|way| *way != own);
+    other_ways.retain(|way| *way != own);
+    street.other_ways = SortedWayIds::new(other_ways);
     street.geometry = line_geometry(parts);
     street.representative_point = point;
     street
@@ -351,7 +351,7 @@ mod tests {
         let way = |id: i64, points: &[[f64; 2]], alt_names: &[&str]| {
             let coordinates = points.iter().map(|point| point.to_vec().into()).collect();
             StreetRecord {
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
                 road_class: RoadClass::Residential,
                 alt_names: alt_names.iter().map(|name| name.to_string()).collect(),
                 name: "King Street".to_string(),
@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(streets.len(), 2);
         let joined = &streets[0];
         assert_eq!(joined.id(), "osm:way:1", "named by its lowest way");
-        assert_eq!(joined.other_ways, [2, 3], "its other ways find it");
+        assert_eq!(*joined.other_ways, [2, 3], "its other ways find it");
         assert!(streets[1].other_ways.is_empty(), "a lone way has none");
         let twice = join_ways(vec![
             way(1, &[[-79.0, 43.0], [-79.001, 43.0]], &[]),
@@ -382,7 +382,7 @@ mod tests {
             way(2, &[[-79.0013, 43.0], [-79.002, 43.0]], &[]),
         ]);
         assert_eq!(twice.len(), 1);
-        assert_eq!(twice[0].other_ways, [2]);
+        assert_eq!(*twice[0].other_ways, [2]);
         assert_eq!(
             joined.road_class,
             RoadClass::Primary,

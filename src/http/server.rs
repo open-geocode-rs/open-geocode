@@ -2809,7 +2809,7 @@ pub(crate) mod router_tests {
                 },
             ),
             StreetRecord {
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
                 alt_names: Vec::new(),
                 locality: None,
@@ -4498,7 +4498,7 @@ pub(crate) mod router_tests {
 
     fn write_reverse_streets(writer: &mut Writer) {
         let street = |id, name: &str, coordinates: Vec<[f64; 2]>| crate::record::StreetRecord {
-            other_ways: Vec::new(),
+            other_ways: Default::default(),
             road_class: crate::record::RoadClass::Residential,
             alt_names: Vec::new(),
             locality: None,

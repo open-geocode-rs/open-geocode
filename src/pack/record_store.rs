@@ -28,8 +28,8 @@ use crate::{
         DERIVED_FROM_ADDRESS_RECORDS, DatasetMeta, DerivedSourceProvenance, Entrance, Extent,
         InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
         LocationPrecision, OSM_DATASET, ObjectType, PlaceRecord, PoiDetails, PoiRecord,
-        PostcodeRecord, Prominence, Record, RoadClass, SourceProvenance, StreetRecord,
-        point_geometry,
+        PostcodeRecord, Prominence, Record, RoadClass, SortedWayIds, SourceProvenance,
+        StreetRecord, point_geometry,
     },
     util::{
         bits::{BitReader, BitWriter, Code, get, get_rice_run, put_rice_run, width as bit_width},
@@ -2097,8 +2097,8 @@ impl Reader {
                 road_class_field(&mut fields.bytes)?;
                 ids.extend(
                     other_ways_field(&mut fields.bytes, object_id)?
-                        .into_iter()
-                        .map(|way| id(ObjectType::Way, way)),
+                        .iter()
+                        .map(|&way| id(ObjectType::Way, way)),
                 );
             }
         }
@@ -3187,7 +3187,7 @@ pub(crate) fn put_other_ways(out: &mut Vec<u8>, own: i64, ways: &[i64]) -> Resul
     Ok(())
 }
 
-pub(crate) fn other_ways_field(fields: &mut &[u8], own: i64) -> Result<Vec<i64>> {
+pub(crate) fn other_ways_field(fields: &mut &[u8], own: i64) -> Result<SortedWayIds> {
     let count = get_u64(fields)?;
     if count > fields.len() as u64 {
         return Err(Error::Decode("a street's way list is truncated"));
@@ -3201,7 +3201,8 @@ pub(crate) fn other_ways_field(fields: &mut &[u8], own: i64) -> Result<Vec<i64>>
                 .ok_or(Error::Decode("a street's way is out of range"))?;
             Ok(before)
         })
-        .collect()
+        .collect::<Result<_>>()
+        .map(SortedWayIds::from_ascending)
 }
 
 fn item_field(fields: &mut &[u8]) -> Result<Option<u32>> {
@@ -3367,7 +3368,7 @@ mod tests {
                 source: SourceProvenance::osm(ObjectType::Node, 1),
             }),
             Record::Street(StreetRecord {
-                other_ways: vec![5, 1_400_000_000],
+                other_ways: vec![5, 1_400_000_000].into(),
                 road_class: RoadClass::Residential,
                 alt_names: vec!["Rue King".into(), "キングストリート".into()],
                 locality: None,
@@ -3545,7 +3546,7 @@ mod tests {
                         .collect(),
                 ),
                 source: SourceProvenance::osm(ObjectType::Way, id),
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
             })
         };
         let records = [
@@ -4327,7 +4328,7 @@ mod tests {
                         .collect(),
                 ),
                 source: SourceProvenance::osm(ObjectType::Way, id),
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
             })
         };
         let long: Vec<[f64; 2]> = (0..500)

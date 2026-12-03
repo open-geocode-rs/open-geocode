@@ -55,7 +55,41 @@ pub struct StreetRecord {
     pub geometry: Geometry,
     pub representative_point: [f64; 2],
     pub source: SourceProvenance,
-    pub other_ways: Vec<i64>,
+    pub other_ways: SortedWayIds,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SortedWayIds(Vec<i64>);
+
+impl SortedWayIds {
+    pub fn new(mut ways: Vec<i64>) -> Self {
+        ways.sort_unstable();
+        ways.dedup();
+        Self(ways)
+    }
+
+    pub(crate) fn from_ascending(ways: Vec<i64>) -> Self {
+        debug_assert!(ways.is_sorted());
+        Self(ways)
+    }
+
+    pub fn into_vec(self) -> Vec<i64> {
+        self.0
+    }
+}
+
+impl From<Vec<i64>> for SortedWayIds {
+    fn from(ways: Vec<i64>) -> Self {
+        Self::new(ways)
+    }
+}
+
+impl std::ops::Deref for SortedWayIds {
+    type Target = [i64];
+
+    fn deref(&self) -> &[i64] {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

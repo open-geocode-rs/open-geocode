@@ -219,7 +219,7 @@ fn write_pack(dir: &Path) {
     writer
         .write(
             &StreetRecord {
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
                 alt_names: Vec::new(),
                 locality: None,

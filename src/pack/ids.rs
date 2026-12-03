@@ -576,7 +576,7 @@ mod tests {
                 ]]),
                 representative_point: [lon, -36.85],
                 source: SourceProvenance::osm(ObjectType::Way, own),
-                other_ways,
+                other_ways: other_ways.into(),
             })
         };
         let mut records = vec![

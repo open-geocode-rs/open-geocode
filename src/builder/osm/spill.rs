@@ -1294,7 +1294,7 @@ pub(super) fn encode_record(out: &mut Vec<u8>, record: &Record) {
             encode_source(out, &record.source);
             encode_geometry(out, &record.geometry);
             put_u64(out, record.other_ways.len() as u64);
-            for way in &record.other_ways {
+            for way in record.other_ways.iter() {
                 put_i64(out, *way);
             }
         }
@@ -1420,7 +1420,10 @@ pub(super) fn decode_record(input: &mut &[u8]) -> Result<Record> {
                 if count > input.len() as u64 {
                     return Err(Error::Decode("spilled street's ways are truncated"));
                 }
-                (0..count).map(|_| get_i64(input)).collect::<Result<_>>()?
+                (0..count)
+                    .map(|_| get_i64(input))
+                    .collect::<Result<Vec<_>>>()?
+                    .into()
             },
         }),
         Layer::Postcode => Record::Postcode(PostcodeRecord {
@@ -1671,7 +1674,7 @@ mod tests {
     #[test]
     fn out_of_range_line_coordinates_are_not_spilled_as_zero() {
         let record = Record::Street(StreetRecord {
-            other_ways: Vec::new(),
+            other_ways: Default::default(),
             road_class: RoadClass::Residential,
             alt_names: Vec::new(),
             name: "Edge Road".into(),
@@ -1698,7 +1701,7 @@ mod tests {
         );
 
         let mut infinite = Record::Street(StreetRecord {
-            other_ways: Vec::new(),
+            other_ways: Default::default(),
             road_class: RoadClass::Residential,
             alt_names: Vec::new(),
             name: "Edge Road".into(),
@@ -1733,7 +1736,7 @@ mod tests {
         });
         let records = [
             Record::Street(StreetRecord {
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
                 road_class: RoadClass::Residential,
                 alt_names: Vec::new(),
                 name: "King Street".into(),
@@ -1743,7 +1746,7 @@ mod tests {
                 source: SourceProvenance::osm(ObjectType::Way, 13),
             }),
             Record::Street(StreetRecord {
-                other_ways: vec![14, 2_000_000_000],
+                other_ways: vec![14, 2_000_000_000].into(),
                 road_class: RoadClass::Residential,
                 alt_names: vec!["Te Huarahi o King".into()],
                 name: "King Street".into(),
