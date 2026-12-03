@@ -1325,11 +1325,10 @@ impl BoundaryIndex {
                     .min_by(|left, right| compare_side_by_side(tier, left, right, source_context));
             }
         }
-        let mut tuple = AdminContextTuple::from_tiers(
-            PlaceLayer::ALL
-                .into_iter()
-                .flat_map(|tier| slots[tier as usize].map(|boundary| (tier, boundary.record_id))),
-        );
+        let mut tuple =
+            AdminContextTuple::from_tiers(PlaceLayer::ALL.into_iter().filter_map(|tier| {
+                slots[tier as usize].map(|boundary| (tier, boundary.record_id))
+            }));
         if let Town::Area(area) = town {
             for tier in area.tiers.iter() {
                 if tier <= PlaceLayer::Region
@@ -2015,6 +2014,7 @@ fn assign_layers_by_containment(
     candidates: &mut Vec<BoundaryCandidate>,
     shapes: &Shapes,
 ) -> Vec<String> {
+    const LOCALITY_AT: usize = 5;
     let (countries, country_ids) = Countries::intern(country_of_each_boundary(candidates, shapes));
     let (verdicts, unmatched) = table_layers(candidates, shapes, &countries, &country_ids);
     let keep = verdicts
@@ -2058,7 +2058,6 @@ fn assign_layers_by_containment(
         }
     }
 
-    const LOCALITY_AT: usize = 5;
     let mut assigned: BTreeMap<(CountryId, u8), PlaceLayer> = BTreeMap::new();
     for (country, all_levels) in &wanted {
         let folded = folded_levels(all_levels, LOCALITY_AT);
@@ -2341,12 +2340,8 @@ fn compare_boundary(
     source_context: &SourceContext<'_>,
 ) -> Ordering {
     let source_value = source_value_for_layer(layer, source_context);
-    let left_match = source_value
-        .map(|value| same_text(value, &left.name))
-        .unwrap_or(false);
-    let right_match = source_value
-        .map(|value| same_text(value, &right.name))
-        .unwrap_or(false);
+    let left_match = source_value.is_some_and(|value| same_text(value, &left.name));
+    let right_match = source_value.is_some_and(|value| same_text(value, &right.name));
 
     right_match
         .cmp(&left_match)
@@ -2534,7 +2529,7 @@ impl BoundarySet {
             match item? {
                 SetItem::Candidate(candidate) => set.candidates.push(*candidate),
                 SetItem::DerivedCountry(code, record) => {
-                    set.derived_countries.push((code, *record))
+                    set.derived_countries.push((code, *record));
                 }
                 SetItem::Unmatched(id) => set.unmatched_admin_ids.push(id),
             }

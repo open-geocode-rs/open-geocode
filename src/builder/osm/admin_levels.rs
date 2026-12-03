@@ -145,11 +145,10 @@ pub(super) struct Boundary<'a> {
 fn verdict(component: &str) -> Option<Verdict> {
     Some(match component {
         "country" => Some(PlaceLayer::Country),
-        "state" => Some(PlaceLayer::Region),
+        "state" | "country_region" => Some(PlaceLayer::Region),
         "state_district" => Some(PlaceLayer::District),
         "city" => Some(PlaceLayer::Locality),
         "city_district" | "suburb" => Some(PlaceLayer::Neighbourhood),
-        "country_region" => Some(PlaceLayer::Region),
         "-" => None,
         _ => return None,
     })

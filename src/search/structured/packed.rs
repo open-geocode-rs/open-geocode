@@ -28,9 +28,10 @@ pub(super) fn pack_bits(out: &mut Vec<u8>, values: impl IntoIterator<Item = u32>
 }
 
 pub(super) fn bits_at(data: &[u8], bit: usize, width: u32) -> Option<u32> {
-    match width <= u32::BITS {
-        true => bits::get(data, bit, width).map(|value| value as u32),
-        false => None,
+    if width <= u32::BITS {
+        bits::get(data, bit, width).map(|value| value as u32)
+    } else {
+        None
     }
 }
 

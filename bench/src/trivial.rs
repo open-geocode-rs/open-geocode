@@ -11,13 +11,13 @@ use crate::log;
 use crate::run::{Ctx, HeadroomRecord, Record, rate_step};
 use crate::search;
 
-pub const PORT: u16 = 7999;
+pub(crate) const PORT: u16 = 7999;
 const START_RPS: f64 = 10_000.0;
 const SMOKE_RPS: [f64; 2] = [10_000.0, 100_000.0];
 const RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok";
 
-pub fn serve(port: u16) -> Result<()> {
+pub(crate) fn serve(port: u16) -> Result<()> {
     let listener =
         TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("binding port {port}"))?;
     for stream in listener.incoming() {
@@ -46,7 +46,7 @@ fn handle(mut s: TcpStream) {
     }
 }
 
-pub fn headroom(ctx: &mut Ctx) -> Result<HeadroomRecord> {
+pub(crate) fn headroom(ctx: &mut Ctx) -> Result<HeadroomRecord> {
     host::set_sut(BoxSize::BIG)?;
     let exe = std::env::current_exe()?;
     let mut child = host::sut_command(&exe)
@@ -65,7 +65,7 @@ pub fn headroom(ctx: &mut Ctx) -> Result<HeadroomRecord> {
             thread::sleep(Duration::from_millis(50));
         }
         let urls = ctx.out.join("urls/trivial.txt");
-        std::fs::create_dir_all(urls.parent().unwrap())?;
+        std::fs::create_dir_all(ctx.out.join("urls"))?;
         std::fs::write(&urls, format!("{url}\n"))?;
         let mut steps = Vec::new();
         let mut probe = |rate: f64| {
@@ -94,8 +94,8 @@ pub fn headroom(ctx: &mut Ctx) -> Result<HeadroomRecord> {
     ctx.load_limit = limit_rps;
     log(&format!(
         "load generator sustains {} req/s; ceilings above {} req/s will be marked load-generator bound",
-        max_rps.map_or("no".into(), |m| m.to_string()),
-        limit_rps.map_or("-".into(), |l| l.to_string())
+        max_rps.map_or_else(|| "no".into(), |m| m.to_string()),
+        limit_rps.map_or_else(|| "-".into(), |l| l.to_string())
     ));
     let rec = HeadroomRecord {
         max_rps,

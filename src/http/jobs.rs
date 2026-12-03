@@ -677,7 +677,7 @@ impl Plan {
 /// The query string of `POST /jobs`, as the OpenAPI document lists it.
 #[derive(utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct JobQuery {
     /// The lookup every row runs. Required for JSONL; for CSV, inferred from the columns.
     endpoint: Option<Endpoint>,
@@ -1004,14 +1004,11 @@ async fn forward_upload(
             next = tokio::time::timeout(stall, stream.next()) => next,
             () = stopping.cancelled() => break,
         };
-        let next = match next {
-            Ok(next) => next,
-            Err(_) => {
-                let _ = chunks
-                    .send(Err(format!("no data for {UPLOAD_STALL_SECONDS} s")))
-                    .await;
-                break;
-            }
+        let Ok(next) = next else {
+            let _ = chunks
+                .send(Err(format!("no data for {UPLOAD_STALL_SECONDS} s")))
+                .await;
+            break;
         };
         let chunk = match next {
             Some(Ok(chunk)) => chunk,
@@ -1302,7 +1299,7 @@ impl Rows {
             self.line.clear();
             match reader.read_line(&mut self.line) {
                 Ok(0) => return Ok(None),
-                Ok(_) if self.line.trim().is_empty() => continue,
+                Ok(_) if self.line.trim().is_empty() => {}
                 Ok(_) => {
                     let item = serde_json::from_str::<RawItem>(&self.line)
                         .map_err(|_| Problem::malformed_body("the line is not JSON"));
@@ -1314,7 +1311,10 @@ impl Rows {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate part of the job output"
+)]
 fn write_results<A: Answer>(
     job: &Job,
     state: &AppState,
@@ -1335,7 +1335,11 @@ fn write_results<A: Answer>(
                 header.push_field(column.as_bytes());
             }
             writer.write_byte_record(&header)?;
-            sink.write(&writer.into_inner().map_err(|error| error.into_error())?)?;
+            sink.write(
+                &writer
+                    .into_inner()
+                    .map_err(csv::IntoInnerError::into_error)?,
+            )?;
             Some(BTreeMap::<usize, Vec<u8>>::new())
         }
         Format::Jsonl => None,
@@ -1353,22 +1357,19 @@ fn write_results<A: Answer>(
             let mut item = answered.item.clone();
             item.id.clone_from(&row.id);
             count(job, state, &mut item, row.index, request_id, started);
-            match &mut csv {
-                Some(pending) => {
-                    pending.insert(row.index, csv_row(&row, width, &item)?);
-                    while let Some(bytes) = pending.remove(&next_row) {
-                        sink.write(&bytes)?;
-                        next_row += 1;
-                    }
+            if let Some(pending) = &mut csv {
+                pending.insert(row.index, csv_row(&row, width, &item)?);
+                while let Some(bytes) = pending.remove(&next_row) {
+                    sink.write(&bytes)?;
+                    next_row += 1;
                 }
-                None => {
-                    let mut line = serde_json::to_vec(&Line {
-                        row: row.index,
-                        item: &item,
-                    })?;
-                    line.push(b'\n');
-                    sink.write(&line)?;
-                }
+            } else {
+                let mut line = serde_json::to_vec(&Line {
+                    row: row.index,
+                    item: &item,
+                })?;
+                line.push(b'\n');
+                sink.write(&line)?;
             }
         }
         Ok(())
@@ -1429,16 +1430,13 @@ struct Line<'a, A> {
 
 fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<Vec<u8>> {
     let mut record = ByteRecord::new();
-    match &row.cells {
-        Some(cells) => {
-            for index in 0..width.max(cells.len()) {
-                record.push_field(cells.get(index).unwrap_or_default());
-            }
+    if let Some(cells) = &row.cells {
+        for index in 0..width.max(cells.len()) {
+            record.push_field(cells.get(index).unwrap_or_default());
         }
-        None => {
-            record.push_field(row.index.to_string().as_bytes());
-            record.push_field(row.id.as_deref().unwrap_or_default().as_bytes());
-        }
+    } else {
+        record.push_field(row.index.to_string().as_bytes());
+        record.push_field(row.id.as_deref().unwrap_or_default().as_bytes());
     }
     let (status, query, values, reason) = match (&item.response, &item.error) {
         (Some(answer), _) => {
@@ -1473,7 +1471,7 @@ fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<V
     record.push_field(reason.as_bytes());
     let mut writer = WriterBuilder::new().flexible(true).from_writer(Vec::new());
     writer.write_byte_record(&record)?;
-    writer.into_inner().map_err(|error| error.into_error())
+    writer.into_inner().map_err(csv::IntoInnerError::into_error)
 }
 
 struct Sink {

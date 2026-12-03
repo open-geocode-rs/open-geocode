@@ -214,12 +214,11 @@ fn job_licence(license: Option<serde_json::Value>) -> Option<Stated> {
 
 fn cached_job(path: &Path) -> Option<Job> {
     let text = fs::read_to_string(path).ok()?;
-    match serde_json::from_str(&text) {
-        Ok(job) => Some(job),
-        Err(_) => {
-            let _ = fs::remove_file(path);
-            None
-        }
+    if let Ok(job) = serde_json::from_str(&text) {
+        Some(job)
+    } else {
+        let _ = fs::remove_file(path);
+        None
     }
 }
 

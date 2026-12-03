@@ -198,9 +198,12 @@ mod tests {
                 _ => (place as usize * 31) % 4096,
             };
             let list = (0..len)
-                .map(|at| match len > 4 && at + 1 == len {
-                    true => u32::MAX,
-                    false => at as u32 * 3 + place,
+                .map(|at| {
+                    if len > 4 && at + 1 == len {
+                        u32::MAX
+                    } else {
+                        at as u32 * 3 + place
+                    }
                 })
                 .collect::<Vec<_>>();
             let start = cells.len() as u64;

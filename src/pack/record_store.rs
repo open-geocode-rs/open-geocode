@@ -110,7 +110,7 @@ pub struct ContextRef {
 impl ContextRef {
     fn code(context: Option<Self>) -> u64 {
         context.map_or(0, |context| {
-            (u64::from(context.tuple_id) + 1) << 1 | u64::from(context.ambiguous)
+            ((u64::from(context.tuple_id) + 1) << 1) | u64::from(context.ambiguous)
         })
     }
 
@@ -771,7 +771,7 @@ impl Writer {
             _ => None,
         };
         let centroid = precision == Some(LocationPrecision::Centroid);
-        let mut tag = layer_code(record.layer()) | (source_kind as u8) << TAG_SOURCE_SHIFT;
+        let mut tag = layer_code(record.layer()) | ((source_kind as u8) << TAG_SOURCE_SHIFT);
         if centroid {
             tag |= TAG_CENTROID;
         }
@@ -963,12 +963,11 @@ impl Writer {
     }
 
     fn dataset_id(&mut self, dataset: &str) -> Result<u32> {
-        let index = match self.datasets.iter().position(|known| known == dataset) {
-            Some(index) => index,
-            None => {
-                self.datasets.push(dataset.to_string());
-                self.datasets.len() - 1
-            }
+        let index = if let Some(index) = self.datasets.iter().position(|known| known == dataset) {
+            index
+        } else {
+            self.datasets.push(dataset.to_string());
+            self.datasets.len() - 1
         };
         u32::try_from(index).map_err(|_| Error::Inconsistent("too many imported datasets".into()))
     }
@@ -981,7 +980,7 @@ impl Writer {
                 self.run.number = number;
                 delta << NUMBER_SHIFT
             }
-            None => u64::from(self.strings.id(&address.number)?) << NUMBER_SHIFT | NUMBER_TEXT,
+            None => (u64::from(self.strings.id(&address.number)?) << NUMBER_SHIFT) | NUMBER_TEXT,
         };
         let unit = address
             .unit
@@ -1346,7 +1345,7 @@ fn transcode(payload: &[u8], local: &[u32]) -> Result<Vec<u8>> {
         if code & NUMBER_TEXT != 0 {
             let text = global(code >> NUMBER_SHIFT)?;
             palette.push(text);
-            code = u64::from(text) << NUMBER_SHIFT | (code & (NUMBER_TEXT | NUMBER_UNIT));
+            code = (u64::from(text) << NUMBER_SHIFT) | (code & (NUMBER_TEXT | NUMBER_UNIT));
         }
         palette.extend(unit);
         continuations.push((dx, dy, object, code, unit));
@@ -1412,7 +1411,7 @@ fn transcode(payload: &[u8], local: &[u32]) -> Result<Vec<u8>> {
         for (dx, dy, object, code, unit) in &continuations {
             let number = if code & NUMBER_TEXT != 0 {
                 let text = u32::try_from(code >> NUMBER_SHIFT).map_err(|_| corrupt())?;
-                index(text)? << NUMBER_SHIFT | (code & (NUMBER_TEXT | NUMBER_UNIT))
+                (index(text)? << NUMBER_SHIFT) | (code & (NUMBER_TEXT | NUMBER_UNIT))
             } else {
                 *code
             };
@@ -1485,9 +1484,9 @@ pub struct Reader {
     index: container::Bytes,
     blocks: container::Bytes,
     strings: strings::Table,
-    datasets: Arc<Vec<String>>,
-    licences: Arc<Vec<Option<Licence>>>,
-    parcels: Arc<Vec<bool>>,
+    datasets: Arc<[String]>,
+    licences: Arc<[Option<Licence>]>,
+    parcels: Arc<[bool]>,
 }
 
 impl Reader {
@@ -1551,9 +1550,9 @@ impl Reader {
             index,
             blocks,
             strings,
-            datasets: Arc::new(datasets),
-            licences: Arc::new(licences),
-            parcels: Arc::new(parcels),
+            datasets: Arc::from(datasets),
+            licences: Arc::from(licences),
+            parcels: Arc::from(parcels),
         })
     }
 
@@ -1593,7 +1592,7 @@ impl Reader {
                     address,
                     street_postcodes,
                     access,
-                    geometry: self.geometry(&header, fields)?,
+                    geometry: Self::geometry(&header, fields)?,
                     location_precision,
                     source: header.provenance(&self.datasets)?,
                     disputed: header.disputed,
@@ -1610,7 +1609,7 @@ impl Reader {
                     alt_names: poi.alt_names,
                     category: poi.category,
                     address: poi.address,
-                    geometry: self.geometry(&header, fields)?,
+                    geometry: Self::geometry(&header, fields)?,
                     location_precision,
                     source,
                     prominence: poi.prominence,
@@ -1628,7 +1627,7 @@ impl Reader {
                     address,
                     interpolation,
                     anchor_node_ids,
-                    geometry: self.geometry(&header, fields)?,
+                    geometry: Self::geometry(&header, fields)?,
                     representative_point: [header.lon(), header.lat()],
                     source: header.provenance(&self.datasets)?,
                 })
@@ -1642,14 +1641,14 @@ impl Reader {
                 },
                 road_class: road_class_field(&mut fields.bytes)?,
                 other_ways: other_ways_field(&mut fields.bytes, header.object()?.1)?,
-                geometry: self.geometry(&header, fields)?,
+                geometry: Self::geometry(&header, fields)?,
                 representative_point: [header.lon(), header.lat()],
                 source: header.provenance(&self.datasets)?,
             }),
             Layer::Postcode => Record::Postcode(PostcodeRecord {
                 postcode: self.string_field(fields)?,
                 country: country_field(&mut fields.bytes)?,
-                geometry: self.geometry(&header, fields)?,
+                geometry: Self::geometry(&header, fields)?,
                 source: DerivedSourceProvenance::osm_address_records(header.source_value),
             }),
             layer => {
@@ -1667,7 +1666,7 @@ impl Reader {
                             get_u8(&mut fields.bytes)?,
                         ),
                         wikidata: item_field(&mut fields.bytes)?,
-                        geometry: self.geometry(&header, fields)?,
+                        geometry: Self::geometry(&header, fields)?,
                         source: header.provenance(&self.datasets)?,
                     },
                 )
@@ -2230,7 +2229,7 @@ impl Reader {
 
     fn entry(&self, id: RecordId, numbers: bool) -> Result<Entry<'_>> {
         let (block, slot) = self.locate(id)?;
-        let disputed = block.disputed & 1 << slot != 0;
+        let disputed = block.disputed & (1 << slot) != 0;
         if !block.is_continued(slot) {
             let (mut header, fields) = block.plain_header(slot)?;
             header.disputed = disputed;
@@ -2277,7 +2276,7 @@ impl Reader {
                 lat_e7: point.1,
                 context: anchor_header.context,
                 disputed,
-                centroid: block.centroids & 1 << slot != 0,
+                centroid: block.centroids & (1 << slot) != 0,
                 line: false,
                 source_kind: match anchor_header.dataset {
                     Some(_) => SourceKind::Other,
@@ -2471,15 +2470,14 @@ impl Reader {
         let fax = (flags & POI_FAX != 0)
             .then(|| self.string_field(fields))
             .transpose()?;
-        let address = match get_u8(&mut fields.bytes)? {
-            0 => None,
-            _ => {
-                let (mut address, flagged) = self.address_fields(fields)?;
-                if flagged {
-                    address.block_number_len = block_number_len(&mut fields.bytes)?;
-                }
-                Some(address)
+        let address = if get_u8(&mut fields.bytes)? == 0 {
+            None
+        } else {
+            let (mut address, flagged) = self.address_fields(fields)?;
+            if flagged {
+                address.block_number_len = block_number_len(&mut fields.bytes)?;
             }
+            Some(address)
         };
         Ok(PoiFields {
             name,
@@ -2589,7 +2587,7 @@ impl Reader {
         Ok(())
     }
 
-    fn geometry(&self, header: &Header, fields: &mut Fields<'_>) -> Result<Geometry> {
+    fn geometry(header: &Header, fields: &mut Fields<'_>) -> Result<Geometry> {
         if !header.line {
             return Ok(point_geometry(header.lon(), header.lat()));
         }
@@ -2848,7 +2846,7 @@ struct Block<'a> {
 
 impl<'a> Block<'a> {
     fn is_continued(&self, slot: usize) -> bool {
-        slot < self.count && self.continued & 1 << slot != 0
+        slot < self.count && self.continued & (1 << slot) != 0
     }
 
     fn start(&self, rank: usize) -> Result<usize> {
@@ -3131,7 +3129,7 @@ pub(crate) fn put_aliases(
             .ok()
             .filter(|number| number >> (u64::BITS - ALIAS_KIND_BITS) == 0)
             .ok_or_else(|| Error::Inconsistent(format!("alias {object_id} is out of range")))?;
-        put_u64(out, number << ALIAS_KIND_BITS | kind);
+        put_u64(out, (number << ALIAS_KIND_BITS) | kind);
     }
     for id in gers {
         put_u64(out, GERS_ALIAS);
@@ -3309,14 +3307,14 @@ pub(crate) fn quantize(value: f64) -> Result<i32> {
         return Err(Error::CoordinateNotFinite);
     }
     let scaled = (value * COORDINATE_SCALE).round();
-    if scaled < i32::MIN as f64 || scaled > i32::MAX as f64 {
+    if scaled < f64::from(i32::MIN) || scaled > f64::from(i32::MAX) {
         return Err(Error::CoordinateOutOfRange { value });
     }
     Ok(scaled as i32)
 }
 
 pub(crate) fn dequantize(value: i32) -> f64 {
-    value as f64 / COORDINATE_SCALE
+    f64::from(value) / COORDINATE_SCALE
 }
 
 pub(crate) fn bbox(extent: Extent) -> [f64; 4] {
@@ -3620,7 +3618,7 @@ mod tests {
                 building: None,
                 access,
                 disputed: false,
-                street_postcodes: postcodes.iter().map(|code| code.to_string()).collect(),
+                street_postcodes: postcodes.iter().map(ToString::to_string).collect(),
                 address: AddressComponents {
                     block_number_len: None,
                     areas: Vec::new(),

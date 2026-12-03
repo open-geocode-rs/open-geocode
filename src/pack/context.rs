@@ -128,25 +128,22 @@ impl AdminContextTuple {
             self.sort();
             return;
         }
-        match self
+        if let Some(entry) = self
             .entries
             .iter_mut()
             .find(|entry| entry.tiers.contains(tier))
         {
-            Some(entry) => {
-                entry.record_id = record_id;
-                self.sort();
-            }
-            None => {
-                let entry = AdminEntry {
-                    record_id,
-                    tiers: TierSet::of(tier),
-                };
-                let at = self
-                    .entries
-                    .partition_point(|held| held.rank() < entry.rank());
-                self.entries.insert(at, entry);
-            }
+            entry.record_id = record_id;
+            self.sort();
+        } else {
+            let entry = AdminEntry {
+                record_id,
+                tiers: TierSet::of(tier),
+            };
+            let at = self
+                .entries
+                .partition_point(|held| held.rank() < entry.rank());
+            self.entries.insert(at, entry);
         }
     }
 
@@ -284,29 +281,28 @@ impl TupleWriter {
             context.enclosing.clone(),
             context.zone,
         );
-        let tuple_id = match self.ids.get(&key) {
-            Some(id) => *id,
-            None => {
-                for entry in context.admin_context.entries() {
-                    if entry.record_id >= u64::from(u32::MAX) {
-                        return Err(Error::IdOutOfRange {
-                            what: "context record",
-                            id: entry.record_id,
-                        });
-                    }
+        let tuple_id = if let Some(id) = self.ids.get(&key) {
+            *id
+        } else {
+            for entry in context.admin_context.entries() {
+                if entry.record_id >= u64::from(u32::MAX) {
+                    return Err(Error::IdOutOfRange {
+                        what: "context record",
+                        id: entry.record_id,
+                    });
                 }
-                if context.admin_context.entries().len() > MAX_CHAIN {
-                    return Err(Error::Inconsistent(
-                        "context chain is longer than the format allows".into(),
-                    ));
-                }
-                let id = u32::try_from(self.tuples.len())
-                    .map_err(|_| Error::Inconsistent("context table is full".into()))?;
-                self.tuples.push((key.0.clone(), key.2));
-                self.lists.push(key.1.clone());
-                self.ids.insert(key, id);
-                id
             }
+            if context.admin_context.entries().len() > MAX_CHAIN {
+                return Err(Error::Inconsistent(
+                    "context chain is longer than the format allows".into(),
+                ));
+            }
+            let id = u32::try_from(self.tuples.len())
+                .map_err(|_| Error::Inconsistent("context table is full".into()))?;
+            self.tuples.push((key.0.clone(), key.2));
+            self.lists.push(key.1.clone());
+            self.ids.insert(key, id);
+            id
         };
         Ok(Some(ContextRef {
             tuple_id,

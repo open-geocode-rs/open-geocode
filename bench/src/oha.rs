@@ -10,28 +10,28 @@ use serde::{Deserialize, Serialize};
 
 use crate::host;
 
-pub const P99_LIMIT_MS: f64 = 100.0;
-pub const ACHIEVED_SHARE: f64 = 0.99;
-pub const ANSWERED_SHARE: f64 = 0.999;
-pub const RATE_CONNECTIONS: u32 = 256;
-pub const WARM_CONNECTIONS: u32 = 16;
+pub(crate) const P99_LIMIT_MS: f64 = 100.0;
+pub(crate) const ACHIEVED_SHARE: f64 = 0.99;
+pub(crate) const ANSWERED_SHARE: f64 = 0.999;
+pub(crate) const RATE_CONNECTIONS: u32 = 256;
+pub(crate) const WARM_CONNECTIONS: u32 = 16;
 const REQUEST_TIMEOUT: &str = "10s";
 
 #[derive(Debug, Clone, Copy)]
-pub enum Shape {
+pub(crate) enum Shape {
     Sequential { n: usize },
     Warm { n: usize, limit: Duration },
     Rate { rps: f64, duration: Duration },
 }
 
-pub struct Oha {
+pub(crate) struct Oha {
     pub bin: PathBuf,
     run_dir: PathBuf,
     seq: AtomicU32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OhaRun {
+pub(crate) struct OhaRun {
     pub raw: String,
     pub requests: u64,
     pub ok: u64,
@@ -66,7 +66,7 @@ struct RawSummary {
 }
 
 impl OhaRun {
-    pub fn parse(json: &str, raw: String) -> Result<OhaRun> {
+    pub(crate) fn parse(json: &str, raw: String) -> Result<OhaRun> {
         let r: Raw = serde_json::from_str(json).context("parsing oha JSON")?;
         let ok: u64 = r
             .status
@@ -99,7 +99,7 @@ impl OhaRun {
         })
     }
 
-    pub fn judge(&self, rate: f64) -> (bool, String) {
+    pub(crate) fn judge(&self, rate: f64) -> (bool, String) {
         let p99 = self.p99_ms.unwrap_or(f64::INFINITY);
         let share = self.achieved_rps / rate;
         let unanswered = self.errors + self.non_2xx;
@@ -157,7 +157,7 @@ fn oha_args(shape: Shape, raw: &Path, urls: &Path) -> Vec<OsString> {
 }
 
 impl Oha {
-    pub fn new(bin: PathBuf, run_dir: PathBuf) -> Oha {
+    pub(crate) fn new(bin: PathBuf, run_dir: PathBuf) -> Oha {
         Oha {
             bin,
             run_dir,
@@ -165,16 +165,16 @@ impl Oha {
         }
     }
 
-    pub fn version(&self) -> Result<String> {
+    pub(crate) fn version(&self) -> Result<String> {
         let out = Command::new(&self.bin).arg("--version").output()?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    pub fn run(&self, label: &str, urls: &Path, shape: Shape) -> Result<OhaRun> {
+    pub(crate) fn run(&self, label: &str, urls: &Path, shape: Shape) -> Result<OhaRun> {
         let n = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let rel = format!("raw/{n:04}-{label}.json");
         let raw = self.run_dir.join(&rel);
-        std::fs::create_dir_all(raw.parent().unwrap())?;
+        std::fs::create_dir_all(self.run_dir.join("raw"))?;
         let mut cmd = host::load_command(&self.bin);
         cmd.args(oha_args(shape, &raw, urls))
             .stdin(Stdio::null())

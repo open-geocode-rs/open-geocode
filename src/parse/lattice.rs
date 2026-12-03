@@ -515,11 +515,11 @@ pub struct LabelSet(u16);
 
 impl LabelSet {
     pub fn with(self, label: Label) -> Self {
-        Self(self.0 | 1 << label as u16)
+        Self(self.0 | (1 << label as u16))
     }
 
     pub fn contains(self, label: Label) -> bool {
-        self.0 & 1 << label as u16 != 0
+        self.0 & (1 << label as u16) != 0
     }
 
     pub fn is_empty(self) -> bool {
@@ -1043,7 +1043,7 @@ impl LatticeTagger {
             }
         }
         let chains = Chains::new(&areas);
-        for span in spans.iter_mut() {
+        for span in &mut spans {
             if let Some(chain) = chains.of(&units, span.start, span.end) {
                 span.features.push(features::chain_feature(chain));
                 if chain.region {
@@ -1181,17 +1181,19 @@ impl Tagger for LatticeTagger {
         self.parse_tokens(&tokens, 1)
             .into_iter()
             .next()
-            .map(|parsed| parsed.tokens)
-            .unwrap_or_else(|| {
-                tokens
-                    .words
-                    .into_iter()
-                    .map(|token| Tagged {
-                        token,
-                        label: Label::Other,
-                    })
-                    .collect()
-            })
+            .map_or_else(
+                || {
+                    tokens
+                        .words
+                        .into_iter()
+                        .map(|token| Tagged {
+                            token,
+                            label: Label::Other,
+                        })
+                        .collect()
+                },
+                |parsed| parsed.tokens,
+            )
     }
 }
 
@@ -1275,7 +1277,7 @@ impl Phrases {
                     .iter()
                     .enumerate()
                     .filter(|(_, field)| tagger.dictionaries.contains(**field, &key))
-                    .fold(0u8, |kinds, (bit, _)| kinds | 1 << bit);
+                    .fold(0u8, |kinds, (bit, _)| kinds | (1 << bit));
                 if kinds != 0 {
                     phrases.spans.push((start, end, kinds));
                     phrases.ending[end] |= kinds;
@@ -1482,12 +1484,11 @@ struct CountryVotes {
 
 impl CountryVotes {
     fn entry(&mut self, country: CountryCode) -> &mut (CountryCode, f32, f32) {
-        let index = match self.votes.iter().position(|(code, ..)| *code == country) {
-            Some(index) => index,
-            None => {
-                self.votes.push((country, 0.0, 0.0));
-                self.votes.len() - 1
-            }
+        let index = if let Some(index) = self.votes.iter().position(|(code, ..)| *code == country) {
+            index
+        } else {
+            self.votes.push((country, 0.0, 0.0));
+            self.votes.len() - 1
         };
         &mut self.votes[index]
     }

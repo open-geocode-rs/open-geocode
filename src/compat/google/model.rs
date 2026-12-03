@@ -105,10 +105,10 @@ impl Viewport {
 
     fn geocode(common: &Common, [lon, lat]: [f64; 2]) -> Option<Self> {
         Self::of(common.bbox).or_else(|| {
+            const HALF_SPAN: f64 = 0.00135;
             if !matches!(common.layer, Layer::Address | Layer::Interpolation) {
                 return None;
             }
-            const HALF_SPAN: f64 = 0.00135;
             let wrap = |longitude: f64| {
                 if longitude < -180.0 {
                     longitude + 360.0
@@ -158,9 +158,10 @@ fn phones(common: &Common) -> (Option<String>, Option<String>) {
     else {
         return (None, None);
     };
-    match phone.starts_with('+') {
-        true => (None, Some(phone.to_string())),
-        false => (Some(phone.to_string()), None),
+    if phone.starts_with('+') {
+        (None, Some(phone.to_string()))
+    } else {
+        (Some(phone.to_string()), None)
     }
 }
 

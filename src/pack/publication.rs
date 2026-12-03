@@ -174,6 +174,13 @@ fn sync_tree(path: &Path) -> Result<()> {
     sync_directory(path)
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "only Unix syncs a directory, which can fail"
+    )
+)]
 fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;

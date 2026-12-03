@@ -182,9 +182,10 @@ pub(super) async fn search(
         let surroundings = FieldMask::asks(mask.as_ref(), &["destinations", "landmarks"]);
         let mut described = Vec::new();
         for destination in destinations {
-            described.push(match surroundings {
-                true => destination.with_surroundings(&state, &language).await?,
-                false => destination,
+            described.push(if surroundings {
+                destination.with_surroundings(&state, &language).await?
+            } else {
+                destination
             });
         }
         Ok(respond(

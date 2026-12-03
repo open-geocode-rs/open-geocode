@@ -60,6 +60,10 @@ impl ErrorLog {
         self.write(&line.to_string());
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "only tests capture the lines")
+    )]
     fn write(&self, line: &str) {
         #[cfg(test)]
         if let Some(lines) = &self.captured {
@@ -121,7 +125,7 @@ pub(crate) async fn propagate(
 fn sanitize(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
-        .filter(|c| c.is_ascii_graphic())
+        .filter(char::is_ascii_graphic)
         .take(MAX_REQUEST_ID_LEN)
         .collect();
     if cleaned.is_empty() {

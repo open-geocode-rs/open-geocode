@@ -196,7 +196,7 @@ impl Entry {
             | self
                 .country
                 .map_or(0, |country| u64::from(country.to_u16()) << COUNT_BITS)
-            | u64::from(self.levels) << LEVELS_SHIFT
+            | (u64::from(self.levels) << LEVELS_SHIFT)
     }
 
     fn decode(value: u64) -> Self {
@@ -635,9 +635,9 @@ impl Nesting {
             .filter(|start| *start <= bytes.len())
             .ok_or_else(inconsistent)?;
         let nesting = Self {
+            bytes,
             count,
             data_start,
-            bytes,
         };
         let data_bits = (nesting.bytes.len() - data_start)
             .checked_mul(8)
@@ -909,12 +909,12 @@ impl Builder {
     pub fn add(&mut self, names: RecordNames, context: Option<&RecordContext>) -> Result<()> {
         let tuple = context.map(|context| &context.admin_context);
         let country = tuple
-            .and_then(|tuple| tuple.country_record_id())
+            .and_then(AdminContextTuple::country_record_id)
             .and_then(|id| self.country_codes.get(&id).copied())
             .or(names.country);
         let regions = tuple
             .into_iter()
-            .flat_map(|tuple| tuple.entries())
+            .flat_map(AdminContextTuple::entries)
             .filter(|entry| {
                 entry
                     .tiers
@@ -1394,7 +1394,7 @@ fn street_types(ends: HashMap<String, u64>, names: u64) -> BTreeMap<String, Entr
     let threshold = ((names as f64 * STREET_TYPE_SHARE) as u64).max(MIN_STREET_TYPE_NAMES);
     let mut types = VOCABULARY.street_types.clone();
     for (word, count) in ends {
-        if count >= threshold && !word.chars().any(|character| character.is_numeric()) {
+        if count >= threshold && !word.chars().any(char::is_numeric) {
             types
                 .entry(word)
                 .or_insert(Entry {
@@ -2090,7 +2090,7 @@ mod tests {
     #[test]
     fn nesting_finds_every_pair_and_no_other() {
         let pairs = (0..300u64)
-            .map(|index| (index / 7) << 32 | (index * 3 + 1))
+            .map(|index| ((index / 7) << 32) | (index * 3 + 1))
             .chain([0, u64::MAX])
             .collect::<Vec<_>>();
         let set = nesting(&pairs);
@@ -2119,7 +2119,7 @@ mod tests {
 
     #[test]
     fn nesting_holds_across_a_block_edge() {
-        let pairs = (0..NESTING_BLOCK as u64 * 2 + 1)
+        let pairs = (0..=(NESTING_BLOCK as u64 * 2))
             .map(|index| nesting_pair(index as u32, index as u32 + 1_000_000))
             .collect::<Vec<_>>();
         let set = nesting(&pairs);
@@ -2141,7 +2141,7 @@ mod tests {
         assert!(open(&bytes[..7]).is_err());
         assert!(open(&bytes[..NESTING_HEADER + 3 * NESTING_ENTRY - 1]).is_err());
         let data_start = NESTING_HEADER + 3 * NESTING_ENTRY;
-        assert!(open(&bytes[..data_start + 1]).is_err());
+        assert!(open(&bytes[..=data_start]).is_err());
         let mut wide = bytes.clone();
         wide[NESTING_HEADER + 8] = 65;
         assert!(open(&wide).is_err());

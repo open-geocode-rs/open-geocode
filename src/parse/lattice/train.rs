@@ -1356,8 +1356,7 @@ impl Slot {
             Self::HouseNumber => Label::HouseNumber,
             Self::Street => Label::Street,
             Self::Suburb | Self::Locality | Self::Island => Label::Locality,
-            Self::District => Label::Region,
-            Self::Region => Label::Region,
+            Self::District | Self::Region => Label::Region,
             Self::Postcode => Label::Postcode,
             Self::Country => Label::Country,
         }
@@ -1436,7 +1435,7 @@ fn writes_slot(nodes: &[Node], slot: Slot) -> bool {
     nodes.iter().any(|node| match node {
         Node::Field(written) => *written == Some(slot),
         Node::First(alternatives) => alternatives.iter().any(|nodes| writes_slot(nodes, slot)),
-        _ => false,
+        Node::Text(_) => false,
     })
 }
 
@@ -1575,10 +1574,7 @@ impl Seen {
             groups.extend(again);
         }
         if groups.len() > 1 && random.chance(MIDDLE_UNIT_SHARE) {
-            let vocabulary = &unit_words[match random.chance(0.5) {
-                true => 0,
-                false => 2,
-            }];
+            let vocabulary = &unit_words[if random.chance(0.5) { 0 } else { 2 }];
             if !vocabulary.is_empty()
                 && let Some(mut phrase) =
                     words(&vocabulary[random.below(vocabulary.len() as u64) as usize])
@@ -1586,9 +1582,10 @@ impl Seen {
                 let number = 1 + random.below(200);
                 let letter = (b'a' + random.below(6) as u8) as char;
                 phrase.push(
-                    match random.chance(0.5) {
-                        true => number.to_string(),
-                        false => letter.to_string(),
+                    if random.chance(0.5) {
+                        number.to_string()
+                    } else {
+                        letter.to_string()
                     },
                     false,
                     None,
@@ -1718,8 +1715,8 @@ impl<'a> Renderer<'a> {
                     }
                     _ => {
                         fields.locality = name;
-                        fields.island = self.island(&context, random);
-                        fields.district = self.district(&context, random);
+                        fields.island = Self::island(&context, random);
+                        fields.district = Self::district(&context, random);
                         fields.region = context.region.as_deref().and_then(words);
                     }
                 }
@@ -1749,8 +1746,8 @@ impl<'a> Renderer<'a> {
         if fields.suburb.is_none() && random.chance(0.3) {
             fields.suburb = context.suburb.as_deref().and_then(words);
         }
-        fields.island = self.island(&context, random);
-        fields.district = self.district(&context, random);
+        fields.island = Self::island(&context, random);
+        fields.district = Self::district(&context, random);
         if let Some(chain) = stated
             .filter(|_| random.chance(CHAIN_SHARE))
             .and_then(|address| chained_areas(address, random))
@@ -1828,7 +1825,7 @@ impl<'a> Renderer<'a> {
                 }
             }
             *street = split;
-            for word in street.words.iter_mut() {
+            for word in &mut street.words {
                 if !random.chance(0.7) {
                     continue;
                 }
@@ -1963,7 +1960,7 @@ impl<'a> Renderer<'a> {
             && random.chance(NEAR_SHARE)
             && let Some(phrase) = words(&self.near[random.below(self.near.len() as u64) as usize])
         {
-            self.add_near(&mut groups, phrase);
+            Self::add_near(&mut groups, phrase);
         }
         let areas = groups.iter().any(|group| {
             matches!(
@@ -1986,7 +1983,7 @@ impl<'a> Renderer<'a> {
                     Label::Locality | Label::Region | Label::Postcode | Label::Country
                 )
             });
-            self.add_near(&mut groups, near);
+            Self::add_near(&mut groups, near);
             groups.insert(
                 0,
                 Group {
@@ -2094,7 +2091,7 @@ impl<'a> Renderer<'a> {
         })
     }
 
-    fn district(&self, context: &Areas, random: &mut Random) -> Option<Tokens> {
+    fn district(context: &Areas, random: &mut Random) -> Option<Tokens> {
         context
             .district
             .as_deref()
@@ -2117,7 +2114,7 @@ impl<'a> Renderer<'a> {
         known
     }
 
-    fn island(&self, context: &Areas, random: &mut Random) -> Option<Tokens> {
+    fn island(context: &Areas, random: &mut Random) -> Option<Tokens> {
         context
             .island
             .as_deref()
@@ -2125,7 +2122,7 @@ impl<'a> Renderer<'a> {
             .and_then(words)
     }
 
-    fn add_near(&self, groups: &mut Vec<Group>, phrase: Tokens) {
+    fn add_near(groups: &mut Vec<Group>, phrase: Tokens) {
         let at = groups
             .iter()
             .position(|group| {
@@ -2201,7 +2198,7 @@ impl<'a> Renderer<'a> {
         if let Some(phrase) = &phrase
             && standalone_unit_words().contains(&phrase.words.join(" "))
         {
-            self.insert_unit(groups, phrase.clone(), random);
+            Self::insert_unit(groups, phrase.clone(), random);
             return;
         }
         let glue = phrase.as_ref().is_some_and(|phrase| {
@@ -2240,10 +2237,10 @@ impl<'a> Renderer<'a> {
                 push_phrase(&mut words);
             }
         }
-        self.insert_unit(groups, words, random);
+        Self::insert_unit(groups, words, random);
     }
 
-    fn insert_unit(&self, groups: &mut Vec<Group>, words: Tokens, random: &mut Random) {
+    fn insert_unit(groups: &mut Vec<Group>, words: Tokens, random: &mut Random) {
         let street_end = groups
             .iter()
             .rposition(|group| matches!(group.label, Label::Street | Label::HouseNumber))
@@ -2744,7 +2741,7 @@ mod tests {
             street_postcodes: Vec::new(),
             address: AddressComponents {
                 block_number_len: None,
-                areas: areas.iter().map(|area| area.to_string()).collect(),
+                areas: areas.iter().map(ToString::to_string).collect(),
                 number: "10-8".into(),
                 street: street.map(str::to_string),
                 place: None,

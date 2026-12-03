@@ -347,9 +347,10 @@ impl Asked {
     }
 
     fn fetch(&self) -> Option<String> {
-        match self.categories.is_some() || !self.excluded.is_empty() {
-            true => Some(MAX_LIMIT.to_string()),
-            false => self.limit.map(|limit| limit.to_string()),
+        if self.categories.is_some() || !self.excluded.is_empty() {
+            Some(MAX_LIMIT.to_string())
+        } else {
+            self.limit.map(|limit| limit.to_string())
         }
     }
 }

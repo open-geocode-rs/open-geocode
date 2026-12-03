@@ -159,7 +159,7 @@ struct Line<'a> {
     skipped: bool,
 }
 
-impl<'a> Line<'a> {
+impl Line<'_> {
     fn value(&mut self, value: &str) {
         if !self.text.is_empty() {
             self.text.push_str(&separator(&self.gap, self.skipped));
@@ -203,7 +203,7 @@ fn render(template: &Template, values: &[Option<String>; PARTS]) -> Vec<String> 
             }
             Piece::Field(part) => match value(part) {
                 Some((part, value)) => {
-                    written.set(written.get() | 1 << part as u32);
+                    written.set(written.get() | (1 << part as u32));
                     line.value(value);
                 }
                 None => line.skipped = true,
@@ -240,6 +240,10 @@ pub(crate) fn address_lines(layer: Layer, address: &Address, context: &Context) 
 mod tests {
     use super::*;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional area with it"
+    )]
     fn area(name: &str, code: Option<&str>) -> Option<ContextArea> {
         Some(ContextArea {
             id: format!("osm:relation:{}", name.len()),
@@ -254,6 +258,10 @@ mod tests {
         })
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional field with it"
+    )]
     fn some(value: &str) -> Option<String> {
         Some(value.to_string())
     }

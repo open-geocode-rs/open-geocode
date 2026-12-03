@@ -290,55 +290,50 @@ pub(super) fn resolve_group(mut places: Vec<Place>) -> Vec<Place> {
             .collect::<Vec<_>>();
         near.sort_unstable();
         near.dedup();
-        match near
+        if let Some(at) = near
             .into_iter()
             .find(|&leader| one_place(&leaders[leader], &place, point))
         {
-            Some(at) => {
-                let leader = &mut leaders[at];
-                let unaddressed = leader.record.address.is_none();
-                if !unaddressed && matching_postcode(leader).is_none() {
-                    leader.identity.inherited_postcode = matching_postcode(&place);
-                }
-                for (own, theirs) in [
-                    (&mut leader.identity.websites, place.identity.websites),
-                    (&mut leader.identity.phones, place.identity.phones),
-                    (&mut leader.identity.refs, place.identity.refs),
-                ] {
-                    if own.is_empty() {
-                        *own = theirs;
-                    }
-                }
-                merge(&mut leader.record, place.record);
-                if unaddressed
-                    && let Some(key) = leader.record.address.as_ref().and_then(address_key)
-                {
-                    addresses
-                        .entry((leader.record.category.clone(), key))
-                        .or_default()
-                        .push(at);
+            let leader = &mut leaders[at];
+            let unaddressed = leader.record.address.is_none();
+            if !unaddressed && matching_postcode(leader).is_none() {
+                leader.identity.inherited_postcode = matching_postcode(&place);
+            }
+            for (own, theirs) in [
+                (&mut leader.identity.websites, place.identity.websites),
+                (&mut leader.identity.phones, place.identity.phones),
+                (&mut leader.identity.refs, place.identity.refs),
+            ] {
+                if own.is_empty() {
+                    *own = theirs;
                 }
             }
-            None => {
-                let index = leaders.len();
-                if let Some(key) = address {
-                    addresses
-                        .entry((place.record.category.clone(), key))
-                        .or_default()
-                        .push(index);
-                }
-                for &node in &place.identity.nodes {
-                    nodes.entry(node).or_default().push(index);
-                }
-                if let Some([west, south, east, north]) = extent {
-                    outlines.insert(GeomWithData::new(
-                        Rectangle::from_corners([west, south], [east, north]),
-                        index,
-                    ));
-                }
-                points.insert(GeomWithData::new(point, index));
-                leaders.push(place);
+            merge(&mut leader.record, place.record);
+            if unaddressed && let Some(key) = leader.record.address.as_ref().and_then(address_key) {
+                addresses
+                    .entry((leader.record.category.clone(), key))
+                    .or_default()
+                    .push(at);
             }
+        } else {
+            let index = leaders.len();
+            if let Some(key) = address {
+                addresses
+                    .entry((place.record.category.clone(), key))
+                    .or_default()
+                    .push(index);
+            }
+            for &node in &place.identity.nodes {
+                nodes.entry(node).or_default().push(index);
+            }
+            if let Some([west, south, east, north]) = extent {
+                outlines.insert(GeomWithData::new(
+                    Rectangle::from_corners([west, south], [east, north]),
+                    index,
+                ));
+            }
+            points.insert(GeomWithData::new(point, index));
+            leaders.push(place);
         }
     }
     leaders

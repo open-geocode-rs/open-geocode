@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -16,13 +16,13 @@ use crate::oha::{Oha, OhaRun, Shape};
 use crate::queries::{Forward, Reverse};
 use crate::search::{self, CeilingSearch, MemorySearch};
 
-pub const STEAL_LIMIT: f64 = 0.01;
-pub const MAX_RETRIES: usize = 2;
-pub const JOB_RPS: f64 = 100.0;
-pub const FLOOR_MIN_MIB: u64 = 256;
-pub const SCALE_CPUS: [u32; 5] = [1, 2, 4, 8, 16];
-pub const SMOKE_SCALE_CPUS: [u32; 2] = [1, 16];
-pub const SMOKE_FLOOR_BOXES: [BoxSize; 2] = [
+pub(crate) const STEAL_LIMIT: f64 = 0.01;
+pub(crate) const MAX_RETRIES: usize = 2;
+pub(crate) const JOB_RPS: f64 = 100.0;
+pub(crate) const FLOOR_MIN_MIB: u64 = 256;
+pub(crate) const SCALE_CPUS: [u32; 5] = [1, 2, 4, 8, 16];
+pub(crate) const SMOKE_SCALE_CPUS: [u32; 2] = [1, 16];
+pub(crate) const SMOKE_FLOOR_BOXES: [BoxSize; 2] = [
     BoxSize {
         cpus: 4,
         mem_mib: 16384,
@@ -34,7 +34,7 @@ pub const SMOKE_FLOOR_BOXES: [BoxSize; 2] = [
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Profile {
+pub(crate) struct Profile {
     pub name: String,
     pub queries: usize,
     pub step: Duration,
@@ -54,7 +54,7 @@ fn default_tolerance() -> f64 {
 }
 
 impl Profile {
-    pub fn full() -> Profile {
+    pub(crate) fn full() -> Profile {
         Profile {
             name: "full".into(),
             queries: 10_000,
@@ -68,7 +68,7 @@ impl Profile {
         }
     }
 
-    pub fn quick() -> Profile {
+    pub(crate) fn quick() -> Profile {
         Profile {
             name: "quick".into(),
             queries: 10_000,
@@ -82,7 +82,7 @@ impl Profile {
         }
     }
 
-    pub fn smoke() -> Profile {
+    pub(crate) fn smoke() -> Profile {
         Profile {
             name: "smoke".into(),
             queries: 500,
@@ -99,15 +99,15 @@ impl Profile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Direction {
+pub(crate) enum Direction {
     Forward,
     Reverse,
 }
 
 impl Direction {
-    pub const BOTH: [Direction; 2] = [Direction::Forward, Direction::Reverse];
+    pub(crate) const BOTH: [Direction; 2] = [Direction::Forward, Direction::Reverse];
 
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Direction::Forward => "forward",
             Direction::Reverse => "reverse",
@@ -116,13 +116,13 @@ impl Direction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PerDirection<T> {
+pub(crate) struct PerDirection<T> {
     pub forward: T,
     pub reverse: T,
 }
 
 impl<T> PerDirection<T> {
-    pub fn get(&self, d: Direction) -> &T {
+    pub(crate) fn get(&self, d: Direction) -> &T {
         match d {
             Direction::Forward => &self.forward,
             Direction::Reverse => &self.reverse,
@@ -131,14 +131,14 @@ impl<T> PerDirection<T> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Timed<T> {
+pub(crate) struct Timed<T> {
     pub value: T,
     pub noise: Noise,
     pub valid: bool,
     pub retries: Vec<String>,
 }
 
-pub fn timed<T>(
+pub(crate) fn timed<T>(
     sut: BoxSize,
     label: &str,
     mut prepare: impl FnMut() -> Result<()>,
@@ -178,7 +178,7 @@ pub fn timed<T>(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-pub enum Record {
+pub(crate) enum Record {
     Headroom(HeadroomRecord),
     Measure(Box<MeasureRecord>),
     Ceiling(CeilingRecord),
@@ -187,7 +187,7 @@ pub enum Record {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HeadroomRecord {
+pub(crate) struct HeadroomRecord {
     pub max_rps: Option<f64>,
     pub limit_rps: Option<f64>,
     pub search: CeilingSearch,
@@ -195,7 +195,7 @@ pub struct HeadroomRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MeasureRecord {
+pub(crate) struct MeasureRecord {
     pub engine: String,
     pub repeat: u32,
     pub boxed: BoxSize,
@@ -208,7 +208,7 @@ pub struct MeasureRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Disk {
+pub(crate) struct Disk {
     pub data_bytes: u64,
     pub images: Vec<Image>,
     pub image_bytes: u64,
@@ -216,7 +216,7 @@ pub struct Disk {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CeilingRecord {
+pub(crate) struct CeilingRecord {
     pub context: String,
     pub engine: String,
     pub repeat: u32,
@@ -232,7 +232,7 @@ pub struct CeilingRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RateStep {
+pub(crate) struct RateStep {
     pub rate: f64,
     pub pass: bool,
     pub why: String,
@@ -241,7 +241,7 @@ pub struct RateStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FloorRecord {
+pub(crate) struct FloorRecord {
     pub engine: String,
     pub direction: Direction,
     pub job_rps: f64,
@@ -256,7 +256,7 @@ pub struct FloorRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JobStep {
+pub(crate) struct JobStep {
     pub boxed: BoxSize,
     pub pass: bool,
     #[serde(default)]
@@ -267,13 +267,13 @@ pub struct JobStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ErrorRecord {
+pub(crate) struct ErrorRecord {
     pub engine: String,
     pub stage: String,
     pub message: String,
 }
 
-pub struct Ctx {
+pub(crate) struct Ctx {
     pub bench_dir: PathBuf,
     pub out: PathBuf,
     pub profile: Profile,
@@ -285,7 +285,7 @@ pub struct Ctx {
     results: Mutex<File>,
 }
 
-pub struct Urls {
+pub(crate) struct Urls {
     pub forward_file: PathBuf,
     pub reverse_file: PathBuf,
     pub forward: Vec<String>,
@@ -293,7 +293,7 @@ pub struct Urls {
 }
 
 impl Urls {
-    pub fn file(&self, d: Direction) -> &Path {
+    pub(crate) fn file(&self, d: Direction) -> &Path {
         match d {
             Direction::Forward => &self.forward_file,
             Direction::Reverse => &self.reverse_file,
@@ -302,7 +302,7 @@ impl Urls {
 }
 
 impl Ctx {
-    pub fn new(
+    pub(crate) fn new(
         bench_dir: PathBuf,
         out: PathBuf,
         profile: Profile,
@@ -332,14 +332,14 @@ impl Ctx {
         })
     }
 
-    pub fn record(&self, r: &Record) -> Result<()> {
-        let mut f = self.results.lock().unwrap_or_else(|e| e.into_inner());
+    pub(crate) fn record(&self, r: &Record) -> Result<()> {
+        let mut f = self.results.lock().unwrap_or_else(PoisonError::into_inner);
         writeln!(f, "{}", serde_json::to_string(r)?)?;
         f.flush()?;
         Ok(())
     }
 
-    pub fn urls(&self, e: &Engine) -> Result<Urls> {
+    pub(crate) fn urls(&self, e: &Engine) -> Result<Urls> {
         let n = self.profile.queries;
         let forward: Vec<String> = self
             .forward
@@ -392,14 +392,14 @@ impl Ctx {
     }
 }
 
-pub struct Session<'a> {
+pub(crate) struct Session<'a> {
     engine: &'a Engine,
     pub cold_start: Timed<f64>,
     pub evicted: Evicted,
 }
 
 impl<'a> Session<'a> {
-    pub fn start(
+    pub(crate) fn start(
         ctx: &Ctx,
         engine: &'a Engine,
         b: BoxSize,
@@ -525,10 +525,16 @@ fn service_time(
 }
 
 fn ms(v: Option<f64>) -> String {
-    v.map_or("-".into(), |v| format!("{v:.2}"))
+    v.map_or_else(|| "-".into(), |v| format!("{v:.2}"))
 }
 
-pub fn rate_step(ctx: &Ctx, b: BoxSize, label: &str, urls: &Path, rate: f64) -> Result<RateStep> {
+pub(crate) fn rate_step(
+    ctx: &Ctx,
+    b: BoxSize,
+    label: &str,
+    urls: &Path,
+    rate: f64,
+) -> Result<RateStep> {
     let mut lead_in_raw = None;
     let lead = ctx.profile.lead_in;
     let run = timed(
@@ -569,7 +575,7 @@ pub fn rate_step(ctx: &Ctx, b: BoxSize, label: &str, urls: &Path, rate: f64) -> 
     })
 }
 
-pub fn session(
+pub(crate) fn session(
     ctx: &Ctx,
     engine: &Engine,
     repeat: u32,
@@ -585,8 +591,7 @@ pub fn session(
     let correctness = if measure {
         let dir = ctx.out.join("correctness");
         std::fs::create_dir_all(&dir)?;
-        let mut scores = Vec::new();
-        for d in Direction::BOTH {
+        let score = |d: Direction| -> Result<_> {
             let list = match d {
                 Direction::Forward => &urls.forward,
                 Direction::Reverse => &urls.reverse,
@@ -601,11 +606,12 @@ pub fn session(
                 sc.share_any_result * 100.0,
                 sc.transport_or_non_2xx
             ));
-            scores.push(sc);
-        }
-        let reverse = scores.pop().unwrap();
-        let forward = scores.pop().unwrap();
-        Some(PerDirection { forward, reverse })
+            Ok(sc)
+        };
+        Some(PerDirection {
+            forward: score(Direction::Forward)?,
+            reverse: score(Direction::Reverse)?,
+        })
     } else {
         None
     };
@@ -650,7 +656,10 @@ pub fn session(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of one ceiling run share no struct"
+)]
 fn ceiling_in_session(
     ctx: &Ctx,
     engine: &Engine,
@@ -773,7 +782,7 @@ fn job_step(ctx: &Ctx, engine: &Engine, urls: &Urls, d: Direction, b: BoxSize) -
     })
 }
 
-pub fn floor(ctx: &Ctx, engine: &Engine, d: Direction) -> Result<FloorRecord> {
+pub(crate) fn floor(ctx: &Ctx, engine: &Engine, d: Direction) -> Result<FloorRecord> {
     let urls = ctx.urls(engine)?;
     let big_mem = BoxSize::BIG.mem_mib;
     let mut rec = FloorRecord {
@@ -928,7 +937,7 @@ pub fn floor(ctx: &Ctx, engine: &Engine, d: Direction) -> Result<FloorRecord> {
     Ok(rec)
 }
 
-pub fn scale(ctx: &Ctx, engine: &Engine) -> Result<()> {
+pub(crate) fn scale(ctx: &Ctx, engine: &Engine) -> Result<()> {
     let points: &[u32] = if ctx.profile.smoke {
         &SMOKE_SCALE_CPUS
     } else {
@@ -949,7 +958,12 @@ pub fn scale(ctx: &Ctx, engine: &Engine) -> Result<()> {
     Ok(())
 }
 
-pub fn guarded(ctx: &Ctx, engine: &str, stage: &str, f: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(crate) fn guarded(
+    ctx: &Ctx,
+    engine: &str,
+    stage: &str,
+    f: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     if let Err(e) = f() {
         if e.is::<Abort>() {
             return Err(e);

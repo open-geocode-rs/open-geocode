@@ -425,7 +425,10 @@ pub fn plan_build(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input to the plan"
+)]
 pub(crate) fn plan_build_holding(
     input_bytes: u64,
     imported_rows: u64,

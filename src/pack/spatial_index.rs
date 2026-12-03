@@ -128,7 +128,10 @@ impl TreeWriter {
                     file.write_all(&value.to_le_bytes())?;
                 }
             }
-            self.saved = Some(file.into_inner().map_err(|error| error.into_error())?);
+            self.saved = Some(
+                file.into_inner()
+                    .map_err(std::io::IntoInnerError::into_error)?,
+            );
         }
         let saved = self.saved.as_ref().expect("parents saved");
         Ok(TreeState {
@@ -144,7 +147,7 @@ impl TreeWriter {
         std::iter::once(self.leaves.get_ref().path())
             .chain(self.ids.as_ref().map(|ids| ids.get_ref().path()))
             .chain(self.saved.as_ref().map(ScratchFile::path))
-            .map(|path| path.to_path_buf())
+            .map(std::path::Path::to_path_buf)
             .collect()
     }
 
@@ -224,7 +227,7 @@ impl TreeWriter {
             data_bytes += u64::try_from(node.len())?;
             Ok(())
         })?;
-        let offset_width: u8 = if data_bytes <= u64::from(u32::MAX) {
+        let offset_width: u8 = if u32::try_from(data_bytes).is_ok() {
             4
         } else {
             8
@@ -2002,7 +2005,7 @@ mod tests {
     fn mixed_boxes_round_trip() {
         let leaves = (0..50)
             .map(|item| {
-                let base = point(10.0 + item as f64 * 1e-2, 55.0);
+                let base = point(10.0 + f64::from(item) * 1e-2, 55.0);
                 let bbox = if item % 3 == 0 {
                     base
                 } else {

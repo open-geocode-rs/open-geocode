@@ -229,7 +229,7 @@ mod platform {
 
     fn busy(kernel: FILETIME, user: FILETIME) -> std::time::Duration {
         let ticks =
-            |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
         std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
     }
 
@@ -378,8 +378,7 @@ mod platform {
             if unsafe { libc::getrlimit(resource, &raw mut limit) } == 0
                 && limit.rlim_cur != libc::RLIM_INFINITY
             {
-                #[allow(clippy::unnecessary_cast)]
-                let limit = limit.rlim_cur as u64;
+                let limit: u64 = limit.rlim_cur;
                 resources.total_memory_bytes = resources.total_memory_bytes.min(limit);
                 if limit < resources.available_memory_bytes {
                     resources.available_memory_bytes = limit;
@@ -553,15 +552,12 @@ mod platform {
                         code.checked_mul(8)?.checked_add(digit - b'0')
                     })
                 });
-            match code {
-                Some(code) => {
-                    out.push(code);
-                    at += 4;
-                }
-                None => {
-                    out.push(byte);
-                    at += 1;
-                }
+            if let Some(code) = code {
+                out.push(code);
+                at += 4;
+            } else {
+                out.push(byte);
+                at += 1;
             }
         }
         PathBuf::from(std::ffi::OsString::from_vec(out))
@@ -642,6 +638,13 @@ mod platform {
         None
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(
+            clippy::cast_lossless,
+            reason = "macOS counts free blocks in a u32, Linux in a u64"
+        )
+    )]
     pub(super) fn free_disk(path: &Path) -> Option<u64> {
         let path = CString::new(path.as_os_str().as_bytes()).ok()?;
         // SAFETY: `statvfs` is a plain C struct of integers, for which an

@@ -1,15 +1,15 @@
 use rand::Rng;
 use serde_json::Value;
 
-pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
+pub(crate) const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LonLat {
+pub(crate) struct LonLat {
     pub lon: f64,
     pub lat: f64,
 }
 
-pub fn haversine_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
+pub(crate) fn haversine_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
     let dp = p2 - p1;
     let dl = (lon2 - lon1).to_radians();
@@ -17,7 +17,7 @@ pub fn haversine_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     2.0 * EARTH_RADIUS_M * a.sqrt().min(1.0).asin()
 }
 
-pub fn jitter(lon: f64, lat: f64, radius_m: f64, rng: &mut impl Rng) -> (f64, f64) {
+pub(crate) fn jitter(lon: f64, lat: f64, radius_m: f64, rng: &mut impl Rng) -> (f64, f64) {
     let r = radius_m * rng.random::<f64>().sqrt();
     let theta = std::f64::consts::TAU * rng.random::<f64>();
     let (dx, dy) = (r * theta.cos(), r * theta.sin());
@@ -26,23 +26,23 @@ pub fn jitter(lon: f64, lat: f64, radius_m: f64, rng: &mut impl Rng) -> (f64, f6
     (lon + dlon, lat + dlat)
 }
 
-pub fn coords_at(body: &Value, pointer: &str) -> Option<(f64, f64)> {
+pub(crate) fn coords_at(body: &Value, pointer: &str) -> Option<(f64, f64)> {
     let pair = body.pointer(pointer)?.as_array()?;
     let lon = pair.first()?.as_f64()?;
     let lat = pair.get(1)?.as_f64()?;
     (lon.is_finite() && lat.is_finite()).then_some((lon, lat))
 }
 
-pub fn round_to_osm_precision(x: f64) -> f64 {
+pub(crate) fn round_to_osm_precision(x: f64) -> f64 {
     (x * 1e7).round() / 1e7
 }
 
-pub fn encode_component(s: &str) -> String {
+pub(crate) fn encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char)
+                out.push(b as char);
             }
             _ => out.push_str(&format!("%{b:02X}")),
         }

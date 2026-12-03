@@ -1369,9 +1369,10 @@ pub(crate) fn place_labels(collection: &mut ForwardCollection) {
         .collect::<Vec<_>>();
     for ((feature, label), clashes) in collection.features.iter_mut().zip(labels).zip(clashes) {
         let common = &mut feature.properties.common;
-        let label = match clashes {
-            true => place_label(common, true),
-            false => label,
+        let label = if clashes {
+            place_label(common, true)
+        } else {
+            label
         };
         if let Some(label) = label {
             common.label = label;

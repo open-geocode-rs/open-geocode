@@ -223,12 +223,13 @@ fn read(body: &[u8]) -> Result<String, BatchError> {
 }
 
 fn on_allowed_host(state: &AppState, url: String) -> Result<String, BatchError> {
-    match allowed(state, &fill(&url, &Facts::dummy())) {
-        true => Ok(url),
-        false => Err(BatchError::bad_request(
+    if allowed(state, &fill(&url, &Facts::dummy())) {
+        Ok(url)
+    } else {
+        Err(BatchError::bad_request(
             "Illegal input for field 'config.url'",
             "This server calls back only the hosts its operator allows",
-        )),
+        ))
     }
 }
 

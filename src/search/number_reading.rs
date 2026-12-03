@@ -13,7 +13,10 @@ const DIGITS: &str = "[0-9０-９]{1,8}";
 const DASH: &str = "[-‐‑–－]";
 
 fn markers() -> impl Iterator<Item = (&'static str, &'static str)> {
-    MARKERS.lines().map(|row| row.split_once('\t').unwrap())
+    MARKERS.lines().map(|row| {
+        row.split_once('\t')
+            .expect("a marker row holds a position and a marker")
+    })
 }
 
 static QUERY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
@@ -31,8 +34,10 @@ static QUERY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("valid number marker lexicon")
 });
-static STORED_NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"\A{DIGITS}(?:{DASH}{DIGITS}){{0,3}}\z")).unwrap());
+static STORED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\A{DIGITS}(?:{DASH}{DIGITS}){{0,3}}\z"))
+        .expect("valid stored number pattern")
+});
 
 #[derive(Clone)]
 pub(super) struct AddressVariant {
@@ -192,9 +197,10 @@ impl AddressVariant {
             .or_else(|| on_street.clone().next())?
             .clone();
         hit.confidence = None;
-        hit.matched.housenumber = Some(match in_block(&&hit) {
-            true => PartMatch::Partial,
-            false => PartMatch::Unmatched,
+        hit.matched.housenumber = Some(if in_block(&&hit) {
+            PartMatch::Partial
+        } else {
+            PartMatch::Unmatched
         });
         if let Some(unit) = self.unit_match(hit.record.address.unit.as_deref()) {
             hit.matched.unit = Some(unit);
@@ -260,11 +266,10 @@ impl AddressVariant {
                 spellings
                     .into_iter()
                     .map(|(_, spelling, respelt)| Self {
-                        query: match respelt || rewrite {
-                            true => {
-                                format!("{}{spelling}{}", &key[..at], self.written_number())
-                            }
-                            false => self.query.clone(),
+                        query: if respelt || rewrite {
+                            format!("{}{spelling}{}", &key[..at], self.written_number())
+                        } else {
+                            self.query.clone()
                         },
                         streets: all.clone(),
                         ..self.clone()
@@ -292,7 +297,7 @@ impl AddressVariant {
 
     fn confirms(&self, hit: &TextSearchHit) -> bool {
         self.matches_written(hit)
-            && (self.reads_right(hit)
+            && (Self::reads_right(hit)
                 || (!self.french
                     && hit.features.country == crate::parse::lattice::CountryCode::parse("JP")
                     && self.writes_town(hit)))
@@ -331,7 +336,7 @@ impl AddressVariant {
             })
     }
 
-    fn reads_right(&self, hit: &TextSearchHit) -> bool {
+    fn reads_right(hit: &TextSearchHit) -> bool {
         let matched = hit.matched;
         let scope = [matched.locality, matched.region, matched.postcode];
         matched.housenumber == Some(PartMatch::Matched)
@@ -638,7 +643,7 @@ static SUBDIVISION_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"\A(?:{markers})")).expect("valid subdivision markers")
 });
 static FIELD_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"大?字").expect("valid field name marker"));
+    LazyLock::new(|| Regex::new("大?字").expect("valid field name marker"));
 const MAX_VARIANTS: usize = 8;
 
 pub(super) fn signed_unit(after: &str) -> Option<&str> {
@@ -862,11 +867,14 @@ fn compact_numbered_area(query: &str) -> Option<String> {
 }
 
 static COMPACT_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"([0-9０-９]{1,2})[-－‐‑–]([0-9０-９]{1,8})[-－‐‑–]([0-9０-９]{1,8})\z").unwrap()
+    Regex::new(r"([0-9０-９]{1,2})[-－‐‑–]([0-9０-９]{1,8})[-－‐‑–]([0-9０-９]{1,8})\z")
+        .expect("valid compact number pattern")
 });
 
-static COMPOUND_END: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"{DIGITS}(?:{DASH}{DIGITS}){{1,3}}\z")).unwrap());
+static COMPOUND_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"{DIGITS}(?:{DASH}{DIGITS}){{1,3}}\z"))
+        .expect("valid compound end pattern")
+});
 
 fn alternate(query: &str) -> Option<AddressVariant> {
     if !markers().any(|(_, marker)| query.contains(marker)) {

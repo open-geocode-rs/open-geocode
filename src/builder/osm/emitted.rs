@@ -39,7 +39,6 @@ impl Emitted {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn reject(
         &mut self,
         issue: CandidateIssue,

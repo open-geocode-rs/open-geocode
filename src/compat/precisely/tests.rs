@@ -361,8 +361,9 @@ fn assert_carries(
             let fields = &result["customFields"];
             let value = fields["REVERSE_GEOCODE_DISTANCE"]
                 .as_str()
-                .map(|value| json!(value.parse::<f64>().expect("a number")))
-                .unwrap_or(Value::Null);
+                .map_or(Value::Null, |value| {
+                    json!(value.parse::<f64>().expect("a number"))
+                });
             (value, fields["REVERSE_GEOCODE_DISTANCE_UNIT"].clone())
         }
         Route::Autocomplete => {
@@ -429,8 +430,7 @@ fn assert_carries(
     let short = region["code"]
         .as_str()
         .and_then(|code| code.split_once('-'))
-        .map(|(_, own)| json!(own))
-        .unwrap_or_else(|| address["region"].clone());
+        .map_or_else(|| address["region"].clone(), |(_, own)| json!(own));
     assert_eq!(
         carried["admin1"]["shortName"], short,
         "{feature} as {result}"

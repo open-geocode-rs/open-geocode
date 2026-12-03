@@ -120,7 +120,7 @@ impl PostcodeAddresses {
     fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.0.len() * POSTCODE_ADDRESSES_ENTRY_BYTES);
         for (country, addresses) in &self.0 {
-            bytes.extend_from_slice(&country.map_or(0, |country| country.to_u16()).to_le_bytes());
+            bytes.extend_from_slice(&country.map_or(0, CountryCode::to_u16).to_le_bytes());
             bytes.extend_from_slice(&addresses.to_le_bytes());
         }
         bytes
@@ -527,9 +527,10 @@ impl Generation {
     }
 
     pub fn scratch_path(&self, scratch_dir: Option<&Path>) -> PathBuf {
-        scratch_dir
-            .map(|dir| dir.join(self.path.file_name().expect("generation name")))
-            .unwrap_or_else(|| self.path.join(SCRATCH_DIR))
+        scratch_dir.map_or_else(
+            || self.path.join(SCRATCH_DIR),
+            |dir| dir.join(self.path.file_name().expect("generation name")),
+        )
     }
 
     pub fn attach(&mut self, scratch: &Arc<Scratch>) {
@@ -693,7 +694,7 @@ impl Writer {
             context_names: Arc::clone(&self.context_names),
             country_codes: Arc::clone(&self.country_codes),
             postcode_areas: Arc::clone(&self.postcode_areas),
-            parcels: Arc::new(self.records.parcel_datasets()),
+            parcels: Arc::from(self.records.parcel_datasets()),
         }
     }
 
@@ -1636,7 +1637,7 @@ pub struct BatchPreparer {
     context_names: Arc<HashMap<RecordId, Vec<String>>>,
     country_codes: Arc<HashMap<RecordId, CountryCode>>,
     postcode_areas: Arc<PostcodeAreas>,
-    parcels: Arc<Vec<String>>,
+    parcels: Arc<[String]>,
 }
 
 impl BatchPreparer {

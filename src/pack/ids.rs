@@ -32,7 +32,7 @@ fn key(object_type: ObjectType, object_id: i64) -> Option<[u8; 8]> {
     let number = u64::try_from(object_id)
         .ok()
         .filter(|number| number >> 62 == 0)?;
-    Some((kind << 62 | number).to_le_bytes())
+    Some(((kind << 62) | number).to_le_bytes())
 }
 
 pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {

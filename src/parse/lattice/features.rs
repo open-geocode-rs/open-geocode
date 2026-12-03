@@ -768,7 +768,7 @@ impl FeatureSet {
 pub(super) fn by_name(name: &str) -> u32 {
     (0..NAMED as u32)
         .find(|id| self::name(*id) == name)
-        .unwrap_or_else(|| panic!("no feature {name}"))
+        .unwrap_or_else(|| unreachable!("no feature {name}"))
 }
 
 #[cfg(test)]

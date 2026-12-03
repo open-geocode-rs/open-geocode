@@ -12,10 +12,13 @@ pub(crate) fn centroid(points: &[(f64, f64)]) -> Option<(f64, f64)> {
         return None;
     }
 
-    closed_way_polygon_geometry(points)
+    let point = closed_way_polygon_geometry(points)
         .or_else(|| line_string_geometry(points))
-        .map(|built| lat_lon_from_position(built.representative_point))
-        .or_else(|| average_point(points))
+        .map_or_else(
+            || average_point(points),
+            |built| lat_lon_from_position(built.representative_point),
+        );
+    Some(point)
 }
 
 pub(crate) fn line_string_geometry(points: &[(f64, f64)]) -> Option<NonPointGeometry> {
@@ -38,11 +41,11 @@ pub(crate) fn closed_way_polygon_geometry(points: &[(f64, f64)]) -> Option<NonPo
     })
 }
 
-fn average_point(points: &[(f64, f64)]) -> Option<(f64, f64)> {
+fn average_point(points: &[(f64, f64)]) -> (f64, f64) {
     let count = points.len() as f64;
     let lat = points.iter().map(|(lat, _)| lat).sum::<f64>() / count;
     let lon = points.iter().map(|(_, lon)| lon).sum::<f64>() / count;
-    Some((lat, lon))
+    (lat, lon)
 }
 
 fn line_string(points: &[(f64, f64)]) -> Option<LineString<f64>> {

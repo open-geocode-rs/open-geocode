@@ -489,14 +489,13 @@ struct Entrances {
 
 impl Entrances {
     fn push(&mut self, id: i64, kind: &str) {
-        let kind = match self.index.get(kind) {
-            Some(kind) => *kind,
-            None => {
-                let next = self.values.len() as u32;
-                self.values.push(kind.to_string());
-                self.index.insert(kind.to_string(), next);
-                next
-            }
+        let kind = if let Some(kind) = self.index.get(kind) {
+            *kind
+        } else {
+            let next = self.values.len() as u32;
+            self.values.push(kind.to_string());
+            self.index.insert(kind.to_string(), next);
+            next
         };
         self.ids.push(id);
         self.kinds.push(kind);
@@ -635,7 +634,10 @@ impl Locations {
                         std::io::Write::write_all(&mut file, &location.lat_e7.to_le_bytes())?;
                         std::io::Write::write_all(&mut file, &location.lon_e7.to_le_bytes())?;
                     }
-                    Some(file.into_inner().map_err(|error| error.into_error())?)
+                    Some(
+                        file.into_inner()
+                            .map_err(std::io::IntoInnerError::into_error)?,
+                    )
                 }
                 Slots::Mapped(mapped) => {
                     if let Some(map) = &mapped.map {

@@ -50,14 +50,13 @@ pub(crate) fn get(data: &[u8], bit: usize, width: u32) -> Option<u64> {
         return None;
     }
     let byte = bit / 8;
-    let word = match data.get(byte..byte + PADDING) {
-        Some(window) => u128::from_le_bytes(window.try_into().ok()?),
-        None => {
-            let mut window = [0; PADDING];
-            let tail = data.get(byte..)?;
-            window[..tail.len()].copy_from_slice(tail);
-            u128::from_le_bytes(window)
-        }
+    let word = if let Some(window) = data.get(byte..byte + PADDING) {
+        u128::from_le_bytes(window.try_into().ok()?)
+    } else {
+        let mut window = [0; PADDING];
+        let tail = data.get(byte..)?;
+        window[..tail.len()].copy_from_slice(tail);
+        u128::from_le_bytes(window)
     };
     let mask = u64::MAX >> (u64::BITS - width);
     Some((word >> (bit % 8)) as u64 & mask)
@@ -185,7 +184,7 @@ pub(crate) fn get_rice(input: &mut BitReader<'_>, k: u32) -> Result<u64> {
     let used = quotient + 1 + k;
     if quotient < RICE_QUOTIENT_CAP && used <= available {
         input.bit += used as usize;
-        return Ok(u64::from(quotient) << k | low_bits(window >> (quotient + 1), k));
+        return Ok((u64::from(quotient) << k) | low_bits(window >> (quotient + 1), k));
     }
     let quotient = input.ones(RICE_QUOTIENT_CAP)?;
     if quotient < RICE_QUOTIENT_CAP {
@@ -336,7 +335,7 @@ impl Code {
                 let used = quotient + 1 + k;
                 (quotient < RICE_QUOTIENT_CAP && used <= available).then(|| {
                     let low = low_bits(window >> (quotient + 1), k);
-                    (u64::from(quotient) << k | low, used)
+                    ((u64::from(quotient) << k) | low, used)
                 })
             }
             Self::Packed(packed_width) => {

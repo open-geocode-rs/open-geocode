@@ -50,7 +50,8 @@ impl Range {
         }
         let step = u32::from(self.step);
         let span = self.from.abs_diff(self.to);
-        let steps = (span as f64 * (fraction - start) / (end - start) / f64::from(step)).round();
+        let steps =
+            (f64::from(span) * (fraction - start) / (end - start) / f64::from(step)).round();
         let offset = (steps as u32 * step).min(span);
         Some(if self.from <= self.to {
             self.from + offset
@@ -94,7 +95,7 @@ impl Range {
             let packed = (fraction * FRACTION_SCALE).round() as u32;
             bytes.extend(&packed.to_le_bytes()[..3]);
         }
-        let flags = u32::from(self.step == 2) << 17 | u32::from(self.side == b'R') << 18;
+        let flags = (u32::from(self.step == 2) << 17) | (u32::from(self.side == b'R') << 18);
         bytes.extend((self.zip.unwrap_or(ZIP_MASK) | flags).to_le_bytes());
         bytes.extend(self.line.to_le_bytes());
     }
@@ -235,7 +236,7 @@ mod tests {
             start: 0.85,
             end: 0.25,
             zip: Some(2809),
-            line: 2481480,
+            line: 2_481_480,
             step: 2,
             side: b'R',
         };
@@ -244,7 +245,7 @@ mod tests {
         let decoded = Range::read(range.street, &bytes);
         assert_eq!(decoded.postcode().as_deref(), Some("02809"));
         assert_eq!(decoded.side, b'R');
-        assert_eq!(decoded.line, 2481480);
+        assert_eq!(decoded.line, 2_481_480);
         assert_eq!(decoded.fraction(130), None);
         assert_eq!(decoded.fraction(153), None);
         assert!((decoded.fraction(125).unwrap() - 0.538).abs() < 0.000001);

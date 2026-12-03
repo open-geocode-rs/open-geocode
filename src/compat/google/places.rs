@@ -190,9 +190,10 @@ pub(super) async fn search_text(
                     .types()
                     .contains(&named)
             };
-            match request.strict_type_filtering {
-                true => features.retain(is),
-                false => features.sort_by_key(|feature| !is(feature)),
+            if request.strict_type_filtering {
+                features.retain(is);
+            } else {
+                features.sort_by_key(|feature| !is(feature));
             }
         }
         if let Some(corridor) = &corridor {
@@ -774,9 +775,10 @@ pub(super) async fn autocomplete(
                 .filter(|code| !code.trim().is_empty())
                 .or_else(|| accept_language(&headers)),
         )?;
-        let window = match primary.is_empty() {
-            true => MAX_SUGGESTIONS,
-            false => crate::search::MAX_AUTOCOMPLETE_LIMIT,
+        let window = if primary.is_empty() {
+            MAX_SUGGESTIONS
+        } else {
+            crate::search::MAX_AUTOCOMPLETE_LIMIT
         };
         let args = Args::new()
             .set("q", input.clone())
@@ -896,9 +898,10 @@ fn prediction(
         .map(|highlight| (highlight.start, highlight.end))
         .collect::<Vec<_>>();
     let name_chars = common.name.chars().count();
-    let main_text = match common.label.starts_with(common.name.as_str()) {
-        true => within(&common.name, &highlights, 0),
-        false => plain(&common.name),
+    let main_text = if common.label.starts_with(common.name.as_str()) {
+        within(&common.name, &highlights, 0)
+    } else {
+        plain(&common.name)
     };
     PlacePrediction {
         text: within(&common.label, &highlights, 0),

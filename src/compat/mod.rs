@@ -230,7 +230,7 @@ pub(crate) fn name_joined_areas(pack: &crate::pack::Reader, context: &mut crate:
     let Some(languages) = place_languages(pack, context) else {
         return;
     };
-    let mut areas = [
+    let areas = [
         &mut context.neighbourhood,
         &mut context.sublocality,
         &mut context.locality,
@@ -241,7 +241,7 @@ pub(crate) fn name_joined_areas(pack: &crate::pack::Reader, context: &mut crate:
         &mut context.country,
     ];
     let joined = |name: &str| name.contains('/');
-    for area in areas.iter_mut().flat_map(|area| area.as_mut()) {
+    for area in areas.into_iter().flatten() {
         if !joined(&area.name) {
             continue;
         }
@@ -455,12 +455,11 @@ pub(crate) mod native {
             let Some(asked) = asked else {
                 return Ok(found);
             };
-            match ask_again(asked, ask, held, answers.len(), most) {
-                Some(more) => ask = more,
-                None => {
-                    answers.truncate(asked);
-                    return Ok(found);
-                }
+            if let Some(more) = ask_again(asked, ask, held, answers.len(), most) {
+                ask = more;
+            } else {
+                answers.truncate(asked);
+                return Ok(found);
             }
         }
     }
@@ -951,6 +950,10 @@ mod tests {
         assert_eq!(without_kind("Statesville"), "Statesville");
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional area with it"
+    )]
     fn area(name: &str, code: Option<&str>) -> Option<crate::api::ContextArea> {
         Some(crate::api::ContextArea {
             id: format!("osm:relation:{}", name.len()),
@@ -1322,7 +1325,7 @@ mod tests {
             let record = Record::Place(
                 layer,
                 PlaceRecord {
-                    alt_names: alt.iter().map(|name| name.to_string()).collect(),
+                    alt_names: alt.iter().map(ToString::to_string).collect(),
                     name: name.to_string(),
                     place_type: "admin_level:8".to_string(),
                     geometry: point_geometry(at[0], at[1]),

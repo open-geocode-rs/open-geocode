@@ -156,6 +156,10 @@ struct OvertureArgs {
 }
 
 #[derive(Debug, Subcommand)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "these docs are --help text, shown as written"
+)]
 enum PackCommand {
     /// Build a Pack from an OSM .pbf extract, from a city up to the planet.
     Build {
@@ -370,6 +374,10 @@ enum PackCommand {
 }
 
 #[derive(Debug, Subcommand)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "these docs are --help text, shown as written"
+)]
 enum GeocodeCommand {
     /// Geocode CSV rows into lat/lon columns using a Pack text index.
     Batch(Box<BatchGeocodeArgs>),
@@ -950,10 +958,10 @@ fn boundary_context_json(reader: &Reader, record_id: RecordId) -> Result<Value> 
 }
 
 fn write_json(value: &Value) -> Result<()> {
+    use std::io::Write;
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
     serde_json::to_writer_pretty(&mut lock, &value)?;
-    use std::io::Write;
     writeln!(lock)?;
     Ok(())
 }

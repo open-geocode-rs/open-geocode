@@ -95,6 +95,10 @@ impl<T: Spill + Ord> Merge<T> {
     }
 
     #[cfg(test)]
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "the field only holds the reservation, and a test reads its size"
+    )]
     pub(super) fn buffer_bytes(&self) -> usize {
         self._buffers.bytes()
     }
@@ -216,13 +220,13 @@ mod tests {
                         .collect::<std::collections::VecDeque<_>>()
                 })
                 .map(|mut list| {
-                    list.make_contiguous().sort();
+                    list.make_contiguous().sort_unstable();
                     list
                 })
                 .collect::<Vec<_>>();
             let mut heads = lists
                 .iter_mut()
-                .map(|list| list.pop_front())
+                .map(std::collections::VecDeque::pop_front)
                 .collect::<Vec<_>>();
             let mut tree = LoserTree::new(sources, |left, right| beats(&heads, left, right));
             let mut out = Vec::new();
@@ -236,7 +240,7 @@ mod tests {
             let mut expected = (0..sources)
                 .flat_map(|source| (0..5).map(move |step| (step * 7 + source * 3) % 20))
                 .collect::<Vec<_>>();
-            expected.sort();
+            expected.sort_unstable();
             assert_eq!(out, expected, "{sources} sources");
         }
     }

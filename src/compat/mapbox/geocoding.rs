@@ -664,8 +664,8 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
         .get("address_line1")
         .map(str::to_string)
         .or_else(|| address_line(params.get("address_number"), params.get("street")));
-    let lookup = match line {
-        Some(line) => Lookup::Geocode(
+    let lookup = if let Some(line) = line {
+        Lookup::Geocode(
             Args::new()
                 .set("address", line)
                 .set("limit", wanted.unwrap_or(DEFAULT_LIMIT).to_string())
@@ -676,30 +676,29 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
                 .maybe("focus", focus)
                 .maybe("bbox", bbox)
                 .maybe("lang", lang.clone()),
-        ),
-        None => {
-            let named = [
-                "block",
-                "neighborhood",
-                "locality",
-                "place",
-                "region",
-                "postcode",
-            ]
-            .into_iter()
-            .filter_map(|name| params.get(name))
-            .chain(country.filter(|_| code.is_none()))
-            .collect::<Vec<_>>()
-            .join(", ");
-            let args = Args::new()
-                .set("q", named)
-                .set("limit", wanted.unwrap_or(DEFAULT_LIMIT).to_string())
-                .maybe("country", code)
-                .maybe("focus", focus)
-                .maybe("bbox", bbox)
-                .maybe("lang", lang.clone());
-            Lookup::Geocode(args)
-        }
+        )
+    } else {
+        let named = [
+            "block",
+            "neighborhood",
+            "locality",
+            "place",
+            "region",
+            "postcode",
+        ]
+        .into_iter()
+        .filter_map(|name| params.get(name))
+        .chain(country.filter(|_| code.is_none()))
+        .collect::<Vec<_>>()
+        .join(", ");
+        let args = Args::new()
+            .set("q", named)
+            .set("limit", wanted.unwrap_or(DEFAULT_LIMIT).to_string())
+            .maybe("country", code)
+            .maybe("focus", focus)
+            .maybe("bbox", bbox)
+            .maybe("lang", lang.clone());
+        Lookup::Geocode(args)
     };
     Ok(Plan {
         lookup,

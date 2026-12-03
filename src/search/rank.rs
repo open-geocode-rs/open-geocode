@@ -163,9 +163,10 @@ impl Tree {
             let Some(input) = node.input else {
                 return node.value;
             };
-            at = match inputs[usize::from(input)] <= node.threshold {
-                true => node.left,
-                false => node.right,
+            at = if inputs[usize::from(input)] <= node.threshold {
+                node.left
+            } else {
+                node.right
             } as usize;
         }
     }
@@ -267,7 +268,7 @@ impl Ranker {
         let stored = Stored {
             version: RANKER_VERSION,
             pack: fingerprint(pack),
-            inputs: INPUT_NAMES.iter().map(|name| name.to_string()).collect(),
+            inputs: INPUT_NAMES.iter().map(ToString::to_string).collect(),
             trees: self.trees.clone(),
         };
         let mut text = serde_json::to_vec(&stored)?;
@@ -360,9 +361,10 @@ fn split(
     let at = tree.nodes.len() as u32;
     let sum = members.iter().map(|&row| lambdas[row]).sum::<f64>();
     let weight = members.iter().map(|&row| weights[row]).sum::<f64>();
-    let value = match weight > 1e-12 {
-        true => (LEARNING_RATE * sum / weight) as f32,
-        false => 0.0,
+    let value = if weight > 1e-12 {
+        (LEARNING_RATE * sum / weight) as f32
+    } else {
+        0.0
     };
     tree.nodes.push(Node {
         input: None,

@@ -143,15 +143,14 @@ fn answer(engine: &Engine, shared: &Shared) {
                     if !newest() {
                         break;
                     }
-                    let answer = match known.get(&input) {
-                        Some(answer) => answer.clone(),
-                        None => {
-                            let answer = engine.geocode_address(&input).ok().map(Arc::new);
-                            if open != Some(index) {
-                                known.insert(input.clone(), answer.clone());
-                            }
-                            answer
+                    let answer = if let Some(answer) = known.get(&input) {
+                        answer.clone()
+                    } else {
+                        let answer = engine.geocode_address(&input).ok().map(Arc::new);
+                        if open != Some(index) {
+                            known.insert(input.clone(), answer.clone());
                         }
+                        answer
                     };
                     rows.push(PastedRow { input, answer });
                 }

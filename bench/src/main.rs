@@ -13,7 +13,7 @@ mod trivial;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -120,7 +120,7 @@ fn main() {
         Cmd::All(a) => run_mode(Mode::All, a),
         Cmd::Smoke(a) => run_mode(Mode::Smoke, a),
         Cmd::Report { out } => {
-            report::write(&out).map(|_| println!("{}", out.join("report.md").display()))
+            report::write(&out).map(|()| println!("{}", out.join("report.md").display()))
         }
         Cmd::Evict { paths } => host::evict_here(&paths).and_then(|ev| {
             println!("{}", serde_json::to_string(&ev)?);
@@ -280,7 +280,7 @@ pub fn log(msg: &str) {
     let line = format!("[{:02}:{:02}:{:02}] {msg}", t / 3600, t / 60 % 60, t % 60);
     eprintln!("{line}");
     if let Some(f) = LOG.get() {
-        let mut f = f.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = f.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(f, "{line}");
     }
 }
@@ -288,8 +288,7 @@ pub fn log(msg: &str) {
 pub fn utc_stamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
     let (y, mo, d) = civil_from_days((secs / 86_400) as i64);
     let s = secs % 86_400;
     format!(

@@ -73,6 +73,14 @@ impl AddressFile {
 }
 
 pub fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Stated {
+        licence: Option<String>,
+        url: Option<String>,
+        attribution: Option<String>,
+        numbers: Option<String>,
+    }
     let mut beside = path.as_os_str().to_owned();
     beside.push(".meta.json");
     let beside = PathBuf::from(beside);
@@ -87,14 +95,6 @@ pub fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
             });
         }
     };
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Stated {
-        licence: Option<String>,
-        url: Option<String>,
-        attribution: Option<String>,
-        numbers: Option<String>,
-    }
     let stated: Stated = serde_json::from_str(&text).map_err(|error| {
         Error::BadInput(format!(
             "{} is not an address file description: {error}",

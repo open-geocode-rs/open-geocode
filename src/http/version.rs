@@ -25,7 +25,7 @@ struct PackInfo {
     #[schema(example = "0.1.0")]
     built_by: String,
     /// When the Pack was built, in seconds since the Unix epoch.
-    #[schema(example = 1793074078)]
+    #[schema(example = 1_793_074_078)]
     built_at_unix: u64,
 }
 

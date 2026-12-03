@@ -750,7 +750,6 @@ impl CandidateIssue {
 
     const fn disposition(self) -> CandidateDisposition {
         match self {
-            Self::MissingHouseNumber | Self::MissingStreetOrPlace => CandidateDisposition::Invalid,
             Self::UnsupportedRelation
             | Self::InterpolationUnsupportedValue
             | Self::InterpolationUnsupportedObject => CandidateDisposition::Unsupported,
@@ -758,7 +757,9 @@ impl CandidateIssue {
             | Self::InterpolationWayWithoutNodes
             | Self::InterpolationUnresolvedGeometry
             | Self::StreetUnresolvedGeometry => CandidateDisposition::UnresolvedGeometry,
-            Self::InterpolationMissingAnchors
+            Self::MissingHouseNumber
+            | Self::MissingStreetOrPlace
+            | Self::InterpolationMissingAnchors
             | Self::InterpolationInsufficientNumericAnchors
             | Self::InterpolationMissingStreetOrPlace
             | Self::InterpolationAnchorStreetMismatch
@@ -800,7 +801,7 @@ impl BuilderReport {
         match address.location_precision() {
             LocationPrecision::Point => self.accepted.node_addresses += 1,
             LocationPrecision::Centroid => self.accepted.way_centroid_addresses += 1,
-        };
+        }
 
         if address.address.locality.is_some() {
             self.completeness.city += 1;
@@ -1001,7 +1002,10 @@ impl BuilderReport {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a rejection records the object, its tags and why"
+    )]
     pub(crate) fn reject_with_context(
         &mut self,
         issue: CandidateIssue,
@@ -1333,9 +1337,7 @@ fn record_street_name_gap_counts(
     bucket: &str,
 ) {
     *counts.by_bucket.entry(bucket.to_string()).or_default() += 1;
-    let highway = tag(tags, "highway")
-        .map(normalize_tag_value)
-        .unwrap_or_else(|| "missing".to_string());
+    let highway = tag(tags, "highway").map_or_else(|| "missing".to_string(), normalize_tag_value);
     *counts.by_highway.entry(highway).or_default() += 1;
     if let Some(service) = tag(tags, "service").map(normalize_tag_value) {
         *counts.by_service.entry(service).or_default() += 1;

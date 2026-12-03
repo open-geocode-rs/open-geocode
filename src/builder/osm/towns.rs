@@ -169,6 +169,10 @@ mod tests {
         )
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the votes are read as fallible rows"
+    )]
     fn vote(name: &str, point: [f64; 2]) -> Result<NamedPoint> {
         Ok(NamedPoint {
             name: name.to_string(),

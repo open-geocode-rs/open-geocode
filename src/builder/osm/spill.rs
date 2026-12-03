@@ -226,8 +226,8 @@ impl<'a> Fields<'a> {
             country,
             areas,
             number,
-            unit,
             block_number_len,
+            unit,
         })
     }
 
@@ -235,7 +235,7 @@ impl<'a> Fields<'a> {
         let owned = |value: Option<&str>| value.map(str::to_string);
         AddressComponents {
             block_number_len: self.block_number_len,
-            areas: self.areas.iter().map(|area| area.to_string()).collect(),
+            areas: self.areas.iter().map(ToString::to_string).collect(),
             number: self.number.to_string(),
             street: owned(self.street),
             place: owned(self.place),
@@ -696,7 +696,9 @@ fn encode_compact_point(out: &mut Vec<u8>, point: [f64; 2]) {
         .find(|(_, decoded)| decoded.to_bits() == degrees.to_bits())
         .map(|(kind, _)| (kind, steps))
     });
-    out.push(compact[0].map_or(0, |(kind, _)| kind) | compact[1].map_or(0, |(kind, _)| kind) << 2);
+    out.push(
+        compact[0].map_or(0, |(kind, _)| kind) | (compact[1].map_or(0, |(kind, _)| kind) << 2),
+    );
     for (degrees, compact) in point.into_iter().zip(compact) {
         match compact {
             Some((_, steps)) => put_i64(out, steps),
@@ -998,7 +1000,7 @@ impl PendingRecord {
             put_u64(out, placed.at);
             put_u64(
                 out,
-                placed.lent.map_or(0, |at| at + 1) << 1 | u64::from(placed.disputed),
+                (placed.lent.map_or(0, |at| at + 1) << 1) | u64::from(placed.disputed),
             );
             return;
         }
@@ -1336,23 +1338,26 @@ pub(super) fn decode_record(input: &mut &[u8]) -> Result<Record> {
     Ok(match layer {
         Layer::Address => return Err(Error::Decode("an address is pending as a record")),
         Layer::Poi => {
-            let gers_aliases;
+            let name = get_string(input)?;
+            let alt_names = get_strings(input)?;
+            let category = get_string(input)?;
+            let address = match get_u8(input)? {
+                0 => None,
+                _ => Some(decode_address(input)?),
+            };
+            let location_precision = decode_precision(input)?;
+            let prominence = Prominence::from_byte(get_u8(input)?, get_u8(input)?);
+            let wikidata = spilled_item(input)?;
+            let (aliases, gers_aliases) = crate::records::aliases_field(input)?;
             let record = PoiRecord {
-                name: get_string(input)?,
-                alt_names: get_strings(input)?,
-                category: get_string(input)?,
-                address: match get_u8(input)? {
-                    0 => None,
-                    _ => Some(decode_address(input)?),
-                },
-                location_precision: decode_precision(input)?,
-                prominence: Prominence::from_byte(get_u8(input)?, get_u8(input)?),
-                wikidata: spilled_item(input)?,
-                aliases: {
-                    let (osm, gers) = crate::records::aliases_field(input)?;
-                    gers_aliases = gers;
-                    osm
-                },
+                name,
+                alt_names,
+                category,
+                address,
+                location_precision,
+                prominence,
+                wikidata,
+                aliases,
                 gers_aliases,
                 brand: {
                     let name = get_opt_string(input)?;

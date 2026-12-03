@@ -60,7 +60,9 @@ pub(crate) fn write(
     put_u64(&mut bytes, lists.len() as u64);
     for list in lists {
         put_u64(&mut bytes, list.len() as u64);
-        list.iter().for_each(|area| put_u64(&mut bytes, *area));
+        for area in list {
+            put_u64(&mut bytes, *area);
+        }
     }
     let tagged = || tags.iter().filter(|(_, tags)| !tags.is_empty());
     put_u64(&mut bytes, tagged().count() as u64);

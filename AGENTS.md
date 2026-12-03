@@ -234,3 +234,4 @@ These are for authors only, and review does not check them.
 
 - og uses edition 2024, minimum Rust 1.88, on the stable toolchain.
 - Before you commit, run `cargo fmt`, both Clippy runs, `cargo test --all-features` and the comment lint.
+- A pull request uses the template that matches its title's type, as [`CONTRIBUTING.md`](CONTRIBUTING.md) sets out.

@@ -94,6 +94,13 @@ pub(crate) fn emit_street(
 pub(crate) const JOIN_GAP_M: f64 = 50.0;
 
 pub(crate) fn join_ways(mut ways: Vec<StreetRecord>) -> Vec<StreetRecord> {
+    fn root(parent: &mut [usize], mut way: usize) -> usize {
+        while parent[way] != way {
+            parent[way] = parent[parent[way]];
+            way = parent[way];
+        }
+        way
+    }
     if ways.len() < 2 {
         return ways;
     }
@@ -132,13 +139,6 @@ pub(crate) fn join_ways(mut ways: Vec<StreetRecord>) -> Vec<StreetRecord> {
         }
     }
     let mut parent = (0..ways.len()).collect::<Vec<_>>();
-    fn root(parent: &mut [usize], mut way: usize) -> usize {
-        while parent[way] != way {
-            parent[way] = parent[parent[way]];
-            way = parent[way];
-        }
-        way
-    }
     for (way, points) in lines.iter().enumerate() {
         for end in [points.first(), points.last()].into_iter().flatten() {
             let (x, y) = cell(*end);
@@ -158,12 +158,11 @@ pub(crate) fn join_ways(mut ways: Vec<StreetRecord>) -> Vec<StreetRecord> {
     let mut street_of = HashMap::<usize, usize>::new();
     for way in 0..ways.len() {
         let first = root(&mut parent, way);
-        match street_of.get(&first) {
-            Some(&at) => streets[at].1.push(way),
-            None => {
-                street_of.insert(first, streets.len());
-                streets.push((first, vec![way]));
-            }
+        if let Some(&at) = street_of.get(&first) {
+            streets[at].1.push(way);
+        } else {
+            street_of.insert(first, streets.len());
+            streets.push((first, vec![way]));
         }
     }
     let mut ways = ways.into_iter().map(Some).collect::<Vec<_>>();
@@ -353,7 +352,7 @@ mod tests {
             StreetRecord {
                 other_ways: Default::default(),
                 road_class: RoadClass::Residential,
-                alt_names: alt_names.iter().map(|name| name.to_string()).collect(),
+                alt_names: alt_names.iter().map(ToString::to_string).collect(),
                 name: "King Street".to_string(),
                 locality: None,
                 geometry: line_geometry(vec![coordinates]),

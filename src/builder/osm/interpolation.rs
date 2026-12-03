@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{cmp::Ordering, collections::BTreeMap};
 
 use crate::{
     builder::report::CandidateIssue,
@@ -112,14 +112,12 @@ fn interpolation_record_from_segment(
     second_anchor: &Anchor,
     points: &[(f64, f64)],
 ) -> std::result::Result<InterpolationRecord, CandidateIssue> {
-    let (low_anchor, high_anchor, reverse_geometry) = if first_anchor.number < second_anchor.number
-    {
-        (first_anchor, second_anchor, false)
-    } else if first_anchor.number > second_anchor.number {
-        (second_anchor, first_anchor, true)
-    } else {
-        return Err(CandidateIssue::InterpolationInvalidNumberRange);
-    };
+    let (low_anchor, high_anchor, reverse_geometry) =
+        match first_anchor.number.cmp(&second_anchor.number) {
+            Ordering::Less => (first_anchor, second_anchor, false),
+            Ordering::Greater => (second_anchor, first_anchor, true),
+            Ordering::Equal => return Err(CandidateIssue::InterpolationInvalidNumberRange),
+        };
 
     validate_range(low_anchor.number, high_anchor.number, rule)?;
 

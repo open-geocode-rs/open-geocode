@@ -324,7 +324,7 @@ async fn geocode_answer(state: &AppState, query: Option<&str>) -> Result<Items, 
             .set("q", text)
             .set("limit", request.limit.to_string())
             .maybe("lang", params.get("lang").and_then(first_language))
-            .maybe("focus", at.map(|point| point.og_point()))
+            .maybe("focus", at.map(super::LatLng::og_point))
             .maybe(
                 "country",
                 (!request.countries.is_empty()).then(|| request.countries.join(",")),

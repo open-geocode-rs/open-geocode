@@ -139,9 +139,12 @@ pub fn run(options: &Options) -> Result<Report> {
         .map(|(_, (query, _))| query)
         .collect::<Vec<_>>();
     let ranker = Ranker::fit(&fit);
-    let share = |count: usize| match held.is_empty() {
-        true => 0.0,
-        false => count as f64 / held.len() as f64,
+    let share = |count: usize| {
+        if held.is_empty() {
+            0.0
+        } else {
+            count as f64 / held.len() as f64
+        }
     };
     let first_ranked = held
         .iter()

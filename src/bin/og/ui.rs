@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 
-use open_geocode::{builder::BuildPlan, record::Layer};
+use open_geocode::{
+    builder::BuildPlan,
+    record::{Layer, OSM_DATASET},
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -154,7 +157,7 @@ fn answers(app: &App, count: usize, live: bool) -> Vec<Line<'static>> {
 }
 
 fn sources(app: &App, live: bool) -> Vec<Span<'static>> {
-    let osm = regions::dataset_name(app.region.dataset()).to_string();
+    let osm = regions::dataset_name(OSM_DATASET).to_string();
     let Some(data) = app.openaddresses_data() else {
         return vec![plain(osm)];
     };
@@ -277,19 +280,18 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
 }
 
 fn footer(frame: &mut Frame, app: &App, hints: &[(&str, &str)]) {
-    let line = match app.flash_text() {
-        Some(text) => Line::from(vec![span(" ! ", WARN), span(text.to_string(), WARN)]),
-        None => {
-            let mut spans = vec![plain(" ")];
-            for (index, (key, action)) in hints.iter().enumerate() {
-                if index > 0 {
-                    spans.push(span(" · ", FAINT));
-                }
-                spans.push(plain(key.to_string()));
-                spans.push(span(format!(" {action}"), DIM));
+    let line = if let Some(text) = app.flash_text() {
+        Line::from(vec![span(" ! ", WARN), span(text.to_string(), WARN)])
+    } else {
+        let mut spans = vec![plain(" ")];
+        for (index, (key, action)) in hints.iter().enumerate() {
+            if index > 0 {
+                spans.push(span(" · ", FAINT));
             }
-            Line::from(spans)
+            spans.push(plain(key.to_string()));
+            spans.push(span(format!(" {action}"), DIM));
         }
+        Line::from(spans)
     };
     let full = frame.area();
     let hints = Rect {
@@ -663,10 +665,10 @@ fn region_row(
         Style::new()
     };
     let hit = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
-    let name = match (all, region.is_world()) {
-        (true, true) => region.name.clone(),
-        (true, false) => region.label.clone(),
-        (false, _) => region.name.clone(),
+    let name = if all && !region.is_world() {
+        region.label.clone()
+    } else {
+        region.name.clone()
     };
     let picking = !app.picked.is_empty();
     let ticked = app.is_picked(region);
@@ -770,31 +772,28 @@ fn confirm(frame: &mut Frame, area: Rect, app: &App) {
             ],
         }
     } else {
-        match (&app.on_disk, app.downloads()) {
-            (Some(extract), false) => {
-                let mut value = vec![
-                    plain("nothing"),
-                    span(format!("  using {}", extract.path.display()), DIM),
-                ];
-                if let Some(at) = extract.data_at {
+        if let (Some(extract), false) = (&app.on_disk, app.downloads()) {
+            let mut value = vec![
+                plain("nothing"),
+                span(format!("  using {}", extract.path.display()), DIM),
+            ];
+            if let Some(at) = extract.data_at {
+                value.push(span(format!("  data from {}", format::date(at)), DIM));
+            }
+            value
+        } else {
+            let mut value = vec![
+                plain(format::bytes(app.download_bytes())),
+                span(format!("  from {host}"), DIM),
+            ];
+            match (newest, live_done) {
+                (Some(at), _) => {
                     value.push(span(format!("  data from {}", format::date(at)), DIM));
                 }
-                value
+                (None, false) => value.push(span("  checking…", FAINT)),
+                (None, true) => {}
             }
-            _ => {
-                let mut value = vec![
-                    plain(format::bytes(app.download_bytes())),
-                    span(format!("  from {host}"), DIM),
-                ];
-                match (newest, live_done) {
-                    (Some(at), _) => {
-                        value.push(span(format!("  data from {}", format::date(at)), DIM));
-                    }
-                    (None, false) => value.push(span("  checking…", FAINT)),
-                    (None, true) => {}
-                }
-                value
-            }
+            value
         }
     };
     if let (Some(extract), Some(at)) = (&app.on_disk, newest)
@@ -988,7 +987,7 @@ fn region_name(id: &str) -> String {
 }
 
 fn lerp(ends: [(u8, u8, u8); 2], t: f64) -> Color {
-    let mix = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t).round() as u8;
+    let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8;
     Color::Rgb(
         mix(ends[0].0, ends[1].0),
         mix(ends[0].1, ends[1].1),
@@ -1860,17 +1859,14 @@ fn result_line(
         },
         plain("  "),
     ];
-    match hit {
-        Some((name, lat, lon)) => {
-            spans.push(plain(pad(&cut(name, MATCH_WIDTH), MATCH_WIDTH)));
-            spans.push(plain(format!("  {lat:>LAT_WIDTH$.5}")));
-            spans.push(plain(format!("  {lon:>LON_WIDTH$.5}")));
-        }
-        None => {
-            spans.push(span(pad("no match", MATCH_WIDTH), DIM));
-            spans.push(span(format!("  {:>LAT_WIDTH$}", "–"), DIM));
-            spans.push(span(format!("  {:>LON_WIDTH$}", "–"), DIM));
-        }
+    if let Some((name, lat, lon)) = hit {
+        spans.push(plain(pad(&cut(name, MATCH_WIDTH), MATCH_WIDTH)));
+        spans.push(plain(format!("  {lat:>LAT_WIDTH$.5}")));
+        spans.push(plain(format!("  {lon:>LON_WIDTH$.5}")));
+    } else {
+        spans.push(span(pad("no match", MATCH_WIDTH), DIM));
+        spans.push(span(format!("  {:>LAT_WIDTH$}", "–"), DIM));
+        spans.push(span(format!("  {:>LON_WIDTH$}", "–"), DIM));
     }
     spans.push(plain("  "));
     spans.push(last);
@@ -2248,9 +2244,9 @@ mod tests {
         for line in [
             r#"  "label": "100 Queen Street West, Toronto","#,
             r#"  "coordinates": ["#,
-            r#"    -79.3839347,"#,
+            "    -79.3839347,",
             r#"  "escaped": "a \"quoted\" word","#,
-            r#"}"#,
+            "}",
         ] {
             assert_eq!(text(&json_line(line)).trim(), line.trim(), "{line}");
         }

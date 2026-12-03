@@ -97,9 +97,10 @@ pub(super) fn parse(value: &str, zone: Option<&str>) -> Option<OpeningHours> {
 }
 
 fn clock(minutes: u16) -> String {
-    let minutes = match minutes > DAY_MINUTES {
-        true => minutes - DAY_MINUTES,
-        false => minutes,
+    let minutes = if minutes > DAY_MINUTES {
+        minutes - DAY_MINUTES
+    } else {
+        minutes
     };
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }

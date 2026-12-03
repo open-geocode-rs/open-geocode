@@ -16,6 +16,7 @@ use open_geocode::{
         build_planned_osm_pack, plan_osm_build,
     },
     openaddresses::OpenAddresses,
+    record::OSM_DATASET,
 };
 
 use crate::{
@@ -141,7 +142,7 @@ impl Progress {
             steps.push(Step {
                 did: "Downloaded",
                 doing: "Downloading",
-                object: named(regions::dataset_name(input.region.dataset())),
+                object: named(regions::dataset_name(OSM_DATASET)),
                 explain: [
                     "Fetching the region's extract from its publisher.",
                     "A stopped download continues where it left off next time.",
@@ -409,6 +410,9 @@ fn run(
     progress: &Arc<Progress>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Built> {
+    use open_geocode::builder::addresses::{
+        AddressSource, AddressSources, japan_chiban::JapanChiban,
+    };
     if request.overture {
         open_geocode::builder::check_overture_duckdb()?;
     }
@@ -485,10 +489,6 @@ fn run(
             overture_boundaries.push(Some(path));
         }
     }
-
-    use open_geocode::builder::addresses::{
-        AddressSource, AddressSources, japan_chiban::JapanChiban,
-    };
 
     let openaddresses = if request.openaddresses {
         Some(Arc::new(OpenAddresses::from_env(home.openaddresses_dir())?) as Arc<dyn AddressSource>)

@@ -698,6 +698,13 @@ impl Scratch {
         disk.reserved_since = 0;
     }
 
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unused_self,
+            reason = "only Windows reads the cache size to mark a file temporary"
+        )
+    )]
     pub(super) fn create_file(&self, path: &Path) -> std::io::Result<File> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -786,17 +793,15 @@ fn directory_bytes(path: &Path) -> u64 {
         return 0;
     };
     entries
-        .filter_map(|entry| entry.ok())
+        .flatten()
         .map(|entry| match entry.metadata() {
-            Ok(metadata) if metadata.is_dir() => fs::read_dir(entry.path())
-                .map(|inner| {
-                    inner
-                        .filter_map(|entry| entry.ok()?.metadata().ok())
-                        .filter(|metadata| metadata.is_file())
-                        .map(|metadata| metadata.len())
-                        .sum()
-                })
-                .unwrap_or(0),
+            Ok(metadata) if metadata.is_dir() => fs::read_dir(entry.path()).map_or(0, |inner| {
+                inner
+                    .filter_map(|entry| entry.ok()?.metadata().ok())
+                    .filter(fs::Metadata::is_file)
+                    .map(|metadata| metadata.len())
+                    .sum()
+            }),
             Ok(metadata) => metadata.len(),
             Err(_) => 0,
         })

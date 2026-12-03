@@ -265,15 +265,10 @@ mod tests {
     use super::*;
 
     fn ids(values: &[&str]) -> Vec<&'static str> {
-        of_cuisine(
-            &values
-                .iter()
-                .map(|value| value.to_string())
-                .collect::<Vec<_>>(),
-        )
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect()
+        of_cuisine(&values.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
     }
 
     #[test]

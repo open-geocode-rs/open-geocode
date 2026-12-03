@@ -111,7 +111,7 @@ impl Lattice {
         put_u64(out, units.len() as u64);
         for index in 0..units.len() {
             put_str(out, &units.tokens.words[index]);
-            out.push(u8::from(units.tokens.breaks[index]) | u8::from(units.glued[index]) << 1);
+            out.push(u8::from(units.tokens.breaks[index]) | (u8::from(units.glued[index]) << 1));
             put_u64(out, units.tokens.joiners[index].map_or(0, u64::from));
             put_u64(out, units.token_of[index] as u64);
         }

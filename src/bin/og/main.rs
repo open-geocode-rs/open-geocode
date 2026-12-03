@@ -64,6 +64,10 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "these docs are --help text, shown as written"
+)]
 enum Command {
     /// Download a region's OpenStreetMap extract and build a Pack from it.
     Build {
@@ -626,9 +630,7 @@ mod tests {
     }
 
     fn generations(pack: &Path) -> usize {
-        std::fs::read_dir(pack.join("generations"))
-            .map(|entries| entries.count())
-            .unwrap_or(0)
+        std::fs::read_dir(pack.join("generations")).map_or(0, Iterator::count)
     }
 
     #[test]

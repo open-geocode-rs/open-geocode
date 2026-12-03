@@ -47,7 +47,7 @@ use crate::{
         Record, place_rank,
     },
     records::{dequantize, quantize},
-    spatial_index::{self},
+    spatial_index,
     text_index::{
         AREA_POSTCODE_FIELD, COUNTRY_CODE_FIELD, Fields, HOUSE_NUMBER_FIELD,
         INTERPOLATION_END_FIELD, INTERPOLATION_START_FIELD, MAX_LAT_FIELD, MAX_LON_FIELD,
@@ -81,7 +81,7 @@ pub struct TextSearcher {
     places: bool,
     budget: Duration,
     structured: Option<Arc<StructuredIndex>>,
-    segments: Arc<Vec<(SegmentId, DocId, DocId)>>,
+    segments: Arc<[(SegmentId, DocId, DocId)]>,
 }
 
 impl fmt::Debug for TextSearcher {
@@ -357,7 +357,7 @@ impl TextSearcher {
             places: false,
             budget: SEARCH_BUDGET,
             structured,
-            segments: Arc::new(segments),
+            segments: Arc::from(segments),
         })
     }
 
@@ -500,8 +500,7 @@ impl TextSearcher {
                         {
                             Some(model.rate(&hit.features))
                         }
-                        (false, Numbered::Yes) => None,
-                        (false, Numbered::No) => None,
+                        (false, _) => None,
                     });
         }
     }
@@ -557,9 +556,10 @@ impl TextSearcher {
         let mut listed_stand_in = None;
         let mut confirmed = None;
         let mut held = false;
-        let mut readings = match settled {
-            true => Vec::new(),
-            false => self.readings_as_stored(&options.query),
+        let mut readings = if settled {
+            Vec::new()
+        } else {
+            self.readings_as_stored(&options.query)
         };
         let mut listings = HashSet::<(Vec<String>, String)>::new();
         let mut searched_unlisted = false;
@@ -681,12 +681,13 @@ impl TextSearcher {
         if reading.streets.is_empty() {
             return Ok(None);
         }
-        let (street_field, number_field) = match parcels {
-            true => match (self.fields.parcel_street, self.fields.parcel_number) {
+        let (street_field, number_field) = if parcels {
+            match (self.fields.parcel_street, self.fields.parcel_number) {
                 (Some(street), Some(number)) => (street, number),
                 _ => return Ok(None),
-            },
-            false => (self.fields.street_text, self.fields.address_number),
+            }
+        } else {
+            (self.fields.street_text, self.fields.address_number)
         };
         let streets = reading
             .streets
@@ -722,12 +723,13 @@ impl TextSearcher {
                     )) as Box<dyn Query>,
                 ),
                 (Occur::Must, self.layer_query(Layer::Address.as_str())),
-                match parcels {
-                    true => (
+                if parcels {
+                    (
                         Occur::Must,
                         self.layer_query(crate::text_index::PARCEL_LAYER),
-                    ),
-                    false => self.parcel_clause(),
+                    )
+                } else {
+                    self.parcel_clause()
                 },
             ];
             if japan_only {
@@ -1174,9 +1176,14 @@ impl TextSearcher {
         if !self.places && variants.numbered == Numbered::Yes {
             hits.retain(|hit| {
                 let parts = &hit.matched;
-                !contradicts_country(parts.country, &variants.countries, hit.features.country)
-                    && !(parts.region == Some(PartMatch::Unmatched)
-                        && parts.postcode == Some(PartMatch::Unmatched))
+                let unplaced = parts.region == Some(PartMatch::Unmatched)
+                    && parts.postcode == Some(PartMatch::Unmatched);
+                !(unplaced
+                    || contradicts_country(
+                        parts.country,
+                        &variants.countries,
+                        hit.features.country,
+                    ))
             });
             if hits.is_empty() && filters.layer.is_none() {
                 hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1)?;
@@ -1235,7 +1242,7 @@ impl TextSearcher {
         }
         let given = (!postcode.forms.is_empty()).then_some(postcode.exact.as_str());
         let (_, localities) = self.localities_stated(plan, given)?;
-        let ranking = self.plan_ranking(plan, &QueryWords::default(), None, postcode.clone());
+        let ranking = Self::plan_ranking(plan, &QueryWords::default(), None, postcode.clone());
         let (hits, _) = self.judged(
             plan,
             Scope::Scoped,
@@ -1631,21 +1638,18 @@ impl TextSearcher {
                 kept.push(hit);
                 continue;
             };
-            match at.get(&item) {
-                Some(&held) => {
-                    let place: &mut TextSearchHit = &mut kept[held];
-                    if place.record.layer == hit.record.layer
-                        && place.record.layer != Layer::Poi.as_str()
-                        && place.record.bbox.is_none()
-                        && hit.record.bbox.is_some()
-                    {
-                        *place = hit;
-                    }
+            if let Some(&held) = at.get(&item) {
+                let place: &mut TextSearchHit = &mut kept[held];
+                if place.record.layer == hit.record.layer
+                    && place.record.layer != Layer::Poi.as_str()
+                    && place.record.bbox.is_none()
+                    && hit.record.bbox.is_some()
+                {
+                    *place = hit;
                 }
-                None => {
-                    at.insert(item, kept.len());
-                    kept.push(hit);
-                }
+            } else {
+                at.insert(item, kept.len());
+                kept.push(hit);
             }
         }
         kept.truncate(limit);
@@ -2192,18 +2196,19 @@ impl TextSearcher {
                 .join(" ");
             let rest = search_key(&rest);
             let spaced = search_key(&code_words.join(" ")).unwrap_or_else(|| code.clone());
-            let splits = match code_words.len() == 1 && spaced == code && code.is_ascii() {
-                true => (1..code.len())
+            let splits = if code_words.len() == 1 && spaced == code && code.is_ascii() {
+                (1..code.len())
                     .map(|at| format!("{} {}", &code[..at], &code[at..]))
-                    .collect::<Vec<_>>(),
-                false => vec![spaced],
+                    .collect::<Vec<_>>()
+            } else {
+                vec![spaced]
             };
             let prefixed = |prefix: &str| -> Result<Vec<String>> {
                 let mut terms =
-                    self.terms_with_prefix(&searcher, self.fields.postcode_exact, prefix)?;
+                    Self::terms_with_prefix(&searcher, self.fields.postcode_exact, prefix)?;
                 if prefix == code {
                     for split in splits.iter().filter(|split| **split != code) {
-                        terms.extend(self.terms_with_prefix(
+                        terms.extend(Self::terms_with_prefix(
                             &searcher,
                             self.fields.postcode_exact,
                             split,
@@ -2808,7 +2813,7 @@ impl TextSearcher {
                 None,
                 &filters,
             )?);
-            let mut hits = self.with_streets(houses, streets);
+            let mut hits = Self::with_streets(houses, streets);
             hits.truncate(limit);
             return Ok(hits);
         }
@@ -2854,7 +2859,7 @@ impl TextSearcher {
         };
         let streets =
             self.streets_for_number(options, completion, number, &tokens[..at], town, &filters)?;
-        let mut hits = self.with_streets(hits, streets);
+        let mut hits = Self::with_streets(hits, streets);
         hits.truncate(limit);
         Ok(if hits.is_empty() { as_typed } else { hits })
     }
@@ -3027,7 +3032,6 @@ impl TextSearcher {
     }
 
     fn with_streets(
-        &self,
         mut houses: Vec<TextSearchHit>,
         streets: Vec<TextSearchHit>,
     ) -> Vec<TextSearchHit> {
@@ -3266,9 +3270,10 @@ impl TextSearcher {
                 .unplaced
                 .iter()
                 .partition(|word| self.describes_street(&word.text));
-            let (floored, ranked) = match naming.is_empty() {
-                true => (describing, Vec::new()),
-                false => (naming, describing),
+            let (floored, ranked) = if naming.is_empty() {
+                (describing, Vec::new())
+            } else {
+                (naming, describing)
             };
             let floored = unplaced(&mut floored.into_iter());
             let floor = unplaced_floor(floored.len());
@@ -3281,9 +3286,10 @@ impl TextSearcher {
             clauses.extend(unplaced(&mut plan.unplaced.iter()));
         }
         for part in &plan.context {
-            let stated = match pass.requires_locality() && part.label == Label::Locality {
-                true => self.stated_names(part, &areas.known),
-                false => None,
+            let stated = if pass.requires_locality() && part.label == Label::Locality {
+                self.stated_names(part, &areas.known)
+            } else {
+                None
             };
             let clause = match stated {
                 Some(stated) => (Occur::Must, self.locality_part_query(&stated)),
@@ -4091,7 +4097,10 @@ impl TextSearcher {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn search_variants(
         &self,
         query_text: &str,
@@ -4325,13 +4334,15 @@ impl TextSearcher {
         let Some(explanation) = cx.explanation else {
             return Ok(None);
         };
-        let (readings, numbers) = match numbered.is_empty() {
-            true => (streets, false),
-            false => (numbered, true),
+        let (readings, numbers) = if numbered.is_empty() {
+            (streets, false)
+        } else {
+            (numbered, true)
         };
-        let (mut found, candidates) = match readings.is_empty() {
-            true => (Vec::new(), 0),
-            false => self.structured_found(cx, &readings, numbers, accept)?,
+        let (mut found, candidates) = if readings.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            self.structured_found(cx, &readings, numbers, accept)?
         };
         self.structured_named(cx.structured, cx.readings, &mut found);
         if found.is_empty() {
@@ -4416,7 +4427,7 @@ impl TextSearcher {
         let stated = (!postcode.forms.is_empty()).then(|| postcode.exact.clone());
         let (_, localities) = self.localities_stated(plan, stated.as_deref())?;
         let towns_known = localities.iter().all(Option::is_some);
-        let ranking = self.plan_ranking(plan, search.query_words, search.focus, postcode);
+        let ranking = Self::plan_ranking(plan, search.query_words, search.focus, postcode);
         let order = hits.iter().map(|hit| hit.record_id).collect::<Vec<_>>();
         let (kept, contradicted) = self.judged(
             plan,
@@ -4623,7 +4634,7 @@ impl TextSearcher {
                 house_number: None,
                 ..plan.clone()
             };
-            let ranking = self.plan_ranking(
+            let ranking = Self::plan_ranking(
                 match form {
                     FORM_STREET => &street_plan,
                     _ => plan,
@@ -4692,10 +4703,7 @@ impl TextSearcher {
                 inside.push(point);
             }
         }
-        road::road_middle(match inside.is_empty() {
-            true => &near,
-            false => &inside,
-        })
+        road::road_middle(if inside.is_empty() { &near } else { &inside })
     }
 
     fn postcode_in(&self, postcode: RecordId, areas: &[RecordId]) -> Result<bool> {
@@ -4763,7 +4771,7 @@ impl TextSearcher {
         if !numbered {
             lever |= LEVER_F;
         }
-        let places = self.structured_places(structured, reading, &countries, &cx.probabilities);
+        let places = Self::structured_places(structured, reading, &countries, &cx.probabilities);
         let placed = places.weights.iter().sum::<usize>().max(1);
         if lists.is_empty() {
             lists = self.street_matches(structured, plan, &places, &countries);
@@ -4820,14 +4828,14 @@ impl TextSearcher {
         };
         let searcher = self.reader.searcher();
         let base_plan = plan.with_base_house_number();
-        let ranking = self.plan_ranking(
+        let ranking = Self::plan_ranking(
             plan,
             cx.search.query_words,
             cx.search.focus,
             self.query_postcode_unplaced(plan)?,
         );
         let base_ranking = match &base_plan {
-            Some(base) => Some(self.plan_ranking(
+            Some(base) => Some(Self::plan_ranking(
                 base,
                 cx.search.query_words,
                 cx.search.focus,
@@ -4839,7 +4847,7 @@ impl TextSearcher {
             house_number: None,
             ..plan.clone()
         };
-        let street_ranking = self.plan_ranking(
+        let street_ranking = Self::plan_ranking(
             &street_plan,
             cx.search.query_words,
             cx.search.focus,
@@ -4858,9 +4866,10 @@ impl TextSearcher {
                 return 0;
             }
             let (own, area) = self.doc_postcodes(doc);
-            let own = match own.is_empty() {
-                true => Vec::new(),
-                false => vec![own],
+            let own = if own.is_empty() {
+                Vec::new()
+            } else {
+                vec![own]
             };
             let area = (!area.is_empty()).then_some(area.as_str());
             ranking.postcode.rank_of(&own, area)
@@ -4871,9 +4880,10 @@ impl TextSearcher {
                 .filter_map(|(doc, support, form, base)| {
                     let [lon, lat] = self.doc_point(doc)?;
                     let layer = self.doc_layer(doc)?;
-                    let ranking = match base {
-                        true => base_ranking.as_ref()?,
-                        false => &ranking,
+                    let ranking = if base {
+                        base_ranking.as_ref()?
+                    } else {
+                        &ranking
                     };
                     let street = form == FORM_STREET && layer == structured::LAYER_STREET;
                     Some(Keyed {
@@ -4916,9 +4926,10 @@ impl TextSearcher {
                     None if room => spots.push(Spot {
                         docs: vec![item.doc],
                         tied: vec![item.doc],
-                        points: match item.address {
-                            true => vec![item.point],
-                            false => Vec::new(),
+                        points: if item.address {
+                            vec![item.point]
+                        } else {
+                            Vec::new()
                         },
                         head: item,
                     }),
@@ -5031,7 +5042,7 @@ impl TextSearcher {
                             pieces.push((found, spot.points.clone()));
                         }
                     }
-                    found = self.join_road_pieces(pieces);
+                    found = Self::join_road_pieces(pieces);
                     self.postcode_stretch(plan, &best_docs, &mut found);
                 }
                 found.retain(|found| found.form != FORM_STREET || found.support >= placed);
@@ -5077,26 +5088,26 @@ impl TextSearcher {
         let mut pieces = Vec::new();
         for spot in &spots {
             let (support, form, _, agreement) = spot.head.order;
-            let hit = match form {
-                FORM_STREET => self.street_answer(&searcher, spot, &street_ranking, &mut keep)?,
-                _ => {
-                    let ranking = match spot.head.base {
-                        true => base_ranking
-                            .as_ref()
-                            .expect("a base ranking for a base number"),
-                        false => &ranking,
-                    };
-                    let doc = self.best_tied_document(&searcher, plan, ranking, &spot.tied)?;
-                    let Some(address) = self.doc_address(doc) else {
-                        continue;
-                    };
-                    let mut key = RankKey::text(0.0);
-                    key.stated = form >= FORM_RANGE_START;
-                    key.postcode_agreement = agreement;
-                    self.rank_documents(&searcher, vec![(key, address)], ranking, 1, &mut keep)?
-                        .into_iter()
-                        .next()
-                }
+            let hit = if form == FORM_STREET {
+                self.street_answer(&searcher, spot, &street_ranking, &mut keep)?
+            } else {
+                let ranking = if spot.head.base {
+                    base_ranking
+                        .as_ref()
+                        .expect("a base ranking for a base number")
+                } else {
+                    &ranking
+                };
+                let doc = self.best_tied_document(&searcher, plan, ranking, &spot.tied)?;
+                let Some(address) = self.doc_address(doc) else {
+                    continue;
+                };
+                let mut key = RankKey::text(0.0);
+                key.stated = form >= FORM_RANGE_START;
+                key.postcode_agreement = agreement;
+                self.rank_documents(&searcher, vec![(key, address)], ranking, 1, &mut keep)?
+                    .into_iter()
+                    .next()
             };
             if let Some(hit) = hit
                 && let Some(point) = hit.record.point
@@ -5116,7 +5127,7 @@ impl TextSearcher {
                 }
             }
         }
-        found.extend(self.join_road_pieces(pieces));
+        found.extend(Self::join_road_pieces(pieces));
         self.postcode_stretch(plan, &candidate_docs, &mut found);
         found.retain(|found| found.form != FORM_STREET || found.support >= placed);
         let settled = found
@@ -5157,10 +5168,7 @@ impl TextSearcher {
         Ok(Some(hit))
     }
 
-    fn join_road_pieces(
-        &self,
-        pieces: Vec<(StructuredFound, Vec<[f64; 2]>)>,
-    ) -> Vec<StructuredFound> {
+    fn join_road_pieces(pieces: Vec<(StructuredFound, Vec<[f64; 2]>)>) -> Vec<StructuredFound> {
         let named = pieces
             .iter()
             .map(|(found, points)| {
@@ -5251,22 +5259,21 @@ impl TextSearcher {
         let query = key.split_whitespace().collect::<Vec<_>>();
         let mut per_word = Vec::new();
         for places in &places.words {
-            let cells = match places.iter().all(|place| !place.capped()) {
-                true => {
-                    let mut cells = places
-                        .iter()
-                        .flat_map(|place| structured.place_cells(place))
-                        .flat_map(structured::ring)
-                        .collect::<Vec<_>>();
-                    cells.sort_unstable();
-                    cells.dedup();
-                    Some(cells)
-                }
-                false => places
+            let cells = if places.iter().all(|place| !place.capped()) {
+                let mut cells = places
+                    .iter()
+                    .flat_map(|place| structured.place_cells(place))
+                    .flat_map(structured::ring)
+                    .collect::<Vec<_>>();
+                cells.sort_unstable();
+                cells.dedup();
+                Some(cells)
+            } else {
+                places
                     .iter()
                     .map(|place| structured::box_cells(place.extent, MATCH_CELLS))
                     .collect::<Option<Vec<_>>>()
-                    .map(|cells| cells.concat()),
+                    .map(|cells| cells.concat())
             };
             if let Some(cells) = cells.filter(|cells| !cells.is_empty()) {
                 per_word.push(cells);
@@ -5285,9 +5292,10 @@ impl TextSearcher {
         if cells.is_empty() {
             return Vec::new();
         }
-        let countries = match places.countries.is_empty() {
-            true => countries,
-            false => &places.countries,
+        let countries = if places.countries.is_empty() {
+            countries
+        } else {
+            &places.countries
         };
         let place_words = context_words(plan);
         let mut matched = structured
@@ -5328,19 +5336,13 @@ impl TextSearcher {
         let unit = plan.unit.as_deref();
         let mut forms = HashMap::<DocId, (u8, bool)>::new();
         for (doc, stated) in self.numbered_docs(searcher, docs, number, unit)? {
-            let form = match stated {
-                true => FORM_EXACT,
-                false => FORM_RANGE,
-            };
+            let form = if stated { FORM_EXACT } else { FORM_RANGE };
             forms.insert(doc, (form, false));
         }
         if let Some(base_plan) = base_plan {
             let base = base_plan.house_number.as_ref().expect("a base number");
             for (doc, stated) in self.numbered_docs(searcher, docs, base, unit)? {
-                let form = match stated {
-                    true => FORM_RANGE_START,
-                    false => FORM_RANGE,
-                };
+                let form = if stated { FORM_RANGE_START } else { FORM_RANGE };
                 match forms.entry(doc) {
                     Entry::Occupied(mut held) if held.get().0 < form => {
                         held.insert((form, true));
@@ -5476,7 +5478,6 @@ impl TextSearcher {
     }
 
     fn structured_places(
-        &self,
         structured: &StructuredIndex,
         reading: &Reading,
         countries: &[String],
@@ -5512,9 +5513,10 @@ impl TextSearcher {
         };
         let exact = |words: &[String]| {
             let places = structured.places(&words.join(" "), countries, false);
-            match places.is_empty() && has_digit(words) && words.len() > 1 {
-                true => structured.places(&words.concat(), countries, false),
-                false => places,
+            if places.is_empty() && has_digit(words) && words.len() > 1 {
+                structured.places(&words.concat(), countries, false)
+            } else {
+                places
             }
         };
         let fuzzy = |words: &[String]| {
@@ -5523,9 +5525,10 @@ impl TextSearcher {
                 return Vec::new();
             }
             let places = structured.places(&key, countries, true);
-            match places.iter().all(|place| place.name == places[0].name) {
-                true => places,
-                false => Vec::new(),
+            if places.iter().all(|place| place.name == places[0].name) {
+                places
+            } else {
+                Vec::new()
             }
         };
         let mut found = PlaceWords::default();
@@ -5645,17 +5648,7 @@ impl TextSearcher {
             })
             .flat_map(structured::ring)
             .collect::<Vec<_>>();
-        if !cells.is_empty() {
-            cells.sort_unstable();
-            cells.dedup();
-            if cells.len() >= list.len() {
-                ranges.push((0, list.len()));
-            } else {
-                for cell in cells {
-                    ranges.push(structured.list_range(list, cell, cell, &|doc| self.doc_cell(doc)));
-                }
-            }
-        } else {
+        if cells.is_empty() {
             let extent = |places: &Vec<&Place>| {
                 places
                     .iter()
@@ -5663,8 +5656,8 @@ impl TextSearcher {
                         structured::box_rows(place.extent).map(|(row, west, east)| {
                             structured.list_range(
                                 list,
-                                row << 16 | west,
-                                row << 16 | east,
+                                (row << 16) | west,
+                                (row << 16) | east,
                                 &|doc| self.doc_cell(doc),
                             )
                         })
@@ -5679,6 +5672,16 @@ impl TextSearcher {
                 && smallest.iter().map(|(from, to)| to - from).sum::<usize>() <= EXTENT_READ
             {
                 ranges = smallest;
+            }
+        } else {
+            cells.sort_unstable();
+            cells.dedup();
+            if cells.len() >= list.len() {
+                ranges.push((0, list.len()));
+            } else {
+                for cell in cells {
+                    ranges.push(structured.list_range(list, cell, cell, &|doc| self.doc_cell(doc)));
+                }
             }
         }
         ranges.retain(|(from, to)| from < to);
@@ -5738,18 +5741,18 @@ impl TextSearcher {
     }
 
     fn structured_countries(&self, plan: &QueryPlan, filters: &Filters<'_>) -> Vec<String> {
-        match filters.countries.is_empty() {
-            true => self
-                .stated_places(&plan.context)
+        if filters.countries.is_empty() {
+            self.stated_places(&plan.context)
                 .countries
                 .iter()
                 .map(|country| country.as_str().to_string())
-                .collect(),
-            false => filters
+                .collect()
+        } else {
+            filters
                 .countries
                 .iter()
                 .map(|country| country.trim().to_ascii_uppercase())
-                .collect(),
+                .collect()
         }
     }
 
@@ -6298,26 +6301,25 @@ impl TextSearcher {
         for candidate in &mut pool.candidates {
             crate::stop::check()?;
             let record_id = candidate.hit.record_id;
-            let joint = match explained.get(&record_id) {
-                Some(joint) => *joint,
-                None => {
-                    if explained.len() >= MAX_EXPLAINED {
-                        continue;
-                    }
-                    let parts = self.parts(&candidate.hit, session)?;
-                    let dictionaries = self.tagger.dictionaries();
-                    let joint = self.tagger.explain(explanation, |word| {
-                        parts.labels(word, |word| {
-                            dictionaries
-                                .regions(word)
-                                .into_iter()
-                                .map(RecordId::from)
-                                .collect()
-                        })
-                    });
-                    explained.insert(record_id, joint);
-                    joint
+            let joint = if let Some(joint) = explained.get(&record_id) {
+                *joint
+            } else {
+                if explained.len() >= MAX_EXPLAINED {
+                    continue;
                 }
+                let parts = self.parts(&candidate.hit, session)?;
+                let dictionaries = self.tagger.dictionaries();
+                let joint = self.tagger.explain(explanation, |word| {
+                    parts.labels(word, |word| {
+                        dictionaries
+                            .regions(word)
+                            .into_iter()
+                            .map(RecordId::from)
+                            .collect()
+                    })
+                });
+                explained.insert(record_id, joint);
+                joint
             };
             candidate.hit.signals.explained = joint.map(|joint| joint - explanation.best);
         }
@@ -6421,7 +6423,10 @@ impl TextSearcher {
         Some(trimmed)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn search_plan(
         &self,
         plan: &QueryPlan,
@@ -6435,7 +6440,7 @@ impl TextSearcher {
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
     ) -> Result<(Vec<TextSearchHit>, Vec<TextSearchHit>)> {
         let pass = scope.pass();
-        let ranking = self.plan_ranking(plan, query_words, focus, self.query_postcode(plan)?);
+        let ranking = Self::plan_ranking(plan, query_words, focus, self.query_postcode(plan)?);
         let postcode =
             (!ranking.postcode.forms.is_empty()).then_some(ranking.postcode.exact.as_str());
         let (known, localities_stated) = self.localities_stated(plan, postcode)?;
@@ -6524,7 +6529,6 @@ impl TextSearcher {
     }
 
     fn plan_ranking(
-        &self,
         plan: &QueryPlan,
         query_words: &QueryWords,
         focus: Option<[f64; 2]>,
@@ -6611,9 +6615,10 @@ impl TextSearcher {
             .flat_map(|part| &part.words)
             .filter(|word| placed.contains(*word) && !places.country_words.contains(word))
             .cloned();
-        let unplaced = match plan.subject.is_empty() {
-            true => HashSet::new(),
-            false => self.known_area_words(plan.unplaced.iter().map(|word| &word.text))?,
+        let unplaced = if plan.subject.is_empty() {
+            HashSet::new()
+        } else {
+            self.known_area_words(plan.unplaced.iter().map(|word| &word.text))?
         };
         let mut loose = unplaced.into_iter().chain(relabelled).collect::<Vec<_>>();
         loose.sort();
@@ -6640,7 +6645,10 @@ impl TextSearcher {
             && self.in_loose_areas(hit, &checks.loose, session)?)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn judged(
         &self,
         plan: &QueryPlan,
@@ -6663,9 +6671,10 @@ impl TextSearcher {
             )
             .collect::<Vec<_>>();
         let descriptors = self.descriptors(plan.subject.iter().map(|word| word.text.as_str()));
-        let stated = match self.places {
-            true => None,
-            false => Some(self.stated_parts(plan)?),
+        let stated = if self.places {
+            None
+        } else {
+            Some(self.stated_parts(plan)?)
         };
         let (mut hits, mut contradicted) = (Vec::new(), Vec::new());
         for mut hit in candidates {
@@ -6698,12 +6707,13 @@ impl TextSearcher {
                     let as_written = label
                         .iter()
                         .any(|label| label == *text || corrected.as_ref() == Some(label));
-                    match as_written {
-                        true => Some(0),
-                        false => label
+                    if as_written {
+                        Some(0)
+                    } else {
+                        label
                             .iter()
                             .filter_map(|label| typo_distance(text, label))
-                            .min(),
+                            .min()
                     }
                 })
                 .max()
@@ -6717,9 +6727,10 @@ impl TextSearcher {
                 Scope::Scoped => Pass::Strict,
             };
             features.edits = edits;
-            features.postcode = match ranking.postcode.forms.is_empty() {
-                true => Agreement::Unstated,
-                false => agreement(postcode),
+            features.postcode = if ranking.postcode.forms.is_empty() {
+                Agreement::Unstated
+            } else {
+                agreement(postcode)
             };
             features.area = area;
             features.number = plan
@@ -6785,13 +6796,17 @@ impl TextSearcher {
                 part => part,
             }
         };
-        let (in_country, in_region) = match states_region || states_country {
-            true => self.place_agreement(hit, places, session)?,
-            false => (None, None),
+        let (in_country, in_region) = if states_region || states_country {
+            self.place_agreement(hit, places, session)?
+        } else {
+            (None, None)
         };
-        let own = |agrees: bool| match agrees {
-            true => Standing::Own,
-            false => Standing::Contradicts,
+        let own = |agrees: bool| {
+            if agrees {
+                Standing::Own
+            } else {
+                Standing::Contradicts
+            }
         };
         let in_region = match in_region {
             Some(agrees) => Some(own(agrees)),
@@ -6921,9 +6936,12 @@ impl TextSearcher {
                     words.iter().all(|word| name.contains(word.as_str()))
                 })
             };
-            let agrees_with = |names: &[String]| match area.names.any {
-                true => area.names.names.iter().any(|words| names_one(words, names)),
-                false => area.names.names.iter().all(|words| names_one(words, names)),
+            let agrees_with = |names: &[String]| {
+                if area.names.any {
+                    area.names.names.iter().any(|words| names_one(words, names))
+                } else {
+                    area.names.names.iter().all(|words| names_one(words, names))
+                }
             };
             let whole = area.names.names.iter().any(|words| {
                 let words = words.iter().map(String::as_str).collect::<HashSet<_>>();
@@ -6939,9 +6957,7 @@ impl TextSearcher {
                     if settlements.is_none() {
                         settlements = Some(self.near_settlements(hit, session)?);
                     }
-                    agrees = settlements
-                        .as_deref()
-                        .is_some_and(|names| agrees_with(names));
+                    agrees = settlements.as_deref().is_some_and(agrees_with);
                 }
             }
             if !agrees {
@@ -6955,7 +6971,7 @@ impl TextSearcher {
         Ok(standing)
     }
 
-    fn near_settlements(&self, hit: &TextSearchHit, session: &Session) -> Result<Rc<Vec<String>>> {
+    fn near_settlements(&self, hit: &TextSearchHit, session: &Session) -> Result<Rc<[String]>> {
         if let Some(names) = session.settlements.borrow().get(&hit.record_id) {
             return Ok(Rc::clone(names));
         }
@@ -6989,7 +7005,7 @@ impl TextSearcher {
                 names.extend(own);
             }
         }
-        let names = Rc::new(names);
+        let names = Rc::<[String]>::from(names);
         session
             .settlements
             .borrow_mut()
@@ -7074,18 +7090,18 @@ impl TextSearcher {
             Some(Layer::Region) => parts.region.extend(own),
             Some(Layer::Postcode) => parts.postcode.extend(own),
             Some(Layer::Locality | Layer::Neighbourhood | Layer::District | Layer::Place) => {
-                parts.locality.extend(own)
+                parts.locality.extend(own);
             }
             _ => {}
         }
         Ok(parts)
     }
 
-    fn regions_of(&self, record_id: RecordId, session: &Session) -> Result<Rc<Vec<RecordId>>> {
+    fn regions_of(&self, record_id: RecordId, session: &Session) -> Result<Rc<[RecordId]>> {
         if let Some(regions) = session.regions.borrow().get(&record_id) {
             return Ok(Rc::clone(regions));
         }
-        let regions = Rc::new(
+        let regions = Rc::<[RecordId]>::from(
             self.pack
                 .boundary_context(record_id)?
                 .map(|context| {
@@ -7225,17 +7241,23 @@ impl TextSearcher {
             .iter()
             .filter_map(|own| compact_postcode(own))
             .filter(|own| postcode.holds(own))
-            .map(|own| match postcode.forms.contains(&own) {
-                true => Standing::Own,
-                false => Standing::Taken,
+            .map(|own| {
+                if postcode.forms.contains(&own) {
+                    Standing::Own
+                } else {
+                    Standing::Taken
+                }
             })
             .min();
         if own.is_some() {
             return Ok(own);
         }
-        let placed = |placement: bool| match placement {
-            true => Standing::Taken,
-            false => Standing::Contradicts,
+        let placed = |placement: bool| {
+            if placement {
+                Standing::Taken
+            } else {
+                Standing::Contradicts
+            }
         };
         if let Some(point) = hit.record.point {
             if !postcode.areas.is_empty() {
@@ -7311,7 +7333,7 @@ impl TextSearcher {
             if prefix.ends_with(char::is_whitespace) {
                 continue;
             }
-            let terms = self.terms_with_prefix(&searcher, self.fields.postcode_exact, prefix)?;
+            let terms = Self::terms_with_prefix(&searcher, self.fields.postcode_exact, prefix)?;
             if terms.is_empty() {
                 continue;
             }
@@ -7383,12 +7405,7 @@ impl TextSearcher {
         Ok(nearest)
     }
 
-    fn terms_with_prefix(
-        &self,
-        searcher: &Searcher,
-        field: Field,
-        prefix: &str,
-    ) -> Result<Vec<String>> {
+    fn terms_with_prefix(searcher: &Searcher, field: Field, prefix: &str) -> Result<Vec<String>> {
         let upper = utf8_prefix_end(prefix);
         let mut found = std::collections::BTreeSet::new();
         for segment in searcher.segment_readers() {
@@ -7566,8 +7583,7 @@ impl TextSearcher {
                     let dfa = builder.build_dfa(typed);
                     let mut terms = self.near_terms(&searcher, field, typed, &dfa, first, None)?;
                     let edits = |term: &String| match dfa.eval(term) {
-                        Distance::Exact(edits) => edits,
-                        Distance::AtLeast(edits) => edits,
+                        Distance::Exact(edits) | Distance::AtLeast(edits) => edits,
                     };
                     if let Some(fewest) = terms.iter().map(edits).min() {
                         terms.retain(|term| edits(term) == fewest);
@@ -7597,10 +7613,12 @@ impl TextSearcher {
             } else {
                 &context_completions.0
             };
-            let typed = match () {
-                _ if at != last || !typing => Typed::Whole,
-                _ if completes => Typed::Completions(completions),
-                _ => Typed::Prefix,
+            let typed = if at != last || !typing {
+                Typed::Whole
+            } else if completes {
+                Typed::Completions(completions)
+            } else {
+                Typed::Prefix
             };
             let query = self.autocomplete_word_query(field, &words[at], typed);
             let Some(terms) = near.get(&(field, at)) else {
@@ -7874,9 +7892,10 @@ impl TextSearcher {
         let point = |hit: &TextSearchHit| hit.record.point.map(|point| [point.lon, point.lat]);
         let tokens = autocomplete_query_tokens(typed.as_deref().unwrap_or_default());
         let named = |hit: &TextSearchHit| -> Result<bool> {
-            Ok(match prefix {
-                true => name_starts_as(&hit.record.name, &tokens, false) || exact(hit)?,
-                false => exact(hit)?,
+            Ok(if prefix {
+                name_starts_as(&hit.record.name, &tokens, false) || exact(hit)?
+            } else {
+                exact(hit)?
             })
         };
         let mut near = None;
@@ -7954,9 +7973,10 @@ impl TextSearcher {
                 if let Some(slot) =
                     named_part(&hit.record.layer).and_then(|part| part_of(&mut hit.matched, part))
                 {
-                    *slot = Some(match split {
-                        true => PartMatch::Partial,
-                        false => PartMatch::Matched,
+                    *slot = Some(if split {
+                        PartMatch::Partial
+                    } else {
+                        PartMatch::Matched
                     });
                 }
             }
@@ -8232,9 +8252,10 @@ impl TextSearcher {
             .saturating_mul(RANK_WINDOW_FACTOR)
             .min(MAX_RANK_WINDOW)
             .max(limit);
-        let mut scored = match ranking.near_first || ranking.fame_first {
-            true => Vec::new(),
-            false => self.house_search(&searcher, query, &TopDocs::with_limit(window))?,
+        let mut scored = if ranking.near_first || ranking.fame_first {
+            Vec::new()
+        } else {
+            self.house_search(&searcher, query, &TopDocs::with_limit(window))?
         };
         let tie = |scored: &[(Score, DocAddress)], window: usize| {
             scored.len() == window && window > 1 && scored[window - 1].0 == scored[window - 2].0
@@ -8433,7 +8454,7 @@ impl TextSearcher {
                     .iter()
                     .any(|layer| hit.record.layer == layer.as_str())
             })
-            .map(|hit| (hit, self.unaccounted(hit, ranking)))
+            .map(|hit| (hit, Self::unaccounted(hit, ranking)))
             .filter(|(_, unaccounted)| ranking.numbered || unaccounted.is_empty())
             .collect::<Vec<_>>();
         let mut demoted = Vec::new();
@@ -8469,7 +8490,7 @@ impl TextSearcher {
         Ok(demoted)
     }
 
-    fn unaccounted<'a>(&self, hit: &TextSearchHit, ranking: &'a Ranking) -> Vec<&'a String> {
+    fn unaccounted<'a>(hit: &TextSearchHit, ranking: &'a Ranking) -> Vec<&'a String> {
         let street = if hit.record.layer == Layer::Street.as_str() {
             Some(hit.record.name.as_str())
         } else {
@@ -8913,7 +8934,7 @@ impl TextSearcher {
                         .address_numbers(first, count, |record_id, stated, _| {
                             consider(record_id, stated);
                             Ok(())
-                        })?
+                        })?;
                 }
                 Record::Poi(PoiRecord {
                     address: Some(address),
@@ -9138,7 +9159,7 @@ struct Parts {
     street: HashSet<String>,
     locality: HashSet<String>,
     region: HashSet<String>,
-    regions: Rc<Vec<RecordId>>,
+    regions: Rc<[RecordId]>,
     postcode: HashSet<String>,
 }
 
@@ -9504,9 +9525,10 @@ impl ScoreTweaker<RankKey> for RankKeys<'_> {
                 .map(|column| PostcodeColumn::new(column, named))
                 .transpose()
         };
-        let postcode = match named.forms.is_empty() {
-            true => None,
-            false => Some(SegmentPostcodes {
+        let postcode = if named.forms.is_empty() {
+            None
+        } else {
+            Some(SegmentPostcodes {
                 own: column(&columns.rank_postcode)?,
                 area: column(&columns.area_postcode)?,
                 nearness: (!named.areas.is_empty()).then(|| PostcodeNearness {
@@ -9514,7 +9536,7 @@ impl ScoreTweaker<RankKey> for RankKeys<'_> {
                     pack: Arc::clone(self.pack),
                     postcode: named.clone(),
                 }),
-            }),
+            })
         };
         Ok(SegmentRankKeys {
             numbered: self.ranking.numbered,
@@ -9551,19 +9573,16 @@ impl ScoreSegmentTweaker<RankKey> for SegmentRankKeys {
             |value: Option<u64>| value.map_or(u8::MAX, |value| value.min(u64::from(u8::MAX)) as u8);
         key.name_words = small(self.name_words.first(doc));
         let prominence = self.prominence.first(doc).unwrap_or_default();
-        match self.place_rank.first(doc) {
-            Some(rank) => {
-                key.prominence = prominence;
-                key.place_rank = small(Some(rank));
-                if self.fame_first {
-                    key.fame = prominence >> 8;
-                }
+        if let Some(rank) = self.place_rank.first(doc) {
+            key.prominence = prominence;
+            key.place_rank = small(Some(rank));
+            if self.fame_first {
+                key.fame = prominence >> 8;
             }
-            None => {
-                key.poi_prominence = prominence;
-                if self.fame_first {
-                    key.fame = prominence >> 8;
-                }
+        } else {
+            key.poi_prominence = prominence;
+            if self.fame_first {
+                key.fame = prominence >> 8;
             }
         }
         if self.numbered && self.house_number.first(doc).is_none() {
@@ -9720,7 +9739,7 @@ fn unit_rank(record: &Summary, ranking: &Ranking) -> u8 {
     match (ranking.unit.as_deref(), stated.as_deref()) {
         _ if as_written => 0,
         (Some(sought), Some(stated)) if names_unit(stated, sought) => 0,
-        (Some(_), None) | (None, None) => 1,
+        (_, None) => 1,
         (_, Some(_)) => 2,
     }
 }
@@ -9737,9 +9756,10 @@ fn unit_match(record: &Summary, ranking: &Ranking) -> Option<PartMatch> {
     let key = |value: &Option<String>| value.as_deref().and_then(search_key);
     let states = key(&record.address.unit).is_some_and(|stated| names_unit(&stated, sought))
         || (ranking.flat_text.is_some() && key(&record.address.housenumber) == ranking.flat_text);
-    Some(match states {
-        true => PartMatch::Matched,
-        false => PartMatch::Unmatched,
+    Some(if states {
+        PartMatch::Matched
+    } else {
+        PartMatch::Unmatched
     })
 }
 
@@ -9757,9 +9777,10 @@ fn number_match(record: &Summary, number: &HouseNumber, ranking: &Ranking) -> Pa
         .point
         .is_some_and(|point| point.precision == PointPrecision::Estimated);
     if states_number(record, ranking) {
-        return match estimated {
-            true => PartMatch::Partial,
-            false => PartMatch::Matched,
+        return if estimated {
+            PartMatch::Partial
+        } else {
+            PartMatch::Matched
         };
     }
     let base = record
@@ -9768,9 +9789,10 @@ fn number_match(record: &Summary, number: &HouseNumber, ranking: &Ranking) -> Pa
         .as_deref()
         .and_then(search_key)
         .and_then(|stated| base_house_number(&stated));
-    match base == Some(number.base) {
-        true => PartMatch::Partial,
-        false => PartMatch::Unmatched,
+    if base == Some(number.base) {
+        PartMatch::Partial
+    } else {
+        PartMatch::Unmatched
     }
 }
 
@@ -9849,9 +9871,10 @@ enum Numbered {
 
 impl Numbered {
     fn of(plan: &QueryPlan) -> Self {
-        match plan.house_number.is_some() {
-            true => Self::Yes,
-            false => Self::No,
+        if plan.house_number.is_some() {
+            Self::Yes
+        } else {
+            Self::No
         }
     }
 }
@@ -10465,7 +10488,10 @@ const LEVER_F: u8 = 16;
 const LEVER_G: u8 = 32;
 const LEVER_T: u8 = 64;
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input feature of the model"
+)]
 fn structured_features(
     form: u8,
     lever: u8,
@@ -10689,12 +10715,13 @@ struct Checks {
 
 impl Checks {
     fn filters<'a>(&'a self, filters: &Filters<'a>) -> Filters<'a> {
-        match filters.countries.is_empty() {
-            true => Filters {
+        if filters.countries.is_empty() {
+            Filters {
                 countries: &self.countries,
                 ..*filters
-            },
-            false => *filters,
+            }
+        } else {
+            *filters
         }
     }
 }
@@ -10705,8 +10732,8 @@ struct Session {
     deadline: Cell<Instant>,
     searches: Cell<usize>,
     areas: RefCell<HashMap<RecordId, Rc<RecordAreas>>>,
-    settlements: RefCell<HashMap<RecordId, Rc<Vec<String>>>>,
-    regions: RefCell<HashMap<RecordId, Rc<Vec<RecordId>>>>,
+    settlements: RefCell<HashMap<RecordId, Rc<[String]>>>,
+    regions: RefCell<HashMap<RecordId, Rc<[RecordId]>>>,
 }
 
 impl Session {
@@ -10769,9 +10796,10 @@ impl Pool {
         for candidate in &mut self.candidates {
             let signals = &mut candidate.hit.signals;
             signals.parse_gap = readings[candidate.reading].score - best;
-            signals.text_share = match top > 0.0 {
-                true => candidate.hit.score / top,
-                false => 0.0,
+            signals.text_share = if top > 0.0 {
+                candidate.hit.score / top
+            } else {
+                0.0
             };
         }
     }
@@ -10806,12 +10834,13 @@ impl Pool {
             .iter()
             .filter(|candidate| !candidate.contradicted)
             .reduce(|held, candidate| {
-                match candidate
+                if candidate
                     .evidence(readings)
                     .outweighs(held.evidence(readings))
                 {
-                    true => candidate,
-                    false => held,
+                    candidate
+                } else {
+                    held
                 }
             });
         let (reading, level) = match best {
@@ -11389,7 +11418,7 @@ fn suggest_typed(
         if mixed.iter().all(|hit| hit.fallback) {
             let houses = addresses.complete_address(options)?;
             if !houses.is_empty() {
-                let mut hits = addresses.with_streets(houses, mixed);
+                let mut hits = TextSearcher::with_streets(houses, mixed);
                 hits.truncate(effective_autocomplete_limit(options.limit));
                 return Ok(hits);
             }
@@ -11569,9 +11598,10 @@ pub(crate) fn name_starts_as(name: &str, words: &[String], typos: bool) -> bool 
             .enumerate()
             .all(|(at, (typed, word))| {
                 let last = at + 1 == words.len();
-                let cut = match last {
-                    true => word.chars().take(typed.chars().count()).collect::<String>(),
-                    false => word.to_string(),
+                let cut = if last {
+                    word.chars().take(typed.chars().count()).collect::<String>()
+                } else {
+                    word.to_string()
                 };
                 types_word(typed, word, last)
                     || (typos
@@ -11772,15 +11802,13 @@ type RunPart = (Vec<String>, Option<Vec<String>>);
 
 fn split_run(
     words: &[String],
-    corrected: &Option<Vec<String>>,
+    corrected: Option<&[String]>,
     at: usize,
 ) -> (RunPart, Vec<String>, RunPart) {
     let part = |range: std::ops::Range<usize>| -> RunPart {
         (
             words[range.clone()].to_vec(),
-            corrected
-                .as_ref()
-                .and_then(|corrected| corrected.get(range).map(<[String]>::to_vec)),
+            corrected.and_then(|corrected| corrected.get(range).map(<[String]>::to_vec)),
         )
     };
     (
@@ -11887,7 +11915,7 @@ impl QueryPlan {
                 Label::HouseNumber => plan.optional.extend(words),
                 Label::Street => match unit_in(&words, 1).filter(|_| plan.unit.is_none()) {
                     Some(at) => {
-                        let (before, unit, after) = split_run(&words, &corrected, at);
+                        let (before, unit, after) = split_run(&words, corrected.as_deref(), at);
                         street.extend(expanded_run(&before.0, &before.1));
                         plan.unit = named_unit(&unit);
                         plan.unit_words.extend(unit);
@@ -11913,7 +11941,7 @@ impl QueryPlan {
                     if plan.unit.is_none()
                         && let Some(at) = unit_in(&words, 0) =>
                 {
-                    let (before, unit, after) = split_run(&words, &corrected, at);
+                    let (before, unit, after) = split_run(&words, corrected.as_deref(), at);
                     plan.unit = named_unit(&unit);
                     plan.unit_words.extend(unit);
                     for (words, corrected) in [before, after] {
@@ -13874,7 +13902,7 @@ mod tests {
             write_street(
                 writer,
                 &format!("osm:node:{}", 100 + id),
-                -90.0 - id as f64,
+                -90.0 - f64::from(id),
                 "L5L 1A1",
             );
         }
@@ -13886,7 +13914,7 @@ mod tests {
         for id in 1..=12 {
             writer
                 .write(
-                    &postcode_record("3000", None, [-90.0 - id as f64 + 0.001, 30.0]),
+                    &postcode_record("3000", None, [-90.0 - f64::from(id) + 0.001, 30.0]),
                     None,
                 )
                 .expect("postcode");
@@ -13901,7 +13929,7 @@ mod tests {
                 Some(&town),
                 None,
             );
-            record.geometry = point_geometry(-90.0 - id as f64, 30.0);
+            record.geometry = point_geometry(-90.0 - f64::from(id), 30.0);
             writer.write(&record.into(), None).expect("address");
         }
         let mut rural = address_record(
@@ -13977,7 +14005,7 @@ mod tests {
                     &postcode_record(
                         &format!("G5G {index}A{index}"),
                         None,
-                        [-70.0 + 0.0001 * index as f64, 43.0],
+                        [-70.0 + 0.0001 * f64::from(index), 43.0],
                     ),
                     None,
                 )
@@ -14217,10 +14245,7 @@ mod tests {
                     query: "2110".to_string(),
                     limit: 10,
                     layer: None,
-                    countries: countries
-                        .iter()
-                        .map(|country| country.to_string())
-                        .collect(),
+                    countries: countries.iter().map(ToString::to_string).collect(),
                     focus: None,
                     bbox,
                 })
@@ -14575,7 +14600,7 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 PlaceRecord {
-                    alt_names: alt_names.iter().map(|name| name.to_string()).collect(),
+                    alt_names: alt_names.iter().map(ToString::to_string).collect(),
                     name: name.to_string(),
                     place_type: "city".to_string(),
                     geometry: point_geometry(lon, lat),
@@ -15605,7 +15630,7 @@ mod tests {
             (10004, "Café Łódź", &[]),
         ] {
             let mut record = poi(object_id, name, cafe, [-127.34, 47.61]);
-            record.alt_names = other.iter().map(|name| name.to_string()).collect();
+            record.alt_names = other.iter().map(ToString::to_string).collect();
             writer.write(&record.into(), None).expect("poi");
         }
         let mut house = address_record(
@@ -15800,7 +15825,7 @@ mod tests {
             gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
-        let cap = AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS as i64;
+        let cap = i64::from(AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS);
         for at in 0..cap + 76 {
             writer
                 .write(&poi(at + 10, format!("Mara{at:04}")).into(), None)
@@ -17118,15 +17143,10 @@ mod tests {
                 .map(|word| word.text.clone())
                 .collect::<Vec<_>>()
         };
-        let words = |words: &[&str]| {
-            words
-                .iter()
-                .map(|word| word.to_string())
-                .collect::<Vec<_>>()
-        };
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let part = |label: Label, words: &[&str]| ContextPart {
             label,
-            words: words.iter().map(|word| word.to_string()).collect(),
+            words: words.iter().map(ToString::to_string).collect(),
             corrected: None,
             respelt: false,
             split: false,
@@ -17865,6 +17885,10 @@ mod tests {
             .expect("place")
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional context with it"
+    )]
     fn chain(
         tiers: &[(crate::record::PlaceLayer, RecordId)],
     ) -> Option<crate::pack::RecordContext> {
@@ -19506,6 +19530,6 @@ mod tests {
         for extended in ["rue", "rue ", "rue9", "ruez", "rue\u{10FFFF}\u{10FFFF}"] {
             assert!(extended.as_bytes() < end.as_slice(), "{extended:?}");
         }
-        assert!("ruf".as_bytes() > end.as_slice());
+        assert!(b"ruf".as_slice() > end.as_slice());
     }
 }

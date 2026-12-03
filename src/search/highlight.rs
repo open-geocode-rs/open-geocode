@@ -73,9 +73,12 @@ impl<'a> Highlighter<'a> {
         if words.is_empty() {
             return false;
         }
-        let is = |at: usize, span: &Span| match self.cut(at) {
-            true => span.key.starts_with(words[at].as_str()),
-            false => span.key == words[at],
+        let is = |at: usize, span: &Span| {
+            if self.cut(at) {
+                span.key.starts_with(words[at].as_str())
+            } else {
+                span.key == words[at]
+            }
         };
         let Some(run) = spans
             .windows(words.len())
@@ -90,9 +93,10 @@ impl<'a> Highlighter<'a> {
     }
 
     fn typed_end(&self, at: usize, span: &Span) -> usize {
-        match self.cut(at) {
-            true => span.end_of(self.words[at].chars().count()),
-            false => span.end(),
+        if self.cut(at) {
+            span.end_of(self.words[at].chars().count())
+        } else {
+            span.end()
         }
     }
 

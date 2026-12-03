@@ -473,9 +473,10 @@ fn scoring(properties: &Properties) -> Option<Scoring> {
         .flatten()
         .map(|part| part_score(*part))
         .collect::<Vec<_>>();
-    let query_score = match stated.is_empty() {
-        false => stated.iter().sum::<f64>() / stated.len() as f64,
-        true => f64::from(properties.confidence?),
+    let query_score = if stated.is_empty() {
+        f64::from(properties.confidence?)
+    } else {
+        stated.iter().sum::<f64>() / stated.len() as f64
     };
     let field = |part: Option<PartMatch>| {
         part.and_then(|part| match part {
@@ -604,19 +605,18 @@ fn highlights(properties: &Properties) -> Highlights {
     let label = label(properties);
     let marks = moved(&properties.label, &properties.highlights, &label);
     let title = title(properties);
-    let in_title = match label.starts_with(&title) {
-        true => {
-            let length = title.chars().count();
-            marks
-                .iter()
-                .filter(|mark| mark.start < length)
-                .map(|mark| Highlight {
-                    start: mark.start,
-                    end: mark.end.min(length),
-                })
-                .collect()
-        }
-        false => Vec::new(),
+    let in_title = if label.starts_with(&title) {
+        let length = title.chars().count();
+        marks
+            .iter()
+            .filter(|mark| mark.start < length)
+            .map(|mark| Highlight {
+                start: mark.start,
+                end: mark.end.min(length),
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
     Highlights {
         title: in_title,

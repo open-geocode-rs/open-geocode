@@ -160,6 +160,8 @@ const MAX_COUNTY_ARCHIVE_BYTES: u64 = 128 << 20;
 const MAX_COUNTY_ENTRY_BYTES: u64 = 512 << 20;
 
 pub(super) fn counties_for_pack(path: &Path, cache: &Path) -> Result<BTreeSet<String>> {
+    const NAME: &str = "tl_2026_us_county";
+    const URL: &str = "https://www2.census.gov/geo/tiger/TIGER2026/COUNTY/tl_2026_us_county.zip";
     let reader = pack::Reader::open(path)?;
     let spatial = spatial_index::Reader::open(reader.container(), reader.records().clone())?;
     let supported: BTreeSet<_> = Gazetteer::load(cache)?
@@ -167,8 +169,6 @@ pub(super) fn counties_for_pack(path: &Path, cache: &Path) -> Result<BTreeSet<St
         .into_iter()
         .map(|county| county.code)
         .collect();
-    const NAME: &str = "tl_2026_us_county";
-    const URL: &str = "https://www2.census.gov/geo/tiger/TIGER2026/COUNTY/tl_2026_us_county.zip";
     let bad = |error: String| Error::BadInput(format!("TIGER {NAME}: {error}"));
     let mut source = cached_archive(cache, NAME, URL, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
         shape_reader(bytes, NAME, MAX_COUNTY_ENTRY_BYTES, MAX_COUNTY_ENTRY_BYTES)

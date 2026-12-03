@@ -381,7 +381,11 @@ impl Contact {
     }
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[expect(
+    clippy::ref_option,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with passes the field by reference"
+)]
 fn serialize_item<S: Serializer>(item: &Option<u32>, serializer: S) -> Result<S::Ok, S::Error> {
     match item {
         Some(item) => serializer.serialize_str(&format!("Q{item}")),
@@ -409,7 +413,7 @@ impl Prominence {
     pub const MAX_LANGUAGES: u8 = 127;
 
     pub fn to_byte(self) -> u8 {
-        self.languages.min(Self::MAX_LANGUAGES) << 1 | u8::from(self.linked)
+        (self.languages.min(Self::MAX_LANGUAGES) << 1) | u8::from(self.linked)
     }
 
     pub const fn from_byte(byte: u8, importance: u8) -> Self {
@@ -421,8 +425,8 @@ impl Prominence {
     }
 
     pub fn rank(self) -> u64 {
-        u64::from(self.importance) << 8
-            | u64::from(self.linked) << 7
+        (u64::from(self.importance) << 8)
+            | (u64::from(self.linked) << 7)
             | u64::from(self.languages.min(Self::MAX_LANGUAGES))
     }
 }
@@ -671,7 +675,7 @@ impl InterpolationRange {
         if span == 0 || self.step == 0 {
             return self.start;
         }
-        let steps = (fraction * span as f64 / self.step as f64).round() as u32;
+        let steps = (fraction * f64::from(span) / f64::from(self.step)).round() as u32;
         (self.start + steps * self.step).min(self.end)
     }
 

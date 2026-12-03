@@ -154,15 +154,14 @@ impl AppState {
     }
 
     pub(crate) fn origin(&self, headers: &axum::http::HeaderMap) -> String {
-        match &self.public_url {
-            Some(url) => url.to_string(),
-            None => {
-                let host = headers
-                    .get(axum::http::header::HOST)
-                    .and_then(|host| host.to_str().ok())
-                    .unwrap_or("localhost");
-                format!("http://{host}")
-            }
+        if let Some(url) = &self.public_url {
+            url.to_string()
+        } else {
+            let host = headers
+                .get(axum::http::header::HOST)
+                .and_then(|host| host.to_str().ok())
+                .unwrap_or("localhost");
+            format!("http://{host}")
         }
     }
 
@@ -810,9 +809,10 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             let named_as_typed = named
                 .first()
                 .is_some_and(|hit| search_key(&hit.record.name) == typed);
-            let mut hits = match named_as_typed {
-                true => named,
-                false => nearest_of_category(state, &as_typed, limit, named, true)?,
+            let mut hits = if named_as_typed {
+                named
+            } else {
+                nearest_of_category(state, &as_typed, limit, named, true)?
             };
             for hit in &mut hits {
                 hit.highlights = Default::default();
@@ -1050,9 +1050,10 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             }
             Some(Layer::Postcode) => {
                 let hits = state.searcher.postcode_reading(&options)?;
-                match hits.is_empty() {
-                    true => state.searcher.autocomplete(&options)?,
-                    false => hits,
+                if hits.is_empty() {
+                    state.searcher.autocomplete(&options)?
+                } else {
+                    hits
                 }
             }
             Some(_) => {
@@ -1725,8 +1726,7 @@ fn geocode_fields(params: &GeocodeParams) -> Result<AddressGeocodeOptions, Probl
 
 fn context_field(field: &Param) -> Result<Option<String>, Problem> {
     match field {
-        Param::Missing => Ok(None),
-        Param::Empty => Ok(None),
+        Param::Missing | Param::Empty => Ok(None),
         Param::Value(value) => bounds::validate_query_length(value).map(Some),
     }
 }
@@ -4035,6 +4035,10 @@ pub(crate) mod router_tests {
         germany: crate::pack::RecordId,
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional context with it"
+    )]
     fn within(
         tiers: &[(crate::record::PlaceLayer, crate::pack::RecordId)],
     ) -> Option<crate::context::RecordContext> {

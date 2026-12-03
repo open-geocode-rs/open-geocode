@@ -276,12 +276,11 @@ impl Bits {
                 return self.doc;
             }
             self.word += 1;
-            match self.words.get(self.word) {
-                Some(&bits) => self.bits = bits,
-                None => {
-                    self.doc = TERMINATED;
-                    return TERMINATED;
-                }
+            if let Some(&bits) = self.words.get(self.word) {
+                self.bits = bits;
+            } else {
+                self.doc = TERMINATED;
+                return TERMINATED;
             }
         }
     }
