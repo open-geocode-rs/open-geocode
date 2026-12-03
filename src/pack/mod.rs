@@ -892,7 +892,7 @@ impl Writer {
             pack,
             records: Some(records),
             text: Some(text),
-            spatial: Some(spatial),
+            spatial: Some(spatial.into_sealing()),
             counts,
         })
     }
@@ -914,7 +914,7 @@ pub struct Sealing {
     pack: container::Writer,
     records: Option<records::Writer>,
     text: Option<Merging>,
-    spatial: Option<spatial_index::Writer>,
+    spatial: Option<spatial_index::Sealing>,
     counts: SealCounts,
     generation: Generation,
 }
@@ -1080,7 +1080,7 @@ impl Sealing {
             spatial: state
                 .spatial
                 .as_ref()
-                .map(|spatial| spatial_index::Writer::restore(&scratch, spatial))
+                .map(|spatial| spatial_index::Sealing::restore(&scratch, spatial))
                 .transpose()?,
             generation,
             scratch,
