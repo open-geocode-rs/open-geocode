@@ -1880,11 +1880,7 @@ impl TextSearcher {
             Occur::Must,
             Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>,
         )];
-        query.extend(
-            self.countries_query(countries)
-                .map(|countries| (Occur::Must, countries)),
-        );
-        query.extend(bbox.map(|bbox| (Occur::Must, self.bbox_query(bbox))));
+        query.extend(self.scope_clauses(countries, bbox));
         let ranking = Ranking {
             focus: focus.map(|(point, _)| point),
             near_first: focus.is_some(),
@@ -2681,7 +2677,7 @@ impl TextSearcher {
         if let Some(layer) = filters.named_layer() {
             clauses.push((Occur::Must, self.layer_query(layer)));
         }
-        clauses.extend(self.scope_clauses(options));
+        clauses.extend(self.scope_clauses(filters.countries, filters.bbox));
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
         let ranking = Ranking {
             query_words: QueryWords::new(&options.query),
@@ -3149,12 +3145,7 @@ impl TextSearcher {
         if let Some(layer) = filters.named_layer() {
             clauses.push((Occur::Must, self.layer_query(layer)));
         }
-        if let Some(countries) = self.countries_query(filters.countries) {
-            clauses.push((Occur::Must, countries));
-        }
-        if let Some(bbox) = filters.bbox {
-            clauses.push((Occur::Must, self.bbox_query(bbox)));
-        }
+        clauses.extend(self.scope_clauses(filters.countries, filters.bbox));
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
 
@@ -7431,7 +7422,7 @@ impl TextSearcher {
         clauses.extend(
             options
                 .into_iter()
-                .flat_map(|options| self.scope_clauses(options)),
+                .flat_map(|options| self.scope_clauses(&options.countries, options.bbox)),
         );
         let query = BooleanQuery::new(clauses);
         let searcher = self.reader.searcher();
@@ -7441,15 +7432,16 @@ impl TextSearcher {
             .collect()
     }
 
-    fn scope_clauses(&self, options: &TextAutocompleteOptions) -> Vec<(Occur, Box<dyn Query>)> {
-        let mut clauses = Vec::new();
-        if let Some(countries) = self.countries_query(&options.countries) {
-            clauses.push((Occur::Must, countries));
-        }
-        if let Some(bbox) = options.bbox {
-            clauses.push((Occur::Must, self.bbox_query(bbox)));
-        }
-        clauses
+    fn scope_clauses(
+        &self,
+        countries: &[String],
+        bbox: Option<BoundingBox>,
+    ) -> impl Iterator<Item = (Occur, Box<dyn Query>)> + use<> {
+        let countries = self
+            .countries_query(countries)
+            .map(|query| (Occur::Must, query));
+        let bbox = bbox.map(|bbox| (Occur::Must, self.bbox_query(bbox)));
+        countries.into_iter().chain(bbox)
     }
 
     pub(crate) fn in_scope(
@@ -7688,12 +7680,7 @@ impl TextSearcher {
         if let Some(layer) = filters.named_layer() {
             clauses.push((Occur::Must, self.layer_query(layer)));
         }
-        if let Some(countries) = self.countries_query(filters.countries) {
-            clauses.push((Occur::Must, countries));
-        }
-        if let Some(bbox) = filters.bbox {
-            clauses.push((Occur::Must, self.bbox_query(bbox)));
-        }
+        clauses.extend(self.scope_clauses(filters.countries, filters.bbox));
         clauses.push(self.product_clause());
         clauses.push(self.parcel_clause());
         Ok(Some(Box::new(BooleanQuery::new(clauses))))
