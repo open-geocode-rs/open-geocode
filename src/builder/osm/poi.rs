@@ -624,25 +624,34 @@ fn first_stated(
 }
 
 fn contact(tags: &BTreeMap<String, String>) -> Option<Contact> {
-    let spaced = |value: &str| value.chars().any(char::is_whitespace);
     Contact::with_fax(
-        first_stated(tags, PHONE_KEYS, |value| {
-            value.chars().any(char::is_numeric)
-        }),
-        first_stated(tags, WEBSITE_KEYS, |value| {
-            !spaced(value)
-                && value
-                    .split_once('.')
-                    .is_some_and(|(host, rest)| !host.is_empty() && !rest.is_empty())
-        }),
-        first_stated(tags, EMAIL_KEYS, |value| {
-            !spaced(value)
-                && value
-                    .split_once('@')
-                    .is_some_and(|(name, host)| !name.is_empty() && !host.is_empty())
-        }),
-        first_stated(tags, FAX_KEYS, |value| value.chars().any(char::is_numeric)),
+        first_stated(tags, PHONE_KEYS, could_be_phone_number),
+        first_stated(tags, WEBSITE_KEYS, could_be_website),
+        first_stated(tags, EMAIL_KEYS, could_be_email),
+        first_stated(tags, FAX_KEYS, could_be_phone_number),
     )
+}
+
+fn could_be_phone_number(value: &str) -> bool {
+    value.chars().any(char::is_numeric)
+}
+
+fn could_be_website(value: &str) -> bool {
+    !has_whitespace(value)
+        && value
+            .split_once('.')
+            .is_some_and(|(host, rest)| !host.is_empty() && !rest.is_empty())
+}
+
+fn could_be_email(value: &str) -> bool {
+    !has_whitespace(value)
+        && value
+            .split_once('@')
+            .is_some_and(|(name, host)| !name.is_empty() && !host.is_empty())
+}
+
+fn has_whitespace(value: &str) -> bool {
+    value.chars().any(char::is_whitespace)
 }
 
 fn brand(tags: &BTreeMap<String, String>) -> Option<Brand> {
