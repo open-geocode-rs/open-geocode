@@ -2241,10 +2241,7 @@ fn country_of_each_boundary(
         .collect::<Vec<_>>();
 
     let distinct = if country_boundaries.is_empty() {
-        candidates
-            .iter()
-            .filter_map(|candidate| candidate.boundary.inferred_country_code.as_deref())
-            .collect::<BTreeSet<_>>()
+        countries_tagged_on_boundaries(candidates)
     } else {
         country_boundaries
             .iter()
@@ -2268,6 +2265,13 @@ fn country_of_each_boundary(
                 .find(|(country, _)| covers_point(shapes, country, point))
                 .map(|(_, code)| code.clone())
         })
+        .collect()
+}
+
+fn countries_tagged_on_boundaries(candidates: &[BoundaryCandidate]) -> BTreeSet<&str> {
+    candidates
+        .iter()
+        .filter_map(|candidate| candidate.boundary.inferred_country_code.as_deref())
         .collect()
 }
 
