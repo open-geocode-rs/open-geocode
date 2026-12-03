@@ -779,10 +779,7 @@ impl BoundarySet {
             .candidates
             .iter()
             .zip(boundary_record_ids)
-            .filter(|(candidate, _)| {
-                candidate.boundary.layer.record_layer() == Layer::Region
-                    && candidate.boundary.admin_level.is_some()
-            })
+            .filter(|(candidate, _)| pairs_by_tier_group(&candidate.boundary))
             .map(|(candidate, record_id)| {
                 (&candidate.boundary, candidate.boundary.area, *record_id)
             })
@@ -1963,6 +1960,10 @@ fn country_name_from_code(code: &str) -> &str {
         "US" => "United States",
         _ => code,
     }
+}
+
+fn pairs_by_tier_group(boundary: &BuiltBoundary) -> bool {
+    boundary.layer.record_layer() == Layer::Region && boundary.admin_level.is_some()
 }
 
 const RANKED_ADMIN_LEVELS: std::ops::RangeInclusive<u8> = COUNTRY_ADMIN_LEVEL..=11;
