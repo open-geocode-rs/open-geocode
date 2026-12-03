@@ -466,12 +466,11 @@ async fn every_og_value_lands_in_its_mapbox_slot() {
             let is_address = layer == "address"
                 || (layer == "interpolation" && !og["address"]["housenumber"].is_null());
             let accuracy = match (is_address, og["accuracy"].as_str()) {
-                (false, _) => None,
                 (true, Some("rooftop")) => Some("point"),
                 (true, Some("centroid")) => Some("rooftop"),
                 (true, Some("interpolated")) => Some("interpolated"),
                 (true, Some("street")) if searchbox => Some("street"),
-                (true, _) => None,
+                _ => None,
             };
             assert_eq!(coordinates["accuracy"].as_str(), accuracy, "{at}");
             let entrances = og["access"]

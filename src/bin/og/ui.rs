@@ -662,10 +662,10 @@ fn region_row(
         Style::new()
     };
     let hit = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
-    let name = match (all, region.is_world()) {
-        (true, true) => region.name.clone(),
-        (true, false) => region.label.clone(),
-        (false, _) => region.name.clone(),
+    let name = if all && !region.is_world() {
+        region.label.clone()
+    } else {
+        region.name.clone()
     };
     let picking = !app.picked.is_empty();
     let ticked = app.is_picked(region);

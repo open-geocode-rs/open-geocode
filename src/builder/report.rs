@@ -750,7 +750,6 @@ impl CandidateIssue {
 
     const fn disposition(self) -> CandidateDisposition {
         match self {
-            Self::MissingHouseNumber | Self::MissingStreetOrPlace => CandidateDisposition::Invalid,
             Self::UnsupportedRelation
             | Self::InterpolationUnsupportedValue
             | Self::InterpolationUnsupportedObject => CandidateDisposition::Unsupported,
@@ -758,7 +757,9 @@ impl CandidateIssue {
             | Self::InterpolationWayWithoutNodes
             | Self::InterpolationUnresolvedGeometry
             | Self::StreetUnresolvedGeometry => CandidateDisposition::UnresolvedGeometry,
-            Self::InterpolationMissingAnchors
+            Self::MissingHouseNumber
+            | Self::MissingStreetOrPlace
+            | Self::InterpolationMissingAnchors
             | Self::InterpolationInsufficientNumericAnchors
             | Self::InterpolationMissingStreetOrPlace
             | Self::InterpolationAnchorStreetMismatch

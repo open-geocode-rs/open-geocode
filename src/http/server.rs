@@ -1726,8 +1726,7 @@ fn geocode_fields(params: &GeocodeParams) -> Result<AddressGeocodeOptions, Probl
 
 fn context_field(field: &Param) -> Result<Option<String>, Problem> {
     match field {
-        Param::Missing => Ok(None),
-        Param::Empty => Ok(None),
+        Param::Missing | Param::Empty => Ok(None),
         Param::Value(value) => bounds::validate_query_length(value).map(Some),
     }
 }

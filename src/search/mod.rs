@@ -500,8 +500,7 @@ impl TextSearcher {
                         {
                             Some(model.rate(&hit.features))
                         }
-                        (false, Numbered::Yes) => None,
-                        (false, Numbered::No) => None,
+                        (false, _) => None,
                     });
         }
     }
@@ -7588,8 +7587,7 @@ impl TextSearcher {
                     let dfa = builder.build_dfa(typed);
                     let mut terms = self.near_terms(&searcher, field, typed, &dfa, first, None)?;
                     let edits = |term: &String| match dfa.eval(term) {
-                        Distance::Exact(edits) => edits,
-                        Distance::AtLeast(edits) => edits,
+                        Distance::Exact(edits) | Distance::AtLeast(edits) => edits,
                     };
                     if let Some(fewest) = terms.iter().map(edits).min() {
                         terms.retain(|term| edits(term) == fewest);

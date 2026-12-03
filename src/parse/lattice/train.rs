@@ -1356,8 +1356,7 @@ impl Slot {
             Self::HouseNumber => Label::HouseNumber,
             Self::Street => Label::Street,
             Self::Suburb | Self::Locality | Self::Island => Label::Locality,
-            Self::District => Label::Region,
-            Self::Region => Label::Region,
+            Self::District | Self::Region => Label::Region,
             Self::Postcode => Label::Postcode,
             Self::Country => Label::Country,
         }
