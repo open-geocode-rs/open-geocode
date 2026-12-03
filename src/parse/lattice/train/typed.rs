@@ -302,6 +302,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_malformed_typed_query_line_is_bad_input_naming_the_fault() {
+        let monaco = Countries {
+            names: BTreeSet::new(),
+            codes: BTreeSet::from([CountryCode::parse("MC").expect("code")]),
+        };
+        let head = "q\tMC\tMonaco\tosm\t0\t4 rue grimaldi\t000\t___";
+        let short = "q\tMC\tMonaco\tosm\t0".to_string();
+        let label = format!("{head}\thouse_number street nonsense\t00 00 00");
+        let bits = format!("{head}\thouse_number street street\t00 zz 00");
+        let ragged = format!("{head}\thouse_number street\t00 00 00");
+        let failures = [
+            (
+                Ok(short.clone()),
+                format!("{PATH} has ten columns a line: {short}"),
+            ),
+            (Ok(label), format!("{PATH} label nonsense")),
+            (Ok(bits), format!("{PATH} bits zz")),
+            (
+                Ok(ragged.clone()),
+                format!("{PATH} gives a word no break, joiner, label or label set: {ragged}"),
+            ),
+            (
+                Err(io::Error::other("cut short")),
+                format!("{PATH} is not UTF-8 zstd: cut short"),
+            ),
+        ];
+        for (line, expected) in failures {
+            let outcome = rows_from(0, &monaco, || std::iter::once(line), |_| Ok(()));
+            match outcome {
+                Err(Error::BadInput(message)) => assert_eq!(message, expected),
+                other => panic!("expected BadInput {expected:?}, got {other:?}"),
+            }
+        }
+    }
+
     fn rows_of(countries: &Countries, rows: &mut Vec<Row>) -> TypedQueries {
         rows_with(countries, |row| {
             rows.push(row);
