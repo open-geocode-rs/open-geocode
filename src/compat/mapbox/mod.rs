@@ -26,7 +26,7 @@ use crate::{
     runtime::AppState,
 };
 
-async fn complete(
+async fn autocomplete_with_interpolation(
     state: &AppState,
     args: Args,
     types: Option<&Types>,

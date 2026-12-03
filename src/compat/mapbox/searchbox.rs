@@ -379,7 +379,7 @@ pub(super) async fn suggest(
         .maybe("focus", params.focus(Api::SearchBox)?)
         .maybe("bbox", params.bbox(Api::SearchBox)?)
         .set("lang", language(&params));
-    let mut collection = super::complete(&state, args, types.as_ref())
+    let mut collection = super::autocomplete_with_interpolation(&state, args, types.as_ref())
         .await
         .map_err(failed)?;
     asked.keep(&mut collection);
@@ -443,7 +443,7 @@ pub(super) async fn forward(
         .get("auto_complete")
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
     let mut collection = if autocomplete {
-        super::complete(&state, args, types.as_ref()).await
+        super::autocomplete_with_interpolation(&state, args, types.as_ref()).await
     } else {
         match layer {
             Some("poi") => native::places(&state, args).await,

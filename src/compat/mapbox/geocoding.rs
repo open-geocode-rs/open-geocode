@@ -484,7 +484,7 @@ async fn answer(state: &AppState, plan: Plan) -> Result<Collection, crate::compa
             if numbered_with_context || keeps_forward(&found) {
                 return translated(Collection::forward(&found, types, naming));
             }
-            let mut completed = super::complete(state, complete, types)
+            let mut completed = super::autocomplete_with_interpolation(state, complete, types)
                 .await
                 .map_err(failed)?;
             retain_completions(&mut completed, limit);
