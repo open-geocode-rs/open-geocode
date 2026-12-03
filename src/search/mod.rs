@@ -5369,20 +5369,10 @@ impl TextSearcher {
                 None => unique.push(found),
             }
         }
-        let dictionaries = self.tagger.dictionaries();
         let mut scored = Vec::with_capacity(unique.len());
         for found in unique {
             let parts = self.parts(&found.hit, cx.session)?;
-            let joint = self.tagger.explain(explanation, |word| {
-                parts.labels(word, |word| {
-                    dictionaries
-                        .regions(word)
-                        .into_iter()
-                        .map(RecordId::from)
-                        .collect()
-                })
-            });
-            if let Some(joint) = joint {
+            if let Some(joint) = self.joint_score(explanation, &parts) {
                 let gap = joint - explanation.best;
                 let unit_matches = cx.readings[found.reading]
                     .plan
@@ -6264,6 +6254,19 @@ impl TextSearcher {
         Ok((plans, scores, pieces, explanation, text_count))
     }
 
+    fn joint_score(&self, explanation: &Explanation, parts: &Parts) -> Option<f32> {
+        let dictionaries = self.tagger.dictionaries();
+        self.tagger.explain(explanation, |word| {
+            parts.labels(word, |word| {
+                dictionaries
+                    .regions(word)
+                    .into_iter()
+                    .map(RecordId::from)
+                    .collect()
+            })
+        })
+    }
+
     fn explain(&self, explanation: &Explanation, session: &Session, pool: &mut Pool) -> Result<()> {
         let mut explained = HashMap::<RecordId, Option<f32>>::new();
         for candidate in &mut pool.candidates {
@@ -6276,16 +6279,7 @@ impl TextSearcher {
                     continue;
                 }
                 let parts = self.parts(&candidate.hit, session)?;
-                let dictionaries = self.tagger.dictionaries();
-                let joint = self.tagger.explain(explanation, |word| {
-                    parts.labels(word, |word| {
-                        dictionaries
-                            .regions(word)
-                            .into_iter()
-                            .map(RecordId::from)
-                            .collect()
-                    })
-                });
+                let joint = self.joint_score(explanation, &parts);
                 explained.insert(record_id, joint);
                 joint
             };
