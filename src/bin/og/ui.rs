@@ -1,6 +1,9 @@
 use std::borrow::Cow;
 
-use open_geocode::{builder::BuildPlan, record::Layer};
+use open_geocode::{
+    builder::BuildPlan,
+    record::{Layer, OSM_DATASET},
+};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -154,7 +157,7 @@ fn answers(app: &App, count: usize, live: bool) -> Vec<Line<'static>> {
 }
 
 fn sources(app: &App, live: bool) -> Vec<Span<'static>> {
-    let osm = regions::dataset_name(app.region.dataset()).to_string();
+    let osm = regions::dataset_name(OSM_DATASET).to_string();
     let Some(data) = app.openaddresses_data() else {
         return vec![plain(osm)];
     };

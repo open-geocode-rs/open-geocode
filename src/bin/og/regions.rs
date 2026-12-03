@@ -65,10 +65,6 @@ impl Region {
         self.id.replace('/', "-")
     }
 
-    pub(crate) fn dataset(&self) -> &'static str {
-        OSM_DATASET
-    }
-
     pub(crate) fn is_world(&self) -> bool {
         self.kind == Kind::World
     }

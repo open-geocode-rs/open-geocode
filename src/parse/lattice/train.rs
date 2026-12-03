@@ -1715,8 +1715,8 @@ impl<'a> Renderer<'a> {
                     }
                     _ => {
                         fields.locality = name;
-                        fields.island = self.island(&context, random);
-                        fields.district = self.district(&context, random);
+                        fields.island = Self::island(&context, random);
+                        fields.district = Self::district(&context, random);
                         fields.region = context.region.as_deref().and_then(words);
                     }
                 }
@@ -1746,8 +1746,8 @@ impl<'a> Renderer<'a> {
         if fields.suburb.is_none() && random.chance(0.3) {
             fields.suburb = context.suburb.as_deref().and_then(words);
         }
-        fields.island = self.island(&context, random);
-        fields.district = self.district(&context, random);
+        fields.island = Self::island(&context, random);
+        fields.district = Self::district(&context, random);
         if let Some(chain) = stated
             .filter(|_| random.chance(CHAIN_SHARE))
             .and_then(|address| chained_areas(address, random))
@@ -1960,7 +1960,7 @@ impl<'a> Renderer<'a> {
             && random.chance(NEAR_SHARE)
             && let Some(phrase) = words(&self.near[random.below(self.near.len() as u64) as usize])
         {
-            self.add_near(&mut groups, phrase);
+            Self::add_near(&mut groups, phrase);
         }
         let areas = groups.iter().any(|group| {
             matches!(
@@ -1983,7 +1983,7 @@ impl<'a> Renderer<'a> {
                     Label::Locality | Label::Region | Label::Postcode | Label::Country
                 )
             });
-            self.add_near(&mut groups, near);
+            Self::add_near(&mut groups, near);
             groups.insert(
                 0,
                 Group {
@@ -2091,7 +2091,7 @@ impl<'a> Renderer<'a> {
         })
     }
 
-    fn district(&self, context: &Areas, random: &mut Random) -> Option<Tokens> {
+    fn district(context: &Areas, random: &mut Random) -> Option<Tokens> {
         context
             .district
             .as_deref()
@@ -2114,7 +2114,7 @@ impl<'a> Renderer<'a> {
         known
     }
 
-    fn island(&self, context: &Areas, random: &mut Random) -> Option<Tokens> {
+    fn island(context: &Areas, random: &mut Random) -> Option<Tokens> {
         context
             .island
             .as_deref()
@@ -2122,7 +2122,7 @@ impl<'a> Renderer<'a> {
             .and_then(words)
     }
 
-    fn add_near(&self, groups: &mut Vec<Group>, phrase: Tokens) {
+    fn add_near(groups: &mut Vec<Group>, phrase: Tokens) {
         let at = groups
             .iter()
             .position(|group| {
@@ -2198,7 +2198,7 @@ impl<'a> Renderer<'a> {
         if let Some(phrase) = &phrase
             && standalone_unit_words().contains(&phrase.words.join(" "))
         {
-            self.insert_unit(groups, phrase.clone(), random);
+            Self::insert_unit(groups, phrase.clone(), random);
             return;
         }
         let glue = phrase.as_ref().is_some_and(|phrase| {
@@ -2237,10 +2237,10 @@ impl<'a> Renderer<'a> {
                 push_phrase(&mut words);
             }
         }
-        self.insert_unit(groups, words, random);
+        Self::insert_unit(groups, words, random);
     }
 
-    fn insert_unit(&self, groups: &mut Vec<Group>, words: Tokens, random: &mut Random) {
+    fn insert_unit(groups: &mut Vec<Group>, words: Tokens, random: &mut Random) {
         let street_end = groups
             .iter()
             .rposition(|group| matches!(group.label, Label::Street | Label::HouseNumber))

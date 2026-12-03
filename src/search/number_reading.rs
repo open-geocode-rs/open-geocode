@@ -297,7 +297,7 @@ impl AddressVariant {
 
     fn confirms(&self, hit: &TextSearchHit) -> bool {
         self.matches_written(hit)
-            && (self.reads_right(hit)
+            && (Self::reads_right(hit)
                 || (!self.french
                     && hit.features.country == crate::parse::lattice::CountryCode::parse("JP")
                     && self.writes_town(hit)))
@@ -336,7 +336,7 @@ impl AddressVariant {
             })
     }
 
-    fn reads_right(&self, hit: &TextSearchHit) -> bool {
+    fn reads_right(hit: &TextSearchHit) -> bool {
         let matched = hit.matched;
         let scope = [matched.locality, matched.region, matched.postcode];
         matched.housenumber == Some(PartMatch::Matched)

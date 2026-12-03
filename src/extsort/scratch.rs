@@ -698,6 +698,13 @@ impl Scratch {
         disk.reserved_since = 0;
     }
 
+    #[cfg_attr(
+        not(windows),
+        expect(
+            clippy::unused_self,
+            reason = "only Windows reads the cache size to mark a file temporary"
+        )
+    )]
     pub(super) fn create_file(&self, path: &Path) -> std::io::Result<File> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);

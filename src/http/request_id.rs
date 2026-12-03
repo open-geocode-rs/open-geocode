@@ -60,6 +60,10 @@ impl ErrorLog {
         self.write(&line.to_string());
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(clippy::unused_self, reason = "only tests capture the lines")
+    )]
     fn write(&self, line: &str) {
         #[cfg(test)]
         if let Some(lines) = &self.captured {

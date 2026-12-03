@@ -16,6 +16,7 @@ use open_geocode::{
         build_planned_osm_pack, plan_osm_build,
     },
     openaddresses::OpenAddresses,
+    record::OSM_DATASET,
 };
 
 use crate::{
@@ -141,7 +142,7 @@ impl Progress {
             steps.push(Step {
                 did: "Downloaded",
                 doing: "Downloading",
-                object: named(regions::dataset_name(input.region.dataset())),
+                object: named(regions::dataset_name(OSM_DATASET)),
                 explain: [
                     "Fetching the region's extract from its publisher.",
                     "A stopped download continues where it left off next time.",

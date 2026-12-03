@@ -1592,7 +1592,7 @@ impl Reader {
                     address,
                     street_postcodes,
                     access,
-                    geometry: self.geometry(&header, fields)?,
+                    geometry: Self::geometry(&header, fields)?,
                     location_precision,
                     source: header.provenance(&self.datasets)?,
                     disputed: header.disputed,
@@ -1609,7 +1609,7 @@ impl Reader {
                     alt_names: poi.alt_names,
                     category: poi.category,
                     address: poi.address,
-                    geometry: self.geometry(&header, fields)?,
+                    geometry: Self::geometry(&header, fields)?,
                     location_precision,
                     source,
                     prominence: poi.prominence,
@@ -1627,7 +1627,7 @@ impl Reader {
                     address,
                     interpolation,
                     anchor_node_ids,
-                    geometry: self.geometry(&header, fields)?,
+                    geometry: Self::geometry(&header, fields)?,
                     representative_point: [header.lon(), header.lat()],
                     source: header.provenance(&self.datasets)?,
                 })
@@ -1641,14 +1641,14 @@ impl Reader {
                 },
                 road_class: road_class_field(&mut fields.bytes)?,
                 other_ways: other_ways_field(&mut fields.bytes, header.object()?.1)?,
-                geometry: self.geometry(&header, fields)?,
+                geometry: Self::geometry(&header, fields)?,
                 representative_point: [header.lon(), header.lat()],
                 source: header.provenance(&self.datasets)?,
             }),
             Layer::Postcode => Record::Postcode(PostcodeRecord {
                 postcode: self.string_field(fields)?,
                 country: country_field(&mut fields.bytes)?,
-                geometry: self.geometry(&header, fields)?,
+                geometry: Self::geometry(&header, fields)?,
                 source: DerivedSourceProvenance::osm_address_records(header.source_value),
             }),
             layer => {
@@ -1666,7 +1666,7 @@ impl Reader {
                             get_u8(&mut fields.bytes)?,
                         ),
                         wikidata: item_field(&mut fields.bytes)?,
-                        geometry: self.geometry(&header, fields)?,
+                        geometry: Self::geometry(&header, fields)?,
                         source: header.provenance(&self.datasets)?,
                     },
                 )
@@ -2587,7 +2587,7 @@ impl Reader {
         Ok(())
     }
 
-    fn geometry(&self, header: &Header, fields: &mut Fields<'_>) -> Result<Geometry> {
+    fn geometry(header: &Header, fields: &mut Fields<'_>) -> Result<Geometry> {
         if !header.line {
             return Ok(point_geometry(header.lon(), header.lat()));
         }
