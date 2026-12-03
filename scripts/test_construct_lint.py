@@ -72,6 +72,9 @@ class ConstructLint(unittest.TestCase):
             fn h(result: &Result<()>) -> bool {
                 matches!(result, Err(Error::IoPath { .. }))
             }
+            fn i(first: bool, a: &Error, b: &Error) -> bool {
+                matches!(if first { a } else { b }, Error::IoPath { .. })
+            }
             """
         self.assertEqual(problems({"src/pack.rs": source}), [])
 

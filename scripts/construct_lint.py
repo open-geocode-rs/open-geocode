@@ -49,7 +49,10 @@ def in_pattern_position(name):
     while tree is not None and tree.type == "token_tree":
         if macro_name(tree) in PATTERN_MACROS:
             comma = next((child for child in tree.children if child.type == ","), None)
-            guard = next((child for child in tree.children if child.type == "if"), None)
+            guard = next(
+                (child for child in tree.children if child.type == "if" and comma is not None and child.start_byte > comma.start_byte),
+                None,
+            )
             after_comma = comma is not None and comma.end_byte <= node.start_byte
             before_guard = guard is None or node.end_byte <= guard.start_byte
             return after_comma and before_guard
