@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::correctness::{self, Score};
+use crate::correctness::{self, CORRECT_M, Score};
 use crate::engine::{Abort, Engine, Image, NotConfigurable};
 use crate::host::{self, BoxSize, Evicted, Noise, SutMemory, mib_label};
 use crate::log;
@@ -588,9 +588,9 @@ pub fn session(
             let sc =
                 correctness::score(&ctx.http, &engine.spec.coords, list, &ctx.truths(d), &path)?;
             log(&format!(
-                "{name} {}: {:.1}% within 100 m, {:.1}% any result, {} failed",
+                "{name} {}: {:.1}% within {CORRECT_M} m, {:.1}% any result, {} failed",
                 d.name(),
-                sc.share_within_100m * 100.0,
+                sc.share_within_correct_m * 100.0,
                 sc.share_any_result * 100.0,
                 sc.transport_or_non_2xx
             ));
