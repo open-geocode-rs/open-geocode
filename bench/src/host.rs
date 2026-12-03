@@ -396,7 +396,10 @@ pub fn sample() -> Result<Sample> {
 fn parse_proc_stat(stat: &str) -> Vec<(u64, u64)> {
     let mut cpus = Vec::new();
     for line in stat.lines() {
-        let Some(rest) = line.strip_prefix("cpu") else {
+        let Some(rest) = line
+            .strip_prefix("cpu")
+            .filter(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+        else {
             continue;
         };
         let mut fields = rest.split_whitespace();
@@ -551,6 +554,13 @@ mod tests {
     fn proc_stat_total_leaves_out_guest_time_already_in_user() {
         let stat = "cpu0 10 0 0 0 0 0 0 3 7 2\n";
         assert_eq!(parse_proc_stat(stat), vec![(3, 13)]);
+    }
+
+    #[test]
+    fn proc_stat_skips_the_all_cpu_totals_line() {
+        let stat =
+            "cpu  9000 0 0 0 0 0 0 9 0 0\ncpu0 10 0 0 0 0 0 0 3 0 0\ncpu1 20 0 0 0 0 0 0 4 0 0\n";
+        assert_eq!(parse_proc_stat(stat), vec![(3, 13), (4, 24)]);
     }
 
     #[test]
