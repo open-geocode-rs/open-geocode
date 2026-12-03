@@ -376,11 +376,72 @@ struct CpuTicks {
     total: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Resource {
+    Cpu,
+    Io,
+    Memory,
+}
+
+impl Resource {
+    fn proc_name(self) -> &'static str {
+        match self {
+            Resource::Cpu => "cpu",
+            Resource::Io => "io",
+            Resource::Memory => "memory",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Pressure {
+    some_us: u64,
+    full_us: u64,
+}
+
+impl Pressure {
+    fn since(self, before: Pressure) -> Pressure {
+        Pressure {
+            some_us: self.some_us.saturating_sub(before.some_us),
+            full_us: self.full_us.saturating_sub(before.full_us),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PressureByResource {
+    cpu: Pressure,
+    io: Pressure,
+    memory: Pressure,
+}
+
+impl PressureByResource {
+    fn from_fn(mut f: impl FnMut(Resource) -> Pressure) -> PressureByResource {
+        PressureByResource {
+            cpu: f(Resource::Cpu),
+            io: f(Resource::Io),
+            memory: f(Resource::Memory),
+        }
+    }
+}
+
+impl std::ops::Index<Resource> for PressureByResource {
+    type Output = Pressure;
+
+    fn index(&self, r: Resource) -> &Pressure {
+        match r {
+            Resource::Cpu => &self.cpu,
+            Resource::Io => &self.io,
+            Resource::Memory => &self.memory,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Sample {
     at: Instant,
     cpus: Vec<CpuTicks>,
-    psi: [(u64, u64); 3],
+    psi: PressureByResource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,7 +458,7 @@ pub struct Noise {
 
 pub fn sample() -> Result<Sample> {
     let stat = fs::read_to_string("/proc/stat")?;
-    let psi = ["cpu", "io", "memory"].map(|r| read_psi(r).unwrap_or((0, 0)));
+    let psi = PressureByResource::from_fn(|r| read_psi(r).unwrap_or_default());
     Ok(Sample {
         at: Instant::now(),
         cpus: parse_proc_stat(&stat),
@@ -433,12 +494,12 @@ fn parse_proc_stat(stat: &str) -> Vec<CpuTicks> {
     cpus
 }
 
-fn read_psi(resource: &str) -> Result<(u64, u64)> {
-    let s = fs::read_to_string(format!("/proc/pressure/{resource}"))?;
+fn read_psi(resource: Resource) -> Result<Pressure> {
+    let s = fs::read_to_string(format!("/proc/pressure/{}", resource.proc_name()))?;
     Ok(parse_psi(&s))
 }
 
-fn parse_psi(s: &str) -> (u64, u64) {
+fn parse_psi(s: &str) -> Pressure {
     let total = |kind: &str| {
         s.lines()
             .find(|l| l.starts_with(kind))
@@ -446,7 +507,10 @@ fn parse_psi(s: &str) -> (u64, u64) {
             .and_then(|t| t.parse().ok())
             .unwrap_or(0)
     };
-    (total("some"), total("full"))
+    Pressure {
+        some_us: total("some"),
+        full_us: total("full"),
+    }
 }
 
 pub fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
@@ -458,14 +522,8 @@ pub fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
             total += b.total.saturating_sub(a.total);
         }
     }
-    let d = |i: usize, full: bool| {
-        let (a, b) = (before.psi[i], after.psi[i]);
-        if full {
-            b.1.saturating_sub(a.1)
-        } else {
-            b.0.saturating_sub(a.0)
-        }
-    };
+    let d = |r: Resource| after.psi[r].since(before.psi[r]);
+    let (cpu, io, memory) = (d(Resource::Cpu), d(Resource::Io), d(Resource::Memory));
     Noise {
         wall_s: after.at.duration_since(before.at).as_secs_f64(),
         steal_frac: if total == 0 {
@@ -473,12 +531,12 @@ pub fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
         } else {
             steal as f64 / total as f64
         },
-        psi_cpu_some_us: d(0, false),
-        psi_cpu_full_us: d(0, true),
-        psi_io_some_us: d(1, false),
-        psi_io_full_us: d(1, true),
-        psi_memory_some_us: d(2, false),
-        psi_memory_full_us: d(2, true),
+        psi_cpu_some_us: cpu.some_us,
+        psi_cpu_full_us: cpu.full_us,
+        psi_io_some_us: io.some_us,
+        psi_io_full_us: io.full_us,
+        psi_memory_some_us: memory.some_us,
+        psi_memory_full_us: memory.full_us,
     }
 }
 
@@ -534,12 +592,22 @@ mod tests {
         let a = Sample {
             at: Instant::now(),
             cpus: parse_proc_stat(&stat(0, 0, 100)),
-            psi: [(0, 0); 3],
+            psi: PressureByResource::default(),
         };
         let b = Sample {
             at: Instant::now(),
             cpus: parse_proc_stat(&stat(10, 500, 150)),
-            psi: [(10, 5), (0, 0), (7, 0)],
+            psi: PressureByResource::from_fn(|r| match r {
+                Resource::Cpu => Pressure {
+                    some_us: 10,
+                    full_us: 5,
+                },
+                Resource::Io => Pressure::default(),
+                Resource::Memory => Pressure {
+                    some_us: 7,
+                    full_us: 0,
+                },
+            }),
         };
         let one = BoxSize {
             cpus: 1,
@@ -615,7 +683,19 @@ mod tests {
     #[test]
     fn psi_totals() {
         let s = "some avg10=0.52 avg60=0.87 avg300=0.36 total=744763219\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=12\n";
-        assert_eq!(parse_psi(s), (744763219, 12));
-        assert_eq!(parse_psi("some avg10=0.00 total=5\n"), (5, 0));
+        assert_eq!(
+            parse_psi(s),
+            Pressure {
+                some_us: 744763219,
+                full_us: 12
+            }
+        );
+        assert_eq!(
+            parse_psi("some avg10=0.00 total=5\n"),
+            Pressure {
+                some_us: 5,
+                full_us: 0
+            }
+        );
     }
 }
