@@ -12757,9 +12757,7 @@ mod tests {
             ("osm:node:103", "Queensport", [-86.0, 37.0]),
         ] {
             let record = address_record(id, "1-12", "Quay Street", Some(locality), None);
-            writer
-                .write(&located(record, point).into(), None)
-                .expect("address");
+            write_located(writer, record, point, None);
         }
 
         for (id, number, street) in [
@@ -12768,9 +12766,7 @@ mod tests {
             ("osm:node:203", "350", "Main Street"),
         ] {
             let record = address_record(id, number, street, None, None);
-            writer
-                .write(&located(record, [-95.0, 40.0]).into(), None)
-                .expect("address");
+            write_located(writer, record, [-95.0, 40.0], None);
         }
 
         for (id, street) in [
@@ -12778,9 +12774,7 @@ mod tests {
             ("osm:node:302", "Morgan Jones Drive"),
         ] {
             let record = address_record(id, "53", street, None, None);
-            writer
-                .write(&located(record, [-96.0, 40.0]).into(), None)
-                .expect("address");
+            write_located(writer, record, [-96.0, 40.0], None);
         }
 
         for (id, street) in [
@@ -12789,9 +12783,7 @@ mod tests {
             ("osm:node:403", "Highfield Road"),
         ] {
             let record = address_record(id, "46", street, None, None);
-            writer
-                .write(&located(record, [-97.0, 40.0]).into(), None)
-                .expect("address");
+            write_located(writer, record, [-97.0, 40.0], None);
         }
 
         let mut flat = address_record("osm:node:501", "45", "Lomond Crescent", None, None);
@@ -12808,9 +12800,7 @@ mod tests {
                 None,
             ),
         ] {
-            writer
-                .write(&located(record, [-98.0, 40.0]).into(), None)
-                .expect("address");
+            write_located(writer, record, [-98.0, 40.0], None);
         }
 
         let mut street = street_record("osm:way:630", "Wellesley Street");
@@ -12866,18 +12856,14 @@ mod tests {
             ("osm:node:714", "91", "Victoria Street", -79.1202, 46.002),
         ] {
             let address = address_record(id, number, street, None, None);
-            writer
-                .write(&located(address, [lon, lat]).into(), None)
-                .expect("address");
+            write_located(writer, address, [lon, lat], None);
         }
 
         let tiger = write_tiger_street(writer);
 
         for (id, number) in [("osm:node:901", "1"), ("osm:node:902", "3")] {
             let record = address_record(id, number, "Elizabeth Lane", None, None);
-            writer
-                .write(&located(record, [-99.0, 40.0]).into(), None)
-                .expect("address");
+            write_located(writer, record, [-99.0, 40.0], None);
         }
 
         for (id, number, street) in [
@@ -12889,9 +12875,7 @@ mod tests {
             ("osm:node:1006", "8", "The Donway East"),
         ] {
             let record = address_record(id, number, street, None, None);
-            writer
-                .write(&located(record, [-100.0, 40.0]).into(), None)
-                .expect("address");
+            write_located(writer, record, [-100.0, 40.0], None);
         }
 
         for (index, (id, number)) in [
@@ -12907,9 +12891,7 @@ mod tests {
         {
             let record = address_record(id, number, "улица Вавилова", Some("Москва"), None);
             let point = [37.54 + index as f64 * 0.001, 55.68];
-            writer
-                .write(&located(record, point).into(), None)
-                .expect("address");
+            write_located(writer, record, point, None);
         }
 
         for (index, (id, number, postcode)) in [
@@ -12926,9 +12908,7 @@ mod tests {
             let record =
                 address_record(id, number, "улица Пушкина", Some("Казань"), Some(postcode));
             let point = [49.12 + index as f64 * 0.001, 55.79];
-            writer
-                .write(&located(record, point).into(), None)
-                .expect("address");
+            write_located(writer, record, point, None);
         }
 
         for (index, number) in ["1", "3", "5", "5", "5A", "7", "9;11", "13"]
@@ -12955,17 +12935,13 @@ mod tests {
             Some("Oakville"),
             None,
         );
-        writer
-            .write(&located(oakville, [-101.0, 40.0]).into(), None)
-            .expect("address");
+        write_located(writer, oakville, [-101.0, 40.0], None);
 
         let mut flat = address_record("osm:node:1401", "5", "Albion Street", None, None);
         flat.address.unit = Some("Unit 2".to_string());
         let building = address_record("osm:node:1402", "5", "Albion Street", None, None);
         for (record, point) in [(flat, [-102.0, 40.0]), (building, [-102.0002, 40.0])] {
-            writer
-                .write(&located(record, point).into(), None)
-                .expect("address");
+            write_located(writer, record, point, None);
         }
 
         let descriptors = [-103.0, 40.0];
@@ -12992,9 +12968,7 @@ mod tests {
             ("osm:node:1602", "Wilderinksplein", 6.7935),
         ] {
             let record = address_record(id, "2", street, Some("Hengelo"), None);
-            writer
-                .write(&located(record, [lon, 52.265]).into(), None)
-                .expect("address");
+            write_located(writer, record, [lon, 52.265], None);
         }
 
         let dayton = [-84.2, 39.75];
@@ -13018,9 +12992,7 @@ mod tests {
             address_record("osm:node:1714", "7451", "Warner Avenue", None, None),
             address_record("osm:node:1715", "5", "Unit Road", None, None),
         ] {
-            writer
-                .write(&located(record, dayton).into(), None)
-                .expect("address");
+            write_located(writer, record, dayton, None);
         }
         writer
             .write(
@@ -13158,9 +13130,7 @@ mod tests {
             parcel_dataset(writer, "registry:lot");
             let mut parcel = address_record("", "1-12-8", "篠路五条4丁目", Some("札幌市"), None);
             parcel.source = SourceProvenance::imported("registry:lot", 1);
-            writer
-                .write(&located(parcel, [141.365, 43.136]).into(), None)
-                .expect("parcel");
+            write_located(writer, parcel, [141.365, 43.136], None);
         })
     });
 
@@ -13222,9 +13192,7 @@ mod tests {
         corpus("search-parcels", |writer| {
             parcel_dataset(writer, "registry:parcels");
             let house = address_record("osm:node:1", "1-12", "大蔵司二丁目", Some("高槻市"), None);
-            writer
-                .write(&located(house, [135.5980, 34.8600]).into(), None)
-                .expect("house");
+            write_located(writer, house, [135.5980, 34.8600], None);
             for (row, number, street, point) in [
                 (1, "1-12", "大蔵司二丁目", [135.6100, 34.8700]),
                 (2, "169-132", "大蔵司二丁目", [135.5959, 34.8618]),
@@ -13234,9 +13202,7 @@ mod tests {
             ] {
                 let mut parcel = address_record("", number, street, Some("高槻市"), None);
                 parcel.source = SourceProvenance::imported("registry:parcels", row);
-                writer
-                    .write(&located(parcel, point).into(), None)
-                    .expect("parcel");
+                write_located(writer, parcel, point, None);
             }
             let countries = [
                 ("JP", "日本", 201, [135.63, 34.87]),
@@ -13268,12 +13234,7 @@ mod tests {
             for (country, _, at, row) in countries {
                 let mut parcel = address_record("", "14-23", "富田町三丁目", Some("高槻市"), None);
                 parcel.source = SourceProvenance::imported("registry:parcels", row);
-                writer
-                    .write(
-                        &located(parcel, at).into(),
-                        chain(&[(PlaceLayer::Country, country)]),
-                    )
-                    .expect("parcel");
+                write_located(writer, parcel, at, chain(&[(PlaceLayer::Country, country)]));
             }
         })
     });
@@ -13419,24 +13380,24 @@ mod tests {
             );
             for (country, _, id, point) in countries {
                 let house = address_record(&format!("osm:node:{id}"), "8", "Pine Road", None, None);
-                writer
-                    .write(
-                        &located(house, point).into(),
-                        chain(&[(PlaceLayer::Country, country)]),
-                    )
-                    .expect("house");
+                write_located(
+                    writer,
+                    house,
+                    point,
+                    chain(&[(PlaceLayer::Country, country)]),
+                );
                 for (row, street) in ["Oak Road", "Pear Road", "Elm Road", "Holly Road"]
                     .into_iter()
                     .enumerate()
                 {
                     let mut parcel = address_record("", "8", street, None, None);
                     parcel.source = SourceProvenance::imported("registry", id * 10 + row as i64);
-                    writer
-                        .write(
-                            &located(parcel, point).into(),
-                            chain(&[(PlaceLayer::Country, country)]),
-                        )
-                        .expect("parcel");
+                    write_located(
+                        writer,
+                        parcel,
+                        point,
+                        chain(&[(PlaceLayer::Country, country)]),
+                    );
                 }
             }
         })
@@ -13528,15 +13489,15 @@ mod tests {
                 .collect(),
             );
             let elsewhere = address_record("osm:node:10", "1", "乙", Some("筑西市"), None);
-            writer
-                .write(
-                    &located(elsewhere, [139.98, 36.31]).into(),
-                    chain(&[
-                        (PlaceLayer::Region, ibaraki),
-                        (PlaceLayer::Locality, chikusei),
-                    ]),
-                )
-                .expect("house");
+            write_located(
+                writer,
+                elsewhere,
+                [139.98, 36.31],
+                chain(&[
+                    (PlaceLayer::Region, ibaraki),
+                    (PlaceLayer::Locality, chikusei),
+                ]),
+            );
         })
     });
 
@@ -17075,6 +17036,17 @@ mod tests {
         })
     }
 
+    fn write_located(
+        writer: &mut Writer,
+        record: AddressRecord,
+        at: [f64; 2],
+        context: Option<crate::pack::RecordContext>,
+    ) -> RecordId {
+        writer
+            .write(&located(record, at).into(), context)
+            .expect("address")
+    }
+
     fn located(mut record: AddressRecord, [lon, lat]: [f64; 2]) -> AddressRecord {
         record.geometry = point_geometry(lon, lat);
         record
@@ -18176,9 +18148,7 @@ mod tests {
         ] {
             let mut unit_record = address_record(id, "22", street, Some("Vancouver"), None);
             unit_record.address.unit = unit.map(str::to_owned);
-            writer
-                .write(&located(unit_record, [-123.12, 49.28]).into(), None)
-                .expect("address");
+            write_located(writer, unit_record, [-123.12, 49.28], None);
         }
     }
 
@@ -18326,12 +18296,7 @@ mod tests {
         ] {
             let mut address = address_record(id, number, "Bayview Avenue", None, Some("22310"));
             address.address.unit = unit.map(str::to_string);
-            writer
-                .write(
-                    &located(address, [-77.1502, lat]).into(),
-                    chain(&[(Locality, town)]),
-                )
-                .expect("address");
+            write_located(writer, address, [-77.1502, lat], chain(&[(Locality, town)]));
         }
         writer
             .write(
