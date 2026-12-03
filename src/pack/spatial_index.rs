@@ -128,7 +128,10 @@ impl TreeWriter {
                     file.write_all(&value.to_le_bytes())?;
                 }
             }
-            self.saved = Some(file.into_inner().map_err(|error| error.into_error())?);
+            self.saved = Some(
+                file.into_inner()
+                    .map_err(std::io::IntoInnerError::into_error)?,
+            );
         }
         let saved = self.saved.as_ref().expect("parents saved");
         Ok(TreeState {
@@ -144,7 +147,7 @@ impl TreeWriter {
         std::iter::once(self.leaves.get_ref().path())
             .chain(self.ids.as_ref().map(|ids| ids.get_ref().path()))
             .chain(self.saved.as_ref().map(ScratchFile::path))
-            .map(|path| path.to_path_buf())
+            .map(std::path::Path::to_path_buf)
             .collect()
     }
 

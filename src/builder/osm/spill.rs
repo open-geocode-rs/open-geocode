@@ -235,7 +235,11 @@ impl<'a> Fields<'a> {
         let owned = |value: Option<&str>| value.map(str::to_string);
         AddressComponents {
             block_number_len: self.block_number_len,
-            areas: self.areas.iter().map(|area| area.to_string()).collect(),
+            areas: self
+                .areas
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             number: self.number.to_string(),
             street: owned(self.street),
             place: owned(self.place),

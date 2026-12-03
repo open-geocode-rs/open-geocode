@@ -381,7 +381,7 @@ mod tests {
     fn wanted(countries: &[&str]) -> impl Fn(&[u8]) -> bool {
         let countries = countries
             .iter()
-            .map(|country| country.to_string())
+            .map(std::string::ToString::to_string)
             .collect::<Vec<_>>();
         move |country| super::super::country_wanted(&countries, country)
     }

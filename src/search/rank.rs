@@ -268,7 +268,10 @@ impl Ranker {
         let stored = Stored {
             version: RANKER_VERSION,
             pack: fingerprint(pack),
-            inputs: INPUT_NAMES.iter().map(|name| name.to_string()).collect(),
+            inputs: INPUT_NAMES
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             trees: self.trees.clone(),
         };
         let mut text = serde_json::to_vec(&stored)?;

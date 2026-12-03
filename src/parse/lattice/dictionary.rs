@@ -909,12 +909,12 @@ impl Builder {
     pub fn add(&mut self, names: RecordNames, context: Option<&RecordContext>) -> Result<()> {
         let tuple = context.map(|context| &context.admin_context);
         let country = tuple
-            .and_then(|tuple| tuple.country_record_id())
+            .and_then(crate::pack::context::AdminContextTuple::country_record_id)
             .and_then(|id| self.country_codes.get(&id).copied())
             .or(names.country);
         let regions = tuple
             .into_iter()
-            .flat_map(|tuple| tuple.entries())
+            .flat_map(crate::pack::context::AdminContextTuple::entries)
             .filter(|entry| {
                 entry
                     .tiers
@@ -1394,7 +1394,7 @@ fn street_types(ends: HashMap<String, u64>, names: u64) -> BTreeMap<String, Entr
     let threshold = ((names as f64 * STREET_TYPE_SHARE) as u64).max(MIN_STREET_TYPE_NAMES);
     let mut types = VOCABULARY.street_types.clone();
     for (word, count) in ends {
-        if count >= threshold && !word.chars().any(|character| character.is_numeric()) {
+        if count >= threshold && !word.chars().any(char::is_numeric) {
             types
                 .entry(word)
                 .or_insert(Entry {

@@ -1321,7 +1321,7 @@ mod tests {
             let record = Record::Place(
                 layer,
                 PlaceRecord {
-                    alt_names: alt.iter().map(|name| name.to_string()).collect(),
+                    alt_names: alt.iter().map(std::string::ToString::to_string).collect(),
                     name: name.to_string(),
                     place_type: "admin_level:8".to_string(),
                     geometry: point_geometry(at[0], at[1]),

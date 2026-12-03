@@ -2742,7 +2742,7 @@ mod tests {
             street_postcodes: Vec::new(),
             address: AddressComponents {
                 block_number_len: None,
-                areas: areas.iter().map(|area| area.to_string()).collect(),
+                areas: areas.iter().map(std::string::ToString::to_string).collect(),
                 number: "10-8".into(),
                 street: street.map(str::to_string),
                 place: None,

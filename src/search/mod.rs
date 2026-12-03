@@ -14245,7 +14245,7 @@ mod tests {
                     layer: None,
                     countries: countries
                         .iter()
-                        .map(|country| country.to_string())
+                        .map(std::string::ToString::to_string)
                         .collect(),
                     focus: None,
                     bbox,
@@ -14601,7 +14601,10 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 PlaceRecord {
-                    alt_names: alt_names.iter().map(|name| name.to_string()).collect(),
+                    alt_names: alt_names
+                        .iter()
+                        .map(std::string::ToString::to_string)
+                        .collect(),
                     name: name.to_string(),
                     place_type: "city".to_string(),
                     geometry: point_geometry(lon, lat),
@@ -15631,7 +15634,7 @@ mod tests {
             (10004, "Café Łódź", &[]),
         ] {
             let mut record = poi(object_id, name, cafe, [-127.34, 47.61]);
-            record.alt_names = other.iter().map(|name| name.to_string()).collect();
+            record.alt_names = other.iter().map(std::string::ToString::to_string).collect();
             writer.write(&record.into(), None).expect("poi");
         }
         let mut house = address_record(
@@ -17147,12 +17150,12 @@ mod tests {
         let words = |words: &[&str]| {
             words
                 .iter()
-                .map(|word| word.to_string())
+                .map(std::string::ToString::to_string)
                 .collect::<Vec<_>>()
         };
         let part = |label: Label, words: &[&str]| ContextPart {
             label,
-            words: words.iter().map(|word| word.to_string()).collect(),
+            words: words.iter().map(std::string::ToString::to_string).collect(),
             corrected: None,
             respelt: false,
             split: false,

@@ -350,7 +350,7 @@ fn tree_bytes(path: &Path) -> u64 {
         return 0;
     };
     entries
-        .filter_map(|entry| entry.ok())
+        .filter_map(std::result::Result::ok)
         .map(|entry| match entry.file_type() {
             Ok(kind) if kind.is_dir() => tree_bytes(&entry.path()),
             Ok(_) => entry.metadata().map_or(0, |metadata| metadata.len()),

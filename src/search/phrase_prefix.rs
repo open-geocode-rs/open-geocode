@@ -330,7 +330,7 @@ impl DocSet for PhrasePrefixScorer {
         let suffixes = self
             .suffixes
             .iter()
-            .map(|postings| postings.size_hint())
+            .map(tantivy::DocSet::size_hint)
             .fold(0u32, u32::saturating_add);
         self.head
             .iter()

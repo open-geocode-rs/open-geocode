@@ -222,7 +222,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let mut heads = lists
                 .iter_mut()
-                .map(|list| list.pop_front())
+                .map(std::collections::VecDeque::pop_front)
                 .collect::<Vec<_>>();
             let mut tree = LoserTree::new(sources, |left, right| beats(&heads, left, right));
             let mut out = Vec::new();

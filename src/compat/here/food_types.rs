@@ -268,7 +268,7 @@ mod tests {
         of_cuisine(
             &values
                 .iter()
-                .map(|value| value.to_string())
+                .map(std::string::ToString::to_string)
                 .collect::<Vec<_>>(),
         )
         .into_iter()

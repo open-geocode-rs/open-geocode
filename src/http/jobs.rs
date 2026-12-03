@@ -1332,7 +1332,11 @@ fn write_results<A: Answer>(
                 header.push_field(column.as_bytes());
             }
             writer.write_byte_record(&header)?;
-            sink.write(&writer.into_inner().map_err(|error| error.into_error())?)?;
+            sink.write(
+                &writer
+                    .into_inner()
+                    .map_err(csv::IntoInnerError::into_error)?,
+            )?;
             Some(BTreeMap::<usize, Vec<u8>>::new())
         }
         Format::Jsonl => None,
@@ -1464,7 +1468,7 @@ fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<V
     record.push_field(reason.as_bytes());
     let mut writer = WriterBuilder::new().flexible(true).from_writer(Vec::new());
     writer.write_byte_record(&record)?;
-    writer.into_inner().map_err(|error| error.into_error())
+    writer.into_inner().map_err(csv::IntoInnerError::into_error)
 }
 
 struct Sink {

@@ -121,7 +121,7 @@ pub(crate) async fn propagate(
 fn sanitize(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .chars()
-        .filter(|c| c.is_ascii_graphic())
+        .filter(char::is_ascii_graphic)
         .take(MAX_REQUEST_ID_LEN)
         .collect();
     if cleaned.is_empty() {

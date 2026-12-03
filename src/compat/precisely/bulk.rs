@@ -861,14 +861,16 @@ fn output_rows(line: ResultLine, product: Product) -> io::Result<Vec<u8>> {
             row(failure.status, &failure.message, blank)?;
         }
     }
-    writer.into_inner().map_err(|error| error.into_error())
+    writer.into_inner().map_err(csv::IntoInnerError::into_error)
 }
 
 fn convert(results: &Path, product: Product, chunks: &mpsc::Sender<Result<Bytes, io::Error>>) {
     let run = || -> io::Result<()> {
         let mut header = WriterBuilder::new().from_writer(Vec::new());
         header.write_record(product.columns())?;
-        let mut buffer = header.into_inner().map_err(|error| error.into_error())?;
+        let mut buffer = header
+            .into_inner()
+            .map_err(csv::IntoInnerError::into_error)?;
         let mut pending = BTreeMap::new();
         let mut next_row = 0;
         for line in BufReader::new(File::open(results)?).lines() {

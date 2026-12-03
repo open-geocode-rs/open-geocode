@@ -699,7 +699,7 @@ mod tests {
         let row = |cells: &[&str]| {
             cells
                 .iter()
-                .map(|cell| cell.to_string())
+                .map(std::string::ToString::to_string)
                 .collect::<Vec<_>>()
         };
         let codes = row(&["ADR_EGAID", "BDG_EGID"]);

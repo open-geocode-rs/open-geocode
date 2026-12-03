@@ -678,7 +678,11 @@ impl<T> IndexedSpoolFile<T> {
             for offset in &self.offsets {
                 offsets.write_all(&offset.to_le_bytes())?;
             }
-            self.saved = Some(offsets.into_inner().map_err(|error| error.into_error())?);
+            self.saved = Some(
+                offsets
+                    .into_inner()
+                    .map_err(std::io::IntoInnerError::into_error)?,
+            );
         }
         let saved = self.saved.as_ref().expect("offsets saved");
         Ok(IndexedState {

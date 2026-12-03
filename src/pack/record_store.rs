@@ -3618,7 +3618,10 @@ mod tests {
                 building: None,
                 access,
                 disputed: false,
-                street_postcodes: postcodes.iter().map(|code| code.to_string()).collect(),
+                street_postcodes: postcodes
+                    .iter()
+                    .map(std::string::ToString::to_string)
+                    .collect(),
                 address: AddressComponents {
                     block_number_len: None,
                     areas: Vec::new(),

@@ -62,7 +62,7 @@ impl Home {
         let path = self.extract_path(region);
         let bytes = fs::metadata(&path)
             .ok()
-            .filter(|meta| meta.is_file())?
+            .filter(std::fs::Metadata::is_file)?
             .len();
         Some(Extract { path, bytes })
     }
