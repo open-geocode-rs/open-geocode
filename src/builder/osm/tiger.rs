@@ -11,7 +11,7 @@ use serde::Deserialize;
 use shapefile::{Polyline, dbase};
 
 use crate::{
-    error::{Error, Result},
+    error::{Error, IoPathExt, Result},
     pack,
     record::Layer,
     search::road,
@@ -105,11 +105,7 @@ fn cached_archive<T>(
             let mut bytes = Vec::new();
             file.take(max_bytes + 1)
                 .read_to_end(&mut bytes)
-                .map_err(|source| Error::IoPath {
-                    path: path.clone(),
-                    action: "failed to read",
-                    source,
-                })?;
+                .at("failed to read", &path)?;
             if bytes.len() as u64 <= max_bytes
                 && let Ok(archive) = read(&bytes)
             {
@@ -118,11 +114,7 @@ fn cached_archive<T>(
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(source) => {
-            return Err(Error::IoPath {
-                path,
-                action: "failed to read",
-                source,
-            });
+            return Err(Error::io_path("failed to read", path, source));
         }
     }
     let agent: ureq::Agent = ureq::Agent::config_builder()

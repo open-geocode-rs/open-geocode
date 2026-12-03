@@ -1,4 +1,8 @@
-use std::{borrow::Cow, path::PathBuf};
+use std::{
+    borrow::Cow,
+    io,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -180,5 +184,49 @@ impl Error {
                 | Self::BadOptions(_)
                 | Self::MissingColumn { .. }
         )
+    }
+
+    pub(crate) fn io_path(action: &'static str, path: impl AsRef<Path>, source: io::Error) -> Self {
+        Self::IoPath {
+            action,
+            path: path.as_ref().to_path_buf(),
+            source,
+        }
+    }
+}
+
+pub(crate) trait IoPathExt<T> {
+    fn at(self, action: &'static str, path: impl AsRef<Path>) -> Result<T>;
+}
+
+impl<T> IoPathExt<T> for io::Result<T> {
+    fn at(self, action: &'static str, path: impl AsRef<Path>) -> Result<T> {
+        self.map_err(|source| Error::io_path(action, path, source))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_names_the_action_and_path_of_an_io_failure() {
+        let failed: io::Result<()> = Err(io::ErrorKind::NotFound.into());
+        let error = failed.at("failed to open", "/packs/monaco").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "failed to open /packs/monaco: entity not found"
+        );
+        let Error::IoPath {
+            action,
+            path,
+            source,
+        } = error
+        else {
+            panic!("expected IoPath, got {error:?}");
+        };
+        assert_eq!(action, "failed to open");
+        assert_eq!(path, Path::new("/packs/monaco"));
+        assert_eq!(source.kind(), io::ErrorKind::NotFound);
     }
 }

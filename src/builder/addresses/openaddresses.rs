@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::{
     builder::addresses::{AddressFile, AddressSource, Coverage, Picked},
-    error::{Error, Result},
+    error::{Error, IoPathExt, Result},
     licences::{self, Stated, Terms},
 };
 
@@ -94,7 +94,7 @@ impl OpenAddresses {
             return Ok(path);
         }
         let parent = path.parent().expect("cache files have a directory");
-        fs::create_dir_all(parent).map_err(|error| io_error("failed to create", parent, error))?;
+        fs::create_dir_all(parent).at("failed to create", parent)?;
         let url = format!("{API}/job/{}/output/source.geojson.gz", source.job);
         let partial = path.with_extension("gz.part");
         let mut waits = RETRY_WAITS.iter();
@@ -108,7 +108,7 @@ impl OpenAddresses {
                 },
             }
         }
-        fs::rename(&partial, &path).map_err(|error| io_error("failed to move", &partial, error))?;
+        fs::rename(&partial, &path).at("failed to move", &partial)?;
         Ok(path)
     }
 
@@ -130,18 +130,22 @@ impl OpenAddresses {
                 }
                 error => Attempt::Again(fetch_error(url, error)),
             })?;
-        let mut file = BufWriter::new(
-            File::create(partial)
-                .map_err(|error| Attempt::Final(io_error("failed to create", partial, error)))?,
-        );
+        let mut file =
+            BufWriter::new(File::create(partial).map_err(|error| {
+                Attempt::Final(Error::io_path("failed to create", partial, error))
+            })?);
         io::copy(&mut response.body_mut().as_reader(), &mut file)
             .map_err(|error| Attempt::Again(fetch_error(url, error)))?;
         file.into_inner()
             .map_err(|error| {
-                Attempt::Final(io_error("failed to write", partial, error.into_error()))
+                Attempt::Final(Error::io_path(
+                    "failed to write",
+                    partial,
+                    error.into_error(),
+                ))
             })?
             .sync_all()
-            .map_err(|error| Attempt::Final(io_error("failed to write", partial, error)))
+            .map_err(|error| Attempt::Final(Error::io_path("failed to write", partial, error)))
     }
 
     fn job_licence(&self, source: &Source) -> Result<Option<Stated>> {
@@ -226,10 +230,10 @@ fn store_job(path: &Path, text: &str) -> Result<Job> {
     let job: Job = serde_json::from_str(text)
         .map_err(|error| Error::BadInput(format!("not an OpenAddresses job: {error}")))?;
     let parent = path.parent().expect("cache files have a directory");
-    fs::create_dir_all(parent).map_err(|error| io_error("failed to create", parent, error))?;
+    fs::create_dir_all(parent).at("failed to create", parent)?;
     let partial = path.with_extension("json.part");
-    fs::write(&partial, text).map_err(|error| io_error("failed to write", &partial, error))?;
-    fs::rename(&partial, path).map_err(|error| io_error("failed to write", path, error))?;
+    fs::write(&partial, text).at("failed to write", &partial)?;
+    fs::rename(&partial, path).at("failed to write", path)?;
     Ok(job)
 }
 
@@ -325,8 +329,7 @@ impl Collection {
     }
 
     fn listed(&self) -> Result<Vec<(Source, String, Option<Stated>)>> {
-        let file = File::open(&self.path)
-            .map_err(|error| io_error("failed to open", &self.path, error))?;
+        let file = File::open(&self.path).at("failed to open", &self.path)?;
         let bad = |detail: String| Error::BadInput(format!("{}: {detail}", self.path.display()));
         let mut archive = zip::ZipArchive::new(io::BufReader::new(file))
             .map_err(|error| bad(format!("not a readable zip archive: {error}")))?;
@@ -478,14 +481,6 @@ fn fetch_error(url: &str, error: impl std::fmt::Display) -> Error {
     Error::Fetch {
         url: url.to_string(),
         message: error.to_string(),
-    }
-}
-
-fn io_error(action: &'static str, path: &Path, source: io::Error) -> Error {
-    Error::IoPath {
-        action,
-        path: path.to_path_buf(),
-        source,
     }
 }
 

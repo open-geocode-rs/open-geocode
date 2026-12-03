@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-use crate::error::{Error, Result};
+use crate::error::{Error, IoPathExt, Result};
 use osmpbf::{Blob, BlobDecode, BlobReader, ByteOffset, PrimitiveBlock};
 use rayon::prelude::*;
 
@@ -38,11 +38,7 @@ where
         None => input_bytes(input)?,
     };
     progress.start(stage, Some(total))?;
-    let file = File::open(input).map_err(|source| Error::IoPath {
-        action: "failed to open",
-        path: input.to_path_buf(),
-        source,
-    })?;
+    let file = File::open(input).at("failed to open", input)?;
     let read_bytes = Arc::new(AtomicU64::new(0));
     let reader = Buffered {
         inner: BufReader::with_capacity(
@@ -125,11 +121,7 @@ where
 }
 
 pub fn replication_timestamp(input: &Path) -> Result<Option<i64>> {
-    let file = File::open(input).map_err(|source| Error::IoPath {
-        action: "failed to open",
-        path: input.to_path_buf(),
-        source,
-    })?;
+    let file = File::open(input).at("failed to open", input)?;
     let mut blobs = BlobReader::new(BufReader::new(file));
     let Some(blob) = blobs.next() else {
         return Ok(None);
@@ -142,11 +134,7 @@ pub fn replication_timestamp(input: &Path) -> Result<Option<i64>> {
 }
 
 pub(crate) fn header_bbox(input: &Path) -> Result<Option<[f64; 4]>> {
-    let file = File::open(input).map_err(|source| Error::IoPath {
-        action: "failed to open",
-        path: input.to_path_buf(),
-        source,
-    })?;
+    let file = File::open(input).at("failed to open", input)?;
     let mut blobs = BlobReader::new(BufReader::new(file));
     let Some(blob) = blobs.next() else {
         return Ok(None);

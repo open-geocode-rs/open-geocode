@@ -32,10 +32,15 @@ jobs:
 
       - name: Check comments
         run: |
-          python3 -m venv "$RUNNER_TEMP/comment-lint"
-          "$RUNNER_TEMP/comment-lint/bin/pip" install --quiet tree-sitter==0.25.2 tree-sitter-rust==0.24.2
-          "$RUNNER_TEMP/comment-lint/bin/python" -I -m unittest discover -s scripts -p 'test_comment_lint.py'
-          "$RUNNER_TEMP/comment-lint/bin/python" -I scripts/comment_lint.py
+          python3 -m venv "$RUNNER_TEMP/tree-sitter"
+          "$RUNNER_TEMP/tree-sitter/bin/pip" install --quiet tree-sitter==0.25.2 tree-sitter-rust==0.24.2
+          "$RUNNER_TEMP/tree-sitter/bin/python" -I -m unittest discover -s scripts -p 'test_comment_lint.py'
+          "$RUNNER_TEMP/tree-sitter/bin/python" -I scripts/comment_lint.py
+
+      - name: Check errors are built by their helpers
+        run: |
+          "$RUNNER_TEMP/tree-sitter/bin/python" -I -m unittest discover -s scripts -p 'test_construct_lint.py'
+          "$RUNNER_TEMP/tree-sitter/bin/python" -I scripts/construct_lint.py
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
