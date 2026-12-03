@@ -914,8 +914,13 @@ pub(crate) fn postal_lines(
 mod tests {
     use std::sync::LazyLock;
 
+    use axum::body::Body;
+
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::{
+        http::test_reply::{get, get_json, send},
+        test_support::TempDir,
+    };
 
     static STATED_NAMES: LazyLock<TempDir> = LazyLock::new(|| {
         let dir = TempDir::new("compat-stated-names");
@@ -1044,35 +1049,24 @@ mod tests {
     #[tokio::test]
     async fn a_country_named_in_several_languages_takes_the_places_own() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = STATED_NAMES.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let get = |uri: &str| {
-            let router = router.clone();
-            let request = axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request");
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
         let q = "q=67%20Route%20de%20la%20T%C3%A9l%C3%A9cabine";
-        let here = get(&format!("/compat/here/v1/geocode?{q}")).await;
+        let here = get_json(&router, &format!("/compat/here/v1/geocode?{q}")).await;
         assert_eq!(
             here["items"][0]["address"]["countryName"], "Suisse",
             "{here}"
         );
-        let mapbox = get(&format!("/compat/mapbox/search/geocode/v6/forward?{q}")).await;
+        let mapbox = get_json(
+            &router,
+            &format!("/compat/mapbox/search/geocode/v6/forward?{q}"),
+        )
+        .await;
         assert_eq!(
             mapbox["features"][0]["properties"]["context"]["country"]["name"], "Suisse",
             "{mapbox}"
         );
-        let german = get(&format!("/compat/here/v1/geocode?{q}&lang=de")).await;
+        let german = get_json(&router, &format!("/compat/here/v1/geocode?{q}&lang=de")).await;
         assert_eq!(
             german["items"][0]["address"]["countryName"], "Schweiz",
             "{german}"
@@ -1082,23 +1076,9 @@ mod tests {
     #[tokio::test]
     async fn a_local_name_is_in_the_language_its_place_speaks() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = STATED_NAMES.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let get = |uri: String| {
-            let router = router.clone();
-            let request = axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request");
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
+        let get = |uri: String| get_json(&router, uri);
         let q = "addressQuery=1%20Marienplatz";
         let languages = |answer: &Value| {
             let result = &answer["results"][0];
@@ -1363,26 +1343,13 @@ mod tests {
     #[tokio::test]
     async fn a_default_language_picks_among_alike_names_and_a_plate_code_is_the_county_code() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = DEFAULTS.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let get = |uri: &str| {
-            let router = router.clone();
-            let request = axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request");
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
-        let google =
-            get("/compat/google/v4/geocode/address?addressQuery=1600%20Amphitheatre%20Parkway")
-                .await;
+        let google = get_json(
+            &router,
+            "/compat/google/v4/geocode/address?addressQuery=1600%20Amphitheatre%20Parkway",
+        )
+        .await;
         let route = google["results"][0]["addressComponents"]
             .as_array()
             .expect("components")
@@ -1391,9 +1358,13 @@ mod tests {
             .cloned()
             .expect("a route");
         assert_eq!(route["languageCode"], "en", "{google}");
-        let here = get("/compat/here/v1/geocode?q=1600%20Amphitheatre%20Parkway").await;
+        let here = get_json(
+            &router,
+            "/compat/here/v1/geocode?q=1600%20Amphitheatre%20Parkway",
+        )
+        .await;
         assert_eq!(here["items"][0]["address"]["countyCode"], "SIM", "{here}");
-        let paris = get("/compat/here/v1/geocode?q=5%20Rue%20Daunou").await;
+        let paris = get_json(&router, "/compat/here/v1/geocode?q=5%20Rue%20Daunou").await;
         assert_eq!(paris["items"][0]["address"]["county"], "Paris", "{paris}");
         assert_eq!(
             paris["items"][0]["address"].get("countyCode"),
@@ -1405,25 +1376,10 @@ mod tests {
     #[tokio::test]
     async fn a_building_is_the_premise_and_a_door_is_a_door() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = DEFAULTS.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let call = |request: axum::http::Request<Body>| {
-            let router = router.clone();
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
-        let get = |uri: &str| {
-            axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request")
-        };
+        let router = &router;
+        let call = |request| async move { send(router, request).await.json() };
         let google = call(get(
             "/compat/google/v4/geocode/address?addressQuery=1600%20Amphitheatre%20Parkway",
         ))
@@ -1471,21 +1427,12 @@ mod tests {
     #[tokio::test]
     async fn the_narrowest_of_nested_areas_answers_and_unrelated_ones_stay() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = DEFAULTS.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
         let titles = |q: &str| {
-            let router = router.clone();
-            let request = axum::http::Request::get(format!("/compat/here/v1/geocode?q={q}"))
-                .body(Body::empty())
-                .expect("request");
+            let answer = get_json(&router, format!("/compat/here/v1/geocode?q={q}"));
             async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                let body = serde_json::from_slice::<Value>(&bytes).expect("json");
+                let body = answer.await;
                 let mut titles = body["items"]
                     .as_array()
                     .expect("items")
@@ -1503,27 +1450,11 @@ mod tests {
     #[tokio::test]
     async fn every_vendor_names_a_stated_town_in_the_language_asked() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = STATED_NAMES.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let call = |request: axum::http::Request<Body>| {
-            let router = router.clone();
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
-        let get = |uri: String| {
-            call(
-                axum::http::Request::get(uri)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-        };
+        let router = &router;
+        let call = |request| async move { send(router, request).await.json() };
+        let get = |uri: String| get_json(router, uri);
         for (lang, town, country) in [
             ("fr", "Vienne", "Autriche"),
             ("ru", "Вена", "Австрия"),

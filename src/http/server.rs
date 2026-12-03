@@ -2013,6 +2013,7 @@ pub(crate) mod router_tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::http::test_reply::{Reply, send};
     use crate::pack::Writer;
     use crate::record::{
         AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
@@ -2163,47 +2164,6 @@ pub(crate) mod router_tests {
             .unwrap()
     }
 
-    struct Reply {
-        status: StatusCode,
-        headers: axum::http::HeaderMap,
-        body: Vec<u8>,
-    }
-
-    impl Reply {
-        fn content_type(&self) -> &str {
-            self.headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-        }
-
-        fn json(&self) -> serde_json::Value {
-            serde_json::from_slice(&self.body).expect("response body is JSON")
-        }
-
-        fn request_id(&self) -> Option<String> {
-            self.headers
-                .get("x-request-id")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string)
-        }
-    }
-
-    async fn send(router: Router, request: Request<Body>) -> Reply {
-        let response = router.oneshot(request).await.expect("router response");
-        let status = response.status();
-        let headers = response.headers().clone();
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("read body")
-            .to_vec();
-        Reply {
-            status,
-            headers,
-            body,
-        }
-    }
-
     fn write_named_pois(writer: &mut Writer) {
         use crate::record::{PoiRecord, Prominence};
         for (id, name, alias, category, street, town, lon, importance) in [
@@ -2309,11 +2269,7 @@ pub(crate) mod router_tests {
                     ("limit", "5"),
                 ])
                 .expect("query");
-                let reply = send(
-                    router.clone(),
-                    request("GET", &format!("/{route}?{params}")),
-                )
-                .await;
+                let reply = send(&router, request("GET", &format!("/{route}?{params}"))).await;
                 assert_eq!(reply.status, StatusCode::OK, "{route}: {query}");
                 assert_eq!(
                     reply.json()["features"][0]["properties"]["id"],
@@ -2337,13 +2293,11 @@ pub(crate) mod router_tests {
             Some(&no_basemap),
         );
         assert_eq!(
-            send(router.clone(), request("GET", "/healthz"))
-                .await
-                .status,
+            send(&router, request("GET", "/healthz")).await.status,
             StatusCode::OK
         );
         assert_eq!(
-            send(router, request("GET", "/readyz")).await.status,
+            send(&router, request("GET", "/readyz")).await.status,
             StatusCode::OK
         );
 
@@ -2351,7 +2305,7 @@ pub(crate) mod router_tests {
         not_ready.ready.store(false, Ordering::Release);
         let not_ready = build_router(not_ready, Some(&demo), Some(&no_basemap));
         assert_eq!(
-            send(not_ready, request("GET", "/readyz")).await.status,
+            send(&not_ready, request("GET", "/readyz")).await.status,
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
@@ -2363,7 +2317,7 @@ pub(crate) mod router_tests {
         let manifest = reader.manifest();
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
 
-        let reply = send(router.clone(), request("GET", "/version")).await;
+        let reply = send(&router, request("GET", "/version")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.content_type(), "application/json");
         assert_eq!(
@@ -2385,7 +2339,7 @@ pub(crate) mod router_tests {
         }
 
         assert_eq!(
-            send(router, request("HEAD", "/version")).await.status,
+            send(&router, request("HEAD", "/version")).await.status,
             StatusCode::METHOD_NOT_ALLOWED
         );
     }
@@ -2395,7 +2349,7 @@ pub(crate) mod router_tests {
         let jobs = TempDir::new("reverse-radius");
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
         let at = "/reverse?lon=-79.0&lat=43.0006";
-        let reply = send(router.clone(), request("GET", at)).await;
+        let reply = send(&router, request("GET", at)).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(
             reply.json()["features"],
@@ -2404,18 +2358,14 @@ pub(crate) mod router_tests {
             reply.json()
         );
 
-        let reply = send(router.clone(), request("GET", &format!("{at}&radius=100"))).await;
+        let reply = send(&router, request("GET", &format!("{at}&radius=100"))).await;
         let house = &reply.json()["features"][0]["properties"];
         assert_eq!(house["name"], "10 King Street", "{}", reply.json());
         let distance = house["distance_m"].as_f64().expect("distance");
         assert!((66.0..68.0).contains(&distance), "{distance}");
 
         for radius in ["0", "-5", "1001", "NaN"] {
-            let reply = send(
-                router.clone(),
-                request("GET", &format!("{at}&radius={radius}")),
-            )
-            .await;
+            let reply = send(&router, request("GET", &format!("{at}&radius={radius}"))).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST, "radius {radius}");
             assert_eq!(reply.json()["invalid_params"][0]["name"], "radius");
         }
@@ -2441,15 +2391,15 @@ pub(crate) mod router_tests {
             header::RANGE,
             header::HeaderValue::from_static("bytes=0-511999"),
         );
-        let reply = send(router.clone(), req).await;
+        let reply = send(&router, req).await;
         assert_eq!(reply.status, StatusCode::PARTIAL_CONTENT);
         assert_eq!(reply.body.len(), 512_000);
 
-        let reply = send(router.clone(), request("GET", "/basemap.pmtiles")).await;
+        let reply = send(&router, request("GET", "/basemap.pmtiles")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body.len(), 600_000);
 
-        let reply = send(router, request("HEAD", "/basemap.pmtiles")).await;
+        let reply = send(&router, request("HEAD", "/basemap.pmtiles")).await;
         assert_eq!(reply.status, StatusCode::OK);
     }
 
@@ -2492,11 +2442,11 @@ pub(crate) mod router_tests {
         tagged
             .headers_mut()
             .insert("cf-ray", header::HeaderValue::from_static("ray-500"));
-        let reply = send(failing_router(&log), tagged).await;
+        let reply = send(&failing_router(&log), tagged).await;
 
         assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(reply.content_type(), "application/problem+json");
-        assert_eq!(reply.request_id().as_deref(), Some("ray-500"));
+        assert_eq!(reply.header("x-request-id"), Some("ray-500"));
         let body = reply.json();
         assert_eq!(body["error_code"], "internal_error");
         assert_eq!(body["request_id"], "ray-500");
@@ -2521,7 +2471,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn panic_in_blocking_work_is_logged_with_its_message() {
         let log = ErrorLog::capture();
-        let reply = send(failing_router(&log), request("GET", "/panic")).await;
+        let reply = send(&failing_router(&log), request("GET", "/panic")).await;
 
         assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!reply.json().to_string().contains("out of range"));
@@ -2533,7 +2483,7 @@ pub(crate) mod router_tests {
         );
         assert_eq!(
             lines[0]["request_id"].as_str(),
-            reply.request_id().as_deref()
+            reply.header("x-request-id")
         );
     }
 
@@ -2606,15 +2556,15 @@ pub(crate) mod router_tests {
             ),
             ("GET", "/geocode?q=King%20Street", StatusCode::OK, ""),
         ] {
-            let reply = send(router.clone(), request(method, uri)).await;
+            let reply = send(&router, request(method, uri)).await;
             assert_eq!(reply.status, status, "{method} {uri}");
-            assert!(reply.request_id().is_some(), "{method} {uri}");
+            assert!(reply.header("x-request-id").is_some(), "{method} {uri}");
             if status != StatusCode::OK {
                 assert_eq!(reply.content_type(), "application/problem+json");
                 assert_eq!(reply.json()["error_code"], error_code, "{method} {uri}");
                 assert_eq!(
                     reply.json()["request_id"].as_str(),
-                    reply.request_id().as_deref()
+                    reply.header("x-request-id")
                 );
             }
         }
@@ -2628,13 +2578,6 @@ pub(crate) mod router_tests {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.into()))
             .unwrap()
-    }
-
-    fn header_value<'a>(reply: &'a Reply, name: &str) -> Option<&'a str> {
-        reply
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
     }
 
     fn upload(uri: &str, content_type: &str, body: &str) -> Request<Body> {
@@ -2729,7 +2672,7 @@ pub(crate) mod router_tests {
             ("/autocomplete?q=Bramble", &bare),
             ("/reverse?lon=-79.1&lat=44.0&layer=poi", &bare),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             assert_eq!(&details(&reply.json()), expected, "{uri}");
         }
@@ -2747,7 +2690,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
+                let reply = send(&router, batch_request(method, route, body)).await;
                 assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
                 let results = reply.json()["results"].clone();
                 for (item, expected) in [&stating, &stating, &bare].into_iter().enumerate() {
@@ -2763,7 +2706,7 @@ pub(crate) mod router_tests {
         let rows = "{\"lon\": -79.0, \"lat\": 44.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.1, \"lat\": 44.0, \"layer\": \"poi\"}\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=reverse", "application/jsonl", rows),
         )
         .await;
@@ -2978,7 +2921,7 @@ pub(crate) mod router_tests {
         writer.finish().expect("finish");
         let router = build_router(state_for(&pack, true), None, None);
 
-        let found = send(router, request("GET", "/autocomplete?q=London"))
+        let found = send(&router, request("GET", "/autocomplete?q=London"))
             .await
             .json();
         let labels = found["features"]
@@ -3066,7 +3009,7 @@ pub(crate) mod router_tests {
         writer.finish().expect("finish");
         let router = build_router(state_for(&pack, true), None, None);
 
-        let found = send(router, request("GET", "/autocomplete?q=Rivertown"))
+        let found = send(&router, request("GET", "/autocomplete?q=Rivertown"))
             .await
             .json();
         let mut labels = found["features"]
@@ -3128,7 +3071,7 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.1&lat=45.0&layer=poi", &cafe),
             ("/reverse?lon=-79.3&lat=45.3", &house),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             assert_eq!(&boxed(&reply.json()), expected, "{uri}");
         }
@@ -3152,7 +3095,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
+                let reply = send(&router, batch_request(method, route, body)).await;
                 assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
                 let results = reply.json()["results"].clone();
                 for (item, expected) in expected.into_iter().enumerate() {
@@ -3167,7 +3110,7 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.2, \"lat\": 45.1}\n{\"lon\": -79.3, \"lat\": 45.3}\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=reverse", "application/jsonl", rows),
         )
         .await;
@@ -3183,7 +3126,7 @@ pub(crate) mod router_tests {
         assert_eq!(boxed(&lines[1]["response"]), house);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload(
                 "/jobs?endpoint=geocode",
                 "text/csv",
@@ -3352,7 +3295,7 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.1&lat=47.0", &queen),
             ("/reverse?lon=-79.2&lat=47.0&layer=poi", &cafe),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             assert_eq!(&zoned(&reply.json()), expected, "{uri}");
         }
@@ -3376,7 +3319,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
+                let reply = send(&router, batch_request(method, route, body)).await;
                 assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
                 let results = reply.json()["results"].clone();
                 for (item, expected) in expected.into_iter().enumerate() {
@@ -3392,7 +3335,7 @@ pub(crate) mod router_tests {
         let rows = "{\"lon\": -79.1, \"lat\": 47.0}\n\
                     {\"lon\": -79.2, \"lat\": 47.0, \"layer\": \"poi\"}\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=reverse", "application/jsonl", rows),
         )
         .await;
@@ -3408,7 +3351,7 @@ pub(crate) mod router_tests {
         assert_eq!(zoned(&lines[1]["response"]), cafe);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload(
                 "/jobs?endpoint=geocode",
                 "text/csv",
@@ -3429,7 +3372,7 @@ pub(crate) mod router_tests {
             "/reverse?lon=-79.0&lat=43.0",
             "/autocomplete?q=10%20King%20St",
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(zoned(&reply.json()), without("osm:node:1"), "{uri}");
         }
     }
@@ -3442,7 +3385,7 @@ pub(crate) mod router_tests {
         let here = |uri: &'static str| {
             let router = router.clone();
             async move {
-                let reply = send(router, request("GET", uri)).await;
+                let reply = send(&router, request("GET", uri)).await;
                 assert_eq!(reply.status, StatusCode::OK, "{uri}");
                 let body = reply.json();
                 body["items"][0]["timeZone"].clone()
@@ -3473,7 +3416,7 @@ pub(crate) mod router_tests {
             )
             .body(Body::from(r#"{"textQuery": "10 Maple Street"}"#))
             .unwrap();
-        let reply = send(router.clone(), google).await;
+        let reply = send(&router, google).await;
         assert_eq!(reply.status, StatusCode::OK);
         let place = reply.json()["places"][0].clone();
         assert_eq!(
@@ -3597,7 +3540,7 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.2&lat=49.0&layer=poi", &hall),
             ("/reverse?lon=-79.3&lat=49.0&layer=poi", &cafe),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             assert_eq!(&entered(&reply.json()), expected, "{uri}");
         }
@@ -3621,7 +3564,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
+                let reply = send(&router, batch_request(method, route, body)).await;
                 assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
                 let results = reply.json()["results"].clone();
                 for (item, expected) in expected.into_iter().enumerate() {
@@ -3637,7 +3580,7 @@ pub(crate) mod router_tests {
         let rows = "{\"lon\": -79.2, \"lat\": 49.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.1, \"lat\": 49.0}\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=reverse", "application/jsonl", rows),
         )
         .await;
@@ -3653,7 +3596,7 @@ pub(crate) mod router_tests {
         assert_eq!(entered(&lines[1]["response"]), queen);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload(
                 "/jobs?endpoint=geocode",
                 "text/csv",
@@ -4017,7 +3960,7 @@ pub(crate) mod router_tests {
                 format!("{route}{lang}"),
                 format!("/reverse?lon={lon}&lat=10.0{lang}"),
             ] {
-                let reply = send(router.clone(), request("GET", &uri)).await;
+                let reply = send(&router, request("GET", &uri)).await;
                 assert_eq!(reply.status, StatusCode::OK, "{uri}");
                 assert_eq!(named(&reply.json()), expected, "{uri}");
             }
@@ -4258,15 +4201,11 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.4&lat=51.0&layer=poi", &cafe),
             ("/reverse?lon=-79.5&lat=51.0&layer=poi", &hall),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             assert_eq!(&lined(&reply.json()), expected, "{uri}");
         }
-        let reply = send(
-            router.clone(),
-            request("GET", "/reverse?lon=-79.0&lat=51.0"),
-        )
-        .await;
+        let reply = send(&router, request("GET", "/reverse?lon=-79.0&lat=51.0")).await;
         let areas = reply.json()["features"]
             .as_array()
             .expect("features")
@@ -4306,7 +4245,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
+                let reply = send(&router, batch_request(method, route, body)).await;
                 assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
                 let results = reply.json()["results"].clone();
                 for (item, expected) in expected.into_iter().enumerate() {
@@ -4322,7 +4261,7 @@ pub(crate) mod router_tests {
         let rows = "{\"lon\": -79.4, \"lat\": 51.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.3, \"lat\": 51.0}\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=reverse", "application/jsonl", rows),
         )
         .await;
@@ -4338,7 +4277,7 @@ pub(crate) mod router_tests {
         assert_eq!(lined(&lines[1]["response"]), lone);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload(
                 "/jobs?endpoint=geocode",
                 "text/csv",
@@ -4472,7 +4411,7 @@ pub(crate) mod router_tests {
                 .collect::<Vec<_>>()
         };
         let reply = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/reverse?lon=-79.00005&lat=43.0&layer=address&limit=5",
@@ -4484,7 +4423,7 @@ pub(crate) mod router_tests {
         assert_eq!(nearest.len(), 3, "{nearest:?}");
         assert_eq!(nearest[2], "osm:node:803", "nearest first");
         let reply = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/reverse?lon=-79.00005&lat=43.0&layer=address&limit=2",
@@ -4493,13 +4432,13 @@ pub(crate) mod router_tests {
         .await;
         assert_eq!(ids(&reply.json()).len(), 2);
         let reply = send(
-            router.clone(),
+            &router,
             request("GET", "/reverse?lon=-79.00005&lat=43.0&layer=address"),
         )
         .await;
         assert_eq!(ids(&reply.json()).len(), 1);
         let reply = send(
-            router,
+            &router,
             request("GET", "/reverse?lon=-79.0&lat=43.0&limit=2"),
         )
         .await;
@@ -4559,7 +4498,7 @@ pub(crate) mod router_tests {
                 .collect::<Vec<_>>()
         };
         let reply = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/reverse?lon=-79.00005&lat=59.0&layer=street&limit=5",
@@ -4568,7 +4507,7 @@ pub(crate) mod router_tests {
         .await;
         assert_eq!(ids(reply.json()), ["osm:way:901", "osm:way:902"]);
         let reply = send(
-            router,
+            &router,
             request("GET", "/reverse?lon=-79.00005&lat=59.0&layer=street"),
         )
         .await;
@@ -4659,7 +4598,7 @@ pub(crate) mod router_tests {
         ] {
             let query = serde_urlencoded::to_string([("q", query)]).expect("encode query");
             let uri = format!("/geocode?{query}&layer=address&limit=1{bbox}");
-            let reply = send(router.clone(), request("GET", &uri)).await;
+            let reply = send(&router, request("GET", &uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             let body = reply.json();
             let features = body["features"].as_array().expect("features");
@@ -4759,12 +4698,12 @@ pub(crate) mod router_tests {
             ("/places?ids=osm:node:605", &cafe),
             ("/autocomplete?q=10%20King%20St", &without("osm:node:601")),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             assert_eq!(&matched(&reply.json()), expected, "{uri}");
         }
         let reply = send(
-            router.clone(),
+            &router,
             request("GET", "/geocode?q=99%20Nowhere%20Road,%20Toronto"),
         )
         .await;
@@ -4778,7 +4717,7 @@ pub(crate) mod router_tests {
                         "postcode": "M5H 1A1"},
                        {"q": "99 Nowhere Road, Toronto"}, {"q": "Toronto"}]"#;
         for method in ["POST", "QUERY"] {
-            let reply = send(router.clone(), batch_request(method, "/geocode", body)).await;
+            let reply = send(&router, batch_request(method, "/geocode", body)).await;
             assert_eq!(reply.status, StatusCode::OK, "{method}");
             let results = reply.json()["results"].clone();
             for (item, expected) in [&in_town, &by_fields, &town_for_it, &town]
@@ -4793,7 +4732,7 @@ pub(crate) mod router_tests {
             }
         }
         let reply = send(
-            router.clone(),
+            &router,
             batch_request("POST", "/places", r#"[{"q": "Lantern Cafe, Toronto"}]"#),
         )
         .await;
@@ -4803,7 +4742,7 @@ pub(crate) mod router_tests {
         let rows = "{\"q\": \"10 Knig Street West\"}\n\
                     {\"address\": \"10 King Street West\", \"region\": \"Ontario\"}\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=geocode", "application/jsonl", rows),
         )
         .await;
@@ -4875,7 +4814,7 @@ pub(crate) mod router_tests {
                 (serde_json::json!("Lantern Cafe, Toronto"), None),
             ),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(reply.status, StatusCode::OK, "{uri}");
             assert_eq!(highlights(&reply.json()), expected, "{uri}");
         }
@@ -4892,7 +4831,7 @@ pub(crate) mod router_tests {
                     c,10 King Street,,V6B 1A1\n\
                     d,10 King Street,,M5V 1A1\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload(
                 "/jobs?address=street&locality=town&postcode=zip",
                 "text/csv",
@@ -4902,9 +4841,7 @@ pub(crate) mod router_tests {
         .await;
         assert_eq!(reply.status, StatusCode::CREATED);
         assert_eq!(reply.content_type(), "text/csv");
-        let location = header_value(&reply, "location")
-            .expect("location")
-            .to_string();
+        let location = reply.header("location").expect("location").to_string();
 
         let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 4);
@@ -4915,7 +4852,7 @@ pub(crate) mod router_tests {
             ["a", "b", "c", "d"]
         );
         let get = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/geocode?address=10%20King%20Street&postcode=M5V%201A1",
@@ -4934,7 +4871,7 @@ pub(crate) mod router_tests {
         assert_eq!(rows[2]["geocode_status"], "unresolved");
         assert_eq!(rows[3]["geocode_lon"], rows[0]["geocode_lon"]);
 
-        let status = send(router.clone(), request("GET", &location)).await.json();
+        let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "completed");
         assert_eq!(status["endpoint"], "geocode");
         assert_eq!(
@@ -4942,11 +4879,7 @@ pub(crate) mod router_tests {
             serde_json::json!({"total": 4, "succeeded": 3, "failed": 1})
         );
         assert!(status["expires_at"].is_u64());
-        let again = send(
-            router.clone(),
-            request("GET", &format!("{location}/results")),
-        )
-        .await;
+        let again = send(&router, request("GET", &format!("{location}/results"))).await;
         assert_eq!(again.body, reply.body);
     }
 
@@ -4960,7 +4893,7 @@ pub(crate) mod router_tests {
                     {\"lon\": 999, \"lat\": 0}\n\
                     not json\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=reverse", "application/jsonl", body),
         )
         .await;
@@ -4974,7 +4907,7 @@ pub(crate) mod router_tests {
         lines.sort_by_key(|line| line["row"].as_u64());
         assert_eq!(lines.len(), 3);
 
-        let get = send(router.clone(), request("GET", "/reverse?lon=-79&lat=43"))
+        let get = send(&router, request("GET", "/reverse?lon=-79&lat=43"))
             .await
             .json();
         assert_eq!(lines[0]["id"], "p");
@@ -4994,27 +4927,23 @@ pub(crate) mod router_tests {
         request_
             .headers_mut()
             .insert("prefer", header::HeaderValue::from_static("respond-async"));
-        let reply = send(router.clone(), request_).await;
+        let reply = send(&router, request_).await;
         assert_eq!(reply.status, StatusCode::ACCEPTED);
         let id = reply.json()["id"].as_str().expect("id").to_string();
         assert_eq!(
-            header_value(&reply, "location"),
+            reply.header("location"),
             Some(format!("/jobs/{id}").as_str())
         );
 
-        let results = send(
-            router.clone(),
-            request("GET", &format!("/jobs/{id}/results")),
-        )
-        .await;
+        let results = send(&router, request("GET", &format!("/jobs/{id}/results"))).await;
         let rows = csv_rows(&results.body);
         assert_eq!(rows[0]["geocode_status"], "resolved");
-        let status = send(router.clone(), request("GET", &format!("/jobs/{id}"))).await;
+        let status = send(&router, request("GET", &format!("/jobs/{id}"))).await;
         assert_eq!(status.json()["status"], "completed");
 
-        let deleted = send(router.clone(), request("DELETE", &format!("/jobs/{id}"))).await;
+        let deleted = send(&router, request("DELETE", &format!("/jobs/{id}"))).await;
         assert_eq!(deleted.status, StatusCode::NO_CONTENT);
-        let gone = send(router.clone(), request("GET", &format!("/jobs/{id}"))).await;
+        let gone = send(&router, request("GET", &format!("/jobs/{id}"))).await;
         assert_eq!(gone.status, StatusCode::NOT_FOUND);
     }
 
@@ -5024,14 +4953,10 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
         let code = |reply: &Reply| reply.json()["error_code"].as_str().map(str::to_string);
 
-        let reply = send(router.clone(), upload("/jobs", "application/json", "[]")).await;
+        let reply = send(&router, upload("/jobs", "application/json", "[]")).await;
         assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
-        let reply = send(
-            router.clone(),
-            upload("/jobs", "text/csv", "foo,bar\n1,2\n"),
-        )
-        .await;
+        let reply = send(&router, upload("/jobs", "text/csv", "foo,bar\n1,2\n")).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
         assert!(
             reply.json()["detail"]
@@ -5041,18 +4966,18 @@ pub(crate) mod router_tests {
         );
 
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?address=street", "text/csv", "foo,bar\n1,2\n"),
         )
         .await;
         assert_eq!(code(&reply).as_deref(), Some("malformed_parameter"));
         assert_eq!(reply.json()["invalid_params"][0]["name"], "street");
 
-        let reply = send(router.clone(), upload("/jobs", "application/jsonl", "{}\n")).await;
+        let reply = send(&router, upload("/jobs", "application/jsonl", "{}\n")).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=search", "application/jsonl", "{}\n"),
         )
         .await;
@@ -5064,7 +4989,7 @@ pub(crate) mod router_tests {
             ("POST", "/jobs/nope/cancel"),
             ("DELETE", "/jobs/nope"),
         ] {
-            let reply = send(router.clone(), request(method, uri)).await;
+            let reply = send(&router, request(method, uri)).await;
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method} {uri}");
         }
         for (method, uri, allow) in [
@@ -5072,13 +4997,13 @@ pub(crate) mod router_tests {
             ("PUT", "/jobs/nope", "DELETE, GET"),
             ("POST", "/jobs/nope/results", "GET"),
         ] {
-            let reply = send(router.clone(), request(method, uri)).await;
+            let reply = send(&router, request(method, uri)).await;
             assert_eq!(
                 reply.status,
                 StatusCode::METHOD_NOT_ALLOWED,
                 "{method} {uri}"
             );
-            assert_eq!(header_value(&reply, "allow"), Some(allow));
+            assert_eq!(reply.header("allow"), Some(allow));
         }
     }
 
@@ -5087,13 +5012,11 @@ pub(crate) mod router_tests {
         let jobs = TempDir::new("jobs-restart");
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
         let reply = send(
-            router,
+            &router,
             upload("/jobs", "text/csv", "street\n10 King Street\n"),
         )
         .await;
-        let location = header_value(&reply, "location")
-            .expect("location")
-            .to_string();
+        let location = reply.header("location").expect("location").to_string();
         std::fs::write(
             jobs.join("interrupted.json"),
             serde_json::json!({
@@ -5111,15 +5034,11 @@ pub(crate) mod router_tests {
         .expect("write a running job");
 
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
-        let status = send(router.clone(), request("GET", &location)).await.json();
+        let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "completed");
-        let results = send(
-            router.clone(),
-            request("GET", &format!("{location}/results")),
-        )
-        .await;
+        let results = send(&router, request("GET", &format!("{location}/results"))).await;
         assert_eq!(results.body, reply.body);
-        let interrupted = send(router, request("GET", "/jobs/interrupted"))
+        let interrupted = send(&router, request("GET", "/jobs/interrupted"))
             .await
             .json();
         assert_eq!(interrupted["status"], "failed");
@@ -5132,7 +5051,7 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
 
         let reply = send(
-            router.clone(),
+            &router,
             batch_request(
                 "POST",
                 "/geocode?postcode=M5V%201A1",
@@ -5176,7 +5095,7 @@ pub(crate) mod router_tests {
         assert_eq!(results[1]["error"]["error_code"], "invalid_query");
         assert_eq!(
             results[1]["error"]["request_id"].as_str(),
-            reply.request_id().as_deref()
+            reply.header("x-request-id")
         );
         assert!(results[1].get("response").is_none());
 
@@ -5212,12 +5131,12 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
 
         let get = send(
-            router.clone(),
+            &router,
             request("GET", "/geocode?address=10%20King%20Street&address=x"),
         )
         .await;
         let batch = send(
-            router,
+            &router,
             batch_request(
                 "POST",
                 "/geocode",
@@ -5243,20 +5162,20 @@ pub(crate) mod router_tests {
         let router = build_router(state, None, None);
 
         let body = r#"[{"address": "10 King Street"}]"#;
-        let reply = send(router.clone(), batch_request("POST", "/geocode", body)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", body)).await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.json()["error_code"], "busy");
-        assert_eq!(header_value(&reply, "retry-after"), Some("1"));
+        assert_eq!(reply.header("retry-after"), Some("1"));
 
         let single = send(
-            router.clone(),
+            &router,
             request("GET", "/geocode?address=10%20King%20Street"),
         )
         .await;
         assert_eq!(single.status, StatusCode::OK);
 
         drop(taken);
-        let reply = send(router, batch_request("POST", "/geocode", body)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", body)).await;
         assert_eq!(reply.status, StatusCode::OK);
     }
 
@@ -5269,7 +5188,7 @@ pub(crate) mod router_tests {
         let error = |reply: &Reply| reply.json()["error_code"].as_str().map(str::to_string);
 
         for body in [r#"{"q": "King"}"#, "[1, 2]", "[{}, \"q\"]", "not json", ""] {
-            let reply = send(router.clone(), batch_request("POST", "/geocode", body)).await;
+            let reply = send(&router, batch_request("POST", "/geocode", body)).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");
             assert_eq!(reply.content_type(), "application/problem+json");
             assert_eq!(error(&reply).as_deref(), Some("malformed_body"), "{body}");
@@ -5279,7 +5198,7 @@ pub(crate) mod router_tests {
             "[{}]",
             vec![r#"{"address": "King"}"#; limits.max_batch_items() + 1].join(",")
         );
-        let reply = send(router.clone(), batch_request("POST", "/geocode", too_many)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", too_many)).await;
         assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(error(&reply).as_deref(), Some("too_many_items"));
 
@@ -5287,7 +5206,7 @@ pub(crate) mod router_tests {
             "[{}]",
             vec![r#"{"address": "King"}"#; limits.max_batch_items()].join(",")
         );
-        let reply = send(router.clone(), batch_request("POST", "/geocode", full)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", full)).await;
         assert_eq!(reply.status, StatusCode::OK);
 
         let mut declared = batch_request("POST", "/geocode", "[]");
@@ -5295,14 +5214,14 @@ pub(crate) mod router_tests {
             header::CONTENT_LENGTH,
             header::HeaderValue::from(limits.max_batch_body_bytes() + 1),
         );
-        let reply = send(router.clone(), declared).await;
+        let reply = send(&router, declared).await;
         assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(error(&reply).as_deref(), Some("body_too_large"));
 
         let oversized = " ".repeat(limits.max_batch_body_bytes() + 1);
         for method in ["POST", "QUERY"] {
             let request = batch_request(method, "/geocode", oversized.clone());
-            let reply = send(router.clone(), request).await;
+            let reply = send(&router, request).await;
             assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE, "{method}");
             assert_eq!(error(&reply).as_deref(), Some("body_too_large"));
         }
@@ -5316,7 +5235,7 @@ pub(crate) mod router_tests {
                 ),
                 None => request.headers_mut().remove(header::CONTENT_TYPE),
             };
-            let reply = send(router.clone(), request).await;
+            let reply = send(&router, request).await;
             assert_eq!(
                 reply.status,
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -5330,7 +5249,7 @@ pub(crate) mod router_tests {
             header::CONTENT_TYPE,
             header::HeaderValue::from_static("Application/JSON; charset=utf-8"),
         );
-        let reply = send(router.clone(), charset).await;
+        let reply = send(&router, charset).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(
             reply.json()["summary"],
@@ -5351,8 +5270,8 @@ pub(crate) mod router_tests {
                 .insert("x-request-id", header::HeaderValue::from_static("same"));
             request
         };
-        let query = send(router.clone(), tagged("QUERY")).await;
-        let post = send(router.clone(), tagged("POST")).await;
+        let query = send(&router, tagged("QUERY")).await;
+        let post = send(&router, tagged("POST")).await;
         assert_eq!(query.status, StatusCode::OK);
         assert_eq!(query.json()["results"][0]["status"], 200);
         assert_eq!(query.json()["results"][1]["status"], 400);
@@ -5363,41 +5282,35 @@ pub(crate) mod router_tests {
             "/places?ids=osm:node:1",
             "/reverse?lon=0&lat=0",
         ] {
-            let reply = send(router.clone(), request("GET", route)).await;
+            let reply = send(&router, request("GET", route)).await;
             assert_eq!(reply.status, StatusCode::OK, "{route}");
-            assert_eq!(header_value(&reply, "allow"), Some(batch::METHODS));
-            assert_eq!(
-                header_value(&reply, "accept-query"),
-                Some("application/json")
-            );
+            assert_eq!(reply.header("allow"), Some(batch::METHODS));
+            assert_eq!(reply.header("accept-query"), Some("application/json"));
         }
-        let reply = send(router.clone(), request("GET", "/geocode?address=")).await;
+        let reply = send(&router, request("GET", "/geocode?address=")).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            header_value(&reply, "accept-query"),
-            Some("application/json")
-        );
+        assert_eq!(reply.header("accept-query"), Some("application/json"));
         assert!(reply.json()["request_id"].is_string());
 
         for route in ["/geocode", "/places", "/reverse"] {
             for method in ["HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"] {
-                let reply = send(router.clone(), request(method, route)).await;
+                let reply = send(&router, request(method, route)).await;
                 assert_eq!(
                     reply.status,
                     StatusCode::METHOD_NOT_ALLOWED,
                     "{method} {route}"
                 );
                 assert_eq!(
-                    header_value(&reply, "allow"),
+                    reply.header("allow"),
                     Some(batch::METHODS),
                     "{method} {route}"
                 );
             }
         }
-        let reply = send(router.clone(), request("QUERY", "/autocomplete")).await;
+        let reply = send(&router, request("QUERY", "/autocomplete")).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(header_value(&reply, "allow"), Some("GET"));
-        assert!(header_value(&reply, "accept-query").is_none());
+        assert_eq!(reply.header("allow"), Some("GET"));
+        assert!(reply.header("accept-query").is_none());
     }
 
     #[derive(Debug, Deserialize)]
@@ -5445,7 +5358,7 @@ pub(crate) mod router_tests {
         tagged
             .headers_mut()
             .insert("cf-ray", header::HeaderValue::from_static("ray-batch"));
-        let reply = send(router, tagged).await;
+        let reply = send(&router, tagged).await;
         assert_eq!(reply.status, StatusCode::OK);
         let body = reply.json();
         let statuses = body["results"]
@@ -5517,7 +5430,7 @@ pub(crate) mod router_tests {
             )
             .with_state(king_state(&jobs, limits));
 
-        let reply = send(router, request("GET", "/slow")).await;
+        let reply = send(&router, request("GET", "/slow")).await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.content_type(), "application/problem+json");
         assert_eq!(reply.json()["error_code"], "timeout");
@@ -5525,7 +5438,7 @@ pub(crate) mod router_tests {
             reply.json()["detail"],
             "the lookup took longer than the server allows, 1 ms"
         );
-        assert!(header_value(&reply, "retry-after").is_none());
+        assert!(reply.header("retry-after").is_none());
     }
 
     #[tokio::test]
@@ -5544,15 +5457,15 @@ pub(crate) mod router_tests {
             "/geocode?address=10%20King%20Street",
             "/reverse?lon=-79&lat=43",
         ] {
-            let reply = send(router.clone(), request("GET", route)).await;
+            let reply = send(&router, request("GET", route)).await;
             assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{route}");
             assert_eq!(reply.json()["error_code"], "busy", "{route}");
-            assert_eq!(header_value(&reply, "retry-after"), Some("1"), "{route}");
+            assert_eq!(reply.header("retry-after"), Some("1"), "{route}");
         }
 
         drop(taken);
         let reply = send(
-            router,
+            &router,
             request("GET", "/geocode?address=10%20King%20Street"),
         )
         .await;
@@ -5590,7 +5503,7 @@ pub(crate) mod router_tests {
             .with_state(king_state(&jobs, limits));
 
         let body = r#"[{"q": "fast"}, {"q": "slow"}, {"q": "fast"}]"#;
-        let reply = send(router, batch_request("POST", "/slow", body)).await;
+        let reply = send(&router, batch_request("POST", "/slow", body)).await;
         assert_eq!(reply.status, StatusCode::OK);
         let body = reply.json();
         let statuses = body["results"]
@@ -5611,13 +5524,11 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, limits), None, None);
 
         let rows = "street\n10 King Street\n12 King Street\n14 King Street\n";
-        let reply = send(router.clone(), upload("/jobs", "text/csv", rows)).await;
+        let reply = send(&router, upload("/jobs", "text/csv", rows)).await;
         assert_eq!(reply.status, StatusCode::CREATED);
         assert_eq!(csv_rows(&reply.body).len(), 2);
-        let location = header_value(&reply, "location")
-            .expect("location")
-            .to_string();
-        let status = send(router, request("GET", &location)).await.json();
+        let location = reply.header("location").expect("location").to_string();
+        let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "failed");
         assert_eq!(status["summary"]["total"], 2);
         assert_eq!(
@@ -5637,7 +5548,7 @@ pub(crate) mod router_tests {
             header::CONTENT_LENGTH,
             header::HeaderValue::from((1u64 << 20) + 1),
         );
-        let reply = send(router, declared).await;
+        let reply = send(&router, declared).await;
         assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(reply.json()["error_code"], "body_too_large");
     }
@@ -5668,14 +5579,14 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, limits), None, None);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs", "text/csv", "street\n10 King Street\n"),
         )
         .await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.json()["error_code"], "busy");
-        assert_eq!(header_value(&reply, "retry-after"), Some("60"));
-        let kept = send(router, request("GET", "/jobs/kept")).await;
+        assert_eq!(reply.header("retry-after"), Some("60"));
+        let kept = send(&router, request("GET", "/jobs/kept")).await;
         assert_eq!(kept.status, StatusCode::OK);
     }
 
@@ -5686,7 +5597,7 @@ pub(crate) mod router_tests {
             limits_with(|limits| limits.max_batch_items = NonZeroUsize::new(7).expect("7"));
         let router = build_router(king_state(&jobs, limits), None, None);
 
-        let spec = send(router, request("GET", "/openapi.json")).await.json();
+        let spec = send(&router, request("GET", "/openapi.json")).await.json();
         for path in ["/geocode", "/reverse"] {
             assert_eq!(
                 spec["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]
@@ -5848,7 +5759,7 @@ pub(crate) mod router_tests {
         })
         .await
         .expect("upload");
-        let status = || async { send(router.clone(), request("GET", &location)).await.json() };
+        let status = || async { send(&router, request("GET", &location)).await.json() };
         let answered = 23 * 256;
         let mut running = status().await;
         for _ in 0..1000 {
@@ -6162,7 +6073,7 @@ pub(crate) mod router_tests {
                     rules.route,
                     serde_urlencoded::to_string(&pairs).expect("query")
                 );
-                let reply = send(router.clone(), request("GET", &uri)).await;
+                let reply = send(&router, request("GET", &uri)).await;
                 let body = reply.json();
                 if rules.batchable {
                     let item = pairs
@@ -6170,7 +6081,7 @@ pub(crate) mod router_tests {
                         .map(|(name, value)| ((*name).to_string(), serde_json::json!(value)))
                         .collect::<serde_json::Map<_, _>>();
                     let batch = serde_json::json!([item]).to_string();
-                    let batched = send(router.clone(), batch_request("QUERY", rules.route, batch))
+                    let batched = send(&router, batch_request("QUERY", rules.route, batch))
                         .await
                         .json();
                     let result = &batched["results"][0];
@@ -6223,19 +6134,11 @@ pub(crate) mod router_tests {
             limits_with(|limits| limits.max_batch_items = NonZeroUsize::new(7).expect("7"));
         let router = build_router(king_state(&jobs, limits), None, None);
         let at_limit = ["osm:node:1"; 7].join(",");
-        let reply = send(
-            router.clone(),
-            request("GET", &format!("/places?ids={at_limit}")),
-        )
-        .await;
+        let reply = send(&router, request("GET", &format!("/places?ids={at_limit}"))).await;
         assert_eq!(reply.status, StatusCode::OK);
         for count in [8, 5_000] {
             let many = ["osm:node:1"; 5_000][..count].join(",");
-            let reply = send(
-                router.clone(),
-                request("GET", &format!("/places?ids={many}")),
-            )
-            .await;
+            let reply = send(&router, request("GET", &format!("/places?ids={many}"))).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{count} ids");
             assert_eq!(reply.json()["error_code"], "limit_too_large", "{count} ids");
             assert_eq!(
@@ -6246,7 +6149,7 @@ pub(crate) mod router_tests {
         }
         let one_past = ["osm:node:1"; 8].join(",");
         let items = serde_json::json!([{"ids": at_limit}, {"ids": one_past}]).to_string();
-        let reply = send(router.clone(), batch_request("QUERY", "/places", items)).await;
+        let reply = send(&router, batch_request("QUERY", "/places", items)).await;
         assert_eq!(reply.status, StatusCode::OK);
         let results = reply.json()["results"].clone();
         assert_eq!(results[0]["status"], 200);
@@ -6280,17 +6183,17 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
         let uri = "/geocode?q=10%20King%20Street";
 
-        let plain = send(router.clone(), request("GET", uri)).await;
+        let plain = send(&router, request("GET", uri)).await;
         assert!(plain.headers.get(header::CONTENT_ENCODING).is_none());
 
         let gzip = send(
-            router.clone(),
+            &router,
             with_headers("GET", uri, &[("accept-encoding", "gzip")]),
         )
         .await;
-        assert_eq!(header_value(&gzip, "content-encoding"), Some("gzip"));
+        assert_eq!(gzip.header("content-encoding"), Some("gzip"));
         assert!(
-            header_value(&gzip, "vary")
+            gzip.header("vary")
                 .unwrap()
                 .to_ascii_lowercase()
                 .contains("accept-encoding")
@@ -6302,18 +6205,18 @@ pub(crate) mod router_tests {
         assert_eq!(decoded, plain.body);
 
         let zstd = send(
-            router.clone(),
+            &router,
             with_headers("GET", uri, &[("accept-encoding", "zstd")]),
         )
         .await;
-        assert_eq!(header_value(&zstd, "content-encoding"), Some("zstd"));
+        assert_eq!(zstd.header("content-encoding"), Some("zstd"));
         assert_eq!(
             zstd::stream::decode_all(&zstd.body[..]).expect("unzstd"),
             plain.body
         );
 
         let tiny = send(
-            router,
+            &router,
             with_headers("GET", "/healthz", &[("accept-encoding", "gzip")]),
         )
         .await;

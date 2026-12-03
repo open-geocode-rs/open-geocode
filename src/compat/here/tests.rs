@@ -2,16 +2,16 @@ use std::{path::Path, sync::LazyLock, time::Duration};
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode, header},
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use crate::{
     compat::{decode_id, encode_parts},
     confidence::{FEATURES, Model},
     context::{AdminContextTuple, RecordContext},
+    http::test_reply::{self, Reply},
     iso,
     limits::Limits,
     pack::Writer,
@@ -265,32 +265,6 @@ fn write_pack(dir: &Path) {
         .expect("confidence model");
 }
 
-pub(super) struct Reply {
-    pub(super) status: StatusCode,
-    headers: axum::http::HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    pub(super) fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|_| {
-            panic!(
-                "not JSON ({}): {}",
-                self.status,
-                String::from_utf8_lossy(&self.body)
-            )
-        })
-    }
-
-    pub(super) fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).expect("UTF-8")
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name).and_then(|value| value.to_str().ok())
-    }
-}
-
 pub(super) async fn send(
     router: &Router,
     method: &str,
@@ -326,22 +300,7 @@ async fn send_with(
         request = request.header(header::CONTENT_TYPE, *media_type);
     }
     let body = body.map_or_else(Body::empty, |(_, body)| Body::from(body));
-    let response = router
-        .clone()
-        .oneshot(request.body(body).expect("request"))
-        .await
-        .expect("router response");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("read body")
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        body,
-    }
+    test_reply::send(router, request.body(body).expect("request")).await
 }
 
 pub(super) async fn get(router: &Router, uri: &str) -> Reply {

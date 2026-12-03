@@ -2,15 +2,15 @@ use std::{path::Path, sync::LazyLock};
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode},
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use crate::{
     compat::encode_parts,
     context::{AdminContextTuple, RecordContext},
+    http::test_reply,
     limits::Limits,
     pack::Writer,
     record::{
@@ -219,22 +219,15 @@ struct Reply {
 }
 
 async fn send(router: &Router, request: Request<Body>) -> Reply {
-    let response = router.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    let body = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&bytes)));
-    Reply { status, body }
+    let reply = test_reply::send(router, request).await;
+    Reply {
+        status: reply.status,
+        body: reply.json(),
+    }
 }
 
 async fn get(router: &Router, uri: &str) -> Reply {
-    send(
-        router,
-        Request::get(uri).body(Body::empty()).expect("request"),
-    )
-    .await
+    send(router, test_reply::get(uri)).await
 }
 
 async fn get_with(router: &Router, uri: &str, headers: &[(&str, &str)]) -> Reply {

@@ -2,17 +2,17 @@ use std::{num::NonZeroUsize, sync::LazyLock};
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode},
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use super::{Area, Context, attribution, place_line};
 use crate::{
     api::Attribution,
     compat::encode_parts,
     context::{AdminContextTuple, RecordContext},
+    http::test_reply,
     limits::Limits,
     pack::Writer,
     record::{
@@ -270,20 +270,9 @@ async fn send(router: &Router, method: &str, uri: &str, body: Option<&str>) -> (
     if body.is_some() {
         request = request.header("content-type", "application/json");
     }
-    let response = router
-        .clone()
-        .oneshot(
-            request
-                .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
-                .expect("request"),
-        )
-        .await
-        .expect("response");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    (status, serde_json::from_slice(&bytes).expect("JSON body"))
+    let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+    let reply = test_reply::send(router, request.body(body).expect("request")).await;
+    (reply.status, reply.json())
 }
 
 async fn get(router: &Router, uri: &str) -> (StatusCode, Value) {

@@ -2,17 +2,17 @@ use std::{collections::BTreeSet, path::Path, sync::LazyLock};
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode, header},
 };
 use geojson::{Geometry, GeometryValue};
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
 use crate::{
     compat::{decode_id, encode_parts},
     confidence::{FEATURES, Model},
     context::{AdminContextTuple, RecordContext},
+    http::test_reply::{Reply, send},
     iso,
     limits::Limits,
     pack::Writer,
@@ -210,43 +210,6 @@ fn write_pack(dir: &Path) {
     Model::new([0.1; FEATURES], Default::default())
         .save(&pack)
         .expect("confidence model");
-}
-
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|_| {
-            panic!(
-                "not JSON ({}): {}",
-                self.status,
-                String::from_utf8_lossy(&self.body)
-            )
-        })
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).expect("UTF-8")
-    }
-}
-
-async fn send(router: &Router, request: Request<Body>) -> Reply {
-    let response = router.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body")
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        body,
-    }
 }
 
 async fn post(router: &Router, path: &str, body: &Value) -> Reply {
