@@ -6764,15 +6764,7 @@ impl TextSearcher {
         if stated.names.is_empty() || (stated.directions.is_empty() && stated.types.is_empty()) {
             return false;
         }
-        let street = if hit.record.layer == Layer::Street.as_str() {
-            Some(hit.record.name.as_str())
-        } else {
-            hit.record
-                .address
-                .street
-                .as_deref()
-                .or(hit.record.address.place.as_deref())
-        };
+        let street = street_or_place(&hit.record);
         let Some(street) = street.and_then(street_search_text) else {
             return false;
         };
@@ -8369,15 +8361,7 @@ impl TextSearcher {
     }
 
     fn unaccounted<'a>(hit: &TextSearchHit, ranking: &'a Ranking) -> Vec<&'a String> {
-        let street = if hit.record.layer == Layer::Street.as_str() {
-            Some(hit.record.name.as_str())
-        } else {
-            hit.record
-                .address
-                .street
-                .as_deref()
-                .or(hit.record.address.place.as_deref())
-        };
+        let street = street_or_place(&hit.record);
         let words = street
             .and_then(search_key)
             .iter()
@@ -8400,18 +8384,8 @@ impl TextSearcher {
     }
 
     fn stands_at(&self, poi: &TextSearchHit, anchor: &TextSearchHit) -> Result<bool> {
-        let street = |hit: &TextSearchHit| {
-            if hit.record.layer == Layer::Street.as_str() {
-                street_search_text(&hit.record.name)
-            } else {
-                hit.record
-                    .address
-                    .street
-                    .as_deref()
-                    .or(hit.record.address.place.as_deref())
-                    .and_then(street_search_text)
-            }
-        };
+        let street =
+            |hit: &TextSearchHit| street_or_place(&hit.record).and_then(street_search_text);
         let number = |hit: &TextSearchHit| {
             hit.record
                 .address
@@ -9201,6 +9175,18 @@ fn known_abroad(prominence: u64) -> bool {
     prominence >> 8 > 0 || (prominence & 0x80 != 0 && prominence & 0x7f > 0)
 }
 
+fn street_or_place(record: &Summary) -> Option<&str> {
+    if record.layer == Layer::Street.as_str() {
+        Some(record.name.as_str())
+    } else {
+        record
+            .address
+            .street
+            .as_deref()
+            .or(record.address.place.as_deref())
+    }
+}
+
 fn focus_band(distance_m: f64) -> u8 {
     FOCUS_BANDS_M
         .iter()
@@ -9522,16 +9508,10 @@ impl TieBreak {
             .map_or(0, |([lon, lat], point)| {
                 focus_band(haversine_m(lon, lat, point.lon, point.lat))
             });
-        let street = if !ranking.numbered {
-            None
-        } else if record.layer == Layer::Street.as_str() {
-            Some(record.name.as_str())
+        let street = if ranking.numbered {
+            street_or_place(record)
         } else {
-            record
-                .address
-                .street
-                .as_deref()
-                .or(record.address.place.as_deref())
+            None
         };
         let extra_street_words = street
             .and_then(search_key)
