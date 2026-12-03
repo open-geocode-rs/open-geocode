@@ -159,7 +159,7 @@ struct Line<'a> {
     skipped: bool,
 }
 
-impl<'a> Line<'a> {
+impl Line<'_> {
     fn value(&mut self, value: &str) {
         if !self.text.is_empty() {
             self.text.push_str(&separator(&self.gap, self.skipped));
