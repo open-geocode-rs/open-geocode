@@ -12470,15 +12470,12 @@ mod tests {
                 .write(
                     &Record::Place(
                         PlaceLayer::Locality,
-                        crate::record::PlaceRecord {
-                            alt_names: Vec::new(),
-                            name: "Richmond".to_string(),
-                            place_type: place_type.to_string(),
-                            geometry: point_geometry(-79.0, 43.0),
-                            source: SourceProvenance::osm(ObjectType::Node, object_id),
-                            prominence: Default::default(),
-                            wikidata: None,
-                        },
+                        place_record(
+                            "Richmond",
+                            place_type,
+                            [-79.0, 43.0],
+                            SourceProvenance::osm(ObjectType::Node, object_id),
+                        ),
                     ),
                     None,
                 )
@@ -13928,7 +13925,7 @@ mod tests {
     }
 
     fn write_variants(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+        use crate::record::{PlaceLayer, Record};
 
         let at = [-100.0, 20.0];
         let mut locality = |name: &str, object_id: i64| {
@@ -13936,15 +13933,12 @@ mod tests {
                 .write(
                     &Record::Place(
                         PlaceLayer::Locality,
-                        PlaceRecord {
-                            alt_names: Vec::new(),
-                            name: name.to_string(),
-                            place_type: "city".to_string(),
-                            geometry: point_geometry(at[0], at[1]),
-                            source: SourceProvenance::osm(ObjectType::Node, object_id),
-                            prominence: Default::default(),
-                            wikidata: None,
-                        },
+                        place_record(
+                            name,
+                            "city",
+                            at,
+                            SourceProvenance::osm(ObjectType::Node, object_id),
+                        ),
                     ),
                     None,
                 )
@@ -14002,15 +13996,12 @@ mod tests {
             .write(
                 &Record::Place(
                     PlaceLayer::Locality,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: "Muskoka Lakes Township".to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-79.5, 45.1),
-                        source: SourceProvenance::osm(ObjectType::Relation, 101),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
+                    place_record(
+                        "Muskoka Lakes Township",
+                        "admin_level:8",
+                        [-79.5, 45.1],
+                        SourceProvenance::osm(ObjectType::Relation, 101),
+                    ),
                 ),
                 None,
             )
@@ -14082,13 +14073,13 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: "Paris".to_string(),
-                    place_type: "city".to_string(),
-                    geometry: point_geometry(2.35, 48.86),
-                    source: SourceProvenance::osm(ObjectType::Node, object_id),
                     prominence,
-                    wikidata: None,
+                    ..place_record(
+                        "Paris",
+                        "city",
+                        [2.35, 48.86],
+                        SourceProvenance::osm(ObjectType::Node, object_id),
+                    )
                 },
             )
         };
@@ -14132,12 +14123,14 @@ mod tests {
                 PlaceLayer::Locality,
                 PlaceRecord {
                     alt_names: alt_names.iter().map(ToString::to_string).collect(),
-                    name: name.to_string(),
-                    place_type: "city".to_string(),
-                    geometry: point_geometry(lon, lat),
-                    source: SourceProvenance::osm(object.0, object.1),
                     prominence: fame(importance),
                     wikidata,
+                    ..place_record(
+                        name,
+                        "city",
+                        [lon, lat],
+                        SourceProvenance::osm(object.0, object.1),
+                    )
                 },
             )
         };
@@ -14256,13 +14249,14 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: "Exeter".to_string(),
-                    place_type: "town".to_string(),
-                    geometry: point_geometry(-71.6, 41.58),
-                    source: SourceProvenance::osm(object_type, 807),
                     prominence,
                     wikidata: Some(7),
+                    ..place_record(
+                        "Exeter",
+                        "town",
+                        [-71.6, 41.58],
+                        SourceProvenance::osm(object_type, 807),
+                    )
                 },
             )
         };
@@ -14329,13 +14323,13 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: "Amsterdam".to_string(),
-                    place_type: "town".to_string(),
-                    geometry: point_geometry(lon, lat),
-                    source: SourceProvenance::osm(ObjectType::Node, object_id),
                     prominence,
-                    wikidata: None,
+                    ..place_record(
+                        "Amsterdam",
+                        "town",
+                        [lon, lat],
+                        SourceProvenance::osm(ObjectType::Node, object_id),
+                    )
                 },
             )
         };
@@ -14357,12 +14351,12 @@ mod tests {
                     PlaceLayer::Locality,
                     PlaceRecord {
                         alt_names: vec!["Florence".to_string()],
-                        name: "Firenze".to_string(),
-                        place_type: "city".to_string(),
-                        geometry: point_geometry(-82.0, 42.0),
-                        source: SourceProvenance::osm(ObjectType::Node, 1101),
-                        prominence: Default::default(),
-                        wikidata: None,
+                        ..place_record(
+                            "Firenze",
+                            "city",
+                            [-82.0, 42.0],
+                            SourceProvenance::osm(ObjectType::Node, 1101),
+                        )
                     },
                 ),
                 None,
@@ -14859,13 +14853,13 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 crate::record::PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    place_type: "city".to_string(),
-                    geometry: point_geometry(lon, lat),
-                    source: SourceProvenance::osm(ObjectType::Node, object_id),
                     prominence,
-                    wikidata: None,
+                    ..place_record(
+                        name,
+                        "city",
+                        [lon, lat],
+                        SourceProvenance::osm(ObjectType::Node, object_id),
+                    )
                 },
             )
         }
@@ -14970,17 +14964,17 @@ mod tests {
                 &Record::Place(
                     PlaceLayer::Region,
                     crate::record::PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: "Amazonas".to_string(),
-                        place_type: "state".to_string(),
-                        geometry: point_geometry(-64.6, -4.2),
-                        source: SourceProvenance::osm(ObjectType::Node, 7001),
                         prominence: Prominence {
                             importance: 0,
                             linked: true,
                             languages: 30,
                         },
-                        wikidata: None,
+                        ..place_record(
+                            "Amazonas",
+                            "state",
+                            [-64.6, -4.2],
+                            SourceProvenance::osm(ObjectType::Node, 7001),
+                        )
                     },
                 ),
                 None,
@@ -15684,7 +15678,7 @@ mod tests {
     fn write_named_localities(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
         use crate::record::{
             InterpolationAddressComponents, InterpolationRange, InterpolationRecord, PlaceLayer,
-            PlaceRecord, Record,
+            Record,
         };
 
         let at = [-110.0, 20.0];
@@ -15693,15 +15687,12 @@ mod tests {
                 .write(
                     &Record::Place(
                         PlaceLayer::Locality,
-                        PlaceRecord {
-                            alt_names: Vec::new(),
-                            name: name.to_string(),
-                            place_type: "city".to_string(),
-                            geometry: point_geometry(at[0], at[1]),
-                            source: SourceProvenance::osm(ObjectType::Relation, object_id),
-                            prominence: Default::default(),
-                            wikidata: None,
-                        },
+                        place_record(
+                            name,
+                            "city",
+                            at,
+                            SourceProvenance::osm(ObjectType::Relation, object_id),
+                        ),
                     ),
                     None,
                 )
@@ -16641,21 +16632,18 @@ mod tests {
     }
 
     fn write_community(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+        use crate::record::{PlaceLayer, Record};
 
         let huron_east = writer
             .write(
                 &Record::Place(
                     PlaceLayer::Locality,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: "Huron East".to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-81.4, 43.5),
-                        source: SourceProvenance::osm(ObjectType::Relation, 4001),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
+                    place_record(
+                        "Huron East",
+                        "admin_level:8",
+                        [-81.4, 43.5],
+                        SourceProvenance::osm(ObjectType::Relation, 4001),
+                    ),
                 ),
                 None,
             )
@@ -16751,22 +16739,19 @@ mod tests {
     }
 
     fn write_county(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+        use crate::record::{PlaceLayer, Record};
 
         let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
             let id = writer
                 .write(
                     &Record::Place(
                         layer,
-                        PlaceRecord {
-                            alt_names: Vec::new(),
-                            name: name.to_string(),
-                            place_type: "admin_level:6".to_string(),
-                            geometry: point_geometry(-71.5, 41.9),
-                            source: SourceProvenance::osm(ObjectType::Relation, object_id),
-                            prominence: Default::default(),
-                            wikidata: None,
-                        },
+                        place_record(
+                            name,
+                            "admin_level:6",
+                            [-71.5, 41.9],
+                            SourceProvenance::osm(ObjectType::Relation, object_id),
+                        ),
                     ),
                     None,
                 )
@@ -16967,15 +16952,12 @@ mod tests {
             .write(
                 &crate::record::Record::Place(
                     layer,
-                    crate::record::PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "boundary".to_string(),
-                        geometry: point_geometry(lon, lat),
-                        source: SourceProvenance::osm(object_type, object_id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
+                    place_record(
+                        name,
+                        "boundary",
+                        [lon, lat],
+                        SourceProvenance::osm(object_type, object_id),
+                    ),
                 ),
                 context,
             )
@@ -17004,6 +16986,23 @@ mod tests {
         writer
             .write(&located(record, at).into(), context)
             .expect("address")
+    }
+
+    fn place_record(
+        name: &str,
+        place_type: &str,
+        [lon, lat]: [f64; 2],
+        source: SourceProvenance,
+    ) -> crate::record::PlaceRecord {
+        crate::record::PlaceRecord {
+            alt_names: Vec::new(),
+            name: name.to_string(),
+            place_type: place_type.to_string(),
+            geometry: point_geometry(lon, lat),
+            source,
+            prominence: Default::default(),
+            wikidata: None,
+        }
     }
 
     fn located(mut record: AddressRecord, [lon, lat]: [f64; 2]) -> AddressRecord {
