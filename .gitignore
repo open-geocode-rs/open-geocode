@@ -44,6 +44,8 @@ __pycache__/
 !/scripts/ranking/
 !/scripts/comment_lint.py
 !/scripts/test_comment_lint.py
+!/scripts/construct_lint.py
+!/scripts/test_construct_lint.py
 node_modules/
 
 # Comment lint

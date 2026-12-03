@@ -8,7 +8,7 @@ use std::{
 
 use ring::digest::{Context as Sha256, SHA256};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, IoPathExt, Result};
 
 const RELEASES: &str = "https://github.com/open-geocode-rs/open-geocode/releases/download";
 
@@ -21,7 +21,7 @@ pub(crate) struct Asset {
 }
 
 pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
-    fs::create_dir_all(cache).map_err(|error| io_error("failed to create", cache, error))?;
+    fs::create_dir_all(cache).at("failed to create", cache)?;
     let path = cache.join(asset.name);
     if matches(&path, asset)? {
         return Ok(path);
@@ -41,7 +41,7 @@ pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
         .write(true)
         .create_new(true)
         .open(&partial)
-        .map_err(|error| io_error("failed to create", &partial, error))?;
+        .at("failed to create", &partial)?;
     let result = (|| -> Result<()> {
         let bytes = io::copy(
             &mut response.body_mut().as_reader().take(asset.bytes + 1),
@@ -55,7 +55,7 @@ pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
                 "download did not match the pinned checksum",
             ));
         }
-        fs::rename(&partial, &path).map_err(|error| io_error("failed to publish", &path, error))?;
+        fs::rename(&partial, &path).at("failed to publish", &path)?;
         Ok(())
     })();
     if result.is_err() {
@@ -67,7 +67,7 @@ pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
 
 pub(crate) fn read(cache: &Path, asset: &Asset) -> Result<Vec<u8>> {
     let path = cached(cache, asset)?;
-    let bytes = fs::read(&path).map_err(|error| io_error("failed to read", &path, error))?;
+    let bytes = fs::read(&path).at("failed to read", &path)?;
     let mut sha = Sha256::new(&SHA256);
     sha.update(&bytes);
     if bytes.len() as u64 != asset.bytes || hex(sha) != asset.sha256 {
@@ -92,10 +92,10 @@ fn matches(path: &Path, asset: &Asset) -> Result<bool> {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => {
-            return Err(io_error("failed to open", path, error));
+            return Err(Error::io_path("failed to open", path, error));
         }
     };
-    let read = |error| io_error("failed to read", path, error);
+    let read = |error| Error::io_path("failed to read", path, error);
     if file.metadata().map_err(read)?.len() != asset.bytes {
         return Ok(false);
     }
@@ -109,14 +109,6 @@ fn matches(path: &Path, asset: &Asset) -> Result<bool> {
         sha.update(&buffer[..n]);
     }
     Ok(hex(sha) == asset.sha256)
-}
-
-fn io_error(action: &'static str, path: &Path, source: io::Error) -> Error {
-    Error::IoPath {
-        action,
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 fn fetch_error(url: &str, message: impl std::fmt::Display) -> Error {

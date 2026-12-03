@@ -2698,3 +2698,21 @@ Evidence.
 Before this check, the comment cop listed comments on every pull request and passed every time.
 Pull requests merged after the comment cleanup of 2026-11-25 added 56 comment lines.
 Main held 2,071 Rust comment lines in 159,881 lines of Rust on 2026-12-02.
+
+### A failed file call names its path through one helper, checked in Lint
+
+Where. `Error::io_path` and `IoPathExt::at` in `src/error.rs`, `scripts/construct_lint.py`, and the `Check errors are built by their helpers` step of the `Lint` job in `.github/workflows/ci.yml`.
+
+A file call that fails returns `Error::IoPath`, which names the action and the path, such as `failed to open /packs/monaco: entity not found`.
+Every site builds it with `.at(action, path)` on an `io::Result`, or with `Error::io_path` where one closure serves several calls or the error is returned from a match arm.
+The path is copied only when the call fails.
+The lint fails when any Rust file other than `src/error.rs` builds `IoPath` as a struct expression, and names the file, the line and the helper to use.
+Patterns such as `Error::IoPath { .. }` in a `match`, a `let` or a `matches!` stay allowed, so code can still read the error.
+The lint parses the code with tree-sitter, because a text search cannot tell a construction from a pattern.
+
+Rejected.
+
+- **Make the variant's fields private or add a constructor-only type.** `open_geocode::Error` is public API, and changing a variant's shape breaks callers.
+- **Mark the variant `#[non_exhaustive]`.** It stops only other crates from building it, and og builds it in many modules of its own crate.
+- **A Clippy lint.** `disallowed_methods` and `disallowed_types` match functions and types, and a struct variant is built with neither.
+- **Leave it to review.** Before this check, main built the variant by hand at 69 sites, and two modules kept private helpers that built the same value.

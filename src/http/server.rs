@@ -346,11 +346,7 @@ pub(crate) struct Named<R> {
 pub async fn serve(options: ServeOptions) -> Result<()> {
     let listener = TcpListener::bind(options.bind)
         .await
-        .map_err(|source| Error::IoPath {
-            action: "failed to bind",
-            path: options.bind.to_string().into(),
-            source,
-        })?;
+        .map_err(|source| Error::io_path("failed to bind", options.bind.to_string(), source))?;
     serve_on(listener, options).await
 }
 

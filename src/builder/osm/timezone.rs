@@ -16,7 +16,7 @@ use serde::{
 };
 
 use crate::{
-    error::{Error, Result},
+    error::{Error, IoPathExt, Result},
     extsort::Scratch,
 };
 
@@ -56,11 +56,7 @@ impl Timezones {
                 path.display()
             ))
         };
-        let file = File::open(path).map_err(|source| Error::IoPath {
-            action: "failed to open",
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let file = File::open(path).at("failed to open", path)?;
         let mut reader = BufReader::with_capacity(1 << 20, file);
         if reader.fill_buf()?.starts_with(b"PK") {
             return Err(unusable(
