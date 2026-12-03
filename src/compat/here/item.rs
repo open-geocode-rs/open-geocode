@@ -631,24 +631,24 @@ fn moved(from: &str, marks: &[Highlight], to: &str) -> Vec<Highlight> {
     if from == to {
         return marks.to_vec();
     }
-    let from = from.chars().collect::<Vec<_>>();
-    let to_chars = to.chars().flat_map(char::to_lowercase).collect::<Vec<_>>();
-    if to_chars.len() != to.chars().count() {
+    if !lowercase_keeps_length(to.chars()) {
         return Vec::new();
     }
+    let from = from.chars().collect::<Vec<_>>();
+    let to_chars = to.chars().flat_map(char::to_lowercase).collect::<Vec<_>>();
     let mut taken = vec![false; to_chars.len()];
     let mut placed = Vec::new();
     for mark in marks {
         let Some(text) = from.get(mark.start..mark.end.min(from.len())) else {
             continue;
         };
+        if text.is_empty() || !lowercase_keeps_length(text.iter().copied()) {
+            continue;
+        }
         let needle = text
             .iter()
             .flat_map(|c| c.to_lowercase())
             .collect::<Vec<_>>();
-        if needle.is_empty() || needle.len() != text.len() {
-            continue;
-        }
         let found = (0..=to_chars.len().saturating_sub(needle.len())).find(|&at| {
             to_chars.len() >= at + needle.len()
                 && to_chars[at..at + needle.len()] == needle[..]
@@ -666,6 +666,10 @@ fn moved(from: &str, marks: &[Highlight], to: &str) -> Vec<Highlight> {
     }
     placed.sort_by_key(|mark| mark.start);
     placed
+}
+
+fn lowercase_keeps_length(text: impl IntoIterator<Item = char>) -> bool {
+    text.into_iter().all(|c| c.to_lowercase().count() == 1)
 }
 
 fn address(properties: &Properties) -> ItemAddress {
@@ -1019,5 +1023,15 @@ mod tests {
             ]
         );
         assert_eq!(moved(from, &marks, "Elsewhere"), []);
+    }
+
+    #[test]
+    fn marks_drop_when_lowercasing_changes_the_label_length() {
+        let marks = [Highlight { start: 1, end: 5 }];
+        assert_eq!(moved("Istanbul", &marks, "\u{130}stanbul"), []);
+        assert_eq!(
+            moved("Istanbul", &marks, "ISTANBUL"),
+            [Highlight { start: 1, end: 5 }]
+        );
     }
 }
