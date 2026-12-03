@@ -35,6 +35,7 @@ A doc that stays is a contract, and a test keeps it true.
 - The help of `og` and `open-geocode` is committed under `contract/help/` and a snapshot test fails when it drifts.
   Regenerate both with `OG_UPDATE_CONTRACT=1 cargo test --all-features contract`.
 - A public function's example runs as a doctest.
+- `cargo doc` runs in `Lint`, so a public doc that links to a private item fails before it breaks docs.rs.
 
 What a comment used to explain moves into code.
 

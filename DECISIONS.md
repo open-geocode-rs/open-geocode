@@ -225,6 +225,38 @@ Evidence.
 
 TRAIN_SHARDS is 4 and MIN_TRAIN_ROWS is 1,000.
 
+### The postcode regex set gets an 8 MiB lazy DFA cache
+
+Where. `DFA_CACHE_BYTES` in `src/parse/lattice/postcode.rs`.
+
+The postcode patterns compile into one regex set whose lazy DFA cache may grow to 8 MiB a thread.
+The regex crate builds a lazy DFA only when its cache can hold the minimum the reverse NFA asks for, and the Unicode classes of every pattern make that minimum 2.9 MB.
+The cache grows only as far as it is used, so the higher limit costs nothing on a thread that needs less.
+
+Rejected.
+
+- **The default 2 MiB limit.** It is below what the set needs, so no lazy DFA is built and every span runs on the PikeVM, on every query with a digit.
+
+Evidence.
+
+The set needs 2.9 MB of cache before a lazy DFA is built.
+Without it the PikeVM is about 70 times slower.
+
+### A query ending in a country is also read without it
+
+Where. `LatticeTagger::parse_explained` and `LatticeTagger::trailing_country` in `src/parse/lattice.rs`.
+
+A query that ends in a country the Pack knows by that name or code ("… K9H 2H7 CA", "… United States") is also read as the words before it, with the country labelled after them.
+The best readings of both are kept, so the words before the country keep the labels they have without it.
+
+Rejected.
+
+- **Read the country only as one more word of the query.** The model scores a country's code where it was trained to see it, so a code it rarely saw last can wreck the reading of every word before it.
+
+Evidence.
+
+"Peterborough ON" was read as a street and a locality.
+
 ## Search
 
 ### A flat or unit scores nothing and only breaks ties
@@ -1220,6 +1252,104 @@ Evidence.
 CA-ON maps to sources under ca/on/.
 Datasets look like openaddresses:nz/countrywide.
 
+### Only admin levels 2 to 11 are areas of a Pack
+
+Where. `RANKED_ADMIN_LEVELS` and `admin_level_layer` in `src/builder/osm/boundary.rs`.
+
+An admin boundary at level 1, a supranational union, or at level 12 and up, past anything OSM ranks, is no area of the Pack.
+
+Rejected.
+
+- **Rank a union as an area.** It took the country tier of the country its centre lies in and pushed every level of that country one tier down.
+
+Evidence.
+
+With the union ranked, France became a region, its departments localities and its communes neighbourhoods, so its streets were labelled with their region.
+
+### One country code fills a whole extract, and otherwise a boundary takes the country around it
+
+Where. `country_of_each_boundary` in `src/builder/osm/boundary.rs`.
+
+Country codes come from the country boundaries, and from the `ISO3166-2` codes of the regions when an extract holds no country boundary.
+When an extract has at most one code, every boundary takes it, or none when there is no code, so the whole extract is ranked as one country.
+Otherwise a boundary keeps its own code, else takes the code of the country boundary that covers its representative point.
+A sub-national extract holds no level 2 boundary, so the region codes are the only country codes it has.
+Without them the per-country admin level table would be skipped for the whole extract, and every level would fall back to the convention, which is wrong wherever the country departs from it.
+
+Rejected.
+
+- **Guess a country per boundary when the extract keeps no usable country polygon.** It splits one country's boundaries into groups, and an off-convention level could then take a layer that a conventional level holds elsewhere in the same country.
+
+Evidence.
+
+A Tasmanian extract holds only the fragments of Australia's coastline that fall in its window, so Australia's polygon covers almost none of its boundaries.
+
+### House numbers written N/M are read from the plain numbers around them
+
+Where. `read_slash_numbers`, `fit` and `Votes` in `src/builder/osm/slash.rs`.
+
+A slash means different things in different countries.
+New Zealand writes a flat as unit/number ("10/1367" is flat 10 of 1367), and Poland writes a building spanning several numbers ("55/73") or standing on a corner.
+The reading comes from the plain numbers of the same street within 250 m, because a unit number is nowhere near them while both ends of a range are.
+Where one address cannot tell, the clear readings of its street, then of its grid cell, decide when 80 percent of them agree.
+A flat read as unit/number becomes number M with unit N.
+It is then found by its building's number, ranked by its unit, still found as written, and never placed as house N between its neighbours.
+Every other reading keeps the number as written.
+
+Rejected.
+
+- **Choose the reading by country.** No tag says which reading an address means, and `addr:country` is seldom set.
+
+### An address's locality is the first of city, town, village and hamlet it states
+
+Where. `LOCALITY_KEYS` in `src/builder/osm/address.rs`.
+
+The settlement an OSM address lies in is read from `addr:city`, `addr:town`, `addr:village` and `addr:hamlet`, and the first one stated wins.
+A rural address often names the small place it is in instead of a city.
+
+Evidence.
+
+About 237,000 of New Zealand's addresses state only an `addr:hamlet`.
+
+### A timezone is answered only where the zone file names exactly one
+
+Where. `Timezones::at`, `Timezones::of_area` and `ZONE_FILE_PRECISION_DEGREES` in `src/builder/osm/timezone.rs`; `Zoning::stamp` in `src/builder/osm.rs`; `Reader::timezone` in `src/pack/mod.rs`.
+
+The zone file is read one feature at a time, and each zone goes to a shape file as areas do, so the heap holds the largest zone while it is read and then only names and boxes.
+A point gets a zone only where the file names exactly one.
+An area gets a zone only when it lies wholly in one.
+A record takes the zone of the most specific area of its chain that has one.
+It stores a zone of its own, found at its point, only when no area of its chain lies wholly in one zone, so records in an area two zones share differ by that zone alone.
+The file writes six decimals of a degree and OSM writes seven, so a border both draw may be two lines up to 1e-6 degrees apart.
+An area outline is tested against a zone within that tolerance.
+
+Rejected.
+
+- **Pick one zone where the file names two.** The file draws a few disputed regions under two zones, and there neither zone is a fact.
+- **Test area outlines against zone borders exactly.** An area ending at a border both files draw would seem to reach into the next zone.
+
+### ZIP code areas of a county build come from the county's Census faces
+
+Where. `add_zcta` in `src/builder/osm/tiger.rs`.
+
+A TIGER build reads ZCTA codes from the faces files of the counties it covers.
+Those faces carry the ZCTA code beside their other geocodes.
+
+Rejected.
+
+- **Fetch the national ZCTA polygons.** The county faces already carry the code, so a county build need not fetch them.
+
+### A chain's Wikidata item gives a place no importance
+
+Where. `brand` in `src/builder/osm/poi.rs`; `prominence` in `src/builder/osm/tags.rs`.
+
+A POI's `brand:wikidata` is kept on its brand.
+Only the place's own `wikidata` or `wikipedia` counts toward its prominence.
+
+Rejected.
+
+- **Count the brand's item as the place's own.** The item is the chain's, never the place's.
+
 ## Reading OSM data
 
 ### Admin levels come from a per-country table, not code
@@ -1336,6 +1466,21 @@ Evidence.
 
 Examples are chalets 9B and 9D, two pubs facing each other, both sides of a bus stop, a canal drawn in pieces, and an organisation whose every office carries one item.
 A chain's name group holds thousands of copies, so outlines are held in an R-tree to keep each test to the outlines that could cover the point.
+
+### PBF blobs are read through a buffer that survives seeks
+
+Where. `Buffered` in `src/builder/osm/pbf.rs`.
+
+The PBF reader keeps its buffer across a seek to a position the buffer already holds.
+The blob reader seeks to every blob it is asked for, and the blobs of one kind mostly follow one another.
+
+Rejected.
+
+- **The standard `BufReader`.** It drops its whole buffer on any absolute seek, so reading the blobs of one kind read the file again, buffer by buffer, for each blob.
+
+Evidence.
+
+A test pins that `BufReader` reads its buffer again after an absolute seek to a byte it already holds.
 
 ## Pack format
 
@@ -1521,6 +1666,61 @@ Evidence.
 
 On planet with equal lists shared, the 2,125 MB of `context_text` postings become 435 MB, and the other fields together go from 4,316 MB to 4,142 MB.
 On the Denmark OSM extract of 2026-11-28, built with `RAYON_NUM_THREADS=16`, `.idx` goes from 20.4 MB to 12.4 MB beside 0.8 MB in the two new sections, and the Pack from 121.4 MB to 114.0 MB, with 0 of 13,148 answers different.
+
+### A Pack is read in whole when it fits, and read without readahead when it does not
+
+Where. `Container::advise_random_reads`, `Container::prefault_sections` and `advise` in `src/pack/container.rs`.
+
+A reader that looks things up all over the Pack, such as the server or parser training, tells the OS how it will touch the mapping.
+A Pack that fits in half the available memory is read in at once in large reads, so no lookup waits on a fault of its own.
+On Linux that is `MADV_POPULATE_READ`, or `MADV_WILLNEED` before Linux 5.14, and on Windows `PrefetchVirtualMemory`.
+A Pack that does not fit is mapped with `MADV_RANDOM`.
+Windows has no advice against readahead on a mapped view, so there a Pack that does not fit gets no hint.
+A reader that only looks things up in some sections reads in only those, when they fit in half the available memory, so parser training reads `parse/*` without the whole file having to fit.
+The mapping is read-only and never flushed, and a hint the OS refuses changes nothing else.
+
+Rejected.
+
+- **Leave a Pack larger than memory to default readahead.** Readahead pulls in pages no lookup asked for and pushes out the pages lookups did ask for.
+- **Read in parser sections only when the whole Pack fits.** Parser training reads only `parse/*`, which fits on machines where the whole Pack does not.
+
+### A Pack's checksums are checked on publish and on request, never on open
+
+Where. `Container::verify` in `src/pack/container.rs`; `publish` in `src/pack/publication.rs`; the `pack verify` command in `src/main.rs`.
+
+Checking every section against its checksum reads the whole file.
+It runs when a Pack is published and when `pack verify` is asked for, as after a copy.
+
+Rejected.
+
+- **Verify on every open.** It reads the whole file.
+
+### Text sections carry an empty document store
+
+Where. `empty_store` and `STORE_EXTENSION` in `src/pack/text_index.rs`.
+
+Nothing reads stored documents, so each text segment's `.store` file is replaced in the Pack by the store of one empty document.
+Tantivy opens every segment's store and never checks its document count, so a valid empty store is enough.
+
+Rejected.
+
+- **Keep the store Tantivy writes.** It writes a 4-byte offset for every document even when no field is stored.
+
+Evidence.
+
+On a planet Pack that store came to 471 MB.
+
+### Land parcel numbers live in their own fields and layer
+
+Where. `PARCEL_LAYER`, `Fields::parcel_street`, `Fields::parcel_number` and `Prepared::mark_parcel` in `src/pack/text_index.rs`; `TextSearcher::parcel_clause` and `TextSearcher::parcel_answer` in `src/search/mod.rs`.
+
+An address from a data set of land parcel numbers (地番) is indexed under the layer `parcel` beside `address`, with its street and number in parcel fields of their own.
+Address search leaves the parcel layer out, and a parcel lookup of its own searches the parcel fields.
+Document counts for the address layer leave parcels out too.
+
+Rejected.
+
+- **Index parcel numbers in the address fields.** Parcels would change house-number search and its scores.
 
 ## HTTP API
 
@@ -1772,6 +1972,64 @@ Evidence.
 
 Contract tests use /geocode?q=king&country=Canada and country=FR.
 
+### Forward and reverse answers are separate types, not one generic
+
+Where. `ForwardCollection`, `ReverseCollection`, `ForwardFeature`, `ReverseFeature` and `common` in `src/response.rs`.
+
+The forward and reverse FeatureCollections and their features are written out as types of their own.
+Building them is still shared, through `common` and the builders beside it.
+
+Rejected.
+
+- **One generic collection behind type aliases.** The schema generator sees through a type alias to the generic, so it emitted one `FeatureCollection` for both and described each endpoint with the other's fields.
+
+### Error codes are a closed enum
+
+Where. `ErrorCode` in `src/http/problem.rs`.
+
+Every error the API answers with carries an `error_code` from one closed enum.
+`detail` is prose that may be reworded, while `error_code` is the stable, machine-readable half of the contract.
+The enum is closed so a new error cannot reach a client undocumented, and so the published contract can list every value the field may take.
+
+### The container health check is the binary probing itself, with no proxy
+
+Where. `health` in `src/main.rs`; `HEALTHCHECK` in `Dockerfile`.
+
+`open-geocode health` asks the server's `/readyz` on the bound address, with a 3 second timeout.
+The image ships no shell and no HTTP client, so the binary probes itself.
+The probe ignores proxy settings from the environment.
+
+Rejected.
+
+- **Honour `HTTP_PROXY` in the probe.** A container's proxy setting would route the loopback probe away from the server.
+
+### Reverse looks 30 m for the nearest house by default and 1 km at most
+
+Where. `DEFAULT_RADIUS_M` and `MAX_RADIUS_M` in `src/reverse.rs`.
+
+When the caller names no distance, reverse looks 30 m around the point for the nearest house, street or place.
+Past that, a house says less about where the point is than the areas that hold it.
+A caller may ask for at most 1,000 m, because candidates are read cell by cell and the cost grows with the square of the radius.
+The radius never bounds areas, since they hold the point.
+
+### A bare unit number is labelled "Unit N"
+
+Where. `unit_label` in `src/labels.rs`.
+
+A unit stated as a bare number, or a number with a letter, is labelled "Unit 1" or "Unit 4B", so it never reads as a place.
+A unit stated with its own word, such as "Flat 2" or "Apt 4B", is shown as stated.
+
+### Batch items run grouped by place, and the output keeps the input's bytes
+
+Where. `map_in_order`, `locality_key` and `run_batch_geocode` in `src/batch.rs`.
+
+Batch work runs items in order of a key, so items that share one run together and touch the same index and record pages.
+Results still come back in input order.
+`geocode batch` keys rows by postcode, region, locality and query.
+The output and the audit carry each input row's own bytes, with the coordinates written in.
+Only the columns a lookup reads are decoded, and bytes there that are not UTF-8 become replacement characters instead of failing the row.
+Text in an encoding other than UTF-8 therefore comes out as it went in.
+
 ## Vendor-compatible APIs
 
 ### A cuisine matches a food type only by its whole name
@@ -1989,6 +2247,59 @@ Evidence.
 
 A lot runs to about 100 m deep.
 
+### HERE county code is the vehicle plate code, never an ISO code
+
+Where. `address` in `src/compat/here/item.rs`.
+
+og answers HERE's `countyCode` with the vehicle plate code its county boundary states (`SIM` of Rhein-Hunsrück).
+A county that states none gets no county code.
+
+Rejected.
+
+- **Use the county's ISO 3166-2 code.** It would invent a code where HERE writes none, such as `75C` for Paris.
+
+### HERE's lang reaches og as sent
+
+Where. `og_lang` and `first_language` in `src/compat/here/search.rs`.
+
+HERE renders in one language picked from its list, so og names in the first language listed.
+The code goes to og whole, because og already reads a region or script it holds no name in as its base language (de of de-CH).
+
+Rejected.
+
+- **Cut the code to its base language.** og could then no longer tell Traditional from Simplified Chinese (zh-Hant from zh-Hans).
+
+### HERE notifications are listed as an array
+
+Where. `list` in `src/compat/here/notify.rs`.
+
+Listing notifications answers every stored one, oldest first, as a JSON array.
+
+Rejected.
+
+- **The single object HERE's docs declare for this response.** One object cannot hold more than one notification.
+
+### Mapbox category names are English whatever language is asked
+
+Where. `list` in `src/compat/mapbox/category.rs`.
+
+The Search Box category list names each category in English, whatever `language` asks for.
+og's catalog knows a kind's words in many languages but not which language each word is in.
+
+### A Mapbox batch fails whole when og refuses one query
+
+Where. `batch` in `src/compat/mapbox/geocoding.rs`.
+
+A Mapbox batch runs og's batch engine once over every query, forward and reverse mixed, under one batch slot.
+A query og refuses fails the whole request, because Mapbox's batch response has no slot for one query's error.
+
+### Precisely answers use the US postal form only for US addresses
+
+Where. `Feature::us_address` in `src/compat/precisely/result.rs`.
+
+A candidate's address is written in the US postal form only for a US house on a street whose town and state og knows.
+Every Precisely example of a US address is written so, and og writes no other country's address in a form Precisely has not shown.
+
 ## The og command
 
 ### A Pack is built from regions that do not overlap
@@ -2089,6 +2400,17 @@ Rejected.
 - **Always use the full screen.** Finished steps would not stay in terminal history.
 - **Silently build overlapping extracts.** The same places would be indexed twice.
 
+### Extracts are downloaded from where the Geofabrik index says they are now
+
+Where. `run` in `src/bin/og/job.rs`; `Index` in `src/bin/og/net.rs`.
+
+Before downloading, og reads the Geofabrik index once and takes each extract's current link from it by the region's id.
+The region catalog's own link is used only for what the index does not hold, the planet.
+
+Rejected.
+
+- **Download from the link stored in the region catalog.** A stored link goes stale when Geofabrik moves an extract, and the index does not.
+
 ## Platforms and resources
 
 ### A lookup stops itself because its blocking thread cannot be interrupted
@@ -2168,6 +2490,42 @@ Rejected.
 
 - **Use installed CPU and RAM.** A process may be held below that by affinity, a cgroup, a Job object, an rlimit or the commit limit.
 - **Probe live free memory in tests.** Parallel test builds see each other's memory as taken, so plans flip between refused, warned and fine.
+
+### The global allocator is mimalloc version 2, wrapped in a counter
+
+Where. `ALLOCATOR` in `src/main.rs` and `src/bin/og/main.rs`; the `mimalloc` dependency in `Cargo.toml`.
+
+Both binaries allocate through mimalloc, wrapped in `CountingAlloc`.
+A build runs many threads that allocate and free all the time, and mimalloc keeps a heap per thread, so threads do not wait on one another to allocate.
+The counter lets the build's memory pool see the heap that no budget tracks.
+
+Rejected.
+
+- **The system allocator.** The Windows process heap serializes a many-threaded build on its lock once the heap has churned.
+- **mimalloc version 3, the crate's default.** It crashed a Germany build with a null read in its arena bitmap (`mi_bitmap_try_find_and_claim`).
+
+### A build runs at full speed but below normal priority
+
+Where. `main` in `src/bin/og/main.rs`; the `pack build` command in `src/main.rs`; `opt_out_of_power_throttling` and `yield_to_interactive_programs` in `src/resources.rs`.
+
+A build is a long run that no user seems to wait on.
+On Windows it opts out of power throttling.
+It also lowers its own priority, to below normal on Windows and niceness 10 elsewhere, so it does not slow what the user works in meanwhile.
+
+Rejected.
+
+- **Leave the default power policy.** Windows may move a long, unattended process to efficiency cores and lower clocks once it decides no user waits on it, which is what a build looks like.
+
+### Batch threads lower their own priority only where the OS keeps it per thread
+
+Where. `lower_this_thread` in `src/resources.rs`; `open` in `src/http/server.rs`.
+
+Each thread of the batch pool lowers its own priority as it starts, to niceness 10 on Linux and the lowest thread priority on Windows.
+On other systems the batch threads keep normal priority.
+
+Rejected.
+
+- **Lower the process's niceness where the OS keeps no niceness per thread.** Niceness there belongs to the whole process, so single lookups would slow down too.
 
 ## Benchmarks and calibration
 
@@ -2249,3 +2607,94 @@ Rejected.
 Evidence.
 
 The planet's counted build fit its 1.6 billion needed nodes in a 20 GiB budget and peaked at 65 GiB of scratch and Pack, so 80 GB free must pass the check.
+
+### The speed benchmark shares its machine and leaves it as it found it
+
+Where. `pin`, `set_sut`, `evict_here` and `cleanup` in `bench/src/host.rs`.
+
+The benchmark machine also serves production, so the harness carves it up instead of owning it.
+Cores 0 to 7 keep everything already running, cores 8 to 15 run the load generator, and cores 16 to 31 belong to the engine under test in `sut.slice`.
+The engine's memory is capped by `MemoryMax`, which counts page cache, so a box's memory figure is a limit the engine lived within, not a resident set reading.
+Every change to a slice the harness did not create is made for the running system only, and is undone on exit, on error, and on Ctrl-C, SIGTERM or SIGHUP.
+A cold start drops only the engine's own data files from the page cache, and follows no symlink out of a data directory.
+
+Rejected.
+
+- **A global `drop_caches`.** It would also empty the page cache of the production services sharing the machine.
+
+### Benchmark distances are measured on a sphere
+
+Where. `haversine_m` and `EARTH_RADIUS_M` in `bench/src/geo.rs`.
+
+Distances are great-circle distances on a sphere of the mean Earth radius.
+
+Rejected.
+
+- **Distances on the ellipsoid.** Against the 100 m threshold the ellipsoid moves a distance by centimetres, which decides no query.
+
+### The memory floor bisects at the geometric midpoint
+
+Where. `memory_floor` and `MEMORY_TOLERANCE` in `bench/src/search.rs`.
+
+The smallest-memory search bisects between a failing and a passing memory at their geometric midpoint, until the two are within 10 percent of each other.
+The tolerance is a ratio, so each step halves the remaining ratio.
+
+Rejected.
+
+- **The arithmetic midpoint.** It takes nine steps from 64 GiB down to 256 MiB, against six.
+
+Evidence.
+
+From 64 GiB down to 256 MiB the geometric search takes six steps, against nine for the arithmetic one.
+
+### A ceiling is reported only where the load generator and the machine cannot explain it
+
+Where. `headroom` in `bench/src/trivial.rs`; `timed`, `STEAL_LIMIT` and `MAX_RETRIES` in `bench/src/run.rs`; `rotation` in `bench/src/main.rs`.
+
+Before any ceiling, the load generator is ramped against an endpoint that does no work, served from the engine's cores, until it can no longer keep the rate.
+No ceiling above a third of that rate is reported, and a rate above it that passes ends the search as bound by the load generator.
+Every timed step is bracketed by noise samples, and a step that lost more than 1 percent of the engine cores' time to steal runs again, up to twice, with the reason kept.
+Engines take turns in a rotating order across repeats, so no engine always goes first.
+
+Rejected.
+
+- **Report the highest passing rate whatever the load generator could drive.** Past that point the load generator, not the engine, may be what limits the rate.
+
+### A rate passes with up to one refusal in a thousand
+
+Where. `ANSWERED_SHARE`, `OhaRun::judge` and `Oha::run` in `bench/src/oha.rs`.
+
+A rate passes when p99 stays under 100 ms, at least 99.9 percent of requests get a 2xx answer, and at least 99 percent of the rate is served.
+A server may refuse at once what it cannot take on instead of making everyone wait, so up to one request in a thousand counts as shed traffic, not a failed rate.
+Rate runs wait for the requests still in flight at the deadline.
+
+Rejected.
+
+- **Count requests in flight at the deadline as errors.** Every rate would fail.
+
+## Checks on the code
+
+### Comments are checked by where they sit, over the whole tree, in Lint
+
+Where. `scripts/comment_lint.py`, the `Check comments` step of the `Lint` job in `.github/workflows/ci.yml`, and `AGENTS.md#comments`.
+
+A comment stays only when it ships to a reader or a tool checks it.
+The lint allows `// SAFETY:`, docs that become OpenAPI or `--help`, and docs on the public library API, and fails on anything else.
+It reads every tracked Rust file on every pull request in about two seconds, so a comment that got in some other way fails the next pull request.
+Library modules that exist only for og's own binaries are `#[doc(hidden)]`, which keeps the public API, and the docs that must stay true, to `open_geocode::api` and `open_geocode::Error`.
+A fact about something outside og is pinned by a test named for it, which fails when the fact changes.
+
+Rejected.
+
+- **List the comment lines a pull request adds and leave the judgement to review.** The check could never fail, and comments kept landing.
+- **Check only the lines a pull request changes.** Comments already on main are never seen, and checking the whole tree costs under a second more.
+- **Mark a kept note about something outside og with a tag, such as `EXTERNAL:`.** The tag says a fact holds without anything checking it, and a test does check it.
+- **List kept comments in an allowlist file.** The list drifts from the code it describes.
+- **Allow a plain comment only when it carries an issue or spec link.** Most platform facts have no link, and a link does not show the fact still holds.
+- **Find the public API by compiling a stripped copy of the crate with `missing_docs`.** It takes a full compile, where reading `pub` and `pub use` from `src/lib.rs` takes about a second.
+
+Evidence.
+
+Before this check, the comment cop listed comments on every pull request and passed every time.
+Pull requests merged after the comment cleanup of 2026-11-25 added 56 comment lines.
+Main held 2,071 Rust comment lines in 159,881 lines of Rust on 2026-12-02.
