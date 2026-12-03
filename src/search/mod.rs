@@ -5202,20 +5202,8 @@ impl TextSearcher {
         let Some(number) = plan.house_number.as_ref().map(|number| number.base) else {
             return Ok(None);
         };
-        let searcher = self.reader.searcher();
-        let docs = docs
-            .iter()
-            .filter(|&&doc| {
-                matches!(
-                    self.doc_layer(doc),
-                    Some(structured::LAYER_ADDRESS | structured::LAYER_POI)
-                )
-            })
-            .filter_map(|&doc| self.doc_address(doc))
-            .take(NEIGHBOUR_DOCUMENTS)
-            .collect::<Vec<_>>();
-        let (mut lower, mut higher) = self.neighbours_of(&searcher, docs, ranking, number)?;
-        held_to_places(plan, &mut lower, &mut higher);
+        let (lower, higher) =
+            self.structured_neighbours(plan, ranking, docs, number, NEIGHBOUR_DOCUMENTS)?;
         let side = |neighbour: &Neighbour| neighbour.number % 2 == number % 2;
         let lower = lower.into_iter().filter(side).collect::<Vec<_>>();
         let higher = higher
@@ -5743,6 +5731,19 @@ impl TextSearcher {
         let Some(number) = plan.house_number.as_ref().map(|number| number.base) else {
             return Ok(None);
         };
+        let (lower, higher) =
+            self.structured_neighbours(plan, ranking, docs, number, STRUCTURED_CANDIDATES)?;
+        self.place_between(number, &lower, &higher, ROAD_SETBACK_M)
+    }
+
+    fn structured_neighbours(
+        &self,
+        plan: &QueryPlan,
+        ranking: &Ranking,
+        docs: &[DocId],
+        number: u32,
+        take: usize,
+    ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
         let searcher = self.reader.searcher();
         let docs = docs
             .iter()
@@ -5753,11 +5754,11 @@ impl TextSearcher {
                 )
             })
             .filter_map(|&doc| self.doc_address(doc))
-            .take(STRUCTURED_CANDIDATES)
+            .take(take)
             .collect::<Vec<_>>();
         let (mut lower, mut higher) = self.neighbours_of(&searcher, docs, ranking, number)?;
         held_to_places(plan, &mut lower, &mut higher);
-        self.place_between(number, &lower, &higher, ROAD_SETBACK_M)
+        Ok((lower, higher))
     }
 
     fn best_tied_document(
