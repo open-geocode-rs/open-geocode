@@ -1202,6 +1202,24 @@ struct Translated {
 
 const BATCH_DEFAULT_LIMIT: usize = 1;
 
+const BARE_CIRCLE_SEPARATORS: [char; 7] = ['/', ';', ',', ' ', ':', '|', '='];
+
+fn bare_circle(value: &str) -> String {
+    let numbers = value
+        .split(BARE_CIRCLE_SEPARATORS)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    match numbers[..] {
+        [lat, lng, radius]
+            if !value.starts_with("circle")
+                && [lat, lng, radius].iter().all(|n| n.parse::<f64>().is_ok()) =>
+        {
+            format!("circle:{lat},{lng};r={radius}")
+        }
+        _ => value.to_string(),
+    }
+}
+
 fn translate(service: Service, record: &Record) -> Result<Translated, Gs7Error> {
     let limit = match record.get("limit") {
         None => BATCH_DEFAULT_LIMIT,
@@ -1283,21 +1301,7 @@ fn translate(service: Service, record: &Record) -> Result<Translated, Gs7Error> 
             })
         }
         Service::Revgeocode => {
-            let area = record.get("in").map(|value| {
-                let numbers = value
-                    .split(['/', ';', ',', ' ', ':', '|', '='])
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>();
-                match numbers[..] {
-                    [lat, lng, radius]
-                        if !value.starts_with("circle")
-                            && [lat, lng, radius].iter().all(|n| n.parse::<f64>().is_ok()) =>
-                    {
-                        format!("circle:{lat},{lng};r={radius}")
-                    }
-                    _ => value.to_string(),
-                }
-            });
+            let area = record.get("in").map(bare_circle);
             let (center, radius_m) = match (record.get("at"), area.as_deref()) {
                 (Some(at), None) => (LatLng::parse("at", at)?, None),
                 (None, Some(value)) => match Area::parse(value)? {
