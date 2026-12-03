@@ -65,6 +65,11 @@ pub(crate) fn box_around(points: impl IntoIterator<Item = [i32; 2]>) -> Option<E
 }
 
 pub(crate) fn narrowest_box(parts: impl IntoIterator<Item = Extent>) -> Option<Extent> {
+    struct Gap {
+        width: i64,
+        west_after: i32,
+        east_before: i32,
+    }
     const TURN: i64 = 3_600_000_000;
     let (mut south, mut north) = (i32::MAX, i32::MIN);
     let mut spans = Vec::new();
@@ -81,11 +86,6 @@ pub(crate) fn narrowest_box(parts: impl IntoIterator<Item = Extent>) -> Option<E
     }
     spans.sort_unstable();
     let &(first, mut reach) = spans.first()?;
-    struct Gap {
-        width: i64,
-        west_after: i32,
-        east_before: i32,
-    }
     let mut widest = None::<Gap>;
     for &(west, east) in &spans[1..] {
         let width = i64::from(west) - i64::from(reach);

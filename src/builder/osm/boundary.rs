@@ -2014,6 +2014,7 @@ fn assign_layers_by_containment(
     candidates: &mut Vec<BoundaryCandidate>,
     shapes: &Shapes,
 ) -> Vec<String> {
+    const LOCALITY_AT: usize = 5;
     let (countries, country_ids) = Countries::intern(country_of_each_boundary(candidates, shapes));
     let (verdicts, unmatched) = table_layers(candidates, shapes, &countries, &country_ids);
     let keep = verdicts
@@ -2057,7 +2058,6 @@ fn assign_layers_by_containment(
         }
     }
 
-    const LOCALITY_AT: usize = 5;
     let mut assigned: BTreeMap<(CountryId, u8), PlaceLayer> = BTreeMap::new();
     for (country, all_levels) in &wanted {
         let folded = folded_levels(all_levels, LOCALITY_AT);

@@ -706,16 +706,6 @@ mod tests {
 
     #[test]
     fn every_error_code_is_in_the_contract() {
-        let spec: Value =
-            serde_json::from_str(&document(&Limits::DEFAULT).expect("spec")).expect("JSON");
-        let documented: std::collections::BTreeSet<String> =
-            spec["components"]["schemas"]["ErrorCode"]["enum"]
-                .as_array()
-                .expect("ErrorCode enum")
-                .iter()
-                .map(|value| value.as_str().expect("string").to_string())
-                .collect();
-
         fn exhaustive_next(code: RuntimeErrorCode) -> Option<RuntimeErrorCode> {
             match code {
                 RuntimeErrorCode::InvalidQuery => Some(RuntimeErrorCode::InvalidCoordinate),
@@ -734,6 +724,16 @@ mod tests {
                 RuntimeErrorCode::PackOutdated => None,
             }
         }
+        let spec: Value =
+            serde_json::from_str(&document(&Limits::DEFAULT).expect("spec")).expect("JSON");
+        let documented: std::collections::BTreeSet<String> =
+            spec["components"]["schemas"]["ErrorCode"]["enum"]
+                .as_array()
+                .expect("ErrorCode enum")
+                .iter()
+                .map(|value| value.as_str().expect("string").to_string())
+                .collect();
+
         let mut codes = vec![RuntimeErrorCode::InvalidQuery];
         while let Some(code) = exhaustive_next(codes[codes.len() - 1]) {
             codes.push(code);

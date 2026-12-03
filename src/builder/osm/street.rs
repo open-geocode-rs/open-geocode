@@ -94,6 +94,13 @@ pub(crate) fn emit_street(
 pub(crate) const JOIN_GAP_M: f64 = 50.0;
 
 pub(crate) fn join_ways(mut ways: Vec<StreetRecord>) -> Vec<StreetRecord> {
+    fn root(parent: &mut [usize], mut way: usize) -> usize {
+        while parent[way] != way {
+            parent[way] = parent[parent[way]];
+            way = parent[way];
+        }
+        way
+    }
     if ways.len() < 2 {
         return ways;
     }
@@ -132,13 +139,6 @@ pub(crate) fn join_ways(mut ways: Vec<StreetRecord>) -> Vec<StreetRecord> {
         }
     }
     let mut parent = (0..ways.len()).collect::<Vec<_>>();
-    fn root(parent: &mut [usize], mut way: usize) -> usize {
-        while parent[way] != way {
-            parent[way] = parent[parent[way]];
-            way = parent[way];
-        }
-        way
-    }
     for (way, points) in lines.iter().enumerate() {
         for end in [points.first(), points.last()].into_iter().flatten() {
             let (x, y) = cell(*end);

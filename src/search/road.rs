@@ -154,7 +154,6 @@ pub(crate) fn planar_m(left: [f64; 2], right: [f64; 2]) -> f64 {
 }
 
 pub(crate) fn road_groups(pieces: &[(Option<RoadName>, Vec<[f64; 2]>)]) -> Vec<Vec<usize>> {
-    let mut group = (0..pieces.len()).collect::<Vec<_>>();
     fn root(group: &mut [usize], mut at: usize) -> usize {
         while group[at] != at {
             group[at] = group[group[at]];
@@ -162,6 +161,7 @@ pub(crate) fn road_groups(pieces: &[(Option<RoadName>, Vec<[f64; 2]>)]) -> Vec<V
         }
         at
     }
+    let mut group = (0..pieces.len()).collect::<Vec<_>>();
     for left in 0..pieces.len() {
         for right in left + 1..pieces.len() {
             let (Some(left_name), Some(right_name)) = (&pieces[left].0, &pieces[right].0) else {

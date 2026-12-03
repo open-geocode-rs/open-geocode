@@ -409,6 +409,9 @@ fn run(
     progress: &Arc<Progress>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<Built> {
+    use open_geocode::builder::addresses::{
+        AddressSource, AddressSources, japan_chiban::JapanChiban,
+    };
     if request.overture {
         open_geocode::builder::check_overture_duckdb()?;
     }
@@ -485,10 +488,6 @@ fn run(
             overture_boundaries.push(Some(path));
         }
     }
-
-    use open_geocode::builder::addresses::{
-        AddressSource, AddressSources, japan_chiban::JapanChiban,
-    };
 
     let openaddresses = if request.openaddresses {
         Some(Arc::new(OpenAddresses::from_env(home.openaddresses_dir())?) as Arc<dyn AddressSource>)

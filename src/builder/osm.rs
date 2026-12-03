@@ -1222,6 +1222,11 @@ impl<'a> Run<'a> {
     }
 
     fn boundaries(&mut self) -> Result<()> {
+        struct BoundaryLine {
+            way_id: i64,
+            spool_index: u32,
+            vertex_count: u32,
+        }
         let phase = Instant::now();
         self.progress.start(BuildStage::Boundaries, None)?;
         let Geometry {
@@ -1241,11 +1246,6 @@ impl<'a> Run<'a> {
         let batch_vertices = batch_memory.bytes() / BOUNDARY_BUILD_BYTES_PER_VERTEX;
         let mut builder = BoundaryBuilder::new(&self.scratch)?;
         let mut lines = IndexedSpool::<GeometryItem>::create(&self.scratch, "boundary-lines")?;
-        struct BoundaryLine {
-            way_id: i64,
-            spool_index: u32,
-            vertex_count: u32,
-        }
         let mut line_at = Vec::<BoundaryLine>::new();
         let mut ways = Vec::new();
         let mut way_vertices = 0;
@@ -4893,6 +4893,7 @@ mod tests {
 
     #[test]
     fn indexes_every_name_and_accepts_block_scheme_addresses() {
+        use crate::parse::lattice::dictionary::Field;
         let reader = ADMIN.pack();
         let address = reader
             .find_by_source_id("osm:node:100010")
@@ -4950,7 +4951,6 @@ mod tests {
         let tagger =
             crate::parse::lattice::LatticeTagger::open(&ADMIN.built.pack()).expect("tagger");
         let dictionaries = tagger.dictionaries();
-        use crate::parse::lattice::dictionary::Field;
         for (field, key) in [
             (Field::Locality, "千代田区"),
             (Field::Locality, "ちよだく"),
@@ -5018,6 +5018,7 @@ mod tests {
 
     #[test]
     fn places_drawn_as_areas_are_places_and_context() {
+        use crate::parse::lattice::dictionary::Field;
         let reader = ADMIN.pack();
         let island = reader
             .find_by_source_id("osm:relation:200900")
@@ -5052,7 +5053,6 @@ mod tests {
 
         let tagger =
             crate::parse::lattice::LatticeTagger::open(&ADMIN.built.pack()).expect("tagger");
-        use crate::parse::lattice::dictionary::Field;
         for key in ["本州", "honshu", "港北"] {
             assert!(
                 tagger.dictionaries().contains(Field::Locality, key),
@@ -6255,6 +6255,7 @@ mod tests {
     }
 
     fn communes() -> Vec<Vec<TestElement>> {
+        type Area<'a> = (&'a str, f64, f64, &'a [(&'a str, &'a str)]);
         let mut nodes = vec![
             node(1, 2.5, 2.5, &[]),
             node(2, 2.5, 2.501, &[]),
@@ -6265,7 +6266,6 @@ mod tests {
         ];
         let mut ways = Vec::new();
         let mut relations = Vec::new();
-        type Area<'a> = (&'a str, f64, f64, &'a [(&'a str, &'a str)]);
         let areas: [Area; 8] = [
             ("3", 0.5, 9.5, &[("name", "France métropolitaine")]),
             (

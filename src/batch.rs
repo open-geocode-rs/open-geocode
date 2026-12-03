@@ -1004,6 +1004,16 @@ mod tests {
 
     #[test]
     fn geocodes_streamed_rows_in_input_order() {
+        struct Rows(std::sync::Mutex<Vec<(usize, Option<String>)>>);
+        impl Observer for Rows {
+            fn row(&self, row: &Row) {
+                self.0.lock().expect("rows").push((
+                    row.index,
+                    row.feature
+                        .map(|feature| feature.properties.common.id.clone()),
+                ));
+            }
+        }
         let root = crate::test_support::TempDir::new("batch-stream");
         let pack = &*crate::runtime::router_tests::KING;
         let input = root.join("in.csv");
@@ -1050,16 +1060,6 @@ mod tests {
             .expect("id column");
         assert_eq!(audit.rows[2][id], "osm:node:1");
 
-        struct Rows(std::sync::Mutex<Vec<(usize, Option<String>)>>);
-        impl Observer for Rows {
-            fn row(&self, row: &Row) {
-                self.0.lock().expect("rows").push((
-                    row.index,
-                    row.feature
-                        .map(|feature| feature.properties.common.id.clone()),
-                ));
-            }
-        }
         let bare = root.join("bare.csv");
         std::fs::write(&bare, "a,20 Queen St\nb,nowhere at all\n").expect("input");
         let rows = Arc::new(Rows(std::sync::Mutex::new(Vec::new())));
