@@ -3329,12 +3329,7 @@ impl TextSearcher {
         };
         let documents = searcher.num_docs() as f64;
         let mut weights = HashMap::new();
-        for word in plan
-            .subject
-            .iter()
-            .map(|word| &word.text)
-            .chain(plan.unplaced.iter().map(|word| &word.text))
-        {
+        for word in plan.sought_words() {
             if weights.contains_key(word) {
                 continue;
             }
@@ -4531,11 +4526,7 @@ impl TextSearcher {
     ) -> Result<Option<StructuredFound>> {
         let structured = cx.structured;
         let plan = &reading.plan;
-        let words = plan
-            .subject
-            .iter()
-            .map(|word| word.text.clone())
-            .collect::<Vec<_>>();
+        let words = plan.subject_texts();
         let Some(key) = self.street_keys(&words).into_iter().next() else {
             return Ok(None);
         };
@@ -4727,11 +4718,7 @@ impl TextSearcher {
         if numbered && plan.number_kept {
             lever |= LEVER_C;
         }
-        let subject = plan
-            .subject
-            .iter()
-            .map(|word| word.text.clone())
-            .collect::<Vec<_>>();
+        let subject = plan.subject_texts();
         if !lists.is_empty() && !self.tagger.names_street(&subject) {
             lever |= LEVER_D;
         }
@@ -5203,11 +5190,7 @@ impl TextSearcher {
         places: &PlaceWords,
         countries: &[String],
     ) -> Vec<structured::StreetList> {
-        let words = plan
-            .subject
-            .iter()
-            .map(|word| word.text.clone())
-            .collect::<Vec<_>>();
+        let words = plan.subject_texts();
         let Some(key) = self.street_keys(&words).into_iter().next() else {
             return Vec::new();
         };
@@ -5397,11 +5380,7 @@ impl TextSearcher {
     }
 
     fn query_street_keys(&self, plan: &QueryPlan) -> Vec<(String, &'static str)> {
-        let words = plan
-            .subject
-            .iter()
-            .map(|word| word.text.clone())
-            .collect::<Vec<_>>();
+        let words = plan.subject_texts();
         let mut keys = self
             .street_keys(&words)
             .into_iter()
@@ -6332,11 +6311,7 @@ impl TextSearcher {
     }
 
     fn trimmed(&self, plan: &QueryPlan) -> Option<QueryPlan> {
-        let words = plan
-            .subject
-            .iter()
-            .map(|word| word.text.clone())
-            .collect::<Vec<_>>();
+        let words = plan.subject_texts();
         if words.len() < 2 || self.tagger.names_street(&words) {
             return None;
         }
@@ -11932,23 +11907,23 @@ impl QueryPlan {
         }
         lattice::other_forms(word)
             .into_iter()
-            .filter(|form| {
-                !self
-                    .subject
-                    .iter()
-                    .map(|word| &word.text)
-                    .chain(self.unplaced.iter().map(|word| &word.text))
-                    .any(|sought| sought == form)
-            })
+            .filter(|form| !self.sought_words().any(|sought| sought == form))
             .collect()
     }
 
-    fn area_terms(&self) -> Vec<String> {
-        let words = self
-            .subject
+    fn subject_texts(&self) -> Vec<String> {
+        self.subject.iter().map(|word| word.text.clone()).collect()
+    }
+
+    fn sought_words(&self) -> impl Iterator<Item = &String> {
+        self.subject
             .iter()
-            .map(|word| word.text.clone())
-            .chain(self.unplaced.iter().map(|word| word.text.clone()));
+            .map(|word| &word.text)
+            .chain(self.unplaced.iter().map(|word| &word.text))
+    }
+
+    fn area_terms(&self) -> Vec<String> {
+        let words = self.sought_words().cloned();
         let parts = self.context.iter().flat_map(|part| {
             part.words
                 .iter()
@@ -17018,12 +16993,6 @@ mod tests {
         let plan = |text: &str| {
             QueryPlan::from_tagged(&tagged(text), &[], &[], &[], |_| false).expect("plan")
         };
-        let subject = |plan: &QueryPlan| {
-            plan.subject
-                .iter()
-                .map(|word| word.text.clone())
-                .collect::<Vec<_>>()
-        };
         let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let part = |label: Label, words: &[&str]| ContextPart {
             label,
@@ -17036,7 +17005,10 @@ mod tests {
         let floor =
             plan("79/house_number wellington/street st/street w/street fl36/unit toronto/locality");
         assert_eq!(floor.house_number.as_ref().expect("number").text, "79");
-        assert_eq!(subject(&floor), words(&["wellington", "street", "west"]));
+        assert_eq!(
+            floor.subject_texts(),
+            words(&["wellington", "street", "west"])
+        );
         assert_eq!(floor.unit.as_deref(), Some("fl36"));
         assert!(floor.optional.is_empty());
         assert_eq!(floor.context, [part(Label::Locality, &["toronto"])]);
@@ -17050,7 +17022,7 @@ mod tests {
         let unplaced = plan("unit/other 2/other 1/house_number balfour/street street/street");
         assert_eq!(unplaced.unit.as_deref(), Some("2"));
         assert!(unplaced.unplaced.is_empty());
-        assert_eq!(subject(&unplaced), words(&["balfour", "street"]));
+        assert_eq!(unplaced.subject_texts(), words(&["balfour", "street"]));
         assert_eq!(
             unit.context,
             [
@@ -17073,20 +17045,20 @@ mod tests {
         );
 
         assert_eq!(
-            subject(&plan("1000/house_number highway/street 7/street")),
+            plan("1000/house_number highway/street 7/street").subject_texts(),
             words(&["highway", "7"])
         );
         assert_eq!(
-            subject(&plan("st/street clair/street ave/street w/street")),
+            plan("st/street clair/street ave/street w/street").subject_texts(),
             words(&["st", "clair", "avenue", "west"])
         );
         assert_eq!(
-            subject(&plan("15/house_number the/street donway/street e/street")),
+            plan("15/house_number the/street donway/street e/street").subject_texts(),
             words(&["the", "donway", "east"])
         );
         let german = plan("maximilianstr/street 5/house_number münchen/locality");
         assert_eq!(german.house_number.as_ref().expect("number").text, "5");
-        assert_eq!(subject(&german), words(&["maximilianstr"]));
+        assert_eq!(german.subject_texts(), words(&["maximilianstr"]));
 
         for (text, number, base) in [
             (
@@ -17146,11 +17118,14 @@ mod tests {
             |_| false,
         )
         .expect("plan");
-        assert_eq!(subject(&places), words(&["seaforth", "huron", "east"]));
+        assert_eq!(
+            places.subject_texts(),
+            words(&["seaforth", "huron", "east"])
+        );
         assert_eq!(places.context, [part(Label::Region, &["ontario"])]);
         let number = plan("670/house_number");
         assert_eq!(
-            (number.house_number.clone(), subject(&number)),
+            (number.house_number.clone(), number.subject_texts()),
             (None, words(&["670"]))
         );
         assert!(QueryPlan::from_tagged(&[], &[], &[], &[], |_| false).is_none());
