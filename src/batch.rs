@@ -263,29 +263,28 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
         audit_header.push_field(column.as_bytes());
     }
 
-    let resolver = match options.join.as_ref() {
-        Some(join) => Resolver::Join {
+    let resolver = if let Some(join) = options.join.as_ref() {
+        Resolver::Join {
             lookup: read_join_lookup(join)?,
             key_index: find_header(&header_lookup(&original_headers), &join.key_column)
                 .ok_or_else(|| Error::MissingColumn {
                     input: join.path.clone(),
                     column: join.key_column.clone(),
                 })?,
-        },
-        None => {
-            let path = options.pack.as_ref().ok_or_else(|| {
-                Error::BadOptions("--pack is required when geocoding address fields".into())
-            })?;
-            let open = || -> Result<(Arc<Reader>, TextSearcher)> {
-                let pack = Arc::new(Reader::open(path)?);
-                let searcher = TextSearcher::from_pack(Arc::clone(&pack))?;
-                Ok((pack, searcher))
-            };
-            let (pack, searcher) = open()?;
-            Resolver::Pack {
-                pack,
-                searcher: Box::new(searcher),
-            }
+        }
+    } else {
+        let path = options.pack.as_ref().ok_or_else(|| {
+            Error::BadOptions("--pack is required when geocoding address fields".into())
+        })?;
+        let open = || -> Result<(Arc<Reader>, TextSearcher)> {
+            let pack = Arc::new(Reader::open(path)?);
+            let searcher = TextSearcher::from_pack(Arc::clone(&pack))?;
+            Ok((pack, searcher))
+        };
+        let (pack, searcher) = open()?;
+        Resolver::Pack {
+            pack,
+            searcher: Box::new(searcher),
         }
     };
 

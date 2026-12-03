@@ -210,12 +210,11 @@ impl Loading {
         if coords.is_empty() {
             return Err(format!("zone {tzid} has no ring"));
         }
-        let name = match self.names.iter().position(|known| *known == tzid) {
-            Some(name) => name,
-            None => {
-                self.names.push(tzid);
-                self.names.len() - 1
-            }
+        let name = if let Some(name) = self.names.iter().position(|known| *known == tzid) {
+            name
+        } else {
+            self.names.push(tzid);
+            self.names.len() - 1
         };
         let name = u16::try_from(name).map_err(|_| "it names too many zones".to_string())?;
         self.block.clear();

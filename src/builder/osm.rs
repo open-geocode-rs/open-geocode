@@ -581,17 +581,16 @@ impl<'a> Run<'a> {
             .as_deref()
             .map(crate::builder::resume::FileStamp::of)
             .transpose()?;
-        let mut run = match leftover {
-            Some(found) => Self::resume(options, plan, fingerprint, &found),
-            None => {
-                if options.leftover == Leftover::Resume {
-                    options.observer.warned(&format!(
-                        "no stopped build of {} to resume: starting over",
-                        options.pack.display()
-                    ));
-                }
-                Self::fresh(options, plan, fingerprint)
+        let mut run = if let Some(found) = leftover {
+            Self::resume(options, plan, fingerprint, &found)
+        } else {
+            if options.leftover == Leftover::Resume {
+                options.observer.warned(&format!(
+                    "no stopped build of {} to resume: starting over",
+                    options.pack.display()
+                ));
             }
+            Self::fresh(options, plan, fingerprint)
         }?;
         run.typed_queries = Some(typed_queries);
         Ok(run)
@@ -2883,13 +2882,11 @@ fn join_streets(
                         .filter(|locality| settled.contains(locality))
                         .or_else(|| tuple.district_record_id())
                         .or(locality);
-                    match areas.iter_mut().find(|(at, ..)| *at == area) {
-                        Some((.., members)) => members.push(way),
-                        None => {
-                            let named =
-                                area.and_then(|area| area_names.get(&area)?.first().cloned());
-                            areas.push((area, named, vec![way]));
-                        }
+                    if let Some((.., members)) = areas.iter_mut().find(|(at, ..)| *at == area) {
+                        members.push(way);
+                    } else {
+                        let named = area.and_then(|area| area_names.get(&area)?.first().cloned());
+                        areas.push((area, named, vec![way]));
                     }
                 }
                 areas.into_iter().flat_map(|(_, named, members)| {

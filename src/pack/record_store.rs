@@ -963,12 +963,11 @@ impl Writer {
     }
 
     fn dataset_id(&mut self, dataset: &str) -> Result<u32> {
-        let index = match self.datasets.iter().position(|known| known == dataset) {
-            Some(index) => index,
-            None => {
-                self.datasets.push(dataset.to_string());
-                self.datasets.len() - 1
-            }
+        let index = if let Some(index) = self.datasets.iter().position(|known| known == dataset) {
+            index
+        } else {
+            self.datasets.push(dataset.to_string());
+            self.datasets.len() - 1
         };
         u32::try_from(index).map_err(|_| Error::Inconsistent("too many imported datasets".into()))
     }
@@ -2471,15 +2470,14 @@ impl Reader {
         let fax = (flags & POI_FAX != 0)
             .then(|| self.string_field(fields))
             .transpose()?;
-        let address = match get_u8(&mut fields.bytes)? {
-            0 => None,
-            _ => {
-                let (mut address, flagged) = self.address_fields(fields)?;
-                if flagged {
-                    address.block_number_len = block_number_len(&mut fields.bytes)?;
-                }
-                Some(address)
+        let address = if get_u8(&mut fields.bytes)? == 0 {
+            None
+        } else {
+            let (mut address, flagged) = self.address_fields(fields)?;
+            if flagged {
+                address.block_number_len = block_number_len(&mut fields.bytes)?;
             }
+            Some(address)
         };
         Ok(PoiFields {
             name,

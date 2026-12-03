@@ -802,27 +802,26 @@ impl App {
                 let pack = &self.packs[self.home_cursor];
                 let covered = pack.regions.clone();
                 let pack_name = pack.name.clone();
-                match (covered.split_first(), self.update_for(pack)) {
-                    (Some((first, rest)), Some(_)) => {
-                        self.region = first;
-                        self.region_path = regions::tree().ancestors(first);
-                        self.picked = if rest.is_empty() {
-                            Vec::new()
-                        } else {
-                            covered.iter().map(|region| region.index).collect()
-                        };
-                        self.pack_name = if rest.is_empty() {
-                            String::new()
-                        } else {
-                            pack_name
-                        };
-                        self.force_download = true;
-                        self.open_confirm();
-                    }
-                    _ => {
-                        let name = pack.name.clone();
-                        self.flash(format!("{name} has the newest data its publisher has."));
-                    }
+                if let (Some((first, rest)), Some(_)) =
+                    (covered.split_first(), self.update_for(pack))
+                {
+                    self.region = first;
+                    self.region_path = regions::tree().ancestors(first);
+                    self.picked = if rest.is_empty() {
+                        Vec::new()
+                    } else {
+                        covered.iter().map(|region| region.index).collect()
+                    };
+                    self.pack_name = if rest.is_empty() {
+                        String::new()
+                    } else {
+                        pack_name
+                    };
+                    self.force_download = true;
+                    self.open_confirm();
+                } else {
+                    let name = pack.name.clone();
+                    self.flash(format!("{name} has the newest data its publisher has."));
                 }
             }
             KeyCode::Esc | KeyCode::Char('q') => self.quit = true,
@@ -1087,15 +1086,14 @@ impl App {
             }
             Mode::Search | Mode::Batch => None,
         };
-        match question {
-            Some(question) => asker.ask(question),
-            None => {
-                asker.forget();
-                self.answer = None;
-                self.reading.clear();
-                self.query_error = None;
-                self.hit_cursor = 0;
-            }
+        if let Some(question) = question {
+            asker.ask(question);
+        } else {
+            asker.forget();
+            self.answer = None;
+            self.reading.clear();
+            self.query_error = None;
+            self.hit_cursor = 0;
         }
     }
 
@@ -1361,16 +1359,15 @@ impl App {
         match key.code {
             KeyCode::Left => self.batch_button = (self.batch_button + buttons - 1) % buttons,
             KeyCode::Right | KeyCode::Tab => self.batch_button = (self.batch_button + 1) % buttons,
-            KeyCode::Enter => match self.batch_button {
-                0 => {
+            KeyCode::Enter => {
+                if self.batch_button == 0 {
                     self.erase_flow();
                     self.open_query(Mode::Search);
-                }
-                _ => {
+                } else {
                     self.erase_flow();
                     self.screen = Screen::Home;
                 }
-            },
+            }
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.erase_flow();
                 self.screen = Screen::Home;

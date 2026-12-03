@@ -187,12 +187,11 @@ pub(crate) fn road_groups(pieces: &[(Option<RoadName>, Vec<[f64; 2]>)]) -> Vec<V
     let mut heads = Vec::<usize>::new();
     for at in 0..pieces.len() {
         let head = root(&mut group, at);
-        match heads.iter().position(|held| *held == head) {
-            Some(index) => groups[index].push(at),
-            None => {
-                heads.push(head);
-                groups.push(vec![at]);
-            }
+        if let Some(index) = heads.iter().position(|held| *held == head) {
+            groups[index].push(at);
+        } else {
+            heads.push(head);
+            groups.push(vec![at]);
         }
     }
     groups

@@ -1634,21 +1634,18 @@ impl TextSearcher {
                 kept.push(hit);
                 continue;
             };
-            match at.get(&item) {
-                Some(&held) => {
-                    let place: &mut TextSearchHit = &mut kept[held];
-                    if place.record.layer == hit.record.layer
-                        && place.record.layer != Layer::Poi.as_str()
-                        && place.record.bbox.is_none()
-                        && hit.record.bbox.is_some()
-                    {
-                        *place = hit;
-                    }
+            if let Some(&held) = at.get(&item) {
+                let place: &mut TextSearchHit = &mut kept[held];
+                if place.record.layer == hit.record.layer
+                    && place.record.layer != Layer::Poi.as_str()
+                    && place.record.bbox.is_none()
+                    && hit.record.bbox.is_some()
+                {
+                    *place = hit;
                 }
-                None => {
-                    at.insert(item, kept.len());
-                    kept.push(hit);
-                }
+            } else {
+                at.insert(item, kept.len());
+                kept.push(hit);
             }
         }
         kept.truncate(limit);
@@ -5085,27 +5082,26 @@ impl TextSearcher {
         let mut pieces = Vec::new();
         for spot in &spots {
             let (support, form, _, agreement) = spot.head.order;
-            let hit = match form {
-                FORM_STREET => self.street_answer(&searcher, spot, &street_ranking, &mut keep)?,
-                _ => {
-                    let ranking = if spot.head.base {
-                        base_ranking
-                            .as_ref()
-                            .expect("a base ranking for a base number")
-                    } else {
-                        &ranking
-                    };
-                    let doc = self.best_tied_document(&searcher, plan, ranking, &spot.tied)?;
-                    let Some(address) = self.doc_address(doc) else {
-                        continue;
-                    };
-                    let mut key = RankKey::text(0.0);
-                    key.stated = form >= FORM_RANGE_START;
-                    key.postcode_agreement = agreement;
-                    self.rank_documents(&searcher, vec![(key, address)], ranking, 1, &mut keep)?
-                        .into_iter()
-                        .next()
-                }
+            let hit = if form == FORM_STREET {
+                self.street_answer(&searcher, spot, &street_ranking, &mut keep)?
+            } else {
+                let ranking = if spot.head.base {
+                    base_ranking
+                        .as_ref()
+                        .expect("a base ranking for a base number")
+                } else {
+                    &ranking
+                };
+                let doc = self.best_tied_document(&searcher, plan, ranking, &spot.tied)?;
+                let Some(address) = self.doc_address(doc) else {
+                    continue;
+                };
+                let mut key = RankKey::text(0.0);
+                key.stated = form >= FORM_RANGE_START;
+                key.postcode_agreement = agreement;
+                self.rank_documents(&searcher, vec![(key, address)], ranking, 1, &mut keep)?
+                    .into_iter()
+                    .next()
             };
             if let Some(hit) = hit
                 && let Some(point) = hit.record.point
@@ -6303,26 +6299,25 @@ impl TextSearcher {
         for candidate in &mut pool.candidates {
             crate::stop::check()?;
             let record_id = candidate.hit.record_id;
-            let joint = match explained.get(&record_id) {
-                Some(joint) => *joint,
-                None => {
-                    if explained.len() >= MAX_EXPLAINED {
-                        continue;
-                    }
-                    let parts = self.parts(&candidate.hit, session)?;
-                    let dictionaries = self.tagger.dictionaries();
-                    let joint = self.tagger.explain(explanation, |word| {
-                        parts.labels(word, |word| {
-                            dictionaries
-                                .regions(word)
-                                .into_iter()
-                                .map(RecordId::from)
-                                .collect()
-                        })
-                    });
-                    explained.insert(record_id, joint);
-                    joint
+            let joint = if let Some(joint) = explained.get(&record_id) {
+                *joint
+            } else {
+                if explained.len() >= MAX_EXPLAINED {
+                    continue;
                 }
+                let parts = self.parts(&candidate.hit, session)?;
+                let dictionaries = self.tagger.dictionaries();
+                let joint = self.tagger.explain(explanation, |word| {
+                    parts.labels(word, |word| {
+                        dictionaries
+                            .regions(word)
+                            .into_iter()
+                            .map(RecordId::from)
+                            .collect()
+                    })
+                });
+                explained.insert(record_id, joint);
+                joint
             };
             candidate.hit.signals.explained = joint.map(|joint| joint - explanation.best);
         }
@@ -9577,19 +9572,16 @@ impl ScoreSegmentTweaker<RankKey> for SegmentRankKeys {
             |value: Option<u64>| value.map_or(u8::MAX, |value| value.min(u64::from(u8::MAX)) as u8);
         key.name_words = small(self.name_words.first(doc));
         let prominence = self.prominence.first(doc).unwrap_or_default();
-        match self.place_rank.first(doc) {
-            Some(rank) => {
-                key.prominence = prominence;
-                key.place_rank = small(Some(rank));
-                if self.fame_first {
-                    key.fame = prominence >> 8;
-                }
+        if let Some(rank) = self.place_rank.first(doc) {
+            key.prominence = prominence;
+            key.place_rank = small(Some(rank));
+            if self.fame_first {
+                key.fame = prominence >> 8;
             }
-            None => {
-                key.poi_prominence = prominence;
-                if self.fame_first {
-                    key.fame = prominence >> 8;
-                }
+        } else {
+            key.poi_prominence = prominence;
+            if self.fame_first {
+                key.fame = prominence >> 8;
             }
         }
         if self.numbered && self.house_number.first(doc).is_none() {

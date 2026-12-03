@@ -201,26 +201,23 @@ pub(crate) fn pasted_addresses(text: &str) -> (Vec<String>, String) {
     let header = records
         .first()
         .filter(|first| looks_like_header(first, records.get(1)));
-    let (used, rows, note) = match header {
-        Some(header) => {
-            let used = address_columns(header);
-            let picked: Vec<&str> = header
-                .iter()
-                .zip(&used)
-                .filter(|(_, on)| **on)
-                .map(|(name, _)| name.as_str())
-                .collect();
-            let note = format!("address from {}", picked.join(", "));
-            (used, &records[1..], note)
-        }
-        None => {
-            let width = records.iter().map(Vec::len).max().unwrap_or(0);
-            (
-                vec![true; width],
-                &records[..],
-                "one address per row".to_string(),
-            )
-        }
+    let (used, rows, note) = if let Some(header) = header {
+        let used = address_columns(header);
+        let picked: Vec<&str> = header
+            .iter()
+            .zip(&used)
+            .filter(|(_, on)| **on)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let note = format!("address from {}", picked.join(", "));
+        (used, &records[1..], note)
+    } else {
+        let width = records.iter().map(Vec::len).max().unwrap_or(0);
+        (
+            vec![true; width],
+            &records[..],
+            "one address per row".to_string(),
+        )
     };
     let addresses = rows
         .iter()

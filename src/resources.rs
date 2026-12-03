@@ -553,15 +553,12 @@ mod platform {
                         code.checked_mul(8)?.checked_add(digit - b'0')
                     })
                 });
-            match code {
-                Some(code) => {
-                    out.push(code);
-                    at += 4;
-                }
-                None => {
-                    out.push(byte);
-                    at += 1;
-                }
+            if let Some(code) = code {
+                out.push(code);
+                at += 4;
+            } else {
+                out.push(byte);
+                at += 1;
             }
         }
         PathBuf::from(std::ffi::OsString::from_vec(out))

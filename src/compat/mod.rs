@@ -455,12 +455,11 @@ pub(crate) mod native {
             let Some(asked) = asked else {
                 return Ok(found);
             };
-            match ask_again(asked, ask, held, answers.len(), most) {
-                Some(more) => ask = more,
-                None => {
-                    answers.truncate(asked);
-                    return Ok(found);
-                }
+            if let Some(more) = ask_again(asked, ask, held, answers.len(), most) {
+                ask = more;
+            } else {
+                answers.truncate(asked);
+                return Ok(found);
             }
         }
     }

@@ -489,14 +489,13 @@ struct Entrances {
 
 impl Entrances {
     fn push(&mut self, id: i64, kind: &str) {
-        let kind = match self.index.get(kind) {
-            Some(kind) => *kind,
-            None => {
-                let next = self.values.len() as u32;
-                self.values.push(kind.to_string());
-                self.index.insert(kind.to_string(), next);
-                next
-            }
+        let kind = if let Some(kind) = self.index.get(kind) {
+            *kind
+        } else {
+            let next = self.values.len() as u32;
+            self.values.push(kind.to_string());
+            self.index.insert(kind.to_string(), next);
+            next
         };
         self.ids.push(id);
         self.kinds.push(kind);

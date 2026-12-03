@@ -132,12 +132,11 @@ fn stored_job(state: &AppState, id: &str) -> Option<(StoredJob, jobs::JobStatus)
     let id = job_id(id)?;
     let path = jobs_dir(state).join(format!("{id}.json"));
     let job = read_record::<StoredJob>(&path)?;
-    match state.jobs().status(&id) {
-        Some(status) => Some((job, status)),
-        None => {
-            let _ = fs::remove_file(path);
-            None
-        }
+    if let Some(status) = state.jobs().status(&id) {
+        Some((job, status))
+    } else {
+        let _ = fs::remove_file(path);
+        None
     }
 }
 

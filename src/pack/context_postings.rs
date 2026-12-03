@@ -292,17 +292,16 @@ impl Lists {
         let record = &list.record;
         let hash = hash_bytes(record);
         let held = self.stored.entry(hash).or_default();
-        let start = match held
+        let start = if let Some(&(start, _)) = held
             .iter()
             .find(|&&(start, len)| postings.get(start..start + len) == Some(record.as_slice()))
         {
-            Some(&(start, _)) => start,
-            None => {
-                let start = postings.len();
-                postings.extend_from_slice(record);
-                held.push((start, record.len()));
-                start
-            }
+            start
+        } else {
+            let start = postings.len();
+            postings.extend_from_slice(record);
+            held.push((start, record.len()));
+            start
         };
         Ok(u64::try_from(start - HEADER_BYTES)?)
     }
@@ -627,24 +626,22 @@ impl ContextPostings {
             read_varint(bytes, &mut at).ok_or_else(malformed)?;
             read_varint(bytes, &mut at).ok_or_else(malformed)?;
         }
-        let body = match header & 1 {
-            DELTAS => Body::Deltas {
+        let body = if header & 1 == DELTAS {
+            Body::Deltas {
                 at,
                 left: len,
                 previous: 0,
                 started: false,
-            },
-            _ => {
-                let roaring_len =
-                    usize::try_from(read_varint(bytes, &mut at).ok_or_else(malformed)?)?;
-                let end = at.checked_add(roaring_len).ok_or_else(malformed)?;
-                if end > bytes.len() {
-                    return Err(malformed());
-                }
-                Body::Roaring(Box::new(
-                    Roaring::open(bytes, at, end).ok_or_else(malformed)?,
-                ))
             }
+        } else {
+            let roaring_len = usize::try_from(read_varint(bytes, &mut at).ok_or_else(malformed)?)?;
+            let end = at.checked_add(roaring_len).ok_or_else(malformed)?;
+            if end > bytes.len() {
+                return Err(malformed());
+            }
+            Body::Roaring(Box::new(
+                Roaring::open(bytes, at, end).ok_or_else(malformed)?,
+            ))
         };
         let mut freqs = Freqs {
             next: None,

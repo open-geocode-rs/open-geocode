@@ -1004,14 +1004,11 @@ async fn forward_upload(
             next = tokio::time::timeout(stall, stream.next()) => next,
             () = stopping.cancelled() => break,
         };
-        let next = match next {
-            Ok(next) => next,
-            Err(_) => {
-                let _ = chunks
-                    .send(Err(format!("no data for {UPLOAD_STALL_SECONDS} s")))
-                    .await;
-                break;
-            }
+        let Ok(next) = next else {
+            let _ = chunks
+                .send(Err(format!("no data for {UPLOAD_STALL_SECONDS} s")))
+                .await;
+            break;
         };
         let chunk = match next {
             Some(Ok(chunk)) => chunk,
@@ -1353,22 +1350,19 @@ fn write_results<A: Answer>(
             let mut item = answered.item.clone();
             item.id.clone_from(&row.id);
             count(job, state, &mut item, row.index, request_id, started);
-            match &mut csv {
-                Some(pending) => {
-                    pending.insert(row.index, csv_row(&row, width, &item)?);
-                    while let Some(bytes) = pending.remove(&next_row) {
-                        sink.write(&bytes)?;
-                        next_row += 1;
-                    }
+            if let Some(pending) = &mut csv {
+                pending.insert(row.index, csv_row(&row, width, &item)?);
+                while let Some(bytes) = pending.remove(&next_row) {
+                    sink.write(&bytes)?;
+                    next_row += 1;
                 }
-                None => {
-                    let mut line = serde_json::to_vec(&Line {
-                        row: row.index,
-                        item: &item,
-                    })?;
-                    line.push(b'\n');
-                    sink.write(&line)?;
-                }
+            } else {
+                let mut line = serde_json::to_vec(&Line {
+                    row: row.index,
+                    item: &item,
+                })?;
+                line.push(b'\n');
+                sink.write(&line)?;
             }
         }
         Ok(())
@@ -1429,16 +1423,13 @@ struct Line<'a, A> {
 
 fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<Vec<u8>> {
     let mut record = ByteRecord::new();
-    match &row.cells {
-        Some(cells) => {
-            for index in 0..width.max(cells.len()) {
-                record.push_field(cells.get(index).unwrap_or_default());
-            }
+    if let Some(cells) = &row.cells {
+        for index in 0..width.max(cells.len()) {
+            record.push_field(cells.get(index).unwrap_or_default());
         }
-        None => {
-            record.push_field(row.index.to_string().as_bytes());
-            record.push_field(row.id.as_deref().unwrap_or_default().as_bytes());
-        }
+    } else {
+        record.push_field(row.index.to_string().as_bytes());
+        record.push_field(row.id.as_deref().unwrap_or_default().as_bytes());
     }
     let (status, query, values, reason) = match (&item.response, &item.error) {
         (Some(answer), _) => {

@@ -277,19 +277,18 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
 }
 
 fn footer(frame: &mut Frame, app: &App, hints: &[(&str, &str)]) {
-    let line = match app.flash_text() {
-        Some(text) => Line::from(vec![span(" ! ", WARN), span(text.to_string(), WARN)]),
-        None => {
-            let mut spans = vec![plain(" ")];
-            for (index, (key, action)) in hints.iter().enumerate() {
-                if index > 0 {
-                    spans.push(span(" · ", FAINT));
-                }
-                spans.push(plain(key.to_string()));
-                spans.push(span(format!(" {action}"), DIM));
+    let line = if let Some(text) = app.flash_text() {
+        Line::from(vec![span(" ! ", WARN), span(text.to_string(), WARN)])
+    } else {
+        let mut spans = vec![plain(" ")];
+        for (index, (key, action)) in hints.iter().enumerate() {
+            if index > 0 {
+                spans.push(span(" · ", FAINT));
             }
-            Line::from(spans)
+            spans.push(plain(key.to_string()));
+            spans.push(span(format!(" {action}"), DIM));
         }
+        Line::from(spans)
     };
     let full = frame.area();
     let hints = Rect {
@@ -770,31 +769,28 @@ fn confirm(frame: &mut Frame, area: Rect, app: &App) {
             ],
         }
     } else {
-        match (&app.on_disk, app.downloads()) {
-            (Some(extract), false) => {
-                let mut value = vec![
-                    plain("nothing"),
-                    span(format!("  using {}", extract.path.display()), DIM),
-                ];
-                if let Some(at) = extract.data_at {
+        if let (Some(extract), false) = (&app.on_disk, app.downloads()) {
+            let mut value = vec![
+                plain("nothing"),
+                span(format!("  using {}", extract.path.display()), DIM),
+            ];
+            if let Some(at) = extract.data_at {
+                value.push(span(format!("  data from {}", format::date(at)), DIM));
+            }
+            value
+        } else {
+            let mut value = vec![
+                plain(format::bytes(app.download_bytes())),
+                span(format!("  from {host}"), DIM),
+            ];
+            match (newest, live_done) {
+                (Some(at), _) => {
                     value.push(span(format!("  data from {}", format::date(at)), DIM));
                 }
-                value
+                (None, false) => value.push(span("  checking…", FAINT)),
+                (None, true) => {}
             }
-            _ => {
-                let mut value = vec![
-                    plain(format::bytes(app.download_bytes())),
-                    span(format!("  from {host}"), DIM),
-                ];
-                match (newest, live_done) {
-                    (Some(at), _) => {
-                        value.push(span(format!("  data from {}", format::date(at)), DIM));
-                    }
-                    (None, false) => value.push(span("  checking…", FAINT)),
-                    (None, true) => {}
-                }
-                value
-            }
+            value
         }
     };
     if let (Some(extract), Some(at)) = (&app.on_disk, newest)
@@ -1860,17 +1856,14 @@ fn result_line(
         },
         plain("  "),
     ];
-    match hit {
-        Some((name, lat, lon)) => {
-            spans.push(plain(pad(&cut(name, MATCH_WIDTH), MATCH_WIDTH)));
-            spans.push(plain(format!("  {lat:>LAT_WIDTH$.5}")));
-            spans.push(plain(format!("  {lon:>LON_WIDTH$.5}")));
-        }
-        None => {
-            spans.push(span(pad("no match", MATCH_WIDTH), DIM));
-            spans.push(span(format!("  {:>LAT_WIDTH$}", "–"), DIM));
-            spans.push(span(format!("  {:>LON_WIDTH$}", "–"), DIM));
-        }
+    if let Some((name, lat, lon)) = hit {
+        spans.push(plain(pad(&cut(name, MATCH_WIDTH), MATCH_WIDTH)));
+        spans.push(plain(format!("  {lat:>LAT_WIDTH$.5}")));
+        spans.push(plain(format!("  {lon:>LON_WIDTH$.5}")));
+    } else {
+        spans.push(span(pad("no match", MATCH_WIDTH), DIM));
+        spans.push(span(format!("  {:>LAT_WIDTH$}", "–"), DIM));
+        spans.push(span(format!("  {:>LON_WIDTH$}", "–"), DIM));
     }
     spans.push(plain("  "));
     spans.push(last);

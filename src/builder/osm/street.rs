@@ -158,12 +158,11 @@ pub(crate) fn join_ways(mut ways: Vec<StreetRecord>) -> Vec<StreetRecord> {
     let mut street_of = HashMap::<usize, usize>::new();
     for way in 0..ways.len() {
         let first = root(&mut parent, way);
-        match street_of.get(&first) {
-            Some(&at) => streets[at].1.push(way),
-            None => {
-                street_of.insert(first, streets.len());
-                streets.push((first, vec![way]));
-            }
+        if let Some(&at) = street_of.get(&first) {
+            streets[at].1.push(way);
+        } else {
+            street_of.insert(first, streets.len());
+            streets.push((first, vec![way]));
         }
     }
     let mut ways = ways.into_iter().map(Some).collect::<Vec<_>>();

@@ -1120,17 +1120,13 @@ fn skip_line(upload: &mut impl BufRead) -> io::Result<u64> {
         if buffer.is_empty() {
             return Ok(skipped);
         }
-        match buffer.iter().position(|byte| *byte == b'\n') {
-            Some(end) => {
-                upload.consume(end + 1);
-                return Ok(skipped + end as u64 + 1);
-            }
-            None => {
-                let length = buffer.len();
-                upload.consume(length);
-                skipped += length as u64;
-            }
+        if let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            upload.consume(end + 1);
+            return Ok(skipped + end as u64 + 1);
         }
+        let length = buffer.len();
+        upload.consume(length);
+        skipped += length as u64;
     }
 }
 

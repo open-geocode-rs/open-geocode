@@ -50,14 +50,13 @@ pub(crate) fn get(data: &[u8], bit: usize, width: u32) -> Option<u64> {
         return None;
     }
     let byte = bit / 8;
-    let word = match data.get(byte..byte + PADDING) {
-        Some(window) => u128::from_le_bytes(window.try_into().ok()?),
-        None => {
-            let mut window = [0; PADDING];
-            let tail = data.get(byte..)?;
-            window[..tail.len()].copy_from_slice(tail);
-            u128::from_le_bytes(window)
-        }
+    let word = if let Some(window) = data.get(byte..byte + PADDING) {
+        u128::from_le_bytes(window.try_into().ok()?)
+    } else {
+        let mut window = [0; PADDING];
+        let tail = data.get(byte..)?;
+        window[..tail.len()].copy_from_slice(tail);
+        u128::from_le_bytes(window)
     };
     let mask = u64::MAX >> (u64::BITS - width);
     Some((word >> (bit % 8)) as u64 & mask)

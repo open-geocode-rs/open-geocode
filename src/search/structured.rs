@@ -593,12 +593,11 @@ fn key_chunk(
         if keyed.areas.is_empty() || keyed.cells.is_empty() {
             continue;
         }
-        let index = match countries.iter().position(|held| held == country) {
-            Some(index) => index,
-            None => {
-                countries.push(keyed.country.clone());
-                countries.len() - 1
-            }
+        let index = if let Some(index) = countries.iter().position(|held| held == country) {
+            index
+        } else {
+            countries.push(keyed.country.clone());
+            countries.len() - 1
         };
         for area in &keyed.areas {
             for cell in &keyed.cells {

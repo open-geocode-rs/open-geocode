@@ -1482,12 +1482,11 @@ struct CountryVotes {
 
 impl CountryVotes {
     fn entry(&mut self, country: CountryCode) -> &mut (CountryCode, f32, f32) {
-        let index = match self.votes.iter().position(|(code, ..)| *code == country) {
-            Some(index) => index,
-            None => {
-                self.votes.push((country, 0.0, 0.0));
-                self.votes.len() - 1
-            }
+        let index = if let Some(index) = self.votes.iter().position(|(code, ..)| *code == country) {
+            index
+        } else {
+            self.votes.push((country, 0.0, 0.0));
+            self.votes.len() - 1
         };
         &mut self.votes[index]
     }

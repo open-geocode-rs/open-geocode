@@ -154,15 +154,14 @@ impl AppState {
     }
 
     pub(crate) fn origin(&self, headers: &axum::http::HeaderMap) -> String {
-        match &self.public_url {
-            Some(url) => url.to_string(),
-            None => {
-                let host = headers
-                    .get(axum::http::header::HOST)
-                    .and_then(|host| host.to_str().ok())
-                    .unwrap_or("localhost");
-                format!("http://{host}")
-            }
+        if let Some(url) = &self.public_url {
+            url.to_string()
+        } else {
+            let host = headers
+                .get(axum::http::header::HOST)
+                .and_then(|host| host.to_str().ok())
+                .unwrap_or("localhost");
+            format!("http://{host}")
         }
     }
 
