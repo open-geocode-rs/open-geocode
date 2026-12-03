@@ -23,7 +23,7 @@ use crate::{
     },
 };
 
-use super::{book::Entry, boundary::ContextOrigin};
+use super::{book::Entry, boundary::ContextOrigin, checkpoint::put_f64};
 
 const COORDINATE_SCALE: f64 = 10_000_000.0;
 
@@ -702,7 +702,7 @@ fn encode_compact_point(out: &mut Vec<u8>, point: [f64; 2]) {
     for (degrees, compact) in point.into_iter().zip(compact) {
         match compact {
             Some((_, steps)) => put_i64(out, steps),
-            None => out.extend_from_slice(&degrees.to_bits().to_le_bytes()),
+            None => put_f64(out, degrees),
         }
     }
 }
@@ -712,13 +712,7 @@ fn decode_compact_point(input: &mut &[u8]) -> Result<[f64; 2]> {
     let mut point = [0.0; 2];
     for (index, value) in point.iter_mut().enumerate() {
         *value = match (kinds >> (2 * index)) & 3 {
-            0 => {
-                let (bytes, rest) = input
-                    .split_at_checked(8)
-                    .ok_or(Error::Decode("spilled point is truncated"))?;
-                *input = rest;
-                f64::from_bits(u64::from_le_bytes(bytes.try_into().expect("8 bytes")))
-            }
+            0 => get_spilled_f64(input)?,
             1 => get_i64(input)? as f64 / COORDINATE_SCALE,
             2 => 1e-9 * (get_i64(input)? * 100) as f64,
             _ => return Err(Error::Decode("unknown spilled point")),
@@ -1194,7 +1188,7 @@ fn decode_identity(input: &mut &[u8]) -> Result<Identity> {
     })
 }
 
-fn put_strs(out: &mut Vec<u8>, values: &[String]) {
+pub(super) fn put_strs(out: &mut Vec<u8>, values: &[String]) {
     put_u64(out, values.len() as u64);
     for value in values {
         put_str(out, value);
@@ -1258,10 +1252,7 @@ pub(super) fn encode_record(out: &mut Vec<u8>, record: &Record) {
             }
             put_opt_extent(out, record.extent());
             put_entrances(out, record.access());
-            put_u64(out, record.cuisine().len() as u64);
-            for kind in record.cuisine() {
-                put_str(out, kind);
-            }
+            put_strs(out, record.cuisine());
             encode_source(out, &record.source);
             encode_geometry(out, &record.geometry);
         }
@@ -1549,20 +1540,21 @@ fn decode_source(input: &mut &[u8]) -> Result<SourceProvenance> {
 }
 
 fn encode_point(out: &mut Vec<u8>, point: [f64; 2]) {
-    out.extend_from_slice(&point[0].to_bits().to_le_bytes());
-    out.extend_from_slice(&point[1].to_bits().to_le_bytes());
+    for value in point {
+        put_f64(out, value);
+    }
 }
 
 fn decode_point(input: &mut &[u8]) -> Result<[f64; 2]> {
-    let mut point = [0.0; 2];
-    for value in &mut point {
-        let (bytes, rest) = input
-            .split_at_checked(8)
-            .ok_or(Error::Decode("spilled point is truncated"))?;
-        *value = f64::from_bits(u64::from_le_bytes(bytes.try_into().expect("8 bytes")));
-        *input = rest;
-    }
-    Ok(point)
+    Ok([get_spilled_f64(input)?, get_spilled_f64(input)?])
+}
+
+fn get_spilled_f64(input: &mut &[u8]) -> Result<f64> {
+    let (bytes, rest) = input
+        .split_first_chunk()
+        .ok_or(Error::Decode("spilled point is truncated"))?;
+    *input = rest;
+    Ok(f64::from_le_bytes(*bytes))
 }
 
 fn encode_geometry(out: &mut Vec<u8>, geometry: &Geometry) {

@@ -219,7 +219,7 @@ impl Spill for NamedPoint {
     fn encode(&self, out: &mut Vec<u8>) {
         put_str(out, &self.name);
         for value in self.point {
-            out.extend_from_slice(&value.to_bits().to_le_bytes());
+            put_f64(out, value);
         }
     }
 
@@ -421,7 +421,7 @@ pub(super) fn put_degrees(out: &mut Vec<u8>, last: &mut i64, value: f64) {
         *last = fixed;
     } else {
         put_u64(out, 1);
-        out.extend_from_slice(&value.to_bits().to_le_bytes());
+        put_f64(out, value);
     }
 }
 
@@ -436,14 +436,16 @@ pub(super) fn get_degrees(input: &mut &[u8], last: &mut i64) -> Result<f64> {
     get_f64(input)
 }
 
+pub(super) fn put_f64(out: &mut Vec<u8>, value: f64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
 pub(super) fn get_f64(input: &mut &[u8]) -> Result<f64> {
-    let bytes = input
-        .get(..8)
+    let (bytes, rest) = input
+        .split_first_chunk()
         .ok_or(Error::Decode("saved number truncated"))?;
-    *input = &input[8..];
-    Ok(f64::from_bits(u64::from_le_bytes(
-        bytes.try_into().expect("8 bytes"),
-    )))
+    *input = rest;
+    Ok(f64::from_le_bytes(*bytes))
 }
 
 #[cfg(test)]

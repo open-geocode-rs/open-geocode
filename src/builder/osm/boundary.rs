@@ -2528,6 +2528,7 @@ impl BoundarySet {
 
 impl crate::extsort::Spill for SetItem {
     fn encode(&self, out: &mut Vec<u8>) {
+        use super::{checkpoint::put_f64, spill::put_strs};
         use crate::util::codec::{put_extent, put_i64, put_opt_str, put_str, put_u64};
         match self {
             Self::Candidate(candidate) => {
@@ -2543,10 +2544,7 @@ impl crate::extsort::Spill for SetItem {
                 );
                 put_opt_str(out, boundary.place_type.as_deref());
                 put_str(out, &boundary.name);
-                put_u64(out, boundary.alt_names.len() as u64);
-                for name in &boundary.alt_names {
-                    put_str(out, name);
-                }
+                put_strs(out, &boundary.alt_names);
                 put_u64(out, boundary.language_names.len() as u64);
                 for (code, name) in &boundary.language_names {
                     put_str(out, code);
@@ -2569,19 +2567,16 @@ impl crate::extsort::Spill for SetItem {
                     .into_iter()
                     .chain(boundary.representative_point)
                 {
-                    out.extend_from_slice(&value.to_bits().to_le_bytes());
+                    put_f64(out, value);
                 }
-                put_u64(out, boundary.point_names.len() as u64);
-                for name in &boundary.point_names {
-                    put_str(out, name);
-                }
+                put_strs(out, &boundary.point_names);
                 out.push(u8::from(boundary.settled));
                 out.push(boundary.town.map_or(0, |rank| rank.saturating_add(1)));
                 match boundary.interior_point {
                     Some(point) => {
                         out.push(1);
                         for value in point {
-                            out.extend_from_slice(&value.to_bits().to_le_bytes());
+                            put_f64(out, value);
                         }
                     }
                     None => out.push(0),
