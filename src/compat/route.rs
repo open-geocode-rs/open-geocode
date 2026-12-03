@@ -12,8 +12,8 @@ pub(crate) fn google_polyline(encoded: &str) -> Result<Vec<LonLat>, Malformed> {
     });
     let mut points = Vec::new();
     let (mut lat, mut lon) = (0i64, 0i64);
-    while let Some(delta_lat) = signed(&mut values)? {
-        let delta_lon = signed(&mut values)?.ok_or(Malformed)?;
+    while let Some(delta_lat) = read_zigzag_varint(&mut values)? {
+        let delta_lon = read_zigzag_varint(&mut values)?.ok_or(Malformed)?;
         lat = lat.checked_add(delta_lat).ok_or(Malformed)?;
         lon = lon.checked_add(delta_lon).ok_or(Malformed)?;
         points.push(coordinate(lon, lat, 1e5)?);
@@ -30,20 +30,20 @@ pub(crate) fn flexible_polyline(encoded: &str) -> Result<Vec<LonLat>, Malformed>
             .map(|value| value as u64)
             .ok_or(Malformed)
     });
-    if unsigned(&mut values)? != Some(1) {
+    if read_varint(&mut values)? != Some(1) {
         return Err(Malformed);
     }
-    let header = unsigned(&mut values)?.ok_or(Malformed)?;
+    let header = read_varint(&mut values)?.ok_or(Malformed)?;
     let scale = 10f64.powi(i32::try_from(header & 15).map_err(|_| Malformed)?);
     let third = (header >> 4) & 7 != 0;
     let mut points = Vec::new();
     let (mut lat, mut lon) = (0i64, 0i64);
-    while let Some(delta_lat) = signed(&mut values)? {
+    while let Some(delta_lat) = read_zigzag_varint(&mut values)? {
         lat = lat.checked_add(delta_lat).ok_or(Malformed)?;
-        let delta_lon = signed(&mut values)?.ok_or(Malformed)?;
+        let delta_lon = read_zigzag_varint(&mut values)?.ok_or(Malformed)?;
         lon = lon.checked_add(delta_lon).ok_or(Malformed)?;
         if third {
-            signed(&mut values)?.ok_or(Malformed)?;
+            read_zigzag_varint(&mut values)?.ok_or(Malformed)?;
         }
         points.push(coordinate(lon, lat, scale)?);
     }
@@ -62,7 +62,7 @@ fn coordinate(lon: i64, lat: i64, scale: f64) -> Result<LonLat, Malformed> {
     }
 }
 
-fn unsigned(
+fn read_varint(
     values: &mut impl Iterator<Item = Result<u64, Malformed>>,
 ) -> Result<Option<u64>, Malformed> {
     let mut result = 0u64;
@@ -83,10 +83,10 @@ fn unsigned(
     if started { Err(Malformed) } else { Ok(None) }
 }
 
-fn signed(
+fn read_zigzag_varint(
     values: &mut impl Iterator<Item = Result<u64, Malformed>>,
 ) -> Result<Option<i64>, Malformed> {
-    Ok(unsigned(values)?.map(|value| {
+    Ok(read_varint(values)?.map(|value| {
         let magnitude = i64::try_from(value >> 1).unwrap_or(i64::MAX);
         if value & 1 == 1 {
             !magnitude
