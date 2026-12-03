@@ -51,6 +51,31 @@ pub(crate) struct PendingRecord {
     pub body: Body,
 }
 
+impl PendingRecord {
+    pub(super) fn next(
+        point: [f64; 2],
+        seq: &mut u64,
+        origin: Option<ContextOrigin>,
+        body: Body,
+    ) -> Result<Self> {
+        let record = Self {
+            key: point_key(point)?,
+            seq: *seq,
+            origin,
+            body,
+        };
+        *seq += 1;
+        Ok(record)
+    }
+}
+
+pub(super) fn point_key([lon, lat]: [f64; 2]) -> Result<u64> {
+    Ok(crate::util::hilbert::hilbert_key(
+        crate::records::quantize(lon)?,
+        crate::records::quantize(lat)?,
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Body {
     Record(Box<Record>),
@@ -739,12 +764,7 @@ impl PendingNamed {
             crate::text_index::street_search_text(&record.name).as_deref(),
         );
         let name_len = order.len();
-        let [lon, lat] = record.representative_point;
-        let key = crate::util::hilbert::hilbert_key(
-            crate::records::quantize(lon)?,
-            crate::records::quantize(lat)?,
-        );
-        order.extend_from_slice(&key.to_be_bytes());
+        order.extend_from_slice(&point_key(record.representative_point)?.to_be_bytes());
         Ok(Self {
             order,
             name_len,
@@ -768,14 +788,10 @@ impl PendingNamed {
             crate::util::fold::search_key(&record.name).as_deref(),
         );
         let name_len = order.len();
-        let [lon, lat] = Record::Poi(record.clone())
+        let point = Record::Poi(record.clone())
             .display_point()
             .ok_or_else(|| Error::BadGeometry(format!("place {} has no point", record.id())))?;
-        let key = crate::util::hilbert::hilbert_key(
-            crate::records::quantize(lon)?,
-            crate::records::quantize(lat)?,
-        );
-        order.extend_from_slice(&key.to_be_bytes());
+        order.extend_from_slice(&point_key(point)?.to_be_bytes());
         Ok(Self {
             order,
             name_len,

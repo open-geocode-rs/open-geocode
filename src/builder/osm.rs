@@ -79,10 +79,9 @@ use crate::{
         Extent, OSM_DATASET, ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord,
         StreetRecord,
     },
-    records::quantize,
     resources::Resources,
     text_index::PostcodeAreas,
-    util::{geo::point_lon_lat, hilbert::hilbert_key},
+    util::geo::point_lon_lat,
 };
 use book::{Book, BookFile};
 use boundary::{
@@ -105,7 +104,7 @@ pub use pbf::replication_timestamp;
 use scan::scan_block;
 use spill::{
     Body, Datasets, House, Lent, PendingAddress, PendingNamed, PendingRecord, PlacedAddress,
-    WayKind,
+    WayKind, point_key,
 };
 use timezone::Timezones;
 
@@ -1804,21 +1803,20 @@ impl<'a> Run<'a> {
         let mut points = Spool::create(&self.scratch, "postcode-points")?;
         for record in postcodes.into_records() {
             report.accept_postcode();
-            let [lon, lat] = point_lon_lat(&record.geometry).ok_or_else(|| {
+            let point = point_lon_lat(&record.geometry).ok_or_else(|| {
                 Error::BadGeometry(format!("postcode {} has no point", record.postcode))
             })?;
             points.write(&NamedPoint {
                 name: record.postcode.clone(),
-                point: [lon, lat],
+                point,
             })?;
             let records = open(&mut self.build.records, "records")?;
-            records.push(PendingRecord {
-                key: hilbert_key(quantize(lon)?, quantize(lat)?),
-                seq: self.build.seq,
-                origin: None,
-                body: Record::Postcode(record).into(),
-            })?;
-            self.build.seq += 1;
+            records.push(PendingRecord::next(
+                point,
+                &mut self.build.seq,
+                None,
+                Record::Postcode(record).into(),
+            )?)?;
         }
         self.postcodes = Some(points.finish()?);
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
@@ -2528,17 +2526,11 @@ impl Build {
                 identity: Identity::default(),
             });
         }
-        let [lon, lat] = record.display_point().ok_or_else(|| {
+        let point = record.display_point().ok_or_else(|| {
             Error::BadGeometry(format!("record {} has no display point", record.id()))
         })?;
         let context = record.layer().is_context();
-        let pending = PendingRecord {
-            key: hilbert_key(quantize(lon)?, quantize(lat)?),
-            seq: self.seq,
-            origin,
-            body: record.into(),
-        };
-        self.seq += 1;
+        let pending = PendingRecord::next(point, &mut self.seq, origin, record.into())?;
         if context {
             open(&mut self.context_records, "context records")?.push(pending)
         } else {
@@ -2638,10 +2630,9 @@ impl<'a> AddressRuns<'a> {
             .collect::<Vec<_>>();
         for (((address, shelved), start), country) in batch.into_iter().zip(starts).zip(countries) {
             if start {
-                let [lon, lat] = address.point;
                 self.group = Some((
                     address.group_key().to_vec(),
-                    hilbert_key(quantize(lon)?, quantize(lat)?),
+                    point_key(address.point)?,
                     country,
                 ));
             }
@@ -2832,17 +2823,15 @@ fn emit_resolved_place(
     seq: &mut u64,
     place: crate::record::PoiRecord,
 ) -> Result<()> {
-    let [lon, lat] = Record::Poi(place.clone())
+    let point = Record::Poi(place.clone())
         .display_point()
         .ok_or_else(|| Error::BadGeometry(format!("place {} has no point", place.id())))?;
-    records.push(PendingRecord {
-        key: hilbert_key(quantize(lon)?, quantize(lat)?),
-        seq: *seq,
-        origin: None,
-        body: Record::Poi(place).into(),
-    })?;
-    *seq += 1;
-    Ok(())
+    records.push(PendingRecord::next(
+        point,
+        seq,
+        None,
+        Record::Poi(place).into(),
+    )?)
 }
 
 fn join_streets(
@@ -2886,14 +2875,12 @@ fn join_streets(
             })
             .collect::<Vec<_>>();
         for street in joined {
-            let [lon, lat] = street.representative_point;
-            records.push(PendingRecord {
-                key: hilbert_key(quantize(lon)?, quantize(lat)?),
-                seq: *seq,
-                origin: None,
-                body: Record::Street(street).into(),
-            })?;
-            *seq += 1;
+            records.push(PendingRecord::next(
+                street.representative_point,
+                seq,
+                None,
+                Record::Street(street).into(),
+            )?)?;
             count += 1;
         }
         Ok(())
@@ -4717,7 +4704,7 @@ mod tests {
                     .flatten();
                 let key = match keys.last() {
                     Some(&previous) if this_street.is_some() && this_street == street => previous,
-                    _ => hilbert_key(header.lon_e7, header.lat_e7),
+                    _ => crate::util::hilbert::hilbert_key(header.lon_e7, header.lat_e7),
                 };
                 street = this_street;
                 keys.push(key);
