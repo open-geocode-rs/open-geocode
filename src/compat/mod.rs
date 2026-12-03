@@ -241,7 +241,7 @@ pub(crate) fn name_joined_areas(pack: &crate::pack::Reader, context: &mut crate:
         &mut context.country,
     ];
     let joined = |name: &str| name.contains('/');
-    for area in areas.iter_mut().flat_map(|area| area.as_mut()) {
+    for area in areas.iter_mut().filter_map(|area| area.as_mut()) {
         if !joined(&area.name) {
             continue;
         }

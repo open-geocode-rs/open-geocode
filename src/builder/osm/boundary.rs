@@ -1325,11 +1325,10 @@ impl BoundaryIndex {
                     .min_by(|left, right| compare_side_by_side(tier, left, right, source_context));
             }
         }
-        let mut tuple = AdminContextTuple::from_tiers(
-            PlaceLayer::ALL
-                .into_iter()
-                .flat_map(|tier| slots[tier as usize].map(|boundary| (tier, boundary.record_id))),
-        );
+        let mut tuple =
+            AdminContextTuple::from_tiers(PlaceLayer::ALL.into_iter().filter_map(|tier| {
+                slots[tier as usize].map(|boundary| (tier, boundary.record_id))
+            }));
         if let Town::Area(area) = town {
             for tier in area.tiers.iter() {
                 if tier <= PlaceLayer::Region
