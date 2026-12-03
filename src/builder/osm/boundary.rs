@@ -5,7 +5,8 @@ use std::{
 };
 
 use geo::{
-    Area, BoundingRect, Centroid, Contains, InteriorPoint, LineString, MultiPolygon, Polygon, Rect,
+    Area, BoundingRect, Centroid, Contains, Coord, InteriorPoint, Intersects, LineString,
+    MultiPolygon, Polygon, Rect,
 };
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
@@ -17,10 +18,11 @@ use crate::{
     pack::RecordId,
     parse::lattice::CountryCode,
     record::{
-        Entrance, Extent, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord,
-        Prominence, Record, SourceProvenance, place_rank, point_geometry,
+        AddressComponents, Entrance, Extent, Layer, LocationPrecision, ObjectType, PlaceLayer,
+        PlaceRecord, Prominence, Record, SourceProvenance, place_rank, point_geometry,
     },
     util::{
+        codec::read_u32_le,
         geo::{EARTH_RADIUS_M, point_lon_lat},
         text::normalize_for_compare,
     },
@@ -171,6 +173,19 @@ pub(crate) struct SourceContext<'a> {
     pub locality: Option<&'a str>,
     pub neighbourhood: Option<&'a str>,
     pub place: Option<&'a str>,
+}
+
+impl<'a> SourceContext<'a> {
+    fn of_address(address: &'a AddressComponents) -> Self {
+        Self {
+            country: address.country.as_deref(),
+            region: address.region.as_deref(),
+            locality: address.locality.as_deref(),
+            neighbourhood: address.areas.last().map(String::as_str),
+            place: address.place.as_deref(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -348,9 +363,7 @@ impl BoundaryBuilder {
 }
 
 fn shape_vertices(block: &[u8]) -> u32 {
-    block.get(..4).map_or(0, |count| {
-        u32::from_le_bytes(count.try_into().expect("4 bytes"))
-    })
+    read_u32_le(block, 0).unwrap_or(0)
 }
 
 impl BoundaryCandidate {
@@ -390,10 +403,7 @@ impl BoundaryCandidate {
 }
 
 fn covers_point(shapes: &Shapes, boundary: &BuiltBoundary, [lon, lat]: [f64; 2]) -> bool {
-    let (min, max) = (boundary.bounds.min(), boundary.bounds.max());
-    (min.x..=max.x).contains(&lon)
-        && (min.y..=max.y).contains(&lat)
-        && shapes.covers(boundary.shape, lon, lat)
+    boundary.bounds.intersects(&Coord { x: lon, y: lat }) && shapes.covers(boundary.shape, lon, lat)
 }
 
 impl BoundarySet {
@@ -591,9 +601,10 @@ impl BoundarySet {
     }
 
     fn holds(&self, index: usize, [lon, lat]: [f64; 2]) -> bool {
-        let bounds = self.candidates[index].boundary.bounds;
-        let (min, max) = (bounds.min(), bounds.max());
-        (min.x..=max.x).contains(&lon) && (min.y..=max.y).contains(&lat)
+        self.candidates[index]
+            .boundary
+            .bounds
+            .intersects(&Coord { x: lon, y: lat })
     }
 
     pub(crate) fn is_settled(&self, index: usize) -> bool {
@@ -632,10 +643,20 @@ impl BoundarySet {
         &self,
         boundary_record_ids: &[RecordId],
     ) -> BTreeMap<RecordId, AreaTags> {
+        self.per_boundary(boundary_record_ids, |boundary| {
+            Some(boundary.area_tags.clone())
+        })
+    }
+
+    fn per_boundary<T, C: FromIterator<(RecordId, T)>>(
+        &self,
+        boundary_record_ids: &[RecordId],
+        value: impl Fn(&BuiltBoundary) -> Option<T>,
+    ) -> C {
         self.candidates
             .iter()
             .zip(boundary_record_ids)
-            .map(|(candidate, record_id)| (*record_id, candidate.boundary.area_tags.clone()))
+            .filter_map(|(candidate, record_id)| Some((*record_id, value(&candidate.boundary)?)))
             .collect()
     }
 
@@ -715,60 +736,38 @@ impl BoundarySet {
         &self,
         boundary_record_ids: &[RecordId],
     ) -> HashMap<RecordId, crate::pack::LanguageNames> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter(|(candidate, _)| !candidate.boundary.language_names.is_empty())
-            .map(|(candidate, record_id)| (*record_id, candidate.boundary.language_names.clone()))
-            .collect()
+        self.per_boundary(boundary_record_ids, |boundary| {
+            (!boundary.language_names.is_empty()).then(|| boundary.language_names.clone())
+        })
     }
 
     pub(crate) fn subdivision_codes(
         &self,
         boundary_record_ids: &[RecordId],
     ) -> HashMap<RecordId, String> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter_map(|(candidate, record_id)| {
-                let code = candidate.boundary.subdivision_code.clone()?;
-                Some((*record_id, code))
-            })
-            .collect()
+        self.per_boundary(boundary_record_ids, |boundary| {
+            boundary.subdivision_code.clone()
+        })
     }
 
     pub(crate) fn plate_codes(
         &self,
         boundary_record_ids: &[RecordId],
     ) -> HashMap<RecordId, String> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter_map(|(candidate, record_id)| {
-                Some((*record_id, candidate.boundary.plate_code.clone()?))
-            })
-            .collect()
+        self.per_boundary(boundary_record_ids, |boundary| boundary.plate_code.clone())
     }
 
     pub(crate) fn default_languages(
         &self,
         boundary_record_ids: &[RecordId],
     ) -> HashMap<RecordId, String> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter_map(|(candidate, record_id)| {
-                Some((*record_id, candidate.boundary.default_language.clone()?))
-            })
-            .collect()
+        self.per_boundary(boundary_record_ids, |boundary| {
+            boundary.default_language.clone()
+        })
     }
 
     pub(crate) fn extents(&self, boundary_record_ids: &[RecordId]) -> Vec<(RecordId, Extent)> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .map(|(candidate, record_id)| (*record_id, candidate.boundary.extent))
-            .collect()
+        self.per_boundary(boundary_record_ids, |boundary| Some(boundary.extent))
     }
 
     pub(crate) fn region_groups(
@@ -854,14 +853,7 @@ pub(crate) fn record_context(
 ) -> Option<RecordContext> {
     let [lon, lat] = record.display_point()?;
     let source = match record {
-        Record::Address(record) => SourceContext {
-            country: record.address.country.as_deref(),
-            region: record.address.region.as_deref(),
-            locality: record.address.locality.as_deref(),
-            neighbourhood: record.address.areas.last().map(String::as_str),
-            place: record.address.place.as_deref(),
-            ..SourceContext::default()
-        },
+        Record::Address(record) => SourceContext::of_address(&record.address),
         Record::Interpolation(record) => SourceContext {
             country: record.address.country.as_deref(),
             region: record.address.region.as_deref(),
@@ -872,14 +864,7 @@ pub(crate) fn record_context(
         Record::Poi(record) => record
             .address
             .as_ref()
-            .map(|address| SourceContext {
-                country: address.country.as_deref(),
-                region: address.region.as_deref(),
-                locality: address.locality.as_deref(),
-                neighbourhood: address.areas.last().map(String::as_str),
-                place: address.place.as_deref(),
-                ..SourceContext::default()
-            })
+            .map(SourceContext::of_address)
             .unwrap_or_default(),
         Record::Place(_, record) => SourceContext {
             place: Some(&record.name),
@@ -1087,7 +1072,7 @@ impl BoundaryIndex {
                 && self
                     .by_record
                     .get(&entry.record_id)
-                    .is_none_or(|&at| holds(self.boundaries[at].bounds, own))
+                    .is_none_or(|&at| self.boundaries[at].bounds.contains(&own))
         });
         context.flags = crate::context::CONTEXT_FLAG_OUTER_ONLY;
         Some(context)
@@ -2372,13 +2357,6 @@ fn source_value_for_layer<'a>(
         PlaceLayer::Neighbourhood | PlaceLayer::SubNeighbourhood => source_context.neighbourhood,
         PlaceLayer::Place => source_context.place,
     }
-}
-
-fn holds(outer: Rect<f64>, inner: Rect<f64>) -> bool {
-    outer.min().x <= inner.min().x
-        && outer.min().y <= inner.min().y
-        && outer.max().x >= inner.max().x
-        && outer.max().y >= inner.max().y
 }
 
 fn envelope_from_rect(rect: Rect<f64>) -> AABB<[f64; 2]> {
