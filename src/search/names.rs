@@ -976,8 +976,7 @@ mod tests {
             pack: dir.join("pack"),
             ..BuildOsmOptions::default()
         };
-        // Postcode routing depends on the parser ranking from the production training set.
-        crate::parse::lattice::train::with_full_corpus(|| build_osm_pack(&options)).expect("build");
+        build_osm_pack(&options).expect("build");
         dir
     });
 

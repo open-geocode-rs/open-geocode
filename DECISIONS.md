@@ -159,7 +159,7 @@ The skip is the in_countries check, which continues past the None country.
 
 ### Every Pack trains on the typed queries of its own countries
 
-Where. `rows` in `src/parse/lattice/train/typed.rs`, `train` in `src/parse/lattice/train.rs`, the file `src/parse/lattice/data/typed_queries.tsv.zst`.
+Where. `rows` and `Corpus` in `src/parse/lattice/train/typed.rs`, `train` in `src/parse/lattice/train.rs`, the release asset `typed-queries-2026-11.tsv.zst`.
 
 Besides the rows the writer renders from the Pack's records, every build trains on queries written the way people type them, with the label of each word.
 A line is taken when it was written in one of the countries the Pack's sample draws from, matched by the country's code or by the name of its country record.
@@ -168,13 +168,17 @@ A Pack with no country records, such as a city cut inside its country's boundary
 A stable hash gives a whole query five or six presentations and a cut autocomplete query two or three. This retains the source examples and puts typed queries at about a third of the planet training rows.
 A word the labels tie to nothing may take any label but postcode, a filler word beside a number may be a name of nothing, a house number or a unit, and a word of the near list may be a name of nothing, a unit or a street.
 A row whose own country is among a query's candidate countries is read right only in that country.
-The file is versioned and a test pins its xxh3 checksum.
+The file is a release asset of this repository, pinned by its size and SHA-256.
+A build downloads it into `<PACK>/typed-queries` before its first step, so a failed download stops the build before any work, and later builds read that copy.
+The release lists every source data set with its line count and licence.
+Tests train on a checked-in sample of every US line and 256 lines of each other country, which the crate does not ship.
 The build writes the version, checksum, source data sets, line counts and available licence metadata into the Pack section `parse/typed_queries` and into the build report.
 The lines come only from records outside the sealed and dev test folds of the parser evaluation, so those folds stay a fair test of every Pack.
 
 Rejected.
 
 - **Align the raw queries in every build.** The labels come from tying each query word to a field of the record it was written from, which reads the planet Pack and the record fields that a regional build has not got. The parts an unspaced word is cut into also depend on the Pack's dictionaries, so a regional Pack would label the same query another way. The labelled file is made once and read the same way by every build.
+- **Compile the file into the crate.** At 6.1 MB it took the 1.1.0 crate past the 10 MiB crates.io upload limit, and every library user downloaded and compiled training data only a build reads.
 - **Train on the rendered rows alone.** On the dev fold that gained A1 +1.7, A2 +4.2, A3 +1.6 and A4 +3.3 word accuracy over the weights trained before, against +6.5, +5.0, +6.5 and +8.8 with the typed queries.
 - **Typed rows once each beside 200,000 rendered rows a country.** Three times over at that size they scored A1 +5.6 and A4 +7.6 on the dev fold against +6.2 and +10.0 at a fifth of the size, because 16.6 million rendered rows drown 1.8 million typed ones.
 

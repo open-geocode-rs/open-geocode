@@ -142,11 +142,15 @@ For better address coverage, use `--openaddresses` for every build where OpenAdd
 | `--japan-chiban` | Japanese land registry lot points (地番) | Japan coverage |
 | `--overture` | Named places from Overture Maps | [DuckDB CLI 2.0 or later](https://duckdb.org/install/) on `PATH` |
 
-The v1.0.0 binaries support OpenAddresses and TIGER. Use a [build from source](#build-from-source) for Japan chiban and Overture Places.
+Japan chiban and Overture Places need og 1.1.0 or newer.
 
 `og build --tiger` (or `open-geocode pack build --tiger`) adds U.S. address ranges and Census geography from the 2026 release. It caches county address-range and face archives and state Census-block archives under `<PACK>/tiger`. The Pack stores range references to existing streets and compact Census codes. Forward and reverse estimates can use those ranges. For vendor responses, a ZIP Code Tabulation Area can fill a missing ZIP after source and street postcodes.
 
 `og build --japan-chiban` (or `open-geocode pack build --japan-chiban`) adds Japanese land registry lot points (地番). It verifies and caches the [versioned dataset](https://github.com/open-geocode-rs/open-geocode/releases/tag/japan-chiban-2026-11) under `<PACK>/japan-chiban`. The first download is about 400 MB.
+
+Every build trains its address parser on a [versioned set of typed queries](https://github.com/open-geocode-rs/open-geocode/releases/tag/typed-queries-2026-11).
+The first build verifies and caches it under `<PACK>/typed-queries`, a download of about 6 MB.
+Later builds read that copy, so a build without network access works once the file is in that folder.
 
 A build leaves out the OpenAddresses data sets whose licence forbids commercial use or serving them at all, judged by the licence each job states, and warns of each one.
 `open-geocode pack build --openaddresses-non-commercial` takes the non-commercial ones too, for a Pack used only for non-commercial purposes.
