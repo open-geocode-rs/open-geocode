@@ -95,6 +95,10 @@ impl<T: Spill + Ord> Merge<T> {
     }
 
     #[cfg(test)]
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "the field only holds the reservation, and a test reads its size"
+    )]
     pub(super) fn buffer_bytes(&self) -> usize {
         self._buffers.bytes()
     }
