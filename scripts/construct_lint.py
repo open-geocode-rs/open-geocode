@@ -45,10 +45,16 @@ def macro_name(tree):
 
 
 def in_pattern_position(name):
-    tree = name.parent
-    if macro_name(tree) not in PATTERN_MACROS:
-        return False
-    return any(child.type == "," and child.end_byte <= name.start_byte for child in tree.children)
+    node, tree = name, name.parent
+    while tree is not None and tree.type == "token_tree":
+        if macro_name(tree) in PATTERN_MACROS:
+            comma = next((child for child in tree.children if child.type == ","), None)
+            guard = next((child for child in tree.children if child.type == "if"), None)
+            after_comma = comma is not None and comma.end_byte <= node.start_byte
+            before_guard = guard is None or node.end_byte <= guard.start_byte
+            return after_comma and before_guard
+        node, tree = tree, tree.parent
+    return False
 
 
 def built(root):

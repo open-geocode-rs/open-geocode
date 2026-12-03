@@ -69,11 +69,21 @@ class ConstructLint(unittest.TestCase):
             fn g(error: &Error) {
                 assert!(matches!(error, Error::IoPath { path, .. } if path.is_absolute()));
             }
+            fn h(result: &Result<()>) -> bool {
+                matches!(result, Err(Error::IoPath { .. }))
+            }
             """
         self.assertEqual(problems({"src/pack.rs": source}), [])
 
     def test_building_inside_the_first_argument_of_matches_fails(self):
         source = "fn f(p: PathBuf, s: io::Error) -> bool {\n    matches!(Error::IoPath { action: \"x\", path: p, source: s }, _)\n}\n"
+        self.assertEqual(
+            [line.split(": ")[0] for line in problems({"src/pack.rs": source})],
+            ["src/pack.rs:2"],
+        )
+
+    def test_building_inside_a_matches_guard_fails(self):
+        source = "fn f(path: PathBuf, source: io::Error) -> bool {\n    matches!((), _ if Error::IoPath { action: \"x\", path, source }.to_string().is_empty())\n}\n"
         self.assertEqual(
             [line.split(": ")[0] for line in problems({"src/pack.rs": source})],
             ["src/pack.rs:2"],
