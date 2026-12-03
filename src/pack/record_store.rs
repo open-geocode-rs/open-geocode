@@ -1694,7 +1694,6 @@ impl Reader {
             .unwrap_or(false))
     }
 
-    /// Whether the numbers of `dataset` are land parcel numbers (地番).
     pub fn parcels(&self, dataset: &str) -> bool {
         self.datasets
             .iter()
@@ -1957,8 +1956,6 @@ impl Reader {
         }))
     }
 
-    /// Line geometry as 1e-7 degree coordinates, `None` for point records.
-    /// The lines of a line record, one per part, `None` for a point record.
     pub fn line(&self, id: RecordId) -> Result<Option<Vec<Vec<[i32; 2]>>>> {
         let Entry {
             header, mut fields, ..
@@ -1980,7 +1977,6 @@ impl Reader {
         Ok(value)
     }
 
-    /// Blocks in the store; block `b` holds records `b * 64` up to 64 more.
     pub fn block_count(&self) -> u64 {
         self.record_count.div_ceil(BLOCK_RECORDS)
     }

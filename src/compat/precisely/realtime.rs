@@ -615,9 +615,6 @@ async fn complete(
         .map(|feature| {
             let mut candidate = feature.prediction(version);
             if version == Autocomplete::V1 {
-                // The first autocomplete restates the distance among its
-                // custom fields, as negative zero when there is no
-                // `originXY` to measure from.
                 let distance = match focus {
                     Some(_) => feature.distance_m().map(|metres| metres.to_string()),
                     None => Some("-0.0".to_string()),
@@ -635,8 +632,6 @@ async fn complete(
                     .formatted_address
                     .clone()
                     .unwrap_or_else(|| feature.label().to_string()),
-                // With no `originXY` there is nothing to measure from, and
-                // Precisely writes 0.
                 distance: match focus {
                     Some(_) => feature.distance_m(),
                     None => Some(0.0),

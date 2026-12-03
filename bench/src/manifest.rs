@@ -1,8 +1,3 @@
-//! `manifest.json`: everything needed to say what was measured, on what.
-//!
-//! The disk numbers come from fio and take two minutes, so they are run once
-//! per machine and cached under `results/`.
-
 use std::path::Path;
 use std::process::Command;
 
@@ -24,7 +19,6 @@ pub fn sha256(path: &Path) -> Result<String> {
         .to_string())
 }
 
-/// The first line of a command's stdout, or the error in its place.
 fn first_line(cmd: &str, args: &[&str]) -> String {
     match Command::new(cmd).args(args).output() {
         Ok(o) => String::from_utf8_lossy(&o.stdout)
@@ -93,8 +87,6 @@ pub fn write(ctx: &Ctx, engines: &[Engine]) -> Result<()> {
     Ok(())
 }
 
-/// One 4k random read and one 1M sequential read on the disk that holds the
-/// engine data, 60 s each with direct I/O so the page cache is not measured.
 fn fio(ctx: &Ctx) -> Result<Value> {
     let cache = ctx.bench_dir.join("results/fio-cache.json");
     if let Ok(text) = std::fs::read_to_string(&cache) {

@@ -17,8 +17,6 @@ pub const BUILD_REPORT_SCHEMA_VERSION: u32 = 25;
 pub struct ReportInput {
     pub path: String,
     pub source: Option<String>,
-    /// When the input's data was taken from OpenStreetMap, in seconds since
-    /// the Unix epoch, as the PBF header states it.
     pub replication_timestamp: Option<i64>,
     pub bytes: u64,
 }
@@ -252,8 +250,6 @@ pub struct ResourceReport {
 pub struct ScratchReport {
     pub memory_budget_bytes: u64,
     pub peak_tracked_bytes: u64,
-    /// Most bytes the heap held at once, as the global allocator counts
-    /// them; 0 when it does not.
     pub peak_heap_bytes: u64,
     pub spilled_bytes: u64,
     pub sorters: BTreeMap<String, SorterReport>,

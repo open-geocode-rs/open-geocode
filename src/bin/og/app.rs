@@ -154,8 +154,6 @@ pub(crate) struct App {
     pub batch_candidate: Option<BatchFile>,
     pub batch_choice: usize,
     pub batch_error: Option<String>,
-    /// One clipboard for the session: on Linux what is copied lives only as
-    /// long as the clipboard that copied it.
     clipboard: Option<arboard::Clipboard>,
     pub stopping_builds: Vec<BuildJob>,
     pub stopping_runs: Vec<Run>,
@@ -1149,8 +1147,6 @@ impl App {
         }
     }
 
-    /// Batch mode edits a block of text: a terminal that does not mark a
-    /// paste sends it as keys, so Enter adds a line instead of submitting.
     fn batch_key(&mut self, key: KeyEvent) {
         if self.batch_candidate.is_some() {
             match key.code {
@@ -1443,8 +1439,6 @@ impl App {
 }
 
 fn find(query: &str, name: &str, trail: &str) -> Option<(Vec<usize>, i64)> {
-    // Each lowercase char with the place of the char of the name it comes
-    // from: lowercasing can make two chars of one (`İ`).
     let (lower, origins): (Vec<char>, Vec<usize>) = name
         .chars()
         .enumerate()

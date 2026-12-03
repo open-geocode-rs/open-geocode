@@ -59,8 +59,6 @@ pub(crate) fn check() -> Result<()> {
     CURRENT.with_borrow(Stop::reached)
 }
 
-/// Sets its flag when dropped. axum drops a handler's future when its client
-/// disconnects, and this with it, which stops the work the handler started.
 pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
@@ -109,5 +107,44 @@ mod tests {
             assert!(panicked.is_err());
             assert!(check().is_ok());
         });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn axum_drops_a_handler_when_its_client_disconnects() {
+        use std::io::Write;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let held = Arc::clone(&cancel);
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get(move || {
+                let held = Arc::clone(&held);
+                async move {
+                    let _cancel = CancelOnDrop(held);
+                    std::future::pending::<()>().await;
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        tokio::task::spawn_blocking(move || {
+            let mut client = std::net::TcpStream::connect(address).expect("connect");
+            client
+                .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n")
+                .expect("request");
+            std::thread::sleep(Duration::from_millis(200));
+        })
+        .await
+        .expect("client");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !cancel.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the handler is dropped once its client is gone");
     }
 }

@@ -94,12 +94,7 @@ pub struct AdminContextTuple {
 pub struct RecordContext {
     pub admin_context: AdminContextTuple,
     pub flags: u16,
-    /// Every area the record lies in, smallest first. Written to the Pack;
-    /// what a Pack reads back is [`crate::pack::Reader::enclosing_areas`].
     pub enclosing: Vec<RecordId>,
-    /// The timezone at the record's point, by its index in the Pack's zone
-    /// names, when no area of the chain lies wholly in one zone to say it.
-    /// Records in an area two zones share then differ by this alone.
     pub zone: Option<u16>,
 }
 
@@ -119,9 +114,6 @@ impl AdminContextTuple {
         &self.entries
     }
 
-    /// Puts an area in the chain under one tier. An area already in the
-    /// chain gains the tier rather than taking a second place in it, which
-    /// is how one boundary comes to be both a city and a state.
     pub fn set(&mut self, tier: PlaceLayer, record_id: RecordId) {
         if let Some(entry) = self
             .entries
@@ -158,9 +150,6 @@ impl AdminContextTuple {
         self.entries.sort_by_key(AdminEntry::rank);
     }
 
-    /// The area that is `tier`. An area that is two things is found by
-    /// either, so a Berlin address answers both a query for its city and
-    /// one for its state.
     pub fn get(&self, tier: PlaceLayer) -> Option<RecordId> {
         self.entries
             .iter()
@@ -168,10 +157,6 @@ impl AdminContextTuple {
             .map(|entry| entry.record_id)
     }
 
-    /// The area filling a tier, else the nearest one below it within the tier
-    /// group: a `District` query takes a `SubDistrict` when no district
-    /// covers the record. Lets a caller that wants one conventional tier stay
-    /// one call, whatever depth the country maps.
     pub fn get_or_finer(&self, tier: PlaceLayer) -> Option<RecordId> {
         let group = tier.record_layer();
         self.entries
@@ -189,10 +174,6 @@ impl AdminContextTuple {
         self.entries.iter().rev().map(|entry| entry.record_id)
     }
 
-    /// The areas of the chain an area of `tier` lies in: those whose every
-    /// tier is broader than `tier`. The area itself, another boundary of its
-    /// tier and every finer area its point falls in are left out, since none
-    /// of them holds it.
     #[must_use]
     pub fn above(&self, tier: PlaceLayer) -> Self {
         Self {
@@ -235,9 +216,6 @@ impl AdminContextTuple {
 }
 
 impl AdminContextTuple {
-    /// A chain of `(tier, record id)` pairs, for callers that name the tiers
-    /// they want: tests, and the fixed-shape conversions at the edges. A
-    /// record id given more than once holds every tier it was given.
     pub fn from_tiers<I>(tiers: I) -> Self
     where
         I: IntoIterator<Item = (PlaceLayer, RecordId)>,
@@ -288,8 +266,6 @@ impl TupleWriter {
         self.area_tags = tags;
     }
 
-    /// Reference for a record's context; `None` when there is no admin context
-    /// and no list of areas.
     pub fn intern(&mut self, context: &RecordContext) -> Result<Option<ContextRef>> {
         if context.admin_context.is_empty()
             && context.enclosing.is_empty()

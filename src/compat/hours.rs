@@ -53,10 +53,6 @@ pub(crate) struct Span {
 }
 
 impl Span {
-    /// `08:00-18:00` as a span. A close at or before the open is on the
-    /// next day, as is `24:00` and a close past it such as `25:00` for 1
-    /// am. A close equal to the open, or more than a day after it, says
-    /// nothing a reader can trust, so it is not a span.
     fn parse(text: &str) -> Option<Self> {
         let (open, close) = text.trim().split_once('-')?;
         let (open, close) = (clock(open)?, clock(close)?);
@@ -117,9 +113,6 @@ impl Week {
             .map(str::trim)
             .filter(|rule| !rule.is_empty())
         {
-            // `Mo-Fr 08:00-18:00, Sa 09:00-12:00` adds a rule after the
-            // comma, which a span never starts with. A part that is only
-            // days, `Sa` of `Sa,Su off`, lists its days with the next part's.
             let mut rules = Vec::<Rule>::new();
             let mut listed = String::new();
             for part in rule.split(',').map(str::trim) {

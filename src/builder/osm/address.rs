@@ -55,16 +55,9 @@ pub(crate) fn address_record_from_candidate(
     })
 }
 
-/// The keys that name the settlement an address is in, the first one stated
-/// winning. A rural address often names the small place it is in instead of
-/// a city: 237k of New Zealand's addresses state only an `addr:hamlet`.
 pub(crate) const LOCALITY_KEYS: [&str; 4] =
     ["addr:city", "addr:town", "addr:village", "addr:hamlet"];
 const AREA_KEYS: [&str; 3] = ["addr:suburb", "addr:quarter", "addr:neighbourhood"];
-/// The areas that place a house number when no street does: the Japanese
-/// block scheme numbers blocks within a quarter or neighbourhood
-/// (`addr:quarter=八乙女中央`, `addr:neighbourhood=5丁目`,
-/// `addr:block_number=10`, `addr:housenumber=8`).
 const BLOCK_AREA_KEYS: [&str; 2] = ["addr:quarter", "addr:neighbourhood"];
 
 pub(crate) fn address_components(

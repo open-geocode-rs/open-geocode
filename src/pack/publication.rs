@@ -17,9 +17,6 @@ pub(crate) fn generation_root(pack_file: &Path) -> Option<&Path> {
     (generations.file_name()? == GENERATIONS).then(|| generations.parent())?
 }
 
-/// Resolve once per operation so every reader opens the same build. A file
-/// path is a Pack file; a directory is a Pack directory with a `CURRENT`
-/// pointer to its published generation.
 pub fn resolve_pack_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     let path = path.as_ref();
     if path.is_file() {
@@ -54,8 +51,6 @@ pub fn resolve_pack_path(path: impl AsRef<Path>) -> Result<PathBuf> {
     Ok(pack)
 }
 
-/// The generations of the Pack at `destination` that `CURRENT` does not
-/// name: builds that stopped, or older published ones.
 pub fn unpublished_generations(destination: &Path) -> Result<Vec<PathBuf>> {
     let current = fs::read_to_string(destination.join(CURRENT))
         .map(|current| current.trim().to_string())

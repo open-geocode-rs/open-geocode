@@ -126,9 +126,6 @@ pub struct BuildOsmOptions {
     pub leftover: Leftover,
     pub input_sources: Vec<String>,
     pub observer: Arc<dyn BuildObserver>,
-    /// Set to stop the build: it then fails with
-    /// [`crate::builder::BuildCancelled`] and publishes nothing, keeping its
-    /// last checkpoint to resume from.
     pub cancel: Arc<AtomicBool>,
     pub addresses: Option<Arc<dyn AddressSource>>,
     pub imported_rows: u64,
@@ -288,9 +285,6 @@ thread_local! {
     static FAIL_BEFORE_TRAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Build with a plan made by [`plan_osm_build`]. The caller sizes the
-/// process's rayon pool to `plan.threads` before any parallel work, since
-/// one pool serves every stage.
 pub fn build_planned_osm_pack(options: &BuildOsmOptions, plan: BuildPlan) -> Result<BuilderReport> {
     for warning in plan.shortfalls.iter().chain(&plan.warnings) {
         options.observer.warned(warning);
@@ -395,7 +389,6 @@ impl Contexts {
         let area_tags = boundaries.area_tags(&boundary_ids);
         let region_groups = boundaries.region_groups(&boundary_ids);
         let mut index = boundaries.into_index(&boundary_ids, &country_ids);
-        // Only the own name counts; other names may translate a town, a district shares its seat's.
         let mut points = Vec::new();
         for (record_id, item) in ordered.reader()?.enumerate() {
             let item = item?;

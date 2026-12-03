@@ -1,11 +1,3 @@
-//! Per-country postcode patterns.
-//!
-//! The patterns are the `zip` field of Google's libaddressinput country data
-//! (<https://github.com/google/libaddressinput>, `testdata/countryinfo.txt`,
-//! Apache License 2.0, see `NOTICE`), vendored as
-//! `data/postcodes.tsv`. They are data,
-//! compiled into the binary; nothing here is written per country.
-
 use std::sync::OnceLock;
 
 use regex::{RegexSet, RegexSetBuilder};
@@ -14,11 +6,6 @@ use super::CountryCode;
 
 const POSTCODES: &str = include_str!("data/postcodes.tsv");
 pub const MAX_TOKENS: usize = 3;
-/// Room for the set's lazy DFA cache, per thread. The crate builds a lazy
-/// DFA only when its cache can hold the minimum the reverse NFA asks, and the
-/// Unicode classes of every pattern make that 2.9 MB. Under the default 2 MiB
-/// it builds none, and every span runs on the PikeVM, about 70 times slower,
-/// on every query with a digit. The cache grows only as far as it is used.
 const DFA_CACHE_BYTES: usize = 8 << 20;
 
 #[derive(Debug)]

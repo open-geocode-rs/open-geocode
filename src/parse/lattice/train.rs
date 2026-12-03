@@ -129,8 +129,6 @@ impl Default for Sampler {
 }
 
 impl Sampler {
-    /// Offer record `id`, which lies in the country record `country`. Offers
-    /// come in record order, so the sample depends on the input alone.
     pub fn offer(&mut self, id: RecordId, country: Option<RecordId>, record: &Record) {
         if matches!(record, Record::Poi(poi) if poi.source.gers().is_some()) {
             return;
@@ -241,11 +239,6 @@ struct Candidate {
     rank: usize,
 }
 
-/// Train weights on the records `sample` drew from the sealed, unpublished
-/// Pack file at `pack`. The weights are `None` when the Pack renders too few
-/// rows to learn from. The pinned typed queries are downloaded on first use
-/// into `typed-queries` in the Pack directory, or beside a Pack file outside
-/// one.
 pub fn train(
     pack: &Path,
     sample: Sampler,
@@ -1518,8 +1511,6 @@ const UNIT_BREAK_SHARE: f64 = 0.5;
 const HIDDEN_STREET_SHARE: f64 = 0.3;
 const HIDDEN_POI_SHARE: f64 = 0.15;
 const SPLIT_STREET_TYPE_SHARE: f64 = 0.15;
-/// libpostal's level and unit words written without a number
-/// ("erdgeschoss", "penthouse"), MIT (see `NOTICE`).
 const STANDALONE_UNIT_WORDS: [&str; 2] = [
     include_str!("data/level_standalone.txt"),
     include_str!("data/unit_standalone.txt"),

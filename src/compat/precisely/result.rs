@@ -13,8 +13,6 @@ use crate::{
     record::Layer,
 };
 
-/// The real-time or bulk product a result answers. Verify standardizes an
-/// address, so its result has no location; geocode places it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Product {
@@ -226,8 +224,6 @@ impl From<&api::ReverseFeature> for Feature {
 }
 
 impl Candidate {
-    /// Restates the language the request asked for, by its language code
-    /// alone (`en` for `en-US`), as every postal answer's custom fields do.
     pub(super) fn in_language(mut self, lang: Option<&str>) -> Self {
         let code = lang
             .and_then(|lang| lang.split(['-', '_']).next())
@@ -291,8 +287,6 @@ pub(super) struct ResponseAddress {
     pub(super) country: Option<CountryField>,
 }
 
-/// Precisely's `AdminField`. Autocomplete writes a county and a
-/// neighbourhood as an empty one.
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AdminField {
@@ -445,12 +439,6 @@ impl Feature {
         })
     }
 
-    /// Judges the street's type and direction apart from its name, as
-    /// Precisely describes them. Each is `EXACT` where the asked street and
-    /// the record agree on it, neither stating one included, and `NONE`
-    /// where they differ or the street did not match. Both streets are read
-    /// by og's street split, the asked one without a unit designator its end
-    /// was read with (`District Ave Ste`), which names no part of a street.
     pub(super) fn judge_street_parts(&self, candidate: &mut Candidate, asked: Option<&str>) {
         use crate::{
             parse::lattice::other_forms,
@@ -540,10 +528,6 @@ impl Feature {
         candidate
     }
 
-    /// A candidate found with no address asked, by a point or a key.
-    /// Precisely scores how well a result matches the address asked, and
-    /// writes 0 when none was. Each part is judged by how the record was
-    /// found ([`judged_unasked`]).
     pub(super) fn unasked_candidate(&self, found_by: FoundBy) -> Candidate {
         let mut candidate = self.candidate(Product::Geocode);
         candidate.score = Some(0);
@@ -564,10 +548,6 @@ impl Feature {
         self.build(product, Style::Postal).0
     }
 
-    /// An autocomplete prediction's candidate. Autocomplete writes the
-    /// address in its own case and without the country, names the state by
-    /// its code and leaves the county and neighbourhood empty, and says how
-    /// the typed text matched each part.
     pub(super) fn prediction(&self, version: Autocomplete) -> Candidate {
         let (mut candidate, us) = self.build(Product::Geocode, Style::Display);
         self.restate_typed(&mut candidate, us.as_ref(), version);
@@ -585,11 +565,6 @@ impl Feature {
         candidate
     }
 
-    /// The parts of a prediction its `customFields` restate, under the keys
-    /// Precisely's examples of each autocomplete write. The first
-    /// autocomplete restates the address on one line and the number and
-    /// street it matched; an address point is its own first number. Express
-    /// restates the address as it formats it and the unit.
     fn restate_typed(
         &self,
         candidate: &mut Candidate,
@@ -865,11 +840,6 @@ impl Feature {
         })
     }
 
-    /// The parts of a postal answer its `customFields` restate, under the
-    /// keys every Precisely example of geocode, verify, lookup and reverse
-    /// writes. og splits a street's type off only
-    /// after its name, so the type is always the one after it. og answers
-    /// no intersection.
     fn restate_postal(&self, candidate: &mut Candidate, us: Option<&UsAddress>) {
         let address = &candidate.address;
         let city = address
@@ -908,10 +878,6 @@ impl Feature {
         }
     }
 
-    /// The candidate's address in the US postal form, for a US house on a
-    /// street whose town and state og knows. Every Precisely example of a
-    /// US address is written so; og writes no other country's address in a
-    /// form Precisely has not shown.
     fn us_address(&self, address: &ResponseAddress) -> Option<UsAddress> {
         let country = address.country.as_ref()?.iso_alpha2_code.as_deref();
         if country != Some("US") {
@@ -1044,8 +1010,6 @@ impl AdminField {
     }
 }
 
-/// The parts a `MatchDescription` names, in the order Precisely lists them.
-/// Autocomplete lists them without `unitMatch`.
 const LABELS: [&str; 13] = [
     "placeName",
     "addressNumber",
@@ -1269,7 +1233,6 @@ impl Candidate {
                 .map(|location| location.feature.geometry.coordinates[index].to_string())
                 .unwrap_or_default()
         };
-        // Bulk output names custom fields in camelCase, unlike real time.
         let custom_fields = [
             (ID_FIELD, "pbKey"),
             (SIMPLE_MATCH_CODE, "simpleMatchCode"),
@@ -1306,8 +1269,6 @@ impl Candidate {
                 .unwrap_or_default(),
             text(&address.postal_code),
             text(&address.postal_code_ext),
-            // `country` is the alpha-3 code, since v2 output has the name,
-            // alpha-2 and numeric code as columns of their own.
             country
                 .and_then(|country| country.iso_alpha3_code)
                 .unwrap_or_default()

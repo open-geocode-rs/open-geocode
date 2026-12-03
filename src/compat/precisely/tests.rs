@@ -1612,6 +1612,55 @@ async fn an_upload_may_be_as_large_as_a_job_upload() {
     );
 }
 
+#[tokio::test]
+async fn precisely_answers_a_bulk_job_with_no_room_as_rate_limited() {
+    let fixture = Fixture::new("bulk-no-room");
+    let mut limits = Limits::DEFAULT;
+    limits.max_job_store_gib = std::num::NonZeroU64::MIN;
+    std::fs::File::create(fixture.jobs.join("kept.results"))
+        .expect("results")
+        .set_len(1 << 30)
+        .expect("length");
+    std::fs::write(
+        fixture.jobs.join("kept.json"),
+        json!({
+            "id": "kept",
+            "endpoint": "geocode",
+            "status": "completed",
+            "input_format": "csv",
+            "output_format": "csv",
+            "summary": {"total": 0, "succeeded": 0, "failed": 0},
+            "created_at": 0,
+            "results_url": "/jobs/kept/results",
+        })
+        .to_string(),
+    )
+    .expect("write a kept job");
+    let router = fixture.router_with(limits);
+    let file_id = upload(
+        &router,
+        "addressId,Address,CITY,STATE,postalcode,COUNTRY\n\
+         A1,100 King Street West,Toronto,ON,M5X 1A9,CAN\n",
+    )
+    .await;
+    let reply = post(
+        &router,
+        "/v2/bulk-geocode",
+        &json!({"fileId": file_id, "delimiter": ","}),
+    )
+    .await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        reply.text()
+    );
+    assert_eq!(
+        reply.json(),
+        errors("TOO_MANY_REQUESTS", "Rate limit exceeded (DIS-1005)")
+    );
+}
+
 fn mentions(dir: &Path, needle: &str) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir)

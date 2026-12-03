@@ -1,11 +1,3 @@
-//! `bench`: drives every measurement of the speed benchmark.
-//!
-//! Three geocoders serve the same country extract, each in turn, inside a
-//! fixed slice of this machine. The harness owns the host layout, the query
-//! sets, the load generator, the searches for ceilings and smallest boxes,
-//! and the report. It reaches each engine only through the contract in
-//! `bench/engines/<name>/`.
-
 mod correctness;
 mod engine;
 mod geo;
@@ -50,8 +42,8 @@ enum Cmd {
     Measure(RunArgs),
     /// The highest rate each engine serves at 16 CPUs / 64 GiB.
     Ceiling(RunArgs),
-    /// The smallest box that serves 100 req/s, forward and reverse. Runs once;
-    /// the found box is confirmed three times instead.
+    /// The smallest box that serves 100 req/s, forward and reverse. Runs once,
+    /// and the full profile confirms the found box three times.
     Floor(RunArgs),
     /// og's ceiling at 1, 2, 4, 8 and 16 CPUs with 64 GiB. Runs once.
     Scale(RunArgs),
@@ -67,10 +59,8 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Drop files from the page cache (run under sudo by the harness).
     #[command(hide = true)]
     Evict { paths: Vec<PathBuf> },
-    /// Serve 200 to everything (run in sut.slice by the harness).
     #[command(hide = true)]
     TrivialServer {
         #[arg(long)]
@@ -170,7 +160,6 @@ fn make_queries(a: QueriesArgs) -> Result<()> {
     Ok(())
 }
 
-/// The engines asked for, in the fixed order every rotation starts from.
 fn selected(engine: &str) -> Result<Vec<&'static str>> {
     if engine == "all" {
         return Ok(engine::NAMES.to_vec());
@@ -181,8 +170,6 @@ fn selected(engine: &str) -> Result<Vec<&'static str>> {
     }
 }
 
-/// The engine order for a repeat: og, photon, pelias, then photon, pelias,
-/// og, then pelias, og, photon, so no engine always goes first.
 fn rotation(engines: &[Engine], repeat: u32) -> Vec<&Engine> {
     let mut order: Vec<&str> = engine::NAMES.to_vec();
     let n = order.len();
@@ -288,7 +275,6 @@ fn open_log(out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A progress line on stderr, also kept in the run's `bench.log`.
 pub fn log(msg: &str) {
     let t = START.get_or_init(Instant::now).elapsed().as_secs();
     let line = format!("[{:02}:{:02}:{:02}] {msg}", t / 3600, t / 60 % 60, t % 60);
@@ -299,7 +285,6 @@ pub fn log(msg: &str) {
     }
 }
 
-/// The current UTC time as `YYYYMMDDTHHMMSSZ`.
 pub fn utc_stamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -315,7 +300,6 @@ pub fn utc_stamp() -> String {
     )
 }
 
-/// Days since 1970-01-01 to a proleptic Gregorian date.
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -332,6 +316,24 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotation_starts_each_repeat_with_the_next_engine() {
+        let engines: Vec<Engine> = engine::NAMES
+            .iter()
+            .map(|n| Engine::load(&bench_dir(), n).unwrap())
+            .collect();
+        let names = |repeat| -> Vec<&str> {
+            rotation(&engines, repeat)
+                .iter()
+                .map(|e| e.spec.name.as_str())
+                .collect()
+        };
+        assert_eq!(names(0), ["og", "photon", "pelias"]);
+        assert_eq!(names(1), ["photon", "pelias", "og"]);
+        assert_eq!(names(2), ["pelias", "og", "photon"]);
+        assert_eq!(names(3), names(0));
+    }
 
     #[test]
     fn civil_dates() {

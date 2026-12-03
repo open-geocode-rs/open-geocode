@@ -22,10 +22,7 @@ use crate::{
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Coverage {
-    /// Countries covered whole, ISO 3166-1 alpha-2 in upper case: `NZ`.
     pub countries: BTreeSet<String>,
-    /// Regions of the countries covered in part, ISO 3166-2 in upper case:
-    /// `CA-ON` for a Pack of Ontario.
     pub subdivisions: BTreeSet<String>,
 }
 
@@ -45,9 +42,6 @@ pub struct AddressFile {
     pub path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
-    /// The ISO 3166 code of the country (`JP`) or region (`CA-ON`) the
-    /// file's addresses lie in, when the source says. Its rows are checked
-    /// against that area's boundary: see [`SAMPLE_ROWS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,7 +72,6 @@ impl AddressFile {
     }
 }
 
-/// Read the optional metadata beside an address file.
 pub fn address_file_meta(path: &Path) -> Result<Option<DatasetMeta>> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".meta.json");
@@ -245,10 +238,6 @@ struct Row {
     properties: Properties,
 }
 
-/// Read every row of `file`, handing each address it states to `accept`,
-/// row numbers counting from 1. Rows that state no usable address are
-/// counted in the report, not passed on, and so are the ones `accept` turns
-/// down, under the reason it gives.
 pub fn read_file(
     file: &AddressFile,
     accept: impl FnMut(AddressRecord) -> Result<Option<&'static str>>,
@@ -256,9 +245,6 @@ pub fn read_file(
     read_rows(file, usize::MAX, |record| Ok(Ok(record)), accept)
 }
 
-/// Read every row of `file` as [`read_file`] does, with `prepare` run on each
-/// address on every core before `accept` takes the rows in file order. A row
-/// `prepare` turns down is counted under the reason it gives.
 pub fn read_file_prepared<P: Send>(
     file: &AddressFile,
     prepare: impl Fn(AddressRecord) -> Result<std::result::Result<P, &'static str>> + Sync,

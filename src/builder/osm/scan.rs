@@ -361,9 +361,6 @@ fn scan_way<'a>(
     ways.push(feature(kind, tags));
 }
 
-/// Whether a relation's members draw its area: an admin boundary, or a
-/// multipolygon, not a route, site or collection that happens to carry a
-/// `place` tag.
 fn is_area_relation(tags: &BTreeMap<String, String>) -> bool {
     tags.get("boundary").map(String::as_str) == Some("administrative")
         || matches!(

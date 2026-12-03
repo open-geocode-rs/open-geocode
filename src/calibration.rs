@@ -45,10 +45,7 @@ pub struct Report {
     pub queries: usize,
     pub examples: usize,
     pub correct: usize,
-    /// Mean squared difference between each example's confidence under the
-    /// fitted model and its outcome: lower is better, 0.25 is a coin.
     pub brier: f64,
-    /// By the country the answers lie in; `--` for answers in none.
     pub countries: BTreeMap<String, CountryReport>,
     pub ranker: RankerReport,
 }
@@ -73,9 +70,6 @@ pub struct CountryReport {
 const HELD_OUT_EVERY: usize = 5;
 const POOL_LIMIT: usize = 10;
 
-/// Fit the Pack's ranker and confidence model to `options.files` and write
-/// them beside the Pack, replacing the ones it had. The ranker comes first,
-/// as the confidence model rates the answers in the order it gives them.
 pub fn run(options: &Options) -> Result<Report> {
     if options.files.is_empty() || options.rows == 0 {
         return Err(Error::BadOptions(

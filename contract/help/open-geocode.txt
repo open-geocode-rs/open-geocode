@@ -1,0 +1,526 @@
+$ open-geocode --help
+Build and serve lightweight geocoding data packs
+
+Usage: open-geocode <COMMAND>
+
+Commands:
+  pack     Build, inspect and query a Pack
+  geocode  Geocode in bulk, and score how well it does
+  parse    Label address queries
+  fixture  Build the fixtures the benchmarks read
+  serve    Serve the Runtime HTTP API and static demo files
+  health   Check that a running server is ready: exit 0 if its /readyz answers 200, 1 otherwise. A container health check runs it
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+$ open-geocode pack --help
+Build, inspect and query a Pack
+
+Usage: open-geocode pack <COMMAND>
+
+Commands:
+  build    Build a Pack from an OSM .pbf extract, from a city up to the planet
+  inspect  Inspect Pack records as readable JSON
+  verify   Check a Pack file against its section checksums, for example after copying or downloading it
+  search   Search a Pack text index and hydrate matching records
+  reverse  Reverse geocode one coordinate from a Pack spatial index
+  bench    Benchmark Pack size, open time, and query latency
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+$ open-geocode pack build --help
+Build a Pack from an OSM .pbf extract, from a city up to the planet
+
+Usage: open-geocode pack build [OPTIONS] --input <INPUTS> --pack <PACK>
+
+Options:
+      --input <INPUTS>
+          Input .osm.pbf file, sorted by type and id (the standard layout). Repeat it to build one Pack covering several extracts; they should be from the same date, as an older copy of a shared boundary would otherwise win over a newer one
+
+      --pack <PACK>
+          Output Pack directory. The new build is published atomically
+
+      --memory-budget-mb <MEMORY_BUDGET_MB>
+          Memory the build may hold, in MiB (64 to 1048576), beside a fixed 512 MiB and 64 MiB per worker thread. Larger inputs spill to scratch files on disk instead of using more memory. Defaults to three quarters of what this process can use, less the overhead
+
+      --scratch-dir <SCRATCH_DIR>
+          Directory for scratch files. Defaults to inside the Pack directory
+
+      --scratch-budget-mb <SCRATCH_BUDGET_MB>
+          The most scratch disk the build may hold at once, in MiB. Near the cap the build compresses its spill harder and merges older runs to free space; past it, it stops early and says what is live and what would fit. The scratch volume's free space caps it either way
+
+      --force
+          Build even when the pre-flight check finds too little memory or disk for the input
+
+      --resume
+          Go on with a build of this Pack that stopped (failed, was cancelled, ran out of disk or lost power) from its last checkpoint, when it was a build of the same inputs and options. Starts over when there is none
+
+      --fresh
+          Clear what a build of this Pack that stopped left, and start over. Without --resume or --fresh, a build refuses to start beside one and says what it left
+
+      --openaddresses
+          Add the OpenAddresses points of the countries the Pack covers, leaving out the ones OSM already has. Downloading needs an OpenAddresses API token in OA_TOKEN; the files are kept in <PACK>/openaddresses for the next build
+
+      --openaddresses-zip <ZIP>
+          Add the OpenAddresses points of the countries the Pack covers, as --openaddresses does, read from a collection archive downloaded from batch.openaddresses.io (`collection-global.zip`) instead: no token, and nothing unpacked
+
+      --openaddresses-non-commercial
+          Also take the OpenAddresses data sets whose licence forbids commercial use, such as CC BY-NC. The Pack is then for non-commercial use only. Data sets whose licence forbids serving them at all stay out
+
+      --overture
+          Add openly licensed Overture Maps places. Needs duckdb on PATH
+
+      --overture-verified <JSON>
+          Read reviewed Overture place locations for this release
+
+      --overture-boundary <GEOJSON>
+          Clip Overture Places to GeoJSON. Give one boundary per input in input order
+
+      --tiger
+          Enrich U.S. results with TIGER address ranges and Census codes
+
+      --japan-chiban
+          Add Japanese land registry lot points. Downloads and verifies the pinned chiban dataset in <PACK>/japan-chiban for reuse on later builds
+
+      --addresses <[DATASET=]PATH>
+          Add the address points of a file: OpenAddresses GeoJSON, one feature per line, or CSV with LON, LAT, NUMBER and STREET columns, gzipped or not, with an optional AREA column for the small area (字) the address lies in. `DATASET=PATH` names the dataset its records come from; a bare path is named by its file name. Repeat it to add several. A `PATH.meta.json` beside the file may state its licence (`licence`, `url`, `attribution`) and that its numbers are land parcel numbers (`"numbers": "parcel"`)
+
+      --qrank <PATH>
+          Rank places by how much their Wikidata items are read, from a QRank file (`qrank.csv.gz` from https://qrank.toolforge.org), gzipped or not. Without one, places of one name are told apart by their tags alone
+
+      --timezones <PATH>
+          Give each result the timezone it lies in, from the timezone boundaries of timezone-boundary-builder. That is the GeoJSON file inside `timezones.geojson.zip` of a release at https://github.com/evansiroky/timezone-boundary-builder, unpacked. It is derived from OpenStreetMap, under the same licence. Without one, no result has a timezone
+
+  -h, --help
+          Print help
+
+$ open-geocode pack inspect --help
+Inspect Pack records as readable JSON
+
+Usage: open-geocode pack inspect [OPTIONS] --pack <PACK>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --row <ROW>
+          Read one Pack record by numeric row id
+
+      --id <ID>
+          Read the place, area or street of a stable id, for example osm:node:123, through the Pack's id catalogue
+
+      --layer <LAYER>
+          List records from one layer
+
+      --limit <LIMIT>
+          Number of records or rejections to print. Use 0 for no limit
+          
+          [default: 20]
+
+      --rejections
+          Print rejected evidence instead of accepted records
+
+      --context
+          Include Boundary-Derived Context for --row or --id
+
+  -h, --help
+          Print help
+
+$ open-geocode pack verify --help
+Check a Pack file against its section checksums, for example after copying or downloading it
+
+Usage: open-geocode pack verify --pack <PACK>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+  -h, --help
+          Print help
+
+$ open-geocode pack search --help
+Search a Pack text index and hydrate matching records
+
+Usage: open-geocode pack search [OPTIONS] --pack <PACK> --query <QUERY>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --query <QUERY>
+          Text query to search
+
+      --layer <LAYER>
+          Restrict hits to one record layer
+
+      --limit <LIMIT>
+          Number of search hits to print. Use 0 for the default
+          
+          [default: 10]
+
+  -h, --help
+          Print help
+
+$ open-geocode pack reverse --help
+Reverse geocode one coordinate from a Pack spatial index
+
+Usage: open-geocode pack reverse --pack <PACK> --lon <LON> --lat <LAT>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --lon <LON>
+          Longitude in WGS84 decimal degrees
+
+      --lat <LAT>
+          Latitude in WGS84 decimal degrees
+
+  -h, --help
+          Print help
+
+$ open-geocode pack bench --help
+Benchmark Pack size, open time, and query latency
+
+Usage: open-geocode pack bench [OPTIONS] --pack <PACK>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --queries <QUERIES>
+          Optional JSON fixture with search, autocomplete, and reverse cases
+
+      --iterations <ITERATIONS>
+          Measured runs per query case
+          
+          [default: 5]
+
+      --warmup <WARMUP>
+          Warmup runs per query case, excluded from latency stats
+          
+          [default: 1]
+
+      --output <OUTPUT>
+          Optional output path for the JSON benchmark report
+
+  -h, --help
+          Print help
+
+$ open-geocode geocode --help
+Geocode in bulk, and score how well it does
+
+Usage: open-geocode geocode <COMMAND>
+
+Commands:
+  batch      Geocode CSV rows into lat/lon columns using a Pack text index
+  bench      Score forward geocoding against authoritative coordinates, in frozen distance buckets plus geohash agreement
+  calibrate  Fit the Pack's answer confidence to held-out address points: each is written as messy queries, searched, and its answers judged right or wrong. The model is written beside the Pack file, replacing any before it. From then on every answer to a query that states a house number carries a `confidence`; answers to other queries carry none
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+$ open-geocode geocode batch --help
+Geocode CSV rows into lat/lon columns using a Pack text index
+
+Usage: open-geocode geocode batch [OPTIONS] --input <INPUT> --output <OUTPUT> --audit <AUDIT>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file. Required with --address-fields
+
+      --input <INPUT>
+          Input CSV path
+
+      --output <OUTPUT>
+          Clean output CSV path. Input columns are preserved and lat/lon are added or filled
+
+      --audit <AUDIT>
+          Audit CSV path
+
+      --address-fields <ADDRESS_FIELDS>
+          Comma-separated address columns to try as one query candidate. Repeat for fallbacks
+
+      --locality-field <LOCALITY_FIELD>
+          Optional locality/city column used for engine context validation
+
+      --region-field <REGION_FIELD>
+          Optional region/province/state column used for engine context validation
+
+      --postcode-field <POSTCODE_FIELD>
+          Optional postal-code column used for engine context validation
+
+      --layer <LAYER>
+          Optional layer filter passed to the engine searcher
+
+      --country <COUNTRIES>
+          ISO 3166-1 alpha-2 codes to answer from, comma-separated; default every country the Pack covers
+
+      --limit <LIMIT>
+          Number of engine candidates to inspect per query. Use 0 for the engine default
+          
+          [default: 10]
+
+      --lat-column <LAT_COLUMN>
+          Latitude output column name
+          
+          [default: lat]
+
+      --lon-column <LON_COLUMN>
+          Longitude output column name
+          
+          [default: lon]
+
+      --join-coordinates-from <JOIN_COORDINATES_FROM>
+          Copy coordinates from another CSV instead of geocoding address fields
+
+      --join-key <JOIN_KEY>
+          Key column used with --join-coordinates-from
+
+      --join-lat-column <JOIN_LAT_COLUMN>
+          Latitude column in the joined CSV
+          
+          [default: lat]
+
+      --join-lon-column <JOIN_LON_COLUMN>
+          Longitude column in the joined CSV
+          
+          [default: lon]
+
+  -h, --help
+          Print help
+
+$ open-geocode geocode bench --help
+Score forward geocoding against authoritative coordinates, in frozen distance buckets plus geohash agreement
+
+Usage: open-geocode geocode bench [OPTIONS] --pack <PACK> --queries <QUERIES>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --queries <QUERIES>
+          JSON fixture of cases carrying expect_lat/expect_lon
+
+      --limit <LIMIT>
+          Candidates inspected per query. At least 5, for hit@5
+          
+          [default: 10]
+
+      --output <OUTPUT>
+          Optional output path for the JSON report
+
+  -h, --help
+          Print help
+
+$ open-geocode geocode calibrate --help
+Fit the Pack's answer confidence to held-out address points: each is written as messy queries, searched, and its answers judged right or wrong. The model is written beside the Pack file, replacing any before it. From then on every answer to a query that states a house number carries a `confidence`; answers to other queries carry none
+
+Usage: open-geocode geocode calibrate [OPTIONS] --pack <PACK> --addresses <[DATASET=]PATH>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --addresses <[DATASET=]PATH>
+          Held-out address points, in the layouts `pack build --addresses` reads, never ones the Pack was built from. `DATASET=PATH` names the dataset; a bare path is named by its file name. Repeat it to add several
+
+      --rows <ROWS>
+          Rows drawn from each file
+          
+          [default: 1000]
+
+      --variants <VARIANTS>
+          Messy queries written of each row
+          
+          [default: 3]
+
+      --seed <SEED>
+          Seed of the draws; the same Pack, rows and seed fit the same model
+          
+          [default: 1]
+
+      --radius-m <RADIUS_M>
+          How far from its row's point, in metres, an answer may lie and still be right
+          
+          [default: 100]
+
+  -h, --help
+          Print help
+
+$ open-geocode parse --help
+Label address queries
+
+Usage: open-geocode parse <COMMAND>
+
+Commands:
+  query  Label the tokens of an address query with the Pack's parser, and print its best labellings
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+$ open-geocode parse query --help
+Label the tokens of an address query with the Pack's parser, and print its best labellings
+
+Usage: open-geocode parse query --pack <PACK> <QUERY>
+
+Arguments:
+  <QUERY>
+          Address query to label
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+  -h, --help
+          Print help
+
+$ open-geocode fixture --help
+Build the fixtures the benchmarks read
+
+Usage: open-geocode fixture <COMMAND>
+
+Commands:
+  sample-poi  Sample a seeded answer key of named POIs for `pack bench`: each case queries "<name>, <locality>" and expects that POI
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+$ open-geocode fixture sample-poi --help
+Sample a seeded answer key of named POIs for `pack bench`: each case queries "<name>, <locality>" and expects that POI
+
+Usage: open-geocode fixture sample-poi [OPTIONS] --pack <PACK> --output <OUTPUT>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --count <COUNT>
+          Number of POIs to draw
+          
+          [default: 500]
+
+      --seed <SEED>
+          Seed of the draw; the same Pack and seed give the same fixture
+          
+          [default: 1]
+
+      --output <OUTPUT>
+          Output path for the fixture JSON
+
+  -h, --help
+          Print help
+
+$ open-geocode serve --help
+Serve the Runtime HTTP API and static demo files
+
+Usage: open-geocode serve [OPTIONS] --pack <PACK>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+      --demo <DEMO>
+          Static demo directory to serve
+          
+          [default: demo]
+
+      --bind <BIND>
+          Address and port to bind
+          
+          [default: 127.0.0.1:8080]
+
+      --basemap <BASEMAP>
+          Basemap PMTiles archive to serve at /basemap.pmtiles. Skipped if the file is absent
+          
+          [default: data/ontario.pmtiles]
+
+      --job-dir <DIR>
+          Directory for job results. Defaults to one per port under the system's temporary directory, which some systems keep in memory
+          
+          [env: OG_JOB_DIR]
+
+      --lookup-timeout-ms <MS>
+          Longest one lookup may run, in milliseconds: a request, a batch item or a job row. Past it the lookup stops and answers 503 `timeout`
+          
+          [env: OG_LOOKUP_TIMEOUT_MS]
+          [default: 1000]
+
+      --max-concurrent-lookups <COUNT>
+          Most single lookups running at once; one more is refused with 503 `busy`. Defaults to four per CPU
+          
+          [env: OG_MAX_CONCURRENT_LOOKUPS]
+
+      --max-batch-items <COUNT>
+          Most items one QUERY or POST batch may hold
+          
+          [env: OG_MAX_BATCH_ITEMS]
+          [default: 1000]
+
+      --max-job-rows <COUNT>
+          Most rows one /jobs upload may hold
+          
+          [env: OG_MAX_JOB_ROWS]
+          [default: 1000000]
+
+      --max-job-upload-mib <MIB>
+          Largest /jobs upload, in MiB. Defaults to 256 bytes a row of --max-job-rows
+          
+          [env: OG_MAX_JOB_UPLOAD_MIB]
+
+      --job-retention-hours <HOURS>
+          Hours a job's results are kept after it stops
+          
+          [env: OG_JOB_RETENTION_HOURS]
+          [default: 72]
+
+      --max-job-store-gib <GIB>
+          Most GiB the results of every kept job may take on disk. While they take more, a new job is refused with 503 `busy`. The same limit is applied separately to HERE batch upload staging
+          
+          [env: OG_MAX_JOB_STORE_GIB]
+          [default: 10]
+
+      --hook-host <HOST>
+          A host a job may call back when it ends, as `name` or `name:port`. Repeat it, or comma-separate it, for more. None by default: a callback URL a client stores would otherwise make the server reach any address it can, internal ones included
+          
+          [env: OG_HOOK_HOSTS]
+
+      --public-url <URL>
+          The URL clients reach this server by, such as `https://geo.example.com`, when a proxy stands in front of it. Every absolute URL the server hands back starts with it. Without it such a URL takes the `Host` the client connected with, over plain HTTP
+          
+          [env: OG_PUBLIC_URL]
+
+      --shutdown-timeout <SECS>
+          Longest, in seconds, the server takes to stop after Ctrl-C or SIGTERM; what is still open then is dropped. 0 drops it at once
+          
+          [default: 30]
+
+  -h, --help
+          Print help
+
+$ open-geocode health --help
+Check that a running server is ready: exit 0 if its /readyz answers 200, 1 otherwise. A container health check runs it
+
+Usage: open-geocode health [OPTIONS]
+
+Options:
+      --bind <BIND>
+          Address the server listens on
+          
+          [default: 127.0.0.1:8080]
+
+  -h, --help
+          Print help
+

@@ -97,8 +97,6 @@ impl Node {
     }
 }
 
-/// Mask paths may be written in either case (`display_name` or
-/// `displayName`); responses are lowerCamelCase.
 fn camel_case(part: &str) -> String {
     let mut out = String::with_capacity(part.len());
     let mut upper = false;

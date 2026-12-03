@@ -81,7 +81,6 @@ impl Corpus {
         crate::builder::pinned::read(&pack.join("typed-queries"), &ASSET).map(Self)
     }
 
-    /// Tests train on the checked-in sample and never reach the network.
     #[cfg(test)]
     pub(crate) fn fetch(_: &Path) -> Result<Self> {
         Ok(Self(SAMPLE.to_vec()))

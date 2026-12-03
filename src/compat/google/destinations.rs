@@ -149,8 +149,6 @@ impl Destination {
     }
 }
 
-/// Only a place one travels to is a destination. Areas are not, nor is a
-/// street or a number guessed along a range, as Google refuses those too.
 fn is_destination(common: &Common) -> bool {
     matches!(common.layer, Layer::Address | Layer::Poi)
 }

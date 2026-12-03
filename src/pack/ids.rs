@@ -35,8 +35,6 @@ fn key(object_type: ObjectType, object_id: i64) -> Option<[u8; 8]> {
     Some((kind << 62 | number).to_le_bytes())
 }
 
-/// `Ok(None)`: a well-formed id the catalogue never holds (OpenAddresses row,
-/// derived postcode).
 pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
     let malformed =
         || Error::BadOptions(format!("{id:?} is no record id, such as osm:node:123").into());
@@ -295,7 +293,6 @@ impl Catalogue {
         })))
     }
 
-    /// Find a place, area or street by its external ID.
     pub fn find_id(&self, records: &records::Reader, source_id: &str) -> Result<Vec<RecordId>> {
         let Some((object_type, object_id)) = parse(source_id)? else {
             return Ok(Vec::new());

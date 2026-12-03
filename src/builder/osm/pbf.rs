@@ -195,11 +195,6 @@ pub(crate) fn input_bytes(input: &Path) -> Result<u64> {
     Ok(fs::metadata(input)?.len())
 }
 
-/// A buffered reader that keeps its buffer across a seek to where it already
-/// holds the bytes. `BlobReader` seeks to every blob it is asked for, and
-/// `BufReader` drops its whole buffer on any absolute seek, so reading the
-/// blobs of one kind, which mostly follow one another, read the file again
-/// buffer by buffer for each.
 struct Buffered<R> {
     inner: BufReader<R>,
     position: u64,
@@ -296,5 +291,24 @@ mod tests {
         }
         assert_eq!(read_bytes.load(Ordering::Relaxed), 4_096 + 1);
         assert_eq!(reader.seek(SeekFrom::Current(-1)).expect("seek"), 9_999);
+    }
+
+    #[test]
+    fn std_bufreader_drops_its_buffer_on_an_absolute_seek() {
+        let read_bytes = Arc::new(AtomicU64::new(0));
+        let mut reader = BufReader::with_capacity(
+            4_096,
+            ProgressReader {
+                inner: io::Cursor::new(vec![0u8; 10_000]),
+                progress: None,
+                read_bytes: Arc::clone(&read_bytes),
+                read: Arc::default(),
+            },
+        );
+        let mut byte = [0];
+        reader.read_exact(&mut byte).expect("read");
+        reader.seek(SeekFrom::Start(1)).expect("seek");
+        reader.read_exact(&mut byte).expect("read");
+        assert_eq!(read_bytes.load(Ordering::Relaxed), 2 * 4_096);
     }
 }

@@ -1,9 +1,3 @@
-//! Correctness: does each answer land where the address is?
-//!
-//! Queries go one at a time from the harness, untimed, so the score is about
-//! the answers and not about load. Every outcome is written down so a
-//! surprising share can be traced to the queries behind it.
-
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -14,21 +8,16 @@ use serde::{Deserialize, Serialize};
 use crate::engine::probe;
 use crate::geo::haversine_m;
 
-/// The distance within which a first result counts as correct.
 pub const CORRECT_M: f64 = 100.0;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Score {
     pub queries: usize,
-    /// First result within 100 m of the truth.
     pub within_100m: usize,
-    /// Any result at all.
     pub any_result: usize,
-    /// Transport failures and non-2xx answers.
     pub failed: usize,
     pub share_within_100m: f64,
     pub share_any_result: f64,
-    /// Median distance of the first result, over queries that had one.
     pub median_error_m: Option<f64>,
 }
 
@@ -39,8 +28,6 @@ struct Outcome {
     dist_m: Option<f64>,
 }
 
-/// Sends every URL in turn and scores its first result against `truths`
-/// (`(lon, lat)`), writing one outcome per line to `out`.
 pub fn score(
     http: &ureq::Agent,
     pointer: &str,

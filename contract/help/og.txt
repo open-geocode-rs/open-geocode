@@ -1,0 +1,83 @@
+$ og --help
+Build and search geocoding Packs from open data
+
+Usage: og [COMMAND]
+
+Commands:
+  build  Download a region's OpenStreetMap extract and build a Pack from it
+  serve  Serve a Pack's HTTP API
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+  -V, --version
+          Print version
+
+$ og build --help
+Download a region's OpenStreetMap extract and build a Pack from it
+
+Usage: og build [OPTIONS] --region <REGIONS>
+
+Options:
+      --region <REGIONS>
+          The region's catalog id, for example `canada/ontario`. Repeat it to build one Pack covering several regions, served by one process
+
+      --name <NAME>
+          What to call a Pack of several regions. Defaults to their ids joined; ignored when building one region
+
+      --memory-budget-mb <MEMORY_BUDGET_MB>
+          Memory the build may hold in MiB, on top of 512 MiB and 64 MiB per worker thread. Sized to this machine when not set
+
+      --scratch-budget-mb <SCRATCH_BUDGET_MB>
+          The most scratch disk the build may hold at once, in MiB. The build stops early when it cannot fit
+
+      --force
+          Build even when the pre-flight check finds too little memory or disk
+
+      --resume
+          Go on with a build of this Pack that stopped from its last checkpoint; start over when there is none
+
+      --fresh
+          Clear what a build of this Pack that stopped left, and start over
+
+      --download
+          Download the extract again even when one is on disk
+
+      --openaddresses
+          Add the OpenAddresses points of the countries the Pack covers, leaving out the ones OSM already has. Needs an OpenAddresses API token in OA_TOKEN
+
+      --overture
+          Add openly licensed Overture Maps places. Needs duckdb on PATH
+
+      --overture-verified <JSON>
+          Read reviewed Overture place locations for this release
+
+      --tiger
+          Enrich U.S. results with TIGER address ranges and Census codes
+
+      --japan-chiban
+          Add Japanese land registry lot points from the pinned chiban release
+
+  -h, --help
+          Print help
+
+$ og serve --help
+Serve a Pack's HTTP API
+
+Usage: og serve [OPTIONS] <PACK>
+
+Arguments:
+  <PACK>
+          A Pack in the og home, by name (`canada-ontario`), or a path
+
+Options:
+      --bind <BIND>
+          Address and port to listen on
+          
+          [default: 127.0.0.1:8080]
+
+  -h, --help
+          Print help
+

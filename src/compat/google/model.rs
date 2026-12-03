@@ -31,6 +31,8 @@ pub(super) struct PlusCode {
     compound_code: Option<String>,
 }
 
+const SHORT_CODE_MAX_DEGREES_FROM_TOWN: f64 = 0.3;
+
 impl PlusCode {
     pub(super) fn of(
         [lon, lat]: [f64; 2],
@@ -43,9 +45,7 @@ impl PlusCode {
             let country = context.country.as_ref()?;
             let (town_lon, town_lat) = language.reference_point(town.record_id)?;
             let lon_delta = (lon - town_lon + 180.0).rem_euclid(360.0) - 180.0;
-            // A four-character prefix can be recovered from a nearby reference
-            // point within 30% of its one-degree grid cell.
-            if lon_delta.abs().max((lat - town_lat).abs()) >= 0.3 {
+            if lon_delta.abs().max((lat - town_lat).abs()) >= SHORT_CODE_MAX_DEGREES_FROM_TOWN {
                 return None;
             }
             let region = context
@@ -89,9 +89,6 @@ fn global_plus_code(lon: f64, lat: f64) -> String {
     code
 }
 
-/// Google's `Viewport`, the box `[west, south, east, north]` og holds. A
-/// box across the antimeridian keeps `west` greater than `east`, as Google
-/// writes one.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub(super) struct Viewport {
     pub(super) low: LatLng,
@@ -467,8 +464,6 @@ impl PlaceView {
             _ => formatted_address,
         };
         Self {
-            // Destinations write the resource name without the host, unlike
-            // the other v4 methods.
             place: format!("places/{place_id}"),
             place_id,
             display_name: LocalizedText {
@@ -692,7 +687,6 @@ fn address_components(common: &Common, language: &Language) -> Vec<AddressCompon
             }
         }
     }
-    // Google numbers the tiers present, even when OG leaves a tier empty.
     let lower = [&context.subregion, &context.district, &context.subdistrict]
         .into_iter()
         .filter_map(Option::as_ref)
@@ -1240,7 +1234,24 @@ mod type_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::global_plus_code;
+    use super::{LatLng, Viewport, global_plus_code};
+
+    #[test]
+    fn google_writes_a_viewport_across_the_antimeridian_with_west_above_east() {
+        assert_eq!(
+            Viewport::of(Some([170.0, -10.0, -170.0, 10.0])),
+            Some(Viewport {
+                low: LatLng {
+                    latitude: -10.0,
+                    longitude: 170.0
+                },
+                high: LatLng {
+                    latitude: 10.0,
+                    longitude: -170.0
+                },
+            })
+        );
+    }
 
     #[test]
     fn plus_codes_follow_the_open_location_code_grid() {

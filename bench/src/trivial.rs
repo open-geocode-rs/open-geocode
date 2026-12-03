@@ -1,10 +1,3 @@
-//! The load generator's own limit.
-//!
-//! A ceiling is only an engine's if the load generator could have driven
-//! more. So before any ceiling, oha on cores 8-15 is pointed at an endpoint
-//! that does no work, served from the SUT cores, and ramped until it can no
-//! longer keep the rate. No ceiling above a third of that is reported.
-
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::Stdio;
@@ -20,13 +13,10 @@ use crate::search;
 
 pub const PORT: u16 = 7999;
 const START_RPS: f64 = 10_000.0;
-/// The smoke profile's two headroom steps.
 const SMOKE_RPS: [f64; 2] = [10_000.0, 100_000.0];
 const RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok";
 
-/// Serves `200 ok` to every request on 127.0.0.1:`port`, one thread per
-/// connection. The body of the hidden `trivial-server` subcommand.
 pub fn serve(port: u16) -> Result<()> {
     let listener =
         TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("binding port {port}"))?;
@@ -56,8 +46,6 @@ fn handle(mut s: TcpStream) {
     }
 }
 
-/// Measures the highest rate oha sustains and sets the context's limit to a
-/// third of it.
 pub fn headroom(ctx: &mut Ctx) -> Result<HeadroomRecord> {
     host::set_sut(BoxSize::BIG)?;
     let exe = std::env::current_exe()?;
@@ -93,7 +81,7 @@ pub fn headroom(ctx: &mut Ctx) -> Result<HeadroomRecord> {
         };
         Ok((found, steps))
     })();
-    // The child is sudo; it relays SIGTERM to the server.
+    // SAFETY: kill(2) reads only its two integer arguments, so any pid is sound.
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let _ = child.wait();
     host::unregister_child(child.id());

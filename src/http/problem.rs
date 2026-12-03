@@ -22,11 +22,6 @@ impl InvalidParam {
     }
 }
 
-/// Every error this API answers with. The stable, machine-readable half of
-/// the contract: `detail` is prose that may be reworded, `error_code` is not.
-///
-/// A closed enum so a new error cannot reach a client undocumented, and so
-/// the published contract can list every value it is allowed to take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ErrorCode {

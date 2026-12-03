@@ -1,9 +1,3 @@
-//! Driving the load generator and reading what it measured.
-//!
-//! Every run goes through `oha` on cores 8-15 and leaves its JSON under
-//! `raw/`, so any number in a report can be traced back to the file it came
-//! from.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,37 +9,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::host;
 
-/// The p99 a rate must stay under to pass.
 pub const P99_LIMIT_MS: f64 = 100.0;
-/// The share of the asked-for rate that must actually be served.
 pub const ACHIEVED_SHARE: f64 = 0.99;
-/// The share of requests that must get a 2xx answer. A server may answer
-/// what it cannot take on at once with an immediate refusal rather than make
-/// everyone wait; up to one request in a thousand counts as served traffic
-/// shed, not as a failed rate.
 pub const ANSWERED_SHARE: f64 = 0.999;
-/// Connections for rate runs: enough that a slow engine shows up as latency
-/// and lost rate rather than as an idle load generator.
 pub const RATE_CONNECTIONS: u32 = 256;
-/// Connections for the untimed warm-up pass.
 pub const WARM_CONNECTIONS: u32 = 16;
-/// Matches the eight load-generator cores; more threads would only contend.
 const WORKER_THREADS: &str = "8";
-/// A request this slow has failed any criterion here already; the timeout
-/// keeps one stuck connection from hanging a step forever.
 const REQUEST_TIMEOUT: &str = "10s";
 
-/// What to ask of oha.
 #[derive(Debug, Clone, Copy)]
 pub enum Shape {
-    /// One connection, `n` requests back to back: service time.
     Sequential { n: usize },
-    /// An untimed pass to fill caches, abandoned if it is not done within
-    /// `limit`: an engine stalling on every request would otherwise hold
-    /// the run for `n` request timeouts.
     Warm { n: usize, limit: Duration },
-    /// A fixed arrival rate for a duration, with latency measured from when
-    /// each request was due, not when it was sent.
     Rate { rps: f64, duration: Duration },
 }
 
@@ -55,10 +30,8 @@ pub struct Oha {
     seq: AtomicU32,
 }
 
-/// The numbers a report needs from one oha JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OhaRun {
-    /// The raw JSON, relative to the run directory.
     pub raw: String,
     pub requests: u64,
     pub ok: u64,
@@ -67,7 +40,6 @@ pub struct OhaRun {
     pub status: BTreeMap<String, u64>,
     pub error_kinds: BTreeMap<String, u64>,
     pub elapsed_s: f64,
-    /// 2xx responses per second over the run.
     pub achieved_rps: f64,
     pub p50_ms: Option<f64>,
     pub p90_ms: Option<f64>,
@@ -127,15 +99,12 @@ impl OhaRun {
         })
     }
 
-    /// Whether this run served `rate`: p99 under 100 ms, at least 99.9% of
-    /// requests answered 2xx, and at least 99% of the rate actually served.
-    /// The string says why, either way.
     pub fn judge(&self, rate: f64) -> (bool, String) {
         let p99 = self.p99_ms.unwrap_or(f64::INFINITY);
         let share = self.achieved_rps / rate;
         let unanswered = self.errors + self.non_2xx;
-        let answered = self.requests > 0
-            && unanswered as f64 <= (1.0 - ANSWERED_SHARE) * self.requests as f64;
+        let answered =
+            self.requests > 0 && unanswered as f64 <= (1.0 - ANSWERED_SHARE) * self.requests as f64;
         let pass = p99 < P99_LIMIT_MS && answered && share >= ACHIEVED_SHARE;
         let why = format!(
             "p99 {p99:.1} ms, {} errors, {} non-2xx, achieved {:.1} of {rate} req/s ({:.1}%)",
@@ -162,8 +131,6 @@ impl Oha {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
-    /// Runs oha in the load slice over the URLs in `urls` and parses its JSON.
-    /// `label` names the raw file.
     pub fn run(&self, label: &str, urls: &Path, shape: Shape) -> Result<OhaRun> {
         let n = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let rel = format!("raw/{n:04}-{label}.json");
@@ -188,8 +155,6 @@ impl Oha {
                 cmd.args(["-c", &WARM_CONNECTIONS.to_string(), "-n", &n.to_string()]);
             }
             Shape::Rate { rps, duration } => {
-                // `-w` waits for requests in flight at the deadline instead
-                // of counting them as errors, which would fail every rate.
                 cmd.args([
                     "-q",
                     &format!("{rps}"),
@@ -219,7 +184,7 @@ impl Oha {
             match child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
                 Ok(None) if limit.is_some_and(|l| t0.elapsed() > l) => {
-                    // The child is sudo, which relays SIGTERM to oha.
+                    // SAFETY: kill(2) reads only its two integer arguments, so any pid is sound.
                     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
                     let _ = child.wait();
                     host::unregister_child(child.id());
@@ -296,7 +261,10 @@ mod tests {
         r.non_2xx = 1;
         assert!(!r.judge(100.0).0);
         r.requests = 1000;
-        assert!(r.judge(100.0).0, "one refusal in a thousand is shed traffic");
+        assert!(
+            r.judge(100.0).0,
+            "one refusal in a thousand is shed traffic"
+        );
         r.non_2xx = 2;
         assert!(!r.judge(100.0).0);
         r.non_2xx = 0;

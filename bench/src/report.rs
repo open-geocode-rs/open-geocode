@@ -1,10 +1,3 @@
-//! `summary.json` and `report.md`, rebuilt from a run's `results.jsonl` at
-//! any time with `bench report --out <run>`.
-//!
-//! Each figure is the median over repeats with the min and max beside it; the
-//! raw records go into the summary unchanged so nothing is lost on the way to
-//! a table.
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -74,9 +67,7 @@ struct DirectionSummary {
 #[derive(Debug, Clone, Serialize, Default)]
 struct Ceiling {
     rps: Option<Stat>,
-    /// Repeats where a rate above the load-generator limit passed.
     load_generator_bound: usize,
-    /// Repeats where no rate passed at all.
     none_passed: usize,
     limit_rps: Option<f64>,
 }
@@ -86,14 +77,12 @@ struct EngineSummary {
     footprint: Footprint,
     equal_box: BTreeMap<Direction, DirectionSummary>,
     floor: BTreeMap<Direction, FloorRecord>,
-    /// Direction, then CPU count.
     scale: BTreeMap<Direction, BTreeMap<u32, Ceiling>>,
 }
 
 #[derive(Debug, Serialize)]
 struct Summary {
     run: String,
-    /// Repeats behind the equal-box figures.
     repeats: u32,
     load_generator_max_rps: Option<f64>,
     load_generator_limit_rps: Option<f64>,

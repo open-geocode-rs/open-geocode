@@ -107,16 +107,11 @@ impl BuildStage {
     }
 }
 
-/// Receives a build's progress. Calls come from the build's threads; a stage
-/// is started, advanced any number of times, then finished, and stages never
-/// overlap. A stage the input does not need is started and finished at once.
 pub trait BuildObserver: Send + Sync {
     fn started(&self, stage: BuildStage, total: Option<u64>);
     fn advanced(&self, units: u64);
     fn finished(&self, stage: BuildStage);
     fn warned(&self, message: &str);
-    /// What the running stage costs so far, about every second while it
-    /// runs and once when it ends.
     fn measured(&self, live: &LiveStage) {
         let _ = live;
     }

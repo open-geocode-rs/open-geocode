@@ -1,16 +1,3 @@
-//! The host layout every measurement runs on.
-//!
-//! The VM also serves production, so the benchmark carves it up instead of
-//! owning it: cores 0-7 keep everything that was already running, cores 8-15
-//! run the load generator, and cores 16-31 belong to the engine under test in
-//! `sut.slice`. The engine's memory is enforced through `memory.max`, which
-//! counts page cache, so the memory figure for a box is a limit the engine
-//! lived within rather than an RSS reading.
-//!
-//! Every change to a slice we did not create is `--runtime` and is undone on
-//! exit, on error, and on Ctrl-C, SIGTERM or SIGHUP, through one cleanup
-//! routine that also brings down any engine still up.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -32,7 +19,6 @@ const PINNED_UNITS: [&str; 3] = ["system.slice", "user.slice", "init.scope"];
 const SUT_SLICE: &str = "sut.slice";
 const SUT_CGROUP: &str = "/sys/fs/cgroup/sut.slice";
 
-/// The CPUs and memory the engine under test gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BoxSize {
     pub cpus: u32,
@@ -66,7 +52,6 @@ pub fn mib_label(mib: u64) -> String {
     }
 }
 
-/// What has to be undone if the process stops early.
 struct Cleanup {
     pinned: bool,
     engines: Vec<PathBuf>,
@@ -79,8 +64,6 @@ static CLEANUP: Mutex<Cleanup> = Mutex::new(Cleanup {
     children: Vec::new(),
 });
 
-/// Undoes everything registered: stops children, brings engines down,
-/// restores the pinned slices. Safe to call more than once.
 pub fn cleanup() {
     let (pinned, engines, children) = {
         let mut c = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
@@ -93,7 +76,7 @@ pub fn cleanup() {
         out
     };
     for pid in children {
-        // The child is `sudo`, which relays SIGTERM to the command it runs.
+        // SAFETY: kill(2) reads only its two integer arguments, so any pid is sound.
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
     }
     for dir in engines {
@@ -120,7 +103,6 @@ pub fn cleanup() {
     }
 }
 
-/// Installs the handler that restores the host on Ctrl-C, SIGTERM and SIGHUP.
 pub fn install_signal_handler() -> Result<()> {
     ctrlc::set_handler(|| {
         eprintln!("\ninterrupted: restoring the host");
@@ -161,8 +143,6 @@ pub fn unregister_child(pid: u32) {
         .retain(|p| *p != pid);
 }
 
-/// Holds the host layout for as long as it lives; dropping it restores the
-/// host.
 pub struct HostGuard(());
 
 impl Drop for HostGuard {
@@ -171,9 +151,7 @@ impl Drop for HostGuard {
     }
 }
 
-/// Moves everything already running onto cores 0-7.
 pub fn pin() -> Result<HostGuard> {
-    // Registered before the first change so a failure halfway is undone too.
     CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).pinned = true;
     let guard = HostGuard(());
     for unit in PINNED_UNITS {
@@ -188,7 +166,6 @@ pub fn pin() -> Result<HostGuard> {
     Ok(guard)
 }
 
-/// Runs a command under `sudo -n`, failing instead of prompting.
 pub fn sudo(args: &[&str]) -> Result<()> {
     let out = Command::new("sudo")
         .arg("-n")
@@ -205,9 +182,6 @@ pub fn sudo(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Resizes `sut.slice` to `b`. The slice is stopped and started again so its
-/// `memory.peak` starts from zero for the new engine run; it must be empty
-/// when this is called.
 pub fn set_sut(b: BoxSize) -> Result<()> {
     ensure!(
         (1..=SUT_MAX_CPUS).contains(&b.cpus),
@@ -247,15 +221,11 @@ fn sut_active() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Memory use of everything in `sut.slice`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SutMemory {
-    /// The high-water mark of the slice since the engine started, page cache
-    /// included.
     pub peak_bytes: u64,
     pub anon_bytes: u64,
     pub file_bytes: u64,
-    /// The whole of `memory.stat` at the time of reading.
     pub stat: BTreeMap<String, u64>,
 }
 
@@ -270,8 +240,6 @@ pub fn sut_memory() -> Result<SutMemory> {
     })
 }
 
-/// How many processes the kernel has OOM-killed in `sut.slice` since it was
-/// last started.
 pub fn sut_oom_kills() -> u64 {
     read_keyed(&format!("{SUT_CGROUP}/memory.events"))
         .ok()
@@ -294,9 +262,8 @@ fn read_keyed(path: &str) -> Result<BTreeMap<String, u64>> {
         .collect())
 }
 
-/// A command that runs `program` as us inside a transient scope. sudo is only
-/// needed to create the scope; `--uid/--gid` drop back to our own user.
 fn scoped(slice: &str, cpus: Option<&str>, program: &OsStr) -> Command {
+    // SAFETY: getuid(2) and getgid(2) take no arguments and always succeed.
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     let mut c = Command::new("sudo");
     c.args(["-n", "systemd-run", "--scope", "--quiet", "--collect"])
@@ -311,26 +278,20 @@ fn scoped(slice: &str, cpus: Option<&str>, program: &OsStr) -> Command {
     c
 }
 
-/// A command for the load generator, on cores 8-15.
 pub fn load_command(program: &Path) -> Command {
     scoped("load.slice", Some(LOAD_CPUS), program.as_os_str())
 }
 
-/// A command for a process that stands in for an engine, inside `sut.slice`.
 pub fn sut_command(program: &Path) -> Command {
     scoped(SUT_SLICE, None, program.as_os_str())
 }
 
-/// Files and bytes a cache eviction went over.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Evicted {
     pub files: u64,
     pub bytes: u64,
 }
 
-/// Drops `paths` from the page cache, so the engine starts cold. Runs this
-/// binary's `evict` subcommand under sudo because engine data is often
-/// root-owned.
 pub fn evict(paths: &[PathBuf]) -> Result<Evicted> {
     let exe = std::env::current_exe()?;
     let out = Command::new("sudo")
@@ -349,11 +310,6 @@ pub fn evict(paths: &[PathBuf]) -> Result<Evicted> {
     serde_json::from_slice(&out.stdout).context("parsing the evict helper's output")
 }
 
-/// The body of the `evict` subcommand: `posix_fadvise(DONTNEED)` over every
-/// regular file under `paths`.
-///
-/// Only these files are dropped. A global `drop_caches` would also empty the
-/// cache of the production services sharing the machine.
 pub fn evict_here(paths: &[PathBuf]) -> Result<Evicted> {
     let mut ev = Evicted::default();
     for p in paths {
@@ -367,8 +323,6 @@ fn evict_walk(p: &Path, meta: &fs::Metadata, ev: &mut Evicted) -> Result<()> {
     if meta.is_dir() {
         for entry in fs::read_dir(p).with_context(|| format!("listing {}", p.display()))? {
             let entry = entry?;
-            // Symlinks inside a data dir are not followed: whatever they point
-            // at is either listed in `data` itself or not the engine's.
             let m = fs::symlink_metadata(entry.path())?;
             if m.is_dir() || m.is_file() {
                 evict_walk(&entry.path(), &m, ev)?;
@@ -376,6 +330,7 @@ fn evict_walk(p: &Path, meta: &fs::Metadata, ev: &mut Evicted) -> Result<()> {
         }
     } else if meta.is_file() {
         let f = fs::File::open(p).with_context(|| format!("opening {}", p.display()))?;
+        // SAFETY: the fd belongs to `f`, which stays open for the whole call.
         let rc = unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         if rc != 0 {
             bail!("posix_fadvise on {}: errno {rc}", p.display());
@@ -386,7 +341,6 @@ fn evict_walk(p: &Path, meta: &fs::Metadata, ev: &mut Evicted) -> Result<()> {
     Ok(())
 }
 
-/// Every TCP port in LISTEN state, IPv4 and IPv6, on any address.
 pub fn listening_ports() -> BTreeSet<u16> {
     ["/proc/net/tcp", "/proc/net/tcp6"]
         .iter()
@@ -401,7 +355,6 @@ fn parse_listening(table: &str) -> Vec<u16> {
         .skip(1)
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            // f[1] is the local "ADDR:PORT" in hex, f[3] the state; 0A is LISTEN.
             if f.get(3) != Some(&"0A") {
                 return None;
             }
@@ -411,23 +364,17 @@ fn parse_listening(table: &str) -> Vec<u16> {
         .collect()
 }
 
-/// One reading of the counters that say whether the machine was quiet.
 #[derive(Debug, Clone)]
 pub struct Sample {
     at: Instant,
-    /// `(steal, total)` jiffies per CPU, indexed by CPU number.
     cpus: Vec<(u64, u64)>,
-    /// Cumulative stall microseconds: cpu, io, memory; each `(some, full)`.
     psi: [(u64, u64); 3],
 }
 
-/// What happened on the machine during a timed step.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Noise {
     pub wall_s: f64,
-    /// Steal time as a share of the SUT cores' total time.
     pub steal_frac: f64,
-    /// Stall time in microseconds over the step, machine-wide.
     pub psi_cpu_some_us: u64,
     pub psi_cpu_full_us: u64,
     pub psi_io_some_us: u64,
@@ -446,8 +393,6 @@ pub fn sample() -> Result<Sample> {
     })
 }
 
-/// Per-CPU `(steal, total)` from `/proc/stat`. Total is user through steal;
-/// guest time is already inside user, so it is not added again.
 fn parse_proc_stat(stat: &str) -> Vec<(u64, u64)> {
     let mut cpus = Vec::new();
     for line in stat.lines() {
@@ -486,7 +431,6 @@ fn parse_psi(s: &str) -> (u64, u64) {
     (total("some"), total("full"))
 }
 
-/// The noise between two samples, with steal counted over the SUT cores only.
 pub fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
     let (mut steal, mut total) = (0u64, 0u64);
     for cpu in SUT_FIRST_CPU..SUT_FIRST_CPU + sut.cpus {
@@ -584,13 +528,11 @@ mod tests {
             mem_mib: 1024,
         };
         let n = noise(&a, &b, one);
-        // cpu16: steal +10, total +100 (user, idle) +10 (steal).
         assert!((n.steal_frac - 10.0 / 110.0).abs() < 1e-12);
         assert_eq!(
             (n.psi_cpu_some_us, n.psi_cpu_full_us, n.psi_memory_some_us),
             (10, 5, 7)
         );
-        // Spread over 16 cores, the same steal is under 1%.
         let n = noise(&a, &b, BoxSize::BIG);
         assert!(n.steal_frac < 0.01);
     }
@@ -603,6 +545,40 @@ mod tests {
    2: 00000000000000000000000001000000:2454 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 3 1 0 100 0 0 10 0
 ";
         assert_eq!(parse_listening(t), vec![8080, 9300]);
+    }
+
+    #[test]
+    fn proc_stat_total_leaves_out_guest_time_already_in_user() {
+        let stat = "cpu0 10 0 0 0 0 0 0 3 7 2\n";
+        assert_eq!(parse_proc_stat(stat), vec![(3, 13)]);
+    }
+
+    #[test]
+    fn evict_does_not_follow_symlinks() {
+        let root = std::env::temp_dir().join(format!("bench-evict-{}", std::process::id()));
+        let data = root.join("data");
+        let outside = root.join("outside");
+        fs::create_dir_all(data.join("sub")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(data.join("a"), b"12345").unwrap();
+        fs::write(data.join("sub/c"), b"123").unwrap();
+        fs::write(outside.join("b"), [0u8; 100]).unwrap();
+        std::os::unix::fs::symlink(outside.join("b"), data.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join("dirlink")).unwrap();
+        let ev = evict_here(std::slice::from_ref(&data));
+        fs::remove_dir_all(&root).unwrap();
+        let ev = ev.unwrap();
+        assert_eq!((ev.files, ev.bytes), (2, 8));
+    }
+
+    #[test]
+    fn cleanup_can_run_twice() {
+        let dir = Path::new("/nonexistent/bench-cleanup-test");
+        register_engine(dir);
+        cleanup();
+        cleanup();
+        let c = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!c.engines.iter().any(|d| d == dir));
     }
 
     #[test]

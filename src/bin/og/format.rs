@@ -150,7 +150,14 @@ mod tests {
         let http = parse_time("Fri, 16 Oct 2026 04:50:38 GMT").expect("http date");
         assert_eq!(rfc, http);
         assert_eq!(date(rfc), "2026-10-16");
-        // Osmosis state files escape the colons.
-        assert_eq!(parse_time("2026-10-16T04\\:50\\:38Z"), Some(rfc));
+    }
+
+    #[test]
+    fn reads_osmosis_escaped_colons() {
+        assert_eq!(
+            parse_time("2026-10-16T04\\:50\\:38Z"),
+            parse_time("2026-10-16T04:50:38Z")
+        );
+        assert!(parse_time("2026-10-16T04:50:38Z").is_some());
     }
 }

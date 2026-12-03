@@ -190,8 +190,6 @@ impl AddressSource for OpenAddresses {
     }
 }
 
-/// What a job record says of its output's licence: an object of the terms,
-/// the terms as bare text in older jobs, or `false` for none.
 fn job_licence(license: Option<serde_json::Value>) -> Option<Stated> {
     let filled = |value: Option<&serde_json::Value>| {
         value
@@ -295,12 +293,6 @@ fn dataset_of(source: &Source, sources: &[(Source, String)]) -> String {
     }
 }
 
-/// An OpenAddresses collection archive, such as `collection-global.zip` from
-/// <https://batch.openaddresses.io/data>: every source's output as a
-/// `.geojson` entry beside a `.geojson.meta` that names it. The address
-/// entries of the Pack's countries are read straight from the archive, with
-/// no token and nothing unpacked; its parcels, buildings and other layers
-/// are left alone.
 #[derive(Debug, Clone)]
 pub struct Collection {
     path: PathBuf,
@@ -316,7 +308,6 @@ struct EntryMeta {
     id: u64,
     #[serde(default)]
     size: Option<u64>,
-    /// The whole job record is the meta, licence included.
     #[serde(default)]
     license: Option<serde_json::Value>,
 }
@@ -415,9 +406,6 @@ impl AddressSource for Collection {
     }
 }
 
-/// The OpenAddresses API token: [`TOKEN_VARIABLE`] from the environment, else
-/// from `.env` in the working directory. The environment wins, so CI and a
-/// one-off override need no file.
 pub fn token() -> Option<String> {
     let found = std::env::var(TOKEN_VARIABLE)
         .ok()

@@ -7,10 +7,6 @@ use icu_properties::{
 };
 use unicode_script::{Script, UnicodeScript};
 
-/// `character<TAB>replacement` rows of CLDR's Latin-ASCII transform for
-/// lower-case letters (Unicode License V3, see `NOTICE`), vendored. A
-/// replacement may be empty: a modifier letter such as the ʻokina of
-/// "hawaiʻi" is dropped, not cut into a gap.
 const LATIN_ASCII: &str = include_str!("../parse/lattice/data/latin_ascii.tsv");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,8 +150,6 @@ fn split_unicode(value: &str, key: Key, mut piece: impl FnMut(Piece<'_>)) {
         Key::Search => ComposingNormalizerBorrowed::new_nfkc().normalize(value),
         Key::Exact => ComposingNormalizerBorrowed::new_nfc().normalize(value),
     };
-    // Composed again: a lower-case letter can decompose ("Ϊ\u{301}" is
-    // "ϊ\u{301}", which composes to "ΐ"), and a key must be its own key.
     let lower = normalized
         .chars()
         .flat_map(char::to_lowercase)
@@ -338,6 +332,19 @@ mod tests {
             [0, 1, 4, 5, 6, 7, 99].map(|chars| strasse.end_of(chars)),
             [0, 1, 4, 5, 5, 6, 6]
         );
+    }
+
+    #[test]
+    fn a_modifier_letter_the_table_maps_to_nothing_leaves_its_word_whole() {
+        assert_eq!(search_key("Hawaiʻi").as_deref(), Some("hawaii"));
+    }
+
+    #[test]
+    fn a_key_is_its_own_key_when_a_lower_case_letter_decomposes() {
+        for key in [search_key, exact_key] {
+            let once = key("Ϊ\u{301}").expect("key");
+            assert_eq!(key(&once).as_deref(), Some(once.as_str()));
+        }
     }
 
     #[test]

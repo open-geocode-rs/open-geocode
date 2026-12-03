@@ -78,8 +78,9 @@
 - Delete code the change makes dead, in the same pull request.
 - Simplest honest shape.
   The second copy of a block in a diff becomes a helper used at every site.
-- Comments only say what code cannot.
-  `SAFETY:` comments are accurate.
+- `SAFETY:` comments are accurate.
+- Every doc on a changed item still says what the code does.
+  The comment lint only checks where a comment sits, not whether it is true.
 
 ## Architecture
 

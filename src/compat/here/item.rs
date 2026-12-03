@@ -293,8 +293,6 @@ impl ContactInformation {
         self.phone.is_empty() && self.www.is_empty() && self.email.is_empty() && self.fax.is_empty()
     }
 
-    /// og's contact as HERE's. OpenStreetMap separates several values of one
-    /// kind with `;`, and HERE lists each.
     fn of(contact: &Contact) -> Self {
         let values = |value: &Option<String>| {
             value
@@ -548,7 +546,6 @@ pub(super) fn item(feature: &Feature) -> Item {
         distance: properties
             .distance_m
             .map(|distance| distance.round() as i64),
-        // HERE gives a place no box, whatever outline it has.
         map_view: properties.bbox.filter(|_| result_type != "place").map(
             |[west, south, east, north]| MapView {
                 west,
@@ -636,8 +633,6 @@ fn moved(from: &str, marks: &[Highlight], to: &str) -> Vec<Highlight> {
     }
     let from = from.chars().collect::<Vec<_>>();
     let to_chars = to.chars().flat_map(char::to_lowercase).collect::<Vec<_>>();
-    // Lowercasing can change a character's length, and then offsets would
-    // not line up; such a label keeps no marks.
     if to_chars.len() != to.chars().count() {
         return Vec::new();
     }
@@ -689,7 +684,6 @@ fn address(properties: &Properties) -> ItemAddress {
         .as_ref()
         .and_then(|country| country.code.as_deref())
         .or_else(|| own_code(Layer::Country))
-        // OSM's `addr:country` is the two-letter code by convention.
         .or(stated.country.as_deref())
         .and_then(|code| iso::alpha3(&code.to_ascii_uppercase()));
     let (district, subdistrict) = match (area(&context.sublocality), area(&context.neighbourhood)) {
@@ -708,7 +702,6 @@ fn address(properties: &Properties) -> ItemAddress {
             .or_else(|| own_code(Layer::Region))
             .and_then(|code| code.split_once('-'))
             .map(|(_, own)| own.to_string()),
-        // HERE names a state and a county without the word for its kind.
         state: area(&context.region)
             .map(|name| compat::without_kind(&name))
             .or_else(|| stated.region.clone())
@@ -716,8 +709,6 @@ fn address(properties: &Properties) -> ItemAddress {
         county: area(&context.district)
             .or_else(|| own(Layer::District))
             .map(|name| compat::without_kind(&name)),
-        // A county's own code is the one on its vehicle plates (`SIM`). An
-        // ISO code would invent one where HERE writes none (`75C` of Paris).
         county_code: context
             .district
             .as_ref()

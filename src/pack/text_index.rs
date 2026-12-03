@@ -40,8 +40,6 @@ pub const TEXT_SECTION_PREFIX: &str = "text/";
 pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 16;
 pub(crate) const POSTCODE_AREA_RADIUS_M: f64 = 10_000.0;
 
-/// Tantivy needs at least 15 MB per indexing thread (it uses fewer threads
-/// when given less) and gains little beyond 1.6 GB.
 const MIN_INDEX_MEMORY_BYTES: usize = 16 << 20;
 const MAX_INDEX_MEMORY_BYTES: usize = 1_600_000_000;
 const INDEX_THREAD_MEMORY_BYTES: usize = 32 << 20;
@@ -120,8 +118,6 @@ pub enum Prepared {
     Address(Box<Document>, Numbers),
 }
 
-/// The layer term an address of a land parcel data set is indexed under
-/// beside `address`, so a search reaches parcels only when it asks for them.
 pub const PARCEL_LAYER: &str = "parcel";
 const PARCEL_STREET_FIELD: &str = "parcel_street";
 const PARCEL_NUMBER_FIELD: &str = "parcel_number";
@@ -194,9 +190,6 @@ pub struct Fields {
     pub house_number: Field,
     pub rank_postcode: Field,
     pub area_postcode: Field,
-    /// The ISO 3166-1 alpha-2 code of the country the record lies in, upper
-    /// case, so a Pack covering several countries can be searched one at a
-    /// time. Exact, like `layer`: it is filtered on, never matched as text.
     pub country_code: Field,
     pub min_lon: Field,
     pub min_lat: Field,
@@ -205,16 +198,10 @@ pub struct Fields {
     pub name_words: Field,
     pub place_rank: Field,
     pub prominence: Field,
-    /// The street and numbers of a land parcel, kept apart from the
-    /// address fields so parcels leave house-number search and its scores
-    /// as they are. Absent in a Pack built before parcels.
     pub parcel_street: Option<Field>,
     pub parcel_number: Option<Field>,
 }
 
-/// The smallest box holding a document's records, in 1e-7 degrees, the
-/// precision the record store keeps. A street group's covers each of its
-/// addresses, a street's its whole line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Extent {
     pub min_lon: i32,
@@ -224,8 +211,6 @@ pub struct Extent {
 }
 
 impl Extent {
-    /// The extent of a record's geometry, `None` when it has no finite
-    /// coordinates in range.
     pub fn of(record: &Record) -> Option<Self> {
         let point = |lon: f64, lat: f64| {
             let (lon, lat) = (quantize(lon).ok()?, quantize(lat).ok()?);
@@ -998,9 +983,6 @@ impl Directory for PackDirectory {
 
 const STORE_EXTENSION: &str = ".store";
 
-/// Nothing reads stored documents, but tantivy writes a 4-byte offset per
-/// document anyway (471 MB on planet) and opens every segment's store, so
-/// the file must stay a valid store. Tantivy never checks its doc count.
 fn empty_store() -> Result<Vec<u8>> {
     let (schema, _) = build_schema();
     let index = Index::create_in_ram(schema);
@@ -1588,8 +1570,6 @@ impl PostcodeAreas {
         }
     }
 
-    /// The nearest postcode within [`POSTCODE_AREA_RADIUS_M`] of a
-    /// `[lon, lat]` point, compacted. Tied centroids must agree on the code.
     pub fn nearest(&self, [lon, lat]: [f64; 2]) -> Option<&str> {
         let mut neighbors = self
             .centroids
@@ -1690,6 +1670,21 @@ mod tests {
 
     use super::*;
     use crate::test_support::TempDir;
+
+    #[test]
+    fn tantivy_refuses_less_than_15_mb_per_indexing_thread() {
+        let index = || Index::create_in_ram(build_schema().0);
+        assert!(
+            index()
+                .writer_with_num_threads::<TantivyDocument>(1, 15_000_000 - 1)
+                .is_err()
+        );
+        assert!(
+            index()
+                .writer_with_num_threads::<TantivyDocument>(1, MIN_INDEX_MEMORY_BYTES)
+                .is_ok()
+        );
+    }
 
     #[test]
     fn documents_run_in_chunks_of_neighbours_in_one_segment() {

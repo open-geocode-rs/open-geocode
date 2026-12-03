@@ -139,9 +139,6 @@ impl UsAddress {
         format!("{city} {state_zip}")
     }
 
-    /// `BURLINGTON, MA  01803-5231`, Precisely's `formattedLocationAddress`.
-    /// The postal form sets the ZIP two spaces after the state, as the
-    /// postal service's last line does.
     pub(crate) fn location_line(&self, style: Style) -> String {
         let city = self.city(style);
         let gap = match style {

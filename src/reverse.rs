@@ -10,12 +10,7 @@ use crate::{
     spatial_index,
 };
 
-/// How far reverse looks for the nearest house, street or place when the
-/// caller names no distance. Past it, a house says less about where the
-/// point is than the areas holding it.
 pub const DEFAULT_RADIUS_M: f64 = 30.0;
-/// The farthest a caller may ask reverse to look. Candidates are read cell
-/// by cell, so the cost grows with the square of the radius.
 pub const MAX_RADIUS_M: f64 = 1_000.0;
 const CONTEXT_RADIUS_M: f64 = 50_000.0;
 const CANDIDATE_LIMIT: usize = 16;
@@ -31,10 +26,7 @@ pub struct PackReverseGeocoder {
 pub struct GeocodeOptions {
     pub lon: f64,
     pub lat: f64,
-    /// Answer only with a record of this layer, and list no other area.
     pub layer: Option<Layer>,
-    /// How far to look for the nearest house, street or place, in metres.
-    /// Areas hold the point, so it does not bound them.
     pub radius_m: f64,
 }
 
@@ -143,9 +135,6 @@ impl PackReverseGeocoder {
         Ok(Self { pack, spatial })
     }
 
-    /// The `limit` POIs nearest `[lon, lat]` within `radius_m` whose category
-    /// `accept` keeps, at a point `within` keeps, nearest first; `None` past
-    /// `budget` POIs tested.
     pub fn nearest_pois(
         &self,
         [lon, lat]: [f64; 2],
@@ -207,9 +196,6 @@ impl PackReverseGeocoder {
         })
     }
 
-    /// The `limit` results of `layer` nearest the point, nearest first, each
-    /// labelled by its own areas. A point lies in one area of each layer, so
-    /// an area layer answers at most one.
     pub fn reverse_nearest(
         &self,
         options: GeocodeOptions,

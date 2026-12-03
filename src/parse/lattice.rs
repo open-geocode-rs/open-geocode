@@ -47,7 +47,6 @@ pub const JOINERS: [char; 3] = ['.', '/', '-'];
 pub struct CountryCode([u8; 2]);
 
 impl CountryCode {
-    /// Two ASCII letters in either case; `None` for anything else.
     pub fn parse(code: &str) -> Option<Self> {
         let bytes = code.trim().as_bytes();
         let [first, second] = bytes else {
@@ -167,10 +166,6 @@ pub fn is_unspaced(character: char) -> bool {
             .any(|script| scripts.contains_script(*script))
 }
 
-/// Whether every character of `word` is of no one script (Unicode Common or
-/// Inherited): digits, fullwidth or not. Such a word takes the script of the
-/// characters beside it, as UAX #24 resolves Common characters, so it joins
-/// a run of a script without spaces on either side ("４ 丁 目" is "４丁目").
 fn is_neutral(word: &str) -> bool {
     !word.is_empty()
         && word.chars().all(|character| {
@@ -179,9 +174,6 @@ fn is_neutral(word: &str) -> bool {
         })
 }
 
-/// `character<TAB>value` rows of the ideographs that are numerals, from the
-/// Unihan kPrimaryNumeric property (Unicode License V3, see
-/// `NOTICE`), vendored.
 pub(super) const NUMERALS: &str = include_str!("lattice/data/numerals.tsv");
 
 pub fn numeral_value(character: char) -> Option<u32> {
@@ -647,17 +639,6 @@ impl LatticeTagger {
             || spellings(&key).iter().any(|spelling| names(spelling))
     }
 
-    /// The best labellings of raw query text, best first, at most
-    /// [`N_BEST`], each with a different label sequence. Empty when the
-    /// query has no words.
-    ///
-    /// A query that ends in a country the Pack knows by that name or code
-    /// ("… K9H 2H7 CA", "… United States") is also read as the words before
-    /// it with the country after them, and the best readings of both are
-    /// kept. The model scores a country's code where it was trained to see
-    /// it, so a code it rarely saw last can wreck the reading of every word
-    /// before it ("Peterborough ON" read as a street and a locality); read
-    /// apart, the words keep the labels they have without it.
     pub fn parse(&self, query: &str) -> Vec<ParsedQuery> {
         self.parse_explained(query).0
     }
@@ -736,12 +717,6 @@ impl LatticeTagger {
         (parsed, Some(explanation))
     }
 
-    /// The score of the best labelling of an explained query that gives
-    /// each of its words only a label `labels` allows it, `labels` saying of
-    /// each word (a unit of the lattice, as a search key) the labels an
-    /// answer agrees with; an empty set leaves the word free. Joint
-    /// decoding of the parse and the answer: the parser's own score of the
-    /// query read as the answer reads it. `None` when no labelling does.
     pub fn explain(
         &self,
         explanation: &Explanation,

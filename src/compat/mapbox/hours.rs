@@ -13,11 +13,9 @@ struct Period {
     close: Moment,
 }
 
-/// A time of the week, `day` counting from 0 for Sunday.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Moment {
     day: u8,
-    /// `HHMM`.
     time: String,
 }
 

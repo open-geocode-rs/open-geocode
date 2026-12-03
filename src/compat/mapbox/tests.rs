@@ -1418,6 +1418,43 @@ async fn search_box_lists_the_categories_it_searches_by() {
 }
 
 #[tokio::test]
+async fn mapbox_gives_a_category_item_a_new_uuid_on_every_request() {
+    let pack = write_pack();
+    let router = router(&pack);
+    let uuid = || {
+        let router = router.clone();
+        async move {
+            let (_, body) = get(&router, "/compat/mapbox/search/searchbox/v1/list/category").await;
+            body["listItems"][0]["uuid"].clone()
+        }
+    };
+    let first = uuid().await;
+    assert!(first.is_string());
+    assert_ne!(first, uuid().await);
+}
+
+#[tokio::test]
+async fn search_box_takes_a_limit_of_at_most_10() {
+    let pack = write_pack();
+    let router = router(&pack);
+    let base = "/compat/mapbox/search/searchbox/v1/suggest?q=Queen&session_token=s";
+    let (status, _) = get(&router, &format!("{base}&limit=10")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = get(&router, &format!("{base}&limit=11")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"message": "limit must be a number between 1 and 10"})
+    );
+}
+
+#[test]
+fn mapbox_reads_a_blank_optional_parameter_as_unsent() {
+    let params = super::Params(vec![("country".to_string(), " ".to_string())]);
+    assert_eq!(params.get("country"), None);
+}
+
+#[tokio::test]
 async fn search_box_errors_are_mapbox_errors() {
     let pack = write_pack();
     let router = router(&pack);

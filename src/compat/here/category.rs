@@ -194,7 +194,6 @@ const GROUPS: &[Category] = &[
 pub(super) struct ItemCategory {
     pub(super) id: &'static str,
     name: &'static str,
-    /// Sent only when `true`, as HERE sends it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     primary: bool,
 }
@@ -266,9 +265,6 @@ pub(super) fn begun_by(
     found
 }
 
-/// Whether `asked`, an id of any level, names the category `id`. A level 3
-/// id ending in `0000` is the general kind of its level 2, so it names every
-/// kind under that.
 fn names(asked: &str, id: &str) -> bool {
     let general = asked
         .strip_suffix("-0000")
@@ -279,8 +275,6 @@ fn names(asked: &str, id: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('-'))
 }
 
-/// A list of ids to keep and ids to leave out, as `categories`, `chains` and
-/// `foodTypes` are written. An id after `!` is left out.
 #[derive(Debug, Default)]
 pub(super) struct Listed {
     pub(super) included: Vec<String>,
@@ -364,6 +358,19 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn here_sends_primary_only_when_true() {
+        let category = ItemCategory {
+            id: "200-2000-0011",
+            name: "Bar or Pub",
+            primary: false,
+        };
+        assert_eq!(
+            serde_json::to_value(category).expect("JSON"),
+            serde_json::json!({"id": "200-2000-0011", "name": "Bar or Pub"})
+        );
+    }
 
     #[test]
     fn every_listed_category_is_one_og_has() {

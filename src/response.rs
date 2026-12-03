@@ -16,11 +16,6 @@ use crate::{
     search::TextSearchHit,
 };
 
-// Forward and reverse are written out rather than shared through a generic:
-// a generic reached through a type alias is transparent to the schema
-// generator, which then emitted one `FeatureCollection` for both and
-// described each endpoint with the other's fields. Construction is still
-// shared, by [`common`] and the builders below.
 /// A GeoJSON FeatureCollection answering `/geocode`, `/places` or
 /// `/autocomplete`.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
@@ -673,6 +668,29 @@ impl Context {
     }
 
     /// Its areas, smallest first.
+    ///
+    /// ```
+    /// use open_geocode::api::{Context, ContextArea};
+    ///
+    /// let area = |name: &str| ContextArea {
+    ///     id: name.to_string(),
+    ///     name: name.to_string(),
+    ///     code: None,
+    ///     translations: None,
+    ///     record_id: 0,
+    ///     local_name: None,
+    ///     wikidata: None,
+    ///     plate_code: None,
+    ///     census_code: None,
+    /// };
+    /// let context = Context {
+    ///     country: Some(area("New Zealand")),
+    ///     locality: Some(area("Wellington")),
+    ///     ..Context::default()
+    /// };
+    /// let names: Vec<&str> = context.areas().map(|area| area.name.as_str()).collect();
+    /// assert_eq!(names, ["Wellington", "New Zealand"]);
+    /// ```
     pub fn areas(&self) -> impl Iterator<Item = &ContextArea> {
         [
             &self.neighbourhood,
@@ -915,6 +933,17 @@ impl Languages {
     /// Reads `lang`. A language code is two or three letters, then optional
     /// subtags of letters and digits, such as `de`, `zh-Hant` or `pt-BR`.
     /// Repeats are dropped before the cap counts, keeping the first spelling.
+    ///
+    /// ```
+    /// use open_geocode::api::{Languages, LanguagesError};
+    ///
+    /// let languages = Languages::parse("pt-BR, de,PT-br,zh-Hant").unwrap();
+    /// assert_eq!(languages.codes(), ["pt-BR", "de", "zh-Hant"]);
+    /// assert_eq!(
+    ///     Languages::parse("de,d3"),
+    ///     Err(LanguagesError::NotACode("d3".to_string()))
+    /// );
+    /// ```
     pub fn parse(lang: &str) -> std::result::Result<Self, LanguagesError> {
         let mut codes = Vec::<String>::new();
         for code in lang
@@ -1491,28 +1520,6 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
     Ok(ForwardFeature::new(point.lon, point.lat, properties))
 }
 
-/// The answer to `/reverse`, converted from what reverse geocoding returns.
-///
-/// This is the one seam between [`crate::reverse`] and the contract. The
-/// features are, precise to broad:
-///
-/// 1. the primary result, if there is one, at the point reverse chose for it
-///    (the address point, the house number placed on its range, the closest
-///    point of the street, or the area's own point), with its distance;
-/// 2. one feature per context area reverse resolved
-///    (`evidence.context_record_ids`), each at its own point and without a
-///    distance: the postcode, the admin areas from neighbourhood to country,
-///    then the place area, which stands outside the admin levels and may be
-///    an islet or Honshu.
-///
-/// Reverse geocoding's own label is kept for the primary result. Its accuracy
-/// maps `point` and `context` to the accuracy of the record's own point (so
-/// an address drawn as a building is `centroid` here as in search),
-/// `estimated` to `interpolated` and `street` to `street`.
-///
-/// An estimated address states its house number only in its label, which
-/// reverse writes as `"{number} {street}, ..."`; the number is read back from
-/// there.
 pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<ReverseCollection> {
     let mut contexts = Contexts::new(pack);
     let mut features = Vec::new();
@@ -1791,6 +1798,14 @@ fn name_stated_parts(contexts: &mut Contexts, common: &mut Common) -> Result<Vec
 /// The result columns of one forward feature, by name, in the order
 /// `geocode batch` writes them. With no feature the same columns come back
 /// empty, so this is also the one list of column names.
+///
+/// ```
+/// use open_geocode::api::flat_columns;
+///
+/// let columns = flat_columns(None);
+/// assert_eq!(columns[0].0, "score");
+/// assert!(columns.iter().all(|(_, value)| value.is_empty()));
+/// ```
 pub fn flat_columns(feature: Option<&ForwardFeature>) -> Vec<(&'static str, String)> {
     flat(
         feature.map(|feature| (&feature.properties.common, feature.geometry.coordinates)),

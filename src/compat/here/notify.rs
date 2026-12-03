@@ -23,8 +23,6 @@ use super::{
 
 pub(super) const MAX_PER_JOB: usize = 5;
 const PREFIX: &str = "NOTIFICATION-";
-/// The one type HERE has. Its docs also spell it `WEB_HOOK`, which is read
-/// as the same.
 const WEB_HOOK: &str = "webHook";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -53,8 +51,6 @@ impl Stored {
     }
 }
 
-/// HERE's `Notification` as a client sends it. `id` and `lastUsedTime` are
-/// read-only, so a body that carries them back is read without them.
 #[derive(Debug, Deserialize)]
 struct Given {
     #[serde(rename = "type")]
@@ -276,8 +272,6 @@ pub(super) async fn create(
     }
 }
 
-/// Every notification, oldest first. HERE's docs declare one object here;
-/// a list is the only shape that holds more than one.
 pub(super) async fn list(State(state): State<AppState>) -> Response {
     let mut kept = fs::read_dir(dir(&state))
         .into_iter()
@@ -464,7 +458,9 @@ mod tests {
             Ok("https://a.test/?id=${JOB_ID}".to_string())
         );
         assert_eq!(
-            url(r#"{"id":"NOTIFICATION-x","config":{"url":"http://a.test"}}"#),
+            url(
+                r#"{"id":"NOTIFICATION-x","lastUsedTime":"2026-01-01T00:00:00Z","config":{"url":"http://a.test"}}"#
+            ),
             Ok("http://a.test".to_string())
         );
         assert_eq!(

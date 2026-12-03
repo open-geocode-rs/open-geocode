@@ -54,9 +54,6 @@ const MIN_UNIT_WORD_VALUES: u64 = 20;
 
 const STREET_TYPE_WORDS: &str = include_str!("data/street_words.txt");
 const UNIT_WORDS: &str = include_str!("data/unit_words.txt");
-/// libpostal's open word lists (MIT, see `NOTICE`),
-/// every language of a list in one file, one phrase per line with its
-/// `|`-separated variants. Vendored.
 const LIBPOSTAL_UNIT_TYPES: &str = include_str!("data/unit_types.txt");
 const LIBPOSTAL_PO_BOXES: &str = include_str!("data/po_boxes.txt");
 const LIBPOSTAL_LEVEL_TYPES: &str = include_str!("data/level_types.txt");
@@ -242,7 +239,6 @@ impl fmt::Debug for Dictionaries {
 }
 
 impl Dictionaries {
-    /// The dictionaries a Pack carries; a field it does not carry is empty.
     pub fn open(container: &Container) -> Result<Self> {
         let maps = Field::ALL
             .into_iter()
@@ -416,14 +412,10 @@ impl Dictionaries {
             .map(|(key, hit)| (String::from_utf8_lossy(&key).into_owned(), hit))
     }
 
-    /// The record ids of the areas named `key`; empty when it names none, or
-    /// more than [`MAX_AREAS_PER_NAME`].
     pub fn areas(&self, key: &str) -> Vec<u32> {
         listed(&self.areas, &self.area_ids, key)
     }
 
-    /// The record ids of the regions written `key` (see [`REGIONS_SECTION`]);
-    /// empty when it names none, or the Pack lists no regions.
     pub fn regions(&self, key: &str) -> Vec<u32> {
         listed(&self.regions, &self.region_ids, key)
     }
@@ -477,9 +469,6 @@ impl Dictionaries {
             .collect()
     }
 
-    /// Whether places of the areas `left` and of the areas `right` can be
-    /// named in one address: two different places, one of each, lie one in
-    /// the other. One place named twice is not.
     pub fn nest(&self, left: &[u32], right: &[u32]) -> bool {
         left.iter().any(|left| {
             right
@@ -488,7 +477,6 @@ impl Dictionaries {
         })
     }
 
-    /// How strongly the Pack covers `country`, between 0 and 1.
     pub fn country_weight(&self, country: CountryCode) -> f32 {
         let total = self.countries.values().sum::<u64>();
         match self.countries.get(&country) {

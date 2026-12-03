@@ -128,7 +128,7 @@
         "type": "object"
       },
       "Brand": {
-        "description": "A chain: its name and the number of its `brand:wikidata` item. The item\nis the chain's, never the place's, so it gives the place no importance.",
+        "description": "A chain's name and the number of its `brand:wikidata` item.",
         "properties": {
           "name": {
             "example": "Esso",

@@ -300,9 +300,6 @@ impl Location {
     }
 }
 
-/// Degrees from a 1e-7 fixed-point PBF coordinate, computed the way `osmpbf`
-/// computes `lat()`/`lon()` (via nanodegrees), so a coordinate read through
-/// the store is bit-identical to one read from the node itself.
 pub(crate) fn degrees(value: i32) -> f64 {
     1e-9 * (i64::from(value) * 100) as f64
 }
@@ -431,7 +428,6 @@ impl MappedSlots {
 
 impl Drop for MappedSlots {
     fn drop(&mut self) {
-        // Windows refuses to remove a file that is still mapped or open.
         drop(self.map.take());
         drop(self.file.take());
         self.scratch.remove(&self.owner, &self.path, self.bytes);
@@ -979,5 +975,35 @@ mod tests {
         assert!(path.exists());
         drop(slots);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn degrees_match_what_osmpbf_reads_off_a_node() {
+        use super::super::test_pbf::{node, write_pbf};
+        let dir = TempDir::new("degrees");
+        let path = dir.join("node.osm.pbf");
+        write_pbf(&path, &[vec![node(1, -36.848_459_7, 174.763_331_5, &[])]]);
+        let mut seen = 0;
+        osmpbf::ElementReader::from_path(&path)
+            .expect("open")
+            .for_each(|element| {
+                let (raw, read) = match element {
+                    Element::Node(node) => (
+                        [node.decimicro_lat(), node.decimicro_lon()],
+                        [node.lat(), node.lon()],
+                    ),
+                    Element::DenseNode(node) => (
+                        [node.decimicro_lat(), node.decimicro_lon()],
+                        [node.lat(), node.lon()],
+                    ),
+                    _ => return,
+                };
+                for (raw, read) in raw.into_iter().zip(read) {
+                    assert_eq!(degrees(raw).to_bits(), read.to_bits());
+                }
+                seen += 1;
+            })
+            .expect("read");
+        assert_eq!(seen, 1);
     }
 }

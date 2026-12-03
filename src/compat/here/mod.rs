@@ -86,19 +86,14 @@ pub(crate) fn router() -> Router<AppState> {
         .fallback(not_found)
 }
 
-/// A Geocoding and Search route. Another method is HERE's 405.
 fn search_route(route: MethodRouter<AppState>) -> MethodRouter<AppState> {
     route.fallback(method_not_allowed)
 }
 
-/// A Batch route. Its API documents no 405, so another method is its 404.
 fn batch_route(route: MethodRouter<AppState>) -> MethodRouter<AppState> {
     route.fallback(batch::not_found)
 }
 
-/// The id og logs the request under, which HERE's error bodies carry as
-/// both `requestId` and `correlationId`. A client that sent `X-Request-ID`
-/// gets its own id back, and every id is one the log can be searched for.
 pub(super) struct Rid(pub(super) String);
 
 impl<S: Send + Sync> FromRequestParts<S> for Rid {
@@ -282,7 +277,6 @@ async fn not_found(rid: Rid, OriginalUri(uri): OriginalUri) -> Response {
         .into_response()
 }
 
-/// A request's query parameters. HERE refuses a parameter sent twice.
 pub(super) struct Params(Vec<(String, String)>);
 
 impl Params {
@@ -356,8 +350,6 @@ impl Params {
     }
 }
 
-/// The `show` values geocode names when it refuses one, and revgeocode's.
-/// `addressUsage` is accepted too, though HERE's message leaves it out.
 const GEOCODE_SHOW: [&str; 6] = [
     "countryInfo",
     "parsing",
@@ -434,8 +426,6 @@ impl Area {
             for code in codes.split(',').map(str::trim) {
                 let found: Vec<&'static str> = match code {
                     "XEA" => EU.to_vec(),
-                    // HERE's own code for Kosovo, which ISO leaves to users;
-                    // `XK` is the one in common use.
                     "XKO" => vec!["XK"],
                     code => iso::alpha2_of(code).into_iter().collect(),
                 };

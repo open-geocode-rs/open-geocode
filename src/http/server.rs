@@ -69,19 +69,10 @@ pub struct ServeOptions {
     pub demo: Option<PathBuf>,
     pub bind: SocketAddr,
     pub basemap: Option<PathBuf>,
-    /// Where job results are kept: one directory per port under the
-    /// system's temporary directory when not given.
     pub job_dir: Option<PathBuf>,
     pub limits: Limits,
-    /// Hosts a job may call back when it ends, as `name` or `name:port`.
     pub hook_hosts: Vec<String>,
-    /// The `scheme://host[:port][/prefix]` clients reach this server by,
-    /// which every absolute URL it hands back starts with. Without it a URL
-    /// takes the `Host` the client connected with, over plain HTTP, and
-    /// never a forwarded header a client could set.
     pub public_url: Option<String>,
-    /// Longest the server takes to stop once Ctrl-C or SIGTERM arrives;
-    /// what is still open then is dropped. Zero drops it at once.
     pub shutdown_timeout: Duration,
 }
 
@@ -424,7 +415,6 @@ async fn run(
 }
 
 pub(crate) fn build_router(state: AppState, demo: Option<&Path>, basemap: Option<&Path>) -> Router {
-    // axum routes HEAD to a GET handler unless HEAD is registered, so every route registers a HEAD that answers 405.
     let max_body = state.limits().max_batch_body_bytes();
     let mut app: Router<AppState> = Router::new()
         .route("/places", batchable(places, places_batch, max_body))
@@ -483,8 +473,6 @@ pub(crate) fn build_router(state: AppState, demo: Option<&Path>, basemap: Option
     .with_state(state)
 }
 
-/// A GET-only route that also rejects HEAD with 405, defeating axum's default
-/// HEAD-to-GET routing so the public method surface stays exactly GET.
 fn get_only<H, T>(handler: H) -> MethodRouter<AppState>
 where
     H: Handler<T, AppState>,
@@ -493,9 +481,6 @@ where
     on(MethodFilter::GET, handler).on(MethodFilter::HEAD, method::method_not_allowed)
 }
 
-/// A route that answers one lookup on GET and a batch of them on QUERY or
-/// POST. axum filters only the standard methods, so QUERY reaches the batch
-/// through the route's fallback, which turns every other method away.
 fn batchable<H, T, B, U>(single: H, batch: B, max_body: usize) -> MethodRouter<AppState>
 where
     H: Handler<T, AppState>,
@@ -5847,9 +5832,6 @@ pub(crate) mod router_tests {
                 .find_map(|line| line.strip_prefix("location: "))
                 .expect("location")
                 .to_string();
-            // The response streams the results. A client that stops reading
-            // holds the stop until its timeout: small socket buffers fill on
-            // macOS and Windows.
             let mut results = upload.try_clone().expect("results");
             std::thread::spawn(move || std::io::copy(&mut results, &mut std::io::sink()));
             (upload, location)
@@ -6394,10 +6376,6 @@ pub(crate) mod router_tests {
         }
     }
 
-    /// Canary for tower-rs/tower-http#732. Passes while tower-http compression
-    /// polls a body past its end, which is why `tail()` in `jobs.rs` fuses its
-    /// stream. Fails once a tower-http bump carries the fix: then drop that
-    /// `.fuse()` and this test.
     #[tokio::test]
     async fn tower_http_compression_still_polls_bodies_past_their_end() {
         let router = Router::new()
@@ -6417,7 +6395,7 @@ pub(crate) mod router_tests {
         let read = tokio::spawn(to_bytes(response.into_body(), usize::MAX)).await;
         assert!(
             read.is_err_and(|error| error.is_panic()),
-            "tower-http#732 is fixed: drop .fuse() in tail() in jobs.rs, and this test"
+            "tower-http#732 is fixed. Drop .fuse() in tail() in http/jobs.rs and in channel_body() in compat/precisely/mod.rs, and this test"
         );
     }
 }

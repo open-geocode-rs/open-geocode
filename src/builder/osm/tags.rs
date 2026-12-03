@@ -20,13 +20,6 @@ impl OsmTags for BTreeMap<String, String> {
     }
 }
 
-/// `value` up to where another tag written out as `key=value` starts, and
-/// without the separators before it: an editor's slip pastes the next tag
-/// into a value ("Evansvilleaddr:state=IN" for `addr:city=Evansville`), and
-/// the name a label shows must not carry it. A key is lower-case letters,
-/// digits and underscores in parts joined by colons, two parts at least, as
-/// every `addr:*` and `name:*` key is; so `=` in text of its own ("a=b",
-/// "E=mc²") is kept.
 pub(crate) fn without_pasted_tags(value: &str) -> &str {
     let bytes = value.as_bytes();
     let key_byte = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
@@ -80,10 +73,6 @@ const ALT_NAME_KEYS: [&str; 10] = [
     "faa",
 ];
 
-/// Whether `key` holds a name of the feature: `name`, `name:<lang>`, or one
-/// of [`ALT_NAME_KEYS`] with or without `:<lang>`. A language is a BCP 47
-/// style tag (`ja`, `ja-Hira`, `zh-Hans`, `ja_rm`), so `name:etymology`,
-/// `name:prefix` and `old_name:1897-2010` are not names.
 pub(crate) fn is_name_key(key: &str) -> bool {
     if key == "name" {
         return true;

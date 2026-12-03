@@ -622,8 +622,6 @@ pub(super) fn add_zcta(
                 cached_archive(cache, &name, &url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
                     shape_reader(bytes, &name, MAX_COUNTY_ENTRY_BYTES, MAX_COUNTY_ENTRY_BYTES)
                 })?;
-            // Census faces carry the ZCTA code along with their other
-            // geocodes, so a county build need not fetch national polygons.
             for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
                 progress.check()?;
                 let (shape, row) = row.map_err(|error| bad(error.to_string()))?;

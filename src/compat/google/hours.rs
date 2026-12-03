@@ -43,8 +43,6 @@ pub(super) fn parse(value: &str, zone: Option<&str>) -> Option<OpeningHours> {
     let week = Week::parse(value)?;
     let open_now = week.open_at(zone, jiff::Timestamp::now());
     if week.is_always_open() {
-        // Google writes always open as one period opening on Sunday at
-        // midnight with no close.
         return Some(OpeningHours {
             open_now,
             periods: vec![Period {

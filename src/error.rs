@@ -163,8 +163,12 @@ fn format_mismatch(part: &str, found: u32, expected: u32) -> String {
 
 impl Error {
     /// Whether the caller sent something the library could never answer, as
-    /// opposed to the Pack or the machine being at fault. `http::problem`
-    /// turns this into 400 against 500.
+    /// opposed to the Pack or the machine being at fault.
+    ///
+    /// ```
+    /// assert!(open_geocode::Error::EmptyQuery.is_caller_error());
+    /// assert!(!open_geocode::Error::NotAPack.is_caller_error());
+    /// ```
     #[must_use]
     pub fn is_caller_error(&self) -> bool {
         matches!(

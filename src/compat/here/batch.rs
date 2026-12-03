@@ -42,7 +42,6 @@ pub(super) const GEOCODE_HRN: &str = "hrn:here:service::olp-here:search-geocode-
 pub(super) const REVGEOCODE_HRN: &str = "hrn:here:service::olp-here:search-revgeocode-7";
 
 const MAX_REC_ID_CHARS: usize = 100;
-/// HERE's longest record line.
 const MAX_LINE_CHARS: usize = 4096;
 const MAX_LINE_BYTES: u64 = MAX_LINE_CHARS as u64 * 4;
 const CHUNK_BYTES: usize = 64 << 10;
@@ -193,7 +192,6 @@ impl BatchError {
         }
     }
 
-    // HERE publishes few error codes. Unspecified cases use local E600 codes.
     pub(super) fn bad_request(title: impl Into<String>, cause: impl Into<String>) -> Self {
         Self::new(
             StatusCode::BAD_REQUEST,
@@ -630,7 +628,6 @@ struct Plan {
     notification_ids: Vec<String>,
 }
 
-/// HERE's longest `inputColumns`, `outputColumns` or `outputFilter`.
 const MAX_DESCRIPTOR_CHARS: usize = 1024;
 
 impl Plan {
@@ -711,8 +708,6 @@ impl Plan {
     }
 }
 
-/// `notificationIds`, at most 5, comma-separated. Whether each is kept is
-/// checked against the store once the job is made.
 fn notification_ids(value: Option<&str>) -> Result<Vec<String>, BatchError> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -736,8 +731,6 @@ fn notification_ids(value: Option<&str>) -> Result<Vec<String>, BatchError> {
     Ok(ids)
 }
 
-/// A delimiter, one character or `\t` written out for a tab. An output
-/// delimiter must not be one HERE's own output formats use.
 fn delimiter(value: Option<&str>, output: bool) -> Result<char, BatchError> {
     let Some(value) = value else {
         return Ok('|');
@@ -771,10 +764,6 @@ fn delimiter(value: Option<&str>, output: bool) -> Result<char, BatchError> {
     Ok(delimiter)
 }
 
-/// `billingTags`, at most 6 tags of 4 to 16 of `[A-Za-z0-9._-]` with the
-/// punctuation never first or last, joined by `+` or `,` but not both. A
-/// `+` sent unescaped arrives as a space, and is read as the `+` it was. A
-/// tag given twice is taken once.
 fn billing_tags(value: Option<&str>) -> Result<Vec<String>, BatchError> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -867,9 +856,6 @@ fn columns(cells: Vec<String>) -> Vec<Column> {
         .collect()
 }
 
-/// A record line's cells. HERE's input is CSV-like. A cell holding the
-/// delimiter is quoted with `"`, a quote inside quotes is `""`, and quoting
-/// may start or end anywhere in a cell.
 fn cells(line: &str, delimiter: char) -> Vec<String> {
     let mut cells = Vec::new();
     let mut cell = String::new();
@@ -1166,8 +1152,6 @@ fn read_record(layout: &Layout, text: &str, delimiter: char) -> Option<Record> {
     }
 }
 
-/// HERE's `recId`, at most 512 of `[a-zA-Z0-9.,_-]`, and here at most what
-/// og's item id has room for.
 fn check_rec_id(rec_id: &str) -> Result<(), Invalid> {
     let allowed =
         |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b',' | b'_' | b'-');
@@ -1193,7 +1177,6 @@ struct Translated {
     radius_m: Option<u64>,
 }
 
-/// A batch record defaults to one result, not the endpoint's 20.
 const BATCH_DEFAULT_LIMIT: usize = 1;
 
 fn translate(service: Service, record: &Record) -> Result<Translated, Gs7Error> {
@@ -1231,8 +1214,6 @@ fn translate(service: Service, record: &Record) -> Result<Translated, Gs7Error> 
             let countries = match record.get("in") {
                 None => Vec::new(),
                 Some(value) => {
-                    // A bare code, as HERE's own example input has it, is a
-                    // country.
                     let value =
                         if value.len() == 3 && value.bytes().all(|b| b.is_ascii_alphabetic()) {
                             format!("countryCode:{value}")
@@ -1280,8 +1261,6 @@ fn translate(service: Service, record: &Record) -> Result<Translated, Gs7Error> 
         }
         Service::Revgeocode => {
             let area = record.get("in").map(|value| {
-                // Three bare numbers, joined by any of `/;, :|=`, are a
-                // circle too.
                 let numbers = value
                     .split(['/', ';', ',', ' ', ':', '|', '='])
                     .filter(|part| !part.is_empty())
@@ -2095,8 +2074,6 @@ pub(super) async fn delete_many(
     }
 }
 
-/// HERE's CSV output column names, so `outputColumns` matches them without
-/// regard to case and a name HERE does not know is left out.
 const COLUMNS: [&str; 46] = [
     "title",
     "id",
@@ -2900,6 +2877,18 @@ mod tests {
             translate(Service::Revgeocode, &record),
             Err(error) if error.status == StatusCode::BAD_REQUEST
         ));
+    }
+
+    #[test]
+    fn here_batch_reads_a_bare_in_code_as_a_country() {
+        let fields = |value: &str| {
+            let record = Record(vec![
+                ("q".into(), "King".into()),
+                ("in".into(), value.into()),
+            ]);
+            translate(Service::Geocode, &record).unwrap().fields
+        };
+        assert_eq!(fields("CAN"), fields("countryCode:CAN"));
     }
 
     #[test]

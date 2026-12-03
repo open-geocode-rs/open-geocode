@@ -1,11 +1,3 @@
-//! One geocoder under test, as its `bench/engines/<name>/` directory
-//! describes it.
-//!
-//! The harness only ever touches an engine through that directory's contract:
-//! `engine.toml` for ports, URL shapes and on-disk paths, `size.sh` to size it
-//! for a box, and `compose.yml` to bring it up and down. Anything specific to
-//! one engine lives there, never here.
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -21,19 +13,13 @@ use crate::host::{self, BoxSize};
 
 pub const NAMES: [&str; 3] = ["og", "photon", "pelias"];
 
-/// `engine.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Spec {
     pub name: String,
     pub port: u16,
-    /// Path and query for a forward search; `{q}` is replaced by the
-    /// URL-encoded query text.
     pub forward: String,
-    /// Path and query for a reverse search; `{lat}` and `{lon}` are replaced.
     pub reverse: String,
-    /// JSON pointer to the `[lon, lat]` of the first result.
     pub coords: String,
-    /// Every on-disk path the server reads.
     pub data: Vec<PathBuf>,
     #[serde(default)]
     pub images: Vec<String>,
@@ -42,13 +28,10 @@ pub struct Spec {
 pub struct Engine {
     pub spec: Spec,
     pub dir: PathBuf,
-    /// `engine.toml` as written, for the manifest.
     pub toml: String,
-    /// Listening ports just before the last `up`.
     baseline: Mutex<Option<BTreeSet<u16>>>,
 }
 
-/// How long to wait for a port or container to go away.
 const PORT_WAIT: Duration = Duration::from_secs(60);
 
 fn wait_until(limit: Duration, mut ok: impl FnMut() -> bool) -> Result<()> {
@@ -62,12 +45,9 @@ fn wait_until(limit: Duration, mut ok: impl FnMut() -> bool) -> Result<()> {
     Ok(())
 }
 
-/// `size.sh` exited 1: the box is below what the engine can be set up for.
-/// A floor search counts it as a fail, recorded apart from measured fails.
 #[derive(Debug)]
 pub struct NotConfigurable(pub String);
 
-/// An error no other box or engine would avoid; it stops the whole run.
 #[derive(Debug)]
 pub struct Abort(pub String);
 
@@ -86,7 +66,6 @@ impl std::fmt::Display for Abort {
 impl std::error::Error for NotConfigurable {}
 impl std::error::Error for Abort {}
 
-/// An image's identity and size, from `docker image inspect`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
     pub reference: String,
@@ -141,11 +120,6 @@ impl Engine {
         )
     }
 
-    /// Runs `size.sh CPUS MEM_MIB`, which writes the `.env` compose reads.
-    ///
-    /// Exit 1 means the engine's documented setup cannot be configured for
-    /// this budget ([`NotConfigurable`]); exit 2 is a usage error, which no
-    /// later box can fix ([`Abort`]).
     pub fn size(&self, b: BoxSize) -> Result<()> {
         let out = Command::new("bash")
             .arg("size.sh")
@@ -170,9 +144,6 @@ impl Engine {
         }
     }
 
-    /// Brings the engine up after checking its port is free, and remembers
-    /// which ports were listening beforehand so `down` can tell which ones
-    /// the engine opened.
     pub fn up(&self) -> Result<()> {
         wait_until(PORT_WAIT, || {
             !host::listening_ports().contains(&self.spec.port)
@@ -188,10 +159,6 @@ impl Engine {
         compose(&self.dir, &["up", "-d", "--quiet-pull"])
     }
 
-    /// `compose down`, then waits until every container is gone and every
-    /// port the engine opened is closed again. Engines share ports beyond
-    /// their HTTP one (search nodes, transport ports), so the next engine
-    /// must not start while any of them is still held.
     pub fn down(&self) -> Result<()> {
         compose_down(&self.dir)?;
         host::unregister_engine(&self.dir);
@@ -250,9 +217,6 @@ impl Engine {
             .collect())
     }
 
-    /// Polls `url` until it answers 200 with coordinates at the engine's
-    /// pointer. Fails early if the slice saw an OOM kill or a container died,
-    /// so a box too small to start in costs seconds, not the whole timeout.
     pub fn wait_ready(
         &self,
         http: &ureq::Agent,
@@ -292,8 +256,6 @@ impl Engine {
         }
     }
 
-    /// Services that exited with a non-zero code or are restart-looping. A
-    /// clean exit 0 is allowed: some stacks run one-shot setup containers.
     fn dead_services(&self) -> Result<Vec<String>> {
         let out = Command::new("docker")
             .args([
@@ -323,7 +285,6 @@ impl Engine {
             .collect())
     }
 
-    /// Bytes on disk under every `data` path.
     pub fn data_bytes(&self) -> Result<u64> {
         let out = Command::new("sudo")
             .args(["-n", "du", "-s", "-b", "-c"])
@@ -358,7 +319,6 @@ fn render(port: u16, template: &str, vars: &[(&str, &str)]) -> String {
     format!("http://127.0.0.1:{port}{path}")
 }
 
-/// One request: the status and the coordinates at `pointer`, if any.
 pub fn probe(http: &ureq::Agent, url: &str, pointer: &str) -> Result<(u16, Option<(f64, f64)>)> {
     let mut resp = http.get(url).call()?;
     let status = resp.status().as_u16();
@@ -386,8 +346,6 @@ fn compose(dir: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// `compose down`, if the engine was ever sized: without `.env` it cannot
-/// have been brought up through the contract.
 pub fn compose_down(dir: &Path) -> Result<()> {
     if !dir.join(".env").exists() {
         return Ok(());

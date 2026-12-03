@@ -14,8 +14,6 @@ pub fn address_name(components: &AddressComponents) -> String {
         .join(" ")
 }
 
-/// A unit as a label shows it: "Unit 1" for a bare "1", so it never reads
-/// as a place; "Flat 2" or "Apt 4B" as stated.
 pub(crate) fn unit_label(unit: &str) -> String {
     let unit = unit.trim();
     if unit.split_whitespace().count() > 1
@@ -50,8 +48,6 @@ pub fn address_label(components: &AddressComponents) -> String {
     .join(", ")
 }
 
-/// "Tim Hortons, 123 King Street West, Toronto, M5V 1A1". `locality` is used
-/// when the POI's own address states none.
 pub fn poi_label(
     name: &str,
     address: Option<&AddressComponents>,
@@ -154,14 +150,10 @@ pub fn osm_record_id(object_type: ObjectType, object_id: i64) -> String {
     record_id(OSM_DATASET, object_type, object_id)
 }
 
-/// "osm:node:1", or for a row of an imported dataset
-/// "openaddresses:nz/countrywide:row:7".
 pub fn record_id(dataset: &str, object_type: ObjectType, object_id: i64) -> String {
     format!("{dataset}:{}:{object_id}", object_type_name(object_type))
 }
 
-/// "derived:osm:postcode:nz:2110": one postcode of one country. Without a
-/// known country, "derived:osm:postcode:2110".
 pub fn derived_postcode_id(country: Option<CountryCode>, postcode: &str) -> String {
     let postcode = url_safe_id_component(postcode);
     match country {

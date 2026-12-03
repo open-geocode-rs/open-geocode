@@ -1,10 +1,3 @@
-//! The query sets.
-//!
-//! Every node or way in the extract with a house number, a street, and a city
-//! or postcode is an address someone could ask for. From all of them a seeded
-//! sample gives 10,000 forward queries and 10,000 reverse points, with the
-//! address location kept as the truth each answer is scored against.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
@@ -16,7 +9,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::geo::{jitter, round7};
+use crate::geo::{jitter, round_to_osm_precision};
 
 pub const SEED: u64 = 20261101;
 pub const PER_SET: usize = 10_000;
@@ -65,8 +58,6 @@ fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
         .with_context(|| format!("reading {}", path.display()))
 }
 
-/// Runs the extraction and writes `forward.jsonl`, `reverse.jsonl` and
-/// `meta.json` into `out`. `work` holds the intermediate files.
 pub fn make(pbf: &Path, work: &Path, out: &Path) -> Result<Meta> {
     std::fs::create_dir_all(work)?;
     std::fs::create_dir_all(out)?;
@@ -81,8 +72,6 @@ pub fn make(pbf: &Path, work: &Path, out: &Path) -> Result<Meta> {
         filtered.display().to_string(),
         "--overwrite".into(),
     ];
-    // Ways come out as their geometry; referenced nodes are untagged and so
-    // are not exported.
     let export = vec![
         "osmium".to_string(),
         "export".into(),
@@ -124,8 +113,8 @@ pub fn make(pbf: &Path, work: &Path, out: &Path) -> Result<Meta> {
         let a = &addresses[i];
         let (lon, lat) = jitter(a.lon, a.lat, JITTER_M, &mut rng);
         let q = Reverse {
-            lat: round7(lat),
-            lon: round7(lon),
+            lat: round_to_osm_precision(lat),
+            lon: round_to_osm_precision(lon),
             truth_lon: a.lon,
             truth_lat: a.lat,
         };
@@ -177,8 +166,6 @@ enum Geometry {
     MultiPolygon(Vec<Vec<Vec<[f64; 2]>>>),
 }
 
-/// Every eligible address in file order. osmium writes objects sorted by type
-/// and id, so the order, and with it the seeded sample, is fixed by the pbf.
 fn read_addresses(path: &Path) -> Result<Vec<Address>> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut out = Vec::new();
@@ -194,15 +181,13 @@ fn read_addresses(path: &Path) -> Result<Vec<Address>> {
         };
         out.push(Address {
             text,
-            lon: round7(lon),
-            lat: round7(lat),
+            lon: round_to_osm_precision(lon),
+            lat: round_to_osm_precision(lat),
         });
     }
     Ok(out)
 }
 
-/// `"{street} {housenumber}, {city}"`, the order Dutch addresses are written
-/// in, with the postcode standing in when there is no city.
 fn address_text(tags: &HashMap<String, String>) -> Option<String> {
     let get = |k: &str| tags.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
     let street = get("addr:street")?;
@@ -211,8 +196,6 @@ fn address_text(tags: &HashMap<String, String>) -> Option<String> {
     Some(format!("{street} {number}, {place}"))
 }
 
-/// The point a way's address stands for: the area centroid for polygons (the
-/// largest one if there are several), the length-weighted midpoint for lines.
 fn centroid(g: &Geometry) -> Option<[f64; 2]> {
     match g {
         Geometry::Point(p) => Some(*p),
@@ -227,9 +210,6 @@ fn centroid(g: &Geometry) -> Option<[f64; 2]> {
     }
 }
 
-/// Shoelace centroid and area of a ring. A centroid is unchanged by an affine
-/// map, so working in raw degrees gives the same point as projecting first.
-/// Degenerate rings fall back to the mean of their vertices.
 fn ring_centroid(ring: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
     let first = *ring.first()?;
     let mut pts: Vec<[f64; 2]> = ring
@@ -296,7 +276,6 @@ mod tests {
         let (c, area) = ring_centroid(&square).unwrap();
         assert!(close(c, [4.001, 52.0005]), "{c:?}");
         assert!((area - 0.002 * 0.001).abs() < 1e-15);
-        // An L shape: centroid is pulled toward the heavier arm.
         let l = vec![
             [0.0, 0.0],
             [2.0, 0.0],
@@ -308,7 +287,6 @@ mod tests {
         ];
         let (c, _) = ring_centroid(&l).unwrap();
         assert!(close(c, [5.0 / 6.0, 5.0 / 6.0]), "{c:?}");
-        // Largest polygon wins.
         let big = vec![square.clone()];
         let small = vec![vec![
             [5.0, 52.0],
@@ -318,7 +296,6 @@ mod tests {
         ]];
         let c = centroid(&Geometry::MultiPolygon(vec![small, big])).unwrap();
         assert!(close(c, [4.001, 52.0005]));
-        // A line's weighted midpoint.
         let c = centroid(&Geometry::LineString(vec![
             [0.0, 0.0],
             [2.0, 0.0],
@@ -326,7 +303,6 @@ mod tests {
         ]))
         .unwrap();
         assert!(close(c, [1.5, 0.5]), "{c:?}");
-        // Degenerate ring: vertex mean.
         let (c, a) = ring_centroid(&[[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]]).unwrap();
         assert_eq!((c, a), ([1.0, 1.0], 0.0));
     }

@@ -46,8 +46,6 @@ pub(crate) struct Lookup<P, Q, A, K> {
     pub(crate) answer: fn(&AppState, Q) -> crate::Result<A>,
 }
 
-// By hand: a derive would demand the type parameters be `Copy` too, though
-// only function pointers are held.
 impl<P, Q, A, K> Clone for Lookup<P, Q, A, K> {
     fn clone(&self) -> Self {
         *self

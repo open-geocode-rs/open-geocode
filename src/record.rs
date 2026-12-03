@@ -55,7 +55,6 @@ pub struct StreetRecord {
     pub geometry: Geometry,
     pub representative_point: [f64; 2],
     pub source: SourceProvenance,
-    /// Ascending. A tile names the way a tap lands on.
     pub other_ways: Vec<i64>,
 }
 
@@ -197,8 +196,7 @@ pub struct PoiRecord {
     pub gers_aliases: Vec<uuid::Uuid>,
 }
 
-/// A chain: its name and the number of its `brand:wikidata` item. The item
-/// is the chain's, never the place's, so it gives the place no importance.
+/// A chain's name and the number of its `brand:wikidata` item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Brand {
     #[schema(example = "Esso")]
@@ -216,7 +214,6 @@ pub struct Brand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entrance {
-    /// Its longitude and latitude in 1e-7 degrees.
     pub at: [i32; 2],
     pub kind: String,
 }
@@ -261,9 +258,6 @@ impl From<&Entrance> for AccessPoint {
     }
 }
 
-/// The box around something larger than a point, as its west, south, east
-/// and north in 1e-7 degrees. West is greater than east when the box crosses the
-/// antimeridian, and only then.
 pub type Extent = [i32; 4];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -332,7 +326,6 @@ impl Contact {
     }
 }
 
-// serde's `serialize_with` hands the field by reference.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn serialize_item<S: Serializer>(item: &Option<u32>, serializer: S) -> Result<S::Ok, S::Error> {
     match item {
@@ -382,12 +375,6 @@ impl Prominence {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaceRecord {
     pub name: String,
-    /// Every other name the feature is known by, in tag order: each
-    /// `name:<lang>` (`name:ja-Hira`, `name:en`), `alt_name`, `official_name`,
-    /// `short_name` and `old_name`, and their `:<lang>` forms, with
-    /// `;`-separated values split. None repeats `name` or another one,
-    /// compared case-insensitively. Search and the parser know the record
-    /// by all of them.
     pub alt_names: Vec<String>,
     pub place_type: String,
     pub geometry: Geometry,
@@ -633,9 +620,6 @@ impl InterpolationRange {
         (self.start + steps * self.step).min(self.end)
     }
 
-    /// How far along the range `number` lies, `None` when the range does not
-    /// contain it: outside `start..=end`, or between its steps (an even
-    /// number on an odd range).
     pub fn fraction_of(&self, number: u32) -> Option<f64> {
         if !(self.start..=self.end).contains(&number)
             || (self.step > 0 && !(number - self.start).is_multiple_of(self.step))
@@ -984,10 +968,6 @@ impl PlaceRecord {
     }
 }
 
-/// How large a place of `place_type` is, smaller being larger: twice an
-/// `admin_level`, and each `place=` value at the rank of the admin unit it
-/// usually stands beside. One scale for every country, read from what
-/// mappers tagged. None for an area of unknown kind.
 pub fn place_rank(place_type: &str) -> Option<u8> {
     if let Some(level) = place_type.strip_prefix("admin_level:") {
         return level
@@ -1166,9 +1146,6 @@ pub(crate) fn gers_object_id(id: &uuid::Uuid) -> i64 {
     (xxhash_rust::xxh3::xxh3_64(id.as_bytes()) & ((1 << 62) - 1)) as i64
 }
 
-/// What an imported data set states of itself beside its rows: the licence
-/// its records are served under, and whether its numbers are land parcel
-/// numbers (地番) rather than house numbers.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatasetMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]

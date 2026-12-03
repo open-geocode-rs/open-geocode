@@ -38,16 +38,9 @@ const MIN_RUN_FRACTION: usize = 16;
 const MIN_CAPACITY: usize = 1_024;
 const CHECK_EVERY_ITEMS: usize = 1 << 16;
 
-/// A value that can be written to and read back from scratch files.
-///
-/// Sorted values must be totally ordered: values that compare equal must be
-/// interchangeable, since runs are sorted in place, not stably. A type
-/// whose key can tie carries a sequence number in its order.
 pub trait Spill: Sized {
     fn encode(&self, out: &mut Vec<u8>);
     fn decode(input: &mut &[u8]) -> Result<Self>;
-    /// Approximate bytes this value occupies in memory, counted against the
-    /// sorter budget. Values that own heap data must include it.
     fn resident_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
     }
@@ -480,15 +473,11 @@ impl<T: Spill> Spool<T> {
         self.stream.items
     }
 
-    /// Close the spool and read it back from the start. Each chunk of the
-    /// file is removed once read.
     pub fn into_reader(self) -> Result<SpoolReader<T>> {
         let run = self.stream.finish()?;
         Ok(SpoolReader::new(&self.scratch, Cursor::consume(run)))
     }
 
-    /// Close the spool to read it back as many times as needed. The file is
-    /// removed once the [`SpoolFile`] is dropped.
     pub fn finish(self) -> Result<SpoolFile<T>> {
         Ok(SpoolFile {
             run: self.stream.finish()?,
@@ -510,7 +499,6 @@ impl<T: Spill> SpoolFile<T> {
         Ok(SpoolReader::new(&self.scratch, Cursor::keep(&self.run)))
     }
 
-    /// Read it once more, removing each chunk as it is read.
     pub fn into_reader(self) -> SpoolReader<T> {
         SpoolReader::new(&self.scratch, Cursor::consume(self.run))
     }
@@ -629,8 +617,6 @@ impl<T: Spill> IndexedSpool<T> {
         self.bytes
     }
 
-    /// Close the file and map it to read items by index. The file is
-    /// removed once the [`IndexedSpoolFile`] is dropped.
     pub fn finish(self) -> Result<IndexedSpoolFile<T>> {
         let file = self
             .file
@@ -642,7 +628,6 @@ impl<T: Spill> IndexedSpool<T> {
 
 #[derive(Debug)]
 pub struct IndexedSpoolFile<T> {
-    /// Taken before the file is removed: Windows cannot remove a mapped file.
     map: Option<memmap2::Mmap>,
     file: ScratchFile,
     offsets: Vec<u64>,
