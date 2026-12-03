@@ -971,21 +971,14 @@ impl TextSearcher {
         record_id: RecordId,
         country: Option<CountryCode>,
     ) -> Result<TextSearchHit> {
+        let record = self.pack.record_summary(record_id)?;
         Ok(TextSearchHit {
-            named_place: false,
-            record_id,
-            score: 0.0,
-            record: self.pack.record_summary(record_id)?,
             features: Features {
                 country,
                 disputed: self.pack.records().header(record_id)?.disputed,
                 ..Features::default()
             },
-            confidence: None,
-            fallback: false,
-            signals: Signals::default(),
-            matched: QueryMatch::default(),
-            highlights: Vec::new(),
+            ..TextSearchHit::of_record(record_id, record)
         })
     }
 
@@ -4522,18 +4515,7 @@ impl TextSearcher {
                         Some(Layer::Region | Layer::Country) => FORM_REGION,
                         _ => FORM_TOWN,
                     };
-                    let hit = TextSearchHit {
-                        named_place: false,
-                        record_id: id,
-                        score: 0.0,
-                        record,
-                        features: Features::default(),
-                        confidence: None,
-                        fallback: false,
-                        signals: Signals::default(),
-                        matched: QueryMatch::default(),
-                        highlights: Vec::new(),
-                    };
+                    let hit = TextSearchHit::of_record(id, record);
                     if !cx.search.filters.admit(&hit) {
                         continue;
                     }
@@ -8352,20 +8334,13 @@ impl TextSearcher {
                 let records = self.pack.records();
                 let disputed = records.header(record_id)?.disputed;
                 let hit = TextSearchHit {
-                    named_place: false,
-                    record_id,
                     score: key.text_score,
-                    record,
                     features: Features {
                         country,
                         disputed,
                         ..Features::default()
                     },
-                    confidence: None,
-                    fallback: false,
-                    signals: Signals::default(),
-                    matched: QueryMatch::default(),
-                    highlights: Vec::new(),
+                    ..TextSearchHit::of_record(record_id, record)
                 };
                 if !accept(&hit)? {
                     continue;
@@ -9060,11 +9035,9 @@ impl TextSearcher {
         let id = |neighbour: &Neighbour| -> Result<String> {
             Ok(self.pack.records().summary(neighbour.record_id)?.id)
         };
-        Ok(TextSearchHit {
-            named_place: false,
-            record_id: nearer.record_id,
-            score: 0.0,
-            record: Summary {
+        Ok(TextSearchHit::of_record(
+            nearer.record_id,
+            Summary {
                 id: labels::estimated_address_id(number, &id(low)?, &id(high)?),
                 layer: Layer::Address.as_str().to_string(),
                 name: labels::address_name(&address),
@@ -9094,13 +9067,7 @@ impl TextSearcher {
                     record_count: Some(2),
                 },
             },
-            features: Features::default(),
-            confidence: None,
-            fallback: false,
-            signals: Signals::default(),
-            matched: QueryMatch::default(),
-            highlights: Vec::new(),
-        })
+        ))
     }
 }
 
@@ -15117,36 +15084,34 @@ mod tests {
         assert!(first < known);
     }
 
+    fn suggestion(id: &str, layer: &str, name: &str) -> TextSearchHit {
+        TextSearchHit {
+            score: 1.0,
+            ..TextSearchHit::of_record(
+                0,
+                Summary {
+                    id: id.to_string(),
+                    layer: layer.to_string(),
+                    name: name.to_string(),
+                    label: name.to_string(),
+                    ..street_summary()
+                },
+            )
+        }
+    }
+
     #[test]
     fn suggestions_mix_addresses_and_places_by_what_the_query_says() {
-        let hit = |id: &str, layer: &str, name: &str| TextSearchHit {
-            named_place: false,
-            record_id: 0,
-            score: 1.0,
-            record: Summary {
-                id: id.to_string(),
-                layer: layer.to_string(),
-                name: name.to_string(),
-                label: name.to_string(),
-                ..street_summary()
-            },
-            fallback: false,
-            features: Features::default(),
-            confidence: None,
-            signals: Signals::default(),
-            matched: QueryMatch::default(),
-            highlights: Vec::new(),
-        };
         let addresses = || {
             vec![
-                hit("osm:node:1", "address", "10 Queen Street"),
-                hit("osm:way:2", "street", "Queen Street"),
+                suggestion("osm:node:1", "address", "10 Queen Street"),
+                suggestion("osm:way:2", "street", "Queen Street"),
             ]
         };
         let places = || {
             vec![
-                hit("osm:node:3", "poi", "Corner Store"),
-                hit("osm:node:4", "poi", "Queen Bakery"),
+                suggestion("osm:node:3", "poi", "Corner Store"),
+                suggestion("osm:node:4", "poi", "Queen Bakery"),
             ]
         };
         let ids = |hits: Vec<TextSearchHit>| {
@@ -15171,25 +15136,11 @@ mod tests {
     #[test]
     fn a_part_typed_near_the_caller_answers_what_is_near_first() {
         let hit = |id: &str, layer: &str, name: &str, focus_band: u8| TextSearchHit {
-            named_place: false,
-            record_id: 0,
-            score: 1.0,
-            record: Summary {
-                id: id.to_string(),
-                layer: layer.to_string(),
-                name: name.to_string(),
-                label: name.to_string(),
-                ..street_summary()
-            },
-            fallback: false,
-            features: Features::default(),
-            confidence: None,
             signals: Signals {
                 focus_band,
                 ..Signals::default()
             },
-            matched: QueryMatch::default(),
-            highlights: Vec::new(),
+            ..suggestion(id, layer, name)
         };
         let addresses = vec![hit("osm:way:1", "street", "Rest Area", 9)];
         let places = vec![
