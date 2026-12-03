@@ -303,9 +303,12 @@ async fn geocode_answer(state: &AppState, query: Option<&str>) -> Result<Items, 
     let Some(fields) = request.og_fields() else {
         return Ok(Items { items: Vec::new() });
     };
-    let mut collection = native::geocode(state, args(fields).maybe("lang", og_lang(&params)))
-        .await
-        .map_err(Gs7Error::of)?;
+    let mut collection = native::geocode(
+        state,
+        args(fields).maybe("lang", params.get("lang").and_then(first_language)),
+    )
+    .await
+    .map_err(Gs7Error::of)?;
     prefer_postcode_correction(&mut collection);
     collection
         .features
@@ -320,7 +323,7 @@ async fn geocode_answer(state: &AppState, query: Option<&str>) -> Result<Items, 
         let args = Args::new()
             .set("q", text)
             .set("limit", request.limit.to_string())
-            .maybe("lang", og_lang(&params))
+            .maybe("lang", params.get("lang").and_then(first_language))
             .maybe("focus", at.map(|point| point.og_point()))
             .maybe(
                 "country",
@@ -478,10 +481,6 @@ pub(super) fn shows(params: &Params, value: &str) -> bool {
         .is_some_and(|show| show.split(',').any(|shown| shown.trim() == value))
 }
 
-pub(super) fn og_lang(params: &Params) -> Option<String> {
-    first_language(params.get("lang")?)
-}
-
 pub(super) fn first_language(list: &str) -> Option<String> {
     list.split(',')
         .map(str::trim)
@@ -527,7 +526,7 @@ impl Reverse {
                 types
             },
             limit: params.limit(1, max_limit)?,
-            lang: og_lang(params),
+            lang: params.get("lang").and_then(first_language),
             time_zone: shows(params, "tz"),
         })
     }
@@ -989,9 +988,12 @@ pub(super) async fn autosuggest(
         ];
         fields.extend(near.fields.iter().cloned());
         fields.extend(route_fields(corridor.as_ref()));
-        let collection = native::autocomplete(&state, args(fields).maybe("lang", og_lang(&params)))
-            .await
-            .map_err(Gs7Error::of)?;
+        let collection = native::autocomplete(
+            &state,
+            args(fields).maybe("lang", params.get("lang").and_then(first_language)),
+        )
+        .await
+        .map_err(Gs7Error::of)?;
         let mut items = query_items(&state, &headers, &uri, &params, q, &collection);
         items.extend(along(
             features(&collection)
@@ -1021,7 +1023,7 @@ fn query_items(
     q: &str,
     collection: &ForwardCollection,
 ) -> Vec<Item> {
-    let language = og_lang(params);
+    let language = params.get("lang").and_then(first_language);
     let path = uri.path();
     let prefix = path.find("/v1/").map_or("", |at| &path[..at]);
     let href = |title: &str| {
@@ -1094,9 +1096,12 @@ pub(super) async fn autocomplete(
             ("limit", MAX_AUTOCOMPLETE_LIMIT.to_string()),
         ];
         fields.extend(near.fields.iter().cloned());
-        let collection = native::autocomplete(&state, args(fields).maybe("lang", og_lang(&params)))
-            .await
-            .map_err(Gs7Error::of)?;
+        let collection = native::autocomplete(
+            &state,
+            args(fields).maybe("lang", params.get("lang").and_then(first_language)),
+        )
+        .await
+        .map_err(Gs7Error::of)?;
         let items = features(&collection)
             .iter()
             .map(|feature| {
@@ -1140,9 +1145,12 @@ pub(super) async fn discover(
                 ("layer", "address".to_string()),
                 ("radius", crate::reverse::MAX_RADIUS_M.to_string()),
             ];
-            let collection = native::reverse(&state, args(fields).maybe("lang", og_lang(&params)))
-                .await
-                .map_err(Gs7Error::of)?;
+            let collection = native::reverse(
+                &state,
+                args(fields).maybe("lang", params.get("lang").and_then(first_language)),
+            )
+            .await
+            .map_err(Gs7Error::of)?;
             let items = reverse_features(&collection)
                 .iter()
                 .map(|feature| {
@@ -1163,9 +1171,12 @@ pub(super) async fn discover(
         let mut fields = vec![("q", q.to_string()), ("limit", ask.to_string())];
         fields.extend(near.fields.iter().cloned());
         fields.extend(route_fields(corridor.as_ref()));
-        let collection = native::search(&state, args(fields).maybe("lang", og_lang(&params)))
-            .await
-            .map_err(Gs7Error::of)?;
+        let collection = native::search(
+            &state,
+            args(fields).maybe("lang", params.get("lang").and_then(first_language)),
+        )
+        .await
+        .map_err(Gs7Error::of)?;
         let items = features(&collection)
             .iter()
             .map(|feature| {
@@ -1230,7 +1241,7 @@ pub(super) async fn browse(
         let collection = native::of_categories(
             &state,
             categories,
-            args(fields).maybe("lang", og_lang(&params)),
+            args(fields).maybe("lang", params.get("lang").and_then(first_language)),
         )
         .await
         .map_err(Gs7Error::of)?;
@@ -1279,10 +1290,14 @@ pub(super) async fn lookup(
                 .cause(format!("Actual parameter value: '{id}'"))
         };
         let og_id = decode_id(id).ok_or_else(not_found)?;
-        let feature = native::by_id(&state, &og_id, og_lang(&params).as_deref())
-            .await
-            .map_err(Gs7Error::of)?
-            .ok_or_else(not_found)?;
+        let feature = native::by_id(
+            &state,
+            &og_id,
+            params.get("lang").and_then(first_language).as_deref(),
+        )
+        .await
+        .map_err(Gs7Error::of)?
+        .ok_or_else(not_found)?;
         let feature = Feature::from(&feature);
         Ok(item(&feature)
             .without_scoring()
