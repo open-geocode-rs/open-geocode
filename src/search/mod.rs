@@ -102,13 +102,30 @@ struct SegmentColumns {
     rank_postcode: Option<StrColumn>,
     area_postcode: Option<StrColumn>,
     country_code: Option<StrColumn>,
+    extent: ExtentColumns,
+    name_words: Column<u64>,
+    place_rank: Column<u64>,
+    prominence: Column<u64>,
+}
+
+#[derive(Clone)]
+struct ExtentColumns {
     min_lon: Column<i64>,
     min_lat: Column<i64>,
     max_lon: Column<i64>,
     max_lat: Column<i64>,
-    name_words: Column<u64>,
-    place_rank: Column<u64>,
-    prominence: Column<u64>,
+}
+
+impl ExtentColumns {
+    fn extent(&self, doc: DocId) -> Option<[i32; 4]> {
+        let bound = |column: &Column<i64>| column.first(doc).map(|value| value as i32);
+        Some([
+            bound(&self.min_lon)?,
+            bound(&self.min_lat)?,
+            bound(&self.max_lon)?,
+            bound(&self.max_lat)?,
+        ])
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -330,10 +347,12 @@ impl TextSearcher {
                     rank_postcode: fast_fields.str(RANK_POSTCODE_FIELD)?,
                     area_postcode: fast_fields.str(AREA_POSTCODE_FIELD)?,
                     country_code,
-                    min_lon: fast_fields.i64(MIN_LON_FIELD)?,
-                    min_lat: fast_fields.i64(MIN_LAT_FIELD)?,
-                    max_lon: fast_fields.i64(MAX_LON_FIELD)?,
-                    max_lat: fast_fields.i64(MAX_LAT_FIELD)?,
+                    extent: ExtentColumns {
+                        min_lon: fast_fields.i64(MIN_LON_FIELD)?,
+                        min_lat: fast_fields.i64(MIN_LAT_FIELD)?,
+                        max_lon: fast_fields.i64(MAX_LON_FIELD)?,
+                        max_lat: fast_fields.i64(MAX_LAT_FIELD)?,
+                    },
                     name_words: fast_fields.u64(NAME_WORDS_FIELD)?,
                     place_rank: fast_fields.u64(PLACE_RANK_FIELD)?,
                     prominence: fast_fields.u64(PROMINENCE_FIELD)?,
@@ -5892,14 +5911,7 @@ impl TextSearcher {
 
     pub(crate) fn doc_point(&self, doc: DocId) -> Option<[i32; 2]> {
         let (columns, doc) = self.doc_columns(doc)?;
-        let bound = |column: &Column<i64>| column.first(doc).map(|value| value as i32);
-        let extent = [
-            bound(&columns.min_lon)?,
-            bound(&columns.min_lat)?,
-            bound(&columns.max_lon)?,
-            bound(&columns.max_lat)?,
-        ];
-        Some(extent_middle(extent)).filter(|point| *point != [0, 0])
+        Some(extent_middle(columns.extent.extent(doc)?)).filter(|point| *point != [0, 0])
     }
 
     pub(crate) fn doc_cell(&self, doc: DocId) -> u32 {
@@ -5937,13 +5949,9 @@ impl TextSearcher {
 
     pub(crate) fn structured_keys(&self, doc: DocId) -> Result<structured::Keyed> {
         let mut keyed = structured::Keyed::default();
-        let Some(&(segment, base, _)) = self.segments.iter().find(|(_, _, end)| doc < *end) else {
+        let Some((columns, doc)) = self.doc_columns(doc) else {
             return Ok(keyed);
         };
-        let Some(columns) = self.columns.get(&segment) else {
-            return Ok(keyed);
-        };
-        let doc = doc - base;
         let Some(record_id) = columns.record_id.first(doc) else {
             return Ok(keyed);
         };
@@ -5963,16 +5971,7 @@ impl TextSearcher {
             Ok(text)
         };
         keyed.country = first(&columns.country_code)?;
-        let bound = |column: &Column<i64>| column.first(doc).map(|value| value as i32);
-        let extent = match (
-            bound(&columns.min_lon),
-            bound(&columns.min_lat),
-            bound(&columns.max_lon),
-            bound(&columns.max_lat),
-        ) {
-            (Some(west), Some(south), Some(east), Some(north)) => Some([west, south, east, north]),
-            _ => None,
-        };
+        let extent = columns.extent.extent(doc);
         let record = records.record(record_id)?;
         if matches!(&record, Record::Poi(poi) if poi.source.gers().is_some()) {
             return Ok(structured::Keyed::default());
@@ -9294,21 +9293,12 @@ fn focus_band(distance_m: f64) -> u8 {
 
 struct SegmentFocus {
     focus: [f64; 2],
-    min_lon: Column<i64>,
-    min_lat: Column<i64>,
-    max_lon: Column<i64>,
-    max_lat: Column<i64>,
+    extent: ExtentColumns,
 }
 
 impl SegmentFocus {
     fn nearness(&self, doc: DocId) -> u8 {
-        let read = |column: &Column<i64>| column.first(doc).map(|value| value as i32);
-        let (Some(min_lon), Some(min_lat), Some(max_lon), Some(max_lat)) = (
-            read(&self.min_lon),
-            read(&self.min_lat),
-            read(&self.max_lon),
-            read(&self.max_lat),
-        ) else {
+        let Some([min_lon, min_lat, max_lon, max_lat]) = self.extent.extent(doc) else {
             return 0;
         };
         let [lon, lat] = self.focus;
@@ -9446,10 +9436,7 @@ impl ScoreTweaker<(u8, u64, Score)> for FameKeys<'_> {
             prominence: columns.prominence.clone(),
             focus: self.focus.map(|focus| SegmentFocus {
                 focus,
-                min_lon: columns.min_lon.clone(),
-                min_lat: columns.min_lat.clone(),
-                max_lon: columns.max_lon.clone(),
-                max_lat: columns.max_lat.clone(),
+                extent: columns.extent.clone(),
             }),
         })
     }
@@ -9511,10 +9498,7 @@ impl ScoreTweaker<RankKey> for RankKeys<'_> {
             postcode,
             focus: self.ranking.focus.map(|focus| SegmentFocus {
                 focus,
-                min_lon: columns.min_lon.clone(),
-                min_lat: columns.min_lat.clone(),
-                max_lon: columns.max_lon.clone(),
-                max_lat: columns.max_lat.clone(),
+                extent: columns.extent.clone(),
             }),
         })
     }
