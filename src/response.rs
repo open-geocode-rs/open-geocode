@@ -1546,7 +1546,12 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             }
         };
         if result.match_kind == MatchKind::EstimatedAddress {
-            let number = estimated_number(&result.label)?;
+            let number = result.estimated_number.ok_or_else(|| {
+                Error::Inconsistent(format!(
+                    "estimated address {:?} carries no house number",
+                    result.label
+                ))
+            })?;
             if result
                 .id
                 .as_deref()
@@ -1628,18 +1633,6 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
         },
         features,
     })
-}
-
-fn estimated_number(label: &str) -> Result<u32> {
-    label
-        .split_whitespace()
-        .next()
-        .and_then(|number| number.parse().ok())
-        .ok_or_else(|| {
-            Error::Inconsistent(format!(
-                "estimated address label {label:?} starts with no number"
-            ))
-        })
 }
 
 fn breadth(layer: &str) -> usize {

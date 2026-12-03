@@ -63,6 +63,8 @@ pub struct GeocodeResult {
     pub distance_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub point: Option<Point>,
+    #[serde(skip)]
+    pub estimated_number: Option<u32>,
     pub context: Context,
     pub evidence: Evidence,
 }
@@ -487,6 +489,7 @@ impl PackReverseGeocoder {
                 lat: candidate.lat,
                 precision: PointPrecision::Point,
             }),
+            estimated_number: None,
             context: context.clone(),
             evidence: Evidence {
                 explicit_address_record_id: Some(candidate.record_id),
@@ -594,6 +597,7 @@ impl PackReverseGeocoder {
                 lat,
                 precision: PointPrecision::Estimated,
             }),
+            estimated_number: Some(number),
             context: context.clone(),
             evidence: Evidence {
                 street_record_id: Some(candidate.record_id),
@@ -632,6 +636,7 @@ impl PackReverseGeocoder {
                 lat: candidate.closest_lat,
                 precision: PointPrecision::Estimated,
             }),
+            estimated_number: Some(number),
             context: context.clone(),
             evidence: Evidence {
                 interpolation_record_id: Some(candidate.record_id),
@@ -685,6 +690,7 @@ impl PackReverseGeocoder {
                 lat: candidate.closest_lat,
                 precision: PointPrecision::Street,
             }),
+            estimated_number: None,
             context: context.clone(),
             evidence: Evidence {
                 street_record_id: Some(candidate.record_id),
@@ -741,6 +747,7 @@ impl PackReverseGeocoder {
                 lat: candidate.lat,
                 precision: PointPrecision::Point,
             }),
+            estimated_number: None,
             context: context.clone(),
             evidence: Evidence {
                 context_record_ids: context_record_ids.clone(),
@@ -772,6 +779,7 @@ impl PackReverseGeocoder {
                 layer: Some(record.layer),
                 distance_m: None,
                 point: record.point.map(context_point),
+                estimated_number: None,
                 context: context.clone(),
                 evidence: Evidence {
                     context_record_ids: context_record_ids.clone(),
@@ -814,6 +822,7 @@ impl PackReverseGeocoder {
             layer: Some(record.layer),
             distance_m: None,
             point: record.point.map(context_point),
+            estimated_number: None,
             context: context.clone(),
             evidence: Evidence {
                 context_record_ids: context_record_ids.clone(),
