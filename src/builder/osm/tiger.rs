@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use serde::Deserialize;
 use shapefile::{Polyline, dbase};
 
+use super::{boundary::envelope_from_rect, containment::along};
 use crate::{
     error::{Error, IoPathExt, Result},
     pack,
@@ -154,27 +155,23 @@ const MAX_COUNTY_ENTRY_BYTES: u64 = 512 << 20;
 pub(super) fn counties_for_pack(path: &Path, cache: &Path) -> Result<BTreeSet<String>> {
     const NAME: &str = "tl_2026_us_county";
     const URL: &str = "https://www2.census.gov/geo/tiger/TIGER2026/COUNTY/tl_2026_us_county.zip";
-    let reader = pack::Reader::open(path)?;
-    let spatial = spatial_index::Reader::open(reader.container(), reader.records().clone())?;
+    let (_, spatial) = open_spatial(path)?;
     let supported: BTreeSet<_> = Gazetteer::load(cache)?
         .counties
         .into_iter()
         .map(|county| county.code)
         .collect();
-    let bad = |error: String| Error::BadInput(format!("TIGER {NAME}: {error}"));
-    let mut source = cached_archive(cache, NAME, URL, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
-        shape_reader(bytes, NAME, MAX_COUNTY_ENTRY_BYTES, MAX_COUNTY_ENTRY_BYTES)
-    })?;
+    let mut source = county_shapes(cache, NAME, URL)?;
     let mut counties = BTreeSet::new();
     for row in source.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
-        let (shape, row) = row.map_err(|error| bad(error.to_string()))?;
+        let (shape, row) = row.map_err(|error| bad(NAME, error))?;
         let code = dbf_text(&row, "GEOID")
             .filter(|code| code.len() == 5 && code.bytes().all(|byte| byte.is_ascii_digit()))
-            .ok_or_else(|| bad("invalid county GEOID".into()))?;
+            .ok_or_else(|| bad(NAME, "invalid county GEOID"))?;
         if !supported.contains(code) {
             continue;
         }
-        let outline = geo::MultiPolygon::try_from(shape).map_err(|error| bad(error.to_string()))?;
+        let outline = geo::MultiPolygon::try_from(shape).map_err(|error| bad(NAME, error))?;
         for polygon in &outline.0 {
             if spatial.has_street_or_address(polygon)? {
                 counties.insert(code.to_string());
@@ -192,8 +189,7 @@ pub(super) fn add_ranges(
     progress: &crate::builder::progress::Progress,
 ) -> Result<Vec<(&'static str, u64)>> {
     let (ranges, block_sides, zip_sides) = {
-        let pack = pack::Reader::open(sealed.path())?;
-        let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
+        let (pack, spatial) = open_spatial(&sealed.path())?;
         let mut ranges = Vec::new();
         let mut block_sides = Vec::new();
         let mut zip_sides = Vec::new();
@@ -201,17 +197,13 @@ pub(super) fn add_ranges(
             progress.check()?;
             let name = format!("tl_2026_{county}_addrfeat");
             let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/ADDRFEAT/{name}.zip");
-            let bad = |error| Error::BadInput(format!("TIGER {name}: {error}"));
-            let mut reader =
-                cached_archive(cache, &name, &url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
-                    shape_reader(bytes, &name, MAX_COUNTY_ENTRY_BYTES, MAX_COUNTY_ENTRY_BYTES)
-                })?;
+            let mut reader = county_shapes(cache, &name, &url)?;
             let matched = reader
                 .iter_shapes_and_records_as::<Polyline, dbase::Record>()
                 .par_bridge()
                 .map(|row| {
                     progress.check()?;
-                    let (shape, record) = row.map_err(|error| bad(error.to_string()))?;
+                    let (shape, record) = row.map_err(|error| bad(&name, error))?;
                     match_ranges(&pack, &spatial, &shape, &record)
                 })
                 .try_reduce(Vec::new, |mut left, mut right| {
@@ -263,10 +255,7 @@ fn match_ranges(
     shape: &Polyline,
     row: &dbase::Record,
 ) -> Result<Vec<(Range, [Option<u64>; 2])>> {
-    let field = |name| match row.get(name) {
-        Some(dbase::FieldValue::Character(Some(value))) => Some(value.trim()),
-        _ => None,
-    };
+    let field = |name| dbf_text(row, name);
     let line = match row.get("TLID") {
         Some(dbase::FieldValue::Numeric(Some(value))) => *value as u32,
         _ => return Ok(Vec::new()),
@@ -320,11 +309,7 @@ fn match_ranges(
     for pair in points.windows(2) {
         let segment = road::planar_m(pair[0], pair[1]);
         if segment > 0.0 && middle <= segment {
-            let t = middle / segment;
-            midpoint = [
-                pair[0][0] + (pair[1][0] - pair[0][0]) * t,
-                pair[0][1] + (pair[1][1] - pair[0][1]) * t,
-            ];
+            midpoint = along(pair[0], pair[1], middle / segment);
             break;
         }
         middle -= segment;
@@ -390,20 +375,34 @@ fn match_ranges(
         .collect())
 }
 
+fn bad(name: &str, error: impl std::fmt::Display) -> Error {
+    Error::BadInput(format!("TIGER {name}: {error}"))
+}
+
+fn open_spatial(path: &Path) -> Result<(pack::Reader, spatial_index::Reader)> {
+    let pack = pack::Reader::open(path)?;
+    let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
+    Ok((pack, spatial))
+}
+
+fn county_shapes(cache: &Path, name: &str, url: &str) -> Result<ShapeReader> {
+    cached_archive(cache, name, url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
+        shape_reader(bytes, name, MAX_COUNTY_ENTRY_BYTES, MAX_COUNTY_ENTRY_BYTES)
+    })
+}
+
 fn zip_archive<'a>(bytes: &'a [u8], name: &str) -> Result<zip::ZipArchive<Cursor<&'a [u8]>>> {
-    zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|error| Error::BadInput(format!("TIGER {name}: {error}")))
+    zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| bad(name, error))
 }
 
 type ShapeReader = shapefile::Reader<Cursor<Vec<u8>>, Cursor<Vec<u8>>>;
 
 fn shape_reader(bytes: &[u8], name: &str, shape_limit: u64, dbf_limit: u64) -> Result<ShapeReader> {
-    let bad = |error: String| Error::BadInput(format!("TIGER {name}: {error}"));
     let mut archive = zip_archive(bytes, name)?;
     let geometry = shapefile::ShapeReader::new(zip_entry(&mut archive, name, "shp", shape_limit)?)
-        .map_err(|error| bad(error.to_string()))?;
+        .map_err(|error| bad(name, error))?;
     let attributes = dbase::Reader::new(zip_entry(&mut archive, name, "dbf", dbf_limit)?)
-        .map_err(|error| bad(error.to_string()))?;
+        .map_err(|error| bad(name, error))?;
     Ok(shapefile::Reader::new(geometry, attributes))
 }
 
@@ -413,20 +412,19 @@ fn zip_entry<R: Read + io::Seek>(
     extension: &str,
     limit: u64,
 ) -> Result<Cursor<Vec<u8>>> {
-    let bad = |error| Error::BadInput(format!("TIGER {name}: {error}"));
     let file = archive
         .by_name(&format!("{name}.{extension}"))
-        .map_err(|error| bad(error.to_string()))?;
+        .map_err(|error| bad(name, error))?;
     if !file.is_file() {
-        return Err(bad(format!("{extension} entry is not a file")));
+        return Err(bad(name, format_args!("{extension} entry is not a file")));
     }
     if file.size() > limit {
-        return Err(bad("entry exceeds maximum size".into()));
+        return Err(bad(name, "entry exceeds maximum size"));
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(bad("entry exceeds maximum size".into()));
+        return Err(bad(name, "entry exceeds maximum size"));
     }
     Ok(Cursor::new(bytes))
 }
@@ -455,8 +453,7 @@ pub(super) fn add_blocks(
     use geo::{BoundingRect, Contains};
 
     let codes = {
-        let pack = pack::Reader::open(sealed.path())?;
-        let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
+        let (_, spatial) = open_spatial(&sealed.path())?;
         let mut codes = Vec::new();
         let states: BTreeSet<_> = counties.iter().map(|county| &county[..2]).collect();
         for state in states {
@@ -475,27 +472,26 @@ pub(super) fn add_blocks(
                 )
             };
             let url = format!("https://www2.census.gov/geo/tiger/{folder}/{name}.zip");
-            let bad = |error| Error::BadInput(format!("TIGER {name}: {error}"));
             let mut reader = cached_archive(cache, &name, &url, 512 << 20, |bytes| {
                 shape_reader(bytes, &name, 2 << 30, 512 << 20)
             })?;
             let mut areas = Vec::new();
             for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
                 progress.check()?;
-                let (shape, row) = row.map_err(|error| bad(error.to_string()))?;
+                let (shape, row) = row.map_err(|error| bad(&name, error))?;
                 let code = match row.get(field) {
-                    Some(dbase::FieldValue::Character(Some(code))) if code.len() == 15 => code
-                        .parse::<u64>()
-                        .map_err(|error| bad(error.to_string()))?,
-                    _ => return Err(bad(format!("block has no {field}"))),
+                    Some(dbase::FieldValue::Character(Some(code))) if code.len() == 15 => {
+                        code.parse::<u64>().map_err(|error| bad(&name, error))?
+                    }
+                    _ => return Err(bad(&name, format_args!("block has no {field}"))),
                 };
                 let outline =
-                    geo::MultiPolygon::try_from(shape).map_err(|error| bad(error.to_string()))?;
+                    geo::MultiPolygon::try_from(shape).map_err(|error| bad(&name, error))?;
                 if let Some(bounds) = outline.bounding_rect() {
                     areas.push(CensusBlock {
                         code,
                         outline,
-                        bounds: rstar::AABB::from_corners(bounds.min().into(), bounds.max().into()),
+                        bounds: envelope_from_rect(bounds),
                     });
                 }
             }
@@ -556,15 +552,14 @@ struct Face {
 fn county_faces(cache: &Path, county: &str) -> Result<HashMap<u64, Face>> {
     let name = format!("tl_2026_{county}_faces");
     let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/FACES/{name}.zip");
-    let bad = |error: String| Error::BadInput(format!("TIGER {name}: {error}"));
     let mut reader = cached_archive(cache, &name, &url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
         let mut archive = zip_archive(bytes, &name)?;
         let table = zip_entry(&mut archive, &name, "dbf", MAX_COUNTY_ENTRY_BYTES)?;
-        dbase::Reader::new(table).map_err(|error| bad(error.to_string()))
+        dbase::Reader::new(table).map_err(|error| bad(&name, error))
     })?;
     let mut faces = HashMap::new();
     for row in reader.iter_records() {
-        let row = row.map_err(|error| bad(error.to_string()))?;
+        let row = row.map_err(|error| bad(&name, error))?;
         let Some(id) = dbf_int(&row, "TFID") else {
             continue;
         };
@@ -603,20 +598,15 @@ pub(super) fn add_zcta(
     use geo::Contains;
 
     let zip_codes = {
-        let pack = pack::Reader::open(sealed.path())?;
-        let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
+        let (pack, spatial) = open_spatial(&sealed.path())?;
         let mut codes = Vec::new();
         for county in counties {
             let name = format!("tl_2026_{county}_faces");
             let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/FACES/{name}.zip");
-            let bad = |error: String| Error::BadInput(format!("TIGER {name}: {error}"));
-            let mut reader =
-                cached_archive(cache, &name, &url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
-                    shape_reader(bytes, &name, MAX_COUNTY_ENTRY_BYTES, MAX_COUNTY_ENTRY_BYTES)
-                })?;
+            let mut reader = county_shapes(cache, &name, &url)?;
             for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
                 progress.check()?;
-                let (shape, row) = row.map_err(|error| bad(error.to_string()))?;
+                let (shape, row) = row.map_err(|error| bad(&name, error))?;
                 let Some(code) = dbf_text(&row, "ZCTA5CE20")
                     .filter(|s| s.len() == 5)
                     .and_then(|s| s.parse::<u64>().ok())
@@ -626,7 +616,7 @@ pub(super) fn add_zcta(
                 let bounds = shape.bbox();
                 let (min, max) = (bounds.min, bounds.max);
                 let outline =
-                    geo::MultiPolygon::try_from(shape).map_err(|error| bad(error.to_string()))?;
+                    geo::MultiPolygon::try_from(shape).map_err(|error| bad(&name, error))?;
                 spatial.address_points_in_box([min.x, min.y, max.x, max.y], |id, point| {
                     if outline.contains(&geo::Point::new(point[0], point[1])) {
                         let summary = pack.record_summary(id)?;

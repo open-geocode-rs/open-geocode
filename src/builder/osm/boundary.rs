@@ -2359,7 +2359,7 @@ fn source_value_for_layer<'a>(
     }
 }
 
-fn envelope_from_rect(rect: Rect<f64>) -> AABB<[f64; 2]> {
+pub(super) fn envelope_from_rect(rect: Rect<f64>) -> AABB<[f64; 2]> {
     AABB::from_corners([rect.min().x, rect.min().y], [rect.max().x, rect.max().y])
 }
 

@@ -404,7 +404,7 @@ pub(crate) fn ring_vertices(block: &[u8], ring: usize) -> impl Iterator<Item = [
         .map(move |index| block.vertex(index))
 }
 
-fn along(from: [f64; 2], to: [f64; 2], at: f64) -> [f64; 2] {
+pub(super) fn along(from: [f64; 2], to: [f64; 2], at: f64) -> [f64; 2] {
     [
         from[0] + (to[0] - from[0]) * at,
         from[1] + (to[1] - from[1]) * at,
