@@ -1299,7 +1299,7 @@ impl Rows {
             self.line.clear();
             match reader.read_line(&mut self.line) {
                 Ok(0) => return Ok(None),
-                Ok(_) if self.line.trim().is_empty() => continue,
+                Ok(_) if self.line.trim().is_empty() => {}
                 Ok(_) => {
                     let item = serde_json::from_str::<RawItem>(&self.line)
                         .map_err(|_| Problem::malformed_body("the line is not JSON"));
