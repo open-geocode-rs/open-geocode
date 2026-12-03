@@ -751,15 +751,7 @@ impl TextSearcher {
         let streets = reading
             .streets
             .iter()
-            .map(|street| {
-                (
-                    Occur::Should,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(street_field, street),
-                        IndexRecordOption::Basic,
-                    )) as Box<dyn Query>,
-                )
-            })
+            .map(|street| (Occur::Should, exact_term(street_field, street)))
             .collect::<Vec<_>>();
         let searcher = self.reader.searcher();
         let japan_only = !filters.countries.is_empty();
@@ -1878,12 +1870,7 @@ impl TextSearcher {
             .filter_map(|category| -> Option<(Occur, Box<dyn Query>)> {
                 let words = search_key(category)?
                     .split_whitespace()
-                    .map(|word| -> Box<dyn Query> {
-                        Box::new(TermQuery::new(
-                            Term::from_field_text(field, word),
-                            IndexRecordOption::Basic,
-                        ))
-                    })
+                    .map(|word| exact_term(field, word))
                     .collect::<Vec<_>>();
                 Some((Occur::Should, Box::new(BooleanQuery::intersection(words))))
             })
@@ -2669,13 +2656,8 @@ impl TextSearcher {
             return Ok(Vec::new());
         }
         let filters = Filters::new(options.layer.as_deref(), &options.countries, options.bbox);
-        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
-            Occur::Must,
-            Box::new(TermQuery::new(
-                Term::from_field_text(self.fields.place_name_text, &text),
-                IndexRecordOption::Basic,
-            )),
-        )];
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> =
+            vec![(Occur::Must, exact_term(self.fields.place_name_text, &text))];
         if let Some(layer) = filters.named_layer() {
             clauses.push((Occur::Must, self.layer_query(layer)));
         }
@@ -3451,10 +3433,7 @@ impl TextSearcher {
             let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![
                 (
                     Occur::Must,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(self.fields.postcode_exact, postcode),
-                        IndexRecordOption::Basic,
-                    )),
+                    exact_term(self.fields.postcode_exact, postcode),
                 ),
                 (Occur::Must, self.layer_query(Layer::Address.as_str())),
             ];
@@ -3668,22 +3647,12 @@ impl TextSearcher {
             .terms
             .get(term)
             .filter(|weights| !weights.is_empty())?;
-        let country = |country: CountryCode| -> Box<dyn Query> {
-            Box::new(TermQuery::new(
-                Term::from_field_text(self.fields.country_code, country.as_str()),
-                IndexRecordOption::Basic,
-            ))
-        };
+        let country = |country: CountryCode| exact_term(self.fields.country_code, country.as_str());
         let clauses = weights
             .iter()
             .map(|&(in_country, weight)| {
-                let mut parts: Vec<(Occur, Box<dyn Query>)> = vec![(
-                    Occur::Must,
-                    Box::new(TermQuery::new(
-                        Term::from_field_text(self.fields.postcode_exact, term),
-                        IndexRecordOption::Basic,
-                    )),
-                )];
+                let mut parts: Vec<(Occur, Box<dyn Query>)> =
+                    vec![(Occur::Must, exact_term(self.fields.postcode_exact, term))];
                 match in_country {
                     Some(in_country) => parts.push((Occur::Must, country(in_country))),
                     None => parts.extend(
@@ -4044,10 +4013,7 @@ impl TextSearcher {
     }
 
     fn layer_query(&self, layer: &str) -> Box<dyn Query> {
-        Box::new(TermQuery::new(
-            Term::from_field_text(self.fields.layer, layer),
-            IndexRecordOption::Basic,
-        ))
+        exact_term(self.fields.layer, layer)
     }
 
     fn countries_query(&self, countries: &[String]) -> Option<Box<dyn Query>> {
@@ -7341,15 +7307,7 @@ impl TextSearcher {
                 Box::new(BooleanQuery::new(
                     terms
                         .iter()
-                        .map(|term| {
-                            (
-                                Occur::Should,
-                                Box::new(TermQuery::new(
-                                    Term::from_field_text(self.fields.postcode_exact, term),
-                                    IndexRecordOption::Basic,
-                                )) as Box<dyn Query>,
-                            )
-                        })
+                        .map(|term| (Occur::Should, exact_term(self.fields.postcode_exact, term)))
                         .collect(),
                 )),
             ),
@@ -7580,13 +7538,7 @@ impl TextSearcher {
             }
         }
         if let Some(number) = number {
-            clauses.push((
-                Occur::Must,
-                Box::new(TermQuery::new(
-                    Term::from_field_text(self.fields.address_number, number),
-                    IndexRecordOption::Basic,
-                )),
-            ));
+            clauses.push((Occur::Must, exact_term(self.fields.address_number, number)));
         }
         if let Some(layer) = filters.named_layer() {
             clauses.push((Occur::Must, self.layer_query(layer)));
@@ -9133,6 +9085,13 @@ fn within_bias(hit: &TextSearchHit, [lon, lat]: [f64; 2]) -> bool {
 
 fn known_abroad(prominence: u64) -> bool {
     prominence >> 8 > 0 || (prominence & 0x80 != 0 && prominence & 0x7f > 0)
+}
+
+fn exact_term(field: Field, text: &str) -> Box<dyn Query> {
+    Box::new(TermQuery::new(
+        Term::from_field_text(field, text),
+        IndexRecordOption::Basic,
+    ))
 }
 
 fn keep_fewest_edits(terms: &mut Vec<String>, dfa: &DFA) {
