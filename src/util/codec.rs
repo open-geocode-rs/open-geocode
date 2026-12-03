@@ -67,8 +67,8 @@ pub(crate) fn get_opt_extent(input: &mut &[u8]) -> Result<Option<Extent>> {
 pub(crate) fn put_entrances(out: &mut Vec<u8>, entrances: &[Entrance]) {
     put_u64(out, entrances.len() as u64);
     for entrance in entrances {
-        put_i64(out, i64::from(entrance.at[0]));
-        put_i64(out, i64::from(entrance.at[1]));
+        put_i64(out, i64::from(entrance.at_e7[0]));
+        put_i64(out, i64::from(entrance.at_e7[1]));
         put_str(out, &entrance.kind);
     }
 }
@@ -85,7 +85,7 @@ pub(crate) fn get_entrances(input: &mut &[u8]) -> Result<Vec<Entrance>> {
     (0..count)
         .map(|_| {
             Ok(Entrance {
-                at: [side(input)?, side(input)?],
+                at_e7: [side(input)?, side(input)?],
                 kind: get_string(input)?,
             })
         })
@@ -244,11 +244,11 @@ mod tests {
     fn entrances_round_trip_and_bad_ones_are_refused() {
         let entrances = vec![
             Entrance {
-                at: [74_263_000, 437_396_000],
+                at_e7: [74_263_000, 437_396_000],
                 kind: "main".to_string(),
             },
             Entrance {
-                at: [-1_799_999_999, -899_999_999],
+                at_e7: [-1_799_999_999, -899_999_999],
                 kind: "staircase".to_string(),
             },
         ];

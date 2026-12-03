@@ -2022,11 +2022,11 @@ mod tests {
         record.location_precision = LocationPrecision::Centroid;
         record.access = vec![
             Entrance {
-                at: [40_000_000, 520_000_000],
+                at_e7: [40_000_000, 520_000_000],
                 kind: "main".into(),
             },
             Entrance {
-                at: [40_004_000, 520_003_000],
+                at_e7: [40_004_000, 520_003_000],
                 kind: "service".into(),
             },
         ];
@@ -2084,11 +2084,11 @@ mod tests {
             PoiDetails {
                 access: vec![
                     Entrance {
-                        at: [65_664_000, 532_190_000],
+                        at_e7: [65_664_000, 532_190_000],
                         kind: "main".into(),
                     },
                     Entrance {
-                        at: [65_670_000, 532_195_000],
+                        at_e7: [65_670_000, 532_195_000],
                         kind: "service".into(),
                     },
                 ],

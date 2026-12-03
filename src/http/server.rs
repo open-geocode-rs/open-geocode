@@ -3482,7 +3482,7 @@ pub(crate) mod router_tests {
     fn write_entered(writer: &mut Writer) {
         use crate::record::{Entrance, PoiDetails, PoiRecord, Record};
         let entrance = |lon: i32, lat: i32, kind: &str| Entrance {
-            at: [lon, lat],
+            at_e7: [lon, lat],
             kind: kind.to_string(),
         };
         let house = |id: i64, street: &str, lon: f64, access| -> Record {

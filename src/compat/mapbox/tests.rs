@@ -161,7 +161,7 @@ fn write_toronto(writer: &mut Writer) {
             &AddressRecord {
                 building: None,
                 access: vec![Entrance {
-                    at: [-790_001_000, 430_001_000],
+                    at_e7: [-790_001_000, 430_001_000],
                     kind: "main".to_string(),
                 }],
                 disputed: false,
@@ -205,7 +205,7 @@ fn write_toronto(writer: &mut Writer) {
                     opening_hours: Some("Mo-Fr 08:00-18:00; Sa 09:00-13:00".to_string()),
                     extent: Some([-790_052_000, 429_999_000, -790_048_000, 430_001_000]),
                     access: vec![Entrance {
-                        at: [-790_050_000, 430_001_000],
+                        at_e7: [-790_050_000, 430_001_000],
                         kind: "yes".to_string(),
                     }],
                     cuisine: Vec::new(),

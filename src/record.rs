@@ -214,7 +214,7 @@ pub struct Brand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entrance {
-    pub at: [i32; 2],
+    pub at_e7: [i32; 2],
     pub kind: String,
 }
 
@@ -224,7 +224,7 @@ impl Entrance {
             .map(str::trim)
             .filter(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("no"))?;
         Some(Self {
-            at: [
+            at_e7: [
                 crate::records::quantize(lon).ok()?,
                 crate::records::quantize(lat).ok()?,
             ],
@@ -249,7 +249,7 @@ pub struct AccessPoint {
 
 impl From<&Entrance> for AccessPoint {
     fn from(entrance: &Entrance) -> Self {
-        let [lon, lat] = entrance.at.map(crate::records::dequantize);
+        let [lon, lat] = entrance.at_e7.map(crate::records::dequantize);
         Self {
             lon,
             lat,

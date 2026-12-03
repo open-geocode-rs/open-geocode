@@ -1025,8 +1025,8 @@ impl Writer {
     ) -> Result<()> {
         put_u64(out, access.len() as u64);
         for entrance in access {
-            put_i64(out, i64::from(entrance.at[0]) - i64::from(point.0));
-            put_i64(out, i64::from(entrance.at[1]) - i64::from(point.1));
+            put_i64(out, i64::from(entrance.at_e7[0]) - i64::from(point.0));
+            put_i64(out, i64::from(entrance.at_e7[1]) - i64::from(point.1));
             self.put_string(&entrance.kind)?;
         }
         Ok(())
@@ -2387,7 +2387,7 @@ impl Reader {
         (0..count)
             .map(|_| {
                 Ok(Entrance {
-                    at: [
+                    at_e7: [
                         add_delta(header.lon_e7, get_i64(&mut fields.bytes)?)?,
                         add_delta(header.lat_e7, get_i64(&mut fields.bytes)?)?,
                     ],
@@ -3634,7 +3634,7 @@ mod tests {
             })
         };
         let door = vec![Entrance {
-            at: [-790_000_500, 430_000_000],
+            at_e7: [-790_000_500, 430_000_000],
             kind: "main".to_string(),
         }];
         let records = [
@@ -3683,7 +3683,7 @@ mod tests {
             })
         };
         let door = vec![Entrance {
-            at: [-789_996_000, 430_000_000],
+            at_e7: [-789_996_000, 430_000_000],
             kind: "main".to_string(),
         }];
         let records = [
@@ -3712,7 +3712,7 @@ mod tests {
     #[test]
     fn a_poi_and_an_address_round_trip_their_entrances() {
         let entrance = |lon: i32, lat: i32, kind: &str| Entrance {
-            at: [lon, lat],
+            at_e7: [lon, lat],
             kind: kind.to_string(),
         };
         let doors = vec![
