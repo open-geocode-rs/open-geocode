@@ -2119,7 +2119,7 @@ mod tests {
 
     #[test]
     fn nesting_holds_across_a_block_edge() {
-        let pairs = (0..NESTING_BLOCK as u64 * 2 + 1)
+        let pairs = (0..=(NESTING_BLOCK as u64 * 2))
             .map(|index| nesting_pair(index as u32, index as u32 + 1_000_000))
             .collect::<Vec<_>>();
         let set = nesting(&pairs);
@@ -2141,7 +2141,7 @@ mod tests {
         assert!(open(&bytes[..7]).is_err());
         assert!(open(&bytes[..NESTING_HEADER + 3 * NESTING_ENTRY - 1]).is_err());
         let data_start = NESTING_HEADER + 3 * NESTING_ENTRY;
-        assert!(open(&bytes[..data_start + 1]).is_err());
+        assert!(open(&bytes[..=data_start]).is_err());
         let mut wide = bytes.clone();
         wide[NESTING_HEADER + 8] = 65;
         assert!(open(&wide).is_err());
