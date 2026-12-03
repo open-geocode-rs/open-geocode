@@ -146,12 +146,7 @@ pub(super) fn from_problem(problem: Problem) -> VendorError {
         (Code::Internal, _) | (_, None) => "Internal error encountered.".to_string(),
         (_, Some(detail)) => detail.to_string(),
     };
-    let retry = compat::retry_after(&problem);
-    let mut error = error(code, message);
-    if let Some((name, value)) = retry {
-        error = error.with_header(name, value);
-    }
-    error.caused_by(problem)
+    error(code, message).caused_by(problem)
 }
 
 pub(super) async fn run(handler: impl Future<Output = Result<Response, VendorError>>) -> Response {

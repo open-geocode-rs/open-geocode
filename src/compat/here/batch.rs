@@ -22,7 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    compat::{VendorError, retry_after},
+    compat::VendorError,
     http::{
         bounds::{MAX_BATCH_ID_CHARS, UPLOAD_STALL_SECONDS},
         jobs::{self, Endpoint, Status},
@@ -270,14 +270,12 @@ impl BatchError {
             "action": self.action,
             "correlationId": request_id,
         });
-        let mut error = VendorError::new(self.status, body);
-        if let Some(problem) = self.problem {
-            if let Some((name, value)) = retry_after(&problem) {
-                error = error.with_header(name, value);
-            }
-            error = error.caused_by(problem);
+        let error = VendorError::new(self.status, body);
+        match self.problem {
+            Some(problem) => error.caused_by(problem),
+            None => error,
         }
-        error.into_response()
+        .into_response()
     }
 }
 

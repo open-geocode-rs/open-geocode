@@ -13,7 +13,7 @@ pub(crate) mod usps;
 use axum::{
     Router,
     extract::{Query, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -793,7 +793,6 @@ pub(crate) mod native {
 pub(crate) struct VendorError {
     pub(crate) status: StatusCode,
     pub(crate) body: Value,
-    pub(crate) headers: Vec<(HeaderName, HeaderValue)>,
     pub(crate) cause: Option<Problem>,
 }
 
@@ -802,7 +801,6 @@ impl VendorError {
         Self {
             status,
             body,
-            headers: Vec::new(),
             cause: None,
         }
     }
@@ -811,30 +809,21 @@ impl VendorError {
         self.cause = Some(problem);
         self
     }
-
-    pub(crate) fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.headers.push((name, value));
-        self
-    }
 }
 
 impl IntoResponse for VendorError {
     fn into_response(self) -> Response {
         let mut response = (self.status, axum::Json(self.body)).into_response();
-        for (name, value) in self.headers {
-            response.headers_mut().insert(name, value);
-        }
         if let Some(problem) = self.cause {
+            if let Some(seconds) = problem.retry_after() {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(seconds));
+            }
             response.extensions_mut().insert(Logged(problem));
         }
         response
     }
-}
-
-pub(crate) fn retry_after(problem: &Problem) -> Option<(HeaderName, HeaderValue)> {
-    problem
-        .retry_after()
-        .map(|seconds| (axum::http::header::RETRY_AFTER, HeaderValue::from(seconds)))
 }
 
 pub(crate) fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

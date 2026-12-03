@@ -19,7 +19,7 @@ use crate::{
         Accuracy, Attribution, Common, ForwardCollection, ForwardFeature, PartMatch, QueryMatch,
         ReverseCollection, ReverseFeature,
     },
-    compat::{Args, VendorError, encode_area_id, encode_id, native, retry_after},
+    compat::{Args, VendorError, encode_area_id, encode_id, native},
     http::problem::Problem,
     iso,
     record::Layer,
@@ -152,13 +152,7 @@ impl Api {
             400 | 413 => self.invalid(detail),
             404 => error(StatusCode::NOT_FOUND, "Not Found"),
             501 => error(StatusCode::NOT_IMPLEMENTED, detail),
-            503 => {
-                let vendor = error(StatusCode::SERVICE_UNAVAILABLE, detail);
-                match retry_after(&problem) {
-                    Some((name, value)) => vendor.with_header(name, value),
-                    None => vendor,
-                }
-            }
+            503 => error(StatusCode::SERVICE_UNAVAILABLE, detail),
             _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
         };
         vendor.caused_by(problem)

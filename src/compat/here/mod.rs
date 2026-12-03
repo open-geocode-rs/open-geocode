@@ -19,7 +19,7 @@ use axum::{
 use serde_json::{Value, json};
 
 use crate::{
-    compat::{VendorError, retry_after},
+    compat::VendorError,
     http::{problem::Problem, request_id::RequestId},
     iso,
     runtime::AppState,
@@ -230,14 +230,11 @@ impl Gs7Error {
     }
 
     fn into_vendor(self, request_id: &str) -> VendorError {
-        let mut error = VendorError::new(self.status, self.body(request_id));
-        if let Some(problem) = self.problem {
-            if let Some((name, value)) = retry_after(&problem) {
-                error = error.with_header(name, value);
-            }
-            error = error.caused_by(problem);
+        let error = VendorError::new(self.status, self.body(request_id));
+        match self.problem {
+            Some(problem) => error.caused_by(problem),
+            None => error,
         }
-        error
     }
 }
 

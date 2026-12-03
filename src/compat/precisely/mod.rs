@@ -20,7 +20,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::{VendorError, retry_after};
+use super::VendorError;
 use crate::{http::problem::Problem, runtime::AppState};
 
 pub(crate) use bulk::sweep;
@@ -203,12 +203,7 @@ impl Failure {
     }
 
     pub(super) fn into_error(self, problem: Problem) -> VendorError {
-        let retry = retry_after(&problem);
-        let mut error = error(self.http, self.status, self.message).caused_by(problem);
-        if let Some((name, value)) = retry {
-            error = error.with_header(name, value);
-        }
-        error
+        error(self.http, self.status, self.message).caused_by(problem)
     }
 }
 
