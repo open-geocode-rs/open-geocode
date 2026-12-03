@@ -732,10 +732,12 @@ pub(super) async fn multi_revgeocode(
     respond(&request_id, answer.await)
 }
 
+const MAX_SUB_REQUEST_ID_CHARS: usize = 64;
+
 fn sub_request_id(params: &Params, line: &str) -> Result<String, Gs7Error> {
     let id = params.get("id").unwrap_or_default();
     let valid = !id.is_empty()
-        && id.len() <= 64
+        && id.len() <= MAX_SUB_REQUEST_ID_CHARS
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
@@ -745,7 +747,9 @@ fn sub_request_id(params: &Params, line: &str) -> Result<String, Gs7Error> {
         Err(Gs7Error::illegal(
             "id",
             line,
-            "Give every sub-request an id of at most 64 letters, digits, '_' or '-'",
+            format!(
+                "Give every sub-request an id of at most {MAX_SUB_REQUEST_ID_CHARS} letters, digits, '_' or '-'"
+            ),
         ))
     }
 }
