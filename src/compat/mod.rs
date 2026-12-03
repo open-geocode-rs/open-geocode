@@ -175,6 +175,12 @@ pub(crate) fn decode_id(vendor_id: &str) -> Option<OgRef> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Args(Vec<(&'static str, String)>);
 
+impl From<Vec<(&'static str, String)>> for Args {
+    fn from(pairs: Vec<(&'static str, String)>) -> Self {
+        Self(pairs)
+    }
+}
+
 impl Args {
     pub(crate) fn new() -> Self {
         Self::default()

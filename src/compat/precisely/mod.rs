@@ -91,6 +91,14 @@ pub(super) const INVALID_REQUEST: &str = "INVALID_REQUEST";
 
 pub(super) const BODY_NOT_VALID: &str = "Request Body is not valid (DIS-LI-1018)";
 
+pub(super) fn found_status<T>(found: &[T]) -> &'static str {
+    if found.is_empty() {
+        "ZERO_RESULTS"
+    } else {
+        "OK"
+    }
+}
+
 pub(super) fn invalid_request(message: impl Into<String>) -> VendorError {
     error(StatusCode::BAD_REQUEST, INVALID_REQUEST, message)
 }

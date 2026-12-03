@@ -5,8 +5,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BODY_NOT_VALID, Failure, INVALID_REQUEST, Preferences, country_code, given, invalid_request,
-    read_json,
+    BODY_NOT_VALID, Failure, INVALID_REQUEST, Preferences, country_code, found_status, given,
+    invalid_request, read_json,
     result::{AdminField, CountryField, Feature, Product, SimpleFeature},
 };
 use crate::compat::{Args, VendorError, native};
@@ -172,11 +172,7 @@ pub(super) async fn postal_city(
         .collect::<Vec<_>>();
     Ok(Json(PostalCityResponse {
         response: Predictions {
-            status: if predictions.is_empty() {
-                "ZERO_RESULTS"
-            } else {
-                "OK"
-            },
+            status: found_status(&predictions),
             predictions,
         },
     }))

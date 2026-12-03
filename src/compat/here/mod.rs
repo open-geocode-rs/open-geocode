@@ -302,6 +302,10 @@ impl Params {
             .map(|(_, value)| value.as_str())
     }
 
+    fn lang(&self) -> Option<String> {
+        self.get("lang").and_then(search::first_language)
+    }
+
     fn limit(&self, default: usize, max: usize) -> Result<usize, Gs7Error> {
         self.int("limit", 1, max)
             .map(|limit| limit.unwrap_or(default))

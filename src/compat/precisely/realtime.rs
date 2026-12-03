@@ -9,8 +9,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BODY_NOT_VALID, Failure, INVALID_REQUEST, Preferences, country_code, error, given,
-    invalid_request, read_json,
+    BODY_NOT_VALID, Failure, INVALID_REQUEST, Preferences, country_code, error, found_status,
+    given, invalid_request, read_json,
     result::{Autocomplete, Candidate, Feature, FoundBy, Product},
 };
 use crate::{
@@ -186,11 +186,7 @@ impl Outcome {
     }
 
     fn answered(address_id: Option<String>, results: Vec<Candidate>) -> Self {
-        let status = if results.is_empty() {
-            "ZERO_RESULTS"
-        } else {
-            "OK"
-        };
+        let status = found_status(&results);
         Self {
             response: ItemResponse {
                 address_id,
@@ -241,12 +237,6 @@ impl Outcome {
             .collect::<Vec<_>>();
         Self::answered(address_id, results)
     }
-}
-
-fn args(params: Vec<(&'static str, String)>) -> Args {
-    params
-        .into_iter()
-        .fold(Args::new(), |args, (name, value)| args.set(name, value))
 }
 
 fn checked<T>(items: Vec<T>) -> Result<Vec<T>, VendorError> {
@@ -355,7 +345,7 @@ async fn addresses(
         outcomes.push(
             match native::geocode(
                 &state,
-                args(address.geocode_params(max)).maybe("lang", body.preferences.lang()),
+                Args::from(address.geocode_params(max)).maybe("lang", body.preferences.lang()),
             )
             .await
             {
@@ -664,11 +654,7 @@ async fn complete(
     }
     Ok(Json(AutocompleteResponse {
         response: Predictions {
-            status: if predictions.is_empty() {
-                "ZERO_RESULTS"
-            } else {
-                "OK"
-            },
+            status: found_status(&predictions),
             predictions,
         },
     }))

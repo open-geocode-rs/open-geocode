@@ -7,8 +7,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BODY_NOT_VALID, Failure, INVALID_REQUEST, MAX_RESULTS_MESSAGE, country_code, given,
-    invalid_request, read_json,
+    BODY_NOT_VALID, Failure, INVALID_REQUEST, MAX_RESULTS_MESSAGE, country_code, found_status,
+    given, invalid_request, read_json,
     result::{self, Feature, Product},
 };
 use crate::compat::{Args, VendorError};
@@ -232,11 +232,7 @@ pub(super) async fn proximity_search(
     Ok(Json(ProximityResponse {
         response: ResponseBody {
             address_id: location.address_id,
-            status: if results.is_empty() {
-                "ZERO_RESULTS"
-            } else {
-                "OK"
-            },
+            status: found_status(&results),
             results,
         },
     }))
