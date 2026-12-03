@@ -228,9 +228,9 @@ impl CellStreets {
         while low < high {
             let middle = (low + high) / 2;
             if self.header(middle)?.0 <= cell {
-                low = middle + 1
+                low = middle + 1;
             } else {
-                high = middle
+                high = middle;
             }
         }
         let block = low.checked_sub(1)?;

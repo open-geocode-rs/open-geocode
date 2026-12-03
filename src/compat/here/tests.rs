@@ -1351,7 +1351,7 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
     assert_eq!(item["title"], title, "{at}");
     assert_eq!(item["address"]["label"], label, "{at}");
     if suggestion {
-        assert_eq!(item.get("position"), None, "{at}")
+        assert_eq!(item.get("position"), None, "{at}");
     } else {
         assert_eq!(item["position"]["lat"], coordinates[1], "{at}");
         assert_eq!(item["position"]["lng"], coordinates[0], "{at}");
@@ -1485,13 +1485,13 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
         })
         .unwrap_or_default();
     if suggestion {
-        assert_eq!(item.get("access"), None, "{at}")
+        assert_eq!(item.get("access"), None, "{at}");
     } else {
         assert_eq!(
             item.get("access").cloned().unwrap_or(json!([])),
             json!(access),
             "{at}"
-        )
+        );
     }
     if uri.contains("/v1/autosuggest") || uri.contains("/v1/autocomplete?") {
         let label = properties["highlights"].clone();

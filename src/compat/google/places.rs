@@ -191,9 +191,9 @@ pub(super) async fn search_text(
                     .contains(&named)
             };
             if request.strict_type_filtering {
-                features.retain(is)
+                features.retain(is);
             } else {
-                features.sort_by_key(|feature| !is(feature))
+                features.sort_by_key(|feature| !is(feature));
             }
         }
         if let Some(corridor) = &corridor {

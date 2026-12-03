@@ -1020,10 +1020,10 @@ impl App {
     fn done_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Left => {
-                self.done_cursor = (self.done_cursor + DONE_ITEMS.len() - 1) % DONE_ITEMS.len()
+                self.done_cursor = (self.done_cursor + DONE_ITEMS.len() - 1) % DONE_ITEMS.len();
             }
             KeyCode::Right | KeyCode::Tab => {
-                self.done_cursor = (self.done_cursor + 1) % DONE_ITEMS.len()
+                self.done_cursor = (self.done_cursor + 1) % DONE_ITEMS.len();
             }
             KeyCode::Enter => match self.done_cursor {
                 0 => {
@@ -1399,10 +1399,10 @@ impl App {
         let last = ui::json_lines(self).len().saturating_sub(ui::JSON_ROWS);
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.json_scroll = self.json_scroll.saturating_sub(1)
+                self.json_scroll = self.json_scroll.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.json_scroll = (self.json_scroll + 1).min(last)
+                self.json_scroll = (self.json_scroll + 1).min(last);
             }
             KeyCode::PageUp => self.json_scroll = self.json_scroll.saturating_sub(10),
             KeyCode::PageDown | KeyCode::Char(' ') => {

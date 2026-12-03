@@ -2534,7 +2534,7 @@ impl BoundarySet {
             match item? {
                 SetItem::Candidate(candidate) => set.candidates.push(*candidate),
                 SetItem::DerivedCountry(code, record) => {
-                    set.derived_countries.push((code, *record))
+                    set.derived_countries.push((code, *record));
                 }
                 SetItem::Unmatched(id) => set.unmatched_admin_ids.push(id),
             }

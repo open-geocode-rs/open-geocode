@@ -90,9 +90,9 @@ pub(crate) fn search_spans(value: &str) -> Vec<Span> {
                 add(
                     &mut open,
                     first.to_ascii_lowercase().encode_utf8(&mut [0; 4]),
-                )
+                );
             } else {
-                close(&mut open)
+                close(&mut open);
             }
         } else if first == char::REPLACEMENT_CHARACTER {
             add(&mut open, first.encode_utf8(&mut [0; 4]));
@@ -258,7 +258,7 @@ mod tests {
                 cut.push(match found {
                     Piece::Word(word) => (Some(word.to_string()), ' '),
                     Piece::Gap(gap) => (None, gap),
-                })
+                });
             };
             if ascii {
                 split_ascii(value, keep);

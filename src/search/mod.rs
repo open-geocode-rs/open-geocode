@@ -7090,7 +7090,7 @@ impl TextSearcher {
             Some(Layer::Region) => parts.region.extend(own),
             Some(Layer::Postcode) => parts.postcode.extend(own),
             Some(Layer::Locality | Layer::Neighbourhood | Layer::District | Layer::Place) => {
-                parts.locality.extend(own)
+                parts.locality.extend(own);
             }
             _ => {}
         }
@@ -8938,7 +8938,7 @@ impl TextSearcher {
                         .address_numbers(first, count, |record_id, stated, _| {
                             consider(record_id, stated);
                             Ok(())
-                        })?
+                        })?;
                 }
                 Record::Poi(PoiRecord {
                     address: Some(address),

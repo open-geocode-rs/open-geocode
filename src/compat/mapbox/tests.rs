@@ -506,9 +506,9 @@ async fn every_og_value_lands_in_its_mapbox_slot() {
                     "country" | "region" | "postcode" | "district" | "locality" | "neighbourhood"
                 );
             if boxed {
-                assert_eq!(properties["bbox"], og["bbox"], "{at}")
+                assert_eq!(properties["bbox"], og["bbox"], "{at}");
             } else {
-                assert_eq!(properties["bbox"], Value::Null, "{at}")
+                assert_eq!(properties["bbox"], Value::Null, "{at}");
             }
             if boxed && !og["bbox"].is_null() {
                 met.insert(if searchbox {
