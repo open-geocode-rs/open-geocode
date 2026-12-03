@@ -12513,10 +12513,7 @@ mod tests {
         let hits = searcher
             .search(&TextSearchOptions::new("342 Albert Street", 3))
             .expect("search");
-        let ids = hits
-            .iter()
-            .map(|hit| hit.record.id.as_str())
-            .collect::<Vec<_>>();
+        let ids = hit_ids(&hits);
         assert_eq!(ids, vec!["osm:node:5", "osm:node:7", "osm:way:9"]);
     }
 
@@ -12679,13 +12676,7 @@ mod tests {
                 ..TextAutocompleteOptions::new("2 Birch", 5)
             })
             .expect("autocomplete");
-        assert_eq!(
-            suggestions
-                .iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
-            ["osm:node:32"]
-        );
+        assert_eq!(hit_ids(&suggestions), ["osm:node:32"]);
     }
 
     fn geocode(
@@ -13422,12 +13413,7 @@ mod tests {
                     ..TextSearchOptions::new("8 Pine Road", 1)
                 })
                 .expect("house search in the requested country");
-            assert_eq!(
-                hits.iter()
-                    .map(|hit| hit.record.id.as_str())
-                    .collect::<Vec<_>>(),
-                [expected]
-            );
+            assert_eq!(hit_ids(&hits), [expected]);
         }
     }
 
@@ -14559,9 +14545,7 @@ mod tests {
             })
             .expect("search");
         assert_eq!(
-            near.iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
+            hit_ids(&near),
             ["osm:node:403"],
             "the Rome nearest the caller"
         );
@@ -14796,12 +14780,7 @@ mod tests {
             })
             .expect("search");
 
-        assert_eq!(
-            hits.iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
-            ["osm:way:19"]
-        );
+        assert_eq!(hit_ids(&hits), ["osm:way:19"]);
         assert_eq!(hits[0].record.layer, "street");
     }
 
@@ -14815,12 +14794,7 @@ mod tests {
             })
             .expect("search");
 
-        assert_eq!(
-            hits.iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
-            ["derived:osm:postcode:V6B"]
-        );
+        assert_eq!(hit_ids(&hits), ["derived:osm:postcode:V6B"]);
         assert_eq!(hits[0].record.layer, "postcode");
     }
 
@@ -14845,12 +14819,7 @@ mod tests {
             })
             .expect("autocomplete");
 
-        assert_eq!(
-            hits.iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
-            ["osm:way:29"]
-        );
+        assert_eq!(hit_ids(&hits), ["osm:way:29"]);
         assert_eq!(hits[0].record.layer, "street");
     }
 
@@ -15462,10 +15431,7 @@ mod tests {
         let hits = searcher
             .search(&TextSearchOptions::new("Providence", 5))
             .expect("search");
-        let ids = hits
-            .iter()
-            .map(|hit| hit.record.id.as_str())
-            .collect::<Vec<_>>();
+        let ids = hit_ids(&hits);
         assert_eq!(ids, ["osm:node:909"]);
     }
 
@@ -15564,6 +15530,10 @@ mod tests {
                 .expect("two character autocomplete")
                 .is_empty()
         );
+    }
+
+    fn hit_ids(hits: &[TextSearchHit]) -> Vec<&str> {
+        hits.iter().map(|hit| hit.record.id.as_str()).collect()
     }
 
     fn top_ids(searcher: &TextSearcher, query: &str) -> Vec<String> {
@@ -16654,13 +16624,7 @@ mod tests {
         let autocomplete = searcher
             .autocomplete(&TextAutocompleteOptions::new("13 spruce", 5))
             .expect("autocomplete");
-        assert_eq!(
-            autocomplete
-                .iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["osm:node:1308"]
-        );
+        assert_eq!(hit_ids(&autocomplete), vec!["osm:node:1308"]);
     }
 
     #[test]
@@ -17357,10 +17321,7 @@ mod tests {
                 "1600/house_number amphitheatre/street parkway/street",
             ),
         );
-        let mut found = anywhere
-            .iter()
-            .map(|hit| hit.record.id.as_str())
-            .collect::<Vec<_>>();
+        let mut found = hit_ids(&anywhere);
         found.sort_unstable();
         assert_eq!(found, ["osm:node:8110", "osm:node:8111"]);
         let mut pool = Pool {
@@ -17460,13 +17421,7 @@ mod tests {
         let fallback = searcher
             .fallback("999 Nowhere Lane", &context, &Filters::default(), None, 5)
             .expect("fallback");
-        assert_eq!(
-            fallback
-                .iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
-            ["osm:relation:8006"]
-        );
+        assert_eq!(hit_ids(&fallback), ["osm:relation:8006"]);
         assert!(fallback.iter().all(|hit| hit.fallback));
         assert_eq!(
             fallback[0].matched,
@@ -18021,13 +17976,7 @@ mod tests {
                 5,
             )
             .expect("fallback");
-        assert_eq!(
-            fallback
-                .iter()
-                .map(|hit| hit.record.id.as_str())
-                .collect::<Vec<_>>(),
-            ["osm:relation:11006"]
-        );
+        assert_eq!(hit_ids(&fallback), ["osm:relation:11006"]);
         assert!(fallback[0].fallback);
     }
 
