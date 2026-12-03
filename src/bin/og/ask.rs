@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     thread,
 };
@@ -49,23 +49,27 @@ pub(crate) struct Asker {
 }
 
 struct Shared {
-    waiting: Mutex<Option<(u64, Question)>>,
+    inbox: Mutex<Inbox>,
     wake: Condvar,
     newest: AtomicU64,
     settled: AtomicU64,
     answered: Mutex<Option<(u64, Reply)>>,
-    closed: AtomicBool,
+}
+
+enum Inbox {
+    Empty,
+    Asked(u64, Question),
+    Closed,
 }
 
 impl Asker {
     pub(crate) fn new(engine: Arc<Engine>) -> Self {
         let shared = Arc::new(Shared {
-            waiting: Mutex::new(None),
+            inbox: Mutex::new(Inbox::Empty),
             wake: Condvar::new(),
             newest: AtomicU64::new(0),
             settled: AtomicU64::new(0),
             answered: Mutex::new(None),
-            closed: AtomicBool::new(false),
         });
         {
             let shared = Arc::clone(&shared);
@@ -77,7 +81,7 @@ impl Asker {
     pub(crate) fn ask(&mut self, question: Question) {
         self.asked += 1;
         self.shared.newest.store(self.asked, Ordering::Relaxed);
-        *self.shared.waiting.lock().expect("question lock") = Some((self.asked, question));
+        *self.shared.inbox.lock().expect("question lock") = Inbox::Asked(self.asked, question);
         self.shared.wake.notify_one();
     }
 
@@ -85,7 +89,7 @@ impl Asker {
         self.asked += 1;
         self.shared.newest.store(self.asked, Ordering::Relaxed);
         self.shared.settled.fetch_max(self.asked, Ordering::Relaxed);
-        *self.shared.waiting.lock().expect("question lock") = None;
+        *self.shared.inbox.lock().expect("question lock") = Inbox::Empty;
     }
 
     pub(crate) fn take(&mut self) -> Option<Reply> {
@@ -102,8 +106,7 @@ impl Asker {
 
 impl Drop for Asker {
     fn drop(&mut self) {
-        self.shared.closed.store(true, Ordering::Relaxed);
-        let _waiting = self.shared.waiting.lock().expect("question lock");
+        *self.shared.inbox.lock().expect("question lock") = Inbox::Closed;
         self.shared.wake.notify_one();
     }
 }
@@ -112,15 +115,13 @@ fn answer(engine: &Engine, shared: &Shared) {
     let mut known: HashMap<String, Option<Arc<Answer>>> = HashMap::new();
     loop {
         let (id, question) = {
-            let mut waiting = shared.waiting.lock().expect("question lock");
+            let mut inbox = shared.inbox.lock().expect("question lock");
             loop {
-                if shared.closed.load(Ordering::Relaxed) {
-                    return;
+                match std::mem::replace(&mut *inbox, Inbox::Empty) {
+                    Inbox::Closed => return,
+                    Inbox::Asked(id, question) => break (id, question),
+                    Inbox::Empty => inbox = shared.wake.wait(inbox).expect("question lock"),
                 }
-                if let Some(next) = waiting.take() {
-                    break next;
-                }
-                waiting = shared.wake.wait(waiting).expect("question lock");
             }
         };
         let newest = || shared.newest.load(Ordering::Relaxed) == id;
