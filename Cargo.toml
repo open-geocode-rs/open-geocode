@@ -89,6 +89,7 @@ match_bool = "deny"
 redundant_closure_for_method_calls = "deny"
 semicolon_if_nothing_returned = "deny"
 single_match_else = "deny"
+stable_sort_primitive = "deny"
 unreadable_literal = "deny"
 
 [dependencies]

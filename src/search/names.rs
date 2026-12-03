@@ -265,7 +265,7 @@ impl TextSearcher {
             }
         }
         let mut given = areas.iter().copied().collect::<Vec<_>>();
-        given.sort();
+        given.sort_unstable();
         for record in given {
             if !hits.iter().any(|held| held.record_id == record) {
                 hits.push(TextSearchHit::of_record(

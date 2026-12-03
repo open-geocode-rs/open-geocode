@@ -216,7 +216,7 @@ mod tests {
                         .collect::<std::collections::VecDeque<_>>()
                 })
                 .map(|mut list| {
-                    list.make_contiguous().sort();
+                    list.make_contiguous().sort_unstable();
                     list
                 })
                 .collect::<Vec<_>>();
@@ -236,7 +236,7 @@ mod tests {
             let mut expected = (0..sources)
                 .flat_map(|source| (0..5).map(move |step| (step * 7 + source * 3) % 20))
                 .collect::<Vec<_>>();
-            expected.sort();
+            expected.sort_unstable();
             assert_eq!(out, expected, "{sources} sources");
         }
     }

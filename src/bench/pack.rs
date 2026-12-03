@@ -740,7 +740,7 @@ mod tests {
             .iter()
             .map(|case| (case.query.as_str(), case.expect.expect("expect").osm_id))
             .collect::<Vec<_>>();
-        queries.sort();
+        queries.sort_unstable();
         assert_eq!(
             queries,
             vec![

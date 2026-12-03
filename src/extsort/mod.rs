@@ -841,7 +841,7 @@ mod tests {
         assert_eq!(sorter.stats().runs, 0);
         let sorted = sorted(sorter.finish().expect("finish"));
         let mut expected = input;
-        expected.sort();
+        expected.sort_unstable();
         assert_eq!(sorted, expected);
         assert_eq!(scratch.spilled_bytes(), 0);
     }
@@ -868,7 +868,7 @@ mod tests {
             sorted(finished)
         };
         let mut expected = input;
-        expected.sort();
+        expected.sort_unstable();
         assert_eq!(sorted, expected);
         let traffic = scratch.owner("pairs").traffic();
         assert!(traffic.merge_passes >= 2, "{traffic:?}");
@@ -886,7 +886,7 @@ mod tests {
             .chunks(250)
             .map(|chunk| {
                 let mut chunk = chunk.to_vec();
-                chunk.sort();
+                chunk.sort_unstable();
                 write_run(&scratch, &owner, &chunk, MIN_BLOCK_BYTES, 1).expect("run")
             })
             .collect::<Vec<_>>();
@@ -900,7 +900,7 @@ mod tests {
             .collect::<Result<Vec<_>>>()
             .expect("items");
         let mut expected = input;
-        expected.sort();
+        expected.sort_unstable();
         assert_eq!(merged, expected);
         let traffic = owner.traffic();
         assert_eq!(traffic.merges, 0);
@@ -919,7 +919,7 @@ mod tests {
             .chunks(1_000)
             .map(|chunk| {
                 let mut chunk = chunk.to_vec();
-                chunk.sort();
+                chunk.sort_unstable();
                 write_run(&scratch, &owner, &chunk, MIN_BLOCK_BYTES, 1).expect("run")
             })
             .collect::<Vec<_>>();
@@ -942,7 +942,7 @@ mod tests {
             .collect::<Result<Vec<_>>>()
             .expect("items");
         let mut expected = input;
-        expected.sort();
+        expected.sort_unstable();
         assert_eq!(merged, expected);
         assert_eq!(owner.traffic().live_bytes, 0);
         assert_eq!(files(&scratch), 0);
@@ -992,9 +992,9 @@ mod tests {
         let first = first.finish().expect("finish");
         let mut merged = sorted(first);
         merged.extend(sorted(second.finish().expect("finish")));
-        merged.sort();
+        merged.sort_unstable();
         let mut expected = input;
-        expected.sort();
+        expected.sort_unstable();
         assert_eq!(merged, expected);
         assert_eq!(budget.used(), 0);
     }
@@ -1354,7 +1354,7 @@ mod tests {
             .expect("restore");
         assert_eq!(restored.stats().items, 3_000);
         let mut expected = input[..3_000].to_vec();
-        expected.sort();
+        expected.sort_unstable();
         assert_eq!(sorted(restored.finish().expect("finish")), expected);
         assert!(
             scratch.retained_bytes() > 0,
