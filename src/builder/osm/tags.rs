@@ -170,6 +170,22 @@ pub(crate) fn name_tags(tags: &BTreeMap<String, String>) -> impl Iterator<Item =
         .map(|(key, value)| (key.clone(), value.clone()))
 }
 
+pub(super) fn add_alt_names(
+    name: &str,
+    alt_names: &mut Vec<String>,
+    incoming: impl IntoIterator<Item = String>,
+) {
+    for incoming in incoming {
+        let lower = incoming.to_lowercase();
+        let known = std::iter::once(name)
+            .chain(alt_names.iter().map(String::as_str))
+            .any(|known| known.to_lowercase() == lower);
+        if !known {
+            alt_names.push(incoming);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

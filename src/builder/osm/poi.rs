@@ -23,7 +23,7 @@ use super::{
     address::address_components,
     containment,
     emitted::Emitted,
-    tags::{OsmTags, alternate_names, item, name_tags, prominence},
+    tags::{OsmTags, add_alt_names, alternate_names, item, name_tags, prominence},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -595,14 +595,11 @@ fn merge(leader: &mut PoiRecord, member: PoiRecord) {
     }
     .kept();
     leader.prominence = leader.prominence.max(member.prominence);
-    for name in std::iter::once(member.name).chain(member.alt_names) {
-        let known = std::iter::once(&leader.name)
-            .chain(&leader.alt_names)
-            .any(|known| known.to_lowercase() == name.to_lowercase());
-        if !known {
-            leader.alt_names.push(name);
-        }
-    }
+    add_alt_names(
+        &leader.name,
+        &mut leader.alt_names,
+        std::iter::once(member.name).chain(member.alt_names),
+    );
 }
 
 fn first_stated(

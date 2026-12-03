@@ -10,7 +10,7 @@ use crate::{
 use super::{
     emitted::Emitted,
     geometry::line_string_geometry,
-    tags::{OsmTags, alternate_names, name_tags},
+    tags::{OsmTags, add_alt_names, alternate_names, name_tags},
 };
 
 const STREET_TAG_KEYS: [&str; 2] = ["highway", "ref"];
@@ -227,14 +227,11 @@ fn join(mut members: Vec<(StreetRecord, &[[f64; 2]])>) -> StreetRecord {
                 .flatten()
                 .map(<[_]>::to_vec),
         );
-        for name in std::iter::once(way.name).chain(way.alt_names) {
-            let known = std::iter::once(&street.name)
-                .chain(&street.alt_names)
-                .any(|known| known.to_lowercase() == name.to_lowercase());
-            if !known {
-                street.alt_names.push(name);
-            }
-        }
+        add_alt_names(
+            &street.name,
+            &mut street.alt_names,
+            std::iter::once(way.name).chain(way.alt_names),
+        );
     }
     let own = street.source.object_id;
     other_ways.retain(|way| *way != own);
