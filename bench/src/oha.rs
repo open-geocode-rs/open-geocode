@@ -14,7 +14,6 @@ pub const ACHIEVED_SHARE: f64 = 0.99;
 pub const ANSWERED_SHARE: f64 = 0.999;
 pub const RATE_CONNECTIONS: u32 = 256;
 pub const WARM_CONNECTIONS: u32 = 16;
-const WORKER_THREADS: &str = "8";
 const REQUEST_TIMEOUT: &str = "10s";
 
 #[derive(Debug, Clone, Copy)]
@@ -142,7 +141,7 @@ impl Oha {
             "--output-format",
             "json",
             "--worker-threads",
-            WORKER_THREADS,
+            &host::LOAD_CORES.to_string(),
         ])
         .args(["-t", REQUEST_TIMEOUT])
         .arg("-o")

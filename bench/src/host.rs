@@ -12,8 +12,9 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const OTHER_CPUS: &str = "0-7";
-pub const LOAD_CPUS: &str = "8-15";
-pub const SUT_FIRST_CPU: u32 = 16;
+const LOAD_FIRST_CPU: u32 = 8;
+pub const LOAD_CORES: u32 = 8;
+pub const SUT_FIRST_CPU: u32 = LOAD_FIRST_CPU + LOAD_CORES;
 pub const SUT_MAX_CPUS: u32 = 16;
 const PINNED_UNITS: [&str; 3] = ["system.slice", "user.slice", "init.scope"];
 const SUT_SLICE: &str = "sut.slice";
@@ -32,16 +33,24 @@ impl BoxSize {
     };
 
     pub fn cpu_list(&self) -> String {
-        if self.cpus == 1 {
-            SUT_FIRST_CPU.to_string()
-        } else {
-            format!("{}-{}", SUT_FIRST_CPU, SUT_FIRST_CPU + self.cpus - 1)
-        }
+        cpu_list(SUT_FIRST_CPU, self.cpus)
     }
 
     pub fn label(&self) -> String {
         format!("{}cpu-{}", self.cpus, mib_label(self.mem_mib))
     }
+}
+
+fn cpu_list(first: u32, count: u32) -> String {
+    if count == 1 {
+        first.to_string()
+    } else {
+        format!("{}-{}", first, first + count - 1)
+    }
+}
+
+fn load_cpu_list() -> String {
+    cpu_list(LOAD_FIRST_CPU, LOAD_CORES)
 }
 
 pub fn mib_label(mib: u64) -> String {
@@ -285,7 +294,7 @@ fn scoped(slice: &str, cpus: Option<&str>, program: &OsStr) -> Command {
 }
 
 pub fn load_command(program: &Path) -> Command {
-    scoped("load.slice", Some(LOAD_CPUS), program.as_os_str())
+    scoped("load.slice", Some(&load_cpu_list()), program.as_os_str())
 }
 
 pub fn sut_command(program: &Path) -> Command {
@@ -572,6 +581,12 @@ mod tests {
             .label(),
             "2cpu-3000MiB"
         );
+    }
+
+    #[test]
+    fn load_generator_runs_on_cores_8_to_15_just_below_the_sut() {
+        assert_eq!(load_cpu_list(), "8-15");
+        assert_eq!(SUT_FIRST_CPU, 16);
     }
 
     #[test]
