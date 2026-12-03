@@ -381,7 +381,11 @@ impl Contact {
     }
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[expect(
+    clippy::ref_option,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with passes the field by reference"
+)]
 fn serialize_item<S: Serializer>(item: &Option<u32>, serializer: S) -> Result<S::Ok, S::Error> {
     match item {
         Some(item) => serializer.serialize_str(&format!("Q{item}")),

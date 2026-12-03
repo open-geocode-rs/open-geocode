@@ -11803,15 +11803,13 @@ type RunPart = (Vec<String>, Option<Vec<String>>);
 
 fn split_run(
     words: &[String],
-    corrected: &Option<Vec<String>>,
+    corrected: Option<&[String]>,
     at: usize,
 ) -> (RunPart, Vec<String>, RunPart) {
     let part = |range: std::ops::Range<usize>| -> RunPart {
         (
             words[range.clone()].to_vec(),
-            corrected
-                .as_ref()
-                .and_then(|corrected| corrected.get(range).map(<[String]>::to_vec)),
+            corrected.and_then(|corrected| corrected.get(range).map(<[String]>::to_vec)),
         )
     };
     (
@@ -11918,7 +11916,7 @@ impl QueryPlan {
                 Label::HouseNumber => plan.optional.extend(words),
                 Label::Street => match unit_in(&words, 1).filter(|_| plan.unit.is_none()) {
                     Some(at) => {
-                        let (before, unit, after) = split_run(&words, &corrected, at);
+                        let (before, unit, after) = split_run(&words, corrected.as_deref(), at);
                         street.extend(expanded_run(&before.0, &before.1));
                         plan.unit = named_unit(&unit);
                         plan.unit_words.extend(unit);
@@ -11944,7 +11942,7 @@ impl QueryPlan {
                     if plan.unit.is_none()
                         && let Some(at) = unit_in(&words, 0) =>
                 {
-                    let (before, unit, after) = split_run(&words, &corrected, at);
+                    let (before, unit, after) = split_run(&words, corrected.as_deref(), at);
                     plan.unit = named_unit(&unit);
                     plan.unit_words.extend(unit);
                     for (words, corrected) in [before, after] {
