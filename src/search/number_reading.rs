@@ -19,16 +19,26 @@ fn markers() -> impl Iterator<Item = (&'static str, &'static str)> {
     })
 }
 
+fn marker_pattern(role: &str) -> String {
+    markers()
+        .filter(|(position, _)| *position == role || *position == "both")
+        .map(|(_, marker)| regex::escape(marker))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn subdivision_pattern() -> String {
+    SUBDIVISIONS
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 static QUERY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    let pattern = |role| {
-        markers()
-            .filter(|(position, _)| *position == role || *position == "both")
-            .map(|(_, marker)| regex::escape(marker))
-            .collect::<Vec<_>>()
-            .join("|")
-    };
-    let separators = pattern("separator");
-    let endings = pattern("terminal");
+    let separators = marker_pattern("separator");
+    let endings = marker_pattern("terminal");
     Regex::new(&format!(
         r"{DIGITS}(?:\s*(?:{separators}|{DASH})\s*{DIGITS}){{0,3}}(?:\s*(?:{endings}))?\z"
     ))
@@ -167,14 +177,7 @@ impl AddressVariant {
     pub(super) fn on_street(&self, hits: &[TextSearchHit]) -> Option<TextSearchHit> {
         let block = self.number.split(' ').next()?;
         let on_street = hits.iter().filter(|hit| {
-            hit.record.layer == Layer::Address.as_str()
-                && !hit.fallback
-                && hit.record.point.is_some_and(|point| {
-                    matches!(
-                        point.precision,
-                        PointPrecision::Point | PointPrecision::Centroid
-                    )
-                })
+            placed_address(hit)
                 && hit
                     .record
                     .address
@@ -322,10 +325,7 @@ impl AddressVariant {
         if before.is_empty() {
             return true;
         }
-        let ends = town
-            .char_indices()
-            .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
-            .map(|(at, _)| &town[at..]);
+        let ends = town_ends(&town);
         ends_with_place(before, town.as_str())
             || (before.chars().count() >= 2 && town.ends_with(before))
             || ends.into_iter().any(|end| {
@@ -355,14 +355,7 @@ impl AddressVariant {
     }
 
     fn matches_written(&self, hit: &TextSearchHit) -> bool {
-        hit.record.layer == Layer::Address.as_str()
-            && !hit.fallback
-            && hit.record.point.is_some_and(|point| {
-                matches!(
-                    point.precision,
-                    PointPrecision::Point | PointPrecision::Centroid
-                )
-            })
+        placed_address(hit)
             && hit
                 .record
                 .address
@@ -589,57 +582,51 @@ pub(super) fn place_texts(text: &str) -> Vec<&str> {
     texts
 }
 
+fn placed_address(hit: &TextSearchHit) -> bool {
+    hit.record.layer == Layer::Address.as_str()
+        && !hit.fallback
+        && hit.record.point.is_some_and(|point| {
+            matches!(
+                point.precision,
+                PointPrecision::Point | PointPrecision::Centroid
+            )
+        })
+}
+
+fn town_ends(town: &str) -> impl Iterator<Item = &str> {
+    town.char_indices()
+        .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
+        .map(|(at, _)| &town[at..])
+}
+
 pub(super) fn ends_in_town(text: &str, town: &str) -> bool {
     let (Some(text), Some(town)) = (compact(text), compact(town)) else {
         return false;
     };
-    town.char_indices()
-        .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
-        .map(|(at, _)| &town[at..])
-        .any(|end| end.chars().count() >= 2 && text.ends_with(end))
+    town_ends(&town).any(|end| end.chars().count() >= 2 && text.ends_with(end))
 }
 
 pub(super) fn names_town(text: &str, town: &str) -> bool {
     let (Some(text), Some(town)) = (compact(text), compact(town)) else {
         return false;
     };
-    town.char_indices()
-        .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
-        .map(|(at, _)| &town[at..])
-        .any(|end| end.chars().count() >= 2 && text.contains(end))
+    town_ends(&town).any(|end| end.chars().count() >= 2 && text.contains(end))
 }
 
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    let pattern = |role| {
-        markers()
-            .filter(|(position, _)| *position == role || *position == "both")
-            .map(|(_, marker)| regex::escape(marker))
-            .collect::<Vec<_>>()
-            .join("|")
-    };
-    let separators = pattern("separator");
-    let endings = pattern("terminal");
+    let separators = marker_pattern("separator");
+    let endings = marker_pattern("terminal");
     Regex::new(&format!(
         r"{DIGITS}(?:\s*(?:{separators}|{DASH}|[ー−])\s*{DIGITS}){{0,3}}(?:\s*(?:{endings}))?"
     ))
     .expect("valid number marker lexicon")
 });
 static SUBDIVISION: LazyLock<Regex> = LazyLock::new(|| {
-    let markers = SUBDIVISIONS
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(regex::escape)
-        .collect::<Vec<_>>()
-        .join("|");
+    let markers = subdivision_pattern();
     Regex::new(&format!(r"(?:第?{DIGITS})?(?:{markers})\z")).expect("valid subdivision markers")
 });
 static SUBDIVISION_START: LazyLock<Regex> = LazyLock::new(|| {
-    let markers = SUBDIVISIONS
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(regex::escape)
-        .collect::<Vec<_>>()
-        .join("|");
+    let markers = subdivision_pattern();
     Regex::new(&format!(r"\A(?:{markers})")).expect("valid subdivision markers")
 });
 static FIELD_NAME: LazyLock<Regex> =
