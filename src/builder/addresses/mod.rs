@@ -544,8 +544,6 @@ fn address(
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Write as _;
-
     use super::*;
     use crate::test_support::TempDir;
 
@@ -701,7 +699,7 @@ mod tests {
         let mut csv = String::from("lon,lat,number,street\n");
         for row in 1..=rows {
             let lat = if row % 7 == 0 { "oops" } else { "43.6" };
-            let _ = writeln!(csv, "-79.4,{lat},{row},King St");
+            csv.push_str(&format!("-79.4,{lat},{row},King St\n"));
         }
         let path = temp_file(&dir, "addresses.csv", csv.as_bytes());
         let mut taken = Vec::new();

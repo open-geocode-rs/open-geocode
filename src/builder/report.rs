@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -373,9 +373,8 @@ impl BuilderReport {
             } else {
                 0.0
             };
-            let _ = writeln!(
-                table,
-                "{:<28} {:>8.1} {:>6.1} {:>9.0} {:>8.0} ({:>6.0}) {:>8.0} ({:>6.0}) {:>8.0}M {:>7.0}M {:>8} {:>7.0}M  {}",
+            table.push_str(&format!(
+                "{:<28} {:>8.1} {:>6.1} {:>9.0} {:>8.0} ({:>6.0}) {:>8.0} ({:>6.0}) {:>8.0}M {:>7.0}M {:>8} {:>7.0}M  {}\n",
                 stage.stage,
                 secs,
                 stage.shares.cores,
@@ -391,7 +390,7 @@ impl BuilderReport {
                     .map_or_else(|| "n/a".to_string(), |bytes| format!("{:.0}M", mib(bytes))),
                 mib(stage.peak_budget_bytes),
                 stage.bound.as_str(),
-            );
+            ));
         }
         let scratch = &self.scratch;
         let owners = scratch
@@ -400,17 +399,16 @@ impl BuilderReport {
             .map(|(owner, bytes)| format!("{owner} {:.0} MiB", mib(*bytes)))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(
-            table,
-            "peak scratch {:.0} MiB ({owners}); {:.0} MiB written; zstd level {}",
+        table.push_str(&format!(
+            "peak scratch {:.0} MiB ({owners}); {:.0} MiB written; zstd level {}\n",
             mib(scratch.peak_live_bytes),
             mib(scratch.spilled_bytes),
             scratch.zstd_level,
-        );
+        ));
         let checkpoints = &self.checkpoints;
-        let _ = writeln!(
-            table,
-            "{} checkpoints, {:.1} s; at most {:.0} MiB kept for them past use{}",
+        table.push_str(&format!(
+            "{} checkpoints, {:.1} s; at most {:.0} MiB kept for them past use{}
+",
             checkpoints.count,
             checkpoints.wall_ms as f64 / 1000.0,
             mib(checkpoints.peak_retained_bytes),
@@ -419,15 +417,15 @@ impl BuilderReport {
                 .as_ref()
                 .map(|stage| format!(", given up for room in stage {stage}"))
                 .unwrap_or_default(),
-        );
+        ));
         for resume in &self.resumes {
-            let _ = writeln!(
-                table,
-                "resumed after \"{}\": {:.0} MiB reused, {:.1} s not run again",
+            table.push_str(&format!(
+                "resumed after \"{}\": {:.0} MiB reused, {:.1} s not run again
+",
                 resume.after,
                 mib(resume.reused_bytes),
                 resume.saved_ms as f64 / 1000.0,
-            );
+            ));
         }
         table
     }

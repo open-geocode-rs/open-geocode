@@ -554,7 +554,6 @@ pub(crate) fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Write as _;
 
     use super::*;
 
@@ -604,7 +603,7 @@ mod tests {
                     0 => steal0,
                     _ => 0,
                 };
-                let _ = writeln!(s, "cpu{n} {t} 0 0 {t} 0 0 0 {steal} 0 0");
+                s.push_str(&format!("cpu{n} {t} 0 0 {t} 0 0 0 {steal} 0 0\n"));
             }
             s.push_str("intr 1 2 3\n");
             s

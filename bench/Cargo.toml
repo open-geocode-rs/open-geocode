@@ -116,7 +116,6 @@ used_underscore_binding = "deny"
 
 allow_attributes = "deny"
 allow_attributes_without_reason = "deny"
-format_push_string = "deny"
 mixed_read_write_in_expression = "deny"
 needless_raw_strings = "deny"
 panic = "deny"

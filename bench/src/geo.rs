@@ -1,5 +1,3 @@
-use std::fmt::Write as _;
-
 use rand::Rng;
 use serde_json::Value;
 
@@ -46,9 +44,7 @@ pub(crate) fn encode_component(s: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
                 out.push(b as char);
             }
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
+            _ => out.push_str(&format!("%{b:02X}")),
         }
     }
     out
