@@ -749,9 +749,13 @@ fn notification_ids(value: Option<&str>) -> Result<Vec<String>, BatchError> {
     Ok(ids)
 }
 
+const DEFAULT_DELIMITER: char = '|';
+const OUTPUT_RESERVED: [char; 7] = [' ', '.', '"', '(', ')', '\n', '\r'];
+const INPUT_RESERVED: [char; 3] = ['"', '\n', '\r'];
+
 fn delimiter(value: Option<&str>, output: bool) -> Result<char, BatchError> {
     let Some(value) = value else {
-        return Ok('|');
+        return Ok(DEFAULT_DELIMITER);
     };
     let unsupported = || {
         BatchError::new(
@@ -772,9 +776,9 @@ fn delimiter(value: Option<&str>, output: bool) -> Result<char, BatchError> {
         }
     };
     let reserved = if output {
-        &[' ', '.', '"', '(', ')', '\n', '\r'][..]
+        &OUTPUT_RESERVED[..]
     } else {
-        &['"', '\n', '\r'][..]
+        &INPUT_RESERVED[..]
     };
     if reserved.contains(&delimiter) {
         return Err(unsupported());
