@@ -9514,14 +9514,11 @@ impl ScoreSegmentTweaker<RankKey> for SegmentRankKeys {
         if let Some(rank) = self.place_rank.first(doc) {
             key.prominence = prominence;
             key.place_rank = small(Some(rank));
-            if self.fame_first {
-                key.fame = prominence >> 8;
-            }
         } else {
             key.poi_prominence = prominence;
-            if self.fame_first {
-                key.fame = prominence >> 8;
-            }
+        }
+        if self.fame_first {
+            key.fame = prominence >> 8;
         }
         if self.numbered && self.house_number.first(doc).is_none() {
             key.house_level = self.interpolation_start.first(doc).is_some();
