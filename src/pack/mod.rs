@@ -698,7 +698,7 @@ impl Writer {
             context_names: Arc::clone(&self.context_names),
             country_codes: Arc::clone(&self.country_codes),
             postcode_areas: Arc::clone(&self.postcode_areas),
-            parcels: Arc::new(self.records.parcel_datasets()),
+            parcels: Arc::from(self.records.parcel_datasets()),
         }
     }
 
@@ -1641,7 +1641,7 @@ pub struct BatchPreparer {
     context_names: Arc<HashMap<RecordId, Vec<String>>>,
     country_codes: Arc<HashMap<RecordId, CountryCode>>,
     postcode_areas: Arc<PostcodeAreas>,
-    parcels: Arc<Vec<String>>,
+    parcels: Arc<[String]>,
 }
 
 impl BatchPreparer {

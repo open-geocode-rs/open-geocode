@@ -120,6 +120,7 @@ mixed_read_write_in_expression = "deny"
 needless_raw_strings = "deny"
 panic = "deny"
 precedence_bits = "deny"
+rc_buffer = "deny"
 unnecessary_self_imports = "deny"
 unwrap_used = "deny"
 

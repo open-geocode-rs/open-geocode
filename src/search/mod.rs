@@ -81,7 +81,7 @@ pub struct TextSearcher {
     places: bool,
     budget: Duration,
     structured: Option<Arc<StructuredIndex>>,
-    segments: Arc<Vec<(SegmentId, DocId, DocId)>>,
+    segments: Arc<[(SegmentId, DocId, DocId)]>,
 }
 
 impl fmt::Debug for TextSearcher {
@@ -357,7 +357,7 @@ impl TextSearcher {
             places: false,
             budget: SEARCH_BUDGET,
             structured,
-            segments: Arc::new(segments),
+            segments: Arc::from(segments),
         })
     }
 
@@ -6948,9 +6948,7 @@ impl TextSearcher {
                     if settlements.is_none() {
                         settlements = Some(self.near_settlements(hit, session)?);
                     }
-                    agrees = settlements
-                        .as_deref()
-                        .is_some_and(|names| agrees_with(names));
+                    agrees = settlements.as_deref().is_some_and(agrees_with);
                 }
             }
             if !agrees {
@@ -6964,7 +6962,7 @@ impl TextSearcher {
         Ok(standing)
     }
 
-    fn near_settlements(&self, hit: &TextSearchHit, session: &Session) -> Result<Rc<Vec<String>>> {
+    fn near_settlements(&self, hit: &TextSearchHit, session: &Session) -> Result<Rc<[String]>> {
         if let Some(names) = session.settlements.borrow().get(&hit.record_id) {
             return Ok(Rc::clone(names));
         }
@@ -6998,7 +6996,7 @@ impl TextSearcher {
                 names.extend(own);
             }
         }
-        let names = Rc::new(names);
+        let names = Rc::<[String]>::from(names);
         session
             .settlements
             .borrow_mut()
@@ -7090,11 +7088,11 @@ impl TextSearcher {
         Ok(parts)
     }
 
-    fn regions_of(&self, record_id: RecordId, session: &Session) -> Result<Rc<Vec<RecordId>>> {
+    fn regions_of(&self, record_id: RecordId, session: &Session) -> Result<Rc<[RecordId]>> {
         if let Some(regions) = session.regions.borrow().get(&record_id) {
             return Ok(Rc::clone(regions));
         }
-        let regions = Rc::new(
+        let regions = Rc::<[RecordId]>::from(
             self.pack
                 .boundary_context(record_id)?
                 .map(|context| {
@@ -9150,7 +9148,7 @@ struct Parts {
     street: HashSet<String>,
     locality: HashSet<String>,
     region: HashSet<String>,
-    regions: Rc<Vec<RecordId>>,
+    regions: Rc<[RecordId]>,
     postcode: HashSet<String>,
 }
 
@@ -10720,8 +10718,8 @@ struct Session {
     deadline: Cell<Instant>,
     searches: Cell<usize>,
     areas: RefCell<HashMap<RecordId, Rc<RecordAreas>>>,
-    settlements: RefCell<HashMap<RecordId, Rc<Vec<String>>>>,
-    regions: RefCell<HashMap<RecordId, Rc<Vec<RecordId>>>>,
+    settlements: RefCell<HashMap<RecordId, Rc<[String]>>>,
+    regions: RefCell<HashMap<RecordId, Rc<[RecordId]>>>,
 }
 
 impl Session {

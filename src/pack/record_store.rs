@@ -1484,9 +1484,9 @@ pub struct Reader {
     index: container::Bytes,
     blocks: container::Bytes,
     strings: strings::Table,
-    datasets: Arc<Vec<String>>,
-    licences: Arc<Vec<Option<Licence>>>,
-    parcels: Arc<Vec<bool>>,
+    datasets: Arc<[String]>,
+    licences: Arc<[Option<Licence>]>,
+    parcels: Arc<[bool]>,
 }
 
 impl Reader {
@@ -1550,9 +1550,9 @@ impl Reader {
             index,
             blocks,
             strings,
-            datasets: Arc::new(datasets),
-            licences: Arc::new(licences),
-            parcels: Arc::new(parcels),
+            datasets: Arc::from(datasets),
+            licences: Arc::from(licences),
+            parcels: Arc::from(parcels),
         })
     }
 
