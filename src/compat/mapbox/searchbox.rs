@@ -453,21 +453,7 @@ pub(super) async fn reverse(
     let (lon, lat) = params.point(Api::SearchBox)?;
     let limit = params.limit(Api::SearchBox, MAX_LIMIT)?;
     let layer = types.as_ref().and_then(Types::reverse_layer);
-    let args = Args::new()
-        .set("lon", lon)
-        .set("lat", lat)
-        .maybe("layer", layer)
-        .maybe(
-            "limit",
-            limit
-                .filter(|_| layer.is_some())
-                .map(|limit| limit.to_string()),
-        )
-        .set(
-            "radius",
-            crate::compat::radius(crate::compat::NEAREST_HOUSE_RADIUS_M),
-        )
-        .set("lang", language(&params));
+    let args = super::reverse_args(lon, lat, layer, limit).set("lang", language(&params));
     let mut collection = native::reverse(&state, args).await.map_err(failed)?;
     super::keep_countries(&mut collection, &countries);
     if let Some(limit) = limit {

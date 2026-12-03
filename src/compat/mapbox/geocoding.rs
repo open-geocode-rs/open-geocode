@@ -717,20 +717,7 @@ fn reverse_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
     let languages = languages(params)?;
     let layer = types.as_ref().and_then(Types::reverse_layer);
     let (lon, lat) = params.point(Api::Geocoding)?;
-    let args = Args::new()
-        .set("lon", lon)
-        .set("lat", lat)
-        .maybe("layer", layer)
-        .maybe(
-            "limit",
-            limit
-                .filter(|_| layer.is_some())
-                .map(|limit| limit.to_string()),
-        )
-        .set(
-            "radius",
-            crate::compat::radius(crate::compat::NEAREST_HOUSE_RADIUS_M),
-        )
+    let args = super::reverse_args(lon, lat, layer, limit)
         .maybe("lang", (!languages.is_empty()).then(|| languages.join(",")));
     Ok(Plan {
         lookup: Lookup::Reverse {

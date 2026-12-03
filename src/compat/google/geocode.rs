@@ -255,14 +255,7 @@ async fn reverse(
     let language = language(state, query)?;
     let found = native::reverse(
         state,
-        Args::new()
-            .set("lon", lon.to_string())
-            .set("lat", lat.to_string())
-            .set(
-                "radius",
-                crate::compat::radius(crate::compat::NEAREST_HOUSE_RADIUS_M),
-            )
-            .maybe("lang", language.code()),
+        Args::nearest_house(lon.to_string(), lat.to_string()).maybe("lang", language.code()),
     )
     .await
     .map_err(from_problem)?;

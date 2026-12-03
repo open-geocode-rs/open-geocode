@@ -381,6 +381,15 @@ fn accuracy(api: Api, common: &Common) -> Option<&'static str> {
     }
 }
 
+fn reverse_args(lon: String, lat: String, layer: Option<&str>, limit: Option<usize>) -> Args {
+    Args::nearest_house(lon, lat).maybe("layer", layer).maybe(
+        "limit",
+        limit
+            .filter(|_| layer.is_some())
+            .map(|limit| limit.to_string()),
+    )
+}
+
 fn point_country(collection: &ReverseCollection) -> Option<&str> {
     collection.features.iter().find_map(|feature| {
         let common = &feature.properties.common;

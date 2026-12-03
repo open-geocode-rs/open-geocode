@@ -180,6 +180,13 @@ impl Args {
         Self::default()
     }
 
+    pub(crate) fn nearest_house(lon: impl Into<String>, lat: impl Into<String>) -> Self {
+        Self::new()
+            .set("lon", lon)
+            .set("lat", lat)
+            .set("radius", radius(NEAREST_HOUSE_RADIUS_M))
+    }
+
     pub(crate) fn set(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.0.push((name, value.into()));
         self
