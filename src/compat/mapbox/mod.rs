@@ -118,12 +118,12 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/search/searchbox/v1/reverse", get(searchbox::reverse))
         .route("/search/searchbox/v1/category/{id}", get(category::search))
         .route("/search/searchbox/v1/list/category", get(category::list))
-        .route("/", any(not_found))
-        .method_not_allowed_fallback(not_found)
-        .fallback(not_found)
+        .route("/", any(|| async { not_found() }))
+        .method_not_allowed_fallback(|| async { not_found() })
+        .fallback(|| async { not_found() })
 }
 
-async fn not_found() -> VendorError {
+fn not_found() -> VendorError {
     error(StatusCode::NOT_FOUND, "Not Found")
 }
 
@@ -150,7 +150,7 @@ impl Api {
         let detail = problem.detail().unwrap_or_default().to_string();
         let vendor = match problem.status() {
             400 | 413 => self.invalid(detail),
-            404 => error(StatusCode::NOT_FOUND, "Not Found"),
+            404 => not_found(),
             501 => error(StatusCode::NOT_IMPLEMENTED, detail),
             503 => error(StatusCode::SERVICE_UNAVAILABLE, detail),
             _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
@@ -179,6 +179,20 @@ impl Params {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.trim())
             .filter(|value| !value.is_empty())
+    }
+
+    fn limit(&self, api: Api, max: usize) -> Result<Option<usize>, VendorError> {
+        self.get("limit")
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|limit| (1..=max).contains(limit))
+                    .ok_or_else(|| {
+                        api.invalid(format!("limit must be a number between 1 and {max}"))
+                    })
+            })
+            .transpose()
     }
 
     fn focus(&self, api: Api) -> Result<Option<String>, VendorError> {

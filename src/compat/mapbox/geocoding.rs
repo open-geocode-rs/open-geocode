@@ -7,7 +7,6 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Query, State, rejection::BytesRejection, rejection::QueryRejection},
-    http::StatusCode,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -15,7 +14,7 @@ use tokio::task;
 
 use super::{
     Api, Context, Coordinates, Found, Geometry, LayerFields, Params, Translated, Types,
-    address_line, admitted, attribution, error,
+    address_line, admitted, attribution, error, not_found,
 };
 use crate::{
     api::{
@@ -341,21 +340,29 @@ impl Feature {
 }
 
 impl Collection {
-    fn forward(
-        collection: &ForwardCollection,
+    fn of<'a>(
+        found: impl Iterator<Item = Found<'a>>,
+        credits: &[crate::api::Attribution],
         types: Option<&Types>,
         naming: Naming,
     ) -> crate::Result<Self> {
         Ok(Self {
             kind: "FeatureCollection",
-            features: collection
-                .features
-                .iter()
-                .filter(|feature| admitted(types, &feature.properties.common))
-                .map(|feature| Feature::of(Found::forward(feature), naming))
+            features: found
+                .filter(|found| admitted(types, found.common))
+                .map(|found| Feature::of(found, naming))
                 .collect::<crate::Result<_>>()?,
-            attribution: attribution(&collection.geocoding.attribution),
+            attribution: attribution(credits),
         })
+    }
+
+    fn forward(
+        collection: &ForwardCollection,
+        types: Option<&Types>,
+        naming: Naming,
+    ) -> crate::Result<Self> {
+        let found = collection.features.iter().map(Found::forward);
+        Self::of(found, &collection.geocoding.attribution, types, naming)
     }
 
     fn reverse(
@@ -363,16 +370,8 @@ impl Collection {
         types: Option<&Types>,
         naming: Naming,
     ) -> crate::Result<Self> {
-        Ok(Self {
-            kind: "FeatureCollection",
-            features: collection
-                .features
-                .iter()
-                .filter(|feature| admitted(types, &feature.properties.common))
-                .map(|feature| Feature::of(Found::reverse(feature), naming))
-                .collect::<crate::Result<_>>()?,
-            attribution: attribution(&collection.geocoding.attribution),
-        })
+        let found = collection.features.iter().map(Found::reverse);
+        Self::of(found, &collection.geocoding.attribution, types, naming)
     }
 }
 
@@ -591,21 +590,6 @@ mod whole_tests {
 const MAX_FORWARD_LIMIT: usize = 10;
 const MAX_REVERSE_LIMIT: usize = 5;
 
-fn limit(params: &Params, max: usize) -> Result<Option<usize>, crate::compat::VendorError> {
-    params
-        .get("limit")
-        .map(|value| {
-            value
-                .parse::<usize>()
-                .ok()
-                .filter(|limit| (1..=max).contains(limit))
-                .ok_or_else(|| {
-                    Api::Geocoding.invalid(format!("limit must be a number between 1 and {max}"))
-                })
-        })
-        .transpose()
-}
-
 const STRUCTURED: [&str; 9] = [
     "address_line1",
     "address_number",
@@ -622,7 +606,7 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
     let types = params.types(Api::Geocoding)?;
     let languages = languages(params)?;
     let lang = (!languages.is_empty()).then(|| languages.join(","));
-    let wanted = limit(params, MAX_FORWARD_LIMIT)?;
+    let wanted = params.limit(Api::Geocoding, MAX_FORWARD_LIMIT)?;
     let (focus, bbox) = (params.focus(Api::Geocoding)?, params.bbox(Api::Geocoding)?);
     let limited = |q: &str, limit: usize| {
         Args::new()
@@ -656,7 +640,7 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
         });
     }
     if !STRUCTURED.iter().any(|name| params.get(name).is_some()) {
-        return Err(error(StatusCode::NOT_FOUND, "Not Found"));
+        return Err(not_found());
     }
     let country = params.get("country");
     let code = country.and_then(country_code);
@@ -723,7 +707,7 @@ fn country_code(value: &str) -> Option<String> {
 
 fn reverse_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
     let types = params.types(Api::Geocoding)?;
-    let limit = limit(params, MAX_REVERSE_LIMIT)?;
+    let limit = params.limit(Api::Geocoding, MAX_REVERSE_LIMIT)?;
     let single = types.as_ref().is_some_and(|types| types.0.len() == 1);
     if limit.is_some_and(|limit| limit > 1) && !single {
         return Err(Api::Geocoding.invalid(
