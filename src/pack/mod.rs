@@ -1282,47 +1282,37 @@ impl Reader {
         let postcode_addresses = PostcodeAddresses::from_bytes(
             &container.section(POSTCODE_ADDRESSES_SECTION, POSTCODE_ADDRESSES_VERSION)?,
         )?;
-        let country_codes = if container.sections().contains_key(COUNTRY_CODES_SECTION) {
-            country_codes_from_bytes(
-                &container.section(COUNTRY_CODES_SECTION, COUNTRY_CODES_VERSION)?,
-            )?
-        } else {
-            HashMap::new()
-        };
-        let subdivision_codes = if container.sections().contains_key(SUBDIVISION_CODES_SECTION) {
-            area_codes_from_bytes(
-                &container.section(SUBDIVISION_CODES_SECTION, SUBDIVISION_CODES_VERSION)?,
-            )?
-        } else {
-            HashMap::new()
-        };
+        let country_codes = container
+            .optional_section(COUNTRY_CODES_SECTION, COUNTRY_CODES_VERSION)?
+            .map(|bytes| country_codes_from_bytes(&bytes))
+            .transpose()?
+            .unwrap_or_default();
         let codes = |section: &str, version: u32| -> Result<HashMap<RecordId, String>> {
-            if container.sections().contains_key(section) {
-                area_codes_from_bytes(&container.section(section, version)?)
-            } else {
-                Ok(HashMap::new())
-            }
+            Ok(container
+                .optional_section(section, version)?
+                .map(|bytes| area_codes_from_bytes(&bytes))
+                .transpose()?
+                .unwrap_or_default())
         };
+        let subdivision_codes = codes(SUBDIVISION_CODES_SECTION, SUBDIVISION_CODES_VERSION)?;
         let plate_codes = codes(PLATE_CODES_SECTION, PLATE_CODES_VERSION)?;
         let census_codes = codes(CENSUS_CODES_SECTION, CENSUS_CODES_VERSION)?;
         let default_languages = codes(DEFAULT_LANGUAGES_SECTION, DEFAULT_LANGUAGES_VERSION)?;
-        let language_names = if container.sections().contains_key(LANGUAGE_NAMES_SECTION) {
-            language_names_from_bytes(
-                &container.section(LANGUAGE_NAMES_SECTION, LANGUAGE_NAMES_VERSION)?,
-            )?
-        } else {
-            HashMap::new()
-        };
-        let extents = if container.sections().contains_key(EXTENTS_SECTION) {
-            Extents::open(container.section(EXTENTS_SECTION, EXTENTS_VERSION)?)?
-        } else {
-            Extents::default()
-        };
-        let timezones = if container.sections().contains_key(TIMEZONES_SECTION) {
-            Timezones::open(container.section(TIMEZONES_SECTION, TIMEZONES_VERSION)?)?
-        } else {
-            Timezones::default()
-        };
+        let language_names = container
+            .optional_section(LANGUAGE_NAMES_SECTION, LANGUAGE_NAMES_VERSION)?
+            .map(|bytes| language_names_from_bytes(&bytes))
+            .transpose()?
+            .unwrap_or_default();
+        let extents = container
+            .optional_section(EXTENTS_SECTION, EXTENTS_VERSION)?
+            .map(Extents::open)
+            .transpose()?
+            .unwrap_or_default();
+        let timezones = container
+            .optional_section(TIMEZONES_SECTION, TIMEZONES_VERSION)?
+            .map(Timezones::open)
+            .transpose()?
+            .unwrap_or_default();
         let tiger_ranges = crate::tiger::Ranges::open(&container)?;
         let points = |section| crate::tiger::Blocks::open(&container, section);
         let tiger_blocks = points(crate::tiger::BLOCKS_SECTION)?;
@@ -1480,14 +1470,12 @@ impl Reader {
     }
 
     pub fn overture_notices(&self) -> Result<Option<String>> {
-        if !self
+        let Some(bytes) = self
             .container
-            .sections()
-            .contains_key(OVERTURE_NOTICES_SECTION)
-        {
+            .optional_section(OVERTURE_NOTICES_SECTION, 1)?
+        else {
             return Ok(None);
-        }
-        let bytes = self.container.section(OVERTURE_NOTICES_SECTION, 1)?;
+        };
         String::from_utf8(bytes.as_slice().to_vec())
             .map(Some)
             .map_err(|_| Error::Decode("Overture notices are not UTF-8"))

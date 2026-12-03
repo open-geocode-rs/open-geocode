@@ -1518,8 +1518,9 @@ impl Reader {
             datasets
         };
         let (datasets, licences): (Vec<_>, Vec<_>) = datasets.into_iter().unzip();
-        let parcels = if container.sections().contains_key(SECTION_PARCEL_DATASETS) {
-            let bytes = container.section(SECTION_PARCEL_DATASETS, PARCEL_DATASETS_VERSION)?;
+        let parcels = if let Some(bytes) =
+            container.optional_section(SECTION_PARCEL_DATASETS, PARCEL_DATASETS_VERSION)?
+        {
             if bytes.len() != datasets.len() || bytes.as_slice().iter().any(|&flag| flag > 1) {
                 return Err(Error::Decode("invalid parcel dataset table"));
             }

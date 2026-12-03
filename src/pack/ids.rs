@@ -261,10 +261,9 @@ impl std::fmt::Debug for Catalogue {
 
 impl Catalogue {
     pub fn open(container: &Container) -> Result<Option<Arc<Self>>> {
-        if !container.sections().contains_key(SECTION) {
+        let Some(bytes) = container.optional_section(SECTION, VERSION)? else {
             return Ok(None);
-        }
-        let bytes = container.section(SECTION, VERSION)?;
+        };
         let truncated = || Error::Decode("the id catalogue is truncated");
         let width = usize::from(*bytes.first().ok_or_else(truncated)?);
         let count = crate::util::codec::read_u64_le(&bytes, 1).ok_or_else(truncated)?;

@@ -168,10 +168,9 @@ impl Ranges {
     }
 
     pub(crate) fn open(container: &Container) -> Result<Self> {
-        if !container.sections().contains_key(SECTION) {
+        let Some(bytes) = container.optional_section(SECTION, VERSION)? else {
             return Ok(Self::default());
-        }
-        let bytes = container.section(SECTION, VERSION)?;
+        };
         let malformed = || Error::Decode("TIGER address ranges are truncated");
         let end = crate::util::codec::read_u64_le(&bytes, 0)
             .and_then(|end| usize::try_from(end).ok())
@@ -312,10 +311,9 @@ pub(crate) struct Blocks {
 
 impl Blocks {
     pub(crate) fn open(container: &Container, section: &str) -> Result<Self> {
-        if !container.sections().contains_key(section) {
+        let Some(bytes) = container.optional_section(section, VERSION)? else {
             return Ok(Self::default());
-        }
-        let bytes = container.section(section, VERSION)?;
+        };
         let end = crate::util::codec::read_u64_le(&bytes, 0)
             .and_then(|end| usize::try_from(end).ok())
             .filter(|&end| {
