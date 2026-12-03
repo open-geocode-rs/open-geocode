@@ -1177,9 +1177,14 @@ impl TextSearcher {
         if !self.places && variants.numbered == Numbered::Yes {
             hits.retain(|hit| {
                 let parts = &hit.matched;
-                !contradicts_country(parts.country, &variants.countries, hit.features.country)
-                    && !(parts.region == Some(PartMatch::Unmatched)
-                        && parts.postcode == Some(PartMatch::Unmatched))
+                let unplaced = parts.region == Some(PartMatch::Unmatched)
+                    && parts.postcode == Some(PartMatch::Unmatched);
+                !(unplaced
+                    || contradicts_country(
+                        parts.country,
+                        &variants.countries,
+                        hit.features.country,
+                    ))
             });
             if hits.is_empty() && filters.layer.is_none() {
                 hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1)?;

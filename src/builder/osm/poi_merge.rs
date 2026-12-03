@@ -135,7 +135,7 @@ pub(super) fn resolve(
                 let mut competing = first;
                 loop {
                     keep_import(competing.into_place().record, true, report, emit)?;
-                    if !offered.as_ref().is_some_and(|row| row.order == key) {
+                    if offered.as_ref().is_none_or(|row| row.order != key) {
                         break;
                     }
                     competing = offered.take().expect("another competing offer");
