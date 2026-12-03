@@ -104,6 +104,8 @@ unnecessary_semicolon = "deny"
 unnested_or_patterns = "deny"
 unreadable_literal = "deny"
 
+needless_raw_strings = "deny"
+
 [dependencies]
 # The binaries and the benchmark and fixture tooling, which report a failure
 # to a person rather than to a caller who matches on it. The geocoding API

@@ -638,7 +638,7 @@ static SUBDIVISION_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"\A(?:{markers})")).expect("valid subdivision markers")
 });
 static FIELD_NAME: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"大?字").expect("valid field name marker"));
+    LazyLock::new(|| Regex::new("大?字").expect("valid field name marker"));
 const MAX_VARIANTS: usize = 8;
 
 pub(super) fn signed_unit(after: &str) -> Option<&str> {

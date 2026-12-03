@@ -2241,9 +2241,9 @@ mod tests {
         for line in [
             r#"  "label": "100 Queen Street West, Toronto","#,
             r#"  "coordinates": ["#,
-            r#"    -79.3839347,"#,
+            "    -79.3839347,",
             r#"  "escaped": "a \"quoted\" word","#,
-            r#"}"#,
+            "}",
         ] {
             assert_eq!(text(&json_line(line)).trim(), line.trim(), "{line}");
         }

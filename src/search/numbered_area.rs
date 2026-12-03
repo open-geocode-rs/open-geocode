@@ -13,7 +13,7 @@ static NUMBERED: LazyLock<Regex> = LazyLock::new(|| {
         .collect::<Vec<_>>()
         .join("|");
     Regex::new(&format!(
-        r"([0-9０-９]{{1,2}}|[〇一二三四五六七八九十]{{1,3}})({markers})"
+        "([0-9０-９]{{1,2}}|[〇一二三四五六七八九十]{{1,3}})({markers})"
     ))
     .unwrap()
 });
