@@ -126,14 +126,7 @@ pub fn benchmark_geocode(options: &GeocodeBenchmarkOptions) -> Result<GeocodeBen
     let mut groups: BTreeMap<String, GroupAccumulator> = BTreeMap::new();
     for case in &fixture.cases {
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: case.query.clone(),
-                limit,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new(case.query.clone(), limit))
             .with_context(|| format!("failed to search for {:?}", case.query))?;
 
         let expected = (case.expect_lat, case.expect_lon);

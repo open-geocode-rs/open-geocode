@@ -998,14 +998,7 @@ mod tests {
 
     fn ask(searcher: &TextSearcher, query: &str) -> Vec<super::TextSearchHit> {
         searcher
-            .search(&TextSearchOptions {
-                query: query.to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new(query, 5))
             .expect("search")
     }
 
@@ -1170,14 +1163,7 @@ mod tests {
         answers("Ca' Baldino", "osm:node:903");
         answers("Cà Baldino, RI", "osm:node:902");
         let one = searcher()
-            .search(&TextSearchOptions {
-                query: "Cà Baldino".to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("Cà Baldino", 1))
             .expect("search");
         assert_eq!(one[0].record.id, "osm:node:902");
     }

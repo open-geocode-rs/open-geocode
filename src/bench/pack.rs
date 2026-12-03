@@ -313,12 +313,8 @@ fn benchmark_search_cases(
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
         let (searcher, layer) = product(searcher, &places, case.layer.as_deref());
         searcher.search(&TextSearchOptions {
-            query: case.query.clone(),
-            limit,
             layer,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
+            ..TextSearchOptions::new(case.query.clone(), limit)
         })
     })
 }
@@ -344,12 +340,8 @@ fn benchmark_autocomplete_cases(
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
         let (searcher, layer) = product(searcher, &places, case.layer.as_deref());
         searcher.autocomplete(&TextAutocompleteOptions {
-            query: case.query.clone(),
-            limit,
             layer,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
+            ..TextAutocompleteOptions::new(case.query.clone(), limit)
         })
     })
 }

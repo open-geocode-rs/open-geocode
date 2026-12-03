@@ -139,6 +139,17 @@ pub struct TextSearchOptions {
 }
 
 impl TextSearchOptions {
+    pub(crate) fn new(query: impl Into<String>, limit: usize) -> Self {
+        Self {
+            query: query.into(),
+            limit,
+            layer: None,
+            countries: Vec::new(),
+            focus: None,
+            bbox: None,
+        }
+    }
+
     fn retry_as(&self, query: String, layer: Layer) -> Self {
         Self {
             query,
@@ -200,6 +211,19 @@ pub struct TextAutocompleteOptions {
     pub countries: Vec<String>,
     pub focus: Option<[f64; 2]>,
     pub bbox: Option<BoundingBox>,
+}
+
+impl TextAutocompleteOptions {
+    pub(crate) fn new(query: impl Into<String>, limit: usize) -> Self {
+        Self {
+            query: query.into(),
+            limit,
+            layer: None,
+            countries: Vec::new(),
+            focus: None,
+            bbox: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1416,12 +1440,11 @@ impl TextSearcher {
         };
         let focus = [point.lon, point.lat];
         let complete = TextAutocompleteOptions {
-            query: words[..end].join(" "),
-            limit: 3,
             layer: Some("address".into()),
             countries: options.countries.clone(),
             focus: Some(focus),
             bbox: options.bbox.or_else(|| Some(bias_bounds(focus))),
+            ..TextAutocompleteOptions::new(words[..end].join(" "), 3)
         };
         for candidate in self.autocomplete_as(&complete, Completion::AddressPrefix)? {
             let Some(street) = candidate.record.address.street.as_deref() else {
@@ -2377,12 +2400,10 @@ impl TextSearcher {
             compact_postcode(&reading.words(Label::Postcode).collect::<Vec<_>>().join(" "));
         let region = dictionary_key(&reading.words(Label::Region).collect::<Vec<_>>().join(" "));
         let found = self.search(&TextSearchOptions {
-            query,
-            limit: 5,
-            layer: None,
             countries: options.countries.clone(),
             focus: options.focus,
             bbox: options.bbox,
+            ..TextSearchOptions::new(query, 5)
         })?;
         let session = Session::new(self.budget);
         for mut hit in found {
@@ -12492,14 +12513,7 @@ mod tests {
     fn equal_scores_prefer_the_closest_label_then_points_then_lower_ids() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "342 Albert Street".to_string(),
-                limit: 3,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("342 Albert Street", 3))
             .expect("search");
         let ids = hits
             .iter()
@@ -12535,14 +12549,7 @@ mod tests {
         writer.finish().expect("finish");
         let search = |searcher: &TextSearcher, query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 5))
                 .expect("search")
         };
 
@@ -12573,14 +12580,7 @@ mod tests {
         assert!(!hits.is_empty());
         assert!(hits.iter().all(|hit| hit.confidence.is_none()));
         let suggestions = searcher
-            .autocomplete(&TextAutocompleteOptions {
-                query: "10 King St".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .autocomplete(&TextAutocompleteOptions::new("10 King St", 5))
             .expect("autocomplete");
         assert!(suggestions.iter().all(|hit| hit.confidence.is_some()));
         assert!(suggestions.iter().all(|hit| hit.features.prefix));
@@ -12609,12 +12609,9 @@ mod tests {
     ) -> Vec<String> {
         searcher
             .search(&TextSearchOptions {
-                query: query.to_string(),
-                limit,
-                layer: None,
-                countries: Vec::new(),
                 focus,
                 bbox,
+                ..TextSearchOptions::new(query, limit)
             })
             .expect("search")
             .into_iter()
@@ -12665,7 +12662,7 @@ mod tests {
         };
 
         assert_eq!(
-            search_near(&searcher, "2 Birch Road", 5, None, None).len(),
+            top_ids(&searcher, "2 Birch Road").len(),
             2,
             "unboxed, both houses 2 answer"
         );
@@ -12680,12 +12677,8 @@ mod tests {
         );
         let suggestions = searcher
             .autocomplete(&TextAutocompleteOptions {
-                query: "2 Birch".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
                 bbox: Some(bbox),
+                ..TextAutocompleteOptions::new("2 Birch", 5)
             })
             .expect("autocomplete");
         assert_eq!(
@@ -13127,12 +13120,8 @@ mod tests {
     fn number_reading_needs_a_single_corroborated_address() {
         let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
         let query = TextSearchOptions {
-            query: "Portside, Quay Street 1番12号".into(),
-            limit: 1,
             layer: Some("address".into()),
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
+            ..TextSearchOptions::new("Portside, Quay Street 1番12号", 1)
         };
         assert_eq!(
             searcher.search(&query).unwrap()[0].record.id,
@@ -13173,14 +13162,7 @@ mod tests {
     fn a_confirmed_retry_replaces_stale_metadata_on_the_leading_hit() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
         let mut hits = searcher
-            .search(&TextSearchOptions {
-                query: "77 Dunmore Avenue".to_owned(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("77 Dunmore Avenue", 1))
             .expect("address search");
         let mut confirmed = hits[0].clone();
         assert_eq!(confirmed.record.id, "osm:node:17");
@@ -13222,12 +13204,8 @@ mod tests {
         ] {
             let hits = searcher
                 .search(&TextSearchOptions {
-                    query: format!("札幌市篠路五条四丁目{number}"),
-                    limit: 1,
                     layer: Some("address".to_owned()),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
+                    ..TextSearchOptions::new(format!("札幌市篠路五条四丁目{number}"), 1)
                 })
                 .expect("lookup");
             assert_eq!(
@@ -13245,12 +13223,8 @@ mod tests {
         let query = "札幌市篠路五条四丁目1-12-8";
         let [middle]: [_; 1] = searcher
             .search(&TextSearchOptions {
-                query: query.to_owned(),
-                limit: 1,
                 layer: Some("address".to_owned()),
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
+                ..TextSearchOptions::new(query, 1)
             })
             .expect("search")
             .try_into()
@@ -13357,14 +13331,7 @@ mod tests {
         let searcher = TextSearcher::open(&*PARCELS).expect("searcher");
         let first = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.into(),
-                    limit: 1,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 1))
                 .expect("search")
                 .first()
                 .map(|hit| hit.record.id.clone())
@@ -13387,14 +13354,7 @@ mod tests {
         );
         let raw = searcher
             .search_at(
-                &TextSearchOptions {
-                    query: "高槻市大蔵司二丁目169-132".into(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                },
+                &TextSearchOptions::new("高槻市大蔵司二丁目169-132", 5),
                 Depth::Query,
             )
             .expect("raw");
@@ -13408,7 +13368,6 @@ mod tests {
         );
         let outside = searcher
             .search(&TextSearchOptions {
-                query: "高槻市大蔵司二丁目169-132".into(),
                 layer: Some("address".into()),
                 bbox: Some(super::BoundingBox {
                     min_lon: -1.0,
@@ -13416,9 +13375,7 @@ mod tests {
                     max_lon: 1.0,
                     max_lat: 1.0,
                 }),
-                limit: 1,
-                countries: Vec::new(),
-                focus: None,
+                ..TextSearchOptions::new("高槻市大蔵司二丁目169-132", 1)
             })
             .expect("search outside the parcel's bounds");
         assert!(outside.is_empty());
@@ -13433,17 +13390,14 @@ mod tests {
         ] {
             let hits = searcher
                 .search(&TextSearchOptions {
-                    query: "高槻市真上町二丁目31-57".into(),
-                    limit: 1,
                     layer: Some("address".into()),
-                    countries: Vec::new(),
-                    focus: None,
                     bbox: Some(BoundingBox {
                         min_lon: longitude - 0.001,
                         max_lon: longitude + 0.001,
                         min_lat: 34.859,
                         max_lat: 34.861,
                     }),
+                    ..TextSearchOptions::new("高槻市真上町二丁目31-57", 1)
                 })
                 .expect("search in box");
             assert_eq!(
@@ -13458,12 +13412,9 @@ mod tests {
     fn a_parcel_uses_its_record_country_when_search_is_scoped() {
         let searcher = TextSearcher::open(&*PARCELS).expect("searcher");
         let query = TextSearchOptions {
-            query: "高槻市富田町三丁目14-23".into(),
-            limit: 1,
             layer: Some("address".into()),
             countries: vec!["JP".to_owned()],
-            focus: None,
-            bbox: None,
+            ..TextSearchOptions::new("高槻市富田町三丁目14-23", 1)
         };
         let hits = searcher.search(&query).expect("search in Japan");
         assert_eq!(
@@ -13563,12 +13514,9 @@ mod tests {
             assert_eq!(statistics.doc_freq(&term).expect("country frequency"), 1);
             let hits = searcher
                 .search(&TextSearchOptions {
-                    query: "8 Pine Road".to_owned(),
-                    limit: 1,
                     layer: Some("address".to_owned()),
                     countries: vec![country.to_owned()],
-                    focus: None,
-                    bbox: None,
+                    ..TextSearchOptions::new("8 Pine Road", 1)
                 })
                 .expect("house search in the requested country");
             assert_eq!(
@@ -13655,14 +13603,7 @@ mod tests {
         let searcher = TextSearcher::open(&*STATED).expect("searcher");
         let first = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.into(),
-                    limit: 1,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 1))
                 .expect("search")
                 .first()
                 .map(|hit| hit.record.name.clone())
@@ -14058,12 +13999,9 @@ mod tests {
         let ids = |countries: &[&str], bbox| {
             searcher
                 .postcode_reading(&TextAutocompleteOptions {
-                    query: "2110".to_string(),
-                    limit: 10,
-                    layer: None,
                     countries: countries.iter().map(ToString::to_string).collect(),
-                    focus: None,
                     bbox,
+                    ..TextAutocompleteOptions::new("2110", 10)
                 })
                 .expect("reading")
                 .into_iter()
@@ -14773,14 +14711,7 @@ mod tests {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
         let top = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 5))
                 .expect("search")[0]
                 .record
                 .id
@@ -14804,14 +14735,7 @@ mod tests {
         let places = searcher.places();
         let layers_of = |searcher: &TextSearcher, query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 5))
                 .expect("search")
                 .into_iter()
                 .map(|hit| (hit.record.id, hit.record.layer))
@@ -14869,12 +14793,8 @@ mod tests {
         );
         let near = searcher
             .search(&TextSearchOptions {
-                query: "Rome".to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
                 focus: Some([-85.16, 34.26]),
-                bbox: None,
+                ..TextSearchOptions::new("Rome", 1)
             })
             .expect("search");
         assert_eq!(
@@ -15117,14 +15037,7 @@ mod tests {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
 
         let error = searcher
-            .search(&TextSearchOptions {
-                query: "(".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("(", 5))
             .expect_err("unparseable query");
         assert!(matches!(error, Error::UnparsableQuery { .. }));
     }
@@ -15134,12 +15047,8 @@ mod tests {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let hits = searcher
             .search(&TextSearchOptions {
-                query: "Dufferin Street".to_string(),
-                limit: 10,
                 layer: Some("street".to_string()),
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
+                ..TextSearchOptions::new("Dufferin Street", 10)
             })
             .expect("search");
 
@@ -15157,12 +15066,8 @@ mod tests {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let hits = searcher
             .search(&TextSearchOptions {
-                query: "V6B".to_string(),
-                limit: 5,
                 layer: Some("postcode".to_string()),
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
+                ..TextSearchOptions::new("V6B", 5)
             })
             .expect("search");
 
@@ -15179,14 +15084,7 @@ mod tests {
     fn autocompletes_prefixes_and_hydrates_records_from_pack() {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let hits = searcher
-            .autocomplete(&TextAutocompleteOptions {
-                query: "kin".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .autocomplete(&TextAutocompleteOptions::new("kin", 5))
             .expect("autocomplete");
 
         assert!(!hits.is_empty());
@@ -15198,12 +15096,8 @@ mod tests {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let hits = searcher
             .autocomplete(&TextAutocompleteOptions {
-                query: "spa".to_string(),
-                limit: 10,
                 layer: Some("street".to_string()),
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
+                ..TextAutocompleteOptions::new("spa", 10)
             })
             .expect("autocomplete");
 
@@ -15220,24 +15114,10 @@ mod tests {
     fn autocompletes_postcode_but_not_standalone_house_number_prefixes() {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let postcode_hits = searcher
-            .autocomplete(&TextAutocompleteOptions {
-                query: "nw16".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .autocomplete(&TextAutocompleteOptions::new("nw16", 5))
             .expect("postcode autocomplete");
         let number_hits = searcher
-            .autocomplete(&TextAutocompleteOptions {
-                query: "221".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .autocomplete(&TextAutocompleteOptions::new("221", 5))
             .expect("number autocomplete");
 
         assert_eq!(postcode_hits.len(), 1);
@@ -15540,22 +15420,11 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
         let suggested = |query: &str| {
-            suggest(
-                &searcher,
-                &places,
-                &TextAutocompleteOptions {
-                    query: query.to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                },
-            )
-            .expect("suggest")
-            .into_iter()
-            .map(|hit| hit.record.id)
-            .collect::<Vec<_>>()
+            suggest(&searcher, &places, &TextAutocompleteOptions::new(query, 5))
+                .expect("suggest")
+                .into_iter()
+                .map(|hit| hit.record.id)
+                .collect::<Vec<_>>()
         };
 
         assert_eq!(suggested("tullys ballard"), ["osm:node:1001"]);
@@ -15576,21 +15445,10 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
         let first = |query: &str| {
-            suggest(
-                &searcher,
-                &places,
-                &TextAutocompleteOptions {
-                    query: query.to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                },
-            )
-            .expect("suggest")
-            .first()
-            .map(|hit| hit.record.id.clone())
+            suggest(&searcher, &places, &TextAutocompleteOptions::new(query, 5))
+                .expect("suggest")
+                .first()
+                .map(|hit| hit.record.id.clone())
         };
 
         assert_eq!(first("kerkstraat 12").as_deref(), Some("osm:node:2001"));
@@ -15642,14 +15500,7 @@ mod tests {
         writer.finish().expect("finish");
         let searcher = TextSearcher::open(&temp_dir).expect("searcher");
         let places = searcher.places();
-        let options = TextAutocompleteOptions {
-            query: "pike place mar".to_string(),
-            limit: 5,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        };
+        let options = TextAutocompleteOptions::new("pike place mar", 5);
 
         assert!(
             places
@@ -15665,12 +15516,8 @@ mod tests {
     fn autocompletes_the_branch_near_the_focus_before_known_far_ones() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let options = TextAutocompleteOptions {
-            query: "greggs".to_string(),
-            limit: 5,
-            layer: None,
-            countries: Vec::new(),
             focus: Some([13.40, 52.52]),
-            bbox: None,
+            ..TextAutocompleteOptions::new("greggs", 5)
         };
 
         let found = suggest(&searcher, &searcher.places(), &options).expect("suggest");
@@ -15682,12 +15529,8 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let first = |focus| {
             let options = TextAutocompleteOptions {
-                query: "alki point".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
                 focus: Some(focus),
-                bbox: None,
+                ..TextAutocompleteOptions::new("alki point", 5)
             };
             suggest(&searcher, &searcher.places(), &options).expect("suggest")[0]
                 .record
@@ -15704,12 +15547,8 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let first = |query: &str| {
             let options = TextAutocompleteOptions {
-                query: query.to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
                 focus: Some([-102.33, 47.61]),
-                bbox: None,
+                ..TextAutocompleteOptions::new(query, 5)
             };
             suggest(&searcher, &searcher.places(), &options).expect("suggest")[0]
                 .record
@@ -15725,12 +15564,8 @@ mod tests {
     fn a_far_town_needs_its_whole_name_typed_to_lead() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let options = TextAutocompleteOptions {
-            query: "amazon".to_string(),
-            limit: 1,
-            layer: None,
-            countries: Vec::new(),
             focus: Some([-107.33, 47.61]),
-            bbox: None,
+            ..TextAutocompleteOptions::new("amazon", 1)
         };
 
         let found = suggest(&searcher, &searcher.places(), &options).expect("suggest");
@@ -15790,14 +15625,7 @@ mod tests {
     fn autocompletes_through_a_typo() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let first = |query: &str| {
-            let options = TextAutocompleteOptions {
-                query: query.to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            };
+            let options = TextAutocompleteOptions::new(query, 5);
             suggest(&searcher, &searcher.places(), &options)
                 .expect("suggest")
                 .first()
@@ -15817,14 +15645,7 @@ mod tests {
     fn a_suggestion_marks_where_its_label_has_what_was_typed() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let first = |query: &str| {
-            let options = TextAutocompleteOptions {
-                query: query.to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            };
+            let options = TextAutocompleteOptions::new(query, 5);
             let hit = suggest(&searcher, &searcher.places(), &options)
                 .expect("suggest")
                 .into_iter()
@@ -15875,12 +15696,8 @@ mod tests {
     fn a_near_typo_leads_a_far_exact_spelling() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let options = |focus| TextAutocompleteOptions {
-            query: "moonbuks".to_string(),
-            limit: 5,
-            layer: None,
-            countries: Vec::new(),
             focus,
-            bbox: None,
+            ..TextAutocompleteOptions::new("moonbuks", 5)
         };
 
         let near = suggest(
@@ -15899,12 +15716,8 @@ mod tests {
     fn a_near_typo_street_outlasts_far_pois() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let options = TextAutocompleteOptions {
-            query: "sunbuks".to_string(),
-            limit: 1,
-            layer: None,
-            countries: Vec::new(),
             focus: Some([-84.0, 40.0]),
-            bbox: None,
+            ..TextAutocompleteOptions::new("sunbuks", 1)
         };
 
         let found = suggest(&searcher, &searcher.places(), &options).expect("suggest");
@@ -15923,14 +15736,7 @@ mod tests {
     fn a_place_mapped_as_a_node_and_a_boundary_answers_the_boundary() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "Exeter".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("Exeter", 5))
             .expect("search");
         let ids = hits
             .iter()
@@ -15943,14 +15749,7 @@ mod tests {
     fn a_poi_mapped_as_a_node_and_a_building_answers_the_node() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher").places();
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "Providence".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("Providence", 5))
             .expect("search");
         let ids = hits
             .iter()
@@ -16038,40 +15837,19 @@ mod tests {
 
         assert!(
             searcher
-                .autocomplete(&TextAutocompleteOptions {
-                    query: " ".to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .autocomplete(&TextAutocompleteOptions::new(" ", 5))
                 .expect("blank autocomplete")
                 .is_empty()
         );
         assert!(
             searcher
-                .autocomplete(&TextAutocompleteOptions {
-                    query: "k".to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .autocomplete(&TextAutocompleteOptions::new("k", 5))
                 .expect("single character autocomplete")
                 .is_empty()
         );
         assert!(
             searcher
-                .autocomplete(&TextAutocompleteOptions {
-                    query: "ki".to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .autocomplete(&TextAutocompleteOptions::new("ki", 5))
                 .expect("two character autocomplete")
                 .is_empty()
         );
@@ -16082,19 +15860,7 @@ mod tests {
     }
 
     fn top_ids_limited(searcher: &TextSearcher, query: &str, limit: usize) -> Vec<String> {
-        searcher
-            .search(&TextSearchOptions {
-                query: query.to_string(),
-                limit,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
-            .expect("search")
-            .into_iter()
-            .map(|hit| hit.record.id)
-            .collect()
+        search_near(searcher, query, limit, None, None)
     }
 
     fn queen_street_line() -> geojson::Geometry {
@@ -16195,14 +15961,7 @@ mod tests {
     fn an_unconfirmed_neighbourhood_cannot_replace_the_stated_municipality() {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
         let ask = |query: &str| {
-            let options = TextSearchOptions {
-                query: query.to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            };
+            let options = TextSearchOptions::new(query, 1);
             searcher.search(&options).expect("search")
         };
         let found = ask("182 Pedro Street, Old Market, Maridale");
@@ -16223,14 +15982,7 @@ mod tests {
         );
 
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "50 Wellesley Street".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("50 Wellesley Street", 5))
             .expect("search");
         assert_eq!(
             hits.len(),
@@ -16486,14 +16238,7 @@ mod tests {
         let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
         let top = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 5))
                 .expect("search")
                 .into_iter()
                 .next()
@@ -16515,12 +16260,8 @@ mod tests {
         );
         let in_france = searcher
             .search(&TextSearchOptions {
-                query: "14 Bayview Ave".to_string(),
-                limit: 5,
-                layer: None,
                 countries: vec!["FR".to_string()],
-                focus: None,
-                bbox: None,
+                ..TextSearchOptions::new("14 Bayview Ave", 5)
             })
             .expect("search");
         assert!(in_france.is_empty(), "{in_france:?}");
@@ -16536,14 +16277,7 @@ mod tests {
 
     #[test]
     fn autocomplete_retries_country_codes_only_for_numbered_addresses() {
-        let options = TextAutocompleteOptions {
-            query: "82 Smith St, Providence, RI 02903, USA".to_string(),
-            limit: 5,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        };
+        let options = TextAutocompleteOptions::new("82 Smith St, Providence, RI 02903, USA", 5);
         let normalized = autocomplete_country_alias(&options).expect("country alias");
         assert_eq!(normalized.query, "82 Smith St, Providence, RI 02903, US");
         assert_eq!(normalized.countries, ["US"]);
@@ -16568,14 +16302,7 @@ mod tests {
     fn autocomplete_recovers_a_house_number_on_its_stated_street_and_locality() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
-        let options = TextAutocompleteOptions {
-            query: "189 Haynes St SW Atlanta".to_string(),
-            limit: 5,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        };
+        let options = TextAutocompleteOptions::new("189 Haynes St SW Atlanta", 5);
         let estimate_id = "derived:estimate:189:osm:node:13011:osm:node:13012";
         for hit in [
             searcher
@@ -16649,12 +16376,8 @@ mod tests {
                 &addresses,
                 &places,
                 &TextAutocompleteOptions {
-                    query: query.to_string(),
-                    limit: 5,
                     layer: layer.map(|layer| layer.as_str().to_string()),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
+                    ..TextAutocompleteOptions::new(query, 5)
                 },
             )
             .expect("suggestions")
@@ -16715,12 +16438,9 @@ mod tests {
                 &searcher,
                 &places,
                 &TextAutocompleteOptions {
-                    query: query.to_string(),
-                    limit: 5,
                     layer: layer.map(|layer| layer.as_str().to_string()),
-                    countries: Vec::new(),
                     focus,
-                    bbox: None,
+                    ..TextAutocompleteOptions::new(query, 5)
                 },
             )
             .expect("suggestions")
@@ -17232,14 +16952,7 @@ mod tests {
         assert_eq!(toronto[0], "osm:node:1304", "the stated unit ranks first");
         assert_eq!(toronto.len(), 2);
         let autocomplete = searcher
-            .autocomplete(&TextAutocompleteOptions {
-                query: "13 spruce".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .autocomplete(&TextAutocompleteOptions::new("13 spruce", 5))
             .expect("autocomplete");
         assert_eq!(
             autocomplete
@@ -17383,14 +17096,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
         let locality = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 1,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 1))
                 .expect("search")
                 .first()
                 .and_then(|hit| hit.matched.locality)
@@ -18829,25 +18535,9 @@ mod tests {
         }
     }
 
-    fn first_ids(searcher: &TextSearcher, query: &str) -> Vec<String> {
-        searcher
-            .search(&TextSearchOptions {
-                query: query.to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
-            .expect("search")
-            .into_iter()
-            .map(|hit| hit.record.id)
-            .collect()
-    }
-
     fn structured_answer(searcher: &TextSearcher, query: &str) -> (Vec<String>, bool) {
         LAST_STRUCTURED.with(|last| last.set(false));
-        let found = first_ids(searcher, query);
+        let found = top_ids_limited(searcher, query, 1);
         (found, LAST_STRUCTURED.with(Cell::get))
     }
 
@@ -18871,15 +18561,18 @@ mod tests {
         ] {
             assert_eq!(
                 structured_answer(&structured, query),
-                (first_ids(&plain, query), true),
+                (top_ids_limited(&plain, query, 1), true),
                 "{query}"
             );
         }
         let query = "64 Hauptstraße Potsdam";
-        assert_eq!(first_ids(&structured, query), first_ids(&plain, query));
+        assert_eq!(
+            top_ids_limited(&structured, query, 1),
+            top_ids_limited(&plain, query, 1)
+        );
         let query = "10 Queen Street Toronto K1P 5G4";
-        let found = first_ids(&structured, query);
-        assert_eq!(found, first_ids(&plain, query));
+        let found = top_ids_limited(&structured, query, 1);
+        assert_eq!(found, top_ids_limited(&plain, query, 1));
     }
 
     #[test]
@@ -18928,7 +18621,7 @@ mod tests {
         let query = "10 James Street Burlington";
         let (found, answered) = structured_answer(&structured, query);
         assert!(!answered);
-        assert_eq!(found, first_ids(&plain, query));
+        assert_eq!(found, top_ids_limited(&plain, query, 1));
     }
 
     fn write_matched(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
@@ -19032,14 +18725,7 @@ mod tests {
         };
         let searched = |query: &str| {
             let hit = searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 5,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&TextSearchOptions::new(query, 5))
                 .expect("search")
                 .into_iter()
                 .next()
@@ -19191,14 +18877,7 @@ mod tests {
             "{towns:?}"
         );
         let split = searcher
-            .search(&TextSearchOptions {
-                query: "West, Franconia".to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("West, Franconia", 5))
             .expect("search")
             .into_iter()
             .map(|hit| (hit.record.id, hit.matched.locality))

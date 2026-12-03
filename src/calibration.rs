@@ -109,14 +109,8 @@ pub fn run(options: &Options) -> Result<Report> {
             queries
                 .iter()
                 .map(|query| {
-                    let (chosen, pool) = searcher.search_pool(&TextSearchOptions {
-                        query: query.clone(),
-                        limit: POOL_LIMIT,
-                        layer: None,
-                        countries: Vec::new(),
-                        focus: None,
-                        bbox: None,
-                    })?;
+                    let (chosen, pool) =
+                        searcher.search_pool(&TextSearchOptions::new(query.clone(), POOL_LIMIT))?;
                     let first = chosen
                         .first()
                         .is_some_and(|hit| is_row(hit, row, options.radius_m));
@@ -299,24 +293,10 @@ fn row_examples(
         }
     };
     for query in queries {
-        take(searcher.search(&TextSearchOptions {
-            query: query.clone(),
-            limit: ANSWERS_PER_QUERY,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        })?);
+        take(searcher.search(&TextSearchOptions::new(query.clone(), ANSWERS_PER_QUERY))?);
     }
     if let Some(prefix) = prefix {
-        take(searcher.autocomplete(&TextAutocompleteOptions {
-            query: prefix.to_string(),
-            limit: ANSWERS_PER_QUERY,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        })?);
+        take(searcher.autocomplete(&TextAutocompleteOptions::new(prefix, ANSWERS_PER_QUERY))?);
     }
     Ok((queries.len() + usize::from(prefix.is_some()), examples))
 }
@@ -546,14 +526,7 @@ mod tests {
         let searcher = TextSearcher::open(dir.join("pack")).expect("searcher");
         assert!(searcher.confidence_model().is_some());
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "4 King Street West".into(),
-                limit: 3,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("4 King Street West", 3))
             .expect("search");
         assert!(hits.iter().all(|hit| {
             hit.confidence
