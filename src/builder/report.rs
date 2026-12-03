@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builder::{osm::LOCALITY_KEYS, plan::BuildPlan},
     extsort::Traffic,
+    labels::osm_record_id,
     parse::lattice::train::Report,
     record::{AddressRecord, LocationPrecision, ObjectType, PlaceLayer, PoiRecord},
     resources::Resources,
@@ -994,7 +995,7 @@ impl BuilderReport {
             layer: "address".to_string(),
             id: address.id(),
             label: address.label(),
-            source_id: source_id(address.source.object_type, address.source.object_id),
+            source_id: osm_record_id(address.source.object_type, address.source.object_id),
             object_type: address.source.object_type,
             object_id: address.source.object_id,
             missing_fields,
@@ -1157,20 +1158,13 @@ impl BuilderReport {
                 note: triage.note.to_string(),
                 object_type,
                 object_id,
-                source_id: source_id(object_type, object_id),
+                source_id: osm_record_id(object_type, object_id),
                 layer_hint: layer_hint.map(str::to_string),
                 writes_rejection_record,
                 tags: all_tags.clone(),
             });
         }
     }
-}
-
-fn source_id(object_type: ObjectType, object_id: i64) -> String {
-    format!(
-        "osm:{}:{object_id}",
-        crate::labels::object_type_name(object_type)
-    )
 }
 
 fn count_option(value: Option<&str>, present: &mut u64, missing: &mut u64) {
