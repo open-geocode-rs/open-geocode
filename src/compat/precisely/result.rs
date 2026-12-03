@@ -457,18 +457,7 @@ impl Feature {
             .street
             .as_deref()
             .unwrap_or_default();
-        let key = |word: &str| {
-            crate::util::fold::search_key(word.trim_end_matches('.')).unwrap_or_default()
-        };
-        let mut words = asked.split_whitespace().collect::<Vec<_>>();
-        while words.len() > 1
-            && words
-                .last()
-                .is_some_and(|word| UNIT_TYPES.contains(&key(word).as_str()))
-        {
-            words.pop();
-        }
-        let asked = words.join(" ");
+        let asked = strip_unit_designator(asked);
         let (asked, held) = (
             StreetParts::of(&asked).unwrap_or_default(),
             StreetParts::of(held).unwrap_or_default(),
@@ -476,7 +465,7 @@ impl Feature {
         let same_kind = |left: Option<&str>, right: Option<&str>| match (left, right) {
             (None, None) => true,
             (Some(left), Some(right)) => {
-                let (left, right) = (key(left), key(right));
+                let (left, right) = (street_word_key(left), street_word_key(right));
                 left == right
                     || other_forms(&left).contains(&right)
                     || other_forms(&right).contains(&left)
@@ -487,7 +476,7 @@ impl Feature {
             parts
                 .prefix
                 .or(parts.suffix)
-                .and_then(|word| direction_of(&key(word)))
+                .and_then(|word| direction_of(&street_word_key(word)))
         };
         let judged = [
             ("streetType", same_kind(asked.kind, held.kind)),
@@ -1462,6 +1451,9 @@ mod tests {
         assert_eq!(judged("n jordan ave"), (Some("EXACT"), Some("NONE")));
         assert_eq!(judged("St Jordan Rd"), (Some("NONE"), Some("EXACT")));
         assert_eq!(judged("North Ave"), (Some("EXACT"), Some("EXACT")));
+        assert_eq!(judged("Jordan Ave Apt."), (Some("EXACT"), Some("EXACT")));
+        assert_eq!(judged("jordan ave bldg unit"), (Some("EXACT"), Some("EXACT")));
+        assert_eq!(judged("jordan ste"), (Some("NONE"), Some("EXACT")));
         let mut botolph = jordan();
         botolph.properties.address.street = Some("SAINT BOTOLPH ST".to_string());
         botolph.properties.address.street_parts = Some(StreetParts {
@@ -1701,6 +1693,22 @@ const UNIT_TYPES: [&str; 18] = [
     "unit",
     "#",
 ];
+
+fn street_word_key(word: &str) -> String {
+    crate::util::fold::search_key(word.trim_end_matches('.')).unwrap_or_default()
+}
+
+fn strip_unit_designator(asked: &str) -> String {
+    let mut words = asked.split_whitespace().collect::<Vec<_>>();
+    while words.len() > 1
+        && words
+            .last()
+            .is_some_and(|word| UNIT_TYPES.contains(&street_word_key(word).as_str()))
+    {
+        words.pop();
+    }
+    words.join(" ")
+}
 
 fn unit_type(unit: &str) -> Option<String> {
     let mut words = unit.split_whitespace();
