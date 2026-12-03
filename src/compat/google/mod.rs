@@ -213,10 +213,11 @@ pub(super) fn respond<T: Serialize>(answer: &T, mask: Option<&FieldMask>) -> Res
 }
 
 pub(super) fn body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, VendorError> {
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return serde_json::from_slice(b"{}")
-            .map_err(|error| invalid(format!("Invalid JSON payload received. {error}")));
-    }
+    let bytes = if bytes.iter().all(u8::is_ascii_whitespace) {
+        b"{}"
+    } else {
+        bytes
+    };
     serde_json::from_slice(bytes)
         .map_err(|error| invalid(format!("Invalid JSON payload received. {error}")))
 }

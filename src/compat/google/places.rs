@@ -15,7 +15,7 @@ use super::{
 use crate::{
     api::{ForwardFeature, LonLat},
     compat::{
-        Args, VendorError, decode_id,
+        Args, VendorError, decode_id, encode_id,
         fieldmask::FieldMask,
         native,
         route::{self, Corridor},
@@ -414,19 +414,23 @@ fn page_size(size: Option<i64>) -> Result<i64, VendorError> {
     }
 }
 
-fn bias_and_restriction(
-    bias: Option<&Area>,
-    restriction: Option<&Area>,
-) -> Result<(Option<String>, Option<String>), VendorError> {
-    if bias.is_some() && restriction.is_some() {
+fn bias_focus(bias: Option<&Area>, restricted: bool) -> Result<Option<String>, VendorError> {
+    if bias.is_some() && restricted {
         return Err(invalid(
             "locationBias and locationRestriction cannot both be set",
         ));
     }
-    let focus = bias
+    Ok(bias
         .map(|bias| bias.focus("locationBias"))
         .transpose()?
-        .flatten();
+        .flatten())
+}
+
+fn bias_and_restriction(
+    bias: Option<&Area>,
+    restriction: Option<&Area>,
+) -> Result<(Option<String>, Option<String>), VendorError> {
+    let focus = bias_focus(bias, restriction.is_some())?;
     let bbox = match restriction {
         Some(Area {
             rectangle: Some(rectangle),
@@ -742,16 +746,10 @@ pub(super) async fn autocomplete(
                     None => kind.primary() == Some(*named) || kind.types().contains(named),
                 })
         };
-        if request.location_bias.is_some() && request.location_restriction.is_some() {
-            return Err(invalid(
-                "locationBias and locationRestriction cannot both be set",
-            ));
-        }
-        let focus = request
-            .location_bias
-            .map(|bias| bias.focus("locationBias"))
-            .transpose()?
-            .flatten();
+        let focus = bias_focus(
+            request.location_bias.as_ref(),
+            request.location_restriction.is_some(),
+        )?;
         let (bbox, circle) = match request.location_restriction {
             None => (None, None),
             Some(area) => restriction(&area)?,
@@ -820,9 +818,7 @@ pub(super) async fn autocomplete(
             .filter(|_| countries.is_empty());
         let suggestions = eligible
             .take(MAX_SUGGESTIONS - usize::from(query.is_some()))
-            .map(|feature| {
-                Suggestion::PlacePrediction(Box::new(prediction(feature, origin, &language)))
-            })
+            .map(|feature| Suggestion::PlacePrediction(Box::new(prediction(feature, origin))))
             .chain(query.map(Suggestion::QueryPrediction))
             .collect();
         Ok(respond(
@@ -881,14 +877,10 @@ fn restriction(area: &Area) -> Result<(Option<String>, Option<Circle>), VendorEr
     }
 }
 
-fn prediction(
-    feature: &ForwardFeature,
-    origin: Option<[f64; 2]>,
-    language: &Language,
-) -> PlacePrediction {
+fn prediction(feature: &ForwardFeature, origin: Option<[f64; 2]>) -> PlacePrediction {
     let properties = &feature.properties;
     let common = &properties.common;
-    let place = Place::of(common, feature.geometry.coordinates, language);
+    let place_id = encode_id(common);
     let [lon, lat] = feature.geometry.coordinates;
     let highlights = properties
         .highlights
@@ -912,8 +904,8 @@ fn prediction(
         distance_meters: origin
             .map(|[from_lon, from_lat]| haversine_m(from_lon, from_lat, lon, lat).round() as u64)
             .filter(|meters| *meters > 0),
-        place: place.name,
-        place_id: place.id,
+        place: format!("places/{place_id}"),
+        place_id,
     }
 }
 

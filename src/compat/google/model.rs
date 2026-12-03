@@ -173,6 +173,15 @@ pub(super) struct LocalizedText {
     pub(super) language_code: Option<String>,
 }
 
+impl LocalizedText {
+    fn named(common: &Common, language: &Language) -> Self {
+        Self {
+            text: common.name.clone(),
+            language_code: language.of(common.record_id, &common.context),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct AddressComponent {
@@ -296,10 +305,7 @@ impl AddressDescriptor {
                 Landmark {
                     name: format!("places/{place_id}"),
                     place_id,
-                    display_name: LocalizedText {
-                        text: found.name.clone(),
-                        language_code: language.of(found.record_id, &found.context),
-                    },
+                    display_name: LocalizedText::named(found, language),
                     types: Kind::of(found).types(),
                     straight_line_distance_meters: crate::util::geo::haversine_m(
                         point[0], point[1], lon, lat,
@@ -349,10 +355,7 @@ impl Place {
         Self {
             name: format!("places/{id}"),
             id,
-            display_name: LocalizedText {
-                text: common.name.clone(),
-                language_code: language.of(common.record_id, &common.context),
-            },
+            display_name: LocalizedText::named(common, language),
             attributions: Vec::new(),
             types: kind.types(),
             primary_type: kind.primary(),
@@ -467,10 +470,7 @@ impl PlaceView {
         Self {
             place: format!("places/{place_id}"),
             place_id,
-            display_name: LocalizedText {
-                text: common.name.clone(),
-                language_code: language.of(common.record_id, &common.context),
-            },
+            display_name: LocalizedText::named(common, language),
             primary_type: kind.primary(),
             types: kind.types(),
             formatted_address,
