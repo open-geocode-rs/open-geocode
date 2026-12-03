@@ -1043,7 +1043,7 @@ impl LatticeTagger {
             }
         }
         let chains = Chains::new(&areas);
-        for span in spans.iter_mut() {
+        for span in &mut spans {
             if let Some(chain) = chains.of(&units, span.start, span.end) {
                 span.features.push(features::chain_feature(chain));
                 if chain.region {

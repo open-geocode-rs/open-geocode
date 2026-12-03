@@ -1826,7 +1826,7 @@ impl<'a> Renderer<'a> {
                 }
             }
             *street = split;
-            for word in street.words.iter_mut() {
+            for word in &mut street.words {
                 if !random.chance(0.7) {
                     continue;
                 }

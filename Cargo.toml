@@ -84,6 +84,7 @@ implicit_saturating_sub = "deny"
 ptr_eq = "deny"
 
 cast_lossless = "deny"
+explicit_iter_loop = "deny"
 flat_map_option = "deny"
 if_not_else = "deny"
 map_unwrap_or = "deny"
