@@ -1,6 +1,16 @@
 # AGENTS.md
 
-Instructions for coding agents working in this repository.
+The rules for every change to this repository, whoever writes it.
+Review checks every section except "Working in this repository", as [`REVIEW.md`](REVIEW.md) sets out.
+
+## Scope
+
+- One problem per pull request.
+  Count underlying problems, not linked issues.
+  A side cleanup or a second fix gets its own pull request.
+- A refactor lands in its own pull request, before the behavior change that needs it.
+- A refactor is a behavior change until shown otherwise.
+  It keeps every error path, default, condition and ordering, and it never edits or deletes an existing assertion.
 
 ## Comments
 
@@ -47,9 +57,7 @@ What a comment used to explain moves into code.
 - `IMPORTANT`, `do not remove` and `do not change` claims become a type, a test or a check.
 - Why a design was chosen over the alternatives tried, with the evidence, goes in [`DECISIONS.md`](DECISIONS.md).
   Change or delete its entry in the same pull request that changes the code.
-- An `#[allow(...)]` or `#[expect(...)]` stays only when its lint is pedantic, style-only or wrong for this code.
 
-Review checks what the lint cannot.
 A doc that stays must still say what the code does after the change.
 
 ## API summaries
@@ -73,3 +81,156 @@ Not:
 ```rust
 /// Geocode many addresses whose parts are already apart in one request.
 ```
+
+## Code shape
+
+- Reuse before writing.
+  Search `src/` and `src/util/` for an existing function, constant, type or test helper, then the standard library and the crates already in `Cargo.lock`.
+- One implementation of each idea.
+  A second copy of a block becomes one helper used at every site.
+  No second path to a result the code already computes, such as another parser, formatter, rounding, unit conversion or error mapping.
+- Merge two pieces only when they mean the same thing.
+  Their error text, NaN ordering, clamping, trimming and edge cases must match.
+- A value is built from an existing constructor, `Default` or struct update syntax when one gives the same thing.
+- Inline a single-use helper unless it hides a genuinely complex rule or has a clear name of its own.
+  A wrapper that only forwards a call or renames it goes.
+- No speculative code.
+  No guard, option, parameter or edge case that nothing needs yet.
+- A rule that keeps growing special-case branches, or a second boolean that must stay in sync with the first, becomes a domain type.
+- Iterators, `?`, `let ... else` and `Option` or `Result` combinators replace hand-written loops and nesting that say the same thing.
+- No clone or allocation that exists only to satisfy the borrow checker, above all in `src/search`, `src/parse` and the `src/pack` readers.
+- Delete code the change makes dead, in the same pull request.
+  No compatibility shim and no old and new path side by side, unless the public API needs one.
+- Names use full words and the terms in [`GLOSSARY.md`](GLOSSARY.md), such as `reading`, `subject`, `stated_area` and `pass`.
+  One name per thing.
+  A name that needs a comment gets renamed.
+- A magic number or code becomes a named constant, derived from what it depends on.
+- A new dependency states why the standard library or an existing dependency is not enough.
+
+## Types
+
+- A tuple or array whose positions mean something becomes a struct with named fields.
+- A `bool` or `Option` parameter whose meaning the call site cannot show becomes an enum or a named method.
+- An invariant is checked when the value is built, so nothing checks it again later.
+- A rule that only a comment or the caller's care enforces becomes a type, so the wrong order does not compile.
+- Text becomes a `String` only where text is needed.
+- Visibility is the narrowest that compiles.
+
+## Errors
+
+- Never swallow an error or report success on a failure.
+  No `let _ =` on a `Result`, no catch-all returning a default and no fallback without a stated reason.
+- The library returns `open_geocode::Error` through `thiserror`.
+  Binaries and tooling use `anyhow`.
+- The real error propagates through a typed error, never a sentinel value.
+- A message names what failed, the value rejected, the cause and the fix.
+- A query, a CLI argument, an HTTP parameter or a Pack file returns an error and never panics.
+  Panics are for broken internal invariants only, through an `expect` that names the invariant.
+
+## Correctness
+
+- Fix the whole class in one pull request.
+  Grep every sibling site, such as the strict, street and lenient passes, forward and reverse, and the build and read side of a Pack section.
+- Empty, zero and missing are three different states.
+- Every added line is live.
+  A new field has a reader, and a new flag is set somewhere.
+- Verify what a helper does by reading it, never from its name.
+- One source of truth.
+  The Pack writer and reader share one definition, and a change to a serialized format bumps its version.
+- Cache keys cover every input that shapes the output.
+- Answers are deterministic.
+  No `HashMap` iteration order reaches a result, and ties break on a stated key.
+
+## Architecture
+
+- Fix at the layer that owns the broken invariant, not where the symptom shows.
+  Explain the mechanism, since "the failure went away" is not a cause.
+- One implementation, in the module that owns the concept.
+  No copies between the build and read sides.
+- Validate untrusted input once, at its boundary.
+  Inside, trust the types, with no second validation.
+- Store state on the object whose lifetime matches it.
+- Use the simplest mechanism the invariants allow.
+  When a heuristic keeps collecting exceptions, redesign it.
+
+## Unsafe and memory
+
+- Every `unsafe` block has a `// SAFETY:` comment that states the invariant making it sound.
+  Prefer a safe API when one exists.
+- Every acquisition has its release at the same site, through a guard (`Drop`), armed before any fallible call.
+- Every allocation has one owner, freed once.
+- Sizes, offsets and counts from a Pack, a PBF or a register are adversarial.
+  Check the total length before reading fields, check again after every re-slice, and widen before multiplying.
+  Use `checked_*` and `try_from`, never a bare `as` on a size.
+  These checks survive release builds, so `debug_assert!` does not count.
+- No slice or pointer outlives its memory.
+  Nothing borrowed from an mmapped Pack, a growable `Vec` or a reused buffer is held past it.
+- Shared counters are atomics.
+  A lock only counts if every accessor takes it.
+
+## Security
+
+- Validate untrusted input before any allocation or side effect, such as HTTP parameters, batch CSV and Pack headers.
+- Clamp user-controlled limits, including negative, NaN and infinite values.
+- A path from user input rejects empty, `.`, `..`, NUL and absolute paths.
+- Security checks fail closed.
+
+## Tests
+
+- A test fails on main and passes with the change.
+  Deleting any load-bearing line of the fix breaks at least one test.
+- Every assertion can fail.
+  Assert exact values, such as the exact record, error variant and message, never "is_ok" or "contains".
+- Cover the variant matrix.
+  That means every entry point the fix touches (`/geocode`, `/places`, `/reverse`, `/autocomplete`, batch, CLI), empty and zero and missing input, and limit boundaries (at the limit passes, one past fails).
+- Add new cases beside existing tests; never change an existing test's input to the new case.
+- Tests are hermetic.
+  They use no network, and they clean up temp files even when an assertion fails.
+  Write them under a `test_support::TempDir`.
+- A test does not repeat a case another test already covers.
+- Never delete, skip or loosen a test without a stated reason.
+  Never route a test around a bug it exposed.
+- A test checks what a caller sees, such as an answer, an error, a Pack section a reader decodes or a CLI exit.
+  Driving a private planner, scorer or encoder with hand-built input is no test of a rule an end-to-end test already covers.
+- Nothing pins internals.
+  No byte counts, run counts, section or schema versions, private constants, table padding or record row ids, unless those bytes are the contract a reader depends on.
+- No test of a derive, a constant, a one-line wrapper or a dependency's own behaviour.
+- No `#[ignore]` probe that only prints.
+  A measurement belongs in the bench tooling, not the test suite.
+- A flaky test is fixed or deleted with a reason, never retried.
+
+## Test corpora
+
+- A test module builds each Pack once, in a `LazyLock`, and every test that only reads it shares it.
+- A test builds its own Pack only when the build is what it tests, such as resume, spill, refusal, cancellation, calibration or changed inputs.
+- A test that changes a Pack, a jobs directory or app state opens its own state over the shared Pack, or copies the Pack directory.
+  It never rebuilds for that.
+- In a shared corpus each test owns its ids, its spot on the map and its names.
+  It asserts on its own records, never on counts over the whole Pack.
+- A fixture holds the fewest records that show the behaviour.
+  A size that is the point, such as a chunk boundary or a memory budget, comes from a test-only constant, not thousands of generated records.
+
+## Test speed
+
+- A test runs in under 1 s in a debug build, and a module's tests in under 10 s.
+  A slower test needs a reason, and the reason is the work it checks, not its setup.
+  A shared corpus counts toward its module, not toward the test that happens to build it first.
+- No sleeps to wait for a state.
+  Wait on the signal itself, and bind servers to port 0.
+- CI runs every test on every system.
+  Floating point maths and file handling differ between systems, so no module counts as the same everywhere.
+
+## Lints
+
+- `cargo fmt` and `cargo clippy --all-targets --all-features` pass.
+- Every lint denies or is off.
+  Nothing warns, because a warning is never fixed.
+- A new lint is picked on its own, never enabled as a whole group.
+- A justified exception is `#[expect(lint, reason = "...")]`, never `#[allow(...)]`.
+
+## Working in this repository
+
+These are for authors only, and review does not check them.
+
+- og uses edition 2024, minimum Rust 1.88, on the stable toolchain.
+- Before you commit, run `cargo fmt`, both Clippy runs, `cargo test --all-features` and the comment lint.

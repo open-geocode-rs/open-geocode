@@ -42,56 +42,15 @@ Give each flag with its value, and state any flag not used as absent, for exampl
 OSM alone is thin on addresses, so leaving the OpenAddresses flag off changes the results drastically.
 Numbers without their flags cannot be compared.
 
-## Rulebook
+## Code rules
 
-1. **One problem per pull request.**
-   Count underlying problems, not linked issues.
-   A side cleanup or a second fix gets its own pull request.
-
-## Rust conventions
-
-og uses edition 2024, minimum Rust 1.88, on the stable toolchain.
-
-1. **Format and lint clean.**
-   `cargo fmt` and `cargo clippy --all-targets --all-features -- -D warnings` pass.
-   The lints in `Cargo.toml` stay on.
-2. **No panics on user input.**
-   A query, a CLI argument, an HTTP parameter or a Pack file returns an error, never `unwrap`, `expect` or `panic!`.
-   Panics are for broken internal invariants only.
-3. **Errors by layer.**
-   The library returns `open_geocode::Error` (`thiserror`).
-   Binaries and tooling use `anyhow`.
-   Never turn an error into a default value.
-4. **Every `unsafe` is justified.**
-   A `// SAFETY:` comment above it states the invariant that makes it sound.
-   Prefer a safe API when one exists.
-5. **External data is adversarial.**
-   Lengths and offsets from a Pack, a PBF or a register are checked before indexing or allocating.
-   Use `checked_*` and `try_from`, never a bare `as` on a size.
-6. **No slice outlives its memory.**
-   A borrow from an mmapped Pack never outlives the mapping.
-7. **Deterministic answers.**
-   No `HashMap` iteration order in results.
-   Ties break on a stated key.
-8. **Comments only where they ship.**
-   `scripts/comment_lint.py` passes.
-   [`AGENTS.md`](AGENTS.md#comments) lists the few that stay.
-9. **Terms from the glossary.**
-   Names in code match [`GLOSSARY.md`](GLOSSARY.md): `reading`, `subject`, `stated_area`, `pass`.
-10. **Delete dead code.**
-    Code the change makes unused goes in the same pull request.
-11. **Reuse before writing.**
-    Search the crate for an existing helper first.
-12. **Dependencies earn their place.**
-    A new crate states why the standard library or an existing dependency is not enough.
+Every change follows the rules in [`AGENTS.md`](AGENTS.md), whoever writes it.
 
 ## Review
 
-Devin Review reviews every pull request when it opens and on each push: bugs and security against [`REVIEW.md`](REVIEW.md), and a contribution check against this file.
-A draft is not reviewed until it is marked ready.
+CodeRabbit reviews every pull request when it opens and on each push, as [`REVIEW.md`](REVIEW.md) sets out.
+Every finding is a review thread, and an open thread blocks the merge until the code is fixed or a reply says why it stays.
 Then a maintainer reviews it.
-
-Only maintainers can start a Devin review by hand with `/devin review`.
 
 ## Licence
 
