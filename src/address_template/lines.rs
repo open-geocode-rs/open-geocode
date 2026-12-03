@@ -203,7 +203,7 @@ fn render(template: &Template, values: &[Option<String>; PARTS]) -> Vec<String> 
             }
             Piece::Field(part) => match value(part) {
                 Some((part, value)) => {
-                    written.set(written.get() | 1 << part as u32);
+                    written.set(written.get() | (1 << part as u32));
                     line.value(value);
                 }
                 None => line.skipped = true,

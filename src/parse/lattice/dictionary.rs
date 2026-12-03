@@ -196,7 +196,7 @@ impl Entry {
             | self
                 .country
                 .map_or(0, |country| u64::from(country.to_u16()) << COUNT_BITS)
-            | u64::from(self.levels) << LEVELS_SHIFT
+            | (u64::from(self.levels) << LEVELS_SHIFT)
     }
 
     fn decode(value: u64) -> Self {
@@ -2090,7 +2090,7 @@ mod tests {
     #[test]
     fn nesting_finds_every_pair_and_no_other() {
         let pairs = (0..300u64)
-            .map(|index| (index / 7) << 32 | (index * 3 + 1))
+            .map(|index| ((index / 7) << 32) | (index * 3 + 1))
             .chain([0, u64::MAX])
             .collect::<Vec<_>>();
         let set = nesting(&pairs);

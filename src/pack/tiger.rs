@@ -95,7 +95,7 @@ impl Range {
             let packed = (fraction * FRACTION_SCALE).round() as u32;
             bytes.extend(&packed.to_le_bytes()[..3]);
         }
-        let flags = u32::from(self.step == 2) << 17 | u32::from(self.side == b'R') << 18;
+        let flags = (u32::from(self.step == 2) << 17) | (u32::from(self.side == b'R') << 18);
         bytes.extend((self.zip.unwrap_or(ZIP_MASK) | flags).to_le_bytes());
         bytes.extend(self.line.to_le_bytes());
     }

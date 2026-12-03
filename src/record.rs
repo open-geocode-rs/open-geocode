@@ -409,7 +409,7 @@ impl Prominence {
     pub const MAX_LANGUAGES: u8 = 127;
 
     pub fn to_byte(self) -> u8 {
-        self.languages.min(Self::MAX_LANGUAGES) << 1 | u8::from(self.linked)
+        (self.languages.min(Self::MAX_LANGUAGES) << 1) | u8::from(self.linked)
     }
 
     pub const fn from_byte(byte: u8, importance: u8) -> Self {
@@ -421,8 +421,8 @@ impl Prominence {
     }
 
     pub fn rank(self) -> u64 {
-        u64::from(self.importance) << 8
-            | u64::from(self.linked) << 7
+        (u64::from(self.importance) << 8)
+            | (u64::from(self.linked) << 7)
             | u64::from(self.languages.min(Self::MAX_LANGUAGES))
     }
 }

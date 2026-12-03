@@ -93,7 +93,7 @@ fn column_of(row: u32, lon: i32) -> u32 {
 
 pub(crate) fn cell(lon: i32, lat: i32) -> u32 {
     let row = row_of(lat);
-    row << 16 | column_of(row, lon)
+    (row << 16) | column_of(row, lon)
 }
 
 pub(crate) fn cell_box(cell: u32) -> [i32; 4] {
@@ -120,7 +120,7 @@ pub(crate) fn ring(cell: u32) -> Vec<u32> {
         let last = ((u64::from(column) + 1) * near_count).div_ceil(count);
         for at in first as i64 - 1..=last as i64 {
             let wrapped = at.rem_euclid(near_count as i64) as u32;
-            ring.push(near << 16 | wrapped);
+            ring.push((near << 16) | wrapped);
         }
     }
     ring.sort_unstable();
@@ -135,7 +135,7 @@ pub(crate) fn box_cells(extent: [i32; 4], limit: usize) -> Option<Vec<u32>> {
             if cells.len() == limit {
                 return None;
             }
-            cells.push(row << 16 | column);
+            cells.push((row << 16) | column);
         }
     }
     Some(cells)
@@ -838,7 +838,7 @@ impl Writers {
                     ));
                 }
                 self.streets
-                    .insert(rest, offset << LENGTH_BITS | ordered.len() as u64)?;
+                    .insert(rest, (offset << LENGTH_BITS) | ordered.len() as u64)?;
                 meta.street_keys += 1;
             }
             PLACE_TAG => {

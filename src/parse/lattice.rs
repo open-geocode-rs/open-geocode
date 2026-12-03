@@ -515,11 +515,11 @@ pub struct LabelSet(u16);
 
 impl LabelSet {
     pub fn with(self, label: Label) -> Self {
-        Self(self.0 | 1 << label as u16)
+        Self(self.0 | (1 << label as u16))
     }
 
     pub fn contains(self, label: Label) -> bool {
-        self.0 & 1 << label as u16 != 0
+        self.0 & (1 << label as u16) != 0
     }
 
     pub fn is_empty(self) -> bool {
@@ -1277,7 +1277,7 @@ impl Phrases {
                     .iter()
                     .enumerate()
                     .filter(|(_, field)| tagger.dictionaries.contains(**field, &key))
-                    .fold(0u8, |kinds, (bit, _)| kinds | 1 << bit);
+                    .fold(0u8, |kinds, (bit, _)| kinds | (1 << bit));
                 if kinds != 0 {
                     phrases.spans.push((start, end, kinds));
                     phrases.ending[end] |= kinds;

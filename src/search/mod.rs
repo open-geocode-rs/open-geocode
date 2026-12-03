@@ -5654,8 +5654,8 @@ impl TextSearcher {
                         structured::box_rows(place.extent).map(|(row, west, east)| {
                             structured.list_range(
                                 list,
-                                row << 16 | west,
-                                row << 16 | east,
+                                (row << 16) | west,
+                                (row << 16) | east,
                                 &|doc| self.doc_cell(doc),
                             )
                         })

@@ -110,7 +110,7 @@ pub struct ContextRef {
 impl ContextRef {
     fn code(context: Option<Self>) -> u64 {
         context.map_or(0, |context| {
-            (u64::from(context.tuple_id) + 1) << 1 | u64::from(context.ambiguous)
+            ((u64::from(context.tuple_id) + 1) << 1) | u64::from(context.ambiguous)
         })
     }
 
@@ -771,7 +771,7 @@ impl Writer {
             _ => None,
         };
         let centroid = precision == Some(LocationPrecision::Centroid);
-        let mut tag = layer_code(record.layer()) | (source_kind as u8) << TAG_SOURCE_SHIFT;
+        let mut tag = layer_code(record.layer()) | ((source_kind as u8) << TAG_SOURCE_SHIFT);
         if centroid {
             tag |= TAG_CENTROID;
         }
@@ -980,7 +980,7 @@ impl Writer {
                 self.run.number = number;
                 delta << NUMBER_SHIFT
             }
-            None => u64::from(self.strings.id(&address.number)?) << NUMBER_SHIFT | NUMBER_TEXT,
+            None => (u64::from(self.strings.id(&address.number)?) << NUMBER_SHIFT) | NUMBER_TEXT,
         };
         let unit = address
             .unit
@@ -1345,7 +1345,7 @@ fn transcode(payload: &[u8], local: &[u32]) -> Result<Vec<u8>> {
         if code & NUMBER_TEXT != 0 {
             let text = global(code >> NUMBER_SHIFT)?;
             palette.push(text);
-            code = u64::from(text) << NUMBER_SHIFT | (code & (NUMBER_TEXT | NUMBER_UNIT));
+            code = (u64::from(text) << NUMBER_SHIFT) | (code & (NUMBER_TEXT | NUMBER_UNIT));
         }
         palette.extend(unit);
         continuations.push((dx, dy, object, code, unit));
@@ -1411,7 +1411,7 @@ fn transcode(payload: &[u8], local: &[u32]) -> Result<Vec<u8>> {
         for (dx, dy, object, code, unit) in &continuations {
             let number = if code & NUMBER_TEXT != 0 {
                 let text = u32::try_from(code >> NUMBER_SHIFT).map_err(|_| corrupt())?;
-                index(text)? << NUMBER_SHIFT | (code & (NUMBER_TEXT | NUMBER_UNIT))
+                (index(text)? << NUMBER_SHIFT) | (code & (NUMBER_TEXT | NUMBER_UNIT))
             } else {
                 *code
             };
@@ -2229,7 +2229,7 @@ impl Reader {
 
     fn entry(&self, id: RecordId, numbers: bool) -> Result<Entry<'_>> {
         let (block, slot) = self.locate(id)?;
-        let disputed = block.disputed & 1 << slot != 0;
+        let disputed = block.disputed & (1 << slot) != 0;
         if !block.is_continued(slot) {
             let (mut header, fields) = block.plain_header(slot)?;
             header.disputed = disputed;
@@ -2276,7 +2276,7 @@ impl Reader {
                 lat_e7: point.1,
                 context: anchor_header.context,
                 disputed,
-                centroid: block.centroids & 1 << slot != 0,
+                centroid: block.centroids & (1 << slot) != 0,
                 line: false,
                 source_kind: match anchor_header.dataset {
                     Some(_) => SourceKind::Other,
@@ -2846,7 +2846,7 @@ struct Block<'a> {
 
 impl<'a> Block<'a> {
     fn is_continued(&self, slot: usize) -> bool {
-        slot < self.count && self.continued & 1 << slot != 0
+        slot < self.count && self.continued & (1 << slot) != 0
     }
 
     fn start(&self, rank: usize) -> Result<usize> {
@@ -3129,7 +3129,7 @@ pub(crate) fn put_aliases(
             .ok()
             .filter(|number| number >> (u64::BITS - ALIAS_KIND_BITS) == 0)
             .ok_or_else(|| Error::Inconsistent(format!("alias {object_id} is out of range")))?;
-        put_u64(out, number << ALIAS_KIND_BITS | kind);
+        put_u64(out, (number << ALIAS_KIND_BITS) | kind);
     }
     for id in gers {
         put_u64(out, GERS_ALIAS);

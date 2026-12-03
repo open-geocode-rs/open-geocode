@@ -700,7 +700,9 @@ fn encode_compact_point(out: &mut Vec<u8>, point: [f64; 2]) {
         .find(|(_, decoded)| decoded.to_bits() == degrees.to_bits())
         .map(|(kind, _)| (kind, steps))
     });
-    out.push(compact[0].map_or(0, |(kind, _)| kind) | compact[1].map_or(0, |(kind, _)| kind) << 2);
+    out.push(
+        compact[0].map_or(0, |(kind, _)| kind) | (compact[1].map_or(0, |(kind, _)| kind) << 2),
+    );
     for (degrees, compact) in point.into_iter().zip(compact) {
         match compact {
             Some((_, steps)) => put_i64(out, steps),
@@ -1002,7 +1004,7 @@ impl PendingRecord {
             put_u64(out, placed.at);
             put_u64(
                 out,
-                placed.lent.map_or(0, |at| at + 1) << 1 | u64::from(placed.disputed),
+                (placed.lent.map_or(0, |at| at + 1) << 1) | u64::from(placed.disputed),
             );
             return;
         }

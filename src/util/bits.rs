@@ -184,7 +184,7 @@ pub(crate) fn get_rice(input: &mut BitReader<'_>, k: u32) -> Result<u64> {
     let used = quotient + 1 + k;
     if quotient < RICE_QUOTIENT_CAP && used <= available {
         input.bit += used as usize;
-        return Ok(u64::from(quotient) << k | low_bits(window >> (quotient + 1), k));
+        return Ok((u64::from(quotient) << k) | low_bits(window >> (quotient + 1), k));
     }
     let quotient = input.ones(RICE_QUOTIENT_CAP)?;
     if quotient < RICE_QUOTIENT_CAP {
@@ -335,7 +335,7 @@ impl Code {
                 let used = quotient + 1 + k;
                 (quotient < RICE_QUOTIENT_CAP && used <= available).then(|| {
                     let low = low_bits(window >> (quotient + 1), k);
-                    (u64::from(quotient) << k | low, used)
+                    ((u64::from(quotient) << k) | low, used)
                 })
             }
             Self::Packed(packed_width) => {
