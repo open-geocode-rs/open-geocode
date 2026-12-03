@@ -67,9 +67,7 @@ fn write_toronto(writer: &mut Writer) {
                 ),
                 (!within.is_empty()).then(|| RecordContext {
                     admin_context: AdminContextTuple::from_tiers(within.iter().copied()),
-                    flags: 0,
-                    zone: None,
-                    enclosing: Vec::new(),
+                    ..Default::default()
                 }),
             )
             .expect("place")
@@ -128,9 +126,7 @@ fn write_toronto(writer: &mut Writer) {
             (PlaceLayer::Locality, locality),
             (PlaceLayer::Neighbourhood, neighbourhood),
         ]),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..Default::default()
     });
     writer
         .write(

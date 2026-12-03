@@ -1204,9 +1204,7 @@ mod tests {
                 (PlaceLayer::District, county),
                 (PlaceLayer::Locality, town),
             ]),
-            flags: 0,
-            zone: None,
-            enclosing: Vec::new(),
+            ..Default::default()
         });
         let house = AddressRecord {
             building: Some(crate::record::Building {
@@ -1268,9 +1266,7 @@ mod tests {
                 PlaceLayer::District,
                 paris,
             )]),
-            flags: 0,
-            zone: None,
-            enclosing: Vec::new(),
+            ..Default::default()
         });
         writer.write(&rivoli.into(), in_paris).expect("paris house");
         writer.write(&front.into(), context).expect("front door");
@@ -1307,9 +1303,7 @@ mod tests {
                 admin_context: crate::context::AdminContextTuple::from_tiers(
                     within.iter().copied(),
                 ),
-                flags: 0,
-                zone: None,
-                enclosing: Vec::new(),
+                ..Default::default()
             });
             writer.write(&record, context).expect("area")
         };

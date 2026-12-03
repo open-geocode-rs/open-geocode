@@ -2847,7 +2847,7 @@ pub(crate) mod router_tests {
         let within = |tiers: &[(PlaceLayer, u64)]| {
             Some(RecordContext {
                 admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                ..RecordContext::default()
+                ..Default::default()
             })
         };
         let mut codes = std::collections::HashMap::new();
@@ -2972,7 +2972,7 @@ pub(crate) mod router_tests {
         let within = |tiers: &[(PlaceLayer, u64)]| {
             Some(RecordContext {
                 admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                ..RecordContext::default()
+                ..Default::default()
             })
         };
         let mut codes = std::collections::HashMap::new();
@@ -3202,9 +3202,7 @@ pub(crate) mod router_tests {
                         (PlaceLayer::Region, region),
                         (PlaceLayer::Locality, town),
                     ]),
-                    flags: 0,
-                    zone: None,
-                    enclosing: Vec::new(),
+                    ..Default::default()
                 }),
             )
             .expect("a house in the town");
@@ -3213,7 +3211,7 @@ pub(crate) mod router_tests {
                 &house(302, "Cedar Street", -79.1),
                 Some(RecordContext {
                     zone: Some(2),
-                    ..RecordContext::default()
+                    ..Default::default()
                 }),
             )
             .expect("a house zoned by its point");
@@ -3740,9 +3738,7 @@ pub(crate) mod router_tests {
         let within = |tiers: &[(PlaceLayer, crate::pack::RecordId)]| {
             Some(RecordContext {
                 admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                flags: 0,
-                zone: None,
-                enclosing: Vec::new(),
+                ..Default::default()
             })
         };
         let house = |id: i64,
@@ -3983,9 +3979,7 @@ pub(crate) mod router_tests {
     ) -> Option<crate::context::RecordContext> {
         Some(crate::context::RecordContext {
             admin_context: crate::context::AdminContextTuple::from_tiers(tiers.iter().copied()),
-            flags: 0,
-            zone: None,
-            enclosing: Vec::new(),
+            ..Default::default()
         })
     }
 

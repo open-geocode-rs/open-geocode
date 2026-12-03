@@ -108,9 +108,7 @@ fn write_pack(dir: &Path) {
             (PlaceLayer::SubLocality, sublocality),
             (PlaceLayer::Neighbourhood, neighbourhood),
         ]),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..Default::default()
     });
     let address = AddressComponents {
         block_number_len: None,

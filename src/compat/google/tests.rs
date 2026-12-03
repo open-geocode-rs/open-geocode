@@ -121,9 +121,7 @@ fn write_pack(dir: &Path) {
     );
     let context = Some(RecordContext {
         admin_context: AdminContextTuple::from_tiers(tiers),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..Default::default()
     });
     let address = AddressComponents {
         block_number_len: None,
@@ -2013,9 +2011,7 @@ fn write_us_pack(pack: &Path) {
     writer.set_subdivision_codes([(tiers[1].1, "US-CA".to_string())].into_iter().collect());
     let context = Some(RecordContext {
         admin_context: AdminContextTuple::from_tiers(tiers),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..Default::default()
     });
     let address = AddressComponents {
         block_number_len: None,
