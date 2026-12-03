@@ -365,6 +365,29 @@ struct Contexts {
     region_groups: HashMap<RecordId, Vec<RecordId>>,
 }
 
+fn town_points_by_own_name(
+    points: &[(RecordId, PlaceRecord, [f64; 2])],
+    index: &BoundaryIndex,
+    area_names: &HashMap<RecordId, Vec<String>>,
+) -> Vec<Option<RecordId>> {
+    points
+        .par_iter()
+        .map(|(_, place, [lon, lat])| {
+            let names = std::iter::once(&place.name)
+                .chain(&place.alt_names)
+                .filter_map(|name| dictionary_key(name))
+                .collect::<HashSet<_>>();
+            index.smallest_area_at(*lon, *lat, |area| {
+                area_names
+                    .get(&area)
+                    .and_then(|names| names.first())
+                    .and_then(|name| dictionary_key(name))
+                    .is_some_and(|name| names.contains(&name))
+            })
+        })
+        .collect()
+}
+
 enum TownReach {
     Votes(Vec<SpoolFile<NamedPoint>>),
     Measured(HashMap<RecordId, u32>),
@@ -401,22 +424,7 @@ impl Contexts {
                 points.push((record_id as RecordId, place.clone(), point));
             }
         }
-        let holders = points
-            .par_iter()
-            .map(|(_, place, [lon, lat])| {
-                let names = std::iter::once(&place.name)
-                    .chain(&place.alt_names)
-                    .filter_map(|name| dictionary_key(name))
-                    .collect::<HashSet<_>>();
-                index.smallest_area_at(*lon, *lat, |area| {
-                    area_names
-                        .get(&area)
-                        .and_then(|names| names.first())
-                        .and_then(|name| dictionary_key(name))
-                        .is_some_and(|name| names.contains(&name))
-                })
-            })
-            .collect::<Vec<_>>();
+        let holders = town_points_by_own_name(&points, &index, &area_names);
         let held = holders.iter().flatten().copied().collect::<HashSet<_>>();
         let mut towns_in = points
             .par_iter()
