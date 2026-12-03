@@ -375,6 +375,12 @@ struct Contexts {
     region_groups: HashMap<RecordId, Vec<RecordId>>,
 }
 
+fn dictionary_keys(place: &PlaceRecord) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(&place.name)
+        .chain(&place.alt_names)
+        .filter_map(|name| dictionary_key(name))
+}
+
 fn town_points_by_own_name(
     points: &[(RecordId, PlaceRecord, [f64; 2])],
     index: &BoundaryIndex,
@@ -383,10 +389,7 @@ fn town_points_by_own_name(
     points
         .par_iter()
         .map(|(_, place, [lon, lat])| {
-            let names = std::iter::once(&place.name)
-                .chain(&place.alt_names)
-                .filter_map(|name| dictionary_key(name))
-                .collect::<HashSet<_>>();
+            let names = dictionary_keys(place).collect::<HashSet<_>>();
             index.smallest_area_at(*lon, *lat, |area| {
                 area_names
                     .get(&area)
@@ -500,12 +503,7 @@ impl Contexts {
                     named.extend(settlement.map(|settlement| (holder, settlement)));
                 }
                 (None, Some(settlement)) => {
-                    dot_names.push(
-                        std::iter::once(&place.name)
-                            .chain(&place.alt_names)
-                            .filter_map(|name| dictionary_key(name))
-                            .collect::<Vec<_>>(),
-                    );
+                    dot_names.push(dictionary_keys(&place).collect::<Vec<_>>());
                     dots.push(TownDot::new(record_id, point, place.name, settlement));
                 }
                 (None, None) => {}
@@ -1498,15 +1496,11 @@ impl<'a> Run<'a> {
             .boundaries
             .take()
             .ok_or_else(|| missing("the boundaries"))?;
-        let context_records = self
-            .build
-            .context_records
-            .take()
-            .ok_or_else(|| missing("the context records"))?;
-        self.sorted.insert(
-            "context_records".to_string(),
-            sorter_report(&context_records),
-        );
+        let context_records = take_sorted(
+            &mut self.build.context_records,
+            &mut self.sorted,
+            "context_records",
+        )?;
         let mut ordered = Spool::<PendingRecord>::create(&self.scratch, "context-ordered")?;
         let mut boundary_ids = vec![0; boundaries.len()];
         let mut country_ids = HashMap::new();
@@ -1562,13 +1556,7 @@ impl<'a> Run<'a> {
             .contexts
             .as_ref()
             .ok_or_else(|| missing("the contexts"))?;
-        let streets = self
-            .build
-            .streets
-            .take()
-            .ok_or_else(|| missing("the streets"))?;
-        self.sorted
-            .insert("streets".to_string(), sorter_report(&streets));
+        let streets = take_sorted(&mut self.build.streets, &mut self.sorted, "streets")?;
         let records = open(&mut self.build.records, "records")?;
         self.build.report.accepted.streets = join_streets(
             streets,
@@ -1655,13 +1643,7 @@ impl<'a> Run<'a> {
 
     fn resolve_places(&mut self) -> Result<()> {
         let phase = Instant::now();
-        let places = self
-            .build
-            .places
-            .take()
-            .ok_or_else(|| missing("the places"))?;
-        self.sorted
-            .insert("places".to_string(), sorter_report(&places));
+        let places = take_sorted(&mut self.build.places, &mut self.sorted, "places")?;
         let records = open(&mut self.build.records, "records")?;
         let mut overture = self.build.report.overture.take();
         let report = &mut self.build.report;
@@ -1707,13 +1689,7 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let phase = Instant::now();
-        let addresses = self
-            .build
-            .addresses
-            .take()
-            .ok_or_else(|| missing("the addresses"))?;
-        self.sorted
-            .insert("addresses".to_string(), sorter_report(&addresses));
+        let addresses = take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
         let parcel_sources: HashSet<_> = self
             .imports
             .iter()
@@ -1775,13 +1751,8 @@ impl<'a> Run<'a> {
         let seq = &mut self.build.seq;
         let (postcodes, book, lent) = match self.address_book.take() {
             None => {
-                let addresses = self
-                    .build
-                    .addresses
-                    .take()
-                    .ok_or_else(|| missing("the addresses"))?;
-                self.sorted
-                    .insert("addresses".to_string(), sorter_report(&addresses));
+                let addresses =
+                    take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
                 let mut runs = AddressRuns::new(
                     records,
                     seq,
@@ -1947,14 +1918,8 @@ impl<'a> Run<'a> {
             .map(|point| point.map(|NamedPoint { name, point }| (name, point)))
             .collect::<Result<Vec<_>>>()?;
         writer.set_postcode_areas(PostcodeAreas::new(points));
-        let records = self
-            .build
-            .records
-            .take()
-            .ok_or_else(|| missing("the records"))?;
-        let record_stats = sorter_report(&records);
-        self.sorted
-            .insert("records".to_string(), record_stats.clone());
+        let records = take_sorted(&mut self.build.records, &mut self.sorted, "records")?;
+        let items = records.stats().items;
         let books = self
             .books
             .take()
@@ -1963,7 +1928,7 @@ impl<'a> Run<'a> {
             &mut writer,
             &mut sample,
             records.finish()?,
-            record_stats.items,
+            items,
             &index,
             Some(&books),
             qrank.as_ref(),
@@ -2242,17 +2207,21 @@ impl<'a> Run<'a> {
         )?;
         if let Some(weights) = weights {
             let bytes = weights.to_bytes();
-            sealed.add_section(WEIGHTS_SECTION, WEIGHTS_VERSION, &bytes)?;
-            stats.bytes = sealed.bytes();
-            stats
-                .sections
-                .insert(WEIGHTS_SECTION.to_string(), bytes.len() as u64);
+            add_section(
+                &mut sealed,
+                &mut stats,
+                WEIGHTS_SECTION,
+                WEIGHTS_VERSION,
+                &bytes,
+            )?;
             let typed = training.typed_queries.to_bytes();
-            sealed.add_section(TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION, &typed)?;
-            stats.bytes = sealed.bytes();
-            stats
-                .sections
-                .insert(TYPED_QUERIES_SECTION.to_string(), typed.len() as u64);
+            add_section(
+                &mut sealed,
+                &mut stats,
+                TYPED_QUERIES_SECTION,
+                TYPED_QUERIES_VERSION,
+                &typed,
+            )?;
         }
         let scratch = Arc::clone(&self.scratch);
         self.sample_saved = None;
@@ -2271,10 +2240,13 @@ impl<'a> Run<'a> {
             .as_ref()
             .is_some_and(|report| report.kept + report.duplicates > 0)
         {
-            let notices = crate::licences::OVERTURE_NOTICES.as_bytes();
-            let section = crate::pack::OVERTURE_NOTICES_SECTION;
-            sealed.add_section(section, 1, notices)?;
-            stats.sections.insert(section.into(), notices.len() as u64);
+            add_section(
+                &mut sealed,
+                &mut stats,
+                crate::pack::OVERTURE_NOTICES_SECTION,
+                1,
+                crate::licences::OVERTURE_NOTICES.as_bytes(),
+            )?;
         }
         if self.options.tiger {
             let counties = tiger::counties_for_pack(&sealed.path(), &self.options.pack)?;
@@ -2401,6 +2373,30 @@ fn sorter_report<T: Spill + Ord + Send + Sync + 'static>(
         items: stats.items,
         runs: stats.runs,
     }
+}
+
+fn add_section(
+    sealed: &mut SealedPack,
+    stats: &mut BuildStats,
+    name: &str,
+    version: u32,
+    bytes: &[u8],
+) -> Result<()> {
+    sealed.add_section(name, version, bytes)?;
+    stats.sections.insert(name.to_string(), bytes.len() as u64);
+    Ok(())
+}
+
+fn take_sorted<T: Spill + Ord + Send + Sync + 'static>(
+    sorter: &mut Option<ExternalSorter<T>>,
+    sorted: &mut BTreeMap<String, SorterReport>,
+    name: &str,
+) -> Result<ExternalSorter<T>> {
+    let sorter = sorter
+        .take()
+        .ok_or_else(|| missing(&format!("the {}", name.replace('_', " "))))?;
+    sorted.insert(name.to_string(), sorter_report(&sorter));
+    Ok(sorter)
 }
 
 fn open<'s, T>(
