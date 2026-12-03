@@ -46,6 +46,28 @@ impl Weekday {
 
 pub(crate) const DAY_MINUTES: u16 = 24 * 60;
 
+pub(crate) struct Clock {
+    pub(crate) sunday_number: u8,
+    pub(crate) hour: u8,
+    pub(crate) minute: u8,
+}
+
+impl Clock {
+    pub(crate) fn at(day: Weekday, minutes: u16) -> Self {
+        let day = if minutes >= DAY_MINUTES {
+            day.next()
+        } else {
+            day
+        };
+        let minutes = minutes % DAY_MINUTES;
+        Self {
+            sunday_number: day.sunday_number(),
+            hour: u8::try_from(minutes / 60).unwrap_or_default(),
+            minute: u8::try_from(minutes % 60).unwrap_or_default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Span {
     open: u16,
