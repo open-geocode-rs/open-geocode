@@ -151,9 +151,15 @@ impl Drop for HostGuard {
     }
 }
 
+impl HostGuard {
+    fn arm() -> HostGuard {
+        CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).pinned = true;
+        HostGuard(())
+    }
+}
+
 pub fn pin() -> Result<HostGuard> {
-    CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).pinned = true;
-    let guard = HostGuard(());
+    let guard = HostGuard::arm();
     for unit in PINNED_UNITS {
         sudo(&[
             "systemctl",
