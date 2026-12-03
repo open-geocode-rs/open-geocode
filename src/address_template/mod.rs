@@ -92,6 +92,8 @@ pub(crate) fn write<'a, F>(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     fn written(template: &str, with: &[&str]) -> String {
@@ -102,7 +104,9 @@ mod tests {
             &|field| with.contains(&field.as_str()),
             &mut |piece| match piece {
                 Piece::Text(literal) => text.push_str(literal),
-                Piece::Field(field) => text.push_str(&format!("<{field}>")),
+                Piece::Field(field) => {
+                    let _ = write!(text, "<{field}>");
+                }
                 Piece::Unfilled => text.push('?'),
             },
         );

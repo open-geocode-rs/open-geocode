@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt::Write as _};
 
 use open_geocode::{
     builder::BuildPlan,
@@ -449,7 +449,7 @@ fn pack_detail(pack: &PackInfo, update: Option<i64>, now: i64) -> Vec<Line<'stat
         format::date(pack.built_at)
     );
     if let Some(secs) = pack.build_secs {
-        built.push_str(&format!(" · in {}", format::duration(secs)));
+        let _ = write!(built, " · in {}", format::duration(secs));
     }
     let mut lines = vec![
         Line::from(bold(pack.name.clone())),
@@ -1193,11 +1193,12 @@ fn build(frame: &mut Frame, area: Rect, app: &App) {
     if let (Some(estimate), Some(started)) = (app.estimate(), build_started) {
         let left = estimate.secs - started.elapsed().as_secs_f64();
         if left > 0.0 {
-            status.push_str(&format!(
+            let _ = write!(
+                status,
                 "  ·  {} left by your {} build",
                 format::about(left),
                 region_name(&estimate.from.region)
-            ));
+            );
         }
     }
     let mut lines = vec![

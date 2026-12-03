@@ -3584,6 +3584,8 @@ impl Audit {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use crate::{
         builder::progress::StageUnit,
         pack::{PointPrecision, Reader},
@@ -4239,7 +4241,7 @@ mod tests {
                     for (rows, point) in runs {
                         for _ in 0..rows {
                             number += 1;
-                            text.push_str(&format!("{point},{number},{name} Street\n"));
+                            let _ = writeln!(text, "{point},{number},{name} Street");
                         }
                     }
                     files.push(file(&format!("ca/on/{name}"), Some("CA-ON"), text));

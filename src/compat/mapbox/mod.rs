@@ -5,6 +5,8 @@ mod searchbox;
 #[cfg(test)]
 mod tests;
 
+use std::fmt::Write as _;
+
 use axum::{
     Router,
     extract::{Query, rejection::QueryRejection},
@@ -432,7 +434,7 @@ fn attribution(credits: &[Attribution]) -> String {
                 line.push_str(licence);
             }
             if let Some(url) = &credit.url {
-                line.push_str(&format!(" ({url})"));
+                let _ = write!(line, " ({url})");
             }
             line
         })

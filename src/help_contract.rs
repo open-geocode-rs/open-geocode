@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use clap::Command;
 
 use crate::test_support::assert_committed;
@@ -18,7 +20,7 @@ fn pages(command: &mut Command, path: &mut Vec<String>, text: &mut String) {
         .render_long_help()
         .to_string();
     page.truncate(page.trim_end().len());
-    text.push_str(&format!("$ {} --help\n{page}\n\n", path.join(" ")));
+    let _ = write!(text, "$ {} --help\n{page}\n\n", path.join(" "));
     for sub in command
         .get_subcommands_mut()
         .filter(|sub| !sub.is_hide_set())

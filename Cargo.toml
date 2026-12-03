@@ -116,6 +116,7 @@ unreadable_literal = "deny"
 unused_self = "deny"
 used_underscore_binding = "deny"
 
+format_push_string = "deny"
 mixed_read_write_in_expression = "deny"
 needless_raw_strings = "deny"
 panic = "deny"
