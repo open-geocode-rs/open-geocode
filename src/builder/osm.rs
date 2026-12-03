@@ -2434,7 +2434,7 @@ fn place_point(pending: &PendingRecord) -> Option<(PlaceLayer, &PlaceRecord)> {
             Record::Place(layer, place) => Some((*layer, place)),
             _ => None,
         },
-        _ => None,
+        Body::Address(_) => None,
     }
 }
 

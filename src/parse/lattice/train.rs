@@ -1436,7 +1436,7 @@ fn writes_slot(nodes: &[Node], slot: Slot) -> bool {
     nodes.iter().any(|node| match node {
         Node::Field(written) => *written == Some(slot),
         Node::First(alternatives) => alternatives.iter().any(|nodes| writes_slot(nodes, slot)),
-        _ => false,
+        Node::Text(_) => false,
     })
 }
 
