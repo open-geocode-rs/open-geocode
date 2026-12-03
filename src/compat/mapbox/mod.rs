@@ -31,54 +31,77 @@ async fn autocomplete_with_interpolation(
     args: Args,
     types: Option<&Types>,
 ) -> Result<ForwardCollection, Problem> {
-    let layer = types.and_then(Types::og_layer);
-    if layer != Some("address") {
-        return native::autocomplete(state, args.maybe("layer", layer)).await;
-    }
-    let found = native::autocomplete(state, args.clone().set("layer", "address")).await?;
-    if found.features.is_empty() {
-        return native::autocomplete(state, args.set("layer", "interpolation")).await;
-    }
-    Ok(found)
+    address_then_interpolation(
+        |args| native::autocomplete(state, args),
+        args,
+        types,
+        |found| !found.features.is_empty(),
+        |_, ranges| ranges,
+    )
+    .await
 }
 
-async fn forward_geocode(
+async fn geocode_with_interpolation(
     state: &AppState,
     args: Args,
     types: Option<&Types>,
 ) -> Result<ForwardCollection, Problem> {
+    address_then_interpolation(
+        |args| native::geocode(state, args),
+        args,
+        types,
+        |found| found.features.first().is_some_and(matches_address),
+        |found, mut ranges| {
+            ranges.features.retain(matches_address);
+            if ranges.features.is_empty() {
+                found
+            } else {
+                ranges
+            }
+        },
+    )
+    .await
+}
+
+async fn address_then_interpolation<Answer>(
+    run: impl Fn(Args) -> Answer,
+    args: Args,
+    types: Option<&Types>,
+    address_suffices: impl FnOnce(&ForwardCollection) -> bool,
+    settle: impl FnOnce(ForwardCollection, ForwardCollection) -> ForwardCollection,
+) -> Result<ForwardCollection, Problem>
+where
+    Answer: Future<Output = Result<ForwardCollection, Problem>>,
+{
     let layer = types.and_then(Types::og_layer);
     if layer != Some("address") {
-        return native::geocode(state, args.maybe("layer", layer)).await;
+        return run(args.maybe("layer", layer)).await;
     }
-    let found = native::geocode(state, args.clone().set("layer", "address")).await?;
-    let matches_address = |feature: &ForwardFeature| {
-        feature.properties.matched.as_ref().is_some_and(|matched| {
-            matched.street == Some(PartMatch::Matched)
-                && matches!(
-                    matched.housenumber,
-                    Some(PartMatch::Matched | PartMatch::Partial)
-                )
-                && [
-                    matched.unit,
-                    matched.locality,
-                    matched.region,
-                    matched.postcode,
-                    matched.country,
-                ]
-                .into_iter()
-                .all(|part| part != Some(PartMatch::Unmatched))
-        })
-    };
-    if found.features.first().is_some_and(matches_address) {
+    let found = run(args.clone().set("layer", "address")).await?;
+    if address_suffices(&found) {
         return Ok(found);
     }
-    let mut ranges = native::geocode(state, args.set("layer", "interpolation")).await?;
-    ranges.features.retain(matches_address);
-    if ranges.features.is_empty() {
-        return Ok(found);
-    }
-    Ok(ranges)
+    let ranges = run(args.set("layer", "interpolation")).await?;
+    Ok(settle(found, ranges))
+}
+
+fn matches_address(feature: &ForwardFeature) -> bool {
+    feature.properties.matched.as_ref().is_some_and(|matched| {
+        matched.street == Some(PartMatch::Matched)
+            && matches!(
+                matched.housenumber,
+                Some(PartMatch::Matched | PartMatch::Partial)
+            )
+            && [
+                matched.unit,
+                matched.locality,
+                matched.region,
+                matched.postcode,
+                matched.country,
+            ]
+            .into_iter()
+            .all(|part| part != Some(PartMatch::Unmatched))
+    })
 }
 
 pub(crate) fn router() -> Router<AppState> {

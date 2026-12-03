@@ -447,7 +447,7 @@ pub(super) async fn forward(
     } else {
         match layer {
             Some("poi") => native::places(&state, args).await,
-            Some(_) => super::forward_geocode(&state, args, types.as_ref()).await,
+            Some(_) => super::geocode_with_interpolation(&state, args, types.as_ref()).await,
             None => native::search(&state, args).await,
         }
     }
