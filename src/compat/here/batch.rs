@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     compat::{VendorError, retry_after},
     http::{
-        bounds::UPLOAD_STALL_SECONDS,
+        bounds::{MAX_BATCH_ID_CHARS, UPLOAD_STALL_SECONDS},
         jobs::{self, Endpoint, Status},
         problem::{ErrorCode, Problem},
     },
@@ -41,7 +41,8 @@ use super::{
 pub(super) const GEOCODE_HRN: &str = "hrn:here:service::olp-here:search-geocode-7";
 pub(super) const REVGEOCODE_HRN: &str = "hrn:here:service::olp-here:search-revgeocode-7";
 
-const MAX_REC_ID_CHARS: usize = 100;
+const CARRIED_PREFIX_ROOM: usize = 28;
+const REC_ID_ROOM_IN_ITEM_ID: usize = MAX_BATCH_ID_CHARS - CARRIED_PREFIX_ROOM;
 const MAX_LINE_CHARS: usize = 4096;
 const MAX_LINE_BYTES: u64 = MAX_LINE_CHARS as u64 * 4;
 const CHUNK_BYTES: usize = 64 << 10;
@@ -1183,9 +1184,9 @@ fn check_rec_id(rec_id: &str) -> Result<(), Invalid> {
             action: "Please correct the recId and resubmit in new job.",
         });
     }
-    if rec_id.len() > MAX_REC_ID_CHARS {
+    if rec_id.len() > REC_ID_ROOM_IN_ITEM_ID {
         return Err(Invalid {
-            cause: format!("The recId is longer than {MAX_REC_ID_CHARS} characters."),
+            cause: format!("The recId is longer than {REC_ID_ROOM_IN_ITEM_ID} characters."),
             action: "Please shorten the recId and resubmit in new job.",
         });
     }
