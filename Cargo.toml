@@ -113,8 +113,10 @@ used_underscore_binding = "deny"
 
 mixed_read_write_in_expression = "deny"
 needless_raw_strings = "deny"
+panic = "deny"
 precedence_bits = "deny"
 unnecessary_self_imports = "deny"
+unwrap_used = "deny"
 
 [dependencies]
 # The binaries and the benchmark and fixture tooling, which report a failure

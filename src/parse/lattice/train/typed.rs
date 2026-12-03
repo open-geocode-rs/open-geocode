@@ -105,7 +105,7 @@ fn held(countries: &Countries, country: &str, territory: &str) -> bool {
         || countries.names.contains(territory)
 }
 
-fn row(text: &str) -> (bool, Row) {
+fn row(text: &str) -> Result<(bool, Row)> {
     let columns: Vec<&str> = text.split('\t').collect();
     let [
         kind,
@@ -120,7 +120,7 @@ fn row(text: &str) -> (bool, Row) {
         free,
     ] = columns[..]
     else {
-        panic!("{PATH} has ten columns a line: {text}");
+        return Err(malformed(&format!("has ten columns a line: {text}")));
     };
     let tokens = Tokens {
         words: words.split(' ').map(str::to_string).collect(),
@@ -130,22 +130,24 @@ fn row(text: &str) -> (bool, Row) {
             .map(|joiner| (joiner != '_').then_some(joiner))
             .collect(),
     };
-    let gold: Vec<Label> = labels
+    let gold = labels
         .split(' ')
-        .map(|label| Label::from_name(label).unwrap_or_else(|| panic!("{PATH} label {label}")))
-        .collect();
-    let free: Vec<u8> = free
+        .map(|label| Label::from_name(label).ok_or_else(|| malformed(&format!("label {label}"))))
+        .collect::<Result<Vec<_>>>()?;
+    let free = free
         .split(' ')
-        .map(|bits| u8::from_str_radix(bits, 16).unwrap_or_else(|_| panic!("{PATH} bits {bits}")))
-        .collect();
+        .map(|bits| u8::from_str_radix(bits, 16).map_err(|_| malformed(&format!("bits {bits}"))))
+        .collect::<Result<Vec<_>>>()?;
     let words = tokens.words.len();
-    assert!(
-        tokens.breaks.len() == words
-            && tokens.joiners.len() == words
-            && gold.len() == words
-            && free.len() == words,
-        "{PATH} gives every word one break, joiner, label and label set: {text}"
-    );
+    if tokens.breaks.len() != words
+        || tokens.joiners.len() != words
+        || gold.len() != words
+        || free.len() != words
+    {
+        return Err(malformed(&format!(
+            "gives a word no break, joiner, label or label set: {text}"
+        )));
+    }
     let row = Row {
         tokens,
         gold,
@@ -158,7 +160,11 @@ fn row(text: &str) -> (bool, Row) {
         },
         block_address: false,
     };
-    (kind == "c", row)
+    Ok((kind == "c", row))
+}
+
+fn malformed(what: &str) -> Error {
+    Error::BadInput(format!("{PATH} {what}"))
 }
 
 pub(super) fn rows(
@@ -167,7 +173,8 @@ pub(super) fn rows(
     each: impl FnMut(Row) -> Result<()>,
 ) -> Result<TypedQueries> {
     let bytes = &corpus.0;
-    let decoder = zstd::Decoder::new(&bytes[..]).unwrap_or_else(|_| panic!("{PATH} is zstd"));
+    let decoder = zstd::Decoder::new(&bytes[..])
+        .map_err(|error| malformed(&format!("is not zstd: {error}")))?;
     let checksum = xxhash_rust::xxh3::xxh3_64(bytes);
     rows_from(
         checksum,
@@ -194,7 +201,7 @@ fn rows_from<Lines: Iterator<Item = io::Result<String>>>(
     }
     let mut datasets = BTreeMap::<String, usize>::new();
     for text in lines() {
-        let text = text.unwrap_or_else(|_| panic!("{PATH} is UTF-8 zstd"));
+        let text = text.map_err(|error| malformed(&format!("is not UTF-8 zstd: {error}")))?;
         let mut columns = text.splitn(5, '\t');
         let (Some(_), Some(country), Some(territory), Some(dataset)) = (
             columns.next(),
@@ -209,7 +216,7 @@ fn rows_from<Lines: Iterator<Item = io::Result<String>>>(
         }
         typed.lines += 1;
         *datasets.entry(dataset.to_string()).or_default() += 1;
-        let (cut, row) = row(&text);
+        let (cut, row) = row(&text)?;
         let full_repeat = if cut { CUT_REPEAT } else { QUERY_REPEAT };
         let scaled = full_repeat * REPEAT_SHARE_PER_MILLE;
         let draw = xxhash_rust::xxh3::xxh3_64_with_seed(text.as_bytes(), 1) % 1000;

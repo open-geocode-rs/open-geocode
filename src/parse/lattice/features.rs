@@ -768,7 +768,7 @@ impl FeatureSet {
 pub(super) fn by_name(name: &str) -> u32 {
     (0..NAMED as u32)
         .find(|id| self::name(*id) == name)
-        .unwrap_or_else(|| panic!("no feature {name}"))
+        .expect("every name asked for is a feature")
 }
 
 #[cfg(test)]

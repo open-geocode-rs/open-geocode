@@ -13,7 +13,10 @@ const DIGITS: &str = "[0-9０-９]{1,8}";
 const DASH: &str = "[-‐‑–－]";
 
 fn markers() -> impl Iterator<Item = (&'static str, &'static str)> {
-    MARKERS.lines().map(|row| row.split_once('\t').unwrap())
+    MARKERS.lines().map(|row| {
+        row.split_once('\t')
+            .expect("a marker row holds a position and a marker")
+    })
 }
 
 static QUERY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
@@ -31,8 +34,10 @@ static QUERY_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("valid number marker lexicon")
 });
-static STORED_NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"\A{DIGITS}(?:{DASH}{DIGITS}){{0,3}}\z")).unwrap());
+static STORED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"\A{DIGITS}(?:{DASH}{DIGITS}){{0,3}}\z"))
+        .expect("valid stored number pattern")
+});
 
 #[derive(Clone)]
 pub(super) struct AddressVariant {
@@ -862,11 +867,14 @@ fn compact_numbered_area(query: &str) -> Option<String> {
 }
 
 static COMPACT_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"([0-9０-９]{1,2})[-－‐‑–]([0-9０-９]{1,8})[-－‐‑–]([0-9０-９]{1,8})\z").unwrap()
+    Regex::new(r"([0-9０-９]{1,2})[-－‐‑–]([0-9０-９]{1,8})[-－‐‑–]([0-9０-９]{1,8})\z")
+        .expect("valid compact number pattern")
 });
 
-static COMPOUND_END: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"{DIGITS}(?:{DASH}{DIGITS}){{1,3}}\z")).unwrap());
+static COMPOUND_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"{DIGITS}(?:{DASH}{DIGITS}){{1,3}}\z"))
+        .expect("valid compound end pattern")
+});
 
 fn alternate(query: &str) -> Option<AddressVariant> {
     if !markers().any(|(_, marker)| query.contains(marker)) {
