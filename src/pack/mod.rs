@@ -132,15 +132,14 @@ impl PostcodeAddresses {
         }
         let mut counts = BTreeMap::new();
         for entry in bytes.as_chunks::<POSTCODE_ADDRESSES_ENTRY_BYTES>().0 {
-            let (country, addresses) = entry.split_at(2);
-            let country = match u16::from_le_bytes([country[0], country[1]]) {
+            let [low, high, addresses @ ..] = *entry;
+            let country = match u16::from_le_bytes([low, high]) {
                 0 => None,
                 code => Some(CountryCode::from_u16(code).ok_or(Error::Decode(
                     "postcode address country is not a country code",
                 ))?),
             };
-            let addresses = u64::from_le_bytes(addresses.try_into().expect("eight bytes"));
-            counts.insert(country, addresses);
+            counts.insert(country, u64::from_le_bytes(addresses));
         }
         Ok(Self(counts))
     }
@@ -167,12 +166,11 @@ fn country_codes_from_bytes(bytes: &[u8]) -> Result<HashMap<RecordId, CountryCod
         .as_chunks::<COUNTRY_CODES_ENTRY_BYTES>()
         .0
         .iter()
-        .map(|entry| {
-            let (record_id, code) = entry.split_at(8);
-            let record_id = RecordId::from_le_bytes(record_id.try_into().expect("eight bytes"));
-            let code = CountryCode::from_u16(u16::from_le_bytes([code[0], code[1]]))
+        .map(|&entry| {
+            let [record_id @ .., low, high] = entry;
+            let code = CountryCode::from_u16(u16::from_le_bytes([low, high]))
                 .ok_or(Error::Decode("country record's code is not a country code"))?;
-            Ok((record_id, code))
+            Ok((RecordId::from_le_bytes(record_id), code))
         })
         .collect()
 }
@@ -196,15 +194,14 @@ fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, String>> 
     let truncated = || Error::Decode("area codes are truncated");
     let mut codes = HashMap::new();
     while !bytes.is_empty() {
-        let (record_id, rest) = bytes.split_at_checked(8).ok_or_else(truncated)?;
+        let (record_id, rest) = bytes.split_first_chunk().ok_or_else(truncated)?;
         let (&length, rest) = rest.split_first().ok_or_else(truncated)?;
         let (code, rest) = rest
             .split_at_checked(usize::from(length))
             .ok_or_else(truncated)?;
-        let record_id = RecordId::from_le_bytes(record_id.try_into().expect("eight bytes"));
         let code =
             std::str::from_utf8(code).map_err(|_| Error::Decode("an area code is not text"))?;
-        codes.insert(record_id, code.to_string());
+        codes.insert(RecordId::from_le_bytes(*record_id), code.to_string());
         bytes = rest;
     }
     Ok(codes)
@@ -251,25 +248,24 @@ fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, Langu
     };
     let mut all = HashMap::new();
     while !bytes.is_empty() {
-        let (record_id, rest) = bytes.split_at_checked(8).ok_or_else(truncated)?;
-        let (count, mut rest) = rest.split_at_checked(2).ok_or_else(truncated)?;
-        let count = u16::from_le_bytes(count.try_into().expect("two bytes"));
+        let (record_id, rest) = bytes.split_first_chunk().ok_or_else(truncated)?;
+        let (count, mut rest) = rest.split_first_chunk().ok_or_else(truncated)?;
+        let count = u16::from_le_bytes(*count);
         let mut names = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let (&length, after) = rest.split_first().ok_or_else(truncated)?;
             let (code, after) = after
                 .split_at_checked(usize::from(length))
                 .ok_or_else(truncated)?;
-            let (length, after) = after.split_at_checked(2).ok_or_else(truncated)?;
-            let length = u16::from_le_bytes(length.try_into().expect("two bytes"));
+            let (length, after) = after.split_first_chunk().ok_or_else(truncated)?;
+            let length = u16::from_le_bytes(*length);
             let (name, after) = after
                 .split_at_checked(usize::from(length))
                 .ok_or_else(truncated)?;
             names.push((text(code)?, text(name)?));
             rest = after;
         }
-        let record_id = RecordId::from_le_bytes(record_id.try_into().expect("eight bytes"));
-        all.insert(record_id, names);
+        all.insert(RecordId::from_le_bytes(*record_id), names);
         bytes = rest;
     }
     Ok(all)
@@ -299,10 +295,7 @@ impl Extents {
         if !rest.is_empty() {
             return Err(Error::Decode("area extents are truncated"));
         }
-        let id = |entry: &[u8; EXTENT_ENTRY_BYTES]| {
-            RecordId::from_le_bytes(entry[..8].try_into().expect("eight bytes"))
-        };
-        if !entries.is_sorted_by(|left, right| id(left) < id(right)) {
+        if !entries.is_sorted_by(|left, right| leading_id(left) < leading_id(right)) {
             return Err(Error::Decode("area extents are out of order"));
         }
         Ok(Self(Some(bytes)))
@@ -310,11 +303,7 @@ impl Extents {
 
     fn get(&self, record_id: RecordId) -> Option<Extent> {
         let entries = self.0.as_ref()?.as_chunks::<EXTENT_ENTRY_BYTES>().0;
-        let at = entries
-            .binary_search_by_key(&record_id, |entry| {
-                RecordId::from_le_bytes(entry[..8].try_into().expect("eight bytes"))
-            })
-            .ok()?;
+        let at = entries.binary_search_by_key(&record_id, leading_id).ok()?;
         let entry = &entries[at];
         Some(Extent::from_sides(std::array::from_fn(|index| {
             let from = 8 + 4 * index;
@@ -359,8 +348,8 @@ struct Timezones {
 impl Timezones {
     fn open(bytes: container::Bytes) -> Result<Self> {
         let truncated = || Error::Decode("timezones are truncated");
-        let (count, mut rest) = bytes.split_at_checked(2).ok_or_else(truncated)?;
-        let count = u16::from_le_bytes([count[0], count[1]]);
+        let (count, mut rest) = bytes.split_first_chunk().ok_or_else(truncated)?;
+        let count = u16::from_le_bytes(*count);
         let mut names = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let (&length, after) = rest.split_first().ok_or_else(truncated)?;
@@ -376,7 +365,7 @@ impl Timezones {
         if !cut.is_empty() {
             return Err(truncated());
         }
-        if !entries.is_sorted_by(|left, right| area_of(left) < area_of(right)) {
+        if !entries.is_sorted_by(|left, right| leading_id(left) < leading_id(right)) {
             return Err(Error::Decode("area timezones are out of order"));
         }
         if entries.iter().any(|entry| zone_of(entry) >= count) {
@@ -394,13 +383,17 @@ impl Timezones {
     fn of_area(&self, record_id: RecordId) -> Option<u16> {
         let (bytes, at) = self.areas.as_ref()?;
         let entries = bytes[*at..].as_chunks::<AREA_ZONE_BYTES>().0;
-        let found = entries.binary_search_by_key(&record_id, area_of).ok()?;
+        let found = entries.binary_search_by_key(&record_id, leading_id).ok()?;
         Some(zone_of(&entries[found]))
     }
 }
 
-fn area_of(entry: &[u8; AREA_ZONE_BYTES]) -> RecordId {
-    RecordId::from_le_bytes(entry[..8].try_into().expect("eight bytes"))
+fn leading_id<const N: usize>(entry: &[u8; N]) -> RecordId {
+    RecordId::from_le_bytes(
+        *entry
+            .first_chunk()
+            .expect("an entry starts with its record id"),
+    )
 }
 
 fn zone_of(entry: &[u8; AREA_ZONE_BYTES]) -> u16 {
