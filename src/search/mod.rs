@@ -13174,18 +13174,22 @@ mod tests {
         assert_eq!(lead_with(hits, Some(confirmed.clone()), 1), [confirmed]);
     }
 
+    fn parcel_dataset(writer: &mut Writer, dataset: &str) {
+        writer.set_dataset_meta(
+            [(
+                dataset.to_owned(),
+                crate::record::DatasetMeta {
+                    licence: None,
+                    parcels: true,
+                },
+            )]
+            .into(),
+        );
+    }
+
     static PARCEL_ONLY: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-parcel-only", |writer| {
-            writer.set_dataset_meta(
-                [(
-                    "registry:lot".to_owned(),
-                    crate::record::DatasetMeta {
-                        licence: None,
-                        parcels: true,
-                    },
-                )]
-                .into(),
-            );
+            parcel_dataset(writer, "registry:lot");
             let mut parcel =
                 address_record("", "", "1-12-8", "篠路五条4丁目", Some("札幌市"), None);
             parcel.source = SourceProvenance::imported("registry:lot", 1);
@@ -13251,16 +13255,7 @@ mod tests {
 
     static PARCELS: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-parcels", |writer| {
-            writer.set_dataset_meta(
-                [(
-                    "registry:parcels".to_string(),
-                    crate::record::DatasetMeta {
-                        licence: None,
-                        parcels: true,
-                    },
-                )]
-                .into(),
-            );
+            parcel_dataset(writer, "registry:parcels");
             let house = address_record(
                 "osm:node:1",
                 "",
@@ -13437,16 +13432,7 @@ mod tests {
 
     static PARCEL_COUNTRIES: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-parcel-countries", |writer| {
-            writer.set_dataset_meta(
-                [(
-                    "registry".to_owned(),
-                    crate::record::DatasetMeta {
-                        licence: None,
-                        parcels: true,
-                    },
-                )]
-                .into(),
-            );
+            parcel_dataset(writer, "registry");
             let countries = [
                 ("JP", "Japan", 1, [135.63, 34.87]),
                 ("KR", "Korea", 2, [129.02, 35.10]),
@@ -14170,24 +14156,13 @@ mod tests {
                 .collect(),
         );
         let in_township = chain(&[(PlaceLayer::Locality, township)]);
-        let poi = |object_id, name: &str, address| PoiRecord {
-            alt_names: Vec::new(),
-            name: name.to_string(),
-            category: "amenity:fire_station".to_string(),
+        let fire_station = |object_id, name: &str, address| PoiRecord {
             address,
-            geometry: point_geometry(-79.5, 45.1),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, object_id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            ..poi(object_id, name, "amenity:fire_station", [-79.5, 45.1])
         };
         writer
             .write(
-                &poi(102, "Muskoka Lakes Township Fire Station", None).into(),
+                &fire_station(102, "Muskoka Lakes Township Fire Station", None).into(),
                 in_township,
             )
             .expect("fire station");
@@ -14212,7 +14187,7 @@ mod tests {
         .address;
         writer
             .write(
-                &poi(104, "Lowther Avenue Parkette", Some(parkette_address)).into(),
+                &fire_station(104, "Lowther Avenue Parkette", Some(parkette_address)).into(),
                 None,
             )
             .expect("parkette");
@@ -14234,10 +14209,7 @@ mod tests {
                 None,
             )
             .expect("address");
-        let poi = |object_id, name: &str, number: Option<&str>, lon: f64| PoiRecord {
-            alt_names: Vec::new(),
-            name: name.to_string(),
-            category: "shop:convenience".to_string(),
+        let store = |object_id, name: &str, number: Option<&str>, lon: f64| PoiRecord {
             address: number.map(|number| {
                 address_record(
                     "osm:node:0",
@@ -14249,20 +14221,12 @@ mod tests {
                 )
                 .address
             }),
-            geometry: point_geometry(lon, 43.0005),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, object_id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            ..poi(object_id, name, "shop:convenience", [lon, 43.0005])
         };
         for record in [
-            poi(210, "Walmer Road Walmer Road Variety", Some("6"), -79.0),
-            poi(211, "Corner Store", Some("4"), -79.0),
-            poi(212, "Walmer Road Bakery", None, -79.3),
+            store(210, "Walmer Road Walmer Road Variety", Some("6"), -79.0),
+            store(211, "Corner Store", Some("4"), -79.0),
+            store(212, "Walmer Road Bakery", None, -79.3),
         ] {
             writer.write(&record.into(), None).expect("poi");
         }
@@ -14288,19 +14252,8 @@ mod tests {
         };
         let cafe = |object_id, prominence| {
             Record::from(PoiRecord {
-                alt_names: Vec::new(),
-                name: "Paris".to_string(),
-                category: "amenity:cafe".to_string(),
-                address: None,
-                geometry: point_geometry(-75.0, 40.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, object_id),
                 prominence,
-                wikidata: None,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(object_id, "Paris", "amenity:cafe", [-75.0, 40.0])
             })
         };
         for id in 10_002..=(10_000 + TIE_WINDOW as i64 + 100) {
@@ -14420,19 +14373,8 @@ mod tests {
         }
 
         let cafe = |object_id, prominence| PoiRecord {
-            alt_names: Vec::new(),
-            name: "Blue Door".to_string(),
-            category: "amenity:cafe".to_string(),
-            address: None,
-            geometry: point_geometry(-74.0, 41.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, object_id),
             prominence,
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            ..poi(object_id, "Blue Door", "amenity:cafe", [-74.0, 41.0])
         };
         for record in [
             cafe(601, Prominence::default()),
@@ -14456,21 +14398,6 @@ mod tests {
             writer.write(&record.into(), None).expect("cafe");
         }
 
-        let poi = |object_id, name: &str, category: &str, [lon, lat]: [f64; 2]| PoiRecord {
-            alt_names: Vec::new(),
-            name: name.to_string(),
-            category: category.to_string(),
-            address: None,
-            geometry: point_geometry(lon, lat),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, object_id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
-        };
         for record in [
             poi(701, "Apotheek Dam", "amenity:pharmacy", [4.89, 52.37]),
             poi(702, "Pharmacy Neumann", "amenity:pharmacy", [4.71, 52.01]),
@@ -14619,19 +14546,13 @@ mod tests {
         writer
             .write(
                 &PoiRecord {
-                    alt_names: Vec::new(),
-                    name: "St. Clair Spadina Dental".to_string(),
-                    category: "amenity:dentist".to_string(),
                     address: Some(dental.address),
-                    geometry: point_geometry(-79.41, 43.68),
-                    location_precision: LocationPrecision::Point,
-                    source: SourceProvenance::osm(ObjectType::Node, 1201),
-                    prominence: Default::default(),
-                    wikidata: None,
-                    brand: None,
-                    details: None,
-                    gers_aliases: Vec::new(),
-                    aliases: Vec::new(),
+                    ..poi(
+                        1201,
+                        "St. Clair Spadina Dental",
+                        "amenity:dentist",
+                        [-79.41, 43.68],
+                    )
                 }
                 .into(),
                 None,
@@ -14647,21 +14568,11 @@ mod tests {
             } else {
                 Vec::new()
             },
-            name: name.to_string(),
-            category: "tourism:museum".to_string(),
-            address: None,
-            geometry: point_geometry(lon, 52.36),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, id),
             prominence: Prominence {
                 importance,
                 ..Prominence::default()
             },
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            ..poi(id, name, "tourism:museum", [lon, 52.36])
         };
         for record in [
             place(1301, "Stedelijk Museum Breda", 0, 4.78),
@@ -15107,6 +15018,24 @@ mod tests {
         assert_eq!(postcode_hits[0].record.id, "osm:node:31");
     }
 
+    fn poi(object_id: i64, name: &str, category: &str, [lon, lat]: [f64; 2]) -> PoiRecord {
+        PoiRecord {
+            alt_names: Vec::new(),
+            name: name.to_string(),
+            category: category.to_string(),
+            address: None,
+            geometry: point_geometry(lon, lat),
+            location_precision: LocationPrecision::Point,
+            source: SourceProvenance::osm(ObjectType::Node, object_id),
+            prominence: Default::default(),
+            wikidata: None,
+            brand: None,
+            details: None,
+            gers_aliases: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
     static AUTOCOMPLETE: LazyLock<TempDir> =
         LazyLock::new(|| corpus("search-autocomplete", write_autocomplete));
 
@@ -15115,23 +15044,6 @@ mod tests {
             InterpolationAddressComponents, InterpolationRange, InterpolationRecord,
         };
 
-        fn poi(object_id: i64, name: &str, category: &str, [lon, lat]: [f64; 2]) -> PoiRecord {
-            PoiRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                category: category.to_string(),
-                address: None,
-                geometry: point_geometry(lon, lat),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, object_id),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
-            }
-        }
         fn town(
             object_id: i64,
             name: &str,
@@ -15450,25 +15362,12 @@ mod tests {
     fn autocompletes_a_common_word_past_the_expansion_cap() {
         let temp_dir = TempDir::new("autocomplete-common-completion");
         let mut writer = Writer::create(&temp_dir).expect("writer");
-        let poi = |object_id, name: String| PoiRecord {
-            alt_names: Vec::new(),
-            name,
-            category: "shop:convenience".to_string(),
-            address: None,
-            geometry: point_geometry(-122.34, 47.61),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, object_id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
-        };
+        let store =
+            |object_id, name: &str| poi(object_id, name, "shop:convenience", [-122.34, 47.61]);
         let cap = i64::from(AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS);
         for at in 0..cap + 76 {
             writer
-                .write(&poi(at + 10, format!("Mara{at:04}")).into(), None)
+                .write(&store(at + 10, &format!("Mara{at:04}")).into(), None)
                 .expect("filler");
         }
         for (at, name) in ["Pike Place Market", "Fish Market", "Flower Market"]
@@ -15476,7 +15375,7 @@ mod tests {
             .enumerate()
         {
             writer
-                .write(&poi(at as i64 + 1, name.to_string()).into(), None)
+                .write(&store(at as i64 + 1, name).into(), None)
                 .expect("market");
         }
         writer.finish().expect("finish");
