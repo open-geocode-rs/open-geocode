@@ -9738,7 +9738,7 @@ fn unit_rank(record: &Summary, ranking: &Ranking) -> u8 {
     match (ranking.unit.as_deref(), stated.as_deref()) {
         _ if as_written => 0,
         (Some(sought), Some(stated)) if names_unit(stated, sought) => 0,
-        (Some(_), None) | (None, None) => 1,
+        (Some(_) | None, None) => 1,
         (_, Some(_)) => 2,
     }
 }
