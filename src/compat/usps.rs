@@ -240,8 +240,8 @@ pub(crate) fn display_street(
     suffix: Option<&str>,
 ) -> String {
     UsAddress::of(&Parts {
-        name,
         prefix,
+        name,
         kind,
         suffix,
         ..Parts::default()

@@ -226,8 +226,8 @@ impl<'a> Fields<'a> {
             country,
             areas,
             number,
-            unit,
             block_number_len,
+            unit,
         })
     }
 

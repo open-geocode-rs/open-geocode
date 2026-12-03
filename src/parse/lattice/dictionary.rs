@@ -635,9 +635,9 @@ impl Nesting {
             .filter(|start| *start <= bytes.len())
             .ok_or_else(inconsistent)?;
         let nesting = Self {
+            bytes,
             count,
             data_start,
-            bytes,
         };
         let data_bits = (nesting.bytes.len() - data_start)
             .checked_mul(8)
