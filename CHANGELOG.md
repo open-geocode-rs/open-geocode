@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/open-geocode-rs/open-geocode/compare/v1.1.0...v1.1.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **build:** download the parser's typed queries so the crate fits on crates.io ([#248](https://github.com/open-geocode-rs/open-geocode/issues/248)) ([57dd2a1](https://github.com/open-geocode-rs/open-geocode/commit/57dd2a18ab3a2be56259f0b6aed129ceb5b0f7d0))
+
 ## [1.1.0](https://github.com/open-geocode-rs/open-geocode/compare/v1.0.0...v1.1.0) (2026-12-02)
 
 
