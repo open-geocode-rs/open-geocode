@@ -2005,7 +2005,7 @@ mod tests {
     fn mixed_boxes_round_trip() {
         let leaves = (0..50)
             .map(|item| {
-                let base = point(10.0 + item as f64 * 1e-2, 55.0);
+                let base = point(10.0 + f64::from(item) * 1e-2, 55.0);
                 let bbox = if item % 3 == 0 {
                     base
                 } else {

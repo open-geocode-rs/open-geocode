@@ -984,7 +984,7 @@ fn region_name(id: &str) -> String {
 }
 
 fn lerp(ends: [(u8, u8, u8); 2], t: f64) -> Color {
-    let mix = |a: u8, b: u8| (a as f64 + (b as f64 - a as f64) * t).round() as u8;
+    let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8;
     Color::Rgb(
         mix(ends[0].0, ends[1].0),
         mix(ends[0].1, ends[1].1),

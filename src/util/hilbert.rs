@@ -1,6 +1,6 @@
 pub(crate) fn hilbert_key(lon_e7: i32, lat_e7: i32) -> u64 {
-    let x = (i64::from(lon_e7) + 1_800_000_000).clamp(0, u32::MAX as i64) as u64;
-    let y = ((i64::from(lat_e7) + 900_000_000) * 2).clamp(0, u32::MAX as i64) as u64;
+    let x = (i64::from(lon_e7) + 1_800_000_000).clamp(0, i64::from(u32::MAX)) as u64;
+    let y = ((i64::from(lat_e7) + 900_000_000) * 2).clamp(0, i64::from(u32::MAX)) as u64;
     hilbert_index(x, y, 32)
 }
 

@@ -671,7 +671,7 @@ impl InterpolationRange {
         if span == 0 || self.step == 0 {
             return self.start;
         }
-        let steps = (fraction * span as f64 / self.step as f64).round() as u32;
+        let steps = (fraction * f64::from(span) / f64::from(self.step)).round() as u32;
         (self.start + steps * self.step).min(self.end)
     }
 

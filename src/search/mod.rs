@@ -13900,7 +13900,7 @@ mod tests {
             write_street(
                 writer,
                 &format!("osm:node:{}", 100 + id),
-                -90.0 - id as f64,
+                -90.0 - f64::from(id),
                 "L5L 1A1",
             );
         }
@@ -13912,7 +13912,7 @@ mod tests {
         for id in 1..=12 {
             writer
                 .write(
-                    &postcode_record("3000", None, [-90.0 - id as f64 + 0.001, 30.0]),
+                    &postcode_record("3000", None, [-90.0 - f64::from(id) + 0.001, 30.0]),
                     None,
                 )
                 .expect("postcode");
@@ -13927,7 +13927,7 @@ mod tests {
                 Some(&town),
                 None,
             );
-            record.geometry = point_geometry(-90.0 - id as f64, 30.0);
+            record.geometry = point_geometry(-90.0 - f64::from(id), 30.0);
             writer.write(&record.into(), None).expect("address");
         }
         let mut rural = address_record(
@@ -14003,7 +14003,7 @@ mod tests {
                     &postcode_record(
                         &format!("G5G {index}A{index}"),
                         None,
-                        [-70.0 + 0.0001 * index as f64, 43.0],
+                        [-70.0 + 0.0001 * f64::from(index), 43.0],
                     ),
                     None,
                 )
@@ -15829,7 +15829,7 @@ mod tests {
             gers_aliases: Vec::new(),
             aliases: Vec::new(),
         };
-        let cap = AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS as i64;
+        let cap = i64::from(AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS);
         for at in 0..cap + 76 {
             writer
                 .write(&poi(at + 10, format!("Mara{at:04}")).into(), None)

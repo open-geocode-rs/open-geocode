@@ -3307,14 +3307,14 @@ pub(crate) fn quantize(value: f64) -> Result<i32> {
         return Err(Error::CoordinateNotFinite);
     }
     let scaled = (value * COORDINATE_SCALE).round();
-    if scaled < i32::MIN as f64 || scaled > i32::MAX as f64 {
+    if scaled < f64::from(i32::MIN) || scaled > f64::from(i32::MAX) {
         return Err(Error::CoordinateOutOfRange { value });
     }
     Ok(scaled as i32)
 }
 
 pub(crate) fn dequantize(value: i32) -> f64 {
-    value as f64 / COORDINATE_SCALE
+    f64::from(value) / COORDINATE_SCALE
 }
 
 pub(crate) fn bbox(extent: Extent) -> [f64; 4] {

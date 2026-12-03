@@ -50,7 +50,8 @@ impl Range {
         }
         let step = u32::from(self.step);
         let span = self.from.abs_diff(self.to);
-        let steps = (span as f64 * (fraction - start) / (end - start) / f64::from(step)).round();
+        let steps =
+            (f64::from(span) * (fraction - start) / (end - start) / f64::from(step)).round();
         let offset = (steps as u32 * step).min(span);
         Some(if self.from <= self.to {
             self.from + offset

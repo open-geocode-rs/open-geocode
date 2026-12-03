@@ -666,8 +666,8 @@ mod tests {
         encode_shape(&geometry, &mut block);
         let mut inside = 0;
         for step in 0..4_000 {
-            let lon = -12.0 + (step % 80) as f64 * 0.57;
-            let lat = -12.0 + (step / 80) as f64 * 0.49;
+            let lon = -12.0 + f64::from(step % 80) * 0.57;
+            let lat = -12.0 + f64::from(step / 80) * 0.49;
             let expected = geometry.covers(&Point::new(lon, lat));
             assert_eq!(covers(&block, lon, lat), expected, "{lon} {lat}");
             inside += usize::from(expected);

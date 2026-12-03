@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn postcode_point_is_a_member_and_ignores_a_stray_address_whatever_the_order() {
         let mut points: Vec<(f64, f64)> = (0..9)
-            .map(|step| (-79.39 + step as f64 * 0.001, 43.65))
+            .map(|step| (-79.39 + f64::from(step) * 0.001, 43.65))
             .collect();
         points.push((151.2, -33.9));
         let point_of = |reversed: bool| {
@@ -263,7 +263,11 @@ mod tests {
     fn keeps_a_bounded_sample_per_postcode() {
         let mut accumulator = Accumulator::default();
         for step in 0..100 {
-            accumulator.accept(None, Some("M5V 2T6"), [-79.0 + step as f64 * 0.001, 43.0]);
+            accumulator.accept(
+                None,
+                Some("M5V 2T6"),
+                [-79.0 + f64::from(step) * 0.001, 43.0],
+            );
         }
         let group = &accumulator.groups[accumulator.index[&(None, "M5V 2T6".to_string())]];
         assert_eq!(group.sample.len(), SAMPLE_POINTS);
