@@ -405,8 +405,6 @@ impl<'a> TypeRules<'a> {
     }
 }
 
-/// `pageSize` wins over the older `maxResultCount`; 0 or unset is Google's
-/// default of 20, and more than 20 is cut to 20 rather than refused.
 fn page_size(size: Option<i64>) -> Result<i64, VendorError> {
     match size {
         Some(size) if size < 0 => Err(invalid(format!(
@@ -698,8 +696,6 @@ struct FormattableText {
     matches: Vec<StringRange>,
 }
 
-/// Offsets in Unicode scalar values, end exclusive. A start of 0 is none,
-/// as proto3 JSON leaves out a default.
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StringRange {
@@ -912,7 +908,6 @@ fn prediction(
                 .map(|text| within(&text, &highlights, name_chars + ", ".chars().count())),
         },
         types: Kind::of(common).types(),
-        // Google leaves the distance out when it is 0.
         distance_meters: origin
             .map(|[from_lon, from_lat]| haversine_m(from_lon, from_lat, lon, lat).round() as u64)
             .filter(|meters| *meters > 0),

@@ -465,7 +465,5 @@ fn channel_body(chunks: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Body {
     let stream = futures_util::stream::unfold(chunks, |mut chunks| async move {
         chunks.recv().await.map(|chunk| (chunk, chunks))
     });
-    // Fused, since tower-http compression polls a body once more after its
-    // end, and unfold panics when polled past its end (see `jobs::tail`).
     Body::from_stream(stream.fuse())
 }

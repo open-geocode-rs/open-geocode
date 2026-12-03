@@ -219,9 +219,6 @@ struct BuiltBoundary {
     area: f64,
     representative_point: [f64; 2],
     interior_point: Option<[f64; 2]>,
-    /// Whether every outer way closed into a ring. A relation one of whose
-    /// rings is left open, such as Russia's mainland, keeps the rings that
-    /// closed (Kaliningrad) and covers only them.
     rings_closed: bool,
     settled: bool,
     town: Option<u8>,
@@ -782,10 +779,6 @@ impl BoundarySet {
             .candidates
             .iter()
             .zip(boundary_record_ids)
-            // By tier group, not the exact tier: Japan maps a group of regions
-            // at 3 and its prefectures at 4, which are the region and its
-            // sub-region, and a group has to pair with the prefectures inside
-            // it.
             .filter(|(candidate, _)| {
                 candidate.boundary.layer.record_layer() == Layer::Region
                     && candidate.boundary.admin_level.is_some()
@@ -1972,26 +1965,8 @@ fn country_name_from_code(code: &str) -> &str {
     }
 }
 
-/// The levels that are areas of the Pack at all. Outside it an `admin_level`
-/// is a supranational union (1) or past anything OSM ranks (12 and up). A
-/// union ranked as an area took the country tier of the country its centre
-/// lies in, and pushed that country's every level one tier down: France
-/// became a region, its departments localities and its communes
-/// neighbourhoods, so its streets were labelled with their region.
 const RANKED_ADMIN_LEVELS: std::ops::RangeInclusive<u8> = COUNTRY_ADMIN_LEVEL..=11;
 
-/// The provisional layer for an admin level, before containment is known.
-///
-/// `admin_level` is not comparable between countries: Australia puts its
-/// suburbs and localities at 9 and uses no 8 at all, Germany fills 8, 9 and 10,
-/// and a level 6 is a county in most of Poland but a city in Warsaw. Mapping
-/// fixed numbers to fixed layers therefore drops whole layers in some
-/// countries, so this is only a starting guess that
-/// [`assign_layers_by_containment`] corrects once the set is known.
-///
-/// An off-convention level has no guess to give. It is held at the innermost
-/// tier, which is where it would end up if nothing else placed it, and
-/// [`assign_layers_by_containment`] moves it to a tier of its own.
 fn admin_level_layer(admin_level: u8) -> Option<PlaceLayer> {
     if !RANKED_ADMIN_LEVELS.contains(&admin_level) {
         return None;
@@ -2243,17 +2218,6 @@ fn conventional_admin_layer(admin_level: u8) -> Option<PlaceLayer> {
     }
 }
 
-/// `ISO3166-1:alpha2` is only tagged on country boundaries, so every other
-/// boundary takes the country code of a country boundary that covers its
-/// representative point.
-///
-/// An extract is often cut inside one country and keeps no usable country
-/// polygon at all — a Tasmanian extract has only the fragments of Australia's
-/// coastline that fall in the window. Every boundary then resolves to `None`,
-/// which is the right answer: the whole extract is treated as one country, so
-/// the layers get filled consistently. Falling back to a per-boundary guess
-/// here would split the set and let an off-convention level take a layer that
-/// a conventional one holds elsewhere in the same country.
 fn country_of_each_boundary(
     candidates: &[BoundaryCandidate],
     shapes: &Shapes,
@@ -2275,12 +2239,6 @@ fn country_of_each_boundary(
         })
         .collect::<Vec<_>>();
 
-    // A Geofabrik sub-national extract holds no level 2 boundary at all, so
-    // there is no country polygon to read a code off. The codes the other
-    // boundaries carry (from `ISO3166-2`) are then the only ones there are,
-    // and without them every boundary groups as `None` and libpostal's table
-    // is skipped for the whole extract -- the country's levels all fall back
-    // to the convention, which is wrong wherever the country departs from it.
     let distinct = if country_boundaries.is_empty() {
         candidates
             .iter()
@@ -2348,12 +2306,6 @@ impl Countries {
 
 fn boundary_tiers(boundary: &BuiltBoundary) -> TierSet {
     let mut tiers = TierSet::of(boundary.layer);
-    // The tag is what the ranking reads to place a level in the first place,
-    // so it is a second role only where it disagrees with what the level
-    // itself means: Berlin's relation is an admin level 4, a state
-    // everywhere else in Germany, tagged `place=city`. A suburb tagged
-    // `place=suburb` says nothing its level did not already say, and taking
-    // it as a second role would file every one of them under two tiers.
     let Some(conventional) = boundary.admin_level.and_then(conventional_admin_layer) else {
         return tiers;
     };

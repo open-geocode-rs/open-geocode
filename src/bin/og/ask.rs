@@ -103,8 +103,6 @@ impl Asker {
 impl Drop for Asker {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Relaxed);
-        // Under the lock, so the thread cannot miss the wake between
-        // looking at `closed` and waiting.
         let _waiting = self.shared.waiting.lock().expect("question lock");
         self.shared.wake.notify_one();
     }

@@ -196,8 +196,6 @@ fn write_pack(dir: &Path) {
                         at: [-790_050_000, 429_995_000],
                         kind: "main".to_string(),
                     }],
-                    // Google has a restaurant type for sandwiches, none for
-                    // coffee.
                     cuisine: vec!["coffee_shop".to_string(), "french".to_string()],
                 })),
                 gers_aliases: Vec::new(),
@@ -455,8 +453,6 @@ async fn search_text_maps_page_size_and_restriction() {
     let router = &fixture.router;
     let mask = [("X-Goog-FieldMask", "places.id")];
 
-    // proto3 JSON sends an integer as a string too; 0 is Google's default
-    // and more than 20 is cut to 20, both of which og accepts.
     for size in [json!("1"), json!(0), json!(21), json!(20)] {
         let reply = post_with(
             router,
@@ -633,6 +629,28 @@ async fn autocomplete_suggests_places_with_matches_and_distance() {
         masked.body,
         json!({"suggestions": [{"placePrediction": {"placeId": id}}]})
     );
+}
+
+#[tokio::test]
+async fn google_omits_a_distance_of_zero() {
+    let fixture = fixture();
+    let reply = post(
+        &fixture.router,
+        AUTOCOMPLETE,
+        json!({"input": "queen bak", "origin": {"latitude": 43.0, "longitude": -79.005}}),
+    )
+    .await;
+    let prediction = &reply.body["suggestions"][0]["placePrediction"];
+    assert_eq!(prediction["placeId"], bakery_id());
+    assert_eq!(prediction.get("distanceMeters"), None);
+}
+
+#[test]
+fn google_reads_a_blank_query_value_as_unset() {
+    let query = super::QueryParams::parse(Some("a=&a=x&b=%20")).expect("a query");
+    assert_eq!(query.get("a"), None);
+    assert_eq!(query.get("b"), None);
+    assert_eq!(query.all("a"), ["x"]);
 }
 
 #[tokio::test]
@@ -1117,8 +1135,6 @@ async fn every_og_value_lands_in_its_google_slot() {
     let fixture = fixture();
     let router = &fixture.router;
     let bakery = bakery_id();
-    // og measures `distance_m` from `focus`, Google `distanceMeters` from
-    // `origin`, so both are given the same point.
     let (focus, origin) = (
         "focus=-79.01,43.01",
         json!({"latitude": 43.01, "longitude": -79.01}),

@@ -71,8 +71,6 @@ pub(crate) fn router() -> Router<AppState> {
         .fallback(|| async { method_not_found() })
 }
 
-/// Google has no 405. A path served under another method is a method its
-/// front end does not know, the same 404 as an unknown path.
 fn only<H, T>(filter: MethodFilter, handler: H) -> MethodRouter<AppState>
 where
     H: axum::handler::Handler<T, AppState>,
@@ -170,8 +168,6 @@ impl QueryParams {
             .map_err(|error| invalid(format!("Invalid query string: {error}")))
     }
 
-    /// The first value sent for `name`, unless blank. proto3 reads an empty
-    /// string as an unset field.
     pub(super) fn get(&self, name: &str) -> Option<&str> {
         self.0
             .iter()
@@ -230,7 +226,6 @@ pub(super) fn body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Ve
         .map_err(|error| invalid(format!("Invalid JSON payload received. {error}")))
 }
 
-/// A `google.type.LatLng`. proto3 JSON may send a double as a string.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(default)]
 pub(super) struct LatLng {
@@ -342,7 +337,6 @@ fn proto_double<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Er
     }
 }
 
-/// An int32 field. proto3 JSON sends one as a number or a decimal string.
 pub(super) fn proto_int<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<i64>, D::Error> {

@@ -415,8 +415,6 @@ fn run(
     let mut offset = 0;
     let mut index = None;
     for input in request.inputs.iter().filter(|input| input.download) {
-        // Geofabrik's index says where the extract is now. The catalog's own
-        // link is only for what the index does not hold, the planet.
         let url = match &input.region.osm.id {
             Some(id) => {
                 if index.is_none() {

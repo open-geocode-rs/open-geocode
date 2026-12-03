@@ -1370,8 +1370,6 @@ impl Reader {
         self.container.verify()
     }
 
-    /// The ISO 3166-1 code of a country record. `None` for any other record,
-    /// and for every record of a Pack sealed without country codes.
     pub fn country_code(&self, record_id: RecordId) -> Option<CountryCode> {
         self.country_codes.get(&record_id).copied()
     }
@@ -1384,9 +1382,6 @@ impl Reader {
             .collect()
     }
 
-    /// The ISO 3166-2 code of an area record below a country (`CA-ON`).
-    /// `None` for an area OpenStreetMap gives no code, for any other record,
-    /// and for every record of a Pack sealed without subdivision codes.
     pub fn subdivision_code(&self, record_id: RecordId) -> Option<&str> {
         self.subdivision_codes.get(&record_id).map(String::as_str)
     }
@@ -1395,16 +1390,10 @@ impl Reader {
         self.census_codes.get(&record_id).map(String::as_str)
     }
 
-    /// The vehicle plate code of an area record (`SIM` of Rhein-Hunsrück),
-    /// as its boundary states it. `None` for an area that states none, and
-    /// for every record of a Pack sealed without plate codes.
     pub fn plate_code(&self, record_id: RecordId) -> Option<&str> {
         self.plate_codes.get(&record_id).map(String::as_str)
     }
 
-    /// The languages an area record's boundary names as its default, in
-    /// order (`nl` and `fr` of `nl;fr`). None for an area that states none,
-    /// and for every record of a Pack sealed without them.
     pub fn default_languages(&self, record_id: RecordId) -> impl Iterator<Item = &str> {
         self.default_languages
             .get(&record_id)
@@ -1414,11 +1403,6 @@ impl Reader {
             .filter(|code| !code.is_empty())
     }
 
-    /// An area record's name in `language` (`de`, `zh-Hant`), matched
-    /// without regard to case. A language with a region or script that has
-    /// no name of its own takes the name of its base language, so `de-CH`
-    /// reads `de`. `None` when the record has no name in it, and for every
-    /// record of a Pack sealed without language names.
     pub fn language_name(&self, record_id: RecordId, language: &str) -> Option<&str> {
         self.language_name_as(record_id, language)
             .map(|(_, name)| name)
@@ -1460,12 +1444,6 @@ impl Reader {
         })
     }
 
-    /// The IANA name of the timezone a record lies in, such as
-    /// `Europe/Monaco`. An area's is the zone it lies wholly in. Any other
-    /// record's is that of the most specific area of its context that has
-    /// one, else the zone the build found at its point. `None` where the
-    /// timezone boundaries name no zone or two, for an area that reaches
-    /// into two, and for every record of a Pack built without them.
     pub fn timezone(&self, record_id: RecordId) -> Result<Option<&str>> {
         if self.timezones.names.is_empty() {
             return Ok(None);
@@ -1500,7 +1478,6 @@ impl Reader {
         &self.records
     }
 
-    /// Notices and licence texts for Overture data in this Pack.
     pub fn overture_notices(&self) -> Result<Option<String>> {
         if !self
             .container
@@ -1523,9 +1500,6 @@ impl Reader {
             .collect()
     }
 
-    /// The summary search and autocomplete return. A POI whose address states
-    /// no locality is labelled with the locality it lies in, and an area
-    /// carries the box around it.
     pub fn record_summary(&self, record_id: RecordId) -> Result<Summary> {
         let mut summary = self.records.summary(record_id)?;
         if summary.bbox.is_none() {
@@ -1545,9 +1519,6 @@ impl Reader {
         Ok(summary)
     }
 
-    /// Name of the locality a record lies in, from its boundary context, or
-    /// of its district where no locality covers it: a single-tier city such as
-    /// Toronto is a district with no locality over its core.
     pub fn locality(&self, record_id: RecordId) -> Result<Option<String>> {
         let Some(area_id) = self.boundary_context(record_id)?.and_then(|context| {
             let tuple = &context.admin_context;
@@ -1623,8 +1594,6 @@ impl Reader {
         Ok(context.filter(|context| !context.admin_context.is_empty() || context.zone.is_some()))
     }
 
-    /// Every area the record lies in, smallest first; empty for a record with
-    /// no context and for a Pack that has no enclosing areas.
     pub fn enclosing_areas(&self, record_id: RecordId) -> Result<Vec<RecordId>> {
         match (&self.enclosing, self.records.header(record_id)?.context) {
             (Some(enclosing), Some(reference)) => enclosing.areas(reference.tuple_id),

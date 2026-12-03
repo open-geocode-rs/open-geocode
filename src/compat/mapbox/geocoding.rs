@@ -658,8 +658,6 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
     if !STRUCTURED.iter().any(|name| params.get(name).is_some()) {
         return Err(error(StatusCode::NOT_FOUND, "Not Found"));
     }
-    // In structured input `country` is a code, a hard filter, or a country's
-    // name, a soft hint og has no parameter for.
     let country = params.get("country");
     let code = country.and_then(country_code);
     let line = params
@@ -667,9 +665,6 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
         .map(str::to_string)
         .or_else(|| address_line(params.get("address_number"), params.get("street")));
     let lookup = match line {
-        // Mapbox's `place` is the city, og's `locality`. Mapbox's `locality`
-        // and `neighborhood` are parts of a city, which og's address fields
-        // have no slot for.
         Some(line) => Lookup::Geocode(
             Args::new()
                 .set("address", line)
@@ -800,11 +795,6 @@ enum Answer {
     Reverse(ReverseCollection),
 }
 
-/// Geocode many queries (Mapbox Geocoding v6)
-///
-/// Runs og's batch engine once over every query, forward and reverse
-/// mixed, under one batch slot. A query og refuses fails the whole request.
-/// Mapbox's response has no slot for one query's error.
 pub(super) async fn batch(
     State(state): State<AppState>,
     body: Result<Bytes, BytesRejection>,

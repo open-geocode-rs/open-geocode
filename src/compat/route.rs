@@ -3,8 +3,6 @@ use crate::util::geo::haversine_m;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Malformed;
 
-/// The points of a polyline in the encoding Google's routes write, five
-/// decimals, latitude before longitude. Points come back as `[lon, lat]`.
 pub(crate) fn google_polyline(encoded: &str) -> Result<Vec<[f64; 2]>, Malformed> {
     let mut values = encoded.bytes().map(|byte| {
         byte.checked_sub(63)
@@ -23,8 +21,6 @@ pub(crate) fn google_polyline(encoded: &str) -> Result<Vec<[f64; 2]>, Malformed>
     Ok(points)
 }
 
-/// The points of a HERE flexible polyline, its precision and any third
-/// dimension read from its header. Points come back as `[lon, lat]`.
 pub(crate) fn flexible_polyline(encoded: &str) -> Result<Vec<[f64; 2]>, Malformed> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut values = encoded.bytes().map(|byte| {
@@ -63,8 +59,6 @@ fn coordinate(lon: i64, lat: i64, scale: f64) -> Result<[f64; 2], Malformed> {
     }
 }
 
-/// One varint of 5-bit chunks, a set sixth bit meaning another follows.
-/// `None` where the text has ended.
 fn unsigned(
     values: &mut impl Iterator<Item = Result<u64, Malformed>>,
 ) -> Result<Option<u64>, Malformed> {
@@ -86,7 +80,6 @@ fn unsigned(
     if started { Err(Malformed) } else { Ok(None) }
 }
 
-/// A varint in zig-zag form, the sign in its lowest bit.
 fn signed(
     values: &mut impl Iterator<Item = Result<u64, Malformed>>,
 ) -> Result<Option<i64>, Malformed> {

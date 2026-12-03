@@ -220,10 +220,6 @@ struct Item {
     uuid: String,
 }
 
-/// List the categories to search by (Mapbox Search Box v1)
-///
-/// Names are English whatever `language` asks for. og's catalog knows a
-/// kind's words in many languages but not which language each word is.
 pub(super) async fn list(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Result<Json<List>, VendorError> {
@@ -237,7 +233,6 @@ pub(super) async fn list(
                 icon: category.icon,
                 name: category.name,
                 version,
-                // An item's `uuid` is new on every request by Mapbox's contract.
                 uuid: uuid::Uuid::new_v4().to_string(),
             })
             .collect(),
@@ -246,12 +241,6 @@ pub(super) async fn list(
     }))
 }
 
-/// Search places of one category (Mapbox Search Box v1)
-///
-/// With `proximity` the answer is the places around it, nearest first, as
-/// far as `radius` when it is sent. Without it the answer is the best known
-/// places of `bbox` and `country`, or of the whole Pack. `proximity=ip`
-/// counts as none, since og does not locate its callers.
 pub(super) async fn search(
     State(state): State<AppState>,
     Path(id): Path<String>,

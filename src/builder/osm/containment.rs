@@ -560,7 +560,6 @@ impl ShapeWriter {
 
 #[derive(Debug)]
 pub(crate) struct Shapes {
-    /// Taken before the file is removed: Windows cannot remove a mapped file.
     map: Option<Mmap>,
     file: ScratchFile,
 }
@@ -568,7 +567,6 @@ pub(crate) struct Shapes {
 impl Shapes {
     fn map(file: ScratchFile) -> Result<Self> {
         let path = file.path().to_path_buf();
-        // Windows cannot map an empty file, and an empty one has no shape.
         let map = if file.bytes() == 0 {
             None
         } else {

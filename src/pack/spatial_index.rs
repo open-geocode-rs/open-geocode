@@ -392,8 +392,6 @@ impl Writer {
         })
     }
 
-    /// The writer once every record is added, its files flushed, for a
-    /// checkpoint. No record may be added after.
     pub fn state(&mut self, scratch: &Arc<Scratch>) -> Result<WriterState> {
         Ok(WriterState {
             blocks: self.blocks.state(scratch)?,
@@ -425,7 +423,6 @@ impl Writer {
         })
     }
 
-    /// Index the record written at `record_id`. Records come in id order.
     pub fn add(&mut self, record_id: RecordId, record: &Record) -> Result<()> {
         if record_id < self.record_count {
             return Err(Error::Inconsistent(format!(
@@ -1073,8 +1070,6 @@ impl Reader {
         Ok(closest_candidates(candidates, limit))
     }
 
-    /// The nearest POIs `accept` keeps, nearest first; `None` once it has
-    /// tested `budget` POIs without settling `limit` of them.
     pub fn poi_candidates_where(
         &self,
         lon: f64,
@@ -1188,9 +1183,6 @@ impl Reader {
         Ok(closest_candidates(candidates, limit))
     }
 
-    /// Whether any context point of `layer` within `radius_m` satisfies
-    /// `matches`, nearest first, stopping at the first match. `None` when
-    /// there is no point of that layer within the radius at all.
     pub fn any_context_point(
         &self,
         lon: f64,
@@ -1332,9 +1324,6 @@ impl Reader {
         Ok((candidate.distance_m >= 0.5 && cross != 0.0).then_some(cross > 0.0))
     }
 
-    /// The point `fraction` of the way along a line record by length, the
-    /// inverse of the `fraction` [`Self::segment_candidates`] reports. `None`
-    /// for point records.
     pub fn point_along_line(&self, record_id: RecordId, fraction: f64) -> Result<Option<[f64; 2]>> {
         let Some(line) = self.records.line(record_id)?.map(line_cache) else {
             return Ok(None);

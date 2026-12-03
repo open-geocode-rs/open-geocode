@@ -144,9 +144,6 @@ fn build(catalog: &Catalog) -> Table {
     }
 }
 
-/// The name of a category (`amenity cafe`) in `language` (`de`, `pt-BR`),
-/// as the catalog writes it, or in the language's base (`pt` of `pt-BR`).
-/// `None` where the catalog names it in neither.
 pub fn title(category: &str, language: &str) -> Option<&'static str> {
     let named = table().titles.get(category)?;
     named
@@ -159,18 +156,10 @@ pub fn presets_for_word(word: &str) -> Vec<&'static str> {
     search_key(word).map_or_else(Vec::new, |key| for_key(&key, false))
 }
 
-/// The categories a typed prefix names, sorted. It names those of every word
-/// it spells out in full, and of every group word whose minimum prefix length
-/// it reaches. A word with no minimum length matches only in full. Weaker
-/// words answer only when none of these match.
 pub fn presets_for_prefix(prefix: &str) -> Vec<&'static str> {
     search_key(prefix).map_or_else(Vec::new, |key| for_key(&key, true))
 }
 
-/// The categories a whole query names when it is a type's whole name or a
-/// group word, typed out. A word inside a name ("for", "van") or a search
-/// term names a kind of place in some language but is more often typed as a
-/// name, so it does not take over the answer. `None` when it names none.
 pub fn of_query(query: &str) -> Option<Vec<&'static str>> {
     let table = table();
     let key = search_key(query)?;
@@ -181,8 +170,6 @@ pub fn of_query(query: &str) -> Option<Vec<&'static str>> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
     pub categories: Vec<&'static str>,
-    /// The words of the place, connectors ("near", "in de buurt van") left
-    /// out; `None` for the caller's own surroundings.
     pub place: Option<String>,
     pub whole: bool,
 }
@@ -300,8 +287,6 @@ pub fn is_known(category: &str) -> bool {
         })
 }
 
-/// Whether a record's category (`amenity:pharmacy`) is one of `categories`,
-/// where a bare key (`shop`) holds every value of that key.
 pub fn holds(categories: &[&str], category: &str) -> bool {
     let (key, value) = category.split_once(':').unwrap_or((category, ""));
     categories.iter().any(|named| match named.split_once(' ') {

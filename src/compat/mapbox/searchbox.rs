@@ -256,7 +256,6 @@ pub(super) fn language(params: &Params) -> &str {
         .unwrap_or("en")
 }
 
-/// Search Box's largest `limit` on `suggest` and `forward`.
 const MAX_LIMIT: usize = 10;
 
 fn limit(params: &Params) -> Result<Option<usize>, VendorError> {

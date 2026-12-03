@@ -54,8 +54,6 @@ pub(super) struct Items {
 #[serde(rename_all = "camelCase")]
 struct Page {
     items: Vec<Item>,
-    /// Required on autosuggest, absent from discover. og suggests no
-    /// refinements of the query's words, so it is always empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     query_terms: Option<[(); 0]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,7 +80,6 @@ fn args(fields: Vec<(&'static str, String)>) -> Args {
         .fold(Args::new(), |args, (name, value)| args.set(name, value))
 }
 
-/// HERE's qualified query `qq`, written `{sub-parameter}={string}[;...]`.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Qualified {
     pub(super) country: Option<String>,
@@ -481,10 +478,6 @@ pub(super) fn shows(params: &Params, value: &str) -> bool {
         .is_some_and(|show| show.split(',').any(|shown| shown.trim() == value))
 }
 
-/// og's `lang`, from HERE's. HERE renders in one language picked from its
-/// list, so og names in the first. og reads a region or script it holds no
-/// name in as its base language (`de` of `de-CH`), so the code goes as sent:
-/// cutting it would lose `zh-Hant` from `zh-Hans`.
 pub(super) fn og_lang(params: &Params) -> Option<String> {
     first_language(params.get("lang")?)
 }
@@ -740,7 +733,6 @@ pub(super) async fn multi_revgeocode(
     respond(&request_id, answer.await)
 }
 
-/// A sub-request's `id`, at most 64 of `[A-Za-z0-9_-]`.
 fn sub_request_id(params: &Params, line: &str) -> Result<String, Gs7Error> {
     let id = params.get("id").unwrap_or_default();
     let valid = !id.is_empty()
@@ -893,15 +885,10 @@ fn fetch(offset: Option<usize>, limit: usize, max: usize) -> usize {
     .min(max)
 }
 
-/// HERE's widest corridor either side of a route, and the one it takes
-/// when `route` names no width.
 const MAX_ROUTE_WIDTH_M: u32 = 50_000;
 const DEFAULT_ROUTE_WIDTH_M: u32 = 1_000;
 const MAX_ROUTE_POINTS: usize = 2_000;
 
-/// `route`, a flexible polyline to search along with an optional width,
-/// `{polyline};w={metres}`, from the query string or the form body a POST
-/// may carry, which may hold nothing else.
 fn corridor(params: &Params, body: &Bytes) -> Result<Option<Corridor>, Gs7Error> {
     let fields = serde_urlencoded::from_bytes::<Vec<(String, String)>>(body).map_err(|_| {
         Gs7Error::new(StatusCode::BAD_REQUEST, "Invalid request body")
@@ -956,8 +943,6 @@ fn route_fields(corridor: Option<&Corridor>) -> Option<(&'static str, String)> {
     })
 }
 
-/// The items that lie along the route, each at its distance along the route
-/// plus its distance off it, as HERE measures a result found along one.
 fn along(items: Vec<Item>, corridor: Option<&Corridor>) -> Vec<Item> {
     let Some(corridor) = corridor else {
         return items;

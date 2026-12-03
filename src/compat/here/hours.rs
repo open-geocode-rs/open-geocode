@@ -96,8 +96,6 @@ pub(super) fn parse(value: &str, zone: Option<&str>) -> Option<OpeningHours> {
     })
 }
 
-/// A time of day as HERE writes it. A close at midnight is `24:00`, and a
-/// close past it is the next day's clock time.
 fn clock(minutes: u16) -> String {
     let minutes = match minutes > DAY_MINUTES {
         true => minutes - DAY_MINUTES,
@@ -158,6 +156,18 @@ mod tests {
                 "Fri, Sat: 09:00 - 19:00",
                 "Sun: 09:30 - 16:00"
             ])
+        );
+    }
+
+    #[test]
+    fn here_writes_a_midnight_close_as_24_00_and_a_later_close_as_the_next_day_clock() {
+        assert_eq!(
+            hours("Mo 18:00-24:00")["text"],
+            json!(["Mon: 18:00 - 24:00"])
+        );
+        assert_eq!(
+            hours("Fr 22:00-02:00")["text"],
+            json!(["Fri: 22:00 - 02:00"])
         );
     }
 

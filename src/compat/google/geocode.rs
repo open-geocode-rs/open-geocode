@@ -40,8 +40,6 @@ pub(super) async fn address_in_path(
     .await
 }
 
-/// A path segment as Google reads it. `+` is a space and a literal plus is
-/// sent as `%2B`, so `+` must become a space before the percent-decoding.
 fn path_text(raw: &str) -> Result<String, VendorError> {
     let value = raw.replace('&', "%26");
     serde_urlencoded::from_str::<Vec<(String, String)>>(&format!("q={value}"))
@@ -268,7 +266,6 @@ async fn reverse(
     )
     .await
     .map_err(from_problem)?;
-    // Google filters types and granularity after choosing results.
     let types = query.all("types");
     let granularities = query.all("granularity");
     let results = found

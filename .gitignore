@@ -42,4 +42,9 @@ __pycache__/
 /scripts/*
 !/scripts/fixtures/
 !/scripts/ranking/
+!/scripts/comment_lint.py
+!/scripts/test_comment_lint.py
 node_modules/
+
+# Comment lint
+/.venv/

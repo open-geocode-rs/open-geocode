@@ -20,30 +20,8 @@ use crate::{
         PlaceRecord, PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord, point_geometry,
     },
     runtime::{AppState, build_router},
-    test_support::TempDir,
+    test_support::{TempDir, assert_committed},
 };
-
-const UPDATE: &str = "OG_UPDATE_CONTRACT";
-
-fn assert_committed(file: &str, text: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("contract")
-        .join(file);
-    if std::env::var_os(UPDATE).is_some() {
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("contract directory");
-        std::fs::write(&path, text)
-            .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
-        return;
-    }
-    let committed = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-        .replace("\r\n", "\n");
-    assert!(
-        committed == text,
-        "contract/{file} differs from what the code produces. If the change is meant, run \
-         `{UPDATE}=1 cargo test contract` and commit the result.\n{text}"
-    );
-}
 
 fn assert_example(name: &str, body: &Value) {
     let mut text = serde_json::to_string_pretty(body).expect("answer serializes");
@@ -78,7 +56,6 @@ async fn committed_openapi_is_the_served_contract() {
     );
 }
 
-/// Release Please uses JSON.stringify, which writes integral floats as integers.
 #[test]
 fn the_contract_survives_a_release_version_bump() {
     let document =

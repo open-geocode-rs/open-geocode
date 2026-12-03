@@ -84,8 +84,6 @@ const REQUEST_ID_HEADER: &str = "X-Request-Id";
         Brand,
         Contact,
         AccessPoint,
-        // Only ever reached through a parameter, so it needs naming here or
-        // it is left out of the components and the `$ref` dangles.
         Layer,
         Problem,
         GeocodeItem,
@@ -603,6 +601,36 @@ mod tests {
             .find(|parameter| parameter["name"] == name)
             .unwrap_or_else(|| panic!("{path} has no {name} parameter"))
             .clone()
+    }
+
+    #[test]
+    fn every_schema_ref_resolves() {
+        fn refs<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+            match value {
+                Value::Object(map) => {
+                    if let Some(Value::String(target)) = map.get("$ref") {
+                        found.push(target);
+                    }
+                    map.values().for_each(|value| refs(value, found));
+                }
+                Value::Array(items) => items.iter().for_each(|value| refs(value, found)),
+                _ => {}
+            }
+        }
+        let spec: Value =
+            serde_json::from_str(&document(&Limits::DEFAULT).expect("spec")).expect("JSON");
+        let mut found = Vec::new();
+        refs(&spec, &mut found);
+        assert!(found.contains(&"#/components/schemas/Layer"));
+        for target in found {
+            let name = target
+                .strip_prefix("#/components/schemas/")
+                .unwrap_or_else(|| panic!("{target} points outside the schemas"));
+            assert!(
+                spec["components"]["schemas"].get(name).is_some(),
+                "{target} has no schema"
+            );
+        }
     }
 
     #[test]

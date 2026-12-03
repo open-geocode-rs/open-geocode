@@ -31,7 +31,6 @@ pub struct SectionInfo {
     pub version: u32,
     pub offset: u64,
     pub len: u64,
-    /// XXH3-64 of the section bytes.
     pub checksum: u64,
 }
 
@@ -88,13 +87,8 @@ impl Writer {
         })
     }
 
-    /// Reopen a finished Pack file that nothing reads yet to add sections
-    /// after its last one. The table of contents is cut off here and written
-    /// again, with the new sections, by [`Self::finish`].
     pub fn append(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
-        // The mapping is dropped before the file is cut: a mapped file cannot
-        // be shortened on Windows.
         let sections = Container::open(&path)?.sections().clone();
         let end = sections
             .values()
@@ -124,8 +118,6 @@ impl Writer {
         })
     }
 
-    /// Where a Pack file being written stands, for a build to go on from:
-    /// everything written so far is flushed and synced first.
     pub fn state(&mut self) -> Result<State> {
         if self.open.is_some() {
             return Err(Error::Inconsistent(
@@ -147,9 +139,6 @@ impl Writer {
         })
     }
 
-    /// Go on writing the Pack file at `path` from where `state` left it.
-    /// Whatever follows, a section half written or a table of contents, is
-    /// cut off.
     pub fn resume(path: impl AsRef<Path>, state: &State) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let failed = |source| Error::IoPath {
@@ -321,27 +310,12 @@ impl Container {
         self.bytes.len() as u64
     }
 
-    /// Tell the OS how a reader that looks things up all over the Pack
-    /// (the server, parser training) will touch the mapping, given the memory
-    /// available. A Pack that fits in half of it is read in now in large
-    /// reads, so no lookup waits on a fault of its own (`MADV_POPULATE_READ`
-    /// on Linux, `PrefetchVirtualMemory` on Windows); one that does not is
-    /// read without readahead (`MADV_RANDOM`), which would otherwise pull in
-    /// pages no lookup asked for and push out those it did. Mapped files
-    /// stay safe while they fit (Crotty, Leis and Pavlo, CIDR 2022). The
-    /// mapping is read-only and never flushed. Returns whether the Pack was
-    /// read in; a hint the OS refuses changes nothing else.
     pub fn advise_random_reads(&self, available_memory_bytes: u64) -> bool {
         let fits = self.file_size() <= available_memory_bytes / 2;
         advise(&self.bytes.0, fits);
         fits
     }
 
-    /// Read in now the sections whose names start with `prefix`, as
-    /// [`Self::advise_random_reads`] reads in a whole Pack, when they fit in
-    /// half of `available_memory_bytes`. A reader that only looks things up
-    /// in them (parser training reads only `parse/*`) need not fit the whole
-    /// file. Returns the bytes read in, zero when they did not fit.
     pub fn prefault_sections(&self, prefix: &str, available_memory_bytes: u64) -> u64 {
         let ranges = self
             .sections
@@ -361,11 +335,6 @@ impl Container {
         &self.sections
     }
 
-    /// What identifies the file's content, read from its table of contents
-    /// alone: every section's name, version and checksum. Two files share it
-    /// only when they hold the same sections, so what is fit to one Pack
-    /// (see [`crate::confidence`]) can tell it from another without reading
-    /// it.
     pub fn fingerprint(&self) -> u64 {
         let mut hasher = Xxh3::new();
         for (name, info) in self.sections.iter() {
@@ -377,8 +346,6 @@ impl Container {
         hasher.digest()
     }
 
-    /// Check every section against its checksum. Reads the whole file, so it
-    /// runs when a Pack is published or copied, not on every open.
     pub fn verify(&self) -> Result<()> {
         self.sections.par_iter().try_for_each(|(name, info)| {
             let bytes = self.bytes_of(info);
@@ -391,8 +358,6 @@ impl Container {
         })
     }
 
-    /// Bytes of a section whose version must match `version`. The handle keeps
-    /// the mapping alive, so it can be stored next to the `Container`.
     pub fn section(&self, name: &str, version: u32) -> Result<Bytes> {
         let info = self.info(name)?;
         if info.version != version {
@@ -405,7 +370,6 @@ impl Container {
         Ok(self.bytes_of(info))
     }
 
-    /// Bytes of a section whose format is owned by another library (Tantivy).
     pub fn raw_section(&self, name: &str) -> Result<Bytes> {
         Ok(self.bytes_of(self.info(name)?))
     }
@@ -473,7 +437,6 @@ fn advise(mmap: &Mmap, prefault: bool) {
         let _ = mmap.advise(Advice::Random);
         return;
     }
-    // Before Linux 5.14 there is no populate advice; read ahead instead.
     #[cfg(target_os = "linux")]
     if mmap.advise(Advice::PopulateRead).is_ok() {
         return;
@@ -487,7 +450,6 @@ fn advise(mmap: &Mmap, prefault: bool) {
         Memory::{PrefetchVirtualMemory, WIN32_MEMORY_RANGE_ENTRY},
         Threading::GetCurrentProcess,
     };
-    // Windows has no advice against readahead on a mapped view.
     if !prefault || mmap.is_empty() {
         return;
     }

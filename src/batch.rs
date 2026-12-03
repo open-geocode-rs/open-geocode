@@ -24,9 +24,6 @@ use crate::{
 
 pub const AUDIT_COLUMNS_FILE: &str = "batch-audit-columns.txt";
 
-/// A column of the input: by its header name, matched without regard to
-/// ASCII case, or by its place from 0, which also tells apart columns that
-/// share a name or have none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Column {
     Named(String),
@@ -45,16 +42,12 @@ pub struct GeocodeOptions {
     pub region_field: Option<Column>,
     pub postcode_field: Option<Column>,
     pub layer: Option<String>,
-    /// Answer only from these countries, by ISO 3166-1 alpha-2 code; empty
-    /// means every country the Pack covers.
     pub countries: Vec<String>,
     pub limit: usize,
     pub lat_column: String,
     pub lon_column: String,
     pub join: Option<CoordinateJoinOptions>,
     pub observer: Option<Arc<dyn Observer>>,
-    /// Set to stop the run: it then fails with [`Cancelled`] and writes
-    /// no output.
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -106,9 +99,6 @@ pub struct Row<'a> {
     pub elapsed: Duration,
 }
 
-/// Receives each row of a batch run as it is geocoded. Rows of one chunk are
-/// geocoded in parallel and in an order of their own, so calls come from
-/// several threads and not in input order.
 pub trait Observer: Send + Sync {
     fn row(&self, row: &Row);
 }
@@ -231,13 +221,6 @@ pub fn audit_columns_text() -> String {
 
 const BATCH_CHUNK_ROWS: usize = 50_000;
 
-/// Geocode a CSV in streaming chunks. Within a chunk, rows are looked up in
-/// parallel and grouped by postcode and place, so neighbouring lookups touch
-/// the same index and record pages; output rows keep the input order.
-///
-/// The output and the audit carry the input's own bytes, row for row, with
-/// the coordinates written in: only the columns a lookup reads are decoded,
-/// so text in another encoding than UTF-8 comes out as it went in.
 pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
     if options.address_field_groups.is_empty() == options.join.is_none() {
         return Err(Error::BadOptions(
@@ -356,9 +339,6 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
 const DELIMITERS: [u8; 4] = *b",;\t|";
 const SNIFF_BYTES: usize = 64 << 10;
 
-/// The field separator of a delimited text file: of `,` `;` tab and `|`,
-/// the one that splits most of its first lines into the same number of
-/// fields, more than one. A comma when none does.
 pub fn detect_delimiter(path: &Path) -> Result<u8> {
     let mut sample = Vec::with_capacity(SNIFF_BYTES);
     File::open(path)
@@ -425,8 +405,6 @@ fn starts_with_byte_order_mark(path: &Path) -> Result<bool> {
     Ok(start == BYTE_ORDER_MARK)
 }
 
-/// A cell as text. Bytes that are not UTF-8, such as a Latin-1 file's
-/// accents, become replacement characters instead of failing the row.
 pub fn text(cell: &[u8]) -> Cow<'_, str> {
     String::from_utf8_lossy(cell)
 }
@@ -508,13 +486,6 @@ impl Resolver {
     }
 }
 
-/// The batch engine: `work` on every item, in parallel on the current rayon
-/// pool, with the results in input order. `geocode batch` runs a file's rows
-/// through it, and the HTTP batch routes a request's items.
-///
-/// Items run in order of `key`, so items that share one run together and
-/// touch the same index and record pages. Fails with [`Cancelled`] once
-/// `cancel` is set, and with the first error `work` returns.
 pub fn map_in_order<T, K, R>(
     items: &[T],
     key: impl Fn(&T) -> K,

@@ -116,19 +116,11 @@ pub struct TextSearchOptions {
     pub query: String,
     pub limit: usize,
     pub layer: Option<String>,
-    /// Return only records in these countries, by ISO 3166-1 alpha-2 code.
-    /// Empty means every country the Pack covers. A Pack of one country
-    /// needs none; one covering several is narrowed with it.
     pub countries: Vec<String>,
-    /// Where the caller is, `[lon, lat]`: of answers the query cannot tell
-    /// apart, the nearer first (see [`TieBreak::focus_band`]). It never
-    /// outranks what the query states.
     pub focus: Option<[f64; 2]>,
     pub bbox: Option<BoundingBox>,
 }
 
-/// A box of WGS84 degrees, west to east and south to north. It does not
-/// cross the antimeridian: a box that would is two boxes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoundingBox {
     pub min_lon: f64,
@@ -185,8 +177,6 @@ pub struct TextSearchHit {
     pub record: Summary,
     #[serde(skip)]
     pub features: Features,
-    /// The chance the answer is the one asked for (see [`confidence`]),
-    /// `None` when the Pack has no fitted model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1821,8 +1811,6 @@ impl TextSearcher {
         Ok((query, hits))
     }
 
-    /// How many documents hold the categories' words, an upper bound on the
-    /// POIs of them (`amenity pharmacy`, or a bare key).
     pub fn category_count(&self, categories: &[&str]) -> Result<u64> {
         let searcher = self.reader.searcher();
         let mut count = 0;
@@ -3356,7 +3344,6 @@ impl TextSearcher {
             let mut idf = f64::INFINITY;
             for field in [field, self.fields.context_text] {
                 let found = self.doc_freq(&searcher, &Term::from_field_text(field, word))? as f64;
-                // Tantivy's BM25 idf.
                 idf = idf.min((1.0 + (documents - found + 0.5) / (found + 0.5)).ln());
             }
             weights.insert(word.clone(), AREA_STANDS_IN_BOOST * idf as Score);
@@ -3943,8 +3930,6 @@ impl TextSearcher {
         }
         let sought = number_runs(&number.text);
         let base = number.base.to_string();
-        // After the number, a space, or a letter, which sorts past ':'
-        // (after '9'); no term holds the byte 0xFF, which UTF-8 never uses.
         let mut letters_end = base.as_bytes().to_vec();
         letters_end.push(0xFF);
         let ranges = [
@@ -4007,7 +3992,6 @@ impl TextSearcher {
                 self.fields.address_number,
                 &number.text,
             ))? as f32;
-            // BM25 of one term once in a document without field norms.
             let idf = (1.0 + (documents - found + 0.5) / (found + 0.5)).ln();
             stated.push(Box::new(ConstScoreQuery::new(
                 Box::new(term(&number.flat_text(unit))),
@@ -7533,9 +7517,6 @@ impl TextSearcher {
         )
     }
 
-    /// The id of the record the Pack derived for `postcode` in `country`
-    /// (alpha-2), `None` when it derived none: a postcode no address of the
-    /// Pack states has no record.
     pub fn postcode_record_id(
         &self,
         postcode: &str,
@@ -7844,14 +7825,6 @@ impl TextSearcher {
         Box::new(BooleanQuery::new(alternatives))
     }
 
-    /// The address reading takes a town's or street's words in a name
-    /// ("Rijksmuseum Twenthe") for where it is, and passes the place over.
-    /// Where the place `words` name lies, as `/places` finds it by name
-    /// (exact names first): the nearest within [`BIAS_RADIUS_M`] of `focus`,
-    /// and the best known anywhere. A region or a country is too wide to
-    /// search around.
-    /// Near, a town's name must be the words; with `prefix`, a POI's need
-    /// only start with them ("pike place" for Pike Place Market).
     pub fn place_point(
         &self,
         words: &str,
@@ -10156,9 +10129,6 @@ impl Completion {
     ];
 }
 
-/// The retrieval passes of [`TextSearcher::search_variants`], in order,
-/// strictest first. The order is also how strongly a hit found by each
-/// answers the query.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pass {
     #[default]
@@ -11258,7 +11228,6 @@ impl QueryPostcode {
 }
 
 fn utf8_prefix_end(prefix: &str) -> Vec<u8> {
-    // UTF-8 never uses 0xFF, so every term with the prefix sorts below it.
     let mut end = prefix.as_bytes().to_vec();
     end.push(u8::MAX);
     end
@@ -11317,10 +11286,6 @@ pub fn rank_places(
     )
 }
 
-/// Completes `options.query` from addresses and places. When the query finds
-/// nothing and its last word is a short start of a word ("…Thimphu 1",
-/// "…瓊林里 金"), the answers to the words before it whose label has a word
-/// starting with it.
 pub fn suggest(
     addresses: &TextSearcher,
     places: &TextSearcher,
@@ -19462,5 +19427,14 @@ mod tests {
                 tags: Some(BTreeMap::new()),
             },
         }
+    }
+
+    #[test]
+    fn a_prefix_end_sorts_after_every_extension_of_it() {
+        let end = utf8_prefix_end("rue");
+        for extended in ["rue", "rue ", "rue9", "ruez", "rue\u{10FFFF}\u{10FFFF}"] {
+            assert!(extended.as_bytes() < end.as_slice(), "{extended:?}");
+        }
+        assert!("ruf".as_bytes() > end.as_slice());
     }
 }

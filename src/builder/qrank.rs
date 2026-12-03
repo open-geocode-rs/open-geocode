@@ -1,6 +1,3 @@
-//! QRank (<https://qrank.toolforge.org>, CC0): Wikimedia page views per
-//! Wikidata item, `Entity,QRank` rows such as `Q5296,4958942240`.
-
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read},

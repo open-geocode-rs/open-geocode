@@ -1,22 +1,10 @@
-//! The rate and box searches.
-//!
-//! These hold no I/O: each takes a `passes` closure that runs one real step,
-//! so the stepping rules can be tested against a fake engine with a known
-//! answer.
-
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-/// How close the ceiling bisection gets: the last pass and the first fail
-/// end within 5% of each other.
 pub const CEILING_TOLERANCE: f64 = 0.05;
-/// The ramp multiplier while a rate keeps passing.
 pub const RAMP: f64 = 1.5;
-/// How close the memory bisection gets.
 pub const MEMORY_TOLERANCE: f64 = 0.10;
 
-/// Where the ceiling ramp starts: half of what the box could serve if every
-/// core answered back to back at the single-connection median.
 pub fn start_rate(cpus: u32, p50_s: f64) -> f64 {
     (0.5 * f64::from(cpus) / p50_s).round().max(1.0)
 }
@@ -24,24 +12,12 @@ pub fn start_rate(cpus: u32, p50_s: f64) -> f64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CeilingSearch {
     pub start: f64,
-    /// Every rate tried, in order, and whether it passed.
     pub probes: Vec<(f64, bool)>,
-    /// The highest passing rate, `None` if no rate passed.
     pub ceiling: Option<f64>,
-    /// The lowest failing rate above the ceiling.
     pub first_fail: Option<f64>,
-    /// A rate above `limit` passed, so the search stopped: past that point the
-    /// load generator, not the engine, may be what limits the rate.
     pub load_generator_bound: bool,
 }
 
-/// Ramps by `RAMP` from `start` while rates pass, then bisects between the
-/// last pass and the first fail until they are within `tolerance` (a share
-/// of the last pass; `CEILING_TOLERANCE` for the full profile).
-///
-/// If `start` itself fails the ramp runs downward by the same factor until a
-/// rate passes, so the bisection always has a bracket. Any passing rate above
-/// `limit` ends the search there.
 pub fn ceiling(
     start: f64,
     tolerance: f64,
@@ -115,9 +91,6 @@ pub fn ceiling(
     Ok(s)
 }
 
-/// Runs exactly `rates`, in order, with no ramp or bisection. This is the
-/// smoke profile's plumbing check: it goes through every step of a ceiling
-/// without searching for one.
 pub fn fixed(
     rates: &[f64],
     limit: Option<f64>,
@@ -143,14 +116,9 @@ pub fn fixed(
     Ok(s)
 }
 
-/// The CPU counts tried for the job, smallest-first order of preference.
 pub const JOB_CPUS: [u32; 3] = [4, 2, 1];
-/// The box that decides "does not meet job" when even 4 CPUs fail.
 pub const BIG_CPUS: u32 = 16;
 
-/// The smallest CPU count in `JOB_CPUS` that passes, walking down from 4 and
-/// stopping at the first failure. If 4 fails, 16 is tried: a pass there makes
-/// 16 the answer, a fail means the engine does not meet the job at all.
 pub fn cpu_floor(mut passes: impl FnMut(u32) -> Result<bool>) -> Result<CpuSearch> {
     let mut probes = Vec::new();
     let mut found = None;
@@ -179,21 +147,11 @@ pub struct CpuSearch {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemorySearch {
     pub probes: Vec<(u64, bool)>,
-    /// The smallest memory, in MiB, known to pass.
     pub found_mib: u64,
-    /// The largest memory known to fail, or the untested lower bound when
-    /// every probe passed.
     pub below_mib: u64,
-    /// Whether `below_mib` was actually run and failed.
     pub below_tested: bool,
 }
 
-/// Bisects memory between `lo_mib` (assumed to fail, not run) and `hi_mib`
-/// (known to pass) until they are within `MEMORY_TOLERANCE` of each other.
-///
-/// The midpoint is geometric because the tolerance is a ratio: each step then
-/// halves the remaining ratio, and 64 GiB down to 256 MiB takes six steps
-/// instead of nine.
 pub fn memory_floor(
     lo_mib: u64,
     hi_mib: u64,
@@ -224,9 +182,6 @@ pub fn memory_floor(
     })
 }
 
-/// Walks memory down a fixed `ladder` (largest first) until the first step
-/// fails, with no bisection. `known_pass_mib` is the box already known to
-/// pass, reported as found if the first rung fails.
 pub fn memory_ladder(
     ladder: &[u64],
     known_pass_mib: u64,
@@ -257,7 +212,6 @@ pub fn memory_ladder(
 mod tests {
     use super::*;
 
-    /// A fake engine that passes every rate up to `max`.
     fn fake(max: f64) -> impl FnMut(f64) -> Result<bool> {
         move |r| Ok(r <= max)
     }
@@ -276,7 +230,6 @@ mod tests {
         let f = s.first_fail.unwrap();
         assert!(c <= 7300.0 && f > 7300.0);
         assert!(f - c <= CEILING_TOLERANCE * c, "{c} {f}");
-        // The ramp is 1000, 1500, 2250, 3375, 5063, 7595 (fail).
         assert_eq!(
             &s.probes[..6],
             &[
@@ -312,7 +265,6 @@ mod tests {
         assert!(s.load_generator_bound);
         assert_eq!(s.ceiling, Some(3375.0));
         assert_eq!(s.probes.len(), 4);
-        // Bound during the bisection too.
         let s = ceiling(1000.0, CEILING_TOLERANCE, Some(2400.0), fake(2600.0)).unwrap();
         assert!(s.load_generator_bound);
         assert!(s.ceiling.unwrap() > 2400.0);
@@ -320,7 +272,6 @@ mod tests {
 
     #[test]
     fn ceiling_exact_at_tight_bracket() {
-        // A fake that passes exactly at the start and nowhere above.
         let s = ceiling(100.0, CEILING_TOLERANCE, None, fake(100.0)).unwrap();
         assert_eq!(s.ceiling, Some(100.0));
         assert!(s.first_fail.unwrap() <= 105.0);
@@ -356,7 +307,6 @@ mod tests {
         assert!(s.below_tested && s.below_mib < need);
         assert!(s.found_mib as f64 <= s.below_mib as f64 * (1.0 + MEMORY_TOLERANCE));
         assert!(s.probes.len() <= 7, "{:?}", s.probes);
-        // First probe is the geometric midpoint, 4 GiB.
         assert_eq!(s.probes[0], (4096, true));
     }
 

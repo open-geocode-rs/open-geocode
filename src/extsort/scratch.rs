@@ -144,8 +144,6 @@ pub struct Traffic {
 }
 
 impl Traffic {
-    /// The traffic between `earlier` and this. Live and peak bytes, merge
-    /// passes and fan-in stay as they are now: they are maxima, not sums.
     pub fn since(&self, earlier: &Self) -> Self {
         Self {
             items_written: self.items_written - earlier.items_written,
@@ -194,11 +192,6 @@ impl Scratch {
         Ok(Arc::new(Self::with_counter(path, 0)))
     }
 
-    /// The scratch directory of a build that stopped, to go on from its
-    /// checkpoint: everything `files` (the files and directories the
-    /// checkpoint names) leaves out is removed, and `files` are pinned
-    /// again. Each restored owner counts its own files with
-    /// [`Scratch::adopt`].
     pub fn reopen(
         path: impl Into<PathBuf>,
         files: &[PathBuf],
@@ -281,8 +274,6 @@ impl Scratch {
         let _ = self.cancel.set(cancel);
     }
 
-    /// Fails with [`BuildCancelled`] once the flag given to
-    /// [`Scratch::cancel_on`] is set.
     pub fn check_cancelled(&self) -> Result<()> {
         if self
             .cancel
@@ -387,8 +378,6 @@ impl Scratch {
             .collect()
     }
 
-    /// Reserve `bytes` for `owner` before writing them, or say why not.
-    /// Retired files are removed to make room before the ledger refuses.
     pub fn reserve(&self, owner: &Owner, bytes: u64) -> std::result::Result<(), Shortfall> {
         loop {
             match self.try_reserve(owner, bytes) {
@@ -421,8 +410,6 @@ impl Scratch {
         Ok(())
     }
 
-    /// Count `bytes` already on disk as `owner`'s, as a restored checkpoint
-    /// finds them. Never refused: they are there whether counted or not.
     pub fn adopt(&self, owner: &Owner, bytes: u64) {
         let live = self.live.fetch_add(bytes, Ordering::Relaxed) + bytes;
         let owned = owner.live.fetch_add(bytes, Ordering::Relaxed) + bytes;
@@ -486,10 +473,6 @@ impl Scratch {
         true
     }
 
-    /// Make the checkpoint `manifest` describes durable: sync every one of
-    /// `files` (files and directories in the scratch directory, all it
-    /// names) not synced before, then replace the manifest atomically.
-    /// Retired files it no longer names are removed.
     pub fn commit(&self, files: &[PathBuf], manifest: &[u8]) -> Result<()> {
         let synced = self.pins.lock().expect("pins lock").synced.clone();
         let mut newly = Vec::new();
@@ -774,7 +757,6 @@ fn sync_path(path: &Path) -> Result<()> {
         sync_directory(path);
         return Ok(());
     }
-    // Windows flushes a file only through a handle that may write it.
     File::options()
         .write(true)
         .open(path)
@@ -823,7 +805,6 @@ fn directory_bytes(path: &Path) -> u64 {
 
 #[derive(Debug)]
 pub struct ScratchFile {
-    /// Taken before the file is removed: Windows cannot remove an open file.
     file: Option<File>,
     path: PathBuf,
     scratch: Arc<Scratch>,

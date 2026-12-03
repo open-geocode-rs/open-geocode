@@ -1,15 +1,3 @@
-//! The timezone of an area or a point, from timezone boundary polygons
-//! derived from OpenStreetMap (<https://github.com/evansiroky/timezone-boundary-builder>,
-//! ODbL). The file holds one GeoJSON feature per zone, its `tzid` an IANA
-//! zone name and its geometry a Polygon or MultiPolygon.
-//!
-//! The file is read a feature at a time and each zone goes to a shape file
-//! as the areas do (see [`super::containment`]), so the heap holds the
-//! largest zone while it is read and then only names and boxes.
-//!
-//! A zone is answered only where the file names exactly one. It draws a few
-//! disputed regions under two zones, and there neither is a fact.
-
 use std::{
     fs::File,
     io::{BufRead, BufReader},
@@ -37,11 +25,7 @@ use super::containment::{
     outline_within, ring_extents, ring_vertices,
 };
 
-/// How far apart, in degrees, the file and OpenStreetMap may draw one
-/// border. The file writes six decimals of a degree and OpenStreetMap
-/// seven, so a border they share is two lines up to this far apart, and an
-/// area ending at it would otherwise seem to reach into the next zone.
-const RESOLUTION: f64 = 1e-6;
+const ZONE_FILE_PRECISION_DEGREES: f64 = 1e-6;
 const SHAPES_LABEL: &str = "timezone-shapes";
 
 #[derive(Debug)]
@@ -133,15 +117,21 @@ impl Timezones {
     pub(crate) fn of_area(&self, block: &[u8], bounds: Rect<f64>) -> Option<u16> {
         let [lon, lat] = interior_point(block)?;
         let reach = AABB::from_corners(
-            [bounds.min().x - RESOLUTION, bounds.min().y - RESOLUTION],
-            [bounds.max().x + RESOLUTION, bounds.max().y + RESOLUTION],
+            [
+                bounds.min().x - ZONE_FILE_PRECISION_DEGREES,
+                bounds.min().y - ZONE_FILE_PRECISION_DEGREES,
+            ],
+            [
+                bounds.max().x + ZONE_FILE_PRECISION_DEGREES,
+                bounds.max().y + ZONE_FILE_PRECISION_DEGREES,
+            ],
         );
         let mut held = None;
         for found in self.boxes.locate_all_at_point([lon, lat]) {
             let zone = &self.zones[found.data as usize];
             let shape = self.shapes.block(zone.shape)?;
             let holds = covers(shape, lon, lat)
-                && outline_within(block, shape, RESOLUTION)
+                && outline_within(block, shape, ZONE_FILE_PRECISION_DEGREES)
                 && !self.rings.locate_in_envelope(reach).any(|ring| {
                     ring.data.0 == found.data && ring_inside(shape, ring.data.1, block)
                 });
@@ -159,7 +149,7 @@ impl Timezones {
 
 fn ring_inside(zone: &[u8], ring: u32, block: &[u8]) -> bool {
     ring_vertices(zone, ring as usize)
-        .find(|vertex| !near_outline(block, *vertex, RESOLUTION))
+        .find(|vertex| !near_outline(block, *vertex, ZONE_FILE_PRECISION_DEGREES))
         .is_some_and(|[lon, lat]| covers(block, lon, lat))
 }
 
@@ -281,8 +271,6 @@ struct Geometry {
     coordinates: Nest,
 }
 
-/// A GeoJSON coordinate array, as deep as it is nested. A geometry's `type`
-/// may come after its coordinates, so the depth is read off the array.
 enum Nest {
     Position([f64; 2]),
     Ring(Vec<[f64; 2]>),
@@ -344,7 +332,6 @@ impl<'de> Deserialize<'de> for Element {
                         let Some(Element::Number(lat)) = seq.next_element::<Element>()? else {
                             return Err(A::Error::custom("a position is not two numbers"));
                         };
-                        // A position may carry an altitude, which no zone has.
                         while seq.next_element::<IgnoredAny>()?.is_some() {}
                         Nest::Position([lon, lat])
                     }

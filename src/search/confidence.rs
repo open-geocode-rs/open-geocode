@@ -65,8 +65,6 @@ pub enum Agreement {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Features {
-    /// The country the answer lies in, whose model rates it; `None` rates it
-    /// with the pooled model.
     pub country: Option<CountryCode>,
     pub pass: Pass,
     pub edits: u8,
@@ -78,8 +76,6 @@ pub struct Features {
     pub unit: Option<bool>,
     pub disputed: bool,
     pub dropped_words: u8,
-    /// How far its score stands above the next answer's, as a share of its
-    /// own: 1 when no answer follows.
     pub margin: f32,
     pub lower_rank: bool,
 }
@@ -155,7 +151,6 @@ impl Model {
         Self { pooled, countries }
     }
 
-    /// The chance an answer with `features` is right, in `[0, 1]`.
     pub fn rate(&self, features: &Features) -> f32 {
         let weights = features
             .country
@@ -193,8 +188,6 @@ impl Model {
         pack_file.with_extension(SIDECAR_EXTENSION)
     }
 
-    /// The model fit to `pack`, `None` when it has none. Fails on a model
-    /// fit to another Pack or written for other features.
     pub fn load(pack: &pack::Reader) -> Result<Option<Self>> {
         let path = Self::path(pack.path());
         let text = match std::fs::read(&path) {
@@ -240,9 +233,6 @@ impl Model {
         Ok(Some(Self { pooled, countries }))
     }
 
-    /// Write the model beside `pack`'s file, replacing any before it whole:
-    /// a server opening the Pack meanwhile reads the old model or the new
-    /// one, never part of either.
     pub fn save(&self, pack: &pack::Reader) -> Result<PathBuf> {
         let path = Self::path(pack.path());
         let stored = Stored {

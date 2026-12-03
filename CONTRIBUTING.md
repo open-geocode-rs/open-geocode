@@ -73,8 +73,9 @@ og uses edition 2024, minimum Rust 1.88, on the stable toolchain.
 7. **Deterministic answers.**
    No `HashMap` iteration order in results.
    Ties break on a stated key.
-8. **Comments say why.**
-   Follow [`AGENTS.md`](AGENTS.md): no restating, no `TODO`, no change narration.
+8. **Comments only where they ship.**
+   `scripts/comment_lint.py` passes.
+   [`AGENTS.md`](AGENTS.md#comments) lists the few that stay.
 9. **Terms from the glossary.**
    Names in code match [`GLOSSARY.md`](GLOSSARY.md): `reading`, `subject`, `stated_area`, `pass`.
 10. **Delete dead code.**

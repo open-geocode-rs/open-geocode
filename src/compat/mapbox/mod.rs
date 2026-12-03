@@ -26,7 +26,6 @@ use crate::{
     runtime::AppState,
 };
 
-/// Mapbox's address type also includes numbered points on mapped ranges.
 async fn complete(
     state: &AppState,
     args: Args,
@@ -43,7 +42,6 @@ async fn complete(
     Ok(found)
 }
 
-/// An address filter keeps both mapped points and numbered interpolation.
 async fn forward_geocode(
     state: &AppState,
     args: Args,
@@ -98,7 +96,6 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/search/searchbox/v1/category/{id}", get(category::search))
         .route("/search/searchbox/v1/list/category", get(category::list))
         .route("/", any(not_found))
-        // Mapbox documents no 405: a wrong method is an unknown endpoint.
         .method_not_allowed_fallback(not_found)
         .fallback(not_found)
 }
@@ -107,13 +104,10 @@ async fn not_found() -> VendorError {
     error(StatusCode::NOT_FOUND, "Not Found")
 }
 
-/// Mapbox's error body, `{"message": ...}`.
 fn error(status: StatusCode, message: impl Into<String>) -> VendorError {
     VendorError::new(status, json!({ "message": message.into() }))
 }
 
-/// Which product answers. Geocoding rejects bad input with 422, Search Box
-/// with 400.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Api {
     Geocoding,
@@ -161,8 +155,6 @@ impl Params {
             .map_err(|_| api.invalid("could not parse query parameters"))
     }
 
-    /// The value sent, trimmed; a blank one counts as not sent, as Mapbox's
-    /// optional parameters do.
     fn get(&self, name: &str) -> Option<&str> {
         self.0
             .iter()
@@ -172,9 +164,6 @@ impl Params {
             .filter(|value| !value.is_empty())
     }
 
-    /// `proximity` as og's `focus`, checked in Mapbox's words. `ip` asks
-    /// for the caller's own location, which og has no way to know, so it
-    /// biases nothing.
     fn focus(&self, api: Api) -> Result<Option<String>, VendorError> {
         let Some(value) = self
             .get("proximity")
@@ -351,14 +340,6 @@ fn is_address(common: &Common) -> bool {
         || common.layer == Layer::Interpolation && common.address.housenumber.is_some()
 }
 
-/// `coordinates.accuracy`, which Mapbox sends on addresses only, in its own
-/// words for how the point was found. og's own point of an address is a
-/// known address point, Mapbox's `point`. The centre of the outline an
-/// address is drawn with lies in its building, Mapbox's `rooftop`. A house
-/// placed between its neighbours is `interpolated`. Search Box also has
-/// `street` for a point on the street. og's `approximate`, a node standing
-/// for something larger, is no ZIP centroid, Mapbox's `approximate`, so it
-/// is sent as nothing.
 fn accuracy(api: Api, common: &Common) -> Option<&'static str> {
     if !is_address(common) {
         return None;
@@ -475,9 +456,6 @@ impl<'a> Found<'a> {
             common: &feature.properties.common,
             coordinates: feature.geometry.coordinates,
             matched: None,
-            // Mapbox measures `distance` from `proximity` or `origin`, which
-            // a reverse lookup has neither of, so og's distance from the
-            // point has no slot.
             distance_m: None,
         }
     }
@@ -495,10 +473,7 @@ fn numbers(value: &str) -> Option<Vec<f64>> {
         .collect()
 }
 
-/// og's box as Mapbox's `[minLon, minLat, maxLon, maxLat]`. Mapbox's box
-/// cannot cross the antimeridian, so og's box that does is sent as every
-/// longitude, which still holds the result.
-fn bbox(common: &Common) -> Option<[f64; 4]> {
+fn bbox_widened_at_antimeridian(common: &Common) -> Option<[f64; 4]> {
     let [west, south, east, north] = common.bbox?;
     Some(match west > east {
         true => [-180.0, south, 180.0, north],
@@ -772,7 +747,7 @@ impl Translated {
             },
             maki: common.category.as_deref().and_then(maki),
             brand: common.brand.as_ref().map(|brand| brand.name.clone()),
-            bbox: bbox(common),
+            bbox: bbox_widened_at_antimeridian(common),
         }
     }
 }
@@ -786,7 +761,6 @@ fn address_line(number: Option<&str>, street: Option<&str>) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// Mapbox joins region and postcode with a space inside the place line.
 fn place_line(layer: Layer, context: &Context<Area>) -> Option<String> {
     let place =
         area_name(&context.place).filter(|_| !matches!(layer, Layer::Locality | Layer::Place));
@@ -820,13 +794,6 @@ fn area_name(area: &Option<Area>) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-/// og's areas and stated address parts as Mapbox's context layers.
-///
-/// og's tiers map to Mapbox's by what they hold. og's locality is the city,
-/// Mapbox's `place`; og's sublocality a division of it, Mapbox's
-/// `locality`. og's subregion, subdistrict and `place` (island) tiers have
-/// no Mapbox layer. A part the source states fills its layer only where
-/// og found no area. It names no record, so it carries no id.
 fn context(common: &Common, mapbox_id: &str, is_address: bool) -> Context<Area> {
     let areas = &common.context;
     let parts = &common.address;
@@ -860,8 +827,6 @@ fn context(common: &Common, mapbox_id: &str, is_address: bool) -> Context<Area> 
     };
     let own = || Area::named(Some(mapbox_id.to_string()), &common.name);
     if is_address {
-        // Mapbox gives an address's `address` and `street` layers the
-        // address's own id.
         context.address = Some(Area {
             address_number: parts.housenumber.clone(),
             street_name: parts.street.clone(),

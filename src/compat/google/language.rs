@@ -13,9 +13,6 @@ pub(super) struct Language<'a> {
 }
 
 impl<'a> Language<'a> {
-    /// `languageCode`, one BCP-47 code. A list, or anything else that is not
-    /// one code, is Google's `INVALID_ARGUMENT`. None asked is og's default,
-    /// local names.
     pub(super) fn parse(pack: &'a Reader, code: Option<&str>) -> Result<Self, VendorError> {
         let code = code.map(str::trim).filter(|code| !code.is_empty());
         if let Some(code) = code

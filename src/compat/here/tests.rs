@@ -776,6 +776,40 @@ async fn multi_revgeocode_answers_each_sub_request() {
 }
 
 #[tokio::test]
+async fn here_multi_revgeocode_takes_a_sub_request_id_of_at_most_64_characters() {
+    let pack = pack("multi-revgeocode-id");
+    let router = pack.router();
+    for (id, status) in [
+        ("a".repeat(64), StatusCode::OK),
+        ("a".repeat(65), StatusCode::BAD_REQUEST),
+    ] {
+        let body = format!("id={id}&at=43,-79");
+        let reply = send(
+            &router,
+            "POST",
+            "/compat/here/v1/multi-revgeocode",
+            Some(("text/plain", &body)),
+        )
+        .await;
+        assert_eq!(reply.status, status, "{}", reply.text());
+    }
+}
+
+#[test]
+fn here_reads_xko_as_kosovo() {
+    assert_eq!(
+        super::Area::parse("countryCode:XKO").ok(),
+        Some(super::Area::Countries(vec!["XK"]))
+    );
+}
+
+#[test]
+fn here_geocode_accepts_show_address_usage_though_its_refusal_omits_it() {
+    assert!(super::check_show(Some("addressUsage"), &super::GEOCODE_SHOW).is_ok());
+    assert!(!super::GEOCODE_SHOW.contains(&"addressUsage"));
+}
+
+#[tokio::test]
 async fn autosuggest_autocomplete_and_discover() {
     let pack = pack("suggest");
     let router = pack.router();
@@ -1641,7 +1675,7 @@ async fn a_geocode_batch_runs_on_og_jobs() {
         "POST",
         &format!(
             "/compat/here/v7/batch/jobs?serviceHrn={GEOCODE_HRN}&tag=nightly\
-             &outputColumns=addressPostalCode%7ChouseNumberType%7Cbogus%7Ctitle"
+             &outputColumns=addressPostalCode%7CHOUSENUMBERTYPE%7Cbogus%7Ctitle"
         ),
         Some(("text/plain", input)),
     )
@@ -2085,6 +2119,29 @@ async fn a_short_line_and_an_unknown_show_are_the_errors_here_writes() {
     .await;
     assert_eq!(live.status, StatusCode::BAD_REQUEST);
     assert_eq!(live.json()["title"], "Illegal input for parameter 'show'");
+}
+
+#[tokio::test]
+async fn here_batch_refuses_a_record_line_over_4096_characters() {
+    let pack = pack("batch-long-line");
+    let router = pack.router();
+    let fits = format!("1|{}", "a".repeat(4094));
+    let over = format!("2|{}", "a".repeat(4095));
+    let id = finished_job(&router, &format!("recId|q\n{fits}\n{over}")).await;
+    let errors = get(&router, &format!("/compat/here/v7/batch/jobs/{id}/errors"))
+        .await
+        .text();
+    assert!(errors.contains("\nInputLine_2|999|"), "{errors}");
+    assert!(!errors.contains("InputLine_1|"), "{errors}");
+}
+
+#[tokio::test]
+async fn here_batch_answers_a_wrong_method_with_404() {
+    let pack = pack("batch-wrong-method");
+    let router = pack.router();
+    let reply = send(&router, "DELETE", "/compat/here/v7/version", None).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+    assert_eq!(reply.json()["code"], "E6004040");
 }
 
 #[tokio::test]

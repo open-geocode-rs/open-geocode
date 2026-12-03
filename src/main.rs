@@ -1,4 +1,6 @@
 #[cfg(test)]
+mod help_contract;
+#[cfg(test)]
 mod test_support;
 
 use std::{
@@ -43,10 +45,6 @@ use open_geocode::{
     search::{TextSearchOptions, TextSearcher},
 };
 
-/// mimalloc, counted. The Windows process heap serializes a many-threaded
-/// build on its lock once the heap has churned (LLVM measured a ThinLTO link
-/// 16 times slower on it than on mimalloc); mimalloc's heaps are per thread.
-/// The count lets the build's memory pool see the heap it does not track.
 #[global_allocator]
 static ALLOCATOR: CountingAlloc<mimalloc::MiMalloc> = CountingAlloc::new(mimalloc::MiMalloc);
 
@@ -91,7 +89,7 @@ enum Commands {
         bind: SocketAddr,
 
         /// Basemap PMTiles archive to serve at /basemap.pmtiles. Skipped if the
-        /// file is absent, so the demo still runs without a local basemap.
+        /// file is absent.
         #[arg(long, default_value = "data/ontario.pmtiles")]
         basemap: PathBuf,
 
@@ -174,10 +172,7 @@ enum PackCommand {
 
         /// Memory the build may hold, in MiB (64 to 1048576), beside a fixed
         /// 512 MiB and 64 MiB per worker thread. Larger inputs spill to
-        /// scratch files on disk instead of using more memory. The check
-        /// before the build stops it when the budget and that overhead do not
-        /// fit the memory free beyond what the process already holds outside
-        /// its heap, such as allocator pages and recently read files. Defaults
+        /// scratch files on disk instead of using more memory. Defaults
         /// to three quarters of what this process can use, less the overhead.
         #[arg(
             long,
@@ -380,8 +375,7 @@ enum GeocodeCommand {
     Batch(Box<BatchGeocodeArgs>),
 
     /// Score forward geocoding against authoritative coordinates, in frozen
-    /// distance buckets plus geohash agreement. Separate from `pack bench`
-    /// because that matches object ids and this measures distance.
+    /// distance buckets plus geohash agreement.
     Bench {
         /// Pack directory or Pack file.
         #[arg(long)]
@@ -759,15 +753,13 @@ async fn main() -> Result<()> {
     }
 }
 
-// Image has no curl or shell, so the binary probes itself. No proxy: a
-// container's HTTP_PROXY would route the loopback probe away from the server.
 fn health(bind: SocketAddr) -> Result<()> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent_ignoring_env_proxy: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
         .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .into();
-    agent
+    agent_ignoring_env_proxy
         .get(&format!("http://{bind}/readyz"))
         .call()
         .with_context(|| format!("server at {bind} is not ready"))?;
@@ -1148,6 +1140,12 @@ fn public_url(value: &str) -> std::result::Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn contract_help() {
+        use clap::CommandFactory;
+        crate::help_contract::assert_help("open-geocode.txt", super::Cli::command());
+    }
+
     #[test]
     fn a_public_url_is_an_http_origin_with_an_optional_path() {
         assert_eq!(

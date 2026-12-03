@@ -73,8 +73,6 @@ impl Region {
         self.kind == Kind::World
     }
 
-    /// The Geofabrik replication state of the extract, which names the time
-    /// its data is from. The planet is published elsewhere and has none.
     pub(crate) fn state_url(&self) -> Option<String> {
         self.osm
             .url

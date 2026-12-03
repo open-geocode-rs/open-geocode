@@ -228,8 +228,6 @@ impl Ranker {
         pack_file.with_extension(SIDECAR_EXTENSION)
     }
 
-    /// The ranker fit to `pack`, `None` when it has none. Fails on one fit
-    /// to another Pack or written for other inputs.
     pub fn load(pack: &pack::Reader) -> Result<Option<Self>> {
         let path = Self::path(pack.path());
         let text = match std::fs::read(&path) {

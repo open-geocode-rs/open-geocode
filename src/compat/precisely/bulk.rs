@@ -404,7 +404,6 @@ pub(super) struct Submitted {
     status_url: String,
 }
 
-/// Precisely's default when a job names no delimiter.
 const DEFAULT_DELIMITER: u8 = b'|';
 const MAX_NOTIFY_EMAILS: usize = 5;
 
@@ -423,8 +422,6 @@ fn delimiter(value: Option<&str>) -> Result<u8, VendorError> {
     }
 }
 
-/// `notifyEmails` is checked as Precisely checks it, though og sends no
-/// mail, so a job Precisely would refuse is refused here too.
 fn check_emails(emails: Option<&[Option<String>]>) -> Result<(), VendorError> {
     let Some(emails) = emails else {
         return Ok(());
@@ -620,8 +617,6 @@ async fn submit(
         .body(channel_body(chunks_rx))
         .map_err(|cause| internal(io::Error::other(cause)))?;
     let started = jobs::start(state.clone(), job).await.map_err(|problem| {
-        // Every slot taken, or the store full. Precisely answers a client
-        // sending too much this way.
         let failure = if problem.status() == 503 {
             Failure {
                 http: StatusCode::TOO_MANY_REQUESTS,

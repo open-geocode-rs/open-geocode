@@ -240,8 +240,6 @@ fn country_wanted(countries: &[String], country: &[u8]) -> bool {
 }
 
 impl StructuredIndex {
-    /// The structured index of the Pack `container`, `None` when it was built
-    /// without one: every query then runs the text search.
     pub fn open(container: &Container) -> Result<Option<Self>> {
         if !container.sections().contains_key(SECTIONS[0].0) {
             return Ok(None);

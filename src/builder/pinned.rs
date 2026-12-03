@@ -42,7 +42,6 @@ pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
         .create_new(true)
         .open(&partial)
         .map_err(|error| io_error("failed to create", &partial, error))?;
-    // Keep incomplete downloads off the shared cache path.
     let result = (|| -> Result<()> {
         let bytes = io::copy(
             &mut response.body_mut().as_reader().take(asset.bytes + 1),

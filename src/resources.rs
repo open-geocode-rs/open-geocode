@@ -26,8 +26,6 @@ impl Resources {
     }
 }
 
-/// Free bytes the caller may use on the volume `path` is on, from its
-/// nearest existing ancestor, or `None` when it cannot be read.
 pub fn free_disk(path: &Path) -> Option<u64> {
     let path = std::path::absolute(path).ok()?;
     let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
@@ -64,16 +62,10 @@ impl ThreadClock {
     }
 }
 
-/// Memory this process holds in RAM now: the working set on Windows, the
-/// resident set on Linux. `None` where it cannot be read.
 pub fn resident_bytes() -> Option<u64> {
     platform::resident_bytes()
 }
 
-/// Ask the OS to run this process at full speed. Windows otherwise may move
-/// a long, unattended process to efficiency cores and lower clocks
-/// (EcoQoS) once it decides no user waits on it, which is what a build
-/// looks like. Nothing to do elsewhere.
 pub fn opt_out_of_power_throttling() {
     platform::opt_out_of_power_throttling();
 }
@@ -150,6 +142,8 @@ mod platform {
         resources
     }
 
+    const CPU_RATE_OF_EVERY_PROCESSOR_IN_HUNDREDTHS_OF_A_PERCENT: usize = 10_000;
+
     fn cpus() -> (usize, String) {
         // SAFETY: plain queries of the current process.
         let all = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as usize;
@@ -177,10 +171,11 @@ mod platform {
         } != 0;
         let capped = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
         if queried && rate.ControlFlags & capped == capped {
-            // In hundredths of a percent of every processor.
             // SAFETY: with a hard cap the union holds `CpuRate`.
             let share = unsafe { rate.Anonymous.CpuRate } as usize;
-            let allowed = (all * share).div_ceil(10_000).max(1);
+            let allowed = (all * share)
+                .div_ceil(CPU_RATE_OF_EVERY_PROCESSOR_IN_HUNDREDTHS_OF_A_PERCENT)
+                .max(1);
             if allowed < cpus {
                 cpus = allowed;
                 limit = "Job object CPU rate".to_string();
@@ -336,11 +331,11 @@ mod platform {
     }
 
     pub(super) fn opt_out_of_power_throttling() {
+        const CONTROLLED_BUT_UNSET_MEANS_NEVER_THROTTLED: u32 = 0;
         let state = PROCESS_POWER_THROTTLING_STATE {
             Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
             ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-            // Controlled and not set: never throttle execution speed.
-            StateMask: 0,
+            StateMask: CONTROLLED_BUT_UNSET_MEANS_NEVER_THROTTLED,
         };
         // SAFETY: `state` is the structure this information class takes.
         // Failure (an older Windows) leaves the default policy.
@@ -383,7 +378,6 @@ mod platform {
             if unsafe { libc::getrlimit(resource, &raw mut limit) } == 0
                 && limit.rlim_cur != libc::RLIM_INFINITY
             {
-                // `rlim_t` is 32 bits on some targets.
                 #[allow(clippy::unnecessary_cast)]
                 let limit = limit.rlim_cur as u64;
                 resources.total_memory_bytes = resources.total_memory_bytes.min(limit);
@@ -468,7 +462,6 @@ mod platform {
                 .iter()
                 .filter(|mount| mount.v2 == v2 && (v2 || mount.memory))
                 .collect();
-            // On v1, or v2 with the host's namespace, a mount's root is the container's own cgroup.
             let mut walks: Vec<(PathBuf, &Path)> = hierarchy
                 .iter()
                 .filter_map(|mount| {
@@ -479,7 +472,6 @@ mod platform {
                         .then(|| (mount.point.join(relative), mount.point.as_path()))
                 })
                 .collect();
-            // A root outside this namespace shows as "/..", so the mount's folder is the nearest.
             if walks.is_empty() {
                 walks = hierarchy
                     .iter()
@@ -488,7 +480,6 @@ mod platform {
             }
             for (mut directory, top) in walks {
                 loop {
-                    // v2 "max" does not parse, and v1 shows no limit as a value near i64::MAX.
                     if let Some(limit) =
                         number(&directory.join(limit_file)).filter(|limit| *limit < 1 << 62)
                     {
@@ -528,7 +519,6 @@ mod platform {
     #[cfg(target_os = "linux")]
     impl CgroupMount {
         fn parse(line: &str) -> Option<Self> {
-            // Paths escape spaces, so " - " only ends the optional fields.
             let (mount, filesystem) = line.split_once(" - ")?;
             let mut mount = mount.split(' ').skip(3);
             let (root, point) = (mount.next()?, mount.next()?);
@@ -672,7 +662,6 @@ mod platform {
 
     pub(super) fn opt_out_of_power_throttling() {}
 
-    // Linux keeps a niceness per thread, so this lowers only the caller.
     #[cfg(target_os = "linux")]
     pub(super) fn lower_this_thread() {
         // SAFETY: gettid and setpriority read no memory. Failure leaves the
@@ -683,8 +672,6 @@ mod platform {
         }
     }
 
-    // Elsewhere niceness belongs to the whole process, and lowering it would
-    // slow single lookups too.
     #[cfg(not(target_os = "linux"))]
     pub(super) fn lower_this_thread() {}
 
@@ -727,6 +714,31 @@ mod tests {
         }
         #[cfg(any(windows, target_os = "linux"))]
         assert!(resident_bytes().is_some_and(|bytes| bytes > 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_keeps_niceness_per_thread() {
+        fn niceness_of(thread: libc::id_t) -> i32 {
+            // SAFETY: getpriority reads no memory.
+            unsafe { libc::getpriority(libc::PRIO_PROCESS, thread) }
+        }
+        fn this_thread() -> libc::id_t {
+            // SAFETY: gettid reads no memory.
+            unsafe { libc::syscall(libc::SYS_gettid) as libc::id_t }
+        }
+        let caller = this_thread();
+        let before = niceness_of(caller);
+        let lowered = std::thread::spawn(|| {
+            let thread = this_thread();
+            let before = niceness_of(thread);
+            lower_this_thread();
+            (before, niceness_of(thread))
+        })
+        .join()
+        .expect("joined");
+        assert_eq!(lowered.1, lowered.0.max(10), "{lowered:?}");
+        assert_eq!(niceness_of(caller), before);
     }
 }
 

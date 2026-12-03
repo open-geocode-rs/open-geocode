@@ -3,6 +3,9 @@ mod ask;
 mod batch;
 mod engine;
 mod format;
+#[cfg(test)]
+#[path = "../../help_contract.rs"]
+mod help_contract;
 mod home;
 mod job;
 mod net;
@@ -74,17 +77,13 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
 
-        /// Memory the build may hold, in MiB, beside a fixed 512 MiB and
-        /// 64 MiB per worker thread, all free beyond what the process already
-        /// holds outside its heap. Sized to what this machine can give when
-        /// not set.
+        /// Memory the build may hold in MiB, on top of 512 MiB and 64 MiB per
+        /// worker thread. Sized to this machine when not set.
         #[arg(long)]
         memory_budget_mb: Option<u64>,
 
-        /// The most scratch disk the build may hold at once, in MiB. It
-        /// compresses its spill harder as it nears the cap and stops early
-        /// when it cannot fit. The scratch volume's free space caps it
-        /// either way.
+        /// The most scratch disk the build may hold at once, in MiB. The build
+        /// stops early when it cannot fit.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=1 << 30))]
         scratch_budget_mb: Option<u64>,
 
@@ -143,8 +142,6 @@ enum Command {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let home = Home::locate()?;
-    // A build is a long run no user seems to wait on; it should not be
-    // moved to efficiency cores, nor slow what the user works in meanwhile.
     resources::opt_out_of_power_throttling();
     resources::yield_to_interactive_programs();
     match cli.command {
@@ -487,6 +484,12 @@ mod tests {
 
     use super::{App, Home};
     use crate::test_support::TempDir;
+
+    #[test]
+    fn contract_help() {
+        use clap::CommandFactory;
+        crate::help_contract::assert_help("og.txt", super::Cli::command());
+    }
 
     fn write_pack(dir: &Path) {
         use open_geocode::pack::Writer;

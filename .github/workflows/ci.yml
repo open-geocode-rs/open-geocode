@@ -30,6 +30,13 @@ jobs:
       - name: Test the catalog tool
         run: python3 -I -m unittest discover -s catalog
 
+      - name: Check comments
+        run: |
+          python3 -m venv "$RUNNER_TEMP/comment-lint"
+          "$RUNNER_TEMP/comment-lint/bin/pip" install --quiet tree-sitter==0.25.2 tree-sitter-rust==0.24.2
+          "$RUNNER_TEMP/comment-lint/bin/python" -I -m unittest discover -s scripts -p 'test_comment_lint.py'
+          "$RUNNER_TEMP/comment-lint/bin/python" -I scripts/comment_lint.py
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -46,6 +53,9 @@ jobs:
 
       - name: Check lints with the og interface
         run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Build the library documentation
+        run: cargo doc --locked --lib --all-features --no-deps
 
       - name: Verify the crates.io package
         run: cargo package --locked --all-features -p open-geocode

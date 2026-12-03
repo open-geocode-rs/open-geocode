@@ -133,8 +133,6 @@ impl Fingerprint {
         })
     }
 
-    /// What differs between the build this fingerprints and `now`, one line
-    /// each; empty when it may go on. Imported files are read again.
     pub fn differences(&self, now: &Self) -> Vec<String> {
         let mut out = Vec::new();
         if self.og_version != now.og_version {

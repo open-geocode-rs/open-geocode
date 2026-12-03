@@ -1,15 +1,8 @@
-//! Distances, coordinates and URL encoding.
-//!
-//! Everything is on a sphere of the mean Earth radius. Against a 100 m
-//! threshold the ellipsoid would move a distance by centimetres, which decides
-//! no query here.
-
 use rand::Rng;
 use serde_json::Value;
 
 pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
 
-/// Great-circle distance in metres between two lon/lat points.
 pub fn haversine_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
     let dp = p2 - p1;
@@ -18,10 +11,6 @@ pub fn haversine_m(lon1: f64, lat1: f64, lon2: f64, lat2: f64) -> f64 {
     2.0 * EARTH_RADIUS_M * a.sqrt().min(1.0).asin()
 }
 
-/// A point drawn uniformly from the disc of `radius_m` around `(lon, lat)`.
-///
-/// The square root on the radius is what makes it uniform over the area
-/// rather than bunched at the centre.
 pub fn jitter(lon: f64, lat: f64, radius_m: f64, rng: &mut impl Rng) -> (f64, f64) {
     let r = radius_m * rng.random::<f64>().sqrt();
     let theta = std::f64::consts::TAU * rng.random::<f64>();
@@ -31,7 +20,6 @@ pub fn jitter(lon: f64, lat: f64, radius_m: f64, rng: &mut impl Rng) -> (f64, f6
     (lon + dlon, lat + dlat)
 }
 
-/// The `[lon, lat]` pair at `pointer` in a response body, if it is there.
 pub fn coords_at(body: &Value, pointer: &str) -> Option<(f64, f64)> {
     let pair = body.pointer(pointer)?.as_array()?;
     let lon = pair.first()?.as_f64()?;
@@ -39,14 +27,10 @@ pub fn coords_at(body: &Value, pointer: &str) -> Option<(f64, f64)> {
     (lon.is_finite() && lat.is_finite()).then_some((lon, lat))
 }
 
-/// Rounds to 7 decimal places, about a centimetre: the precision OSM stores.
-pub fn round7(x: f64) -> f64 {
+pub fn round_to_osm_precision(x: f64) -> f64 {
     (x * 1e7).round() / 1e7
 }
 
-/// Percent-encodes a query-string value. Unreserved characters stay as they
-/// are and every other byte, space included, becomes `%XX`, so the same text
-/// reaches every engine byte for byte.
 pub fn encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.bytes() {
@@ -69,11 +53,8 @@ mod tests {
     #[test]
     fn haversine_known_distances() {
         assert_eq!(haversine_m(4.9, 52.37, 4.9, 52.37), 0.0);
-        // One degree of latitude on this sphere.
         let d = haversine_m(5.0, 52.0, 5.0, 53.0);
         assert!((d - 111_195.08).abs() < 0.1, "{d}");
-        // A quarter of the equator, and a degree of longitude at 60 N is half
-        // a degree at the equator.
         let d = haversine_m(0.0, 0.0, 90.0, 0.0);
         assert!(
             (d - std::f64::consts::FRAC_PI_2 * EARTH_RADIUS_M).abs() < 1e-6,
@@ -82,7 +63,6 @@ mod tests {
         let eq = haversine_m(0.0, 0.0, 0.001, 0.0);
         let sixty = haversine_m(0.0, 60.0, 0.001, 60.0);
         assert!((sixty - eq / 2.0).abs() < 1e-6, "{sixty} {eq}");
-        // Symmetric.
         assert_eq!(
             haversine_m(4.1, 51.2, 6.3, 53.1),
             haversine_m(6.3, 53.1, 4.1, 51.2)

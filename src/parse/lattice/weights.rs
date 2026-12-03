@@ -344,7 +344,6 @@ impl Weights {
         sums
     }
 
-    /// The weights a Pack carries, `None` when it carries none.
     pub fn from_container(container: &Container) -> Result<Option<Self>> {
         if !container.sections().contains_key(WEIGHTS_SECTION) {
             return Ok(None);

@@ -100,8 +100,6 @@ fn header<B>(response: &Response<B>, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The time an extract's data is from, read from its replication state
-/// file (`timestamp=2026-10-15T20\:21\:42Z`).
 pub(crate) fn state_timestamp(url: &str) -> Result<i64> {
     let text = agent()
         .get(url)
@@ -116,8 +114,6 @@ pub(crate) fn state_timestamp(url: &str) -> Result<i64> {
         .with_context(|| format!("{url} names no timestamp"))
 }
 
-/// Geofabrik's index, read for where each extract is now. A link stored
-/// beforehand goes stale when Geofabrik moves an extract, the index does not.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Index {
     features: Vec<Feature>,
@@ -199,11 +195,6 @@ pub(crate) struct Published {
     pub md5: String,
 }
 
-/// Follows `url`'s redirects to the file they land on and reads its
-/// `<file>.md5`. Geofabrik sends `-latest` to a dated file (`monaco-261109`),
-/// or for its biggest extracts to a mirror that alone has the `.md5`. The sum
-/// and the download both use that one URL, so for a dated file a new
-/// snapshot published between them cannot split them.
 pub(crate) fn published(url: &str) -> Result<Published> {
     let response =
         retrying(|| agent().head(url).call()).with_context(|| format!("failed to reach {url}"))?;
@@ -279,6 +270,14 @@ pub(crate) fn download(
     }
 }
 
+fn content_range(value: &str) -> Option<(Option<u64>, Option<u64>)> {
+    let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
+    let start = span
+        .split_once('-')
+        .and_then(|(start, _)| start.parse().ok());
+    Some((start, total.parse::<u64>().ok()))
+}
+
 enum Fetched {
     Done,
     Stale,
@@ -298,7 +297,6 @@ fn fetch(
             .http_status_as_error(false)
             .build();
         if let Some((have, version)) = resume {
-            // Without the same version the server sends the whole file again.
             request = request
                 .header("Range", format!("bytes={have}-"))
                 .header("If-Range", version);
@@ -311,22 +309,13 @@ fn fetch(
     })
     .with_context(|| format!("failed to download {url}"))?;
     let length = header(&response, "content-length").and_then(|value| value.parse::<u64>().ok());
-    // `bytes 100-199/200` for a part, `bytes */200` for a range past the end.
-    let range = header(&response, "content-range").and_then(|value| {
-        let (span, total) = value.strip_prefix("bytes ")?.split_once('/')?;
-        let start = span
-            .split_once('-')
-            .and_then(|(start, _)| start.parse().ok());
-        Some((start, total.parse::<u64>().ok()))
-    });
+    let range = header(&response, "content-range").and_then(|value| content_range(&value));
     let (start, total) = match (response.status().as_u16(), resume) {
         (200, _) => (0, length),
         (206, Some((have, _))) => match range {
             Some((Some(start), total)) if start == *have => (start, total),
             _ => return Ok(Fetched::Stale),
         },
-        // Nothing past the partial file: it is the whole file when it is as
-        // long as the server says, and its checksum then tells for sure.
         (416, Some((have, _))) => {
             return match range {
                 Some((_, Some(total))) if total == *have => {
@@ -596,6 +585,16 @@ mod tests {
 
     fn md5_file(sum: &str, name: &str) -> Answer {
         Answer::Body(format!("{sum}  {name}\n").into_bytes())
+    }
+
+    #[test]
+    fn a_content_range_gives_the_start_of_a_part_and_only_the_total_past_the_end() {
+        assert_eq!(
+            content_range("bytes 100-199/200"),
+            Some((Some(100), Some(200)))
+        );
+        assert_eq!(content_range("bytes */200"), Some((None, Some(200))));
+        assert_eq!(content_range("bytes 0-99/*"), Some((Some(0), None)));
     }
 
     #[test]

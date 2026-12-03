@@ -278,7 +278,6 @@ impl PhrasePrefixScorer {
 }
 
 fn seek(postings: &mut SegmentPostings, target: DocId) -> DocId {
-    // Seeking backwards trips a debug assertion in tantivy.
     if postings.doc() < target {
         postings.seek(target)
     } else {
@@ -482,5 +481,25 @@ mod tests {
         assert_eq!(hits.len(), 2);
         let (once, twice) = (f32::from_bits(hits[0].1), f32::from_bits(hits[1].1));
         assert!(twice > once, "{twice} after {once}");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "assertion failed")]
+    fn tantivy_asserts_when_postings_seek_backwards() {
+        let (searcher, text) = &*INDEX;
+        let mut postings = searcher
+            .segment_reader(0)
+            .inverted_index(*text)
+            .unwrap()
+            .read_postings(
+                &Term::from_field_text(*text, "rue"),
+                IndexRecordOption::Basic,
+            )
+            .unwrap()
+            .unwrap();
+        postings.advance();
+        postings.advance();
+        postings.seek(0);
     }
 }

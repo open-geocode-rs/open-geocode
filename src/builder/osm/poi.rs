@@ -74,7 +74,6 @@ struct Preset {
     never: bool,
 }
 
-// iD's `key=*` matches any value but `no`.
 const ANY: &str = "*";
 
 #[derive(Debug)]
@@ -125,9 +124,6 @@ pub(crate) fn is_place_key(key: &str) -> bool {
     presets().keys.contains(key)
 }
 
-/// iD's order: most tags of a stated value, then most tags, then match
-/// score. Counted wins a tie with never counted (bench beside a bakery is the
-/// bakery). Best never counted means no place (`shop=vacant` is no `shop=*`).
 fn place_preset(tags: &BTreeMap<String, String>, drawn: Drawn) -> Option<&'static Preset> {
     let presets = presets();
     let linked = tags.contains_key("wikidata");
@@ -610,8 +606,6 @@ fn first_stated(
         .map(str::to_string)
 }
 
-/// Each value is kept as written. Only what cannot be one is passed over:
-/// mappers write "n/a" and "none" where a place has nothing.
 fn contact(tags: &BTreeMap<String, String>) -> Option<Contact> {
     let spaced = |value: &str| value.chars().any(char::is_whitespace);
     Contact::with_fax(
@@ -1487,5 +1481,12 @@ mod tests {
                 importance: 0,
             }
         );
+    }
+
+    #[test]
+    fn a_key_any_preset_takes_every_value_but_no() {
+        let point = |pairs: &[(&str, &str)]| poi_category(&tags(pairs), Drawn::Point);
+        assert_eq!(point(&[("craft", "yes")]).as_deref(), Some("craft:yes"));
+        assert_eq!(point(&[("craft", "no")]), None);
     }
 }

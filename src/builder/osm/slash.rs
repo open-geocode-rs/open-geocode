@@ -1,19 +1,3 @@
-//! House numbers written "N/M", read from the addresses around them.
-//!
-//! The slash means different things in different places: New Zealand writes
-//! a flat as UNIT/NUMBER ("10/1367" is flat 10 of 1367), Poland writes a
-//! building spanning several numbers ("55/73") or standing on a corner. No
-//! tag says which, and `addr:country` is seldom set, so the reading comes from
-//! the plain numbers on the same street: a unit is nowhere near them, while
-//! both ends of a range are. Where one address cannot tell, the clear readings
-//! of its street, then of its grid cell, decide.
-//!
-//! A flat read as UNIT/NUMBER becomes number `M` with unit `N`: found by its
-//! building's number, ranked by its unit, still found as written (see
-//! [`crate::text_index::flat_number_term`]), and never house `N` when a
-//! missing number is placed between its neighbours. Every other reading keeps
-//! the number as written.
-
 use crate::{builder::report::SlashNumberCounts, error::Result, util::geo::haversine_m};
 
 use super::spill::PendingAddress;

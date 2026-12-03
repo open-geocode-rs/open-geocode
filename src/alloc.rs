@@ -12,10 +12,10 @@ static STAGE_PEAK: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    // A `Cell` of a plain integer has no destructor, so reading it never
-    // allocates or registers anything, as an allocator requires.
     static DELTA: Cell<isize> = const { Cell::new(0) };
 }
+
+const _: () = assert!(!std::mem::needs_drop::<Cell<isize>>());
 
 #[derive(Debug)]
 pub struct CountingAlloc<A> {
@@ -47,7 +47,6 @@ fn count(bytes: isize) {
             next
         }
     });
-    // A thread being torn down has no local delta left; count directly.
     let flush = flushed.unwrap_or(bytes);
     if flush != 0 {
         flush_live(flush);
@@ -104,8 +103,6 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
     }
 }
 
-/// Bytes live on the heap, or `None` when the counting allocator is not the
-/// global allocator (as in the library's tests).
 pub fn live_bytes() -> Option<usize> {
     INSTALLED
         .load(Ordering::Relaxed)

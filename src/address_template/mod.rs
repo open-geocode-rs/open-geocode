@@ -1,14 +1,3 @@
-//! How each country writes an address, which is its fields, their order and
-//! their lines. The templates are those of OpenCageData's address-formatting
-//! (<https://github.com/OpenCageData/address-formatting>, MIT, see `NOTICE`),
-//! vendored as `address_template/templates.tsv`.
-//!
-//! A template is text with `\n` between its lines, `{{{field}}}` where a
-//! field goes, and `{{#first}} a || b {{/first}}` where the first
-//! alternative with a value goes. Each reader names the fields in its own
-//! terms through [`table`] and reads a template through [`write`], so the
-//! format and the choice between alternatives have one definition.
-
 pub(crate) mod lines;
 
 use std::{collections::BTreeMap, sync::OnceLock};

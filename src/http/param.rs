@@ -17,8 +17,6 @@ impl Param {
 }
 
 impl<'de> Deserialize<'de> for Param {
-    // Read through `Option`: serde gives an absent struct field to it as
-    // `None`, so a field of this type is `Missing` without `#[serde(default)]`.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match Option::<String>::deserialize(deserializer)? {
             None => Self::Missing,

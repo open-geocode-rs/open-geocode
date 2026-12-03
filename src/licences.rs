@@ -31,8 +31,6 @@ pub fn timezones() -> Licence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Terms {
-    /// Nothing in the licence forbids serving the rows, commercial use
-    /// included. A data set that states no licence is one.
     Permitted,
     NonCommercial,
     Restricted,
@@ -64,9 +62,6 @@ impl Stated {
     }
 }
 
-// Creative Commons writes a licence's terms into its URL and short name:
-// `nc` non-commercial, `nd` no derivatives. A Pack's records are derived
-// from the rows, so ND forbids them as much as reserved rights do.
 fn restricted() -> &'static Regex {
     static RULE: OnceLock<Regex> = OnceLock::new();
     RULE.get_or_init(|| {
@@ -87,10 +82,6 @@ fn non_commercial() -> &'static Regex {
     })
 }
 
-/// What the licence `stated` for a data set of OpenAddresses source `source`
-/// lets a Pack do. A decision read by hand for the source settles it while
-/// the text is the one read; otherwise the rules do, restriction first, so
-/// `CC BY-NC-ND` is restricted.
 pub fn judge(source: &str, stated: &Stated) -> Terms {
     if let (Some(decision), Some(text)) = (catalog().decisions.get(source), &stated.text)
         && decision.text.trim() == text.trim()
