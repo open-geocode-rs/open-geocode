@@ -105,6 +105,7 @@ unnested_or_patterns = "deny"
 unreadable_literal = "deny"
 
 needless_raw_strings = "deny"
+unnecessary_self_imports = "deny"
 
 [dependencies]
 # The binaries and the benchmark and fixture tooling, which report a failure

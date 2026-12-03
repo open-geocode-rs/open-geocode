@@ -47,7 +47,7 @@ use crate::{
         Record, place_rank,
     },
     records::{dequantize, quantize},
-    spatial_index::{self},
+    spatial_index,
     text_index::{
         AREA_POSTCODE_FIELD, COUNTRY_CODE_FIELD, Fields, HOUSE_NUMBER_FIELD,
         INTERPOLATION_END_FIELD, INTERPOLATION_START_FIELD, MAX_LAT_FIELD, MAX_LON_FIELD,
