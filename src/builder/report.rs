@@ -1333,9 +1333,7 @@ fn record_street_name_gap_counts(
     bucket: &str,
 ) {
     *counts.by_bucket.entry(bucket.to_string()).or_default() += 1;
-    let highway = tag(tags, "highway")
-        .map(normalize_tag_value)
-        .unwrap_or_else(|| "missing".to_string());
+    let highway = tag(tags, "highway").map_or_else(|| "missing".to_string(), normalize_tag_value);
     *counts.by_highway.entry(highway).or_default() += 1;
     if let Some(service) = tag(tags, "service").map(normalize_tag_value) {
         *counts.by_service.entry(service).or_default() += 1;

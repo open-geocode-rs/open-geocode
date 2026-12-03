@@ -2341,12 +2341,8 @@ fn compare_boundary(
     source_context: &SourceContext<'_>,
 ) -> Ordering {
     let source_value = source_value_for_layer(layer, source_context);
-    let left_match = source_value
-        .map(|value| same_text(value, &left.name))
-        .unwrap_or(false);
-    let right_match = source_value
-        .map(|value| same_text(value, &right.name))
-        .unwrap_or(false);
+    let left_match = source_value.is_some_and(|value| same_text(value, &left.name));
+    let right_match = source_value.is_some_and(|value| same_text(value, &right.name));
 
     right_match
         .cmp(&left_match)

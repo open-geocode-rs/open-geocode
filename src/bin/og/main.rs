@@ -626,9 +626,7 @@ mod tests {
     }
 
     fn generations(pack: &Path) -> usize {
-        std::fs::read_dir(pack.join("generations"))
-            .map(std::iter::Iterator::count)
-            .unwrap_or(0)
+        std::fs::read_dir(pack.join("generations")).map_or(0, std::iter::Iterator::count)
     }
 
     #[test]

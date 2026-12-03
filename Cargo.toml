@@ -85,6 +85,7 @@ ptr_eq = "deny"
 
 cast_lossless = "deny"
 if_not_else = "deny"
+map_unwrap_or = "deny"
 match_bool = "deny"
 redundant_closure_for_method_calls = "deny"
 semicolon_if_nothing_returned = "deny"

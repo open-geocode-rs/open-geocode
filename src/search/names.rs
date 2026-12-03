@@ -1021,8 +1021,10 @@ mod tests {
         (0..pack.records().record_count())
             .map(|record| pack.record_summary(record).expect("summary"))
             .find(|summary| summary.id == id)
-            .map(|summary| (summary.layer, summary.name))
-            .unwrap_or_else(|| panic!("no record {id}"))
+            .map_or_else(
+                || panic!("no record {id}"),
+                |summary| (summary.layer, summary.name),
+            )
     }
 
     fn answers(query: &str, expected: &str) {

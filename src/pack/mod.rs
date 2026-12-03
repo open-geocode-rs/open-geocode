@@ -531,9 +531,10 @@ impl Generation {
     }
 
     pub fn scratch_path(&self, scratch_dir: Option<&Path>) -> PathBuf {
-        scratch_dir
-            .map(|dir| dir.join(self.path.file_name().expect("generation name")))
-            .unwrap_or_else(|| self.path.join(SCRATCH_DIR))
+        scratch_dir.map_or_else(
+            || self.path.join(SCRATCH_DIR),
+            |dir| dir.join(self.path.file_name().expect("generation name")),
+        )
     }
 
     pub fn attach(&mut self, scratch: &Arc<Scratch>) {

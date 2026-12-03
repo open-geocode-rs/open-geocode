@@ -1181,17 +1181,19 @@ impl Tagger for LatticeTagger {
         self.parse_tokens(&tokens, 1)
             .into_iter()
             .next()
-            .map(|parsed| parsed.tokens)
-            .unwrap_or_else(|| {
-                tokens
-                    .words
-                    .into_iter()
-                    .map(|token| Tagged {
-                        token,
-                        label: Label::Other,
-                    })
-                    .collect()
-            })
+            .map_or_else(
+                || {
+                    tokens
+                        .words
+                        .into_iter()
+                        .map(|token| Tagged {
+                            token,
+                            label: Label::Other,
+                        })
+                        .collect()
+                },
+                |parsed| parsed.tokens,
+            )
     }
 }
 
