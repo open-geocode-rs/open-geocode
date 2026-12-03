@@ -3386,11 +3386,7 @@ impl TextSearcher {
             known_words(words) && key(words).is_some_and(|key| names_place(&key))
         };
         if is_name(words) {
-            return Some(StatedNames {
-                names: vec![words.clone()],
-                any: false,
-                whole: true,
-            });
+            return Some(StatedNames::whole(words.clone()));
         }
         let mut names = Vec::<Vec<String>>::new();
         let mut start = 0;
@@ -3410,16 +3406,7 @@ impl TextSearcher {
             }
         }
         if names.is_empty() {
-            let words = words
-                .iter()
-                .filter(|word| known.contains(*word))
-                .cloned()
-                .collect::<Vec<_>>();
-            return (!words.is_empty()).then_some(StatedNames {
-                names: vec![words],
-                any: false,
-                whole: true,
-            });
+            return StatedNames::known_words(part, known);
         }
         let ids = names
             .iter()
@@ -11700,6 +11687,14 @@ struct StatedNames {
 }
 
 impl StatedNames {
+    fn whole(words: Vec<String>) -> Self {
+        Self {
+            names: vec![words],
+            any: false,
+            whole: true,
+        }
+    }
+
     fn known_words(part: &ContextPart, known: &HashSet<String>) -> Option<Self> {
         let words = part
             .words
@@ -11707,11 +11702,7 @@ impl StatedNames {
             .filter(|word| known.contains(*word))
             .cloned()
             .collect::<Vec<_>>();
-        (!words.is_empty()).then_some(Self {
-            names: vec![words],
-            any: false,
-            whole: true,
-        })
+        (!words.is_empty()).then(|| Self::whole(words))
     }
 }
 
