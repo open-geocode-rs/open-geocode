@@ -103,6 +103,6 @@ mod tests {
         assert!(qrank.importance(90) > qrank.importance(7));
         assert_eq!(qrank.importance(7), 1, "ranked, however little read");
         assert_eq!(qrank.importance(8), 0, "not ranked");
-        assert!(QRank::read("Q1;5\n".as_bytes(), &Budget::unlimited()).is_err());
+        assert!(QRank::read(b"Q1;5\n".as_slice(), &Budget::unlimited()).is_err());
     }
 }

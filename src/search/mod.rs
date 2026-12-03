@@ -19535,6 +19535,6 @@ mod tests {
         for extended in ["rue", "rue ", "rue9", "ruez", "rue\u{10FFFF}\u{10FFFF}"] {
             assert!(extended.as_bytes() < end.as_slice(), "{extended:?}");
         }
-        assert!("ruf".as_bytes() > end.as_slice());
+        assert!(b"ruf".as_slice() > end.as_slice());
     }
 }
