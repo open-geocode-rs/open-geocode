@@ -170,6 +170,7 @@ A word the labels tie to nothing may take any label but postcode, a filler word 
 A row whose own country is among a query's candidate countries is read right only in that country.
 The file is a release asset of this repository, pinned by its size and SHA-256.
 A build downloads it into `<PACK>/typed-queries` before its first step, so a failed download stops the build before any work, and later builds read that copy.
+The build trains from the bytes it checked against the pin, never from a second read of the file.
 The release lists every source data set with its line count and licence.
 Tests train on a checked-in sample of every US line and 256 lines of each other country, which the crate does not ship.
 The build writes the version, checksum, source data sets, line counts and available licence metadata into the Pack section `parse/typed_queries` and into the build report.

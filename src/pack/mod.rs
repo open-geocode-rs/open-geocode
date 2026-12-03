@@ -45,6 +45,7 @@ pub mod record_store;
 pub mod spatial_index;
 pub mod text_index;
 pub(crate) mod tiger;
+pub(crate) use publication::generation_root;
 pub use publication::{resolve_pack_path, unpublished_generations};
 
 pub const PACK_FILE: &str = "pack.ogp";

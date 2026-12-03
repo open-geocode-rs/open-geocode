@@ -243,8 +243,9 @@ struct Candidate {
 
 /// Train weights on the records `sample` drew from the sealed, unpublished
 /// Pack file at `pack`. The weights are `None` when the Pack renders too few
-/// rows to learn from. The pinned typed queries are downloaded into a
-/// `typed-queries` folder beside `pack` on first use.
+/// rows to learn from. The pinned typed queries are downloaded on first use
+/// into `typed-queries` in the Pack directory, or beside a Pack file outside
+/// one.
 pub fn train(
     pack: &Path,
     sample: Sampler,
@@ -252,8 +253,10 @@ pub fn train(
     memory: &Arc<Budget>,
     sort_budget_bytes: usize,
 ) -> Result<(Option<Weights>, Report)> {
-    let beside = pack.parent().unwrap_or_else(|| Path::new("."));
-    let typed_queries = TypedQueriesCorpus::fetch(beside)?;
+    let root = crate::pack::generation_root(pack)
+        .or_else(|| pack.parent())
+        .unwrap_or_else(|| Path::new("."));
+    let typed_queries = TypedQueriesCorpus::fetch(root)?;
     train_with(
         pack,
         sample,

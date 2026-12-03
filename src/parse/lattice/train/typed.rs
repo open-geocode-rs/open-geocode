@@ -1,8 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     io::{self, BufRead, BufReader},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use serde::{Deserialize, Serialize};
@@ -74,35 +73,18 @@ impl TypedQueries {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum Corpus {
-    File(PathBuf),
-    #[cfg(test)]
-    Sample,
-}
+pub(crate) struct Corpus(Vec<u8>);
 
 impl Corpus {
     #[cfg(not(test))]
     pub(crate) fn fetch(pack: &Path) -> Result<Self> {
-        crate::builder::pinned::cached(&pack.join("typed-queries"), &ASSET).map(Self::File)
+        crate::builder::pinned::read(&pack.join("typed-queries"), &ASSET).map(Self)
     }
 
     /// Tests train on the checked-in sample and never reach the network.
     #[cfg(test)]
     pub(crate) fn fetch(_: &Path) -> Result<Self> {
-        Ok(Self::Sample)
-    }
-
-    fn bytes(&self) -> Result<Vec<u8>> {
-        match self {
-            Self::File(path) => fs::read(path).map_err(|source| Error::IoPath {
-                action: "failed to read",
-                path: path.clone(),
-                source,
-            }),
-            #[cfg(test)]
-            Self::Sample => Ok(SAMPLE.to_vec()),
-        }
+        Ok(Self(SAMPLE.to_vec()))
     }
 }
 
@@ -185,9 +167,9 @@ pub(super) fn rows(
     countries: &Countries,
     each: impl FnMut(Row) -> Result<()>,
 ) -> Result<TypedQueries> {
-    let bytes = corpus.bytes()?;
+    let bytes = &corpus.0;
     let decoder = zstd::Decoder::new(&bytes[..]).unwrap_or_else(|_| panic!("{PATH} is zstd"));
-    let checksum = xxhash_rust::xxh3::xxh3_64(&bytes);
+    let checksum = xxhash_rust::xxh3::xxh3_64(bytes);
     rows_from(
         checksum,
         countries,
@@ -288,21 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn a_downloaded_corpus_file_trains_like_the_same_bytes_in_memory() {
-        let dir = crate::test_support::TempDir::new("typed-queries");
-        let path = dir.join(ASSET.name);
-        fs::write(&path, SAMPLE).expect("write");
-        let monaco = Countries {
-            names: BTreeSet::new(),
-            codes: BTreeSet::from([CountryCode::parse("MC").expect("code")]),
-        };
-        let from_file = rows(&Corpus::File(path), &monaco, |_| Ok(())).expect("file");
-        assert_eq!(from_file, rows_of(&monaco, &mut Vec::new()));
-        let missing = rows(&Corpus::File(dir.join("missing")), &monaco, |_| Ok(()));
-        assert!(matches!(missing, Err(Error::IoPath { .. })));
-    }
-
-    #[test]
     fn a_territory_without_a_code_is_taken_by_its_country_record_name() {
         let named = Countries {
             names: BTreeSet::from(["Akrotiri and Dhekelia".to_string()]),
@@ -333,6 +300,6 @@ mod tests {
     }
 
     fn rows_with(countries: &Countries, each: impl FnMut(Row) -> Result<()>) -> TypedQueries {
-        rows(&Corpus::Sample, countries, each).expect("rows")
+        rows(&Corpus(SAMPLE.to_vec()), countries, each).expect("rows")
     }
 }

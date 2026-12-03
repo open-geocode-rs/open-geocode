@@ -66,6 +66,28 @@ pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(crate) fn read(cache: &Path, asset: &Asset) -> Result<Vec<u8>> {
+    let path = cached(cache, asset)?;
+    let bytes = fs::read(&path).map_err(|error| io_error("failed to read", &path, error))?;
+    let mut sha = Sha256::new(&SHA256);
+    sha.update(&bytes);
+    if bytes.len() as u64 != asset.bytes || hex(sha) != asset.sha256 {
+        return Err(Error::BadInput(format!(
+            "{} changed after its checksum was checked; delete it to download it again",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+fn hex(sha: Sha256) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in sha.finish().as_ref() {
+        write!(&mut hex, "{byte:02x}").expect("writing to a String succeeds");
+    }
+    hex
+}
+
 fn matches(path: &Path, asset: &Asset) -> Result<bool> {
     let mut file = match File::open(path) {
         Ok(file) => file,
@@ -87,11 +109,7 @@ fn matches(path: &Path, asset: &Asset) -> Result<bool> {
         }
         sha.update(&buffer[..n]);
     }
-    let mut actual = String::with_capacity(64);
-    for byte in sha.finish().as_ref() {
-        write!(&mut actual, "{byte:02x}").expect("writing to a String succeeds");
-    }
-    Ok(actual == asset.sha256)
+    Ok(hex(sha) == asset.sha256)
 }
 
 fn io_error(action: &'static str, path: &Path, source: io::Error) -> Error {
@@ -128,5 +146,6 @@ mod tests {
         assert!(!matches(&path, &asset).expect("checksum mismatch"));
         fs::write(&path, b"abc").expect("correct content");
         assert!(matches(&path, &asset).expect("checksum"));
+        assert_eq!(read(&dir, &asset).expect("cached"), b"abc");
     }
 }

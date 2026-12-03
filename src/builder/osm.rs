@@ -543,6 +543,9 @@ impl<'a> Run<'a> {
                 .map(|source| format!("{source:?}")),
         )?;
         let leftover = settle_leftovers(options)?;
+        if options.cancel.load(Ordering::Relaxed) {
+            return Err(crate::builder::BuildCancelled.into());
+        }
         let typed_queries = TypedQueriesCorpus::fetch(&options.pack)?;
         fingerprint.tiger = options.tiger;
         fingerprint.overture_policy = options.overture.then_some(overture::PUBLICATION_POLICY);

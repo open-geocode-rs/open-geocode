@@ -150,7 +150,7 @@ Japan chiban and Overture Places need og 1.1.0 or newer.
 
 Every build trains its address parser on a [versioned set of typed queries](https://github.com/open-geocode-rs/open-geocode/releases/tag/typed-queries-2026-11).
 The first build verifies and caches it under `<PACK>/typed-queries`, a download of about 6 MB.
-Later builds read that copy, so a build without network access works once the file is in that folder.
+Later builds read that copy and do not download it again.
 
 A build leaves out the OpenAddresses data sets whose licence forbids commercial use or serving them at all, judged by the licence each job states, and warns of each one.
 `open-geocode pack build --openaddresses-non-commercial` takes the non-commercial ones too, for a Pack used only for non-commercial purposes.
