@@ -74,13 +74,63 @@
 
 ## Style
 
-- Search for an existing helper before writing one.
 - Delete code the change makes dead, in the same pull request.
 - Simplest honest shape.
   The second copy of a block in a diff becomes a helper used at every site.
 - `SAFETY:` comments are accurate.
 - Every doc on a changed item still says what the code does.
   The comment lint only checks where a comment sits, not whether it is true.
+
+## Never accept
+
+Each rule below names code this repository has already had to clean up.
+A finding cites the rule and the existing code to use instead, by file and line.
+
+### Reinvented code
+
+- A helper, constant or type that repeats one the repository already has.
+  Search all of `src/` and `src/util/` first, such as `util::codec` for little-endian reads, `util::text::collapse_whitespace` and `util::geo::METRES_PER_DEGREE`.
+- A second path to a result the code already computes, such as another parser, formatter, rounding, unit conversion or error mapping beside the one in use.
+- A struct written out field by field where a constructor, `Default` or struct update syntax from an existing value gives the same thing.
+- An error built by hand where `Error` has a constructor for it.
+- Test setup copied from another test module, such as an HTTP harness, a record fixture or a tag map.
+  The second copy moves into `src/test_support.rs`.
+- Code that only looks alike is not a duplicate.
+  Before asking for a merge, check that error text, NaN ordering, clamping, trimming and edge cases are the same on both sides.
+
+### Code longer than it needs to be
+
+- A loop that an iterator adaptor says directly, such as `find`, `any`, `position`, `filter_map`, `extend` or `sum`.
+- Nesting that `?`, `let ... else` or an `Option` or `Result` combinator flattens.
+- A `match` on a bool, a `match` with one useful arm, or `if c { true } else { false }`.
+- A clone or allocation that exists only to quiet the borrow checker, above all in `src/search`, `src/parse` and the `src/pack` readers.
+
+### Meaning left to the reader
+
+- A bare tuple or array whose positions mean something, such as `(lon, lat)` or `[west, south, east, north]`.
+  It becomes a struct with named fields.
+- A magic number or code inline.
+  It becomes a named constant, derived from what it depends on.
+- A name that needs a comment to be understood.
+  Rename it.
+- A rule that only a comment or the caller's care enforces.
+  Make the type enforce it, so the wrong order does not compile.
+
+### Over-built code
+
+- A trait, generic, builder or parameter struct with one user, or made only to satisfy a lint.
+- A single-use helper, unless its name states a rule the call site would otherwise hide.
+- Dead code, such as an unused function, field, parameter or flag.
+
+### Lint and refactor discipline
+
+- A lint at warn level.
+  Every lint denies or is off.
+- `#[allow(...)]`.
+  A justified exception is `#[expect(lint, reason = "...")]`.
+- A refactor mixed into a behavior change.
+  The refactor lands first, in its own pull request.
+- A refactor that edits or deletes an existing assertion, or adds an `expect` to pass.
 
 ## Architecture
 

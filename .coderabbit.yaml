@@ -1,4 +1,10 @@
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - "REVIEW.md"
+
 reviews:
+  profile: chill
   path_instructions:
     - path: "**/*.rs"
       instructions: |
@@ -26,3 +32,20 @@ reviews:
 
         Every finding names code inside the diff's scope and tells the truth.
         Identify refactor targets and explain why. Report findings only.
+    - path: "**/*.{rs,py,sh}"
+      instructions: |
+        Hold every added or changed line to the "Never accept" rules in
+        REVIEW.md. Each finding names the rule it breaks.
+
+        Before judging reuse, search the whole repository, not only the diff,
+        for an existing function, method, constant, type or test helper that
+        does the same work under any name, then the standard library and the
+        crates already in Cargo.lock. Name the code to reuse by file and line.
+        Flag it even when the new code works and solves the problem at hand.
+
+        Only ask for a change that keeps logic, output, contracts, accuracy and
+        speed the same, and say whether it adds work on src/search, src/parse
+        or the src/pack readers. When two pieces only look alike, name the
+        difference and do not ask to merge them. Never suggest a new
+        dependency. Skip taste-only nits that no rule in REVIEW.md, AGENTS.md
+        or CONTRIBUTING.md covers.
