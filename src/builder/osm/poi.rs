@@ -124,10 +124,29 @@ pub(crate) fn is_place_key(key: &str) -> bool {
     presets().keys.contains(key)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+struct PresetRank {
+    stated: usize,
+    tags: usize,
+    match_score: f64,
+    counted: bool,
+}
+
+impl PresetRank {
+    fn of(preset: &Preset) -> Self {
+        Self {
+            stated: preset.tags.iter().filter(|(_, value)| value != ANY).count(),
+            tags: preset.tags.len(),
+            match_score: preset.match_score,
+            counted: !preset.never,
+        }
+    }
+}
+
 fn place_preset(tags: &BTreeMap<String, String>, drawn: Drawn) -> Option<&'static Preset> {
     let presets = presets();
     let linked = tags.contains_key("wikidata");
-    let mut best: Option<((usize, usize, f64, bool), usize)> = None;
+    let mut best: Option<(PresetRank, usize)> = None;
     for (key, value) in tags {
         let candidates = [
             presets.by_tag.get(&(key.clone(), value.clone())),
@@ -148,11 +167,9 @@ fn place_preset(tags: &BTreeMap<String, String>, drawn: Drawn) -> Option<&'stati
             if !drawn_so || !tagged || (preset.needs_wikidata && !linked) {
                 continue;
             }
-            let stated = preset.tags.iter().filter(|(_, value)| value != ANY).count();
-            let rank = (stated, preset.tags.len(), preset.match_score, !preset.never);
+            let rank = PresetRank::of(preset);
             let better = best.is_none_or(|(best_rank, best_index)| {
-                rank.partial_cmp(&best_rank) == Some(std::cmp::Ordering::Greater)
-                    || (rank == best_rank && index < best_index)
+                rank > best_rank || (rank == best_rank && index < best_index)
             });
             if better {
                 best = Some((rank, index));
