@@ -14077,11 +14077,7 @@ mod tests {
     }
 
     fn write_variants(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::{
-            context::AdminContextTuple,
-            pack::RecordContext,
-            record::{PlaceLayer, PlaceRecord, Record},
-        };
+        use crate::record::{PlaceLayer, PlaceRecord, Record};
 
         let at = [-100.0, 20.0];
         let mut locality = |name: &str, object_id: i64| {
@@ -14113,13 +14109,7 @@ mod tests {
                 (brampton, vec!["Brampton".to_string()]),
             ],
         );
-        let in_locality = |record_id| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers([(PlaceLayer::Locality, record_id)]),
-                flags: 0,
-                ..Default::default()
-            })
-        };
+        let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
         writer
             .write(
                 &located(
@@ -14155,11 +14145,7 @@ mod tests {
     static PLACES: LazyLock<TempDir> = LazyLock::new(|| corpus("search-places", write_places));
 
     fn write_places(writer: &mut Writer) {
-        use crate::{
-            context::AdminContextTuple,
-            pack::RecordContext,
-            record::{PlaceLayer, PlaceRecord, PoiRecord, Record},
-        };
+        use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Record};
 
         let township = writer
             .write(
@@ -14183,11 +14169,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        let in_township = Some(RecordContext {
-            admin_context: AdminContextTuple::from_tiers([(PlaceLayer::Locality, township)]),
-            flags: 0,
-            ..Default::default()
-        });
+        let in_township = chain(&[(PlaceLayer::Locality, township)]);
         let poi = |object_id, name: &str, address| PoiRecord {
             alt_names: Vec::new(),
             name: name.to_string(),
@@ -16003,13 +15985,9 @@ mod tests {
     }
 
     fn write_named_localities(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::{
-            context::AdminContextTuple,
-            pack::RecordContext,
-            record::{
-                InterpolationAddressComponents, InterpolationRange, InterpolationRecord,
-                PlaceLayer, PlaceRecord, Record,
-            },
+        use crate::record::{
+            InterpolationAddressComponents, InterpolationRange, InterpolationRecord, PlaceLayer,
+            PlaceRecord, Record,
         };
 
         let at = [-110.0, 20.0];
@@ -16042,13 +16020,7 @@ mod tests {
                 (st_catharines, vec!["St. Catharines".to_string()]),
             ],
         );
-        let in_locality = |record_id| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers([(PlaceLayer::Locality, record_id)]),
-                flags: 0,
-                ..Default::default()
-            })
-        };
+        let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
         writer
             .write(
                 &located(
@@ -16982,11 +16954,7 @@ mod tests {
     }
 
     fn write_community(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::{
-            context::AdminContextTuple,
-            pack::RecordContext,
-            record::{PlaceLayer, PlaceRecord, Record},
-        };
+        use crate::record::{PlaceLayer, PlaceRecord, Record};
 
         let huron_east = writer
             .write(
@@ -17042,14 +17010,7 @@ mod tests {
                     at,
                 )
                 .into(),
-                Some(RecordContext {
-                    admin_context: AdminContextTuple::from_tiers([(
-                        PlaceLayer::Locality,
-                        huron_east,
-                    )]),
-                    flags: 0,
-                    ..Default::default()
-                }),
+                chain(&[(PlaceLayer::Locality, huron_east)]),
             )
             .expect("address");
     }
@@ -17112,11 +17073,7 @@ mod tests {
     }
 
     fn write_county(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::{
-            context::AdminContextTuple,
-            pack::RecordContext,
-            record::{PlaceLayer, PlaceRecord, Record},
-        };
+        use crate::record::{PlaceLayer, PlaceRecord, Record};
 
         let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
             let id = writer
@@ -17145,14 +17102,6 @@ mod tests {
             names,
             [(county, vec![county_name]), (town, vec![town_name])],
         );
-        let context = |tiers: &[(PlaceLayer, RecordId)]| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                flags: 0,
-                zone: None,
-                enclosing: Vec::new(),
-            })
-        };
         let at = [-125.0, 20.0];
         writer
             .write(
@@ -17161,7 +17110,7 @@ mod tests {
                     at,
                 )
                 .into(),
-                context(&[(PlaceLayer::District, county), (PlaceLayer::Locality, town)]),
+                chain(&[(PlaceLayer::District, county), (PlaceLayer::Locality, town)]),
             )
             .expect("in a town");
         writer
@@ -17171,7 +17120,7 @@ mod tests {
                     at,
                 )
                 .into(),
-                context(&[(PlaceLayer::District, county)]),
+                chain(&[(PlaceLayer::District, county)]),
             )
             .expect("in no town");
     }
@@ -17196,11 +17145,7 @@ mod tests {
     }
 
     fn write_any_area(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::{
-            context::AdminContextTuple,
-            pack::RecordContext,
-            record::{PlaceLayer, PlaceRecord, Record},
-        };
+        use crate::record::{PlaceLayer, PlaceRecord, Record};
 
         let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
             writer
@@ -17255,17 +17200,7 @@ mod tests {
         );
         te_rapa.address.areas = vec!["Te Rapa".to_string()];
         writer
-            .write(
-                &te_rapa.into(),
-                Some(RecordContext {
-                    admin_context: AdminContextTuple::from_tiers([(
-                        PlaceLayer::Locality,
-                        hamilton,
-                    )]),
-                    flags: 0,
-                    ..Default::default()
-                }),
-            )
+            .write(&te_rapa.into(), chain(&[(PlaceLayer::Locality, hamilton)]))
             .expect("stated suburb");
         writer
             .write(
@@ -17274,14 +17209,7 @@ mod tests {
                     at,
                 )
                 .into(),
-                Some(RecordContext {
-                    admin_context: AdminContextTuple::from_tiers([(
-                        PlaceLayer::SubLocality,
-                        dickson,
-                    )]),
-                    flags: 0,
-                    ..Default::default()
-                }),
+                chain(&[(PlaceLayer::SubLocality, dickson)]),
             )
             .expect("sub-locality");
     }
@@ -17400,7 +17328,6 @@ mod tests {
     ) -> Option<crate::pack::RecordContext> {
         Some(crate::pack::RecordContext {
             admin_context: crate::context::AdminContextTuple::from_tiers(tiers.iter().copied()),
-            flags: 0,
             ..Default::default()
         })
     }
