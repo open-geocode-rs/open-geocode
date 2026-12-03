@@ -1875,7 +1875,7 @@ fn admin_boundary_parts(tags: &BTreeMap<String, String>) -> Option<AreaParts> {
         return None;
     }
     let admin_level = tags.cleaned("admin_level")?.parse::<u8>().ok()?;
-    let layer = admin_level_layer(admin_level)?;
+    let layer = provisional_admin_layer(admin_level)?;
     let name = tags.cleaned("name")?;
     let mut alt_names = alternate_names(tags, &name);
     let codes = [
@@ -1967,7 +1967,7 @@ fn country_name_from_code(code: &str) -> &str {
 
 const RANKED_ADMIN_LEVELS: std::ops::RangeInclusive<u8> = COUNTRY_ADMIN_LEVEL..=11;
 
-fn admin_level_layer(admin_level: u8) -> Option<PlaceLayer> {
+fn provisional_admin_layer(admin_level: u8) -> Option<PlaceLayer> {
     if !RANKED_ADMIN_LEVELS.contains(&admin_level) {
         return None;
     }
@@ -3358,7 +3358,7 @@ mod tests {
                 source_object_id: index as i64 + 1,
                 label: None,
                 boundary: BuiltBoundary {
-                    layer: admin_level_layer(level).expect("layer"),
+                    layer: provisional_admin_layer(level).expect("layer"),
                     admin_level: Some(level),
                     place_type: None,
                     name: format!("level {level}"),
