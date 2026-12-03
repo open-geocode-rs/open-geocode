@@ -11,7 +11,7 @@ use crate::host::{BoxSize, mib_label};
 use crate::run::{Direction, ErrorRecord, FloorRecord, Record, SCALE_CPUS};
 
 #[derive(Debug, Clone, Serialize)]
-pub struct Stat {
+pub(crate) struct Stat {
     pub median: f64,
     pub min: f64,
     pub max: f64,
@@ -19,7 +19,7 @@ pub struct Stat {
     pub values: Vec<f64>,
 }
 
-pub fn stat(values: Vec<f64>) -> Option<Stat> {
+pub(crate) fn stat(values: Vec<f64>) -> Option<Stat> {
     if values.is_empty() {
         return None;
     }
@@ -244,7 +244,7 @@ fn summarize(run: &str, records: Vec<Record>) -> Summary {
     s
 }
 
-pub fn write(out: &Path) -> Result<()> {
+pub(crate) fn write(out: &Path) -> Result<()> {
     let text =
         std::fs::read_to_string(out.join("results.jsonl")).context("reading results.jsonl")?;
     let records = text
@@ -258,8 +258,7 @@ pub fn write(out: &Path) -> Result<()> {
         .unwrap_or(Value::Null);
     let run = out
         .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+        .map_or_default(|n| n.to_string_lossy().to_string());
     let summary = summarize(&run, records);
     std::fs::write(
         out.join("summary.json"),
@@ -278,7 +277,7 @@ fn bytes(b: f64) -> String {
     }
 }
 
-fn show(s: &Option<Stat>, f: impl Fn(f64) -> String) -> String {
+fn show(s: Option<&Stat>, f: impl Fn(f64) -> String) -> String {
     match s {
         None => "–".into(),
         Some(s) if s.n == 1 || s.min == s.max => f(s.median),
@@ -289,12 +288,12 @@ fn show(s: &Option<Stat>, f: impl Fn(f64) -> String) -> String {
 fn show_ceiling(c: &Ceiling) -> String {
     let mut parts = Vec::new();
     if c.rps.is_some() {
-        parts.push(show(&c.rps, |v| format!("{v:.0}")));
+        parts.push(show(c.rps.as_ref(), |v| format!("{v:.0}")));
     }
     if c.load_generator_bound > 0 {
         let limit = c
             .limit_rps
-            .map_or("the limit".into(), |l| format!("{l:.0}"));
+            .map_or_else(|| "the limit".into(), |l| format!("{l:.0}"));
         parts.push(format!(
             "> {limit}, load-generator bound ({}×)",
             c.load_generator_bound
@@ -371,9 +370,9 @@ fn render(s: &Summary, m: &Value) -> String {
         o,
         "- Load generator: sustains {} req/s on cores 8-15; ceilings above {} req/s are reported as load-generator bound",
         s.load_generator_max_rps
-            .map_or("–".into(), |v| format!("{v:.0}")),
+            .map_or_else(|| "–".into(), |v| format!("{v:.0}")),
         s.load_generator_limit_rps
-            .map_or("–".into(), |v| format!("{v:.0}"))
+            .map_or_else(|| "–".into(), |v| format!("{v:.0}"))
     );
     let _ = writeln!(
         o,
@@ -400,13 +399,13 @@ fn render(s: &Summary, m: &Value) -> String {
         let _ = writeln!(
             o,
             "| {n} | {} | {} | {} | {} | {} | {} | {} |",
-            show(&f.cold_start_s, |v| format!("{v:.1}")),
-            show(&f.memory_peak_bytes, bytes),
-            show(&f.anon_bytes, bytes),
-            show(&f.file_bytes, bytes),
-            show(&f.data_bytes, bytes),
-            show(&f.image_bytes, bytes),
-            show(&f.disk_total_bytes, bytes),
+            show(f.cold_start_s.as_ref(), |v| format!("{v:.1}")),
+            show(f.memory_peak_bytes.as_ref(), bytes),
+            show(f.anon_bytes.as_ref(), bytes),
+            show(f.file_bytes.as_ref(), bytes),
+            show(f.data_bytes.as_ref(), bytes),
+            show(f.image_bytes.as_ref(), bytes),
+            show(f.disk_total_bytes.as_ref(), bytes),
         );
     }
 
@@ -432,15 +431,15 @@ fn render(s: &Summary, m: &Value) -> String {
                 o,
                 "| {n} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 d.name(),
-                show(&ds.p50_ms, ms),
-                show(&ds.p90_ms, ms),
-                show(&ds.p99_ms, ms),
-                show(&ds.p999_ms, ms),
-                show(&ds.max_ms, ms),
-                show(&ds.service_errors, |v| format!("{v:.0}")),
+                show(ds.p50_ms.as_ref(), ms),
+                show(ds.p90_ms.as_ref(), ms),
+                show(ds.p99_ms.as_ref(), ms),
+                show(ds.p999_ms.as_ref(), ms),
+                show(ds.max_ms.as_ref(), ms),
+                show(ds.service_errors.as_ref(), |v| format!("{v:.0}")),
                 show_ceiling(&ds.ceiling),
-                show(&ds.share_within_100m, pct),
-                show(&ds.share_any_result, pct),
+                show(ds.share_within_100m.as_ref(), pct),
+                show(ds.share_any_result.as_ref(), pct),
             );
         }
     }
@@ -468,9 +467,9 @@ fn render(s: &Summary, m: &Value) -> String {
                 o,
                 "| {n} | {} | {} | {} | {} | {} | {} |",
                 d.name(),
-                f.found.as_ref().map_or("–".into(), box_text),
+                f.found.as_ref().map_or_else(|| "–".into(), box_text),
                 passes(&f.confirm_found),
-                f.next_smaller.as_ref().map_or("–".into(), box_text),
+                f.next_smaller.as_ref().map_or_else(|| "–".into(), box_text),
                 passes(&f.confirm_next_smaller),
                 f.verdict
             );
@@ -497,15 +496,16 @@ fn render(s: &Summary, m: &Value) -> String {
                 continue;
             }
             let per = |c: Option<&Ceiling>| {
-                c.and_then(|c| c.rps.as_ref()).map_or("–".into(), |s| {
-                    format!("{:.0}", s.median / f64::from(cpus))
-                })
+                c.and_then(|c| c.rps.as_ref()).map_or_else(
+                    || "–".into(),
+                    |s| format!("{:.0}", s.median / f64::from(cpus)),
+                )
             };
             let _ = writeln!(
                 o,
                 "| {cpus} | {} | {} | {} | {} |",
-                f.map_or("–".into(), show_ceiling),
-                r.map_or("–".into(), show_ceiling),
+                f.map_or_else(|| "–".into(), show_ceiling),
+                r.map_or_else(|| "–".into(), show_ceiling),
                 per(f),
                 per(r)
             );
@@ -551,9 +551,9 @@ mod tests {
         assert_eq!(stat(vec![4.0, 1.0]).unwrap().median, 2.5);
         assert!(stat(vec![]).is_none());
         assert_eq!(
-            show(&stat(vec![1.0, 2.0, 3.0]), |v| format!("{v:.0}")),
+            show(stat(vec![1.0, 2.0, 3.0]).as_ref(), |v| format!("{v:.0}")),
             "2 (1–3)"
         );
-        assert_eq!(show(&stat(vec![5.0]), |v| format!("{v:.0}")), "5");
+        assert_eq!(show(stat(vec![5.0]).as_ref(), |v| format!("{v:.0}")), "5");
     }
 }

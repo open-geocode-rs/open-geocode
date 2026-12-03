@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use crate::engine::probe;
 use crate::geo::{LonLat, haversine_m};
 
-pub const CORRECT_M: f64 = 100.0;
+pub(crate) const CORRECT_M: f64 = 100.0;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Score {
+pub(crate) struct Score {
     pub queries: usize,
     #[serde(rename = "within_100m")]
     pub within_correct_m: usize,
@@ -31,7 +31,7 @@ struct Outcome {
     dist_m: Option<f64>,
 }
 
-pub fn score(
+pub(crate) fn score(
     http: &ureq::Agent,
     pointer: &str,
     urls: &[String],

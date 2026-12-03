@@ -5,38 +5,38 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const OTHER_CPUS: &str = "0-7";
+pub(crate) const OTHER_CPUS: &str = "0-7";
 const LOAD_FIRST_CPU: u32 = 8;
-pub const LOAD_CORES: u32 = 8;
-pub const SUT_FIRST_CPU: u32 = LOAD_FIRST_CPU + LOAD_CORES;
-pub const SUT_MAX_CPUS: u32 = 16;
+pub(crate) const LOAD_CORES: u32 = 8;
+pub(crate) const SUT_FIRST_CPU: u32 = LOAD_FIRST_CPU + LOAD_CORES;
+pub(crate) const SUT_MAX_CPUS: u32 = 16;
 const PINNED_UNITS: [&str; 3] = ["system.slice", "user.slice", "init.scope"];
 const SUT_SLICE: &str = "sut.slice";
 const SUT_CGROUP: &str = "/sys/fs/cgroup/sut.slice";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct BoxSize {
+pub(crate) struct BoxSize {
     pub cpus: u32,
     pub mem_mib: u64,
 }
 
 impl BoxSize {
-    pub const BIG: BoxSize = BoxSize {
+    pub(crate) const BIG: BoxSize = BoxSize {
         cpus: 16,
         mem_mib: 64 * 1024,
     };
 
-    pub fn cpu_list(&self) -> String {
+    pub(crate) fn cpu_list(&self) -> String {
         cpu_list(SUT_FIRST_CPU, self.cpus)
     }
 
-    pub fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         format!("{}cpu-{}", self.cpus, mib_label(self.mem_mib))
     }
 }
@@ -53,7 +53,7 @@ fn load_cpu_list() -> String {
     cpu_list(LOAD_FIRST_CPU, LOAD_CORES)
 }
 
-pub fn mib_label(mib: u64) -> String {
+pub(crate) fn mib_label(mib: u64) -> String {
     if mib.is_multiple_of(1024) {
         format!("{}GiB", mib / 1024)
     } else {
@@ -73,9 +73,9 @@ static CLEANUP: Mutex<Cleanup> = Mutex::new(Cleanup {
     children: Vec::new(),
 });
 
-pub fn cleanup() {
+pub(crate) fn cleanup() {
     let (pinned, engines, children) = {
-        let mut c = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = CLEANUP.lock().unwrap_or_else(PoisonError::into_inner);
         let out = (
             c.pinned,
             std::mem::take(&mut c.engines),
@@ -112,7 +112,7 @@ pub fn cleanup() {
     }
 }
 
-pub fn install_signal_handler() -> Result<()> {
+pub(crate) fn install_signal_handler() -> Result<()> {
     ctrlc::set_handler(|| {
         eprintln!("\ninterrupted: restoring the host");
         cleanup();
@@ -121,38 +121,38 @@ pub fn install_signal_handler() -> Result<()> {
     .context("installing the signal handler")
 }
 
-pub fn register_engine(dir: &Path) {
-    let mut c = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+pub(crate) fn register_engine(dir: &Path) {
+    let mut c = CLEANUP.lock().unwrap_or_else(PoisonError::into_inner);
     if !c.engines.iter().any(|d| d == dir) {
         c.engines.push(dir.to_path_buf());
     }
 }
 
-pub fn unregister_engine(dir: &Path) {
+pub(crate) fn unregister_engine(dir: &Path) {
     CLEANUP
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .engines
         .retain(|d| d != dir);
 }
 
-pub fn register_child(pid: u32) {
+pub(crate) fn register_child(pid: u32) {
     CLEANUP
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .children
         .push(pid);
 }
 
-pub fn unregister_child(pid: u32) {
+pub(crate) fn unregister_child(pid: u32) {
     CLEANUP
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(PoisonError::into_inner)
         .children
         .retain(|p| *p != pid);
 }
 
-pub struct HostGuard(());
+pub(crate) struct HostGuard(());
 
 impl Drop for HostGuard {
     fn drop(&mut self) {
@@ -162,12 +162,15 @@ impl Drop for HostGuard {
 
 impl HostGuard {
     fn arm() -> HostGuard {
-        CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).pinned = true;
+        CLEANUP
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pinned = true;
         HostGuard(())
     }
 }
 
-pub fn pin() -> Result<HostGuard> {
+pub(crate) fn pin() -> Result<HostGuard> {
     let guard = HostGuard::arm();
     for unit in PINNED_UNITS {
         sudo(&[
@@ -181,7 +184,7 @@ pub fn pin() -> Result<HostGuard> {
     Ok(guard)
 }
 
-pub fn sudo(args: &[&str]) -> Result<()> {
+pub(crate) fn sudo(args: &[&str]) -> Result<()> {
     let out = Command::new("sudo")
         .arg("-n")
         .args(args)
@@ -197,7 +200,7 @@ pub fn sudo(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn set_sut(b: BoxSize) -> Result<()> {
+pub(crate) fn set_sut(b: BoxSize) -> Result<()> {
     ensure!(
         (1..=SUT_MAX_CPUS).contains(&b.cpus),
         "a box has 1-16 CPUs, not {}",
@@ -237,14 +240,14 @@ fn sut_active() -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SutMemory {
+pub(crate) struct SutMemory {
     pub peak_bytes: u64,
     pub anon_bytes: u64,
     pub file_bytes: u64,
     pub stat: BTreeMap<String, u64>,
 }
 
-pub fn sut_memory() -> Result<SutMemory> {
+pub(crate) fn sut_memory() -> Result<SutMemory> {
     let peak = read_u64(&format!("{SUT_CGROUP}/memory.peak"))?;
     let stat = read_keyed(&format!("{SUT_CGROUP}/memory.stat"))?;
     Ok(SutMemory {
@@ -255,7 +258,7 @@ pub fn sut_memory() -> Result<SutMemory> {
     })
 }
 
-pub fn sut_oom_kills() -> u64 {
+pub(crate) fn sut_oom_kills() -> u64 {
     read_keyed(&format!("{SUT_CGROUP}/memory.events"))
         .ok()
         .and_then(|m| m.get("oom_kill").copied())
@@ -293,21 +296,21 @@ fn scoped(slice: &str, cpus: Option<&str>, program: &OsStr) -> Command {
     c
 }
 
-pub fn load_command(program: &Path) -> Command {
+pub(crate) fn load_command(program: &Path) -> Command {
     scoped("load.slice", Some(&load_cpu_list()), program.as_os_str())
 }
 
-pub fn sut_command(program: &Path) -> Command {
+pub(crate) fn sut_command(program: &Path) -> Command {
     scoped(SUT_SLICE, None, program.as_os_str())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Evicted {
+pub(crate) struct Evicted {
     pub files: u64,
     pub bytes: u64,
 }
 
-pub fn evict(paths: &[PathBuf]) -> Result<Evicted> {
+pub(crate) fn evict(paths: &[PathBuf]) -> Result<Evicted> {
     let exe = std::env::current_exe()?;
     let out = Command::new("sudo")
         .arg("-n")
@@ -325,7 +328,7 @@ pub fn evict(paths: &[PathBuf]) -> Result<Evicted> {
     serde_json::from_slice(&out.stdout).context("parsing the evict helper's output")
 }
 
-pub fn evict_here(paths: &[PathBuf]) -> Result<Evicted> {
+pub(crate) fn evict_here(paths: &[PathBuf]) -> Result<Evicted> {
     let mut ev = Evicted::default();
     for p in paths {
         let meta = fs::metadata(p).with_context(|| format!("data path {}", p.display()))?;
@@ -356,7 +359,7 @@ fn evict_walk(p: &Path, meta: &fs::Metadata, ev: &mut Evicted) -> Result<()> {
     Ok(())
 }
 
-pub fn listening_ports() -> BTreeSet<u16> {
+pub(crate) fn listening_ports() -> BTreeSet<u16> {
     ["/proc/net/tcp", "/proc/net/tcp6"]
         .iter()
         .filter_map(|p| fs::read_to_string(p).ok())
@@ -447,14 +450,14 @@ impl std::ops::Index<Resource> for PressureByResource {
 }
 
 #[derive(Debug, Clone)]
-pub struct Sample {
+pub(crate) struct Sample {
     at: Instant,
     cpus: Vec<CpuTicks>,
     psi: PressureByResource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Noise {
+pub(crate) struct Noise {
     pub wall_s: f64,
     pub steal_frac: f64,
     pub psi_cpu_some_us: u64,
@@ -465,7 +468,7 @@ pub struct Noise {
     pub psi_memory_full_us: u64,
 }
 
-pub fn sample() -> Result<Sample> {
+pub(crate) fn sample() -> Result<Sample> {
     let stat = fs::read_to_string("/proc/stat")?;
     let psi = PressureByResource::from_fn(|r| read_psi(r).unwrap_or_default());
     Ok(Sample {
@@ -522,7 +525,7 @@ fn parse_psi(s: &str) -> Pressure {
     }
 }
 
-pub fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
+pub(crate) fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
     let (mut steal, mut total) = (0u64, 0u64);
     for cpu in SUT_FIRST_CPU..SUT_FIRST_CPU + sut.cpus {
         let i = cpu as usize;
@@ -551,6 +554,8 @@ pub fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     #[test]
@@ -599,7 +604,7 @@ mod tests {
                     0 => steal0,
                     _ => 0,
                 };
-                s.push_str(&format!("cpu{n} {t} 0 0 {t} 0 0 0 {steal} 0 0\n"));
+                let _ = writeln!(s, "cpu{n} {t} 0 0 {t} 0 0 0 {steal} 0 0");
             }
             s.push_str("intr 1 2 3\n");
             s
@@ -703,7 +708,7 @@ mod tests {
         register_engine(dir);
         cleanup();
         cleanup();
-        let c = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+        let c = CLEANUP.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(!c.engines.iter().any(|d| d == dir));
     }
 
@@ -713,7 +718,7 @@ mod tests {
         assert_eq!(
             parse_psi(s),
             Pressure {
-                some_us: 744763219,
+                some_us: 744_763_219,
                 full_us: 12
             }
         );

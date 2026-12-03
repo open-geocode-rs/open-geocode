@@ -1,16 +1,16 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-pub const CEILING_TOLERANCE: f64 = 0.05;
-pub const RAMP: f64 = 1.5;
-pub const MEMORY_TOLERANCE: f64 = 0.10;
+pub(crate) const CEILING_TOLERANCE: f64 = 0.05;
+pub(crate) const RAMP: f64 = 1.5;
+pub(crate) const MEMORY_TOLERANCE: f64 = 0.10;
 
-pub fn start_rate(cpus: u32, p50_s: f64) -> f64 {
+pub(crate) fn start_rate(cpus: u32, p50_s: f64) -> f64 {
     (0.5 * f64::from(cpus) / p50_s).round().max(1.0)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CeilingSearch {
+pub(crate) struct CeilingSearch {
     pub start: f64,
     pub probes: Vec<(f64, bool)>,
     pub ceiling: Option<f64>,
@@ -18,7 +18,7 @@ pub struct CeilingSearch {
     pub load_generator_bound: bool,
 }
 
-pub fn ceiling(
+pub(crate) fn ceiling(
     start: f64,
     tolerance: f64,
     limit: Option<f64>,
@@ -91,7 +91,7 @@ pub fn ceiling(
     Ok(s)
 }
 
-pub fn fixed(
+pub(crate) fn fixed(
     rates: &[f64],
     limit: Option<f64>,
     mut passes: impl FnMut(f64) -> Result<bool>,
@@ -116,10 +116,10 @@ pub fn fixed(
     Ok(s)
 }
 
-pub const JOB_CPUS: [u32; 3] = [4, 2, 1];
-pub const BIG_CPUS: u32 = 16;
+pub(crate) const JOB_CPUS: [u32; 3] = [4, 2, 1];
+pub(crate) const BIG_CPUS: u32 = 16;
 
-pub fn cpu_floor(mut passes: impl FnMut(u32) -> Result<bool>) -> Result<CpuSearch> {
+pub(crate) fn cpu_floor(mut passes: impl FnMut(u32) -> Result<bool>) -> Result<CpuSearch> {
     let mut probes = Vec::new();
     let mut found = None;
     for cpus in JOB_CPUS {
@@ -138,21 +138,21 @@ pub fn cpu_floor(mut passes: impl FnMut(u32) -> Result<bool>) -> Result<CpuSearc
     Ok(CpuSearch { found, probes })
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CpuSearch {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CpuSearch {
     pub found: Option<u32>,
     pub probes: Vec<(u32, bool)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MemorySearch {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MemorySearch {
     pub probes: Vec<(u64, bool)>,
     pub found_mib: u64,
     pub below_mib: u64,
     pub below_tested: bool,
 }
 
-pub fn memory_floor(
+pub(crate) fn memory_floor(
     lo_mib: u64,
     hi_mib: u64,
     mut passes: impl FnMut(u64) -> Result<bool>,
@@ -182,7 +182,7 @@ pub fn memory_floor(
     })
 }
 
-pub fn memory_ladder(
+pub(crate) fn memory_ladder(
     ladder: &[u64],
     known_pass_mib: u64,
     mut passes: impl FnMut(u64) -> Result<bool>,

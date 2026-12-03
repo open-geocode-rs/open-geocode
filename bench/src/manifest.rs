@@ -8,7 +8,7 @@ use crate::engine::Engine;
 use crate::log;
 use crate::run::Ctx;
 
-pub fn sha256(path: &Path) -> Result<String> {
+pub(crate) fn sha256(path: &Path) -> Result<String> {
     let out = Command::new("sha256sum").arg(path).output()?;
     ensure!(out.status.success(), "sha256sum {} failed", path.display());
     let text = String::from_utf8_lossy(&out.stdout);
@@ -31,7 +31,7 @@ fn first_line(cmd: &str, args: &[&str]) -> String {
     }
 }
 
-pub fn write(ctx: &Ctx, engines: &[Engine]) -> Result<()> {
+pub(crate) fn write(ctx: &Ctx, engines: &[Engine]) -> Result<()> {
     let qdir = ctx.bench_dir.join("data/queries");
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(qdir.join("meta.json"))?)?;
     let pbf = meta["pbf"].as_str().context("meta.json has no pbf")?;
@@ -42,15 +42,12 @@ pub fn write(ctx: &Ctx, engines: &[Engine]) -> Result<()> {
         a.extend_from_slice(args);
         first_line("git", &a)
     };
-    let cpu_model = Command::new("lscpu")
-        .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .find_map(|l| l.strip_prefix("Model name:").map(|m| m.trim().to_string()))
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
+    let cpu_model = Command::new("lscpu").output().map_or_default(|o| {
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("Model name:").map(|m| m.trim().to_string()))
+            .unwrap_or_default()
+    });
     let mut engine_list = Vec::new();
     for e in engines {
         engine_list.push(json!({
@@ -92,7 +89,7 @@ fn fio(ctx: &Ctx) -> Result<Value> {
     if let Ok(text) = std::fs::read_to_string(&cache) {
         return Ok(serde_json::from_str(&text)?);
     }
-    std::fs::create_dir_all(cache.parent().unwrap())?;
+    std::fs::create_dir_all(ctx.bench_dir.join("results"))?;
     let file = ctx.bench_dir.join("results/fio-testfile");
     let device = first_line(
         "findmnt",
@@ -144,7 +141,7 @@ fn fio(ctx: &Ctx) -> Result<Value> {
             name.to_string(),
             json!({
                 "iops": read["iops"],
-                "bw_mib_s": read["bw_bytes"].as_f64().map(|b| b / 1048576.0),
+                "bw_mib_s": read["bw_bytes"].as_f64().map(|b| b / 1_048_576.0),
                 "clat_p50_us": read["clat_ns"]["percentile"]["50.000000"].as_f64().map(|n| n / 1000.0),
                 "clat_p99_us": read["clat_ns"]["percentile"]["99.000000"].as_f64().map(|n| n / 1000.0),
                 "params": format!("rw={rw} bs={bs} size=4G direct=1 ioengine=libaio iodepth=32 numjobs=1 runtime=60"),

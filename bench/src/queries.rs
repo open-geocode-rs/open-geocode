@@ -11,19 +11,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::geo::{jitter, round_to_osm_precision};
 
-pub const SEED: u64 = 20261101;
-pub const PER_SET: usize = 10_000;
-pub const JITTER_M: f64 = 50.0;
+#[expect(
+    clippy::unreadable_literal,
+    reason = "the seed reads as the date 2026-11-01"
+)]
+pub(crate) const SEED: u64 = 20261101;
+pub(crate) const PER_SET: usize = 10_000;
+pub(crate) const JITTER_M: f64 = 50.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Forward {
+pub(crate) struct Forward {
     pub q: String,
     pub lon: f64,
     pub lat: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Reverse {
+pub(crate) struct Reverse {
     pub lat: f64,
     pub lon: f64,
     pub truth_lon: f64,
@@ -31,7 +35,7 @@ pub struct Reverse {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Meta {
+pub(crate) struct Meta {
     pub pbf: PathBuf,
     pub pbf_sha256: String,
     pub eligible_addresses: usize,
@@ -42,7 +46,7 @@ pub struct Meta {
     pub commands: Vec<String>,
 }
 
-pub fn load(dir: &Path) -> Result<(Vec<Forward>, Vec<Reverse>)> {
+pub(crate) fn load(dir: &Path) -> Result<(Vec<Forward>, Vec<Reverse>)> {
     Ok((
         read_jsonl(&dir.join("forward.jsonl"))?,
         read_jsonl(&dir.join("reverse.jsonl"))?,
@@ -58,7 +62,7 @@ fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
         .with_context(|| format!("reading {}", path.display()))
 }
 
-pub fn make(pbf: &Path, work: &Path, out: &Path) -> Result<Meta> {
+pub(crate) fn make(pbf: &Path, work: &Path, out: &Path) -> Result<Meta> {
     std::fs::create_dir_all(work)?;
     std::fs::create_dir_all(out)?;
     let filtered = work.join("addr.osm.pbf");
@@ -287,7 +291,7 @@ mod tests {
         ];
         let (c, _) = ring_centroid(&l).unwrap();
         assert!(close(c, [5.0 / 6.0, 5.0 / 6.0]), "{c:?}");
-        let big = vec![square.clone()];
+        let big = vec![square];
         let small = vec![vec![
             [5.0, 52.0],
             [5.0001, 52.0],

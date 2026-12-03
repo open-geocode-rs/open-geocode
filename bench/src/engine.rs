@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -11,10 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::geo::{coords_at, encode_component};
 use crate::host::{self, BoxSize};
 
-pub const NAMES: [&str; 3] = ["og", "photon", "pelias"];
+pub(crate) const NAMES: [&str; 3] = ["og", "photon", "pelias"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EngineToml {
+pub(crate) struct EngineToml {
     pub name: String,
     pub port: u16,
     pub forward: String,
@@ -25,7 +25,7 @@ pub struct EngineToml {
     pub images: Vec<String>,
 }
 
-pub struct Engine {
+pub(crate) struct Engine {
     pub spec: EngineToml,
     pub dir: PathBuf,
     pub toml: String,
@@ -64,10 +64,10 @@ impl SizeExit {
 }
 
 #[derive(Debug)]
-pub struct NotConfigurable(pub String);
+pub(crate) struct NotConfigurable(pub String);
 
 #[derive(Debug)]
-pub struct Abort(pub String);
+pub(crate) struct Abort(pub String);
 
 impl std::fmt::Display for NotConfigurable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,7 +85,7 @@ impl std::error::Error for NotConfigurable {}
 impl std::error::Error for Abort {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Image {
+pub(crate) struct Image {
     pub reference: String,
     pub id: String,
     pub repo_digests: Vec<String>,
@@ -93,7 +93,7 @@ pub struct Image {
 }
 
 impl Engine {
-    pub fn load(bench_dir: &Path, name: &str) -> Result<Engine> {
+    pub(crate) fn load(bench_dir: &Path, name: &str) -> Result<Engine> {
         let dir = bench_dir.join("engines").join(name);
         let path = dir.join("engine.toml");
         let toml = std::fs::read_to_string(&path)
@@ -122,7 +122,7 @@ impl Engine {
         })
     }
 
-    pub fn forward_url(&self, q: &str) -> String {
+    pub(crate) fn forward_url(&self, q: &str) -> String {
         render(
             self.spec.port,
             &self.spec.forward,
@@ -130,7 +130,7 @@ impl Engine {
         )
     }
 
-    pub fn reverse_url(&self, lat: f64, lon: f64) -> String {
+    pub(crate) fn reverse_url(&self, lat: f64, lon: f64) -> String {
         render(
             self.spec.port,
             &self.spec.reverse,
@@ -138,7 +138,7 @@ impl Engine {
         )
     }
 
-    pub fn size(&self, b: BoxSize) -> Result<()> {
+    pub(crate) fn size(&self, b: BoxSize) -> Result<()> {
         let out = Command::new("bash")
             .arg("size.sh")
             .arg(b.cpus.to_string())
@@ -162,7 +162,7 @@ impl Engine {
         }
     }
 
-    pub fn up(&self) -> Result<()> {
+    pub(crate) fn up(&self) -> Result<()> {
         wait_until(PORT_WAIT, || {
             !host::listening_ports().contains(&self.spec.port)
         })
@@ -175,18 +175,18 @@ impl Engine {
         *self
             .ports_before_up
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(host::listening_ports());
+            .unwrap_or_else(PoisonError::into_inner) = Some(host::listening_ports());
         host::register_engine(&self.dir);
         compose(&self.dir, &["up", "-d", "--quiet-pull"])
     }
 
-    pub fn down(&self) -> Result<()> {
+    pub(crate) fn down(&self) -> Result<()> {
         compose_down(&self.dir)?;
         host::unregister_engine(&self.dir);
         let ports_before_up = self
             .ports_before_up
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(before) = ports_before_up {
             wait_until(PORT_WAIT, || self.containers().is_ok_and(|c| c.is_empty())).with_context(
@@ -238,7 +238,7 @@ impl Engine {
             .collect())
     }
 
-    pub fn wait_ready(
+    pub(crate) fn wait_ready(
         &self,
         http: &ureq::Agent,
         url: &str,
@@ -297,7 +297,7 @@ impl Engine {
             .filter_map(|l| {
                 let f: Vec<&str> = l.split_whitespace().collect();
                 let bad = match f.as_slice() {
-                    [_, "restarting", ..] | [_, "dead", ..] => true,
+                    [_, "restarting" | "dead", ..] => true,
                     [_, "exited", code] => *code != "0",
                     _ => false,
                 };
@@ -306,7 +306,7 @@ impl Engine {
             .collect())
     }
 
-    pub fn data_bytes(&self) -> Result<u64> {
+    pub(crate) fn data_bytes(&self) -> Result<u64> {
         let out = Command::new("sudo")
             .args(["-n", "du", "-s", "-b", "-c"])
             .args(&self.spec.data)
@@ -327,7 +327,7 @@ impl Engine {
             .context("parsing du output")
     }
 
-    pub fn images(&self) -> Result<Vec<Image>> {
+    pub(crate) fn images(&self) -> Result<Vec<Image>> {
         self.spec.images.iter().map(|r| inspect_image(r)).collect()
     }
 }
@@ -340,7 +340,11 @@ fn render(port: u16, template: &str, vars: &[(&str, &str)]) -> String {
     format!("http://127.0.0.1:{port}{path}")
 }
 
-pub fn probe(http: &ureq::Agent, url: &str, pointer: &str) -> Result<(u16, Option<(f64, f64)>)> {
+pub(crate) fn probe(
+    http: &ureq::Agent,
+    url: &str,
+    pointer: &str,
+) -> Result<(u16, Option<(f64, f64)>)> {
     let mut resp = http.get(url).call()?;
     let status = resp.status().as_u16();
     let body = resp.body_mut().read_to_string()?;
@@ -367,7 +371,7 @@ fn compose(dir: &Path, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn compose_down(dir: &Path) -> Result<()> {
+pub(crate) fn compose_down(dir: &Path) -> Result<()> {
     if !dir.join(".env").exists() {
         return Ok(());
     }
