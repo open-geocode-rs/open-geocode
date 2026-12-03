@@ -17044,26 +17044,18 @@ mod tests {
     }
 
     fn write_any_area(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+        use crate::record::PlaceLayer;
 
         let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
-            writer
-                .write(
-                    &Record::Place(
-                        layer,
-                        PlaceRecord {
-                            alt_names: Vec::new(),
-                            name: name.to_string(),
-                            place_type: "boundary".to_string(),
-                            geometry: point_geometry(175.28, -37.78),
-                            source: SourceProvenance::osm(ObjectType::Relation, object_id),
-                            prominence: Default::default(),
-                            wikidata: None,
-                        },
-                    ),
-                    None,
-                )
-                .expect("area")
+            place(
+                writer,
+                layer,
+                name,
+                ObjectType::Relation,
+                object_id,
+                [175.28, -37.78],
+                None,
+            )
         };
         let hamilton = area(PlaceLayer::Locality, "Hamilton", 7001);
         let dickson = area(PlaceLayer::SubLocality, "Dickson", 7002);
