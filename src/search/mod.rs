@@ -7460,21 +7460,11 @@ impl TextSearcher {
                     let first = first_chars(typed);
                     let dfa = builder.build_dfa(typed);
                     let mut terms = self.near_terms(&searcher, field, typed, &dfa, first, None)?;
-                    let edits = |term: &String| match dfa.eval(term) {
-                        Distance::Exact(edits) | Distance::AtLeast(edits) => edits,
-                    };
-                    if let Some(fewest) = terms.iter().map(edits).min() {
-                        terms.retain(|term| edits(term) == fewest);
-                    }
+                    keep_fewest_edits(&mut terms, &dfa);
                     if terms.is_empty() && at == last && typing {
                         let dfa = builder.build_prefix_dfa(typed);
                         terms = self.near_terms(&searcher, field, typed, &dfa, first, None)?;
-                        let edits = |term: &String| match dfa.eval(term) {
-                            Distance::Exact(edits) | Distance::AtLeast(edits) => edits,
-                        };
-                        if let Some(fewest) = terms.iter().map(edits).min() {
-                            terms.retain(|term| edits(term) == fewest);
-                        }
+                        keep_fewest_edits(&mut terms, &dfa);
                     }
                     if !terms.is_empty() {
                         near.insert((field, at), terms);
@@ -7518,14 +7508,7 @@ impl TextSearcher {
                     .iter()
                     .map(|word| Term::from_field_text(subject, word))
                     .collect::<Vec<_>>();
-                let whole: Box<dyn Query> = match terms.len() {
-                    1 => Box::new(TermQuery::new(
-                        terms[0].clone(),
-                        IndexRecordOption::WithFreqs,
-                    )),
-                    _ => Box::new(PhraseQuery::new(terms)),
-                };
-                clauses.push((Occur::Must, whole));
+                clauses.push((Occur::Must, whole_phrase(terms)));
             }
             Completion::InOrder => {
                 clauses.push((Occur::Must, autocomplete_subject_query(subject, words)));
@@ -7544,14 +7527,7 @@ impl TextSearcher {
                             .chain(std::iter::once(completion))
                             .map(|word| Term::from_field_text(subject, word))
                             .collect::<Vec<_>>();
-                        let query: Box<dyn Query> = match terms.len() {
-                            1 => Box::new(TermQuery::new(
-                                terms[0].clone(),
-                                IndexRecordOption::WithFreqs,
-                            )),
-                            _ => Box::new(PhraseQuery::new(terms)),
-                        };
-                        (Occur::Should, query)
+                        (Occur::Should, whole_phrase(terms))
                     })
                     .collect();
                 clauses.push((Occur::Must, Box::new(BooleanQuery::new(phrases))));
@@ -9159,6 +9135,22 @@ fn within_bias(hit: &TextSearchHit, [lon, lat]: [f64; 2]) -> bool {
 
 fn known_abroad(prominence: u64) -> bool {
     prominence >> 8 > 0 || (prominence & 0x80 != 0 && prominence & 0x7f > 0)
+}
+
+fn keep_fewest_edits(terms: &mut Vec<String>, dfa: &DFA) {
+    let edits = |term: &String| match dfa.eval(term) {
+        Distance::Exact(edits) | Distance::AtLeast(edits) => edits,
+    };
+    if let Some(fewest) = terms.iter().map(edits).min() {
+        terms.retain(|term| edits(term) == fewest);
+    }
+}
+
+fn whole_phrase(terms: Vec<Term>) -> Box<dyn Query> {
+    match <[Term; 1]>::try_from(terms) {
+        Ok([term]) => Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs)),
+        Err(terms) => Box::new(PhraseQuery::new(terms)),
+    }
 }
 
 fn push_new_record(hits: &mut Vec<TextSearchHit>, hit: TextSearchHit) {
