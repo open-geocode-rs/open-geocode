@@ -378,8 +378,7 @@ mod platform {
             if unsafe { libc::getrlimit(resource, &raw mut limit) } == 0
                 && limit.rlim_cur != libc::RLIM_INFINITY
             {
-                #[allow(clippy::unnecessary_cast)]
-                let limit = limit.rlim_cur as u64;
+                let limit: u64 = limit.rlim_cur;
                 resources.total_memory_bytes = resources.total_memory_bytes.min(limit);
                 if limit < resources.available_memory_bytes {
                     resources.available_memory_bytes = limit;

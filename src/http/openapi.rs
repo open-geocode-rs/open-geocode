@@ -105,7 +105,7 @@ pub(crate) struct ApiDoc;
 /// Error response, an RFC 9457 problem document.
 #[derive(utoipa::ToSchema)]
 #[schema(as = Problem, title = "Problem")]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct Problem {
     /// URI identifying the problem type. Currently always `about:blank`.
     #[schema(example = "about:blank")]
@@ -131,7 +131,7 @@ pub(crate) struct Problem {
 /// Stable error code.
 #[derive(utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) enum ErrorCode {
     /// `q` was empty, too long, or could not be parsed as a query.
     InvalidQuery,
@@ -173,7 +173,7 @@ pub(crate) enum ErrorCode {
 
 /// A rejected parameter.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct InvalidParam {
     /// Parameter name.
     #[schema(example = "limit")]
@@ -188,7 +188,7 @@ pub(crate) struct InvalidParam {
 /// Every field is optional here because the request's query string may give
 /// it for all items. `address` must come from one or the other.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct GeocodeItem {
     /// Echoed in this item's result, to match it up.
     #[schema(example = "row-1", max_length = 128)]
@@ -223,7 +223,7 @@ pub(crate) struct GeocodeItem {
 /// Every field is optional here because the request's query string may give
 /// it for all items. `q` or `ids` must come from one or the other.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct PlacesItem {
     /// Echoed in this item's result, to match it up.
     #[schema(example = "row-1", max_length = 128)]
@@ -255,7 +255,7 @@ pub(crate) struct PlacesItem {
 /// `lon` and `lat` may come from the request's query string instead, for
 /// every item.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct ReverseItem {
     /// Echoed in this item's result, to match it up.
     #[schema(example = "row-1", max_length = 128)]
@@ -275,7 +275,7 @@ pub(crate) struct ReverseItem {
 /// Mirrors the body `http::batch` renders, as [`Problem`] mirrors its own;
 /// the contract tests hold the two together.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct ForwardBatch {
     pub results: Vec<ForwardResult>,
     pub summary: BatchSummary,
@@ -283,7 +283,7 @@ pub(crate) struct ForwardBatch {
 
 /// One item's result: `response` when it succeeded, `error` when it failed.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct ForwardResult {
     /// The item's `id`, when it sent one.
     pub id: Option<String>,
@@ -298,7 +298,7 @@ pub(crate) struct ForwardResult {
 
 /// A reverse batch's answer: one result per item, in input order.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct ReverseBatch {
     pub results: Vec<ReverseResult>,
     pub summary: BatchSummary,
@@ -306,7 +306,7 @@ pub(crate) struct ReverseBatch {
 
 /// One item's result: `response` when it succeeded, `error` when it failed.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct ReverseResult {
     /// The item's `id`, when it sent one.
     pub id: Option<String>,
@@ -321,7 +321,7 @@ pub(crate) struct ReverseResult {
 
 /// How a batch went.
 #[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct BatchSummary {
     pub total: usize,
     /// Items answered with a 200.

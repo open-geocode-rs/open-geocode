@@ -3386,7 +3386,10 @@ impl Zoning {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input the records are joined with"
+)]
 fn write_ordered(
     writer: &mut Writer,
     sample: &mut Sampler,

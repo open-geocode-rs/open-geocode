@@ -1004,7 +1004,10 @@ impl BuilderReport {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a rejection records the object, its tags and why"
+    )]
     pub(crate) fn reject_with_context(
         &mut self,
         issue: CandidateIssue,

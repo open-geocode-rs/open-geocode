@@ -4097,7 +4097,10 @@ impl TextSearcher {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn search_variants(
         &self,
         query_text: &str,
@@ -6420,7 +6423,10 @@ impl TextSearcher {
         Some(trimmed)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn search_plan(
         &self,
         plan: &QueryPlan,
@@ -6639,7 +6645,10 @@ impl TextSearcher {
             && self.in_loose_areas(hit, &checks.loose, session)?)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn judged(
         &self,
         plan: &QueryPlan,
@@ -10477,7 +10486,10 @@ const LEVER_F: u8 = 16;
 const LEVER_G: u8 = 32;
 const LEVER_T: u8 = 64;
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input feature of the model"
+)]
 fn structured_features(
     form: u8,
     lever: u8,

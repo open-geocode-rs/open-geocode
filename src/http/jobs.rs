@@ -677,7 +677,7 @@ impl Plan {
 /// The query string of `POST /jobs`, as the OpenAPI document lists it.
 #[derive(utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the type only shapes the OpenAPI document")]
 pub(crate) struct JobQuery {
     /// The lookup every row runs. Required for JSONL; for CSV, inferred from the columns.
     endpoint: Option<Endpoint>,
@@ -1311,7 +1311,10 @@ impl Rows {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate part of the job output"
+)]
 fn write_results<A: Answer>(
     job: &Job,
     state: &AppState,
