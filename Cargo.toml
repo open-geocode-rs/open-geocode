@@ -84,6 +84,7 @@ implicit_saturating_sub = "deny"
 ptr_eq = "deny"
 
 cast_lossless = "deny"
+comparison_chain = "deny"
 elidable_lifetime_names = "deny"
 explicit_iter_loop = "deny"
 flat_map_option = "deny"

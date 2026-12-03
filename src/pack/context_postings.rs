@@ -1,4 +1,4 @@
-use std::{io::Write, path::Path};
+use std::{cmp::Ordering, io::Write, path::Path};
 
 use rustc_hash::FxHashMap;
 use tantivy::{
@@ -1007,12 +1007,10 @@ impl Roaring {
             if self.index >= self.size {
                 return None;
             }
-            let low = if self.key == wanted {
-                target & 0xffff
-            } else if self.key > wanted {
-                0
-            } else {
-                u32::MAX
+            let low = match self.key.cmp(&wanted) {
+                Ordering::Equal => target & 0xffff,
+                Ordering::Greater => 0,
+                Ordering::Less => u32::MAX,
             };
             if low != u32::MAX {
                 match seek_container(bytes, &mut self.container, low) {
