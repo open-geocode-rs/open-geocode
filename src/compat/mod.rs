@@ -20,7 +20,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 
 use crate::{
-    api::{ForwardCollection, ForwardFeature, ReverseCollection},
+    api::{ForwardCollection, ForwardFeature, PartMatch, QueryMatch, ReverseCollection},
     http::{problem::Problem, request_id::Logged},
     record::Layer,
     runtime::{self, AppState},
@@ -348,19 +348,19 @@ pub(crate) fn without_kind(name: &str) -> String {
     best.unwrap_or_else(|| name.to_string())
 }
 
+pub(crate) fn match_parts(found: QueryMatch) -> [Option<PartMatch>; 7] {
+    [
+        found.housenumber,
+        found.street,
+        found.unit,
+        found.locality,
+        found.region,
+        found.postcode,
+        found.country,
+    ]
+}
+
 pub(crate) fn best_matches(features: &mut Vec<crate::api::ForwardFeature>) {
-    use crate::api::{PartMatch, QueryMatch};
-    fn parts(found: QueryMatch) -> [Option<PartMatch>; 7] {
-        [
-            found.housenumber,
-            found.street,
-            found.unit,
-            found.locality,
-            found.region,
-            found.postcode,
-            found.country,
-        ]
-    }
     fn rank(part: Option<PartMatch>) -> u8 {
         match part {
             Some(PartMatch::Matched) => 0,
@@ -372,7 +372,7 @@ pub(crate) fn best_matches(features: &mut Vec<crate::api::ForwardFeature>) {
         .first()
         .and_then(|feature| feature.properties.matched)
         .filter(|found| !found.is_empty())
-        .map(parts)
+        .map(match_parts)
     else {
         return;
     };
@@ -381,7 +381,7 @@ pub(crate) fn best_matches(features: &mut Vec<crate::api::ForwardFeature>) {
     }
     features.retain(|feature| {
         feature.properties.matched.is_some_and(|found| {
-            parts(found)
+            match_parts(found)
                 .iter()
                 .zip(&first)
                 .all(|(part, best)| best.is_none() || rank(*part) <= rank(*best))
@@ -592,8 +592,6 @@ pub(crate) mod native {
     }
 
     fn names_answer(feature: &ForwardFeature) -> bool {
-        use crate::api::PartMatch;
-        use crate::record::Layer;
         feature.properties.matched.as_ref().is_some_and(|found| {
             let own = match feature.properties.common.layer {
                 Layer::Locality | Layer::Neighbourhood | Layer::District | Layer::Place => {
@@ -605,17 +603,9 @@ pub(crate) mod native {
                 _ => found.street,
             };
             own == Some(PartMatch::Matched)
-                && [
-                    found.housenumber,
-                    found.street,
-                    found.unit,
-                    found.locality,
-                    found.region,
-                    found.postcode,
-                    found.country,
-                ]
-                .iter()
-                .all(|part| *part != Some(PartMatch::Unmatched))
+                && match_parts(*found)
+                    .iter()
+                    .all(|part| *part != Some(PartMatch::Unmatched))
         })
     }
 

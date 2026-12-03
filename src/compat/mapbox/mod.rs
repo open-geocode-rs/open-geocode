@@ -92,15 +92,9 @@ fn matches_address(feature: &ForwardFeature) -> bool {
                 matched.housenumber,
                 Some(PartMatch::Matched | PartMatch::Partial)
             )
-            && [
-                matched.unit,
-                matched.locality,
-                matched.region,
-                matched.postcode,
-                matched.country,
-            ]
-            .into_iter()
-            .all(|part| part != Some(PartMatch::Unmatched))
+            && crate::compat::match_parts(*matched)
+                .into_iter()
+                .all(|part| part != Some(PartMatch::Unmatched))
     })
 }
 

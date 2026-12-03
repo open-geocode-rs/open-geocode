@@ -5,17 +5,7 @@ use serde::Serialize;
 use crate::api::{PartMatch, QueryMatch};
 
 fn judged_parts(judged: QueryMatch) -> impl Iterator<Item = PartMatch> {
-    [
-        judged.housenumber,
-        judged.street,
-        judged.unit,
-        judged.locality,
-        judged.region,
-        judged.postcode,
-        judged.country,
-    ]
-    .into_iter()
-    .flatten()
+    crate::compat::match_parts(judged).into_iter().flatten()
 }
 
 const COMPONENTS: [(char, &str); 19] = [
