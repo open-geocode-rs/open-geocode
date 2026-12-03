@@ -7615,9 +7615,9 @@ impl TextSearcher {
                 &context_completions.0
             };
             let typed = match () {
-                _ if at != last || !typing => Typed::Whole,
-                _ if completes => Typed::Completions(completions),
-                _ => Typed::Prefix,
+                () if at != last || !typing => Typed::Whole,
+                () if completes => Typed::Completions(completions),
+                () => Typed::Prefix,
             };
             let query = self.autocomplete_word_query(field, &words[at], typed);
             let Some(terms) = near.get(&(field, at)) else {
