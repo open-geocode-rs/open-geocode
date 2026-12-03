@@ -4736,31 +4736,20 @@ impl TextSearcher {
         };
         let searcher = self.reader.searcher();
         let base_plan = plan.with_base_house_number();
-        let ranking = Self::plan_ranking(
-            plan,
-            cx.search.query_words,
-            cx.search.focus,
-            self.query_postcode_unplaced(plan)?,
-        );
-        let base_ranking = match &base_plan {
-            Some(base) => Some(Self::plan_ranking(
-                base,
+        let rank = |ranked: &QueryPlan| -> Result<Ranking> {
+            Ok(Self::plan_ranking(
+                ranked,
                 cx.search.query_words,
                 cx.search.focus,
                 self.query_postcode_unplaced(plan)?,
-            )),
-            None => None,
+            ))
         };
-        let street_plan = QueryPlan {
+        let ranking = rank(plan)?;
+        let base_ranking = base_plan.as_ref().map(rank).transpose()?;
+        let street_ranking = rank(&QueryPlan {
             house_number: None,
             ..plan.clone()
-        };
-        let street_ranking = Self::plan_ranking(
-            &street_plan,
-            cx.search.query_words,
-            cx.search.focus,
-            self.query_postcode_unplaced(plan)?,
-        );
+        })?;
         let descriptors = self.descriptors(plan.subject.iter().map(|word| word.text.as_str()));
         let mut keep = |hit: &TextSearchHit| -> Result<bool> {
             crate::stop::check()?;
