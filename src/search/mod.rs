@@ -3930,8 +3930,7 @@ impl TextSearcher {
         }
         let sought = number_runs(&number.text);
         let base = number.base.to_string();
-        let mut letters_end = base.as_bytes().to_vec();
-        letters_end.push(0xFF);
+        let letters_end = utf8_prefix_end(&base);
         let ranges = [
             (
                 format!("{base} ").into_bytes(),
