@@ -138,6 +138,17 @@ pub struct TextSearchOptions {
     pub bbox: Option<BoundingBox>,
 }
 
+impl TextSearchOptions {
+    fn retry_as(&self, query: String, layer: Layer) -> Self {
+        Self {
+            query,
+            layer: Some(layer.as_str().to_owned()),
+            limit: DEFAULT_SEARCH_LIMIT,
+            ..self.clone()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoundingBox {
     pub min_lon: f64,
@@ -1018,12 +1029,7 @@ impl TextSearcher {
                 continue;
             }
             tried.push(text.to_owned());
-            let area = TextSearchOptions {
-                query: text.to_owned(),
-                layer: Some(Layer::Neighbourhood.as_str().to_owned()),
-                limit: DEFAULT_SEARCH_LIMIT,
-                ..options.clone()
-            };
+            let area = options.retry_as(text.to_owned(), Layer::Neighbourhood);
             let found = self
                 .search_at(&area, Depth::Retry)?
                 .into_iter()
@@ -1051,12 +1057,7 @@ impl TextSearcher {
             .into_iter()
             .take(MAX_TOWN_TEXTS)
         {
-            let towns = TextSearchOptions {
-                query: prefix.to_owned(),
-                layer: Some(Layer::Locality.as_str().to_owned()),
-                limit: DEFAULT_SEARCH_LIMIT,
-                ..options.clone()
-            };
+            let towns = options.retry_as(prefix.to_owned(), Layer::Locality);
             let found = self
                 .search_at(&towns, Depth::Retry)?
                 .into_iter()
@@ -1078,12 +1079,7 @@ impl TextSearcher {
         text: &str,
         answered: Option<&TextSearchHit>,
     ) -> Result<Option<TextSearchHit>> {
-        let area = TextSearchOptions {
-            query: text.to_owned(),
-            layer: Some(Layer::Neighbourhood.as_str().to_owned()),
-            limit: DEFAULT_SEARCH_LIMIT,
-            ..options.clone()
-        };
+        let area = options.retry_as(text.to_owned(), Layer::Neighbourhood);
         Ok(self
             .search_at(&area, Depth::Retry)?
             .into_iter()
@@ -1229,12 +1225,7 @@ impl TextSearcher {
         options: &TextSearchOptions,
         reading: &mut number_reading::AddressVariant,
     ) -> Result<Vec<TextSearchHit>> {
-        let alternative = TextSearchOptions {
-            query: reading.query.clone(),
-            layer: Some(Layer::Address.as_str().to_owned()),
-            limit: DEFAULT_SEARCH_LIMIT,
-            ..options.clone()
-        };
+        let alternative = options.retry_as(reading.query.clone(), Layer::Address);
         self.search_at_with(
             &alternative,
             Depth::Retry,
