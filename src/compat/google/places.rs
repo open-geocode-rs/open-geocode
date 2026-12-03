@@ -13,7 +13,7 @@ use super::{
     proto_int, respond, run,
 };
 use crate::{
-    api::ForwardFeature,
+    api::{ForwardFeature, LonLat},
     compat::{
         Args, VendorError, decode_id,
         fieldmask::FieldMask,
@@ -198,7 +198,7 @@ pub(super) async fn search_text(
         if let Some(corridor) = &corridor {
             let detour = |feature: &ForwardFeature| {
                 let [lon, lat] = feature.geometry.coordinates;
-                corridor.reach([lon, lat]).map(|reach| reach.off_m)
+                corridor.reach(LonLat { lon, lat }).map(|reach| reach.off_m)
             };
             features.retain(|feature| detour(feature).is_some());
             features.sort_by(|a, b| {

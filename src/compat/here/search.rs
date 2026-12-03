@@ -7,7 +7,7 @@ use axum::{
 use serde::Serialize;
 
 use crate::{
-    api::{ForwardCollection, Highlight, PartMatch, ReverseCollection},
+    api::{ForwardCollection, Highlight, LonLat, PartMatch, ReverseCollection},
     compat::{Args, decode_id, native},
     http::bounds::MAX_SEARCH_LIMIT,
     record::Layer,
@@ -954,7 +954,10 @@ fn along(items: Vec<Item>, corridor: Option<&Corridor>) -> Vec<Item> {
         .into_iter()
         .filter_map(|mut item| {
             let position = item.position?;
-            let reach = corridor.reach([position.lng, position.lat])?;
+            let reach = corridor.reach(LonLat {
+                lon: position.lng,
+                lat: position.lat,
+            })?;
             item.distance = Some((reach.along_m + reach.off_m).round() as i64);
             Some(item)
         })

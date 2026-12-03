@@ -1,9 +1,9 @@
-use crate::util::geo::haversine_m;
+use crate::{api::LonLat, util::geo::haversine_m};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Malformed;
 
-pub(crate) fn google_polyline(encoded: &str) -> Result<Vec<[f64; 2]>, Malformed> {
+pub(crate) fn google_polyline(encoded: &str) -> Result<Vec<LonLat>, Malformed> {
     let mut values = encoded.bytes().map(|byte| {
         byte.checked_sub(63)
             .filter(|value| *value < 64)
@@ -21,7 +21,7 @@ pub(crate) fn google_polyline(encoded: &str) -> Result<Vec<[f64; 2]>, Malformed>
     Ok(points)
 }
 
-pub(crate) fn flexible_polyline(encoded: &str) -> Result<Vec<[f64; 2]>, Malformed> {
+pub(crate) fn flexible_polyline(encoded: &str) -> Result<Vec<LonLat>, Malformed> {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut values = encoded.bytes().map(|byte| {
         ALPHABET
@@ -50,9 +50,12 @@ pub(crate) fn flexible_polyline(encoded: &str) -> Result<Vec<[f64; 2]>, Malforme
     Ok(points)
 }
 
-fn coordinate(lon: i64, lat: i64, scale: f64) -> Result<[f64; 2], Malformed> {
-    let point = [lon as f64 / scale, lat as f64 / scale];
-    if (-180.0..=180.0).contains(&point[0]) && (-90.0..=90.0).contains(&point[1]) {
+fn coordinate(lon: i64, lat: i64, scale: f64) -> Result<LonLat, Malformed> {
+    let point = LonLat {
+        lon: lon as f64 / scale,
+        lat: lat as f64 / scale,
+    };
+    if (-180.0..=180.0).contains(&point.lon) && (-90.0..=90.0).contains(&point.lat) {
         Ok(point)
     } else {
         Err(Malformed)
@@ -95,7 +98,7 @@ fn signed(
 
 #[derive(Debug, Clone)]
 pub(crate) struct Corridor {
-    points: Vec<[f64; 2]>,
+    points: Vec<LonLat>,
     width_m: f64,
 }
 
@@ -106,13 +109,13 @@ pub(crate) struct Reach {
 }
 
 impl Corridor {
-    pub(crate) fn new(points: Vec<[f64; 2]>, width_m: f64) -> Option<Self> {
+    pub(crate) fn new(points: Vec<LonLat>, width_m: f64) -> Option<Self> {
         (points.len() >= 2).then_some(Self { points, width_m })
     }
 
     pub(crate) fn bbox(&self) -> [f64; 4] {
         let mut bbox = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
-        for [lon, lat] in &self.points {
+        for LonLat { lon, lat } in &self.points {
             bbox = [
                 bbox[0].min(*lon),
                 bbox[1].min(*lat),
@@ -128,7 +131,7 @@ impl Corridor {
             || self
                 .points
                 .windows(2)
-                .any(|pair| (pair[1][0] - pair[0][0]).abs() > 180.0);
+                .any(|pair| (pair[1].lon - pair[0].lon).abs() > 180.0);
         [
             if wraps { -180.0 } else { bbox[0] - pad_lon },
             (bbox[1] - pad_lat).max(-90.0),
@@ -137,18 +140,18 @@ impl Corridor {
         ]
     }
 
-    pub(crate) fn reach(&self, point: [f64; 2]) -> Option<Reach> {
+    pub(crate) fn reach(&self, point: LonLat) -> Option<Reach> {
         let mut best: Option<Reach> = None;
         let mut walked = 0.0;
         for pair in self.points.windows(2) {
             let (start, end) = (pair[0], pair[1]);
-            let length = haversine_m(start[0], start[1], end[0], end[1]);
+            let length = haversine_m(start.lon, start.lat, end.lon, end.lat);
             let share = nearest_share(start, end, point);
-            let foot = [
-                start[0] + longitude_delta(start[0], end[0]) * share,
-                start[1] + (end[1] - start[1]) * share,
-            ];
-            let off_m = haversine_m(foot[0], foot[1], point[0], point[1]);
+            let foot = LonLat {
+                lon: start.lon + longitude_delta(start.lon, end.lon) * share,
+                lat: start.lat + (end.lat - start.lat) * share,
+            };
+            let off_m = haversine_m(foot.lon, foot.lat, point.lon, point.lat);
             if best.is_none_or(|best| off_m < best.off_m) {
                 best = Some(Reach {
                     along_m: walked + length * share,
@@ -165,12 +168,15 @@ fn longitude_delta(from: f64, to: f64) -> f64 {
     (to - from + 180.0).rem_euclid(360.0) - 180.0
 }
 
-fn nearest_share(start: [f64; 2], end: [f64; 2], point: [f64; 2]) -> f64 {
-    let scale = ((start[1] + end[1]) / 2.0).to_radians().cos();
-    let (dx, dy) = (longitude_delta(start[0], end[0]) * scale, end[1] - start[1]);
+fn nearest_share(start: LonLat, end: LonLat, point: LonLat) -> f64 {
+    let scale = ((start.lat + end.lat) / 2.0).to_radians().cos();
+    let (dx, dy) = (
+        longitude_delta(start.lon, end.lon) * scale,
+        end.lat - start.lat,
+    );
     let (px, py) = (
-        longitude_delta(start[0], point[0]) * scale,
-        point[1] - start[1],
+        longitude_delta(start.lon, point.lon) * scale,
+        point.lat - start.lat,
     );
     let length = dx * dx + dy * dy;
     if length == 0.0 {
@@ -183,19 +189,24 @@ fn nearest_share(start: [f64; 2], end: [f64; 2], point: [f64; 2]) -> f64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_corridor_keeps_nearby_points_across_the_dateline() {
-        let corridor = Corridor::new(vec![[179.9, 0.0], [-179.9, 0.0]], 500.0).expect("corridor");
-        assert_eq!([corridor.bbox()[0], corridor.bbox()[2]], [-180.0, 180.0]);
-        assert!(corridor.reach([-179.99, 0.001]).is_some());
-        assert!(corridor.reach([0.0, 0.0]).is_none());
+    fn at(lon: f64, lat: f64) -> LonLat {
+        LonLat { lon, lat }
     }
 
-    fn close(points: &[[f64; 2]], expected: &[[f64; 2]]) {
+    #[test]
+    fn a_corridor_keeps_nearby_points_across_the_dateline() {
+        let corridor =
+            Corridor::new(vec![at(179.9, 0.0), at(-179.9, 0.0)], 500.0).expect("corridor");
+        assert_eq!([corridor.bbox()[0], corridor.bbox()[2]], [-180.0, 180.0]);
+        assert!(corridor.reach(at(-179.99, 0.001)).is_some());
+        assert!(corridor.reach(at(0.0, 0.0)).is_none());
+    }
+
+    fn close(points: &[LonLat], expected: &[[f64; 2]]) {
         assert_eq!(points.len(), expected.len(), "{points:?}");
         for (got, want) in points.iter().zip(expected) {
             assert!(
-                (got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6,
+                (got.lon - want[0]).abs() < 1e-6 && (got.lat - want[1]).abs() < 1e-6,
                 "{got:?} {want:?}"
             );
         }
@@ -222,14 +233,14 @@ mod tests {
 
     #[test]
     fn a_corridor_holds_what_lies_within_its_width_and_says_how_far_along() {
-        let corridor = Corridor::new(vec![[0.0, 0.0], [0.01, 0.0]], 100.0).expect("two points");
-        let reach = corridor.reach([0.005, 0.0005]).expect("55 m off");
+        let corridor = Corridor::new(vec![at(0.0, 0.0), at(0.01, 0.0)], 100.0).expect("two points");
+        let reach = corridor.reach(at(0.005, 0.0005)).expect("55 m off");
         assert!((reach.along_m - 556.0).abs() < 2.0, "{reach:?}");
         assert!((reach.off_m - 55.6).abs() < 1.0, "{reach:?}");
-        assert_eq!(corridor.reach([0.005, 0.002]), None, "222 m off");
-        assert_eq!(corridor.reach([0.02, 0.0]), None, "past the end");
+        assert_eq!(corridor.reach(at(0.005, 0.002)), None, "222 m off");
+        assert_eq!(corridor.reach(at(0.02, 0.0)), None, "past the end");
         let bbox = corridor.bbox();
         assert!(bbox[0] < 0.0 && bbox[2] > 0.01 && bbox[1] < 0.0 && bbox[3] > 0.0);
-        assert!(Corridor::new(vec![[0.0, 0.0]], 100.0).is_none());
+        assert!(Corridor::new(vec![at(0.0, 0.0)], 100.0).is_none());
     }
 }
