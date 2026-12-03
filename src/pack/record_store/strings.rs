@@ -335,7 +335,12 @@ mod tests {
         let mut strings: Vec<String> = (0..100)
             .map(|index| format!("Rue de la Paix {index:03}"))
             .collect();
-        strings.extend(["".into(), "Ålborg".into(), "東京都".into(), "東京駅".into()]);
+        strings.extend([
+            String::new(),
+            "Ålborg".into(),
+            "東京都".into(),
+            "東京駅".into(),
+        ]);
         strings.push("x".repeat(300));
         strings.push(format!("{}y", "x".repeat(300)));
         strings.sort();
