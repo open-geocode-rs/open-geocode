@@ -793,12 +793,12 @@ fn directory_bytes(path: &Path) -> u64 {
         return 0;
     };
     entries
-        .filter_map(std::result::Result::ok)
+        .flatten()
         .map(|entry| match entry.metadata() {
             Ok(metadata) if metadata.is_dir() => fs::read_dir(entry.path()).map_or(0, |inner| {
                 inner
                     .filter_map(|entry| entry.ok()?.metadata().ok())
-                    .filter(std::fs::Metadata::is_file)
+                    .filter(fs::Metadata::is_file)
                     .map(|metadata| metadata.len())
                     .sum()
             }),

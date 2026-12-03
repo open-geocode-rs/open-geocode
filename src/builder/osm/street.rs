@@ -352,10 +352,7 @@ mod tests {
             StreetRecord {
                 other_ways: Default::default(),
                 road_class: RoadClass::Residential,
-                alt_names: alt_names
-                    .iter()
-                    .map(std::string::ToString::to_string)
-                    .collect(),
+                alt_names: alt_names.iter().map(ToString::to_string).collect(),
                 name: "King Street".to_string(),
                 locality: None,
                 geometry: line_geometry(vec![coordinates]),

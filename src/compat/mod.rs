@@ -230,7 +230,7 @@ pub(crate) fn name_joined_areas(pack: &crate::pack::Reader, context: &mut crate:
     let Some(languages) = place_languages(pack, context) else {
         return;
     };
-    let mut areas = [
+    let areas = [
         &mut context.neighbourhood,
         &mut context.sublocality,
         &mut context.locality,
@@ -241,7 +241,7 @@ pub(crate) fn name_joined_areas(pack: &crate::pack::Reader, context: &mut crate:
         &mut context.country,
     ];
     let joined = |name: &str| name.contains('/');
-    for area in areas.iter_mut().filter_map(|area| area.as_mut()) {
+    for area in areas.into_iter().flatten() {
         if !joined(&area.name) {
             continue;
         }
@@ -1325,7 +1325,7 @@ mod tests {
             let record = Record::Place(
                 layer,
                 PlaceRecord {
-                    alt_names: alt.iter().map(std::string::ToString::to_string).collect(),
+                    alt_names: alt.iter().map(ToString::to_string).collect(),
                     name: name.to_string(),
                     place_type: "admin_level:8".to_string(),
                     geometry: point_geometry(at[0], at[1]),

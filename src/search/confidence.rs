@@ -238,10 +238,7 @@ impl Model {
         let stored = Stored {
             version: MODEL_VERSION,
             pack: fingerprint(pack),
-            features: FEATURE_NAMES
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect(),
+            features: FEATURE_NAMES.iter().map(ToString::to_string).collect(),
             pooled: self.pooled.to_vec(),
             countries: self
                 .countries

@@ -120,11 +120,7 @@ impl PostcodeAddresses {
     fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(self.0.len() * POSTCODE_ADDRESSES_ENTRY_BYTES);
         for (country, addresses) in &self.0 {
-            bytes.extend_from_slice(
-                &country
-                    .map_or(0, super::parse::lattice::CountryCode::to_u16)
-                    .to_le_bytes(),
-            );
+            bytes.extend_from_slice(&country.map_or(0, CountryCode::to_u16).to_le_bytes());
             bytes.extend_from_slice(&addresses.to_le_bytes());
         }
         bytes

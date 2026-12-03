@@ -696,12 +696,7 @@ mod tests {
 
     #[test]
     fn tells_a_header_from_data() {
-        let row = |cells: &[&str]| {
-            cells
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect::<Vec<_>>()
-        };
+        let row = |cells: &[&str]| cells.iter().map(ToString::to_string).collect::<Vec<_>>();
         let codes = row(&["ADR_EGAID", "BDG_EGID"]);
         assert!(looks_like_header(
             &codes,

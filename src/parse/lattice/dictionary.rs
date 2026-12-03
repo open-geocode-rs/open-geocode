@@ -909,12 +909,12 @@ impl Builder {
     pub fn add(&mut self, names: RecordNames, context: Option<&RecordContext>) -> Result<()> {
         let tuple = context.map(|context| &context.admin_context);
         let country = tuple
-            .and_then(crate::pack::context::AdminContextTuple::country_record_id)
+            .and_then(AdminContextTuple::country_record_id)
             .and_then(|id| self.country_codes.get(&id).copied())
             .or(names.country);
         let regions = tuple
             .into_iter()
-            .flat_map(crate::pack::context::AdminContextTuple::entries)
+            .flat_map(AdminContextTuple::entries)
             .filter(|entry| {
                 entry
                     .tiers

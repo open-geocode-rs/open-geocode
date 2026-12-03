@@ -7613,10 +7613,12 @@ impl TextSearcher {
             } else {
                 &context_completions.0
             };
-            let typed = match () {
-                () if at != last || !typing => Typed::Whole,
-                () if completes => Typed::Completions(completions),
-                () => Typed::Prefix,
+            let typed = if at != last || !typing {
+                Typed::Whole
+            } else if completes {
+                Typed::Completions(completions)
+            } else {
+                Typed::Prefix
             };
             let query = self.autocomplete_word_query(field, &words[at], typed);
             let Some(terms) = near.get(&(field, at)) else {
@@ -9737,7 +9739,7 @@ fn unit_rank(record: &Summary, ranking: &Ranking) -> u8 {
     match (ranking.unit.as_deref(), stated.as_deref()) {
         _ if as_written => 0,
         (Some(sought), Some(stated)) if names_unit(stated, sought) => 0,
-        (Some(_) | None, None) => 1,
+        (_, None) => 1,
         (_, Some(_)) => 2,
     }
 }
@@ -14243,10 +14245,7 @@ mod tests {
                     query: "2110".to_string(),
                     limit: 10,
                     layer: None,
-                    countries: countries
-                        .iter()
-                        .map(std::string::ToString::to_string)
-                        .collect(),
+                    countries: countries.iter().map(ToString::to_string).collect(),
                     focus: None,
                     bbox,
                 })
@@ -14601,10 +14600,7 @@ mod tests {
             Record::Place(
                 PlaceLayer::Locality,
                 PlaceRecord {
-                    alt_names: alt_names
-                        .iter()
-                        .map(std::string::ToString::to_string)
-                        .collect(),
+                    alt_names: alt_names.iter().map(ToString::to_string).collect(),
                     name: name.to_string(),
                     place_type: "city".to_string(),
                     geometry: point_geometry(lon, lat),
@@ -15634,7 +15630,7 @@ mod tests {
             (10004, "Café Łódź", &[]),
         ] {
             let mut record = poi(object_id, name, cafe, [-127.34, 47.61]);
-            record.alt_names = other.iter().map(std::string::ToString::to_string).collect();
+            record.alt_names = other.iter().map(ToString::to_string).collect();
             writer.write(&record.into(), None).expect("poi");
         }
         let mut house = address_record(
@@ -17147,15 +17143,10 @@ mod tests {
                 .map(|word| word.text.clone())
                 .collect::<Vec<_>>()
         };
-        let words = |words: &[&str]| {
-            words
-                .iter()
-                .map(std::string::ToString::to_string)
-                .collect::<Vec<_>>()
-        };
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let part = |label: Label, words: &[&str]| ContextPart {
             label,
-            words: words.iter().map(std::string::ToString::to_string).collect(),
+            words: words.iter().map(ToString::to_string).collect(),
             corrected: None,
             respelt: false,
             split: false,
