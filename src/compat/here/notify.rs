@@ -18,7 +18,7 @@ use crate::runtime::AppState;
 
 use super::{
     Rid,
-    batch::{BatchError, date_time, store_dir},
+    batch::{BatchError, code, date_time, store_dir},
 };
 
 pub(super) const MAX_PER_JOB: usize = 5;
@@ -163,7 +163,7 @@ pub(super) fn exists(state: &AppState, id: &str) -> bool {
 fn not_found() -> BatchError {
     BatchError::new(
         StatusCode::NOT_FOUND,
-        "E6004044",
+        code::NOTIFICATION_NOT_FOUND,
         "Notification not found",
         "Notification with the specified ID could not be found",
         "Verify the notification ID and try again",
@@ -173,7 +173,7 @@ fn not_found() -> BatchError {
 fn internal(error: &io::Error) -> BatchError {
     BatchError::new(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "E6005000",
+        code::INTERNAL,
         "Internal Server Error",
         format!("The notification could not be kept: {error}"),
         "Try again later",
@@ -352,7 +352,7 @@ pub(super) async fn test(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(cause) => BatchError::new(
             StatusCode::BAD_GATEWAY,
-            "E6005020",
+            code::NOTIFICATION_FAILED,
             "Notification endpoint failed",
             cause,
             "Check that the notification URL is reachable from this server",
