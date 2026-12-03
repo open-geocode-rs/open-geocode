@@ -48,7 +48,8 @@ Every change follows the rules in [`AGENTS.md`](AGENTS.md), whoever writes it.
 
 ## Review
 
-CodeRabbit reviews every pull request when it opens and on each push, as [`REVIEW.md`](REVIEW.md) sets out.
+CodeRabbit reviews every pull request that is ready for review, as [`REVIEW.md`](REVIEW.md) sets out.
+A draft is not reviewed until it is marked ready.
 Every finding is a review thread, and an open thread blocks the merge until the code is fixed or a reply says why it stays.
 Then a maintainer reviews it.
 
