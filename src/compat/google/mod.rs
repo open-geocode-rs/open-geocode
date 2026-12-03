@@ -222,7 +222,7 @@ pub(super) fn body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Ve
         .map_err(|error| invalid(format!("Invalid JSON payload received. {error}")))
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct LatLng {
     #[serde(deserialize_with = "proto_double")]
@@ -249,7 +249,7 @@ impl LatLng {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Viewport {
     pub(super) low: LatLng,

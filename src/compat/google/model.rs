@@ -1,18 +1,11 @@
 use serde::Serialize;
 
-use super::{hours, language::Language};
+use super::{LatLng, Viewport, hours, language::Language};
 use crate::{
     api::{Accuracy, Common, ContextArea},
     compat::{self, encode_id},
     record::{AccessPoint, Layer},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LatLng {
-    pub(super) latitude: f64,
-    pub(super) longitude: f64,
-}
 
 impl LatLng {
     fn of(coordinates: [f64; 2]) -> Self {
@@ -87,12 +80,6 @@ fn global_plus_code(lon: f64, lat: f64) -> String {
         code.push(DIGITS[lon_cell / divisor % 20].into());
     }
     code
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub(super) struct Viewport {
-    pub(super) low: LatLng,
-    pub(super) high: LatLng,
 }
 
 impl Viewport {
