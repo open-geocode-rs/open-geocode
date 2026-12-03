@@ -2478,12 +2478,7 @@ impl TextSearcher {
         if plan.unit.is_some() || plan.subject_part.0 != Some(Label::Street) {
             return Ok(Vec::new());
         }
-        let placed = self.known_area_words(
-            plan.context
-                .iter()
-                .filter(|part| part.label == Label::Locality)
-                .flat_map(|part| &part.words),
-        )?;
+        let placed = self.known_area_words(plan.locality_words())?;
         let nearby = if placed.is_empty() {
             if !plan.context.is_empty()
                 || !plan.unplaced.is_empty()
@@ -4131,13 +4126,7 @@ impl TextSearcher {
                 countries: self.stated_places(&plan.context).countries,
             }
         };
-        let placed = self.known_area_words(
-            first_plan
-                .context
-                .iter()
-                .filter(|part| part.label == Label::Locality)
-                .flat_map(|part| &part.words),
-        )?;
+        let placed = self.known_area_words(first_plan.locality_words())?;
         let mut query_words = QueryWords::new(query_text);
         query_words
             .search
@@ -6261,12 +6250,7 @@ impl TextSearcher {
         let query_words = QueryWords::new(query_text);
         let no_places = HashSet::new();
         for plan in &plans {
-            let known = self.known_area_words(
-                plan.context
-                    .iter()
-                    .filter(|part| part.label == Label::Locality)
-                    .flat_map(|part| &part.words),
-            )?;
+            let known = self.known_area_words(plan.locality_words())?;
             let areas = plan.area_plans(|part| self.stated_names(part, &known));
             let spellings = self.spellings(areas.iter().map(|(area, _)| area))?;
             for (area, layers) in areas {
@@ -11909,6 +11893,13 @@ impl QueryPlan {
             .into_iter()
             .filter(|form| !self.sought_words().any(|sought| sought == form))
             .collect()
+    }
+
+    fn locality_words(&self) -> impl Iterator<Item = &String> {
+        self.context
+            .iter()
+            .filter(|part| part.label == Label::Locality)
+            .flat_map(|part| &part.words)
     }
 
     fn subject_texts(&self) -> Vec<String> {
