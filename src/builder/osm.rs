@@ -51,7 +51,7 @@ use crate::{
     builder::{
         addresses::{self, AddressFile, AddressSource},
         places::{Identity, Place, overture},
-        plan::{BuildPlan, ItemCounts, Scanned, plan_build_holding},
+        plan::{BuildPlan, ItemCounts, Scanned, StaffedPlan, Workers, plan_build_holding},
         progress::{BuildObserver, BuildStage, Progress, TerminalObserver},
         qrank::QRank,
         report::{
@@ -275,7 +275,17 @@ const CHECKPOINT_EVERY: Duration = if cfg!(test) {
 
 pub fn build_osm_pack(options: &BuildOsmOptions) -> Result<BuilderReport> {
     let plan = plan_osm_build(options)?;
-    build_planned_osm_pack(options, plan)
+    build_in_current_pool(options, plan)
+}
+
+pub fn build_planned_osm_pack(
+    options: &BuildOsmOptions,
+    staffed: StaffedPlan,
+) -> Result<BuilderReport> {
+    match staffed.into_parts() {
+        (plan, Workers::Global) => build_in_current_pool(options, plan),
+        (plan, Workers::Own(pool)) => pool.install(|| build_in_current_pool(options, plan)),
+    }
 }
 
 #[cfg(test)]
@@ -285,7 +295,7 @@ thread_local! {
     static FAIL_BEFORE_TRAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub fn build_planned_osm_pack(options: &BuildOsmOptions, plan: BuildPlan) -> Result<BuilderReport> {
+fn build_in_current_pool(options: &BuildOsmOptions, plan: BuildPlan) -> Result<BuilderReport> {
     for warning in plan.shortfalls.iter().chain(&plan.warnings) {
         options.observer.warned(warning);
     }

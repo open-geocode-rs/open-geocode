@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use rayon::{ThreadPoolBuildError, ThreadPoolBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -126,6 +127,48 @@ pub struct BuildPlan {
     pub forced: bool,
     #[serde(default)]
     pub held_scratch_bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct StaffedPlan {
+    plan: BuildPlan,
+    workers: Workers,
+}
+
+#[derive(Debug)]
+pub(crate) enum Workers {
+    Global,
+    Own(rayon::ThreadPool),
+}
+
+impl BuildPlan {
+    pub fn staff_global_pool(self) -> std::result::Result<StaffedPlan, ThreadPoolBuildError> {
+        ThreadPoolBuilder::new()
+            .num_threads(self.threads)
+            .build_global()?;
+        Ok(StaffedPlan {
+            plan: self,
+            workers: Workers::Global,
+        })
+    }
+
+    pub fn staff_own_pool(self) -> std::result::Result<StaffedPlan, ThreadPoolBuildError> {
+        let pool = ThreadPoolBuilder::new().num_threads(self.threads).build()?;
+        Ok(StaffedPlan {
+            plan: self,
+            workers: Workers::Own(pool),
+        })
+    }
+}
+
+impl StaffedPlan {
+    pub fn plan(&self) -> &BuildPlan {
+        &self.plan
+    }
+
+    pub(crate) fn into_parts(self) -> (BuildPlan, Workers) {
+        (self.plan, self.workers)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
