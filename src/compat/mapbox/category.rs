@@ -10,10 +10,10 @@ use crate::{
     categories,
     compat::{Args, VendorError, native},
     runtime::AppState,
+    util::geo::METRES_PER_DEGREE,
 };
 
 const MAX_LIMIT: usize = 25;
-const METRES_PER_DEGREE: f64 = 111_320.0;
 
 struct Category {
     id: &'static str,

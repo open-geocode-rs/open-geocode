@@ -21,14 +21,12 @@ use crate::{
         route::{self, Corridor},
     },
     runtime::AppState,
-    util::geo::haversine_m,
+    util::geo::{METRES_PER_DEGREE, haversine_m},
 };
 
 const MAX_PAGE_SIZE: i64 = 20;
 
 const MAX_SUGGESTIONS: usize = 5;
-
-const METERS_PER_DEGREE: f64 = 111_320.0;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -862,8 +860,8 @@ fn restriction(area: &Area) -> Result<(Option<String>, Option<Circle>), VendorEr
                     circle.radius
                 )));
             }
-            let lat_delta = circle.radius / METERS_PER_DEGREE;
-            let lon_delta = circle.radius / (METERS_PER_DEGREE * lat.to_radians().cos().max(1e-6));
+            let lat_delta = circle.radius / METRES_PER_DEGREE;
+            let lon_delta = circle.radius / (METRES_PER_DEGREE * lat.to_radians().cos().max(1e-6));
             let bbox = format!(
                 "{},{},{},{}",
                 (lon - lon_delta).max(-180.0),

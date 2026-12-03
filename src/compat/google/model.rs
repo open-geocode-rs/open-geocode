@@ -44,7 +44,7 @@ impl PlusCode {
             let town = context.locality.as_ref()?;
             let country = context.country.as_ref()?;
             let (town_lon, town_lat) = language.reference_point(town.record_id)?;
-            let lon_delta = (lon - town_lon + 180.0).rem_euclid(360.0) - 180.0;
+            let lon_delta = crate::compat::route::longitude_delta(town_lon, lon);
             if lon_delta.abs().max((lat - town_lat).abs()) >= SHORT_CODE_MAX_DEGREES_FROM_TOWN {
                 return None;
             }

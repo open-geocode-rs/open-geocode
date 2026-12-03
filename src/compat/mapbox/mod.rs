@@ -376,11 +376,7 @@ fn accuracy(api: Api, common: &Common) -> Option<&'static str> {
 fn point_country(collection: &ReverseCollection) -> Option<&str> {
     collection.features.iter().find_map(|feature| {
         let common = &feature.properties.common;
-        common
-            .context
-            .country
-            .as_ref()
-            .and_then(|country| country.code.as_deref())
+        crate::compat::country_code(&common.context)
             .or_else(|| common.id.strip_prefix("derived:country:"))
     })
 }
