@@ -67,7 +67,9 @@ pub(crate) fn renumbered(blocks: Vec<Vec<TestElement>>, by: i64) -> Vec<Vec<Test
                         TestElement::Node { id, .. } => *id += by,
                         TestElement::Way { id, refs, .. } => {
                             *id += by;
-                            refs.iter_mut().for_each(|node| *node += by);
+                            for node in refs {
+                                *node += by;
+                            }
                         }
                         TestElement::Relation {
                             id, members, nodes, ..
