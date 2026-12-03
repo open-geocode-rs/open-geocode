@@ -579,7 +579,7 @@ impl Feature {
                     ("MATCHED_FROM_ADDRESSNUMBER", address.address_number.clone()),
                     (
                         "MATCHED_FROM_STREETNAME",
-                        self.street_name_and_type(us).map(|(name, _)| name),
+                        self.street_name_and_suffix_type(us).map(|(name, _)| name),
                     ),
                     (
                         "ADDRESS_NUMBER_FROM",
@@ -818,7 +818,10 @@ impl Feature {
         (candidate, us)
     }
 
-    fn street_name_and_type(&self, us: Option<&UsAddress>) -> Option<(String, Option<String>)> {
+    fn street_name_and_suffix_type(
+        &self,
+        us: Option<&UsAddress>,
+    ) -> Option<(String, Option<String>)> {
         if let Some(us) = us {
             return Some((us.street(Style::Postal), us.street_type(Style::Postal)));
         }
@@ -835,7 +838,7 @@ impl Feature {
             .city
             .as_ref()
             .and_then(|city| city.short_name.clone().or_else(|| city.long_name.clone()));
-        let (name, kind) = self.street_name_and_type(us).unzip();
+        let (name, kind) = self.street_name_and_suffix_type(us).unzip();
         let point = candidate
             .location
             .as_ref()
@@ -1452,7 +1455,10 @@ mod tests {
         assert_eq!(judged("St Jordan Rd"), (Some("NONE"), Some("EXACT")));
         assert_eq!(judged("North Ave"), (Some("EXACT"), Some("EXACT")));
         assert_eq!(judged("Jordan Ave Apt."), (Some("EXACT"), Some("EXACT")));
-        assert_eq!(judged("jordan ave bldg unit"), (Some("EXACT"), Some("EXACT")));
+        assert_eq!(
+            judged("jordan ave bldg unit"),
+            (Some("EXACT"), Some("EXACT"))
+        );
         assert_eq!(judged("jordan ste"), (Some("NONE"), Some("EXACT")));
         let mut botolph = jordan();
         botolph.properties.address.street = Some("SAINT BOTOLPH ST".to_string());
