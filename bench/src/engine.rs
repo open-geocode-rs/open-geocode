@@ -14,7 +14,7 @@ use crate::host::{self, BoxSize};
 pub const NAMES: [&str; 3] = ["og", "photon", "pelias"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Spec {
+pub struct EngineToml {
     pub name: String,
     pub port: u16,
     pub forward: String,
@@ -26,7 +26,7 @@ pub struct Spec {
 }
 
 pub struct Engine {
-    pub spec: Spec,
+    pub spec: EngineToml,
     pub dir: PathBuf,
     pub toml: String,
     baseline: Mutex<Option<BTreeSet<u16>>>,
@@ -80,7 +80,7 @@ impl Engine {
         let path = dir.join("engine.toml");
         let toml = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let spec: Spec =
+        let spec: EngineToml =
             toml::from_str(&toml).with_context(|| format!("parsing {}", path.display()))?;
         ensure!(
             spec.name == name,
