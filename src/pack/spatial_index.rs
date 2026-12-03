@@ -227,7 +227,7 @@ impl TreeWriter {
             data_bytes += u64::try_from(node.len())?;
             Ok(())
         })?;
-        let offset_width: u8 = if data_bytes <= u64::from(u32::MAX) {
+        let offset_width: u8 = if u32::try_from(data_bytes).is_ok() {
             4
         } else {
             8
