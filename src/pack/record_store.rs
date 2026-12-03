@@ -1694,14 +1694,6 @@ impl Reader {
             .unwrap_or(false))
     }
 
-    pub fn parcels(&self, dataset: &str) -> bool {
-        self.datasets
-            .iter()
-            .position(|known| known == dataset)
-            .and_then(|index| self.parcels.get(index).copied())
-            .unwrap_or(false)
-    }
-
     pub fn summary(&self, id: RecordId) -> Result<Summary> {
         let Entry {
             header,
