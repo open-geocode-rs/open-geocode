@@ -1342,23 +1342,26 @@ pub(super) fn decode_record(input: &mut &[u8]) -> Result<Record> {
     Ok(match layer {
         Layer::Address => return Err(Error::Decode("an address is pending as a record")),
         Layer::Poi => {
-            let gers_aliases;
+            let name = get_string(input)?;
+            let alt_names = get_strings(input)?;
+            let category = get_string(input)?;
+            let address = match get_u8(input)? {
+                0 => None,
+                _ => Some(decode_address(input)?),
+            };
+            let location_precision = decode_precision(input)?;
+            let prominence = Prominence::from_byte(get_u8(input)?, get_u8(input)?);
+            let wikidata = spilled_item(input)?;
+            let (aliases, gers_aliases) = crate::records::aliases_field(input)?;
             let record = PoiRecord {
-                name: get_string(input)?,
-                alt_names: get_strings(input)?,
-                category: get_string(input)?,
-                address: match get_u8(input)? {
-                    0 => None,
-                    _ => Some(decode_address(input)?),
-                },
-                location_precision: decode_precision(input)?,
-                prominence: Prominence::from_byte(get_u8(input)?, get_u8(input)?),
-                wikidata: spilled_item(input)?,
-                aliases: {
-                    let (osm, gers) = crate::records::aliases_field(input)?;
-                    gers_aliases = gers;
-                    osm
-                },
+                name,
+                alt_names,
+                category,
+                address,
+                location_precision,
+                prominence,
+                wikidata,
+                aliases,
                 gers_aliases,
                 brand: {
                     let name = get_opt_string(input)?;

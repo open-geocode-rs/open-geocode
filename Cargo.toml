@@ -104,6 +104,7 @@ unnecessary_semicolon = "deny"
 unnested_or_patterns = "deny"
 unreadable_literal = "deny"
 
+mixed_read_write_in_expression = "deny"
 needless_raw_strings = "deny"
 precedence_bits = "deny"
 unnecessary_self_imports = "deny"
