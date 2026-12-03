@@ -3,12 +3,12 @@ use std::collections::BTreeMap;
 use axum::{
     Json,
     extract::{Request, State},
-    http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Failure, country_code, error, given, read_json,
+    BODY_NOT_VALID, Failure, INVALID_REQUEST, MAX_RESULTS_MESSAGE, country_code, given,
+    invalid_request, read_json,
     result::{self, Feature, Product},
 };
 use crate::compat::{Args, VendorError};
@@ -89,20 +89,19 @@ pub(super) async fn proximity_search(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Json<ProximityResponse>, VendorError> {
-    let body = read_json::<ProximityRequest>(&state, request, "INVALID_REQUEST").await?;
-    let invalid = |message: &str| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message);
-    let not_valid = || invalid("Request Body is not valid (DIS-LI-1018)");
+    let body = read_json::<ProximityRequest>(&state, request, INVALID_REQUEST).await?;
+    let not_valid = || invalid_request(BODY_NOT_VALID);
     let (Some(preferences), Some(location)) = (body.preferences, body.location) else {
         return Err(not_valid());
     };
     let Some(dataset) = given(preferences.dataset.as_deref()) else {
-        return Err(invalid(
+        return Err(invalid_request(
             "Dataset is not provided in the request (DIS-LI-1031)",
         ));
     };
     let dataset = dataset.to_ascii_lowercase();
     if !DATASETS.contains(&dataset.as_str()) {
-        return Err(invalid(&format!(
+        return Err(invalid_request(format!(
             "Dataset {dataset} is not held by this server, which searches the osm and \
              openaddresses addresses of its Pack (DIS-LI-1031)"
         )));
@@ -111,10 +110,10 @@ pub(super) async fn proximity_search(
     if !usize::try_from(max_results)
         .is_ok_and(|max| (1..=crate::http::bounds::MAX_SEARCH_LIMIT).contains(&max))
     {
-        return Err(invalid("Invalid value for maxResults (DIS-LI-1036)"));
+        return Err(invalid_request(MAX_RESULTS_MESSAGE));
     }
     let country = given(location.country.as_deref())
-        .ok_or_else(|| invalid("Country is not provided in the request (DIS-LI-1015)"))?;
+        .ok_or_else(|| invalid_request("Country is not provided in the request (DIS-LI-1015)"))?;
     let (Some(lon), Some(lat)) = (location.longitude, location.latitude) else {
         return Err(not_valid());
     };

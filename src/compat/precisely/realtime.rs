@@ -9,7 +9,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Failure, Preferences, country_code, error, given, read_json,
+    BODY_NOT_VALID, Failure, INVALID_REQUEST, Preferences, country_code, error, given,
+    invalid_request, read_json,
     result::{Autocomplete, Candidate, Feature, FoundBy, Product},
 };
 use crate::{
@@ -250,11 +251,7 @@ fn args(params: Vec<(&'static str, String)>) -> Args {
 
 fn checked<T>(items: Vec<T>) -> Result<Vec<T>, VendorError> {
     if items.is_empty() {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
-            "Request Body is not valid (DIS-LI-1018)",
-        ));
+        return Err(invalid_request(BODY_NOT_VALID));
     }
     if items.len() > MAX_ITEMS {
         return Err(error(
@@ -343,7 +340,7 @@ async fn addresses(
 ) -> Result<Response, VendorError> {
     let started = Instant::now();
     let id = request_id(&request);
-    let body = read_json::<GeocodeRequest>(&state, request, "INVALID_REQUEST").await?;
+    let body = read_json::<GeocodeRequest>(&state, request, INVALID_REQUEST).await?;
     let max = body.preferences.max_results()?;
     let mut outcomes = Vec::new();
     for address in checked(body.addresses)? {
@@ -393,7 +390,7 @@ pub(super) async fn reverse(
 ) -> Result<Response, VendorError> {
     let started = Instant::now();
     let id = request_id(&request);
-    let body = read_json::<ReverseRequest>(&state, request, "INVALID_REQUEST").await?;
+    let body = read_json::<ReverseRequest>(&state, request, INVALID_REQUEST).await?;
     let max = body.preferences.max_results()?;
     let radius_m = body
         .preferences
@@ -454,7 +451,7 @@ pub(super) async fn lookup(
 ) -> Result<Response, VendorError> {
     let started = Instant::now();
     let id = request_id(&request);
-    let body = read_json::<LookupRequest>(&state, request, "INVALID_REQUEST").await?;
+    let body = read_json::<LookupRequest>(&state, request, INVALID_REQUEST).await?;
     let invalid = |message: String| Outcome::failed(None, Failure::invalid(message), None);
     let mut outcomes = Vec::new();
     for key in checked(body.keys)? {
@@ -564,7 +561,7 @@ pub(super) async fn autocomplete(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Json<AutocompleteResponse>, VendorError> {
-    let body = read_json::<AutocompleteRequest>(&state, request, "INVALID_REQUEST").await?;
+    let body = read_json::<AutocompleteRequest>(&state, request, INVALID_REQUEST).await?;
     complete(&state, body, None, Autocomplete::V1).await
 }
 
@@ -572,7 +569,7 @@ pub(super) async fn express_autocomplete_v2(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Json<AutocompleteResponse>, VendorError> {
-    let mut body = read_json::<AutocompleteRequest>(&state, request, "INVALID_REQUEST").await?;
+    let mut body = read_json::<AutocompleteRequest>(&state, request, INVALID_REQUEST).await?;
     let filter_bias = body.preferences.filter_bias.take();
     if let Some(filter_bias) = &filter_bias {
         filter_bias.check()?;

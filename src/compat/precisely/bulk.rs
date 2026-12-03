@@ -20,7 +20,8 @@ use serde_json::Value;
 use tokio::{sync::mpsc, task};
 
 use super::{
-    Failure, INTERNAL_MESSAGE, Preferences, base_url, channel_body, error, given, read_json,
+    Failure, INTERNAL_MESSAGE, INVALID_REQUEST, Preferences, base_url, channel_body, error, given,
+    invalid_request, read_json,
     realtime::InputAddress,
     result::{Feature, Product},
 };
@@ -232,13 +233,13 @@ pub(super) async fn put_content(
     UrlPath(id): UrlPath<String>,
     request: Request,
 ) -> Result<StatusCode, VendorError> {
-    let invalid = || error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_FILE);
+    let invalid = || invalid_request(INVALID_FILE);
     let file = stored_file(&state, &id).ok_or_else(invalid)?;
     let max_bytes = state.limits().max_job_upload_bytes();
     let too_large = || {
         error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "INVALID_REQUEST",
+            INVALID_REQUEST,
             format!("The file is over {max_bytes} bytes"),
         )
     };
@@ -286,11 +287,7 @@ pub(super) async fn put_content(
             }
             Ok(None) => break Ok(()),
             Ok(Some(Err(_))) => {
-                break Err(error(
-                    StatusCode::BAD_REQUEST,
-                    "INVALID_REQUEST",
-                    "The upload broke off",
-                ));
+                break Err(invalid_request("The upload broke off"));
             }
             Ok(Some(Ok(chunk))) => chunk,
         };
@@ -373,8 +370,7 @@ pub(super) async fn delete_file(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Deleted>, VendorError> {
-    let file = stored_file(&state, &id)
-        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_FILE))?;
+    let file = stored_file(&state, &id).ok_or_else(|| invalid_request(INVALID_FILE))?;
     if let Err(error) = fs::remove_file(content_path(&state, &file.file_id))
         && error.kind() != io::ErrorKind::NotFound
     {
@@ -413,9 +409,7 @@ fn delimiter(value: Option<&str>) -> Result<u8, VendorError> {
         ";" => Ok(b';'),
         "|" => Ok(b'|'),
         "\t" => Ok(b'\t'),
-        _ => Err(error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+        _ => Err(invalid_request(
             r"Delimiter must be one of the following: ',', ';', '\t', or '|'",
         )),
     }
@@ -425,15 +419,14 @@ fn check_emails(emails: Option<&[Option<String>]>) -> Result<(), VendorError> {
     let Some(emails) = emails else {
         return Ok(());
     };
-    let refuse = |message: &str| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message);
     if emails.len() > MAX_NOTIFY_EMAILS {
-        return Err(refuse(
+        return Err(invalid_request(
             "notifyEmails cannot contain more than 5 email addresses",
         ));
     }
     for email in emails {
         let Some(email) = given(email.as_deref()) else {
-            return Err(refuse(
+            return Err(invalid_request(
                 "notifyEmails cannot contain a null or empty email address",
             ));
         };
@@ -441,7 +434,9 @@ fn check_emails(emails: Option<&[Option<String>]>) -> Result<(), VendorError> {
             !local.is_empty() && domain.contains('.') && !domain.contains('@')
         });
         if !valid {
-            return Err(refuse("notifyEmails contains an invalid email address"));
+            return Err(invalid_request(
+                "notifyEmails contains an invalid email address",
+            ));
         }
     }
     Ok(())
@@ -461,9 +456,7 @@ const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 fn read_header(reader: &mut csv::Reader<File>) -> Result<Columns, VendorError> {
     let missing = || {
-        error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+        invalid_request(
             "Mandatory input headers are missing in input file or the file is not UTF-8 \
              encoded (DIS-LI-1053)",
         )
@@ -487,9 +480,7 @@ fn read_header(reader: &mut csv::Reader<File>) -> Result<Columns, VendorError> {
         .iter()
         .any(|name| !name.is_empty() && !seen.insert(name))
     {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+        return Err(invalid_request(
             "Duplicate input headers found (DIS-LI-1054)",
         ));
     }
@@ -583,8 +574,8 @@ async fn submit(
     product: Product,
 ) -> Result<Response, VendorError> {
     let base = base_url(&state, request.headers());
-    let body = read_json::<SubmitRequest>(&state, request, "INVALID_REQUEST").await?;
-    let invalid_file = || error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_FILE);
+    let body = read_json::<SubmitRequest>(&state, request, INVALID_REQUEST).await?;
+    let invalid_file = || invalid_request(INVALID_FILE);
     let file = given(body.file_id.as_deref())
         .and_then(|id| stored_file(&state, id))
         .ok_or_else(invalid_file)?;
@@ -680,8 +671,7 @@ pub(super) async fn job_status(
     UrlPath(id): UrlPath<String>,
     headers: HeaderMap,
 ) -> Result<Json<JobStatus>, VendorError> {
-    let (job, status) = stored_job(&state, &id)
-        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_JOB))?;
+    let (job, status) = stored_job(&state, &id).ok_or_else(|| invalid_request(INVALID_JOB))?;
     let base = base_url(&state, &headers);
     Ok(Json(JobStatus {
         status: status_name(status.status),
@@ -903,8 +893,7 @@ pub(super) async fn output(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, VendorError> {
-    let (job, status) = stored_job(&state, &id)
-        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_JOB))?;
+    let (job, status) = stored_job(&state, &id).ok_or_else(|| invalid_request(INVALID_JOB))?;
     let results = state
         .jobs()
         .results_path(&job.job_id)
@@ -912,7 +901,7 @@ pub(super) async fn output(
         .ok_or_else(|| {
             error(
                 StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
+                INVALID_REQUEST,
                 format!(
                     "Job is {}; only a completed job has output",
                     status_name(status.status)
