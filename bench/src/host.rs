@@ -370,10 +370,16 @@ fn parse_listening(table: &str) -> Vec<u16> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CpuTicks {
+    steal: u64,
+    total: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Sample {
     at: Instant,
-    cpus: Vec<(u64, u64)>,
+    cpus: Vec<CpuTicks>,
     psi: [(u64, u64); 3],
 }
 
@@ -399,7 +405,7 @@ pub fn sample() -> Result<Sample> {
     })
 }
 
-fn parse_proc_stat(stat: &str) -> Vec<(u64, u64)> {
+fn parse_proc_stat(stat: &str) -> Vec<CpuTicks> {
     let mut cpus = Vec::new();
     for line in stat.lines() {
         let Some(rest) = line
@@ -417,9 +423,12 @@ fn parse_proc_stat(stat: &str) -> Vec<(u64, u64)> {
             continue;
         }
         if cpus.len() <= n {
-            cpus.resize(n + 1, (0, 0));
+            cpus.resize(n + 1, CpuTicks::default());
         }
-        cpus[n] = (v[7], v.iter().sum());
+        cpus[n] = CpuTicks {
+            steal: v[7],
+            total: v.iter().sum(),
+        };
     }
     cpus
 }
@@ -445,8 +454,8 @@ pub fn noise(before: &Sample, after: &Sample, sut: BoxSize) -> Noise {
     for cpu in SUT_FIRST_CPU..SUT_FIRST_CPU + sut.cpus {
         let i = cpu as usize;
         if let (Some(a), Some(b)) = (before.cpus.get(i), after.cpus.get(i)) {
-            steal += b.0.saturating_sub(a.0);
-            total += b.1.saturating_sub(a.1);
+            steal += b.steal.saturating_sub(a.steal);
+            total += b.total.saturating_sub(a.total);
         }
     }
     let d = |i: usize, full: bool| {
@@ -559,7 +568,13 @@ mod tests {
     #[test]
     fn proc_stat_total_leaves_out_guest_time_already_in_user() {
         let stat = "cpu0 10 0 0 0 0 0 0 3 7 2\n";
-        assert_eq!(parse_proc_stat(stat), vec![(3, 13)]);
+        assert_eq!(
+            parse_proc_stat(stat),
+            vec![CpuTicks {
+                steal: 3,
+                total: 13
+            }]
+        );
     }
 
     #[test]
