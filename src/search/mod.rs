@@ -5444,17 +5444,13 @@ impl TextSearcher {
             }
         };
         let mut found = PlaceWords::default();
-        let mut log = Vec::new();
         for labelled in &runs {
             let run = labelled
                 .iter()
                 .map(|(word, ..)| word.clone())
                 .collect::<Vec<_>>();
             let mut taken = vec![false; run.len()];
-            for (lookup, is_fuzzy) in [
-                (&exact as &dyn Fn(&[String]) -> Vec<Place>, false),
-                (&fuzzy, true),
-            ] {
+            for lookup in [&exact as &dyn Fn(&[String]) -> Vec<Place>, &fuzzy] {
                 let mut at = 0;
                 'start: while at < run.len() {
                     if taken[at] {
@@ -5479,24 +5475,13 @@ impl TextSearcher {
                             .sum::<f64>()
                             / (stop - at) as f64;
                         found.weights.push((weight * 1000.0).round() as usize);
-                        found.fuzzy += usize::from(is_fuzzy);
                         at = stop;
                         continue 'start;
                     }
                     at += 1;
                 }
             }
-            found.skipped += (0..run.len())
-                .filter(|&at| !taken[at] && (at == 0 || taken[at - 1]))
-                .count();
-            for ((word, label, probability), taken) in labelled.iter().zip(&taken) {
-                log.push(format!(
-                    "{word}/{label:?}/{}/{probability:.2}",
-                    u8::from(*taken)
-                ));
-            }
         }
-        found.log = log.join(",");
         if countries.is_empty() {
             for (places, digits) in found.words.iter().zip(&found.digits) {
                 if *digits {
@@ -10528,10 +10513,7 @@ fn abbreviates(short: &str, long: &str) -> bool {
 struct PlaceWords {
     words: Vec<Vec<Place>>,
     digits: Vec<bool>,
-    skipped: usize,
-    fuzzy: usize,
     countries: Vec<String>,
-    log: String,
     weights: Vec<usize>,
 }
 
