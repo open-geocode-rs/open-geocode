@@ -1,5 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
+use crate::util::codec::{put_bytes, put_u64, zigzag};
+
 pub(crate) enum TestElement {
     Node {
         id: i64,
@@ -271,27 +273,14 @@ fn deltas(values: &[i64]) -> impl Iterator<Item = i64> + '_ {
     })
 }
 
-fn zigzag(value: i64) -> u64 {
-    ((value << 1) ^ (value >> 63)) as u64
-}
-
-fn varint(out: &mut Vec<u8>, mut value: u64) {
-    while value >= 0x80 {
-        out.push((value as u8) | 0x80);
-        value >>= 7;
-    }
-    out.push(value as u8);
-}
-
 fn varint_field(out: &mut Vec<u8>, field: u32, value: u64) {
-    varint(out, u64::from(field << 3));
-    varint(out, value);
+    put_u64(out, u64::from(field << 3));
+    put_u64(out, value);
 }
 
 fn bytes_field(out: &mut Vec<u8>, field: u32, bytes: &[u8]) {
-    varint(out, u64::from((field << 3) | 2));
-    varint(out, bytes.len() as u64);
-    out.extend_from_slice(bytes);
+    put_u64(out, u64::from((field << 3) | 2));
+    put_bytes(out, bytes);
 }
 
 fn packed_field(out: &mut Vec<u8>, field: u32, values: &[u64]) {
@@ -300,7 +289,7 @@ fn packed_field(out: &mut Vec<u8>, field: u32, values: &[u64]) {
     }
     let mut packed = Vec::new();
     for value in values {
-        varint(&mut packed, *value);
+        put_u64(&mut packed, *value);
     }
     bytes_field(out, field, &packed);
 }
