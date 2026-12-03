@@ -283,6 +283,10 @@ enum Fetched {
     Stale,
 }
 
+fn range_past_end_is_complete(range: Option<(Option<u64>, Option<u64>)>, have: u64) -> bool {
+    matches!(range, Some((_, Some(total))) if total == have)
+}
+
 fn fetch(
     url: &str,
     partial: &Path,
@@ -317,13 +321,11 @@ fn fetch(
             _ => return Ok(Fetched::Stale),
         },
         (416, Some((have, _))) => {
-            return match range {
-                Some((_, Some(total))) if total == *have => {
-                    progress(*have, Some(total));
-                    Ok(Fetched::Done)
-                }
-                _ => Ok(Fetched::Stale),
-            };
+            if !range_past_end_is_complete(range, *have) {
+                return Ok(Fetched::Stale);
+            }
+            progress(*have, Some(*have));
+            return Ok(Fetched::Done);
         }
         (status, _) => bail!("{url} answered HTTP {status}"),
     };
@@ -595,6 +597,23 @@ mod tests {
         );
         assert_eq!(content_range("bytes */200"), Some((None, Some(200))));
         assert_eq!(content_range("bytes 0-99/*"), Some((Some(0), None)));
+    }
+
+    #[test]
+    fn a_range_past_the_end_is_complete_only_when_its_total_is_what_is_kept() {
+        assert!(range_past_end_is_complete(
+            content_range("bytes */200"),
+            200
+        ));
+        assert!(!range_past_end_is_complete(
+            content_range("bytes */300"),
+            200
+        ));
+        assert!(!range_past_end_is_complete(
+            content_range("bytes 0-99/*"),
+            200
+        ));
+        assert!(!range_past_end_is_complete(None, 200));
     }
 
     #[test]
