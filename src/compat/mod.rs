@@ -950,6 +950,10 @@ mod tests {
         assert_eq!(without_kind("Statesville"), "Statesville");
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional area with it"
+    )]
     fn area(name: &str, code: Option<&str>) -> Option<crate::api::ContextArea> {
         Some(crate::api::ContextArea {
             id: format!("osm:relation:{}", name.len()),

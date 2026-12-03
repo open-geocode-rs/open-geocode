@@ -4035,6 +4035,10 @@ pub(crate) mod router_tests {
         germany: crate::pack::RecordId,
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional context with it"
+    )]
     fn within(
         tiers: &[(crate::record::PlaceLayer, crate::pack::RecordId)],
     ) -> Option<crate::context::RecordContext> {

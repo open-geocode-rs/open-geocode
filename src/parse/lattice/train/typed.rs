@@ -82,6 +82,10 @@ impl Corpus {
     }
 
     #[cfg(test)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "it stands in for the fetch that reads the downloaded file"
+    )]
     pub(crate) fn fetch(_: &Path) -> Result<Self> {
         Ok(Self(SAMPLE.to_vec()))
     }

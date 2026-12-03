@@ -240,6 +240,10 @@ pub(crate) fn address_lines(layer: Layer, address: &Address, context: &Context) 
 mod tests {
     use super::*;
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional area with it"
+    )]
     fn area(name: &str, code: Option<&str>) -> Option<ContextArea> {
         Some(ContextArea {
             id: format!("osm:relation:{}", name.len()),
@@ -254,6 +258,10 @@ mod tests {
         })
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional field with it"
+    )]
     fn some(value: &str) -> Option<String> {
         Some(value.to_string())
     }

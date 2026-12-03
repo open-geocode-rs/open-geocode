@@ -17884,6 +17884,10 @@ mod tests {
             .expect("place")
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a test fills an optional context with it"
+    )]
     fn chain(
         tiers: &[(crate::record::PlaceLayer, RecordId)],
     ) -> Option<crate::pack::RecordContext> {

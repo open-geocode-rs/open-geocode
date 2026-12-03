@@ -123,7 +123,7 @@ fn read_cell(
     cell: &mut [PendingAddress],
     counts: &mut SlashNumberCounts,
     is_parcel: impl Fn(&PendingAddress) -> bool,
-) -> Result<()> {
+) {
     let mut groups = Vec::new();
     let mut start = 0;
     for index in 1..=cell.len() {
@@ -168,7 +168,7 @@ fn read_cell(
         }
     }
     if fits.iter().all(Option::is_none) {
-        return Ok(());
+        return;
     }
 
     let mut changed = false;
@@ -202,7 +202,6 @@ fn read_cell(
     if changed {
         cell.sort();
     }
-    Ok(())
 }
 
 pub(super) fn read_slash_numbers(
@@ -215,12 +214,12 @@ pub(super) fn read_slash_numbers(
     for address in addresses {
         let address = address?;
         if cell.first().is_some_and(|first| !first.same_cell(&address)) {
-            read_cell(&mut cell, counts, &is_parcel)?;
+            read_cell(&mut cell, counts, &is_parcel);
             cell.drain(..).try_for_each(&mut emit)?;
         }
         cell.push(address);
     }
-    read_cell(&mut cell, counts, &is_parcel)?;
+    read_cell(&mut cell, counts, &is_parcel);
     cell.drain(..).try_for_each(emit)
 }
 
@@ -266,7 +265,7 @@ mod tests {
             .collect::<Vec<_>>();
         cell.sort();
         let mut counts = SlashNumberCounts::default();
-        read_cell(&mut cell, &mut counts, |_| false).expect("read");
+        read_cell(&mut cell, &mut counts, |_| false);
         let numbers = cell
             .iter()
             .map(|pending| {
@@ -390,7 +389,7 @@ mod tests {
         ];
         cell.sort();
         let mut counts = SlashNumberCounts::default();
-        read_cell(&mut cell, &mut counts, |row| row.source.dataset == 1).expect("read");
+        read_cell(&mut cell, &mut counts, |row| row.source.dataset == 1);
         let address = |seq| {
             cell.iter()
                 .find(|row| row.seq == seq)
@@ -417,7 +416,7 @@ mod tests {
         address.unit = Some("Flat 10".to_string());
         cell[1] = cell[1].restated(&address);
         cell.sort();
-        read_cell(&mut cell, &mut SlashNumberCounts::default(), |_| false).expect("read");
+        read_cell(&mut cell, &mut SlashNumberCounts::default(), |_| false);
         let units = cell
             .iter()
             .map(|pending| pending.address().unit)
