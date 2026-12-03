@@ -2311,17 +2311,21 @@ impl Countries {
 
 fn boundary_tiers(boundary: &BuiltBoundary) -> TierSet {
     let mut tiers = TierSet::of(boundary.layer);
-    let Some(conventional) = boundary.admin_level.and_then(conventional_admin_layer) else {
-        return tiers;
-    };
     if let Some(tagged) = boundary.place_layer
-        && tagged != PlaceLayer::Place
-        && tagged.record_layer() != conventional.record_layer()
-        && tagged.record_layer() != boundary.layer.record_layer()
+        && place_tag_disagrees_with_level(boundary, tagged)
     {
         tiers.insert(tagged);
     }
     tiers
+}
+
+fn place_tag_disagrees_with_level(boundary: &BuiltBoundary, tagged: PlaceLayer) -> bool {
+    let Some(conventional) = boundary.admin_level.and_then(conventional_admin_layer) else {
+        return false;
+    };
+    tagged != PlaceLayer::Place
+        && tagged.record_layer() != conventional.record_layer()
+        && tagged.record_layer() != boundary.layer.record_layer()
 }
 
 const COUNTRY_ADMIN_LEVEL: u8 = 2;
