@@ -14749,7 +14749,12 @@ mod tests {
             .expect("boundary");
         extents.push((
             boundary,
-            [-717_900_000, 415_000_000, -715_000_000, 416_000_000],
+            crate::record::Extent::from_sides([
+                -717_900_000,
+                415_000_000,
+                -715_000_000,
+                416_000_000,
+            ]),
         ));
 
         let station = |object_type, name: &str| {
@@ -14781,7 +14786,12 @@ mod tests {
             .expect("building");
         extents.push((
             building,
-            [-714_200_000, 418_100_000, -714_000_000, 418_300_000],
+            crate::record::Extent::from_sides([
+                -714_200_000,
+                418_100_000,
+                -714_000_000,
+                418_300_000,
+            ]),
         ));
         writer.set_extents(extents);
 

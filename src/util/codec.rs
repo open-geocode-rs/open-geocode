@@ -35,18 +35,18 @@ pub(crate) fn put_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
 }
 
 pub(crate) fn put_extent(out: &mut Vec<u8>, extent: Extent) {
-    for side in extent {
+    for side in extent.sides() {
         put_i64(out, i64::from(side));
     }
 }
 
 pub(crate) fn get_extent(input: &mut &[u8]) -> Result<Extent> {
-    let mut extent = [0; 4];
-    for side in &mut extent {
+    let mut sides = [0; 4];
+    for side in &mut sides {
         *side = i32::try_from(get_i64(input)?)
             .map_err(|_| Error::Decode("an extent's side is out of range"))?;
     }
-    Ok(extent)
+    Ok(Extent::from_sides(sides))
 }
 
 pub(crate) fn put_opt_extent(out: &mut Vec<u8>, extent: Option<Extent>) {
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn an_extent_round_trips_and_a_bad_one_is_refused() {
-        let crossing = [1_770_000_000, -190_000_000, -1_785_000_000, i32::MAX];
+        let crossing = Extent::from_sides([1_770_000_000, -190_000_000, -1_785_000_000, i32::MAX]);
         let mut out = Vec::new();
         put_opt_extent(&mut out, None);
         put_opt_extent(&mut out, Some(crossing));

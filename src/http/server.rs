@@ -2081,7 +2081,12 @@ pub(crate) mod router_tests {
         write_reverse_streets(&mut writer);
         writer.set_extents(vec![(
             town,
-            [-796_000_000, 454_000_000, -794_000_000, 456_000_000],
+            crate::record::Extent::from_sides([
+                -796_000_000,
+                454_000_000,
+                -794_000_000,
+                456_000_000,
+            ]),
         )]);
         writer.set_timezones(
             vec![
@@ -2831,7 +2836,12 @@ pub(crate) mod router_tests {
                 "Foundry Hall",
                 -79.0,
                 PoiDetails {
-                    extent: Some([-790_002_000, 449_999_000, -789_998_500, 450_001_250]),
+                    extent: Some(crate::record::Extent::from_sides([
+                        -790_002_000,
+                        449_999_000,
+                        -789_998_500,
+                        450_001_250,
+                    ])),
                     ..PoiDetails::default()
                 }
                 .kept(),

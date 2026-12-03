@@ -50,14 +50,17 @@ pub(crate) fn line_geometry(mut parts: Vec<Vec<Position>>) -> Geometry {
 pub(crate) fn box_around(points: impl IntoIterator<Item = [i32; 2]>) -> Option<Extent> {
     points
         .into_iter()
-        .map(|[lon, lat]| [lon, lat, lon, lat])
-        .reduce(|held, at| {
-            [
-                held[0].min(at[0]),
-                held[1].min(at[1]),
-                held[2].max(at[2]),
-                held[3].max(at[3]),
-            ]
+        .map(|[lon, lat]| Extent {
+            west: lon,
+            south: lat,
+            east: lon,
+            north: lat,
+        })
+        .reduce(|held, at| Extent {
+            west: held.west.min(at.west),
+            south: held.south.min(at.south),
+            east: held.east.max(at.east),
+            north: held.north.max(at.north),
         })
 }
 
@@ -65,7 +68,13 @@ pub(crate) fn narrowest_box(parts: impl IntoIterator<Item = Extent>) -> Option<E
     const TURN: i64 = 3_600_000_000;
     let (mut south, mut north) = (i32::MAX, i32::MIN);
     let mut spans = Vec::new();
-    for [west, part_south, east, part_north] in parts {
+    for Extent {
+        west,
+        south: part_south,
+        east,
+        north: part_north,
+    } in parts
+    {
         spans.push((west, east));
         south = south.min(part_south);
         north = north.max(part_north);
@@ -91,8 +100,18 @@ pub(crate) fn narrowest_box(parts: impl IntoIterator<Item = Extent>) -> Option<E
     }
     let around = i64::from(first) + TURN - i64::from(reach);
     Some(match widest {
-        Some(gap) if gap.width > around => [gap.west_after, south, gap.east_before, north],
-        _ => [first, south, reach, north],
+        Some(gap) if gap.width > around => Extent {
+            west: gap.west_after,
+            south,
+            east: gap.east_before,
+            north,
+        },
+        _ => Extent {
+            west: first,
+            south,
+            east: reach,
+            north,
+        },
     })
 }
 
@@ -144,8 +163,11 @@ mod tests {
     #[test]
     fn the_narrowest_box_crosses_the_antimeridian_only_when_that_is_narrower() {
         let e7 = |degrees: i32| degrees * 10_000_000;
-        let part = |west: i32, south: i32, east: i32, north: i32| {
-            [e7(west), e7(south), e7(east), e7(north)]
+        let part = |west: i32, south: i32, east: i32, north: i32| Extent {
+            west: e7(west),
+            south: e7(south),
+            east: e7(east),
+            north: e7(north),
         };
         assert_eq!(narrowest_box([]), None);
         assert_eq!(

@@ -292,7 +292,28 @@ impl From<&Entrance> for AccessPoint {
     }
 }
 
-pub type Extent = [i32; 4];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Extent {
+    pub west: i32,
+    pub south: i32,
+    pub east: i32,
+    pub north: i32,
+}
+
+impl Extent {
+    pub const fn from_sides([west, south, east, north]: [i32; 4]) -> Self {
+        Self {
+            west,
+            south,
+            east,
+            north,
+        }
+    }
+
+    pub const fn sides(self) -> [i32; 4] {
+        [self.west, self.south, self.east, self.north]
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PoiDetails {

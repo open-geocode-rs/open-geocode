@@ -873,7 +873,11 @@ impl Writer {
                 )?;
                 if let Some(extent) = record.extent() {
                     out[details_at] |= POI_EXTENT;
-                    for (side, at) in extent.into_iter().zip([point.0, point.1, point.0, point.1]) {
+                    for (side, at) in extent
+                        .sides()
+                        .into_iter()
+                        .zip([point.0, point.1, point.0, point.1])
+                    {
                         put_i64(out, i64::from(side) - i64::from(at));
                     }
                 }
@@ -2450,7 +2454,7 @@ impl Reader {
             {
                 *side = add_delta(at, get_i64(&mut fields.bytes)?)?;
             }
-            Some(sides)
+            Some(Extent::from_sides(sides))
         } else {
             None
         };
@@ -3316,7 +3320,7 @@ pub(crate) fn dequantize(value: i32) -> f64 {
 }
 
 pub(crate) fn bbox(extent: Extent) -> [f64; 4] {
-    extent.map(dequantize)
+    extent.sides().map(dequantize)
 }
 
 fn add_delta(base: i32, delta: i64) -> Result<i32> {
@@ -3527,7 +3531,7 @@ mod tests {
     #[test]
     fn a_poi_and_a_street_answer_with_the_box_around_them() {
         let text = |value: &str| Some(value.to_string());
-        let hall = [-790_002_000, 429_999_000, -789_998_500, 430_001_250];
+        let hall = Extent::from_sides([-790_002_000, 429_999_000, -789_998_500, 430_001_250]);
         let street = |id: i64, parts: Vec<Vec<[f64; 2]>>| {
             Record::Street(StreetRecord {
                 name: "Quay Street".into(),
@@ -3762,7 +3766,12 @@ mod tests {
                 PoiDetails {
                     contact: None,
                     opening_hours: Some("24/7".into()),
-                    extent: Some([-790_002_000, 429_999_000, -789_998_500, 430_001_250]),
+                    extent: Some(Extent::from_sides([
+                        -790_002_000,
+                        429_999_000,
+                        -789_998_500,
+                        430_001_250,
+                    ])),
                     access: vec![entrance(-790_002_000, 430_000_000, "staircase")],
                     cuisine: vec!["pizza".into(), "italian".into()],
                 }

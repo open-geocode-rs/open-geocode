@@ -191,7 +191,12 @@ fn write_pack(dir: &Path) {
                         email: Some("hello@queenbakery.example".to_string()),
                     }),
                     opening_hours: Some("Mo-Fr 07:00-18:00; Sa 08:00-14:00".to_string()),
-                    extent: Some([-790_051_000, 429_995_000, -790_049_000, 430_005_000]),
+                    extent: Some(crate::record::Extent::from_sides([
+                        -790_051_000,
+                        429_995_000,
+                        -790_049_000,
+                        430_005_000,
+                    ])),
                     access: vec![Entrance {
                         at_e7: [-790_050_000, 429_995_000],
                         kind: "main".to_string(),
@@ -2344,7 +2349,7 @@ fn write_landmarks(writer: &mut Writer) {
     );
     writer.set_extents(vec![(
         mall,
-        [-790_030_000, 429_990_000, -789_990_000, 430_010_000],
+        crate::record::Extent::from_sides([-790_030_000, 429_990_000, -789_990_000, 430_010_000]),
     )]);
 }
 

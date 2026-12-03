@@ -2079,7 +2079,12 @@ mod tests {
             PoiDetails::stated(None, text("24/7")),
             PoiDetails::stated(Contact::stated(None, None, text("peize@shell.nl")), None),
             PoiDetails {
-                extent: Some([65_660_000, 532_190_000, 65_670_000, 532_198_000]),
+                extent: Some(crate::record::Extent::from_sides([
+                    65_660_000,
+                    532_190_000,
+                    65_670_000,
+                    532_198_000,
+                ])),
                 cuisine: vec!["pizza".into(), "italian".into()],
                 ..PoiDetails::default()
             }

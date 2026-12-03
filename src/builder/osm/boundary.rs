@@ -2961,7 +2961,7 @@ mod tests {
             assert_eq!(read.boundary.interior_point, interior_point);
             assert_eq!(
                 read.boundary.extent,
-                [-10_000_000, -10_000_000, 10_000_000, 10_000_000]
+                Extent::from_sides([-10_000_000, -10_000_000, 10_000_000, 10_000_000])
             );
         }
         let mut bytes = Vec::new();
@@ -3068,7 +3068,7 @@ mod tests {
             interior_point: None,
             shape: ShapeRef::default(),
             bounds: geometry.bounding_rect().expect("bounds"),
-            extent: [-10_000_000, -10_000_000, 10_000_000, 10_000_000],
+            extent: Extent::from_sides([-10_000_000, -10_000_000, 10_000_000, 10_000_000]),
             area: geometry.unsigned_area(),
             prominence: Default::default(),
             wikidata: None,
@@ -3386,13 +3386,15 @@ mod tests {
                     interior_point: None,
                     shape,
                     bounds,
-                    extent: [
-                        bounds.min().x,
-                        bounds.min().y,
-                        bounds.max().x,
-                        bounds.max().y,
-                    ]
-                    .map(|side| (side * 1e7) as i32),
+                    extent: Extent::from_sides(
+                        [
+                            bounds.min().x,
+                            bounds.min().y,
+                            bounds.max().x,
+                            bounds.max().y,
+                        ]
+                        .map(|side| (side * 1e7) as i32),
+                    ),
                     area,
                     prominence: Default::default(),
                     wikidata: None,

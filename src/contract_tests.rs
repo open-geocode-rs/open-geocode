@@ -681,15 +681,30 @@ fn write_pack(dir: &Path) {
     writer.set_extents(vec![
         (
             country,
-            [-1_410_027_000, 416_765_000, -523_231_000, 833_362_000],
+            crate::record::Extent::from_sides([
+                -1_410_027_000,
+                416_765_000,
+                -523_231_000,
+                833_362_000,
+            ]),
         ),
         (
             region,
-            [-951_537_000, 416_765_000, -743_199_000, 568_593_000],
+            crate::record::Extent::from_sides([
+                -951_537_000,
+                416_765_000,
+                -743_199_000,
+                568_593_000,
+            ]),
         ),
         (
             locality,
-            [-796_392_727, 435_796_082, -791_132_193, 438_554_425],
+            crate::record::Extent::from_sides([
+                -796_392_727,
+                435_796_082,
+                -791_132_193,
+                438_554_425,
+            ]),
         ),
     ]);
     writer.set_timezones(vec!["America/Toronto".to_string()], vec![(locality, 0)]);
@@ -753,7 +768,12 @@ fn write_pack(dir: &Path) {
                         Some("hello@queenbakery.example".to_string()),
                     ),
                     opening_hours: Some("Mo-Fr 07:00-18:00; Sa 08:00-14:00".to_string()),
-                    extent: Some([-790_051_000, 429_999_200, -790_049_000, 430_000_800]),
+                    extent: Some(crate::record::Extent::from_sides([
+                        -790_051_000,
+                        429_999_200,
+                        -790_049_000,
+                        430_000_800,
+                    ])),
                     access: vec![crate::record::Entrance {
                         at_e7: [-790_050_000, 429_999_200],
                         kind: "main".to_string(),
