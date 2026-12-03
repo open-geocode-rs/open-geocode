@@ -243,11 +243,12 @@ pub(super) fn begun_by(
     let english = language.is_none_or(|code| code == "en" || code.starts_with("en-"));
     let mut found = Vec::new();
     for listed in CATEGORIES {
-        let name = match english {
-            true => Some(listed.name),
-            false => language
+        let name = if english {
+            Some(listed.name)
+        } else {
+            language
                 .zip(listed.og.first())
-                .and_then(|(code, kind)| categories::title(kind, code)),
+                .and_then(|(code, kind)| categories::title(kind, code))
         };
         let Some(name) = name else {
             continue;

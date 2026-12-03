@@ -297,12 +297,13 @@ impl TextSearcher {
         readings
             .iter()
             .enumerate()
-            .map(
-                |(index, reading)| match index == 0 || used.contains(&index) {
-                    true => self.named_places(structured, reading),
-                    false => NamedPlaces::default(),
-                },
-            )
+            .map(|(index, reading)| {
+                if index == 0 || used.contains(&index) {
+                    self.named_places(structured, reading)
+                } else {
+                    NamedPlaces::default()
+                }
+            })
             .collect()
     }
 

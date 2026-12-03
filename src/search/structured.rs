@@ -399,12 +399,13 @@ fn scan(
 ) -> bool {
     let mut split = |key: &[u8], value: u64| -> bool {
         let rest = &key[prefix.len()..];
-        match tail {
-            true => match rest.iter().rposition(|byte| *byte == SEPARATOR) {
+        if tail {
+            match rest.iter().rposition(|byte| *byte == SEPARATOR) {
                 Some(at) => visit(&rest[..at], &rest[at + 1..], value),
                 None => true,
-            },
-            false => visit(rest, &[], value),
+            }
+        } else {
+            visit(rest, &[], value)
         }
     };
     if fuzzy {
@@ -465,9 +466,10 @@ impl Automaton for KeyAutomaton<'_> {
     type State = KeyState;
 
     fn start(&self) -> KeyState {
-        match self.prefix.is_empty() {
-            true => KeyState::Word(self.dfa.initial_state()),
-            false => KeyState::Prefix(0),
+        if self.prefix.is_empty() {
+            KeyState::Word(self.dfa.initial_state())
+        } else {
+            KeyState::Prefix(0)
         }
     }
 
@@ -485,10 +487,13 @@ impl Automaton for KeyAutomaton<'_> {
 
     fn accept(&self, state: &KeyState, byte: u8) -> KeyState {
         match *state {
-            KeyState::Prefix(at) if self.prefix[at] == byte => match at + 1 == self.prefix.len() {
-                true => KeyState::Word(self.dfa.initial_state()),
-                false => KeyState::Prefix(at + 1),
-            },
+            KeyState::Prefix(at) if self.prefix[at] == byte => {
+                if at + 1 == self.prefix.len() {
+                    KeyState::Word(self.dfa.initial_state())
+                } else {
+                    KeyState::Prefix(at + 1)
+                }
+            }
             KeyState::Word(at) if self.tail && byte == SEPARATOR => match self.dfa.distance(at) {
                 Distance::Exact(_) => KeyState::Country,
                 Distance::AtLeast(_) => KeyState::Dead,
@@ -846,18 +851,15 @@ impl Writers {
                         (west.min(w), south.min(s), east.max(e), north.max(n));
                 }
                 let start = self.place_offset;
-                let long = match docs.len() <= PLACE_CELLS {
-                    true => {
-                        self.encoded.clear();
-                        let long = encode_cells(&mut self.encoded, docs)?;
-                        self.place_cells.write_all(&self.encoded)?;
-                        self.place_offset += self.encoded.len() as u64;
-                        long
-                    }
-                    false => {
-                        meta.capped_places += 1;
-                        false
-                    }
+                let long = if docs.len() <= PLACE_CELLS {
+                    self.encoded.clear();
+                    let long = encode_cells(&mut self.encoded, docs)?;
+                    self.place_cells.write_all(&self.encoded)?;
+                    self.place_offset += self.encoded.len() as u64;
+                    long
+                } else {
+                    meta.capped_places += 1;
+                    false
                 };
                 self.place_table
                     .push([west, south, east, north], start, long)?;

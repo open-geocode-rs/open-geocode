@@ -86,12 +86,13 @@ pub(crate) fn search_spans(value: &str) -> Vec<Span> {
             span.ends.extend(folded.chars().map(|_| at));
         };
         if first.is_ascii() && to == from + 1 {
-            match first.is_ascii_alphanumeric() {
-                true => add(
+            if first.is_ascii_alphanumeric() {
+                add(
                     &mut open,
                     first.to_ascii_lowercase().encode_utf8(&mut [0; 4]),
-                ),
-                false => close(&mut open),
+                )
+            } else {
+                close(&mut open)
             }
         } else if first == char::REPLACEMENT_CHARACTER {
             add(&mut open, first.encode_utf8(&mut [0; 4]));

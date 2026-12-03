@@ -87,19 +87,18 @@ impl TextSearcher {
             for run in &runs {
                 naming_whole += usize::from(self.names_whole(run)?);
             }
-            let whole = match runs.len() > 1 {
-                true => {
-                    let words = field
-                        .iter()
-                        .flat_map(|(words, _)| words.iter().cloned())
-                        .collect::<Vec<_>>();
-                    let label = field
-                        .iter()
-                        .max_by_key(|(words, _)| words.len())
-                        .map_or(Label::Other, |(_, label)| *label);
-                    self.part(&words, label, filters, focus)?
-                }
-                false => None,
+            let whole = if runs.len() > 1 {
+                let words = field
+                    .iter()
+                    .flat_map(|(words, _)| words.iter().cloned())
+                    .collect::<Vec<_>>();
+                let label = field
+                    .iter()
+                    .max_by_key(|(words, _)| words.len())
+                    .map_or(Label::Other, |(_, label)| *label);
+                self.part(&words, label, filters, focus)?
+            } else {
+                None
             };
             let field_parts = match whole {
                 Some(whole) if naming_whole < 2 || self.names_whole(&whole)? => vec![whole],
@@ -372,9 +371,10 @@ impl TextSearcher {
                 name.split_whitespace()
                     .any(|own| own == *word || typo_distance(word, own).is_some())
             }) {
-                match name.split_whitespace().count() == part.len() {
-                    true => Naming::Misspelt,
-                    false => Naming::InPart,
+                if name.split_whitespace().count() == part.len() {
+                    Naming::Misspelt
+                } else {
+                    Naming::InPart
                 }
             } else {
                 Naming::None
@@ -442,9 +442,10 @@ impl TextSearcher {
                 continue;
             }
             let longer = self.placing_by_longer(part, &holding)?;
-            placing = placing.max(match longer {
-                true => Placing::ByLonger,
-                false => Placing::Not,
+            placing = placing.max(if longer {
+                Placing::ByLonger
+            } else {
+                Placing::Not
             });
         }
         Ok((placing, placed_by))
@@ -619,10 +620,13 @@ impl TextSearcher {
             let (how, layer) = if at == sought {
                 let how = match self.naming(&part.key, hit.record_id, &hit.record.layer)? {
                     Naming::AsWritten | Naming::Whole => PartMatch::Matched,
-                    Naming::BarType => match self.writes_a_name(&part.key, hit)? {
-                        true => PartMatch::Matched,
-                        false => PartMatch::Partial,
-                    },
+                    Naming::BarType => {
+                        if self.writes_a_name(&part.key, hit)? {
+                            PartMatch::Matched
+                        } else {
+                            PartMatch::Partial
+                        }
+                    }
                     Naming::Misspelt | Naming::InPart => PartMatch::Partial,
                     Naming::None => PartMatch::Unmatched,
                 };
@@ -633,9 +637,10 @@ impl TextSearcher {
                     Some(self.pack.record_summary(area)?.layer),
                 )
             } else {
-                let how = match self.placing_by_longer(part, &holding)? {
-                    true => PartMatch::Partial,
-                    false => PartMatch::Unmatched,
+                let how = if self.placing_by_longer(part, &holding)? {
+                    PartMatch::Partial
+                } else {
+                    PartMatch::Unmatched
                 };
                 let mut named = Vec::new();
                 for &area in &part.areas {
@@ -662,15 +667,16 @@ impl TextSearcher {
 }
 
 fn order_key(keys: Keys) -> (bool, Placing, Naming, PlacedBy, usize) {
-    match keys.unnamed {
-        true => (
+    if keys.unnamed {
+        (
             true,
             Placing::Placed,
             Naming::None,
             PlacedBy::Whole,
             usize::MAX,
-        ),
-        false => (false, keys.placing, keys.naming, keys.placed_by, keys.alone),
+        )
+    } else {
+        (false, keys.placing, keys.naming, keys.placed_by, keys.alone)
     }
 }
 
@@ -786,9 +792,10 @@ fn type_free(key: &str, kind: Kind, dictionaries: &Dictionaries) -> Vec<String> 
 
 fn query_fields(query_text: &str, pieces: &[Tagged]) -> Vec<Vec<(Vec<String>, Label)>> {
     let tokens = Tokens::new(query_text);
-    let breaks = match tokens.words.len() == pieces.len() {
-        true => tokens.breaks,
-        false => vec![false; pieces.len()],
+    let breaks = if tokens.words.len() == pieces.len() {
+        tokens.breaks
+    } else {
+        vec![false; pieces.len()]
     };
     let mut fields = Vec::<Vec<(Vec<String>, Label)>>::new();
     for (at, piece) in pieces.iter().enumerate() {

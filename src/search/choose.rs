@@ -64,9 +64,10 @@ impl Named {
             && self.number.is_some_and(|number| {
                 address.housenumber.as_deref().and_then(base_house_number) == Some(number)
             });
-        let street = match hit.record.layer == Layer::Street.as_str() {
-            true => Some(hit.record.name.as_str()),
-            false => address.street.as_deref(),
+        let street = if hit.record.layer == Layer::Street.as_str() {
+            Some(hit.record.name.as_str())
+        } else {
+            address.street.as_deref()
         };
         let on_road = placed
             && self.road.as_ref().is_some_and(|road| {

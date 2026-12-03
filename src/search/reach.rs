@@ -163,13 +163,14 @@ pub(crate) fn rank(
     for hit in hits {
         let distance = distance_of(&hit);
         let is_poi = hit.record.layer == Layer::Poi.as_str();
-        let alt_names = match is_poi || is_place(&hit.record.layer) {
-            true => match records.record(hit.record_id)? {
+        let alt_names = if is_poi || is_place(&hit.record.layer) {
+            match records.record(hit.record_id)? {
                 crate::record::Record::Poi(record) => record.alt_names,
                 crate::record::Record::Place(_, record) => record.alt_names,
                 _ => Vec::new(),
-            },
-            false => Vec::new(),
+            }
+        } else {
+            Vec::new()
         };
         let names = std::iter::once(hit.record.name.as_str())
             .chain(pack.language_names(hit.record_id))
@@ -213,11 +214,12 @@ pub(crate) fn rank(
                                         .is_some_and(|rest| rest.starts_with(' '))
                             })
                         }));
-        let importance = match is_famed(&hit.record.layer) && !chain {
-            true => records
+        let importance = if is_famed(&hit.record.layer) && !chain {
+            records
                 .prominence(hit.record_id)?
-                .map_or(0, |prominence| prominence.importance),
-            false => 0,
+                .map_or(0, |prominence| prominence.importance)
+        } else {
+            0
         };
         let own_whole = super::name_words(&hit.record.name).is_some_and(|name| name == typed);
         let mut weak = None;
@@ -266,18 +268,20 @@ pub(crate) fn rank(
                     || named_then_placed(&names[..translated], &hit.record.label, &areas, &tokens);
                 let home =
                     caller.country.is_some() && country_of(pack, hit.record_id)? == caller.country;
-                let known_for = match whole || known > PART_TYPED_WORLDWIDE {
-                    true => known,
-                    false => known.min(REACH_IMPORTANCE[REACH_IMPORTANCE.len() - 1]),
+                let known_for = if whole || known > PART_TYPED_WORLDWIDE {
+                    known
+                } else {
+                    known.min(REACH_IMPORTANCE[REACH_IMPORTANCE.len() - 1])
                 };
                 let reach = reach_tier(known_for, distance, home);
                 let tier = match (distance, reach) {
                     _ if begins_own && caller.areas.contains(&hit.record_id) => Tier::Here,
                     (Some(distance), _) if own_whole && distance <= REACH_BANDS_M[0] => Tier::Here,
                     (Some(distance), Tier::Reach | Tier::Home) if !whole && !covered => {
-                        match distance <= REACH_BANDS_M[0] {
-                            true => Tier::Reach,
-                            false => Tier::Out,
+                        if distance <= REACH_BANDS_M[0] {
+                            Tier::Reach
+                        } else {
+                            Tier::Out
                         }
                     }
                     (_, tier) => tier,
@@ -293,9 +297,10 @@ pub(crate) fn rank(
                 )
             }
         };
-        let depth = match caller.areas.contains(&hit.record_id) {
-            true => usize::MAX - 1 - fineness(&hit.record.layer),
-            false => usize::MAX,
+        let depth = if caller.areas.contains(&hit.record_id) {
+            usize::MAX - 1 - fineness(&hit.record.layer)
+        } else {
+            usize::MAX
         };
         ranked.push(Ranked {
             hit,
@@ -471,9 +476,10 @@ fn twin(pack: &Reader, held: &TextSearchHit, entry: &TextSearchHit) -> Result<Op
     if let (Some(left), Some(right)) = (item(held)?, item(entry)?)
         && left == right
     {
-        return Ok(Some(match held_place && entry_place {
-            true => fineness(&entry.record.layer) > fineness(&held.record.layer),
-            false => names_count(pack, entry)? > names_count(pack, held)?,
+        return Ok(Some(if held_place && entry_place {
+            fineness(&entry.record.layer) > fineness(&held.record.layer)
+        } else {
+            names_count(pack, entry)? > names_count(pack, held)?
         }));
     }
     let outer = |hit: &TextSearchHit| hit.record.layer == Layer::District.as_str();

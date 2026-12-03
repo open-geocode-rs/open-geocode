@@ -810,9 +810,10 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             let named_as_typed = named
                 .first()
                 .is_some_and(|hit| search_key(&hit.record.name) == typed);
-            let mut hits = match named_as_typed {
-                true => named,
-                false => nearest_of_category(state, &as_typed, limit, named, true)?,
+            let mut hits = if named_as_typed {
+                named
+            } else {
+                nearest_of_category(state, &as_typed, limit, named, true)?
             };
             for hit in &mut hits {
                 hit.highlights = Default::default();
@@ -1050,9 +1051,10 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             }
             Some(Layer::Postcode) => {
                 let hits = state.searcher.postcode_reading(&options)?;
-                match hits.is_empty() {
-                    true => state.searcher.autocomplete(&options)?,
-                    false => hits,
+                if hits.is_empty() {
+                    state.searcher.autocomplete(&options)?
+                } else {
+                    hits
                 }
             }
             Some(_) => {

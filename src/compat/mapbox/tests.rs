@@ -505,9 +505,10 @@ async fn every_og_value_lands_in_its_mapbox_slot() {
                     layer,
                     "country" | "region" | "postcode" | "district" | "locality" | "neighbourhood"
                 );
-            match boxed {
-                true => assert_eq!(properties["bbox"], og["bbox"], "{at}"),
-                false => assert_eq!(properties["bbox"], Value::Null, "{at}"),
+            if boxed {
+                assert_eq!(properties["bbox"], og["bbox"], "{at}")
+            } else {
+                assert_eq!(properties["bbox"], Value::Null, "{at}")
             }
             if boxed && !og["bbox"].is_null() {
                 met.insert(if searchbox {
@@ -560,11 +561,12 @@ async fn every_og_value_lands_in_its_mapbox_slot() {
                     (Some("partial"), Some("interpolated")) => "plausible",
                     (part, _) => word(&json!(part)),
                 };
-                let country =
-                    match matched["country"].is_null() && !og["context"]["country"].is_null() {
-                        true => "inferred",
-                        false => word(&matched["country"]),
-                    };
+                let country = if matched["country"].is_null() && !og["context"]["country"].is_null()
+                {
+                    "inferred"
+                } else {
+                    word(&matched["country"])
+                };
                 let changed =
                     |part: &str| matched[part].as_str().is_some_and(|part| part != "matched");
                 let others = ["street", "unit", "locality", "postcode", "country"]
@@ -572,9 +574,10 @@ async fn every_og_value_lands_in_its_mapbox_slot() {
                     .filter(|part| changed(part))
                     .count();
                 let confidence =
-                    match (changed("housenumber") && number != "plausible") || changed("region") {
-                        true => "low",
-                        false => ["exact", "high", "medium", "low"][others.min(3)],
+                    if (changed("housenumber") && number != "plausible") || changed("region") {
+                        "low"
+                    } else {
+                        ["exact", "high", "medium", "low"][others.min(3)]
                     };
                 let mut expected = json!({
                     "address_number": number,

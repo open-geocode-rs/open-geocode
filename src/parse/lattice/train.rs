@@ -1575,10 +1575,7 @@ impl Seen {
             groups.extend(again);
         }
         if groups.len() > 1 && random.chance(MIDDLE_UNIT_SHARE) {
-            let vocabulary = &unit_words[match random.chance(0.5) {
-                true => 0,
-                false => 2,
-            }];
+            let vocabulary = &unit_words[if random.chance(0.5) { 0 } else { 2 }];
             if !vocabulary.is_empty()
                 && let Some(mut phrase) =
                     words(&vocabulary[random.below(vocabulary.len() as u64) as usize])
@@ -1586,9 +1583,10 @@ impl Seen {
                 let number = 1 + random.below(200);
                 let letter = (b'a' + random.below(6) as u8) as char;
                 phrase.push(
-                    match random.chance(0.5) {
-                        true => number.to_string(),
-                        false => letter.to_string(),
+                    if random.chance(0.5) {
+                        number.to_string()
+                    } else {
+                        letter.to_string()
                     },
                     false,
                     None,

@@ -158,9 +158,10 @@ fn phones(common: &Common) -> (Option<String>, Option<String>) {
     else {
         return (None, None);
     };
-    match phone.starts_with('+') {
-        true => (None, Some(phone.to_string())),
-        false => (Some(phone.to_string()), None),
+    if phone.starts_with('+') {
+        (None, Some(phone.to_string()))
+    } else {
+        (Some(phone.to_string()), None)
     }
 }
 

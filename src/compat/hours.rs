@@ -197,12 +197,11 @@ fn starts_with_time(text: &str) -> bool {
 }
 
 fn rule_of(text: &str) -> Option<Rule> {
-    let (days, times) = match starts_with_time(text) {
-        true => (Weekday::ALL.to_vec(), text),
-        false => {
-            let (days, times) = text.split_once(' ')?;
-            (days_of(days)?, times.trim())
-        }
+    let (days, times) = if starts_with_time(text) {
+        (Weekday::ALL.to_vec(), text)
+    } else {
+        let (days, times) = text.split_once(' ')?;
+        (days_of(days)?, times.trim())
     };
     let spans = match times {
         "off" | "closed" => Vec::new(),

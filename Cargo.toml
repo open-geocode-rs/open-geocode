@@ -83,6 +83,8 @@ precedence = "deny"
 implicit_saturating_sub = "deny"
 ptr_eq = "deny"
 
+match_bool = "deny"
+
 [dependencies]
 # The binaries and the benchmark and fixture tooling, which report a failure
 # to a person rather than to a caller who matches on it. The geocoding API

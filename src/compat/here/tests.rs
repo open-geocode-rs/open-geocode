@@ -1350,12 +1350,11 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
     };
     assert_eq!(item["title"], title, "{at}");
     assert_eq!(item["address"]["label"], label, "{at}");
-    match suggestion {
-        true => assert_eq!(item.get("position"), None, "{at}"),
-        false => {
-            assert_eq!(item["position"]["lat"], coordinates[1], "{at}");
-            assert_eq!(item["position"]["lng"], coordinates[0], "{at}");
-        }
+    if suggestion {
+        assert_eq!(item.get("position"), None, "{at}")
+    } else {
+        assert_eq!(item["position"]["lat"], coordinates[1], "{at}");
+        assert_eq!(item["position"]["lng"], coordinates[0], "{at}");
     }
     assert_eq!(slot("houseNumber"), text(&address["housenumber"]), "{at}");
     assert_eq!(slot("unit"), text(&address["unit"]), "{at}");
@@ -1485,13 +1484,14 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    match suggestion {
-        true => assert_eq!(item.get("access"), None, "{at}"),
-        false => assert_eq!(
+    if suggestion {
+        assert_eq!(item.get("access"), None, "{at}")
+    } else {
+        assert_eq!(
             item.get("access").cloned().unwrap_or(json!([])),
             json!(access),
             "{at}"
-        ),
+        )
     }
     if uri.contains("/v1/autosuggest") || uri.contains("/v1/autocomplete?") {
         let label = properties["highlights"].clone();
@@ -1529,15 +1529,23 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
         }
         let title = item["title"].as_str().unwrap_or_default();
         let length = title.chars().count() as u64;
-        let in_title = match item["address"]["label"].as_str().unwrap_or_default().starts_with(title) {
-            true => label
+        let in_title = if item["address"]["label"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(title)
+        {
+            label
                 .as_array()
                 .expect("marks")
                 .iter()
                 .filter(|mark| mark["start"].as_u64() < Some(length))
-                .map(|mark| json!({"start": mark["start"], "end": mark["end"].as_u64().map(|end| end.min(length))}))
-                .collect(),
-            false => Vec::new(),
+                .map(|mark| {
+                    let end = mark["end"].as_u64().map(|end| end.min(length));
+                    json!({"start": mark["start"], "end": end})
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
         if !suggestion {
             assert_eq!(item["highlights"]["title"], json!(in_title), "{at}");
@@ -1578,9 +1586,10 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
         }
         let street = score(&matched["street"]).filter(|score| *score > 0.0);
         assert_eq!(field["streets"][0].as_f64(), street, "{at} street");
-        let query_score = match stated.is_empty() {
-            false => Some(stated.iter().copied().sum::<f64>() / stated.len() as f64),
-            true => properties["confidence"].as_f64(),
+        let query_score = if !stated.is_empty() {
+            Some(stated.iter().copied().sum::<f64>() / stated.len() as f64)
+        } else {
+            properties["confidence"].as_f64()
         };
         assert_eq!(item["scoring"]["queryScore"].as_f64(), query_score, "{at}");
     } else {

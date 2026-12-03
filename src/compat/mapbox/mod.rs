@@ -408,9 +408,10 @@ fn countries(api: Api, params: &Params) -> Result<Vec<String>, crate::compat::Ve
             .map(|code| {
                 let letters =
                     code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_alphabetic());
-                match letters {
-                    true => Ok(code.to_ascii_uppercase()),
-                    false => Err(api.invalid(format!("Stack \"{code}\" is not a known stack."))),
+                if letters {
+                    Ok(code.to_ascii_uppercase())
+                } else {
+                    Err(api.invalid(format!("Stack \"{code}\" is not a known stack.")))
                 }
             })
             .collect()
@@ -498,9 +499,10 @@ fn numbers(value: &str) -> Option<Vec<f64>> {
 
 fn bbox_widened_at_antimeridian(common: &Common) -> Option<[f64; 4]> {
     let [west, south, east, north] = common.bbox?;
-    Some(match west > east {
-        true => [-180.0, south, 180.0, north],
-        false => [west, south, east, north],
+    Some(if west > east {
+        [-180.0, south, 180.0, north]
+    } else {
+        [west, south, east, north]
     })
 }
 

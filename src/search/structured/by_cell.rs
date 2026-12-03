@@ -227,9 +227,10 @@ impl CellStreets {
         let (mut low, mut high) = (0, self.cells.div_ceil(BLOCK));
         while low < high {
             let middle = (low + high) / 2;
-            match self.header(middle)?.0 <= cell {
-                true => low = middle + 1,
-                false => high = middle,
+            if self.header(middle)?.0 <= cell {
+                low = middle + 1
+            } else {
+                high = middle
             }
         }
         let block = low.checked_sub(1)?;

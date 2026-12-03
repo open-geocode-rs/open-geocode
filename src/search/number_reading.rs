@@ -192,9 +192,10 @@ impl AddressVariant {
             .or_else(|| on_street.clone().next())?
             .clone();
         hit.confidence = None;
-        hit.matched.housenumber = Some(match in_block(&&hit) {
-            true => PartMatch::Partial,
-            false => PartMatch::Unmatched,
+        hit.matched.housenumber = Some(if in_block(&&hit) {
+            PartMatch::Partial
+        } else {
+            PartMatch::Unmatched
         });
         if let Some(unit) = self.unit_match(hit.record.address.unit.as_deref()) {
             hit.matched.unit = Some(unit);
@@ -260,11 +261,10 @@ impl AddressVariant {
                 spellings
                     .into_iter()
                     .map(|(_, spelling, respelt)| Self {
-                        query: match respelt || rewrite {
-                            true => {
-                                format!("{}{spelling}{}", &key[..at], self.written_number())
-                            }
-                            false => self.query.clone(),
+                        query: if respelt || rewrite {
+                            format!("{}{spelling}{}", &key[..at], self.written_number())
+                        } else {
+                            self.query.clone()
                         },
                         streets: all.clone(),
                         ..self.clone()
