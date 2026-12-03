@@ -2567,10 +2567,8 @@ impl TextSearcher {
             && last.chars().count() == 1
         {
             for hit in self.famous_as(options, head, &[Completion::InOrder])? {
-                if name_starts_as(&hit.record.name, &tokens, false)
-                    && !hits.iter().any(|held| held.record_id == hit.record_id)
-                {
-                    hits.push(hit);
+                if name_starts_as(&hit.record.name, &tokens, false) {
+                    push_new_record(&mut hits, hit);
                 }
             }
         }
@@ -2589,8 +2587,8 @@ impl TextSearcher {
                 let all = tokens.iter().enumerate().all(|(at, typed)| {
                     words.iter().any(|word| types_word(typed, word, at == last))
                 });
-                if all && !hits.iter().any(|held| held.record_id == hit.record_id) {
-                    hits.push(hit);
+                if all {
+                    push_new_record(&mut hits, hit);
                 }
             }
         }
@@ -2609,10 +2607,8 @@ impl TextSearcher {
                 &long,
                 &[Completion::CommonCompletions, Completion::InOrder],
             )? {
-                if name_starts_as(&hit.record.name, &long, false)
-                    && !hits.iter().any(|held| held.record_id == hit.record_id)
-                {
-                    hits.push(hit);
+                if name_starts_as(&hit.record.name, &long, false) {
+                    push_new_record(&mut hits, hit);
                 }
             }
         }
@@ -2641,10 +2637,8 @@ impl TextSearcher {
                 }
             }
             for hit in self.famous_as(options, &tokens, &[Completion::Typos])? {
-                if fame(&hit)? >= typed_best.saturating_add(reach::FAME_GROUP)
-                    && !hits.iter().any(|held| held.record_id == hit.record_id)
-                {
-                    hits.push(hit);
+                if fame(&hit)? >= typed_best.saturating_add(reach::FAME_GROUP) {
+                    push_new_record(&mut hits, hit);
                 }
             }
         }
@@ -2851,9 +2845,7 @@ impl TextSearcher {
             _ => Vec::new(),
         };
         for hit in numbered {
-            if !hits.iter().any(|held| held.record_id == hit.record_id) {
-                hits.push(hit);
-            }
+            push_new_record(&mut hits, hit);
         }
         let town = match &tokens[at + 1..] {
             [] => None,
@@ -4260,13 +4252,7 @@ impl TextSearcher {
             match first {
                 Some(mut first) => {
                     for hit in pooled.hits {
-                        if !first
-                            .hits
-                            .iter()
-                            .any(|held| held.record_id == hit.record_id)
-                        {
-                            first.hits.push(hit);
-                        }
+                        push_new_record(&mut first.hits, hit);
                     }
                     first.hits.truncate(limit);
                     first
@@ -9175,6 +9161,12 @@ fn known_abroad(prominence: u64) -> bool {
     prominence >> 8 > 0 || (prominence & 0x80 != 0 && prominence & 0x7f > 0)
 }
 
+fn push_new_record(hits: &mut Vec<TextSearchHit>, hit: TextSearchHit) {
+    if !hits.iter().any(|held| held.record_id == hit.record_id) {
+        hits.push(hit);
+    }
+}
+
 fn street_or_place(record: &Summary) -> Option<&str> {
     if record.layer == Layer::Street.as_str() {
         Some(record.name.as_str())
@@ -10684,8 +10676,8 @@ impl Pool {
         };
         let mut hits = Vec::<TextSearchHit>::new();
         let add = |hit: TextSearchHit, hits: &mut Vec<TextSearchHit>| {
-            if hits.len() < limit && !hits.iter().any(|held| held.record_id == hit.record_id) {
-                hits.push(hit);
+            if hits.len() < limit {
+                push_new_record(hits, hit);
             }
         };
         let (answers, contradicting): (Vec<_>, Vec<_>) = self
@@ -11277,9 +11269,7 @@ fn suggest_typed(
             let mut typos = tier(Completion::Typos, true)?;
             if !typos.is_empty() {
                 for hit in mixed {
-                    if !typos.iter().any(|kept| kept.record_id == hit.record_id) {
-                        typos.push(hit);
-                    }
+                    push_new_record(&mut typos, hit);
                 }
                 typos.truncate(effective_autocomplete_limit(options.limit));
                 return Ok(typos);
