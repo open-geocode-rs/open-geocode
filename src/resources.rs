@@ -229,7 +229,7 @@ mod platform {
 
     fn busy(kernel: FILETIME, user: FILETIME) -> std::time::Duration {
         let ticks =
-            |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
         std::time::Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
     }
 
@@ -638,6 +638,13 @@ mod platform {
         None
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(
+            clippy::cast_lossless,
+            reason = "macOS counts free blocks in a u32, Linux in a u64"
+        )
+    )]
     pub(super) fn free_disk(path: &Path) -> Option<u64> {
         let path = CString::new(path.as_os_str().as_bytes()).ok()?;
         // SAFETY: `statvfs` is a plain C struct of integers, for which an
