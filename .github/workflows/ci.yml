@@ -50,6 +50,19 @@ jobs:
       - name: Verify the crates.io package
         run: cargo package --locked --all-features -p open-geocode
 
+      # crates.io refuses an upload over 10 MiB, and only the release finds out.
+      - name: Check the crates.io package size
+        run: |
+          limit=10485760
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "open-geocode") | .version')
+          size=$(stat -c %s "target/package/open-geocode-$version.crate")
+          echo "open-geocode crate: $size bytes, crates.io limit $limit bytes"
+          if [ "$size" -gt "$limit" ]; then
+            echo "::error::The crate is $size bytes, over the crates.io upload limit of $limit. Exclude files the build does not read in Cargo.toml."
+            exit 1
+          fi
+
   deny:
     name: Dependencies
     runs-on: ubuntu-latest

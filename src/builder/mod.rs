@@ -1,6 +1,7 @@
 pub mod addresses;
 pub mod memory;
 pub mod osm;
+pub(crate) mod pinned;
 mod places;
 
 #[doc(hidden)]

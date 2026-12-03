@@ -1,12 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, BufRead, BufReader},
+    path::Path,
 };
 
 use serde::{Deserialize, Serialize};
 
 use super::Row;
 use crate::{
+    builder::pinned::Asset,
     container::Container,
     error::{Error, Result},
     parse::{
@@ -18,8 +20,13 @@ use crate::{
 pub const SECTION: &str = "parse/typed_queries";
 pub const SECTION_VERSION: u32 = 1;
 const VERSION: u32 = 1;
-const PATH: &str = "src/parse/lattice/data/typed_queries.tsv.zst";
-const BYTES: &[u8] = include_bytes!("../data/typed_queries.tsv.zst");
+const ASSET: Asset = Asset {
+    release: "typed-queries-2026-11",
+    name: "typed-queries-2026-11.tsv.zst",
+    bytes: 6_149_195,
+    sha256: "550bdfafa01641d99d829ea6b6d20b0c0a30b844d3b3ca9ef17a51f4a9cc5804",
+};
+const PATH: &str = ASSET.name;
 const QUERY_REPEAT: usize = 10;
 const CUT_REPEAT: usize = 4;
 const STATED_SHARE: usize = 10;
@@ -66,9 +73,23 @@ impl TypedQueries {
     }
 }
 
-fn checksum() -> u64 {
-    xxhash_rust::xxh3::xxh3_64(BYTES)
+pub(crate) struct Corpus(Vec<u8>);
+
+impl Corpus {
+    #[cfg(not(test))]
+    pub(crate) fn fetch(pack: &Path) -> Result<Self> {
+        crate::builder::pinned::read(&pack.join("typed-queries"), &ASSET).map(Self)
+    }
+
+    /// Tests train on the checked-in sample and never reach the network.
+    #[cfg(test)]
+    pub(crate) fn fetch(_: &Path) -> Result<Self> {
+        Ok(Self(SAMPLE.to_vec()))
+    }
 }
+
+#[cfg(test)]
+const SAMPLE: &[u8] = include_bytes!("../data/typed_queries.sample.tsv.zst");
 
 pub(super) fn stated_countries(
     read_in: &BTreeMap<Option<CountryCode>, usize>,
@@ -142,82 +163,23 @@ fn row(text: &str) -> (bool, Row) {
 }
 
 pub(super) fn rows(
+    corpus: &Corpus,
     countries: &Countries,
     each: impl FnMut(Row) -> Result<()>,
 ) -> Result<TypedQueries> {
-    #[cfg(test)]
-    if !FULL_CORPUS.get() {
-        return rows_from(
-            countries,
-            || fixture().lines().map(|line| Ok(line.to_owned())),
-            each,
-        );
-    }
-    rows_from(countries, corpus, each)
-}
-
-fn corpus() -> impl Iterator<Item = io::Result<String>> {
-    let decoder = zstd::Decoder::new(BYTES).unwrap_or_else(|_| panic!("{PATH} is zstd"));
-    BufReader::new(decoder).lines()
-}
-
-#[cfg(test)]
-thread_local! {
-    static FULL_CORPUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) fn with_full_corpus<T>(build: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FULL_CORPUS.set(self.0);
-        }
-    }
-
-    let _restore = Restore(FULL_CORPUS.replace(true));
-    build()
-}
-
-#[cfg(test)]
-fn fixture() -> &'static str {
-    use std::sync::OnceLock;
-
-    // Tiny Packs exercise the trainer without tying unrelated tests to its full corpus cost.
-    static FIXTURE: OnceLock<String> = OnceLock::new();
-    const LINES_PER_COUNTRY: usize = 256;
-    FIXTURE.get_or_init(|| {
-        let mut counts = BTreeMap::<String, usize>::new();
-        let mut fixture = String::new();
-        for line in corpus() {
-            let line = line.unwrap_or_else(|_| panic!("{PATH} is UTF-8 zstd"));
-            let mut columns = line.splitn(4, '\t');
-            let (Some(kind), Some(country), Some(territory)) =
-                (columns.next(), columns.next(), columns.next())
-            else {
-                continue;
-            };
-            if kind.starts_with('#') {
-                continue;
-            }
-            let key = if country.is_empty() {
-                territory
-            } else {
-                country
-            };
-            let count = counts.entry(key.to_owned()).or_default();
-            if *count < LINES_PER_COUNTRY {
-                *count += 1;
-                fixture.push_str(&line);
-                fixture.push('\n');
-            }
-        }
-        fixture
-    })
+    let bytes = &corpus.0;
+    let decoder = zstd::Decoder::new(&bytes[..]).unwrap_or_else(|_| panic!("{PATH} is zstd"));
+    let checksum = xxhash_rust::xxh3::xxh3_64(bytes);
+    rows_from(
+        checksum,
+        countries,
+        || BufReader::new(decoder).lines(),
+        each,
+    )
 }
 
 fn rows_from<Lines: Iterator<Item = io::Result<String>>>(
+    checksum: u64,
     countries: &Countries,
     lines: impl FnOnce() -> Lines,
     mut each: impl FnMut(Row) -> Result<()>,
@@ -225,7 +187,7 @@ fn rows_from<Lines: Iterator<Item = io::Result<String>>>(
     let mut typed = TypedQueries {
         version: VERSION,
         path: PATH.to_string(),
-        checksum: format!("{:016x}", checksum()),
+        checksum: format!("{checksum:016x}"),
         ..TypedQueries::default()
     };
     if countries.codes.is_empty() && countries.names.is_empty() {
@@ -280,11 +242,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_typed_queries_file_is_the_pinned_version() {
-        assert_eq!((VERSION, checksum()), (1, 0x2483_1a1b_3f16_d35b));
-    }
-
-    #[test]
     fn a_pack_trains_only_the_typed_queries_of_its_own_countries() {
         let monaco = Countries {
             names: BTreeSet::new(),
@@ -304,9 +261,9 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             credited,
-            [("openaddresses:mc/countrywide", 1903), ("osm", 2549)]
+            [("openaddresses:mc/countrywide", 206), ("osm", 50)]
         );
-        assert_eq!(typed.lines, 1903 + 2549);
+        assert_eq!(typed.lines, 206 + 50);
         assert_eq!(typed.credits[1].licence.as_deref(), Some("ODbL 1.0"));
         let none = rows_of(&Countries::default(), &mut Vec::new());
         assert_eq!((none.lines, none.rows), (0, 0));
@@ -343,6 +300,6 @@ mod tests {
     }
 
     fn rows_with(countries: &Countries, each: impl FnMut(Row) -> Result<()>) -> TypedQueries {
-        rows_from(countries, corpus, each).expect("rows")
+        rows(&Corpus(SAMPLE.to_vec()), countries, each).expect("rows")
     }
 }

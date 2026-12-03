@@ -12,6 +12,11 @@ use super::{Manifest, PACK_FILE, Reader};
 const GENERATIONS: &str = "generations";
 const CURRENT: &str = "CURRENT";
 
+pub(crate) fn generation_root(pack_file: &Path) -> Option<&Path> {
+    let generations = pack_file.parent()?.parent()?;
+    (generations.file_name()? == GENERATIONS).then(|| generations.parent())?
+}
+
 /// Resolve once per operation so every reader opens the same build. A file
 /// path is a Pack file; a directory is a Pack directory with a `CURRENT`
 /// pointer to its published generation.
@@ -180,4 +185,20 @@ fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_generation_file_belongs_to_the_pack_directory_above_it() {
+        let generation = Path::new("/srv/monaco/generations/0be498ba/pack.ogp");
+        assert_eq!(generation_root(generation), Some(Path::new("/srv/monaco")));
+        assert_eq!(generation_root(Path::new("/srv/monaco.ogp")), None);
+        assert_eq!(
+            generation_root(Path::new("/srv/other/0be498ba/pack.ogp")),
+            None
+        );
+    }
 }

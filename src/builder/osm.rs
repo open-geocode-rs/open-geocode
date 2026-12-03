@@ -72,7 +72,7 @@ use crate::{
     },
     parse::lattice::{
         CountryCode, dictionary_key,
-        train::{self, Sampler, TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION},
+        train::{self, Sampler, TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION, TypedQueriesCorpus},
         weights::{WEIGHTS_SECTION, WEIGHTS_VERSION},
     },
     record::{
@@ -346,6 +346,7 @@ struct Run<'a> {
     postcodes: Option<SpoolFile<NamedPoint>>,
     sample: Option<Sampler>,
     sample_saved: Option<ScratchFile>,
+    typed_queries: Option<TypedQueriesCorpus>,
     sealing: Option<Sealing>,
     sealed: Option<(SealedPack, BuildStats)>,
     indexing: Option<Instant>,
@@ -542,6 +543,10 @@ impl<'a> Run<'a> {
                 .map(|source| format!("{source:?}")),
         )?;
         let leftover = settle_leftovers(options)?;
+        if options.cancel.load(Ordering::Relaxed) {
+            return Err(crate::builder::BuildCancelled.into());
+        }
+        let typed_queries = TypedQueriesCorpus::fetch(&options.pack)?;
         fingerprint.tiger = options.tiger;
         fingerprint.overture_policy = options.overture.then_some(overture::PUBLICATION_POLICY);
         fingerprint.overture_boundaries = options
@@ -565,7 +570,7 @@ impl<'a> Run<'a> {
             .as_deref()
             .map(crate::builder::resume::FileStamp::of)
             .transpose()?;
-        match leftover {
+        let mut run = match leftover {
             Some(found) => Self::resume(options, plan, fingerprint, &found),
             None => {
                 if options.leftover == Leftover::Resume {
@@ -576,7 +581,9 @@ impl<'a> Run<'a> {
                 }
                 Self::fresh(options, plan, fingerprint)
             }
-        }
+        }?;
+        run.typed_queries = Some(typed_queries);
+        Ok(run)
     }
 
     fn new(
@@ -629,6 +636,7 @@ impl<'a> Run<'a> {
             postcodes: None,
             sample: None,
             sample_saved: None,
+            typed_queries: None,
             sealing: None,
             sealed: None,
             indexing: None,
@@ -2216,9 +2224,14 @@ impl<'a> Run<'a> {
         let resources = Resources::probe();
         self.memory.sample(&resources);
         self.build.report.resources.at_training = resources;
-        let (weights, training) = train::train(
+        let typed_queries = self
+            .typed_queries
+            .take()
+            .ok_or_else(|| missing("the typed queries"))?;
+        let (weights, training) = train::train_with(
             &sealed.path(),
             sample,
+            &typed_queries,
             &self.scratch,
             &self.memory,
             self.budget,

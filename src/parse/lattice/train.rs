@@ -36,9 +36,7 @@ use crate::{
 
 mod typed;
 
-#[cfg(test)]
-pub(crate) use typed::with_full_corpus;
-
+pub(crate) use typed::Corpus as TypedQueriesCorpus;
 pub use typed::{
     Credit, SECTION as TYPED_QUERIES_SECTION, SECTION_VERSION as TYPED_QUERIES_VERSION,
     TypedQueries,
@@ -245,10 +243,34 @@ struct Candidate {
 
 /// Train weights on the records `sample` drew from the sealed, unpublished
 /// Pack file at `pack`. The weights are `None` when the Pack renders too few
-/// rows to learn from.
+/// rows to learn from. The pinned typed queries are downloaded on first use
+/// into `typed-queries` in the Pack directory, or beside a Pack file outside
+/// one.
 pub fn train(
     pack: &Path,
     sample: Sampler,
+    scratch: &Arc<Scratch>,
+    memory: &Arc<Budget>,
+    sort_budget_bytes: usize,
+) -> Result<(Option<Weights>, Report)> {
+    let root = crate::pack::generation_root(pack)
+        .or_else(|| pack.parent())
+        .unwrap_or_else(|| Path::new("."));
+    let typed_queries = TypedQueriesCorpus::fetch(root)?;
+    train_with(
+        pack,
+        sample,
+        &typed_queries,
+        scratch,
+        memory,
+        sort_budget_bytes,
+    )
+}
+
+pub(crate) fn train_with(
+    pack: &Path,
+    sample: Sampler,
+    typed_queries: &TypedQueriesCorpus,
     scratch: &Arc<Scratch>,
     memory: &Arc<Budget>,
     sort_budget_bytes: usize,
@@ -325,7 +347,7 @@ pub fn train(
             .extend(typed::stated_countries(&read_in, read_in.values().sum()));
     }
     let typed_start = drawn_rows;
-    report.typed_queries = typed::rows(&countries, |row| {
+    report.typed_queries = typed::rows(typed_queries, &countries, |row| {
         shuffled.push(Shuffled {
             key: random.next(),
             seq: drawn_rows,
