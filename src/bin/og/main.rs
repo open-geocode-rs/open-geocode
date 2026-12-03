@@ -64,6 +64,10 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "these docs are --help text, shown as written"
+)]
 enum Command {
     /// Download a region's OpenStreetMap extract and build a Pack from it.
     Build {

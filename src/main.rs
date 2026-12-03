@@ -156,6 +156,10 @@ struct OvertureArgs {
 }
 
 #[derive(Debug, Subcommand)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "these docs are --help text, shown as written"
+)]
 enum PackCommand {
     /// Build a Pack from an OSM .pbf extract, from a city up to the planet.
     Build {
@@ -370,6 +374,10 @@ enum PackCommand {
 }
 
 #[derive(Debug, Subcommand)]
+#[expect(
+    clippy::doc_markdown,
+    reason = "these docs are --help text, shown as written"
+)]
 enum GeocodeCommand {
     /// Geocode CSV rows into lat/lon columns using a Pack text index.
     Batch(Box<BatchGeocodeArgs>),

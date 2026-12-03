@@ -6,3 +6,4 @@ accept-comment-above-attributes = true
 unreadable-literal-lint-fractions = false
 allow-unwrap-in-tests = true
 allow-panic-in-tests = true
+doc-valid-idents = ["FeatureCollection", "GeoJSON", "OpenAddresses", "OpenAPI", "PMTiles", "QRank", ".."]
