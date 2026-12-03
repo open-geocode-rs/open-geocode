@@ -592,7 +592,7 @@ pub fn session(
                 d.name(),
                 sc.share_within_100m * 100.0,
                 sc.share_any_result * 100.0,
-                sc.failed
+                sc.transport_or_non_2xx
             ));
             scores.push(sc);
         }

@@ -15,7 +15,8 @@ pub struct Score {
     pub queries: usize,
     pub within_100m: usize,
     pub any_result: usize,
-    pub failed: usize,
+    #[serde(rename = "failed")]
+    pub transport_or_non_2xx: usize,
     pub share_within_100m: f64,
     pub share_any_result: f64,
     pub median_error_m: Option<f64>,
@@ -47,7 +48,7 @@ pub fn score(
             Err(_) => (None, None),
         };
         if !status.is_some_and(|s| (200..300).contains(&s)) {
-            s.failed += 1;
+            s.transport_or_non_2xx += 1;
         }
         let dist = coords.map(|(lon, lat)| haversine_m(lon, lat, tlon, tlat));
         if let Some(d) = dist {
