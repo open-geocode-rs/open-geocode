@@ -664,7 +664,19 @@ mod tests {
     fn proc_stat_skips_the_all_cpu_totals_line() {
         let stat =
             "cpu  9000 0 0 0 0 0 0 9 0 0\ncpu0 10 0 0 0 0 0 0 3 0 0\ncpu1 20 0 0 0 0 0 0 4 0 0\n";
-        assert_eq!(parse_proc_stat(stat), vec![(3, 13), (4, 24)]);
+        assert_eq!(
+            parse_proc_stat(stat),
+            vec![
+                CpuTicks {
+                    steal: 3,
+                    total: 13
+                },
+                CpuTicks {
+                    steal: 4,
+                    total: 24
+                }
+            ]
+        );
     }
 
     #[test]
