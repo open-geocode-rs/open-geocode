@@ -306,7 +306,7 @@ pub(crate) fn ring_extents(block: &[u8]) -> Vec<Option<[f64; 4]>> {
         .rings()
         .map(|ring| {
             box_around(ring.map(|index| block.fixed_vertex(index)))
-                .map(|extent| extent.map(degrees))
+                .map(|extent| extent.sides().map(degrees))
         })
         .collect()
 }
@@ -712,14 +712,24 @@ mod tests {
             narrowest_extent(&block(vec![square(
                 7.4090279, 43.7247599, 7.4398704, 43.7519311
             )])),
-            Some([74_090_279, 437_247_599, 74_398_704, 437_519_311])
+            Some(Extent::from_sides([
+                74_090_279,
+                437_247_599,
+                74_398_704,
+                437_519_311
+            ]))
         );
         assert_eq!(
             narrowest_extent(&block(vec![
                 square(177.0, -19.0, 180.0, -16.0),
                 square(-180.0, -18.0, -178.5, -15.5),
             ])),
-            Some([1_770_000_000, -190_000_000, -1_785_000_000, -155_000_000])
+            Some(Extent::from_sides([
+                1_770_000_000,
+                -190_000_000,
+                -1_785_000_000,
+                -155_000_000
+            ]))
         );
         assert_eq!(narrowest_extent(&block(Vec::new())), None);
     }

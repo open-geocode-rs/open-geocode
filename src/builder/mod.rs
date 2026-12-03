@@ -17,7 +17,7 @@ pub mod resume;
 pub use osm::{
     BuildOsmOptions, build_osm_pack, build_planned_osm_pack, plan_osm_build, replication_timestamp,
 };
-pub use plan::{BuildPlan, plan_build};
+pub use plan::{BuildPlan, StaffedPlan, plan_build};
 pub use progress::{
     BuildCancelled, BuildObserver, BuildStage, LiveStage, StageUnit, TerminalObserver,
 };

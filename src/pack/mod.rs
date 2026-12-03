@@ -283,7 +283,7 @@ fn extents_to_bytes(mut extents: Vec<(RecordId, Extent)>) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(extents.len() * EXTENT_ENTRY_BYTES);
     for (record_id, extent) in extents {
         bytes.extend_from_slice(&record_id.to_le_bytes());
-        for side in extent {
+        for side in extent.sides() {
             bytes.extend_from_slice(&side.to_le_bytes());
         }
     }
@@ -316,10 +316,10 @@ impl Extents {
             })
             .ok()?;
         let entry = &entries[at];
-        Some(std::array::from_fn(|index| {
+        Some(Extent::from_sides(std::array::from_fn(|index| {
             let from = 8 + 4 * index;
             i32::from_le_bytes(entry[from..from + 4].try_into().expect("four bytes"))
-        }))
+        })))
     }
 }
 
@@ -892,7 +892,7 @@ impl Writer {
             pack,
             records: Some(records),
             text: Some(text),
-            spatial: Some(spatial),
+            spatial: Some(spatial.into_sealing()),
             counts,
         })
     }
@@ -914,7 +914,7 @@ pub struct Sealing {
     pack: container::Writer,
     records: Option<records::Writer>,
     text: Option<Merging>,
-    spatial: Option<spatial_index::Writer>,
+    spatial: Option<spatial_index::Sealing>,
     counts: SealCounts,
     generation: Generation,
 }
@@ -1080,7 +1080,7 @@ impl Sealing {
             spatial: state
                 .spatial
                 .as_ref()
-                .map(|spatial| spatial_index::Writer::restore(&scratch, spatial))
+                .map(|spatial| spatial_index::Sealing::restore(&scratch, spatial))
                 .transpose()?,
             generation,
             scratch,
@@ -1791,8 +1791,9 @@ mod tests {
 
     #[test]
     fn extents_are_found_by_record_id_and_a_bad_section_fails() {
-        let crossing = [1_770_000_000, -190_000_000, -1_785_000_000, -155_000_000];
-        let monaco = [74_090_279, 437_247_599, 74_398_704, 437_519_311];
+        let crossing =
+            Extent::from_sides([1_770_000_000, -190_000_000, -1_785_000_000, -155_000_000]);
+        let monaco = Extent::from_sides([74_090_279, 437_247_599, 74_398_704, 437_519_311]);
         let bytes = extents_to_bytes(vec![(9, crossing), (3, monaco), (3, crossing)]);
         assert_eq!(bytes.len(), 2 * EXTENT_ENTRY_BYTES);
         let extents = Extents::open(container::Bytes::new(bytes.clone())).expect("opens");

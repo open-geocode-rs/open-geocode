@@ -88,7 +88,7 @@ fn write_toronto(writer: &mut Writer) {
     );
     writer.set_extents(vec![(
         locality,
-        [-793_000_000, 429_000_000, -789_000_000, 431_000_000],
+        crate::record::Extent::from_sides([-793_000_000, 429_000_000, -789_000_000, 431_000_000]),
     )]);
     let neighbourhood = place(
         writer,
@@ -161,7 +161,7 @@ fn write_toronto(writer: &mut Writer) {
             &AddressRecord {
                 building: None,
                 access: vec![Entrance {
-                    at: [-790_001_000, 430_001_000],
+                    at_e7: [-790_001_000, 430_001_000],
                     kind: "main".to_string(),
                 }],
                 disputed: false,
@@ -203,9 +203,14 @@ fn write_toronto(writer: &mut Writer) {
                         email: Some("hello@queencafe.example".to_string()),
                     }),
                     opening_hours: Some("Mo-Fr 08:00-18:00; Sa 09:00-13:00".to_string()),
-                    extent: Some([-790_052_000, 429_999_000, -790_048_000, 430_001_000]),
+                    extent: Some(crate::record::Extent::from_sides([
+                        -790_052_000,
+                        429_999_000,
+                        -790_048_000,
+                        430_001_000,
+                    ])),
                     access: vec![Entrance {
-                        at: [-790_050_000, 430_001_000],
+                        at_e7: [-790_050_000, 430_001_000],
                         kind: "yes".to_string(),
                     }],
                     cuisine: Vec::new(),

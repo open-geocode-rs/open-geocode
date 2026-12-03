@@ -28,8 +28,8 @@ use crate::{
         DERIVED_FROM_ADDRESS_RECORDS, DatasetMeta, DerivedSourceProvenance, Entrance, Extent,
         InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
         LocationPrecision, OSM_DATASET, ObjectType, PlaceRecord, PoiDetails, PoiRecord,
-        PostcodeRecord, Prominence, Record, RoadClass, SourceProvenance, StreetRecord,
-        point_geometry,
+        PostcodeRecord, Prominence, Record, RoadClass, SortedWayIds, SourceProvenance,
+        StreetRecord, point_geometry,
     },
     util::{
         bits::{BitReader, BitWriter, Code, get, get_rice_run, put_rice_run, width as bit_width},
@@ -873,7 +873,11 @@ impl Writer {
                 )?;
                 if let Some(extent) = record.extent() {
                     out[details_at] |= POI_EXTENT;
-                    for (side, at) in extent.into_iter().zip([point.0, point.1, point.0, point.1]) {
+                    for (side, at) in extent
+                        .sides()
+                        .into_iter()
+                        .zip([point.0, point.1, point.0, point.1])
+                    {
                         put_i64(out, i64::from(side) - i64::from(at));
                     }
                 }
@@ -1025,8 +1029,8 @@ impl Writer {
     ) -> Result<()> {
         put_u64(out, access.len() as u64);
         for entrance in access {
-            put_i64(out, i64::from(entrance.at[0]) - i64::from(point.0));
-            put_i64(out, i64::from(entrance.at[1]) - i64::from(point.1));
+            put_i64(out, i64::from(entrance.at_e7[0]) - i64::from(point.0));
+            put_i64(out, i64::from(entrance.at_e7[1]) - i64::from(point.1));
             self.put_string(&entrance.kind)?;
         }
         Ok(())
@@ -1694,14 +1698,6 @@ impl Reader {
             .unwrap_or(false))
     }
 
-    pub fn parcels(&self, dataset: &str) -> bool {
-        self.datasets
-            .iter()
-            .position(|known| known == dataset)
-            .and_then(|index| self.parcels.get(index).copied())
-            .unwrap_or(false)
-    }
-
     pub fn summary(&self, id: RecordId) -> Result<Summary> {
         let Entry {
             header,
@@ -2105,8 +2101,8 @@ impl Reader {
                 road_class_field(&mut fields.bytes)?;
                 ids.extend(
                     other_ways_field(&mut fields.bytes, object_id)?
-                        .into_iter()
-                        .map(|way| id(ObjectType::Way, way)),
+                        .iter()
+                        .map(|&way| id(ObjectType::Way, way)),
                 );
             }
         }
@@ -2395,7 +2391,7 @@ impl Reader {
         (0..count)
             .map(|_| {
                 Ok(Entrance {
-                    at: [
+                    at_e7: [
                         add_delta(header.lon_e7, get_i64(&mut fields.bytes)?)?,
                         add_delta(header.lat_e7, get_i64(&mut fields.bytes)?)?,
                     ],
@@ -2458,7 +2454,7 @@ impl Reader {
             {
                 *side = add_delta(at, get_i64(&mut fields.bytes)?)?;
             }
-            Some(sides)
+            Some(Extent::from_sides(sides))
         } else {
             None
         };
@@ -3195,7 +3191,7 @@ pub(crate) fn put_other_ways(out: &mut Vec<u8>, own: i64, ways: &[i64]) -> Resul
     Ok(())
 }
 
-pub(crate) fn other_ways_field(fields: &mut &[u8], own: i64) -> Result<Vec<i64>> {
+pub(crate) fn other_ways_field(fields: &mut &[u8], own: i64) -> Result<SortedWayIds> {
     let count = get_u64(fields)?;
     if count > fields.len() as u64 {
         return Err(Error::Decode("a street's way list is truncated"));
@@ -3209,7 +3205,8 @@ pub(crate) fn other_ways_field(fields: &mut &[u8], own: i64) -> Result<Vec<i64>>
                 .ok_or(Error::Decode("a street's way is out of range"))?;
             Ok(before)
         })
-        .collect()
+        .collect::<Result<_>>()
+        .map(SortedWayIds::from_ascending)
 }
 
 fn item_field(fields: &mut &[u8]) -> Result<Option<u32>> {
@@ -3323,7 +3320,7 @@ pub(crate) fn dequantize(value: i32) -> f64 {
 }
 
 pub(crate) fn bbox(extent: Extent) -> [f64; 4] {
-    extent.map(dequantize)
+    extent.sides().map(dequantize)
 }
 
 fn add_delta(base: i32, delta: i64) -> Result<i32> {
@@ -3375,7 +3372,7 @@ mod tests {
                 source: SourceProvenance::osm(ObjectType::Node, 1),
             }),
             Record::Street(StreetRecord {
-                other_ways: vec![5, 1_400_000_000],
+                other_ways: vec![5, 1_400_000_000].into(),
                 road_class: RoadClass::Residential,
                 alt_names: vec!["Rue King".into(), "キングストリート".into()],
                 locality: None,
@@ -3534,7 +3531,7 @@ mod tests {
     #[test]
     fn a_poi_and_a_street_answer_with_the_box_around_them() {
         let text = |value: &str| Some(value.to_string());
-        let hall = [-790_002_000, 429_999_000, -789_998_500, 430_001_250];
+        let hall = Extent::from_sides([-790_002_000, 429_999_000, -789_998_500, 430_001_250]);
         let street = |id: i64, parts: Vec<Vec<[f64; 2]>>| {
             Record::Street(StreetRecord {
                 name: "Quay Street".into(),
@@ -3553,7 +3550,7 @@ mod tests {
                         .collect(),
                 ),
                 source: SourceProvenance::osm(ObjectType::Way, id),
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
             })
         };
         let records = [
@@ -3642,7 +3639,7 @@ mod tests {
             })
         };
         let door = vec![Entrance {
-            at: [-790_000_500, 430_000_000],
+            at_e7: [-790_000_500, 430_000_000],
             kind: "main".to_string(),
         }];
         let records = [
@@ -3691,7 +3688,7 @@ mod tests {
             })
         };
         let door = vec![Entrance {
-            at: [-789_996_000, 430_000_000],
+            at_e7: [-789_996_000, 430_000_000],
             kind: "main".to_string(),
         }];
         let records = [
@@ -3720,7 +3717,7 @@ mod tests {
     #[test]
     fn a_poi_and_an_address_round_trip_their_entrances() {
         let entrance = |lon: i32, lat: i32, kind: &str| Entrance {
-            at: [lon, lat],
+            at_e7: [lon, lat],
             kind: kind.to_string(),
         };
         let doors = vec![
@@ -3769,7 +3766,12 @@ mod tests {
                 PoiDetails {
                     contact: None,
                     opening_hours: Some("24/7".into()),
-                    extent: Some([-790_002_000, 429_999_000, -789_998_500, 430_001_250]),
+                    extent: Some(Extent::from_sides([
+                        -790_002_000,
+                        429_999_000,
+                        -789_998_500,
+                        430_001_250,
+                    ])),
                     access: vec![entrance(-790_002_000, 430_000_000, "staircase")],
                     cuisine: vec!["pizza".into(), "italian".into()],
                 }
@@ -4335,7 +4337,7 @@ mod tests {
                         .collect(),
                 ),
                 source: SourceProvenance::osm(ObjectType::Way, id),
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
             })
         };
         let long: Vec<[f64; 2]> = (0..500)

@@ -457,7 +457,7 @@ async fn answer(state: &AppState, plan: Plan) -> Result<Collection, crate::compa
     };
     match plan.lookup {
         Lookup::Geocode(args) => {
-            let found = super::forward_geocode(state, args, types)
+            let found = super::geocode_with_interpolation(state, args, types)
                 .await
                 .map_err(failed)?;
             translated(Collection::forward(&found, types, naming))
@@ -465,7 +465,7 @@ async fn answer(state: &AppState, plan: Plan) -> Result<Collection, crate::compa
         Lookup::Id { named, lang, text } => {
             let found = match native::lookup(state, &named, lang.as_deref()).await {
                 Ok(Some(collection)) => collection,
-                Ok(None) => super::forward_geocode(state, text, types)
+                Ok(None) => super::geocode_with_interpolation(state, text, types)
                     .await
                     .map_err(failed)?,
                 Err(problem) => return Err(failed(problem)),
@@ -478,13 +478,13 @@ async fn answer(state: &AppState, plan: Plan) -> Result<Collection, crate::compa
             limit,
         } => {
             let numbered_with_context = numbered_with_context(&geocode);
-            let found = super::forward_geocode(state, geocode, types)
+            let found = super::geocode_with_interpolation(state, geocode, types)
                 .await
                 .map_err(failed)?;
             if numbered_with_context || keeps_forward(&found) {
                 return translated(Collection::forward(&found, types, naming));
             }
-            let mut completed = super::complete(state, complete, types)
+            let mut completed = super::autocomplete_with_interpolation(state, complete, types)
                 .await
                 .map_err(failed)?;
             retain_completions(&mut completed, limit);

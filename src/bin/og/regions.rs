@@ -73,7 +73,7 @@ impl Region {
         self.kind == Kind::World
     }
 
-    pub(crate) fn state_url(&self) -> Option<String> {
+    pub(crate) fn geofabrik_state_url(&self) -> Option<String> {
         self.osm
             .url
             .strip_suffix("-latest.osm.pbf")

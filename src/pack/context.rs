@@ -99,6 +99,10 @@ pub struct RecordContext {
 }
 
 impl RecordContext {
+    pub fn holds_nothing_to_store(&self) -> bool {
+        self.admin_context.is_empty() && self.enclosing.is_empty() && self.zone.is_none()
+    }
+
     pub fn is_area_list(&self) -> bool {
         self.flags & CONTEXT_FLAG_OUTER_ONLY != 0
             || (self.admin_context.is_empty() && !self.enclosing.is_empty())
@@ -267,10 +271,7 @@ impl TupleWriter {
     }
 
     pub fn intern(&mut self, context: &RecordContext) -> Result<Option<ContextRef>> {
-        if context.admin_context.is_empty()
-            && context.enclosing.is_empty()
-            && context.zone.is_none()
-        {
+        if context.holds_nothing_to_store() {
             return Ok(None);
         }
         if context.zone == Some(u16::MAX) {
@@ -505,6 +506,28 @@ mod tests {
         assert_eq!(resolve(1), context(&town, Some(0)));
         assert_eq!(resolve(2), context(&town, Some(418)));
         assert_eq!(resolve(3), context(&nowhere, Some(7)));
+    }
+
+    #[test]
+    fn flags_alone_are_no_chain_and_an_area_list_alone_is_one() {
+        let flagged = RecordContext {
+            flags: CONTEXT_FLAG_AMBIGUOUS_ADMIN,
+            ..Default::default()
+        };
+        let areas = RecordContext {
+            enclosing: vec![5, 9],
+            ..Default::default()
+        };
+        let mut writer = TupleWriter::default();
+        assert_eq!(writer.intern(&flagged).expect("flags"), None);
+        assert_eq!(
+            writer.intern(&areas).expect("areas"),
+            Some(ContextRef {
+                tuple_id: 0,
+                ambiguous: false,
+            })
+        );
+        assert_eq!(writer.tuple_count(), 1);
     }
 
     #[test]

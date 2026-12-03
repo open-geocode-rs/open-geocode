@@ -3344,7 +3344,7 @@ impl TextSearcher {
             let mut idf = f64::INFINITY;
             for field in [field, self.fields.context_text] {
                 let found = self.doc_freq(&searcher, &Term::from_field_text(field, word))? as f64;
-                idf = idf.min((1.0 + (documents - found + 0.5) / (found + 0.5)).ln());
+                idf = idf.min(tantivy_bm25_idf(documents, found));
             }
             weights.insert(word.clone(), AREA_STANDS_IN_BOOST * idf as Score);
         }
@@ -3930,8 +3930,7 @@ impl TextSearcher {
         }
         let sought = number_runs(&number.text);
         let base = number.base.to_string();
-        let mut letters_end = base.as_bytes().to_vec();
-        letters_end.push(0xFF);
+        let letters_end = utf8_prefix_end(&base);
         let ranges = [
             (
                 format!("{base} ").into_bytes(),
@@ -3992,7 +3991,7 @@ impl TextSearcher {
                 self.fields.address_number,
                 &number.text,
             ))? as f32;
-            let idf = (1.0 + (documents - found + 0.5) / (found + 0.5)).ln();
+            let idf = tantivy_bm25_idf(documents, found);
             stated.push(Box::new(ConstScoreQuery::new(
                 Box::new(term(&number.flat_text(unit))),
                 NUMBER_BOOST * idf,
@@ -11227,6 +11226,36 @@ impl QueryPostcode {
     }
 }
 
+trait IdfFloat:
+    Copy
+    + From<f32>
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Div<Output = Self>
+{
+    fn ln(self) -> Self;
+}
+
+impl IdfFloat for f32 {
+    #[inline]
+    fn ln(self) -> Self {
+        f32::ln(self)
+    }
+}
+
+impl IdfFloat for f64 {
+    #[inline]
+    fn ln(self) -> Self {
+        f64::ln(self)
+    }
+}
+
+#[inline]
+fn tantivy_bm25_idf<F: IdfFloat>(documents: F, found: F) -> F {
+    let half = F::from(0.5);
+    (F::from(1.0) + (documents - found + half) / (found + half)).ln()
+}
+
 fn utf8_prefix_end(prefix: &str) -> Vec<u8> {
     let mut end = prefix.as_bytes().to_vec();
     end.push(u8::MAX);
@@ -14720,7 +14749,12 @@ mod tests {
             .expect("boundary");
         extents.push((
             boundary,
-            [-717_900_000, 415_000_000, -715_000_000, 416_000_000],
+            crate::record::Extent::from_sides([
+                -717_900_000,
+                415_000_000,
+                -715_000_000,
+                416_000_000,
+            ]),
         ));
 
         let station = |object_type, name: &str| {
@@ -14752,7 +14786,12 @@ mod tests {
             .expect("building");
         extents.push((
             building,
-            [-714_200_000, 418_100_000, -714_000_000, 418_300_000],
+            crate::record::Extent::from_sides([
+                -714_200_000,
+                418_100_000,
+                -714_000_000,
+                418_300_000,
+            ]),
         ));
         writer.set_extents(extents);
 
@@ -19413,7 +19452,7 @@ mod tests {
             .and_then(|value| value.parse::<i64>().ok())
             .unwrap_or(9);
         StreetRecord {
-            other_ways: Vec::new(),
+            other_ways: Default::default(),
             road_class: crate::record::RoadClass::Residential,
             alt_names: Vec::new(),
             locality: None,
@@ -19426,6 +19465,38 @@ mod tests {
                 object_id,
                 tags: Some(BTreeMap::new()),
             },
+        }
+    }
+
+    #[test]
+    fn tantivy_bm25_idf_is_tantivys_own_idf() {
+        for (found, documents) in [
+            (0_u64, 1_u64),
+            (1, 1),
+            (3, 10),
+            (7, 1_000),
+            (12_345, 9_000_000),
+        ] {
+            let explained = serde_json::to_value(
+                tantivy::query::Bm25Weight::for_one_term(found, documents, 1.0).explain(0, 1),
+            )
+            .expect("explanation");
+            let tantivys = explained["details"]
+                .as_array()
+                .expect("details")
+                .iter()
+                .find(|detail| {
+                    detail["description"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("idf"))
+                })
+                .and_then(|detail| detail["value"].as_f64())
+                .expect("idf") as f32;
+            assert_eq!(
+                tantivy_bm25_idf(documents as f32, found as f32).to_bits(),
+                tantivys.to_bits(),
+                "{found} of {documents}"
+            );
         }
     }
 

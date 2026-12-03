@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::correctness::{self, Score};
+use crate::correctness::{self, CORRECT_M, Score};
 use crate::engine::{Abort, Engine, Image, NotConfigurable};
+use crate::geo::LonLat;
 use crate::host::{self, BoxSize, Evicted, Noise, SutMemory, mib_label};
 use crate::log;
 use crate::oha::{Oha, OhaRun, Shape};
@@ -366,20 +367,26 @@ impl Ctx {
         })
     }
 
-    fn truths(&self, d: Direction) -> Vec<(f64, f64)> {
+    fn truths(&self, d: Direction) -> Vec<LonLat> {
         let n = self.profile.queries;
         match d {
             Direction::Forward => self
                 .forward
                 .iter()
                 .take(n)
-                .map(|q| (q.lon, q.lat))
+                .map(|q| LonLat {
+                    lon: q.lon,
+                    lat: q.lat,
+                })
                 .collect(),
             Direction::Reverse => self
                 .reverse
                 .iter()
                 .take(n)
-                .map(|q| (q.truth_lon, q.truth_lat))
+                .map(|q| LonLat {
+                    lon: q.truth_lon,
+                    lat: q.truth_lat,
+                })
                 .collect(),
         }
     }
@@ -588,11 +595,11 @@ pub fn session(
             let sc =
                 correctness::score(&ctx.http, &engine.spec.coords, list, &ctx.truths(d), &path)?;
             log(&format!(
-                "{name} {}: {:.1}% within 100 m, {:.1}% any result, {} failed",
+                "{name} {}: {:.1}% within {CORRECT_M} m, {:.1}% any result, {} failed",
                 d.name(),
-                sc.share_within_100m * 100.0,
+                sc.share_within_correct_m * 100.0,
                 sc.share_any_result * 100.0,
-                sc.failed
+                sc.transport_or_non_2xx
             ));
             scores.push(sc);
         }

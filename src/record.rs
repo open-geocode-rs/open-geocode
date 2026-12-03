@@ -55,7 +55,41 @@ pub struct StreetRecord {
     pub geometry: Geometry,
     pub representative_point: [f64; 2],
     pub source: SourceProvenance,
-    pub other_ways: Vec<i64>,
+    pub other_ways: SortedWayIds,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SortedWayIds(Vec<i64>);
+
+impl SortedWayIds {
+    pub fn new(mut ways: Vec<i64>) -> Self {
+        ways.sort_unstable();
+        ways.dedup();
+        Self(ways)
+    }
+
+    pub(crate) fn from_ascending(ways: Vec<i64>) -> Self {
+        debug_assert!(ways.is_sorted());
+        Self(ways)
+    }
+
+    pub fn into_vec(self) -> Vec<i64> {
+        self.0
+    }
+}
+
+impl From<Vec<i64>> for SortedWayIds {
+    fn from(ways: Vec<i64>) -> Self {
+        Self::new(ways)
+    }
+}
+
+impl std::ops::Deref for SortedWayIds {
+    type Target = [i64];
+
+    fn deref(&self) -> &[i64] {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,7 +248,7 @@ pub struct Brand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entrance {
-    pub at: [i32; 2],
+    pub at_e7: [i32; 2],
     pub kind: String,
 }
 
@@ -224,7 +258,7 @@ impl Entrance {
             .map(str::trim)
             .filter(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("no"))?;
         Some(Self {
-            at: [
+            at_e7: [
                 crate::records::quantize(lon).ok()?,
                 crate::records::quantize(lat).ok()?,
             ],
@@ -249,7 +283,7 @@ pub struct AccessPoint {
 
 impl From<&Entrance> for AccessPoint {
     fn from(entrance: &Entrance) -> Self {
-        let [lon, lat] = entrance.at.map(crate::records::dequantize);
+        let [lon, lat] = entrance.at_e7.map(crate::records::dequantize);
         Self {
             lon,
             lat,
@@ -258,7 +292,28 @@ impl From<&Entrance> for AccessPoint {
     }
 }
 
-pub type Extent = [i32; 4];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Extent {
+    pub west: i32,
+    pub south: i32,
+    pub east: i32,
+    pub north: i32,
+}
+
+impl Extent {
+    pub const fn from_sides([west, south, east, north]: [i32; 4]) -> Self {
+        Self {
+            west,
+            south,
+            east,
+            north,
+        }
+    }
+
+    pub const fn sides(self) -> [i32; 4] {
+        [self.west, self.south, self.east, self.north]
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PoiDetails {

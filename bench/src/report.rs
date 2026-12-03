@@ -217,7 +217,7 @@ fn summarize(run: &str, records: Vec<Record>) -> Summary {
                 p999_ms: sv(&|o| o.p999_ms),
                 max_ms: sv(&|o| o.max_ms),
                 service_errors: sv(&|o| Some((o.errors + o.non_2xx) as f64)),
-                share_within_100m: col(&|m| Some(m.correctness.get(d).share_within_100m)),
+                share_within_100m: col(&|m| Some(m.correctness.get(d).share_within_correct_m)),
                 share_any_result: col(&|m| Some(m.correctness.get(d).share_any_result)),
                 ceiling: ceiling_of(ceilings.iter().copied().filter(|c| {
                     c.engine == name

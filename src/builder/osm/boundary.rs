@@ -779,10 +779,7 @@ impl BoundarySet {
             .candidates
             .iter()
             .zip(boundary_record_ids)
-            .filter(|(candidate, _)| {
-                candidate.boundary.layer.record_layer() == Layer::Region
-                    && candidate.boundary.admin_level.is_some()
-            })
+            .filter(|(candidate, _)| pairs_by_tier_group(&candidate.boundary))
             .map(|(candidate, record_id)| {
                 (&candidate.boundary, candidate.boundary.area, *record_id)
             })
@@ -1875,7 +1872,7 @@ fn admin_boundary_parts(tags: &BTreeMap<String, String>) -> Option<AreaParts> {
         return None;
     }
     let admin_level = tags.cleaned("admin_level")?.parse::<u8>().ok()?;
-    let layer = admin_level_layer(admin_level)?;
+    let layer = provisional_admin_layer(admin_level)?;
     let name = tags.cleaned("name")?;
     let mut alt_names = alternate_names(tags, &name);
     let codes = [
@@ -1965,9 +1962,13 @@ fn country_name_from_code(code: &str) -> &str {
     }
 }
 
+fn pairs_by_tier_group(boundary: &BuiltBoundary) -> bool {
+    boundary.layer.record_layer() == Layer::Region && boundary.admin_level.is_some()
+}
+
 const RANKED_ADMIN_LEVELS: std::ops::RangeInclusive<u8> = COUNTRY_ADMIN_LEVEL..=11;
 
-fn admin_level_layer(admin_level: u8) -> Option<PlaceLayer> {
+fn provisional_admin_layer(admin_level: u8) -> Option<PlaceLayer> {
     if !RANKED_ADMIN_LEVELS.contains(&admin_level) {
         return None;
     }
@@ -2240,10 +2241,7 @@ fn country_of_each_boundary(
         .collect::<Vec<_>>();
 
     let distinct = if country_boundaries.is_empty() {
-        candidates
-            .iter()
-            .filter_map(|candidate| candidate.boundary.inferred_country_code.as_deref())
-            .collect::<BTreeSet<_>>()
+        countries_tagged_on_boundaries(candidates)
     } else {
         country_boundaries
             .iter()
@@ -2267,6 +2265,13 @@ fn country_of_each_boundary(
                 .find(|(country, _)| covers_point(shapes, country, point))
                 .map(|(_, code)| code.clone())
         })
+        .collect()
+}
+
+fn countries_tagged_on_boundaries(candidates: &[BoundaryCandidate]) -> BTreeSet<&str> {
+    candidates
+        .iter()
+        .filter_map(|candidate| candidate.boundary.inferred_country_code.as_deref())
         .collect()
 }
 
@@ -2306,17 +2311,21 @@ impl Countries {
 
 fn boundary_tiers(boundary: &BuiltBoundary) -> TierSet {
     let mut tiers = TierSet::of(boundary.layer);
-    let Some(conventional) = boundary.admin_level.and_then(conventional_admin_layer) else {
-        return tiers;
-    };
     if let Some(tagged) = boundary.place_layer
-        && tagged != PlaceLayer::Place
-        && tagged.record_layer() != conventional.record_layer()
-        && tagged.record_layer() != boundary.layer.record_layer()
+        && place_tag_disagrees_with_level(boundary, tagged)
     {
         tiers.insert(tagged);
     }
     tiers
+}
+
+fn place_tag_disagrees_with_level(boundary: &BuiltBoundary, tagged: PlaceLayer) -> bool {
+    let Some(conventional) = boundary.admin_level.and_then(conventional_admin_layer) else {
+        return false;
+    };
+    tagged != PlaceLayer::Place
+        && tagged.record_layer() != conventional.record_layer()
+        && tagged.record_layer() != boundary.layer.record_layer()
 }
 
 const COUNTRY_ADMIN_LEVEL: u8 = 2;
@@ -2952,7 +2961,7 @@ mod tests {
             assert_eq!(read.boundary.interior_point, interior_point);
             assert_eq!(
                 read.boundary.extent,
-                [-10_000_000, -10_000_000, 10_000_000, 10_000_000]
+                Extent::from_sides([-10_000_000, -10_000_000, 10_000_000, 10_000_000])
             );
         }
         let mut bytes = Vec::new();
@@ -3059,7 +3068,7 @@ mod tests {
             interior_point: None,
             shape: ShapeRef::default(),
             bounds: geometry.bounding_rect().expect("bounds"),
-            extent: [-10_000_000, -10_000_000, 10_000_000, 10_000_000],
+            extent: Extent::from_sides([-10_000_000, -10_000_000, 10_000_000, 10_000_000]),
             area: geometry.unsigned_area(),
             prominence: Default::default(),
             wikidata: None,
@@ -3358,7 +3367,7 @@ mod tests {
                 source_object_id: index as i64 + 1,
                 label: None,
                 boundary: BuiltBoundary {
-                    layer: admin_level_layer(level).expect("layer"),
+                    layer: provisional_admin_layer(level).expect("layer"),
                     admin_level: Some(level),
                     place_type: None,
                     name: format!("level {level}"),
@@ -3377,13 +3386,15 @@ mod tests {
                     interior_point: None,
                     shape,
                     bounds,
-                    extent: [
-                        bounds.min().x,
-                        bounds.min().y,
-                        bounds.max().x,
-                        bounds.max().y,
-                    ]
-                    .map(|side| (side * 1e7) as i32),
+                    extent: Extent::from_sides(
+                        [
+                            bounds.min().x,
+                            bounds.min().y,
+                            bounds.max().x,
+                            bounds.max().y,
+                        ]
+                        .map(|side| (side * 1e7) as i32),
+                    ),
                     area,
                     prominence: Default::default(),
                     wikidata: None,

@@ -244,7 +244,7 @@ impl App {
             let urls: Vec<String> = pack
                 .regions
                 .iter()
-                .filter_map(|region| region.state_url())
+                .filter_map(|region| region.geofabrik_state_url())
                 .collect();
             if urls.is_empty() {
                 continue;
@@ -578,7 +578,9 @@ impl App {
         let region = self.region;
         thread::spawn(move || {
             let remote = net::head(&region.osm.url);
-            let data_at = region.state_url().map(|url| net::state_timestamp(&url));
+            let data_at = region
+                .geofabrik_state_url()
+                .map(|url| net::state_timestamp(&url));
             let mut live = live.lock().expect("live lock");
             match remote {
                 Ok(remote) => live.remote = Some(remote),

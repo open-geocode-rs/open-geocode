@@ -392,35 +392,8 @@ impl Writer {
         })
     }
 
-    pub fn state(&mut self, scratch: &Arc<Scratch>) -> Result<WriterState> {
-        Ok(WriterState {
-            blocks: self.blocks.state(scratch)?,
-            lines: self.lines.state(scratch)?,
-            context: self.context.state(scratch)?,
-            block: self.block,
-            block_box: self.block_box,
-            record_count: self.record_count,
-            points: self.points,
-        })
-    }
-
-    pub fn files(&self) -> Vec<PathBuf> {
-        [&self.blocks, &self.lines, &self.context]
-            .into_iter()
-            .flat_map(TreeWriter::files)
-            .collect()
-    }
-
-    pub fn restore(scratch: &Arc<Scratch>, state: &WriterState) -> Result<Self> {
-        Ok(Self {
-            blocks: TreeWriter::restore(scratch, "blocks", &state.blocks)?,
-            lines: TreeWriter::restore(scratch, "lines", &state.lines)?,
-            context: TreeWriter::restore(scratch, "context", &state.context)?,
-            block: state.block,
-            block_box: state.block_box,
-            record_count: state.record_count,
-            points: state.points,
-        })
+    pub fn into_sealing(self) -> Sealing {
+        Sealing(self)
     }
 
     pub fn add(&mut self, record_id: RecordId, record: &Record) -> Result<()> {
@@ -462,14 +435,53 @@ impl Writer {
         }
         Ok(())
     }
+}
 
-    pub fn finish(mut self, pack: &mut container::Writer) -> Result<Commit> {
-        self.close_blocks_before(self.record_count.div_ceil(BLOCK_RECORDS))?;
+#[derive(Debug)]
+pub struct Sealing(Writer);
+
+impl Sealing {
+    pub fn state(&mut self, scratch: &Arc<Scratch>) -> Result<WriterState> {
+        let writer = &mut self.0;
+        Ok(WriterState {
+            blocks: writer.blocks.state(scratch)?,
+            lines: writer.lines.state(scratch)?,
+            context: writer.context.state(scratch)?,
+            block: writer.block,
+            block_box: writer.block_box,
+            record_count: writer.record_count,
+            points: writer.points,
+        })
+    }
+
+    pub fn files(&self) -> Vec<PathBuf> {
+        let writer = &self.0;
+        [&writer.blocks, &writer.lines, &writer.context]
+            .into_iter()
+            .flat_map(TreeWriter::files)
+            .collect()
+    }
+
+    pub fn restore(scratch: &Arc<Scratch>, state: &WriterState) -> Result<Self> {
+        Ok(Self(Writer {
+            blocks: TreeWriter::restore(scratch, "blocks", &state.blocks)?,
+            lines: TreeWriter::restore(scratch, "lines", &state.lines)?,
+            context: TreeWriter::restore(scratch, "context", &state.context)?,
+            block: state.block,
+            block_box: state.block_box,
+            record_count: state.record_count,
+            points: state.points,
+        }))
+    }
+
+    pub fn finish(self, pack: &mut container::Writer) -> Result<Commit> {
+        let Self(mut writer) = self;
+        writer.close_blocks_before(writer.record_count.div_ceil(BLOCK_RECORDS))?;
         Ok(Commit {
-            point_count: self.points,
-            block_count: self.blocks.finish(pack, BLOCKS)?,
-            line_count: self.lines.finish(pack, LINES)?,
-            context_point_count: self.context.finish(pack, CONTEXT)?,
+            point_count: writer.points,
+            block_count: writer.blocks.finish(pack, BLOCKS)?,
+            line_count: writer.lines.finish(pack, LINES)?,
+            context_point_count: writer.context.finish(pack, CONTEXT)?,
         })
     }
 }
@@ -1644,7 +1656,10 @@ mod tests {
         let path = root.join("pack.ogp");
         let mut pack = container::Writer::create(&path).expect("pack");
         writer.finish(&mut pack).expect("records finish");
-        let commit = spatial.finish(&mut pack).expect("spatial finish");
+        let commit = spatial
+            .into_sealing()
+            .finish(&mut pack)
+            .expect("spatial finish");
         pack.finish().expect("pack finish");
         let container = Container::open(&path).expect("open");
         let records = records::Reader::open(&container).expect("records reader");
@@ -1815,7 +1830,7 @@ mod tests {
     fn indexes_line_segments_with_fraction() {
         let street = |object_id: i64, lon: f64| {
             Record::Street(StreetRecord {
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
                 alt_names: Vec::new(),
                 locality: None,
@@ -1861,7 +1876,7 @@ mod tests {
     fn measures_a_street_of_several_ways_end_to_end() {
         let part = |lon: f64| vec![vec![lon, 43.0].into(), vec![lon, 43.001].into()];
         let street = Record::Street(StreetRecord {
-            other_ways: Vec::new(),
+            other_ways: Default::default(),
             road_class: crate::record::RoadClass::Residential,
             alt_names: Vec::new(),
             locality: None,

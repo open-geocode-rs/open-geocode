@@ -114,23 +114,13 @@ impl Week {
             .filter(|rule| !rule.is_empty())
         {
             let mut rules = Vec::<Rule>::new();
-            let mut listed = String::new();
-            for part in rule.split(',').map(str::trim) {
-                if !starts_with_time(part) && !part.contains(' ') {
-                    listed.push_str(part);
-                    listed.push(',');
-                    continue;
-                }
-                let part = std::mem::take(&mut listed) + part;
+            for part in split_rule_parts(rule)? {
                 match rules.last_mut() {
                     Some((_, spans)) if starts_with_time(&part) => {
                         spans.push(Span::parse(&part)?);
                     }
                     _ => rules.push(rule_of(&part)?),
                 }
-            }
-            if !listed.is_empty() {
-                return None;
             }
             for (at, (named, spans)) in rules.into_iter().enumerate() {
                 for day in named {
@@ -184,6 +174,20 @@ impl Week {
             .iter()
             .all(|spans| spans.as_slice() == [whole_day])
     }
+}
+
+fn split_rule_parts(rule: &str) -> Option<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut listed = String::new();
+    for part in rule.split(',').map(str::trim) {
+        if !starts_with_time(part) && !part.contains(' ') {
+            listed.push_str(part);
+            listed.push(',');
+            continue;
+        }
+        parts.push(std::mem::take(&mut listed) + part);
+    }
+    listed.is_empty().then_some(parts)
 }
 
 fn starts_with_time(text: &str) -> bool {

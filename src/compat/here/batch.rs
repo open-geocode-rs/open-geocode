@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     compat::{VendorError, retry_after},
     http::{
-        bounds::UPLOAD_STALL_SECONDS,
+        bounds::{MAX_BATCH_ID_CHARS, UPLOAD_STALL_SECONDS},
         jobs::{self, Endpoint, Status},
         problem::{ErrorCode, Problem},
     },
@@ -41,7 +41,8 @@ use super::{
 pub(super) const GEOCODE_HRN: &str = "hrn:here:service::olp-here:search-geocode-7";
 pub(super) const REVGEOCODE_HRN: &str = "hrn:here:service::olp-here:search-revgeocode-7";
 
-const MAX_REC_ID_CHARS: usize = 100;
+const CARRIED_PREFIX_ROOM: usize = 28;
+const REC_ID_ROOM_IN_ITEM_ID: usize = MAX_BATCH_ID_CHARS - CARRIED_PREFIX_ROOM;
 const MAX_LINE_CHARS: usize = 4096;
 const MAX_LINE_BYTES: u64 = MAX_LINE_CHARS as u64 * 4;
 const CHUNK_BYTES: usize = 64 << 10;
@@ -164,6 +165,24 @@ impl View {
     }
 }
 
+pub(super) mod code {
+    pub(in crate::compat::here) const BAD_REQUEST: &str = "E6004001";
+    pub(in crate::compat::here) const ARGUMENT_TOO_LONG: &str = "E6004002";
+    pub(in crate::compat::here) const INPUT_TOO_LARGE: &str = "E6004003";
+    pub(in crate::compat::here) const DELIMITER_UNSUPPORTED: &str = "E6004005";
+    pub(in crate::compat::here) const NOT_FOUND: &str = "E6004040";
+    pub(in crate::compat::here) const JOB_NOT_FOUND: &str = "E6004041";
+    pub(in crate::compat::here) const RESULTS_UNAVAILABLE: &str = "E6004042";
+    pub(in crate::compat::here) const SERVICE_NOT_FOUND: &str = "E6004043";
+    pub(in crate::compat::here) const ERRORS_UNAVAILABLE: &str = "E6004044";
+    pub(in crate::compat::here) const NOTIFICATION_NOT_FOUND: &str = "E6004044";
+    pub(in crate::compat::here) const UPLOAD_TIMED_OUT: &str = "E6004081";
+    pub(in crate::compat::here) const TOO_MANY_RECORDS: &str = "E6004131";
+    pub(in crate::compat::here) const TOO_MANY_REQUESTS: &str = "E6004291";
+    pub(in crate::compat::here) const INTERNAL: &str = "E6005000";
+    pub(in crate::compat::here) const NOTIFICATION_FAILED: &str = "E6005020";
+}
+
 #[derive(Debug)]
 pub(super) struct BatchError {
     status: StatusCode,
@@ -195,7 +214,7 @@ impl BatchError {
     pub(super) fn bad_request(title: impl Into<String>, cause: impl Into<String>) -> Self {
         Self::new(
             StatusCode::BAD_REQUEST,
-            "E6004001",
+            code::BAD_REQUEST,
             title,
             cause,
             "Correct the request and try again",
@@ -205,7 +224,7 @@ impl BatchError {
     fn job_not_found() -> Self {
         Self::new(
             StatusCode::NOT_FOUND,
-            "E6004041",
+            code::JOB_NOT_FOUND,
             "Job not found",
             "Job with the specified ID could not be found",
             "Verify the job ID and try again",
@@ -216,7 +235,7 @@ impl BatchError {
         let mut error = if problem.error_code() == ErrorCode::Busy {
             Self::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                "E6004291",
+                code::TOO_MANY_REQUESTS,
                 "Too many concurrent jobs running",
                 "You have exceeded the number of jobs you may run concurrently",
                 "Stop or wait for your existing jobs to complete and then try starting the job again",
@@ -227,9 +246,9 @@ impl BatchError {
             Self::new(
                 status,
                 if status.is_client_error() {
-                    "E6004001"
+                    code::BAD_REQUEST
                 } else {
-                    "E6005000"
+                    code::INTERNAL
                 },
                 status.canonical_reason().unwrap_or("Error"),
                 problem
@@ -269,7 +288,7 @@ fn param_error(error: &Gs7Error) -> BatchError {
 pub(super) async fn not_found(Rid(request_id): Rid, OriginalUri(uri): OriginalUri) -> Response {
     BatchError::new(
         StatusCode::NOT_FOUND,
-        "E6004040",
+        code::NOT_FOUND,
         "Not found",
         format!("No resource at {} for this method", uri.path()),
         "Check the URL and method",
@@ -378,7 +397,7 @@ impl Drop for Staging {
 fn upload_busy() -> BatchError {
     let mut error = BatchError::new(
         StatusCode::TOO_MANY_REQUESTS,
-        "E6004291",
+        code::TOO_MANY_REQUESTS,
         "Another batch upload is in progress",
         "This server stages one HERE batch upload at a time",
         "Wait for the current upload to finish and try again",
@@ -390,7 +409,7 @@ fn upload_busy() -> BatchError {
 fn store_full() -> BatchError {
     BatchError::new(
         StatusCode::TOO_MANY_REQUESTS,
-        "E6004291",
+        code::TOO_MANY_REQUESTS,
         "Batch upload storage is full",
         "The server cannot retain more HERE batch uploads",
         "Delete a batch job or wait for an existing job to expire",
@@ -638,7 +657,7 @@ impl Plan {
             _ => {
                 return Err(BatchError::new(
                     StatusCode::NOT_FOUND,
-                    "E6004043",
+                    code::SERVICE_NOT_FOUND,
                     "Service not found or is unsupported",
                     "The Service with the specified HRN could not be found or is not supported at this time",
                     "Check that the Service HRN was entered correctly",
@@ -652,7 +671,7 @@ impl Plan {
             {
                 return Err(BatchError::new(
                     StatusCode::BAD_REQUEST,
-                    "E6004002",
+                    code::ARGUMENT_TOO_LONG,
                     "Argument exceeds maximum length limit",
                     format!(
                         "The argument {name} exceeds the maximum supported character length ({MAX_DESCRIPTOR_CHARS} characters)"
@@ -731,14 +750,18 @@ fn notification_ids(value: Option<&str>) -> Result<Vec<String>, BatchError> {
     Ok(ids)
 }
 
+const DEFAULT_DELIMITER: char = '|';
+const OUTPUT_RESERVED: [char; 7] = [' ', '.', '"', '(', ')', '\n', '\r'];
+const INPUT_RESERVED: [char; 3] = ['"', '\n', '\r'];
+
 fn delimiter(value: Option<&str>, output: bool) -> Result<char, BatchError> {
     let Some(value) = value else {
-        return Ok('|');
+        return Ok(DEFAULT_DELIMITER);
     };
     let unsupported = || {
         BatchError::new(
             StatusCode::BAD_REQUEST,
-            "E6004005",
+            code::DELIMITER_UNSUPPORTED,
             "Delimiter character is unsupported",
             "The supplied character string is not supported as a delimiter for output/input",
             "Provide a single character delimiter that can be used to delimit output/input",
@@ -754,9 +777,9 @@ fn delimiter(value: Option<&str>, output: bool) -> Result<char, BatchError> {
         }
     };
     let reserved = if output {
-        &[' ', '.', '"', '(', ')', '\n', '\r'][..]
+        &OUTPUT_RESERVED[..]
     } else {
-        &['"', '\n', '\r'][..]
+        &INPUT_RESERVED[..]
     };
     if reserved.contains(&delimiter) {
         return Err(unsupported());
@@ -1161,9 +1184,9 @@ fn check_rec_id(rec_id: &str) -> Result<(), Invalid> {
             action: "Please correct the recId and resubmit in new job.",
         });
     }
-    if rec_id.len() > MAX_REC_ID_CHARS {
+    if rec_id.len() > REC_ID_ROOM_IN_ITEM_ID {
         return Err(Invalid {
-            cause: format!("The recId is longer than {MAX_REC_ID_CHARS} characters."),
+            cause: format!("The recId is longer than {REC_ID_ROOM_IN_ITEM_ID} characters."),
             action: "Please shorten the recId and resubmit in new job.",
         });
     }
@@ -1178,6 +1201,24 @@ struct Translated {
 }
 
 const BATCH_DEFAULT_LIMIT: usize = 1;
+
+const BARE_CIRCLE_SEPARATORS: [char; 7] = ['/', ';', ',', ' ', ':', '|', '='];
+
+fn bare_circle(value: &str) -> String {
+    let numbers = value
+        .split(BARE_CIRCLE_SEPARATORS)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>();
+    match numbers[..] {
+        [lat, lng, radius]
+            if !value.starts_with("circle")
+                && [lat, lng, radius].iter().all(|n| n.parse::<f64>().is_ok()) =>
+        {
+            format!("circle:{lat},{lng};r={radius}")
+        }
+        _ => value.to_string(),
+    }
+}
 
 fn translate(service: Service, record: &Record) -> Result<Translated, Gs7Error> {
     let limit = match record.get("limit") {
@@ -1260,21 +1301,7 @@ fn translate(service: Service, record: &Record) -> Result<Translated, Gs7Error> 
             })
         }
         Service::Revgeocode => {
-            let area = record.get("in").map(|value| {
-                let numbers = value
-                    .split(['/', ';', ',', ' ', ':', '|', '='])
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>();
-                match numbers[..] {
-                    [lat, lng, radius]
-                        if !value.starts_with("circle")
-                            && [lat, lng, radius].iter().all(|n| n.parse::<f64>().is_ok()) =>
-                    {
-                        format!("circle:{lat},{lng};r={radius}")
-                    }
-                    _ => value.to_string(),
-                }
-            });
+            let area = record.get("in").map(bare_circle);
             let (center, radius_m) = match (record.get("at"), area.as_deref()) {
                 (Some(at), None) => (LatLng::parse("at", at)?, None),
                 (None, Some(value)) => match Area::parse(value)? {
@@ -1375,7 +1402,7 @@ async fn forward(
 fn too_large(max_bytes: u64) -> BatchError {
     BatchError::new(
         StatusCode::BAD_REQUEST,
-        "E6004003",
+        code::INPUT_TOO_LARGE,
         "Input exceeds maximum size limit",
         format!("The input exceeds the maximum allowed size of {max_bytes} bytes"),
         "Trim the input or split the job into smaller jobs",
@@ -1554,7 +1581,7 @@ fn upload_refused(refusal: Refusal, max_bytes: u64) -> BatchError {
         Refusal::TooLarge => too_large(max_bytes),
         Refusal::TooManyRecords(max) => BatchError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "E6004131",
+            code::TOO_MANY_RECORDS,
             "Input exceeds maximum record count limit.",
             format!("The input holds more than {max} records"),
             "Split the job into smaller jobs",
@@ -1563,7 +1590,7 @@ fn upload_refused(refusal: Refusal, max_bytes: u64) -> BatchError {
             io::ErrorKind::StorageFull => store_full(),
             io::ErrorKind::TimedOut => BatchError::new(
                 StatusCode::REQUEST_TIMEOUT,
-                "E6004081",
+                code::UPLOAD_TIMED_OUT,
                 "Upload timed out",
                 error.to_string(),
                 "Send the upload again",
@@ -2488,7 +2515,7 @@ pub(super) async fn results(
     if !view.results_ready() {
         return BatchError::new(
             StatusCode::NOT_FOUND,
-            "E6004042",
+            code::RESULTS_UNAVAILABLE,
             "Results unavailable",
             if view.status == "failure" {
                 "Results for a failed Job is not retrievable."
@@ -2520,7 +2547,7 @@ pub(super) async fn errors(
     if !view.errors_ready() {
         return BatchError::new(
             StatusCode::NOT_FOUND,
-            "E6004044",
+            code::ERRORS_UNAVAILABLE,
             "Errors for job is unavailable.",
             "The errors of the job are unavailable at this time",
             "Check that the job has ended and try again",

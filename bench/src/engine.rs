@@ -14,7 +14,7 @@ use crate::host::{self, BoxSize};
 pub const NAMES: [&str; 3] = ["og", "photon", "pelias"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Spec {
+pub struct EngineToml {
     pub name: String,
     pub port: u16,
     pub forward: String,
@@ -26,10 +26,10 @@ pub struct Spec {
 }
 
 pub struct Engine {
-    pub spec: Spec,
+    pub spec: EngineToml,
     pub dir: PathBuf,
     pub toml: String,
-    baseline: Mutex<Option<BTreeSet<u16>>>,
+    ports_before_up: Mutex<Option<BTreeSet<u16>>>,
 }
 
 const PORT_WAIT: Duration = Duration::from_secs(60);
@@ -43,6 +43,24 @@ fn wait_until(limit: Duration, mut ok: impl FnMut() -> bool) -> Result<()> {
         sleep(Duration::from_millis(200));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeExit {
+    Sized,
+    NotConfigurable,
+    UsageError,
+}
+
+impl SizeExit {
+    fn from_code(code: Option<i32>) -> Option<SizeExit> {
+        match code {
+            Some(0) => Some(SizeExit::Sized),
+            Some(1) => Some(SizeExit::NotConfigurable),
+            Some(2) => Some(SizeExit::UsageError),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -80,7 +98,7 @@ impl Engine {
         let path = dir.join("engine.toml");
         let toml = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        let spec: Spec =
+        let spec: EngineToml =
             toml::from_str(&toml).with_context(|| format!("parsing {}", path.display()))?;
         ensure!(
             spec.name == name,
@@ -100,7 +118,7 @@ impl Engine {
             spec,
             dir,
             toml,
-            baseline: Mutex::new(None),
+            ports_before_up: Mutex::new(None),
         })
     }
 
@@ -136,11 +154,11 @@ impl Engine {
             b.mem_mib,
             String::from_utf8_lossy(&out.stderr).trim()
         );
-        match out.status.code() {
-            Some(0) => Ok(()),
-            Some(1) => Err(NotConfigurable(what).into()),
-            Some(2) => Err(Abort(format!("usage error from {what}")).into()),
-            _ => bail!("{what} ({})", out.status),
+        match SizeExit::from_code(out.status.code()) {
+            Some(SizeExit::Sized) => Ok(()),
+            Some(SizeExit::NotConfigurable) => Err(NotConfigurable(what).into()),
+            Some(SizeExit::UsageError) => Err(Abort(format!("usage error from {what}")).into()),
+            None => bail!("{what} ({})", out.status),
         }
     }
 
@@ -154,7 +172,10 @@ impl Engine {
                 self.spec.port, self.spec.name
             )
         })?;
-        *self.baseline.lock().unwrap_or_else(|e| e.into_inner()) = Some(host::listening_ports());
+        *self
+            .ports_before_up
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(host::listening_ports());
         host::register_engine(&self.dir);
         compose(&self.dir, &["up", "-d", "--quiet-pull"])
     }
@@ -162,12 +183,12 @@ impl Engine {
     pub fn down(&self) -> Result<()> {
         compose_down(&self.dir)?;
         host::unregister_engine(&self.dir);
-        let baseline = self
-            .baseline
+        let ports_before_up = self
+            .ports_before_up
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some(before) = baseline {
+        if let Some(before) = ports_before_up {
             wait_until(PORT_WAIT, || self.containers().is_ok_and(|c| c.is_empty())).with_context(
                 || {
                     format!(
@@ -402,8 +423,44 @@ mod tests {
             spec: toml::from_str(toml).unwrap(),
             dir: PathBuf::new(),
             toml: toml.into(),
-            baseline: Mutex::new(None),
+            ports_before_up: Mutex::new(None),
         }
+    }
+
+    fn size_with_exit(code: i32) -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("bench-size-{}-{code}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("size.sh"), format!("echo why >&2\nexit {code}\n")).unwrap();
+        let mut e = og();
+        e.dir = dir.clone();
+        let r = e.size(BoxSize::BIG);
+        std::fs::remove_dir_all(&dir).unwrap();
+        r
+    }
+
+    #[test]
+    fn size_sh_exit_0_means_sized() {
+        size_with_exit(0).unwrap();
+    }
+
+    #[test]
+    fn size_sh_exit_1_means_not_configurable_for_the_box() {
+        let e = size_with_exit(1).unwrap_err();
+        assert!(e.is::<NotConfigurable>(), "{e:#}");
+        assert_eq!(e.to_string(), "not configurable: og/size.sh 16 65536: why");
+    }
+
+    #[test]
+    fn size_sh_exit_2_is_a_usage_error_that_aborts_the_run() {
+        let e = size_with_exit(2).unwrap_err();
+        assert!(e.is::<Abort>(), "{e:#}");
+        assert_eq!(e.to_string(), "usage error from og/size.sh 16 65536: why");
+    }
+
+    #[test]
+    fn size_sh_any_other_exit_is_a_plain_error() {
+        let e = size_with_exit(3).unwrap_err();
+        assert!(!e.is::<NotConfigurable>() && !e.is::<Abort>(), "{e:#}");
     }
 
     #[test]

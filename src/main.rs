@@ -606,11 +606,10 @@ async fn main() -> Result<()> {
                 },
                 ..BuildOsmOptions::default()
             };
-            let plan = plan_osm_build(&options)?;
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(plan.threads)
-                .build_global()
+            let staffed = plan_osm_build(&options)?
+                .staff_global_pool()
                 .context("failed to start the build's worker threads")?;
+            let plan = staffed.plan();
             let found = &plan.resources;
             eprintln!(
                 "{} MiB memory budget ({}) and {} MiB beside it, {} threads; {} usable CPUs ({}), {} MiB memory available ({})",
@@ -627,7 +626,7 @@ async fn main() -> Result<()> {
                 found.available_memory_bytes >> 20,
                 found.memory_limit,
             );
-            let report = build_planned_osm_pack(&options, plan)?;
+            let report = build_planned_osm_pack(&options, staffed)?;
             eprint!("{}", report.stage_table());
             write_json(&serde_json::json!({
                 "records": report.output.record_count,

@@ -22,6 +22,7 @@ mod variant;
 use variant::{Rng, abbreviation, typo};
 
 const ANSWERS_PER_QUERY: usize = 3;
+const NO_COUNTRY: &str = "--";
 const BUSINESS_NAMES: usize = 64;
 const DRAWS_PER_NAME: usize = 64;
 const MAX_UNIT: usize = 30;
@@ -200,7 +201,7 @@ pub fn run(options: &Options) -> Result<Report> {
         let country = example
             .features
             .country
-            .map_or_else(|| "--".to_string(), |country| country.to_string());
+            .map_or_else(|| NO_COUNTRY.to_string(), |country| country.to_string());
         let report = countries.entry(country).or_default();
         report.examples += 1;
         report.correct += usize::from(example.correct);

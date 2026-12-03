@@ -84,7 +84,6 @@ const REQUEST_ID_HEADER: &str = "X-Request-Id";
         Brand,
         Contact,
         AccessPoint,
-        Layer,
         Problem,
         GeocodeItem,
         PlacesItem,

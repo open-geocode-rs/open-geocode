@@ -2081,7 +2081,12 @@ pub(crate) mod router_tests {
         write_reverse_streets(&mut writer);
         writer.set_extents(vec![(
             town,
-            [-796_000_000, 454_000_000, -794_000_000, 456_000_000],
+            crate::record::Extent::from_sides([
+                -796_000_000,
+                454_000_000,
+                -794_000_000,
+                456_000_000,
+            ]),
         )]);
         writer.set_timezones(
             vec![
@@ -2809,7 +2814,7 @@ pub(crate) mod router_tests {
                 },
             ),
             StreetRecord {
-                other_ways: Vec::new(),
+                other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
                 alt_names: Vec::new(),
                 locality: None,
@@ -2831,7 +2836,12 @@ pub(crate) mod router_tests {
                 "Foundry Hall",
                 -79.0,
                 PoiDetails {
-                    extent: Some([-790_002_000, 449_999_000, -789_998_500, 450_001_250]),
+                    extent: Some(crate::record::Extent::from_sides([
+                        -790_002_000,
+                        449_999_000,
+                        -789_998_500,
+                        450_001_250,
+                    ])),
                     ..PoiDetails::default()
                 }
                 .kept(),
@@ -3482,7 +3492,7 @@ pub(crate) mod router_tests {
     fn write_entered(writer: &mut Writer) {
         use crate::record::{Entrance, PoiDetails, PoiRecord, Record};
         let entrance = |lon: i32, lat: i32, kind: &str| Entrance {
-            at: [lon, lat],
+            at_e7: [lon, lat],
             kind: kind.to_string(),
         };
         let house = |id: i64, street: &str, lon: f64, access| -> Record {
@@ -4498,7 +4508,7 @@ pub(crate) mod router_tests {
 
     fn write_reverse_streets(writer: &mut Writer) {
         let street = |id, name: &str, coordinates: Vec<[f64; 2]>| crate::record::StreetRecord {
-            other_ways: Vec::new(),
+            other_ways: Default::default(),
             road_class: crate::record::RoadClass::Residential,
             alt_names: Vec::new(),
             locality: None,
