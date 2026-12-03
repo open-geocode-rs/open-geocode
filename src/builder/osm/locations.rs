@@ -19,11 +19,14 @@ use crate::{
     error::{Error, Result},
     extsort::{Owner, RunState, Scratch, ScratchFile, Spill, Spool, SpoolFile},
     memory::{Budget, Reservation},
-    util::codec::{Delta, get_delta, get_u64, put_delta, put_u64},
+    util::codec::{
+        Delta, get_delta, get_i64, get_string, get_u64, put_delta, put_i64, put_str, put_u64,
+    },
 };
 
 use super::{
     address::{collect_addr_tags_from_map, collect_clean_tags},
+    checkpoint::{get_tags, put_tags, tags_bytes},
     pbf::for_each_block,
 };
 
@@ -537,32 +540,16 @@ pub(crate) struct Tagged(i64, BTreeMap<String, String>);
 
 impl Spill for Tagged {
     fn encode(&self, out: &mut Vec<u8>) {
-        crate::util::codec::put_i64(out, self.0);
-        put_u64(out, self.1.len() as u64);
-        for (key, value) in &self.1 {
-            crate::util::codec::put_str(out, key);
-            crate::util::codec::put_str(out, value);
-        }
+        put_i64(out, self.0);
+        put_tags(out, &self.1);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        let id = crate::util::codec::get_i64(input)?;
-        let count = get_u64(input)?;
-        let mut tags = BTreeMap::new();
-        for _ in 0..count {
-            let key = crate::util::codec::get_string(input)?;
-            tags.insert(key, crate::util::codec::get_string(input)?);
-        }
-        Ok(Self(id, tags))
+        Ok(Self(get_i64(input)?, get_tags(input)?))
     }
 
     fn resident_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self
-                .1
-                .iter()
-                .map(|(key, value)| key.len() + value.len() + 48)
-                .sum::<usize>()
+        std::mem::size_of::<Self>() + tags_bytes(&self.1)
     }
 }
 
@@ -571,15 +558,12 @@ pub(crate) struct EntranceNode(i64, String);
 
 impl Spill for EntranceNode {
     fn encode(&self, out: &mut Vec<u8>) {
-        crate::util::codec::put_i64(out, self.0);
-        crate::util::codec::put_str(out, &self.1);
+        put_i64(out, self.0);
+        put_str(out, &self.1);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        Ok(Self(
-            crate::util::codec::get_i64(input)?,
-            crate::util::codec::get_string(input)?,
-        ))
+        Ok(Self(get_i64(input)?, get_string(input)?))
     }
 
     fn resident_bytes(&self) -> usize {

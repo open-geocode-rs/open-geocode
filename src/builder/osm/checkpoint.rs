@@ -363,7 +363,7 @@ impl Spill for GeometryItem {
     }
 }
 
-fn tags_bytes(tags: &BTreeMap<String, String>) -> usize {
+pub(super) fn tags_bytes(tags: &BTreeMap<String, String>) -> usize {
     tags.iter()
         .map(|(key, value)| key.len() + value.len() + 48)
         .sum()
