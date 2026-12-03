@@ -29,7 +29,7 @@ pub struct Engine {
     pub spec: EngineToml,
     pub dir: PathBuf,
     pub toml: String,
-    baseline: Mutex<Option<BTreeSet<u16>>>,
+    ports_before_up: Mutex<Option<BTreeSet<u16>>>,
 }
 
 const PORT_WAIT: Duration = Duration::from_secs(60);
@@ -100,7 +100,7 @@ impl Engine {
             spec,
             dir,
             toml,
-            baseline: Mutex::new(None),
+            ports_before_up: Mutex::new(None),
         })
     }
 
@@ -154,7 +154,10 @@ impl Engine {
                 self.spec.port, self.spec.name
             )
         })?;
-        *self.baseline.lock().unwrap_or_else(|e| e.into_inner()) = Some(host::listening_ports());
+        *self
+            .ports_before_up
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(host::listening_ports());
         host::register_engine(&self.dir);
         compose(&self.dir, &["up", "-d", "--quiet-pull"])
     }
@@ -162,12 +165,12 @@ impl Engine {
     pub fn down(&self) -> Result<()> {
         compose_down(&self.dir)?;
         host::unregister_engine(&self.dir);
-        let baseline = self
-            .baseline
+        let ports_before_up = self
+            .ports_before_up
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some(before) = baseline {
+        if let Some(before) = ports_before_up {
             wait_until(PORT_WAIT, || self.containers().is_ok_and(|c| c.is_empty())).with_context(
                 || {
                     format!(
@@ -402,7 +405,7 @@ mod tests {
             spec: toml::from_str(toml).unwrap(),
             dir: PathBuf::new(),
             toml: toml.into(),
-            baseline: Mutex::new(None),
+            ports_before_up: Mutex::new(None),
         }
     }
 
