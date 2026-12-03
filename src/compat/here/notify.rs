@@ -24,6 +24,7 @@ use super::{
 pub(super) const MAX_PER_JOB: usize = 5;
 const PREFIX: &str = "NOTIFICATION-";
 const WEB_HOOK: &str = "webHook";
+const WEB_HOOK_ALIAS: &str = "WEB_HOOK";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -188,7 +189,7 @@ fn read(body: &[u8]) -> Result<String, BatchError> {
         )
     })?;
     match given.kind.as_deref() {
-        None | Some(WEB_HOOK | "WEB_HOOK") => {}
+        None | Some(WEB_HOOK | WEB_HOOK_ALIAS) => {}
         Some(other) => {
             return Err(BatchError::bad_request(
                 "Illegal input for field 'type'",
