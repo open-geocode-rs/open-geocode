@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::probe;
-use crate::geo::haversine_m;
+use crate::geo::{LonLat, haversine_m};
 
 pub const CORRECT_M: f64 = 100.0;
 
@@ -35,7 +35,7 @@ pub fn score(
     http: &ureq::Agent,
     pointer: &str,
     urls: &[String],
-    truths: &[(f64, f64)],
+    truths: &[LonLat],
     out: &Path,
 ) -> Result<Score> {
     let mut w = BufWriter::new(File::create(out)?);
@@ -44,7 +44,7 @@ pub fn score(
         ..Score::default()
     };
     let mut dists = Vec::with_capacity(urls.len());
-    for (i, (url, &(tlon, tlat))) in urls.iter().zip(truths).enumerate() {
+    for (i, (url, truth)) in urls.iter().zip(truths).enumerate() {
         let (status, coords) = match probe(http, url, pointer) {
             Ok((st, c)) => (Some(st), c),
             Err(_) => (None, None),
@@ -52,7 +52,7 @@ pub fn score(
         if !status.is_some_and(|s| (200..300).contains(&s)) {
             s.transport_or_non_2xx += 1;
         }
-        let dist = coords.map(|(lon, lat)| haversine_m(lon, lat, tlon, tlat));
+        let dist = coords.map(|(lon, lat)| haversine_m(lon, lat, truth.lon, truth.lat));
         if let Some(d) = dist {
             s.any_result += 1;
             if d <= CORRECT_M {

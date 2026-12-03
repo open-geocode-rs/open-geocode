@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::correctness::{self, CORRECT_M, Score};
 use crate::engine::{Abort, Engine, Image, NotConfigurable};
+use crate::geo::LonLat;
 use crate::host::{self, BoxSize, Evicted, Noise, SutMemory, mib_label};
 use crate::log;
 use crate::oha::{Oha, OhaRun, Shape};
@@ -366,20 +367,26 @@ impl Ctx {
         })
     }
 
-    fn truths(&self, d: Direction) -> Vec<(f64, f64)> {
+    fn truths(&self, d: Direction) -> Vec<LonLat> {
         let n = self.profile.queries;
         match d {
             Direction::Forward => self
                 .forward
                 .iter()
                 .take(n)
-                .map(|q| (q.lon, q.lat))
+                .map(|q| LonLat {
+                    lon: q.lon,
+                    lat: q.lat,
+                })
                 .collect(),
             Direction::Reverse => self
                 .reverse
                 .iter()
                 .take(n)
-                .map(|q| (q.truth_lon, q.truth_lat))
+                .map(|q| LonLat {
+                    lon: q.truth_lon,
+                    lat: q.truth_lat,
+                })
                 .collect(),
         }
     }
