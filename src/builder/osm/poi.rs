@@ -844,7 +844,7 @@ mod tests {
 
     fn outlined(mut place: Place, half: f64) -> Place {
         let [lon, lat] = point_of(&place.record).expect("a point");
-        let (dx, dy) = (half / 66_660.0, half / 111_320.0);
+        let (dx, dy) = (half / 66_660.0, half / crate::util::geo::METRES_PER_DEGREE);
         let ring = vec![
             (lon - dx, lat - dy),
             (lon + dx, lat - dy),
