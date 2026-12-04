@@ -862,11 +862,7 @@ impl AddressRecord {
     }
 
     pub fn id(&self) -> String {
-        labels::record_id(
-            &self.source.dataset,
-            self.source.object_type,
-            self.source.object_id,
-        )
+        self.source.record_id()
     }
 
     pub fn name(&self) -> String {
@@ -937,11 +933,7 @@ impl Serialize for InterpolationRecord {
 
 impl StreetRecord {
     pub fn id(&self) -> String {
-        labels::record_id(
-            &self.source.dataset,
-            self.source.object_type,
-            self.source.object_id,
-        )
+        self.source.record_id()
     }
 
     pub fn label(&self) -> String {
@@ -1067,11 +1059,7 @@ impl PoiRecord {
         if let Some(gers) = self.source.gers() {
             return format!("overture:places:{gers}");
         }
-        labels::record_id(
-            &self.source.dataset,
-            self.source.object_type,
-            self.source.object_id,
-        )
+        self.source.record_id()
     }
 
     pub fn label(&self) -> String {
@@ -1206,6 +1194,10 @@ pub struct DatasetMeta {
 }
 
 impl SourceProvenance {
+    fn record_id(&self) -> String {
+        labels::record_id(&self.dataset, self.object_type, self.object_id)
+    }
+
     pub(crate) fn gers(&self) -> Option<&str> {
         if self.object_type != ObjectType::Row {
             return None;
