@@ -463,7 +463,7 @@ impl Drop for Session<'_> {
     }
 }
 
-const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+pub(crate) const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 fn warm_limit(queries: usize) -> Duration {
     Duration::from_secs_f64(3.0 * queries as f64 / JOB_RPS)

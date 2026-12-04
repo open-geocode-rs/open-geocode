@@ -285,6 +285,11 @@ pub fn log(msg: &str) {
     }
 }
 
+pub fn write_pretty_json(path: impl AsRef<Path>, value: &impl serde::Serialize) -> Result<()> {
+    std::fs::write(path, serde_json::to_string_pretty(value)? + "\n")?;
+    Ok(())
+}
+
 pub fn utc_stamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
