@@ -322,11 +322,11 @@ impl Dictionaries {
         }
         Self {
             maps,
-            areas: empty_values(),
+            areas: empty_map(),
             area_ids: Bytes::empty(),
             nesting: Nesting::empty(),
             region_groups: Bytes::empty(),
-            regions: empty_values(),
+            regions: empty_map(),
             region_ids: Bytes::empty(),
             countries,
         }
@@ -562,11 +562,6 @@ fn listed(map: &Map<Bytes>, ids: &Bytes, key: &str) -> Vec<u32> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn empty_values() -> Map<Bytes> {
-    let bytes = MapBuilder::memory().into_inner().expect("empty FST");
-    Map::new(Bytes::new(bytes)).expect("valid empty FST")
 }
 
 fn area_sections(lists: BTreeMap<String, Vec<u32>>) -> (Vec<u8>, Vec<u8>) {
