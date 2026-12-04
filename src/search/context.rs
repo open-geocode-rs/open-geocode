@@ -332,6 +332,8 @@ mod tests {
         schema::{Field, IndexRecordOption, STRING, Schema, TextFieldIndexing, TextOptions},
     };
 
+    use std::sync::LazyLock;
+
     use super::*;
     use crate::{container::Bytes, context_postings};
 
@@ -342,7 +344,7 @@ mod tests {
         postings: Arc<ContextPostings>,
     }
 
-    fn fixture() -> Fixture {
+    static FIXTURE: LazyLock<Fixture> = LazyLock::new(|| {
         let mut builder = Schema::builder();
         let area = builder.add_text_field(
             "area",
@@ -389,7 +391,7 @@ mod tests {
             layer,
             postings: Arc::new(postings),
         }
-    }
+    });
 
     impl Fixture {
         fn term(&self, word: &str) -> Term {
@@ -432,7 +434,7 @@ mod tests {
 
     #[test]
     fn term_scores_equal_tantivy_bm25() {
-        let fixture = fixture();
+        let fixture = &*FIXTURE;
         for word in ["denmark", "aarhus", "odense", "jylland", "skagen", "absent"] {
             for option in [IndexRecordOption::Basic, IndexRecordOption::WithFreqs] {
                 fixture.same(fixture.both(word, option));
@@ -442,7 +444,7 @@ mod tests {
 
     #[test]
     fn combined_queries_score_and_order_as_tantivy() {
-        let fixture = fixture();
+        let fixture = &*FIXTURE;
         let layer = |value: &str| -> Box<dyn Query> {
             Box::new(TermQuery::new(
                 Term::from_field_text(fixture.layer, value),
@@ -483,7 +485,7 @@ mod tests {
 
     #[test]
     fn prefixes_match_a_single_word_phrase_prefix() {
-        let fixture = fixture();
+        let fixture = &*FIXTURE;
         for (prefix, expansions) in [
             ("a", 50),
             ("a", 2),
