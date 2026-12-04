@@ -14231,19 +14231,13 @@ mod tests {
                 suggestion("osm:node:4", "poi", "Queen Bakery"),
             ]
         };
-        let ids = |hits: Vec<TextSearchHit>| {
-            hits.into_iter()
-                .map(|hit| hit.record.id)
-                .collect::<Vec<_>>()
-        };
-
         assert_eq!(
-            ids(mix_suggestions("queen", addresses(), places(), 0)),
+            hit_ids(&mix_suggestions("queen", addresses(), places(), 0)),
             ["osm:node:4", "osm:node:1", "osm:way:2", "osm:node:3"],
             "a place named as typed first, then the addresses"
         );
         assert_eq!(
-            ids(mix_suggestions("10 queen", addresses(), places(), 0)),
+            hit_ids(&mix_suggestions("10 queen", addresses(), places(), 0)),
             ["osm:node:1", "osm:way:2", "osm:node:3", "osm:node:4"],
             "a house number asks for an address"
         );
@@ -14265,17 +14259,13 @@ mod tests {
             hit("osm:node:3", "poi", "Samos Restaurant", 2),
             hit("osm:node:4", "poi", "Far Restaurant", 9),
         ];
-        let ids = mix("rest", addresses.clone(), places.clone(), 0, true, false)
-            .into_iter()
-            .map(|hit| hit.record.id)
-            .collect::<Vec<_>>();
-        assert_eq!(ids, ["osm:node:2", "osm:node:3", "osm:way:1", "osm:node:4"]);
-        let unfocused = mix("rest", addresses, places, 0, false, false)
-            .into_iter()
-            .map(|hit| hit.record.id)
-            .collect::<Vec<_>>();
+        let focused = mix("rest", addresses.clone(), places.clone(), 0, true, false);
         assert_eq!(
-            unfocused,
+            hit_ids(&focused),
+            ["osm:node:2", "osm:node:3", "osm:way:1", "osm:node:4"]
+        );
+        assert_eq!(
+            hit_ids(&mix("rest", addresses, places, 0, false, false)),
             ["osm:node:2", "osm:way:1", "osm:node:3", "osm:node:4"]
         );
     }
