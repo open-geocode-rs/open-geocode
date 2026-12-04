@@ -718,6 +718,22 @@ impl Context {
         .into_iter()
         .flatten()
     }
+
+    fn areas_mut(&mut self) -> impl Iterator<Item = &mut ContextArea> {
+        [
+            &mut self.neighbourhood,
+            &mut self.sublocality,
+            &mut self.locality,
+            &mut self.subdistrict,
+            &mut self.district,
+            &mut self.subregion,
+            &mut self.region,
+            &mut self.country,
+            &mut self.place,
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
@@ -1046,20 +1062,7 @@ fn localize_common(
         }
     }
     let context = &mut common.context;
-    for area in [
-        &mut context.neighbourhood,
-        &mut context.sublocality,
-        &mut context.locality,
-        &mut context.subdistrict,
-        &mut context.district,
-        &mut context.subregion,
-        &mut context.region,
-        &mut context.country,
-        &mut context.place,
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for area in context.areas_mut() {
         localize_names(
             pack,
             area.record_id,
@@ -1083,20 +1086,9 @@ fn localize_common(
     let renamed = std::iter::once((common.local_name.as_deref(), common.name.as_str()))
         .filter(|_| !keep_name)
         .chain(
-            [
-                &context.neighbourhood,
-                &context.sublocality,
-                &context.locality,
-                &context.subdistrict,
-                &context.district,
-                &context.subregion,
-                &context.region,
-                &context.country,
-                &context.place,
-            ]
-            .into_iter()
-            .flatten()
-            .map(|area| (area.local_name.as_deref(), area.name.as_str())),
+            context
+                .areas()
+                .map(|area| (area.local_name.as_deref(), area.name.as_str())),
         )
         .filter_map(|(local, named)| Some((local?.to_string(), named.to_string())))
         .collect::<Vec<_>>();
