@@ -45,7 +45,6 @@ const CARRIED_PREFIX_ROOM: usize = 28;
 const REC_ID_ROOM_IN_ITEM_ID: usize = MAX_BATCH_ID_CHARS - CARRIED_PREFIX_ROOM;
 const MAX_LINE_CHARS: usize = 4096;
 const MAX_LINE_BYTES: u64 = MAX_LINE_CHARS as u64 * 4;
-const CHUNK_BYTES: usize = 64 << 10;
 const UPLOAD_DEADLINE: Duration = Duration::from_secs(15 * 60);
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1618,11 +1617,9 @@ async fn launch(
             .map_err(internal)?
     };
     let items = File::open(file(state, &meta.id, "items")).map_err(internal)?;
-    let (lines_tx, mut lines_rx) = mpsc::channel::<io::Result<Bytes>>(16);
+    let (lines_tx, lines_rx) = mpsc::channel::<io::Result<Bytes>>(16);
     task::spawn_blocking(move || feed(items, &answered, &lines_tx));
-    let body = Body::from_stream(futures_util::stream::poll_fn(move |context| {
-        lines_rx.poll_recv(context)
-    }));
+    let body = crate::compat::channel_body(lines_rx);
     let job = jobs::submit(
         state,
         uuid,
@@ -1681,7 +1678,7 @@ async fn announce_end(state: &AppState, id: &str, run: &str) {
 
 fn feed(items: File, answered: &[u64], lines: &mpsc::Sender<io::Result<Bytes>>) {
     let mut items = BufReader::new(items);
-    let mut chunk = Vec::with_capacity(CHUNK_BYTES);
+    let mut chunk = Vec::with_capacity(crate::http::jobs::STREAM_CHUNK_BYTES);
     let mut line = Vec::new();
     let mut ordinal = 0usize;
     loop {
@@ -1702,7 +1699,7 @@ fn feed(items: File, answered: &[u64], lines: &mpsc::Sender<io::Result<Bytes>>) 
             continue;
         }
         chunk.extend_from_slice(&line);
-        if chunk.len() >= CHUNK_BYTES
+        if chunk.len() >= crate::http::jobs::STREAM_CHUNK_BYTES
             && lines
                 .blocking_send(Ok(Bytes::from(std::mem::take(&mut chunk))))
                 .is_err()
@@ -2444,11 +2441,11 @@ fn download(
     name: &str,
     write: fn(&AppState, &Meta, &mut ChunkWriter) -> io::Result<()>,
 ) -> Response {
-    let (chunks_tx, mut chunks_rx) = mpsc::channel::<io::Result<Bytes>>(16);
+    let (chunks_tx, chunks_rx) = mpsc::channel::<io::Result<Bytes>>(16);
     let state = state.clone();
     task::spawn_blocking(move || {
         let mut out = ChunkWriter {
-            chunk: Vec::with_capacity(CHUNK_BYTES),
+            chunk: Vec::with_capacity(crate::http::jobs::STREAM_CHUNK_BYTES),
             chunks: chunks_tx,
         };
         let written = write(&state, &meta, &mut out).and_then(|()| out.flush());
@@ -2456,9 +2453,7 @@ fn download(
             let _ = out.chunks.blocking_send(Err(error));
         }
     });
-    let body = Body::from_stream(futures_util::stream::poll_fn(move |context| {
-        chunks_rx.poll_recv(context)
-    }));
+    let body = crate::compat::channel_body(chunks_rx);
     let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
     (
@@ -2480,7 +2475,7 @@ struct ChunkWriter {
 impl Write for ChunkWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.chunk.extend_from_slice(bytes);
-        if self.chunk.len() >= CHUNK_BYTES {
+        if self.chunk.len() >= crate::http::jobs::STREAM_CHUNK_BYTES {
             self.flush()?;
         }
         Ok(bytes.len())

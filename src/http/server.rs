@@ -6302,7 +6302,7 @@ pub(crate) mod router_tests {
         let read = tokio::spawn(to_bytes(response.into_body(), usize::MAX)).await;
         assert!(
             read.is_err_and(|error| error.is_panic()),
-            "tower-http#732 is fixed. Drop .fuse() in tail() in http/jobs.rs and in channel_body() in compat/precisely/mod.rs, and this test"
+            "tower-http#732 is fixed. Drop .fuse() in tail() in http/jobs.rs and in channel_body() in compat/mod.rs, and this test"
         );
     }
 }

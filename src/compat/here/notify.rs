@@ -1,8 +1,4 @@
-use std::{
-    fs, io,
-    path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{fs, io, path::PathBuf, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -14,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task;
 
-use crate::runtime::AppState;
+use crate::{http::jobs::unix_now, runtime::AppState};
 
 use super::{
     Rid,
@@ -126,12 +122,6 @@ fn encode(value: &str) -> String {
         }
     }
     encoded
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 fn dir(state: &AppState) -> PathBuf {

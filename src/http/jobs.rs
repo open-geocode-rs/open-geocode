@@ -52,7 +52,7 @@ const REPEAT_CACHE_ENTRIES: usize = 100_000;
 
 const STORE_FULL_RETRY_AFTER_SECONDS: u32 = 60;
 
-const STREAM_CHUNK_BYTES: usize = 64 << 10;
+pub(crate) const STREAM_CHUNK_BYTES: usize = 64 << 10;
 
 const SNIFF_BYTES: usize = 64 << 10;
 
@@ -1540,7 +1540,7 @@ fn tail(job: Arc<Job>) -> Body {
     Body::from_stream(stream.fuse())
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

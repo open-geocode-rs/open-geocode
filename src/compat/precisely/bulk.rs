@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio::{sync::mpsc, task};
 
 use super::{
-    Failure, INTERNAL_MESSAGE, INVALID_REQUEST, Preferences, base_url, channel_body, error, given,
+    Failure, INTERNAL_MESSAGE, INVALID_REQUEST, Preferences, base_url, error, given,
     invalid_request, read_json,
     realtime::InputAddress,
     result::{Feature, Product},
@@ -33,8 +33,6 @@ use crate::{
     },
     runtime::AppState,
 };
-
-const CHUNK_BYTES: usize = 64 << 10;
 
 const INVALID_FILE: &str = "Invalid File Id (DIS-LI-1052)";
 const INVALID_JOB: &str = "Invalid Job Id (DIS-LI-1051)";
@@ -501,7 +499,7 @@ fn translate(
     limit: usize,
     chunks: &mpsc::Sender<Result<Bytes, io::Error>>,
 ) {
-    let mut buffer = Vec::with_capacity(CHUNK_BYTES);
+    let mut buffer = Vec::with_capacity(crate::http::jobs::STREAM_CHUNK_BYTES);
     let mut record = ByteRecord::new();
     loop {
         match reader.read_byte_record(&mut record) {
@@ -533,7 +531,7 @@ fn translate(
                     return;
                 }
                 buffer.push(b'\n');
-                if buffer.len() >= CHUNK_BYTES {
+                if buffer.len() >= crate::http::jobs::STREAM_CHUNK_BYTES {
                     let chunk = Bytes::from(std::mem::take(&mut buffer));
                     if chunks.blocking_send(Ok(chunk)).is_err() {
                         return;
@@ -604,7 +602,7 @@ async fn submit(
         .uri("/jobs?endpoint=geocode")
         .header(header::CONTENT_TYPE, "application/jsonl")
         .header(header::ACCEPT, "application/jsonl")
-        .body(channel_body(chunks_rx))
+        .body(crate::compat::channel_body(chunks_rx))
         .map_err(|cause| internal(io::Error::other(cause)))?;
     let started = jobs::start(state.clone(), job).await.map_err(|problem| {
         let failure = if problem.status() == 503 {
@@ -870,7 +868,7 @@ fn convert(results: &Path, product: Product, chunks: &mpsc::Sender<Result<Bytes,
                 buffer.extend_from_slice(&rows);
                 next_row += 1;
             }
-            if buffer.len() >= CHUNK_BYTES
+            if buffer.len() >= crate::http::jobs::STREAM_CHUNK_BYTES
                 && chunks
                     .blocking_send(Ok(Bytes::from(std::mem::take(&mut buffer))))
                     .is_err()
@@ -911,7 +909,7 @@ pub(super) async fn output(
     let (chunks_tx, chunks_rx) = mpsc::channel(16);
     let product = job.product;
     task::spawn_blocking(move || convert(&results, product, &chunks_tx));
-    let mut response = channel_body(chunks_rx).into_response();
+    let mut response = crate::compat::channel_body(chunks_rx).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/csv; charset=utf-8"),

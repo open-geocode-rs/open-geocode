@@ -10,15 +10,12 @@ mod tests;
 
 use axum::{
     Router,
-    body::{Body, Bytes},
     extract::Request,
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
 };
-use futures_util::StreamExt;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use tokio::sync::mpsc;
 
 use super::VendorError;
 use crate::{http::problem::Problem, runtime::AppState};
@@ -450,11 +447,4 @@ async fn read_json<T: DeserializeOwned>(
 
 fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     format!("{}/compat/precisely", state.origin(headers))
-}
-
-fn channel_body(chunks: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Body {
-    let stream = futures_util::stream::unfold(chunks, |mut chunks| async move {
-        chunks.recv().await.map(|chunk| (chunk, chunks))
-    });
-    Body::from_stream(stream.fuse())
 }
