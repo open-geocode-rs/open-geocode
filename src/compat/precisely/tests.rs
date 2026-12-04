@@ -1744,35 +1744,16 @@ fn a_country_is_read_as_any_iso_code() {
 }
 
 fn verified_result(score: &Value, stated: &[&str], codes: [&str; 2]) -> Value {
-    let description =
-        address_result(score, stated)["explanation"]["addressMatch"]["description"].clone();
-    json!({
-        "score": score,
-        "address": {
-            "formattedAddress": "100 King Street West, Unit 5, ON, M5X 1A9",
-            "formattedStreetAddress": "100 King Street West, Unit 5",
-            "formattedLocationAddress": "ON, M5X 1A9",
-            "addressNumber": "100",
-            "street": "King Street West",
-            "unit": "5",
-            "neighborhood": {"longName": "Financial District"},
-            "suburb": {"longName": "Old Toronto"},
-            "city": {"longName": "Toronto"},
-            "admin2": {"longName": "Toronto Division"},
-            "admin1": {"longName": "Ontario", "shortName": "ON"},
-            "postalCode": "M5X 1A9",
-            "country": {"name": "Canada", "isoAlpha2Code": "CA", "isoAlpha3Code": "CAN",
-                        "isoNumericCode": "124"},
-        },
-        "addressLines": ["Unit 5", "100 King Street West", "Toronto, ON M5X 1A9", "Canada"],
-        "explanation": {"addressMatch": {"type": "ADDRESS", "description": description}},
-        "customFields": restated(json!({
-            "PB_KEY": address_vendor_id("osm:node:10"),
-            "MATCH_TYPE": "ADDRESS",
-            "SIMPLE_MATCH_CODE": codes[0],
-            "EXTENDED_MATCH_CODE": codes[1],
-        })),
-    })
+    let mut result = address_result(score, stated);
+    let fields = result.as_object_mut().expect("a result object");
+    fields.remove("location");
+    let custom = fields["customFields"]
+        .as_object_mut()
+        .expect("custom fields");
+    custom.remove("GEOHASH");
+    custom.insert("SIMPLE_MATCH_CODE".into(), json!(codes[0]));
+    custom.insert("EXTENDED_MATCH_CODE".into(), json!(codes[1]));
+    result
 }
 
 #[tokio::test]
