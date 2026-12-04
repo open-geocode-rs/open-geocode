@@ -25,6 +25,11 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn locked() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Stored {
     id: String,
@@ -296,9 +301,7 @@ pub(super) async fn replace(
     body: Bytes,
 ) -> Response {
     let answer = || {
-        let _guard = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = locked();
         let mut stored = load(&state, &id).ok_or_else(not_found)?;
         stored.url = on_allowed_host(&state, read(&body)?)?;
         save(&state, &stored).map_err(|error| internal(&error))?;
@@ -315,9 +318,7 @@ pub(super) async fn delete(
     Rid(request_id): Rid,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = locked();
     let removed = file(&state, &id).is_some_and(|path| fs::remove_file(path).is_ok());
     if removed {
         StatusCode::NO_CONTENT.into_response()
@@ -366,9 +367,7 @@ pub(super) fn deliver(state: &AppState, ids: &[String], facts: &Facts) {
 
 fn call(state: &AppState, id: &str, facts: &Facts) -> Result<(), String> {
     let url = {
-        let _guard = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = locked();
         let Some(mut stored) = load(state, id) else {
             let cause = "the notification was deleted".to_string();
             log(state, id, facts, None, Some(&cause));

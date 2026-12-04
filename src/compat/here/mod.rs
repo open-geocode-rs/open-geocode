@@ -302,6 +302,16 @@ impl Params {
             .map(|(_, value)| value.as_str())
     }
 
+    fn required(&self, name: &str) -> Result<&str, Gs7Error> {
+        self.get(name).ok_or_else(|| {
+            Gs7Error::new(
+                StatusCode::BAD_REQUEST,
+                format!("Missing parameter '{name}'"),
+            )
+            .action(format!("Provide '{name}'"))
+        })
+    }
+
     fn lang(&self) -> Option<String> {
         self.get("lang").and_then(search::first_language)
     }

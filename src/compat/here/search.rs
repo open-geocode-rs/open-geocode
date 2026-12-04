@@ -967,7 +967,7 @@ pub(super) async fn autosuggest(
     let answer = async {
         let params = Params::parse(query.as_deref())?;
         let corridor = corridor(&params, &body)?;
-        let q = required_q(&params)?;
+        let q = params.required("q")?;
         let near = Near::read(&params, true)?;
         let limit = params.limit(20, 100)?;
         let offset = params.int("offset", 0, 99)?;
@@ -1081,7 +1081,7 @@ pub(super) async fn autocomplete(
 ) -> Response {
     let answer = async {
         let params = Params::parse(query.as_deref())?;
-        let q = required_q(&params)?;
+        let q = params.required("q")?;
         let near = Near::read(&params, false)?;
         let limit = params.limit(5, 20)?;
         let types = params.types(&AUTOCOMPLETE_TYPES)?;
@@ -1126,7 +1126,7 @@ pub(super) async fn discover(
     let answer = async {
         let params = Params::parse(query.as_deref())?;
         let corridor = corridor(&params, &body)?;
-        let q = required_q(&params)?;
+        let q = params.required("q")?;
         let near = Near::read(&params, true)?;
         let limit = params.limit(20, 100)?;
         let offset = params.int("offset", 0, 99)?;
@@ -1192,9 +1192,7 @@ pub(super) async fn browse(
     let answer = async {
         let params = Params::parse(query.as_deref())?;
         let corridor = corridor(&params, &body)?;
-        let at = params.get("at").ok_or_else(|| {
-            Gs7Error::new(StatusCode::BAD_REQUEST, "Missing parameter 'at'").action("Provide 'at'")
-        })?;
+        let at = params.required("at")?;
         let at = LatLng::parse("at", at)?;
         let area = params.get("in").map(Area::parse).transpose()?;
         let limit = params.limit(20, 100)?;
@@ -1259,12 +1257,6 @@ pub(super) async fn browse(
     respond(&request_id, answer.await)
 }
 
-fn required_q(params: &Params) -> Result<&str, Gs7Error> {
-    params.get("q").ok_or_else(|| {
-        Gs7Error::new(StatusCode::BAD_REQUEST, "Missing parameter 'q'").action("Provide 'q'")
-    })
-}
-
 pub(super) async fn lookup(
     State(state): State<AppState>,
     Rid(request_id): Rid,
@@ -1272,9 +1264,7 @@ pub(super) async fn lookup(
 ) -> Response {
     let answer = async {
         let params = Params::parse(query.as_deref())?;
-        let id = params.get("id").ok_or_else(|| {
-            Gs7Error::new(StatusCode::BAD_REQUEST, "Missing parameter 'id'").action("Provide 'id'")
-        })?;
+        let id = params.required("id")?;
         let not_found = || {
             Gs7Error::new(StatusCode::NOT_FOUND, "Requested id could not be found")
                 .cause(format!("Actual parameter value: '{id}'"))

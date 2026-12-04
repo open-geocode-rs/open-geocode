@@ -1871,8 +1871,11 @@ fn answered(state: &AppState, meta: &Meta) -> io::Result<Vec<u64>> {
     Ok(answered)
 }
 
-fn links_for(state: &AppState, headers: &HeaderMap, uri: &axum::http::Uri) -> Links {
-    Links::of(state, headers, uri)
+fn job_answer(answer: Result<View, BatchError>, links: &Links, request_id: &str) -> Response {
+    match answer {
+        Ok(view) => axum::Json(job_response(&view, links)).into_response(),
+        Err(error) => error.into_response(request_id),
+    }
 }
 
 pub(super) async fn details(
@@ -1884,7 +1887,7 @@ pub(super) async fn details(
 ) -> Response {
     match read_view(&state, &id).await {
         Ok(view) => {
-            axum::Json(job_details(&view, &links_for(&state, &headers, &uri))).into_response()
+            axum::Json(job_details(&view, &Links::of(&state, &headers, &uri))).into_response()
         }
         Err(error) => error.into_response(&request_id),
     }
@@ -1913,12 +1916,11 @@ pub(super) async fn start(
         view.status = "queued";
         Ok::<_, BatchError>(view)
     };
-    match answer.await {
-        Ok(view) => {
-            axum::Json(job_response(&view, &links_for(&state, &headers, &uri))).into_response()
-        }
-        Err(error) => error.into_response(&request_id),
-    }
+    job_answer(
+        answer.await,
+        &Links::of(&state, &headers, &uri),
+        &request_id,
+    )
 }
 
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1945,12 +1947,11 @@ pub(super) async fn stop(
         }
         view(&state, meta).ok_or_else(BatchError::job_not_found)
     };
-    match answer.await {
-        Ok(view) => {
-            axum::Json(job_response(&view, &links_for(&state, &headers, &uri))).into_response()
-        }
-        Err(error) => error.into_response(&request_id),
-    }
+    job_answer(
+        answer.await,
+        &Links::of(&state, &headers, &uri),
+        &request_id,
+    )
 }
 
 fn delete_job(state: &AppState, view: View) -> io::Result<View> {
@@ -1988,12 +1989,11 @@ pub(super) async fn delete(
         }
         delete_job(&state, current).map_err(internal)
     };
-    match answer.await {
-        Ok(view) => {
-            axum::Json(job_response(&view, &links_for(&state, &headers, &uri))).into_response()
-        }
-        Err(error) => error.into_response(&request_id),
-    }
+    job_answer(
+        answer.await,
+        &Links::of(&state, &headers, &uri),
+        &request_id,
+    )
 }
 
 pub(super) const FILTERS: [&str; 8] = [
@@ -2045,7 +2045,7 @@ pub(super) async fn list(
         let status = status_filter(params.get("status"))?;
         let tag = params.get("tag");
         let _guard = LOCK.lock().await;
-        let links = links_for(&state, &headers, &uri);
+        let links = Links::of(&state, &headers, &uri);
         let items = all(&state)
             .iter()
             .filter(|view| selected(view, status, tag))
