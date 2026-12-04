@@ -1127,11 +1127,8 @@ impl LatticeTagger {
         if field == Field::Poi && key.tokens < 2 && key.chars < MIN_FUZZY_POI_CHARS {
             return None;
         }
-        let dfa = if field == Field::Poi {
-            key.poi_dfa()?
-        } else {
-            key.dfa()?
-        };
+        let edits = if field == Field::Poi { 1 } else { key.edits() };
+        let dfa = key.dfa(edits)?;
         let first = key.expanded.chars().next().map_or(0, char::len_utf8);
         let (name, hit) = self
             .dictionaries
@@ -1305,8 +1302,7 @@ struct SpanKey {
     fuzzy: bool,
     tokens: usize,
     chars: usize,
-    dfa: Option<Rc<DFA>>,
-    poi_dfa: Option<Rc<DFA>>,
+    dfas: [Option<Rc<DFA>>; 2],
 }
 
 impl SpanKey {
@@ -1324,8 +1320,7 @@ impl SpanKey {
             expanded,
             fuzzy,
             chars,
-            dfa: None,
-            poi_dfa: None,
+            dfas: [None, None],
         }
     }
 
@@ -1337,30 +1332,14 @@ impl SpanKey {
         }
     }
 
-    fn poi_dfa(&mut self) -> Option<Rc<DFA>> {
+    fn dfa(&mut self, edits: u8) -> Option<Rc<DFA>> {
         if !self.fuzzy {
             return None;
         }
-        if self.poi_dfa.is_none() {
-            self.poi_dfa = Some(match &self.dfa {
-                Some(dfa) if self.edits() == 1 => Rc::clone(dfa),
-                _ => Rc::new(automaton_builder(1).build_dfa(&self.expanded)),
-            });
-        }
-        self.poi_dfa.clone()
-    }
-
-    fn dfa(&mut self) -> Option<Rc<DFA>> {
-        if !self.fuzzy {
-            return None;
-        }
-        if self.dfa.is_none() {
-            self.dfa = Some(match &self.poi_dfa {
-                Some(dfa) if self.edits() == 1 => Rc::clone(dfa),
-                _ => Rc::new(automaton_builder(self.edits()).build_dfa(&self.expanded)),
-            });
-        }
-        self.dfa.clone()
+        let expanded = &self.expanded;
+        let dfa = self.dfas[usize::from(edits - 1)]
+            .get_or_insert_with(|| Rc::new(automaton_builder(edits).build_dfa(expanded)));
+        Some(Rc::clone(dfa))
     }
 }
 
