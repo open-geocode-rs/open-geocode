@@ -140,6 +140,19 @@ struct AuditFields {
     result: Vec<String>,
 }
 
+impl AuditFields {
+    fn located(status: &str, query: String, reason: String, feature: &ForwardFeature) -> Self {
+        Self {
+            status: status.to_string(),
+            query,
+            reason,
+            lat: format_coordinate(feature.lat()),
+            lon: format_coordinate(feature.lon()),
+            result: column_values(Some(feature)),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CsvTable {
     headers: Vec<String>,
@@ -171,12 +184,7 @@ impl Fields {
         let lookup = header_lookup(headers);
         let place = |column: &Column| -> Result<usize> {
             match column {
-                Column::Named(name) => {
-                    find_header(&lookup, name).ok_or_else(|| Error::MissingColumn {
-                        input: options.input.clone(),
-                        column: name.clone(),
-                    })
-                }
+                Column::Named(name) => required_header(&lookup, &options.input, name),
                 Column::At(index) if *index < headers.len() => Ok(*index),
                 Column::At(index) => Err(Error::MissingColumn {
                     input: options.input.clone(),
@@ -267,11 +275,11 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
     let resolver = if let Some(join) = options.join.as_ref() {
         Resolver::Join {
             lookup: read_join_lookup(join)?,
-            key_index: find_header(&header_lookup(&original_headers), &join.key_column)
-                .ok_or_else(|| Error::MissingColumn {
-                    input: join.path.clone(),
-                    column: join.key_column.clone(),
-                })?,
+            key_index: required_header(
+                &header_lookup(&original_headers),
+                &join.path,
+                &join.key_column,
+            )?,
         }
     } else {
         let path = options.pack.as_ref().ok_or_else(|| {
@@ -576,14 +584,8 @@ fn geocode_row(
             }
             Some(response) => {
                 let feature = api::forward_feature(&mut Contexts::new(pack), response.hit)?;
-                let audit = AuditFields {
-                    status: "resolved".to_string(),
-                    query: response.query,
-                    reason: String::new(),
-                    lat: format_coordinate(feature.lat()),
-                    lon: format_coordinate(feature.lon()),
-                    result: column_values(Some(&feature)),
-                };
+                let audit =
+                    AuditFields::located("resolved", response.query, String::new(), &feature);
                 return Ok((audit, Some(feature)));
             }
             None => {}
@@ -591,17 +593,11 @@ fn geocode_row(
     }
     if let Some(response) = fallback {
         let feature = api::forward_feature(&mut Contexts::new(pack), response.hit)?;
-        let audit = AuditFields {
-            status: "fallback".to_string(),
-            query: response.query,
-            reason: format!(
-                "no address matched; answered with the {} the row names",
-                feature.properties.common.layer.as_str()
-            ),
-            lat: format_coordinate(feature.lat()),
-            lon: format_coordinate(feature.lon()),
-            result: column_values(Some(&feature)),
-        };
+        let reason = format!(
+            "no address matched; answered with the {} the row names",
+            feature.properties.common.layer.as_str()
+        );
+        let audit = AuditFields::located("fallback", response.query, reason, &feature);
         return Ok((audit, Some(feature)));
     }
 
@@ -726,18 +722,9 @@ fn ensure_distinct_paths(input: &Path, output: &Path, audit: Option<&Path>) -> R
 fn read_join_lookup(join: &CoordinateJoinOptions) -> Result<HashMap<String, JoinedCoordinate>> {
     let table = read_csv(&join.path)?;
     let lookup = header_lookup(&table.headers);
-    let key_index = find_header(&lookup, &join.key_column).ok_or_else(|| Error::MissingColumn {
-        input: join.path.clone(),
-        column: join.key_column.clone(),
-    })?;
-    let lat_index = find_header(&lookup, &join.lat_column).ok_or_else(|| Error::MissingColumn {
-        input: join.path.clone(),
-        column: join.lat_column.clone(),
-    })?;
-    let lon_index = find_header(&lookup, &join.lon_column).ok_or_else(|| Error::MissingColumn {
-        input: join.path.clone(),
-        column: join.lon_column.clone(),
-    })?;
+    let key_index = required_header(&lookup, &join.path, &join.key_column)?;
+    let lat_index = required_header(&lookup, &join.path, &join.lat_column)?;
+    let lon_index = required_header(&lookup, &join.path, &join.lon_column)?;
     let mut coordinates = HashMap::new();
     for row in table.rows {
         let key = row.get(key_index).cloned().unwrap_or_default();
@@ -783,6 +770,13 @@ fn find_header(headers: &HashMap<String, usize>, name: &str) -> Option<usize> {
     headers.get(&name.to_ascii_lowercase()).copied()
 }
 
+fn required_header(headers: &HashMap<String, usize>, input: &Path, column: &str) -> Result<usize> {
+    find_header(headers, column).ok_or_else(|| Error::MissingColumn {
+        input: input.to_path_buf(),
+        column: column.to_string(),
+    })
+}
+
 fn ensure_coordinate_columns(
     headers: &mut Vec<String>,
     lat_column: &str,
@@ -793,19 +787,15 @@ fn ensure_coordinate_columns(
             "latitude and longitude columns must be different".into(),
         ));
     }
-    let mut lookup = header_lookup(headers);
-    let lat_index = find_header(&lookup, lat_column).unwrap_or_else(|| {
-        headers.push(lat_column.to_string());
-        headers.len() - 1
-    });
-    lookup = header_lookup(headers);
-    let lon_index = find_header(&lookup, lon_column).unwrap_or_else(|| {
-        headers.push(lon_column.to_string());
-        headers.len() - 1
-    });
+    let mut column = |name: &str| {
+        find_header(&header_lookup(headers), name).unwrap_or_else(|| {
+            headers.push(name.to_string());
+            headers.len() - 1
+        })
+    };
     Ok(CoordinateColumns {
-        lat_index,
-        lon_index,
+        lat_index: column(lat_column),
+        lon_index: column(lon_column),
     })
 }
 
