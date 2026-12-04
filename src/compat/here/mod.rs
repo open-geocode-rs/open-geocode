@@ -6,6 +6,17 @@ mod hours;
 mod item;
 mod notify;
 mod search;
+fn prefixed_uuid(id: &str, prefix: &str) -> Option<uuid::Uuid> {
+    let uuid = uuid::Uuid::parse_str(id.strip_prefix(prefix)?).ok()?;
+    (format!("{prefix}{uuid}") == id).then_some(uuid)
+}
+
+fn write_whole(path: &std::path::Path, json: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, json)?;
+    std::fs::rename(partial, path)
+}
+
 #[cfg(test)]
 mod tests;
 

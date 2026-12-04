@@ -325,14 +325,12 @@ fn file(state: &AppState, id: &str, extension: &str) -> PathBuf {
 }
 
 fn job_uuid(id: &str) -> Option<uuid::Uuid> {
-    let uuid = uuid::Uuid::parse_str(id.strip_prefix("JOB-")?).ok()?;
-    (format!("JOB-{uuid}") == id).then_some(uuid)
+    super::prefixed_uuid(id, "JOB-")
 }
 
 fn load(state: &AppState, id: &str) -> Option<Meta> {
     job_uuid(id)?;
-    let bytes = fs::read(file(state, id, "json")).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    crate::compat::read_record(&file(state, id, "json"))
 }
 
 fn save(state: &AppState, meta: &Meta) -> io::Result<()> {
@@ -352,10 +350,7 @@ fn save_capped(state: &AppState, meta: &Meta, remaining: u64) -> Result<(), Batc
 }
 
 fn write_meta(state: &AppState, meta: &Meta, json: &[u8]) -> io::Result<()> {
-    let path = file(state, &meta.id, "json");
-    let partial = path.with_extension("json.partial");
-    fs::write(&partial, json)?;
-    fs::rename(partial, path)
+    super::write_whole(&file(state, &meta.id, "json"), json)
 }
 
 fn remove_files(state: &AppState, id: &str, record_too: bool) {

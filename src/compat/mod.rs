@@ -850,6 +850,10 @@ pub(crate) fn channel_body(chunks: tokio::sync::mpsc::Receiver<std::io::Result<B
     Body::from_stream(stream.fuse())
 }
 
+pub(crate) fn read_record<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 pub(crate) fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get(name)

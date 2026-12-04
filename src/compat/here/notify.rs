@@ -134,22 +134,19 @@ fn dir(state: &AppState) -> PathBuf {
 }
 
 fn file(state: &AppState, id: &str) -> Option<PathBuf> {
-    let uuid = uuid::Uuid::parse_str(id.strip_prefix(PREFIX)?).ok()?;
-    (format!("{PREFIX}{uuid}") == id).then(|| dir(state).join(format!("{id}.json")))
+    super::prefixed_uuid(id, PREFIX)?;
+    Some(dir(state).join(format!("{id}.json")))
 }
 
 fn load(state: &AppState, id: &str) -> Option<Stored> {
-    let bytes = fs::read(file(state, id)?).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    crate::compat::read_record(&file(state, id)?)
 }
 
 fn save(state: &AppState, stored: &Stored) -> io::Result<()> {
     let path = file(state, &stored.id).ok_or_else(|| io::Error::other("bad id"))?;
     fs::create_dir_all(dir(state))?;
     let json = serde_json::to_vec(stored).map_err(io::Error::other)?;
-    let partial = path.with_extension("json.partial");
-    fs::write(&partial, json)?;
-    fs::rename(partial, path)
+    super::write_whole(&path, &json)
 }
 
 pub(super) fn exists(state: &AppState, id: &str) -> bool {

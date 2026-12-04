@@ -92,10 +92,6 @@ fn vendor_job_id(job_id: &str) -> String {
         .map_or_else(|_| job_id.to_string(), |id| id.hyphenated().to_string())
 }
 
-fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
 fn write_record<T: Serialize>(path: &Path, record: &T) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -118,7 +114,8 @@ fn internal(cause: io::Error) -> VendorError {
 
 fn stored_file(state: &AppState, id: &str) -> Option<StoredFile> {
     let id = file_id(id)?;
-    let file = read_record::<StoredFile>(&files_dir(state).join(format!("{id}.json")))?;
+    let file =
+        crate::compat::read_record::<StoredFile>(&files_dir(state).join(format!("{id}.json")))?;
     let retention = state.limits().job_retention().as_secs();
     ((file.created_ns / 1_000_000_000).saturating_add(retention) > now().as_secs()).then_some(file)
 }
@@ -130,7 +127,7 @@ fn content_path(state: &AppState, id: &str) -> PathBuf {
 fn stored_job(state: &AppState, id: &str) -> Option<(StoredJob, jobs::JobStatus)> {
     let id = job_id(id)?;
     let path = jobs_dir(state).join(format!("{id}.json"));
-    let job = read_record::<StoredJob>(&path)?;
+    let job = crate::compat::read_record::<StoredJob>(&path)?;
     if let Some(status) = state.jobs().status(&id) {
         Some((job, status))
     } else {
@@ -154,7 +151,7 @@ pub(crate) fn sweep(state: &AppState) {
         for entry in entries.flatten() {
             let path = entry.path();
             let record = files.join(format!("{}.json", id_of(&path)));
-            let expired = read_record::<StoredFile>(&record).is_none_or(|file| {
+            let expired = crate::compat::read_record::<StoredFile>(&record).is_none_or(|file| {
                 (file.created_ns / 1_000_000_000).saturating_add(retention) <= now
             });
             if expired {
