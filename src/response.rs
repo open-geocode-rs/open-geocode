@@ -554,6 +554,18 @@ pub struct StreetParts {
 }
 
 impl Address {
+    fn area_names_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        [
+            &mut self.locality,
+            &mut self.region,
+            &mut self.country,
+            &mut self.place,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&mut self.areas)
+    }
+
     pub(crate) fn block_parts(&self) -> Option<(&str, Option<&str>)> {
         let number = self.housenumber.as_deref()?;
         let (block, house) = number.split_at_checked(usize::from(self.block_number_len?.get()))?;
@@ -1057,17 +1069,7 @@ fn localize_common(
             &mut area.translations,
         );
     }
-    let address = &mut common.address;
-    for part in [
-        &mut address.locality,
-        &mut address.region,
-        &mut address.country,
-        &mut address.place,
-    ]
-    .into_iter()
-    .flatten()
-    .chain(&mut address.areas)
-    {
+    for part in common.address.area_names_mut() {
         if let Some(area) = context
             .areas()
             .find(|area| area.local_name.as_deref() == Some(part.as_str()))
@@ -1756,17 +1758,7 @@ fn name_stated_parts(contexts: &mut Contexts, common: &mut Common) -> Result<Vec
         .map(|area| (area.record_id, area.name.clone()))
         .collect::<Vec<_>>();
     let mut renamed = Vec::new();
-    let address = &mut common.address;
-    let parts = [
-        &mut address.locality,
-        &mut address.region,
-        &mut address.country,
-        &mut address.place,
-    ]
-    .into_iter()
-    .flatten()
-    .chain(&mut address.areas);
-    for part in parts {
+    for part in common.address.area_names_mut() {
         for (record_id, name) in &areas {
             if part == name || contexts.is_code(*record_id, part) {
                 break;
