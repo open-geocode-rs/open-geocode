@@ -15,6 +15,8 @@ use crate::{
     builder::report::BuilderReport,
     context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
     enclosing::AreaTags,
+    error::{Error, Result},
+    extsort::{Scratch, Spill, Spool, SpoolFile},
     pack::RecordId,
     parse::lattice::CountryCode,
     record::{
@@ -274,7 +276,7 @@ pub(crate) struct BoundaryBuilder {
 }
 
 impl BoundaryBuilder {
-    pub(crate) fn new(scratch: &Arc<crate::extsort::Scratch>) -> crate::error::Result<Self> {
+    pub(crate) fn new(scratch: &Arc<Scratch>) -> Result<Self> {
         Ok(Self {
             candidates: Vec::new(),
             shapes: ShapeWriter::create(scratch, SHAPES_LABEL)?,
@@ -283,7 +285,7 @@ impl BoundaryBuilder {
         })
     }
 
-    pub(crate) fn add_ways(&mut self, ways: &[BoundaryWay]) -> crate::error::Result<()> {
+    pub(crate) fn add_ways(&mut self, ways: &[BoundaryWay]) -> Result<()> {
         let drafts = ways
             .par_iter()
             .filter_map(|way| {
@@ -305,8 +307,8 @@ impl BoundaryBuilder {
     pub(crate) fn add_relations(
         &mut self,
         relations: &[BoundaryRelationStub],
-        member_line: impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>> + Sync,
-    ) -> crate::error::Result<()> {
+        member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
+    ) -> Result<()> {
         let drafts = relations
             .par_iter()
             .map(|stub| {
@@ -322,11 +324,11 @@ impl BoundaryBuilder {
                     }),
                 )
             })
-            .collect::<crate::error::Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?;
         self.write(drafts.into_iter().flatten().collect())
     }
 
-    fn write(&mut self, drafts: Vec<Draft>) -> crate::error::Result<()> {
+    fn write(&mut self, drafts: Vec<Draft>) -> Result<()> {
         for Draft {
             mut candidate,
             block,
@@ -348,7 +350,7 @@ impl BoundaryBuilder {
         self.vertices
     }
 
-    pub(crate) fn finish(self) -> crate::error::Result<BoundarySet> {
+    pub(crate) fn finish(self) -> Result<BoundarySet> {
         let shapes = Arc::new(self.shapes.finish()?);
         let mut candidates = self.candidates;
         let unmatched_admin_ids = assign_layers_by_containment(&mut candidates, &shapes);
@@ -1578,8 +1580,8 @@ fn boundary_from_way(way: &BoundaryWay) -> Option<(BuiltBoundary, Vec<u8>)> {
 
 fn boundary_from_relation(
     stub: &BoundaryRelationStub,
-    member_line: &impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>>,
-) -> crate::error::Result<Option<(BuiltBoundary, Vec<u8>)>> {
+    member_line: &impl Fn(i64) -> Result<Option<Vec<Vertex>>>,
+) -> Result<Option<(BuiltBoundary, Vec<u8>)>> {
     let Some(parts) = area_parts(&stub.tags) else {
         return Ok(None);
     };
@@ -1592,9 +1594,9 @@ fn boundary_from_relation(
 
 pub(crate) fn place_relations(
     relations: &[BoundaryRelationStub],
-    member_line: impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>> + Sync,
+    member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
     entrances: &HashMap<i64, String>,
-) -> crate::error::Result<Vec<PoiCandidate>> {
+) -> Result<Vec<PoiCandidate>> {
     relations
         .par_iter()
         .filter(|stub| area_parts(&stub.tags).is_none())
@@ -1639,7 +1641,7 @@ pub(crate) fn place_relations(
                 entrances,
             }))
         })
-        .filter_map(crate::error::Result::transpose)
+        .filter_map(Result::transpose)
         .collect()
 }
 
@@ -1650,8 +1652,8 @@ struct MemberLines {
 
 fn member_lines(
     stub: &BoundaryRelationStub,
-    member_line: &impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>>,
-) -> crate::error::Result<Option<MemberLines>> {
+    member_line: &impl Fn(i64) -> Result<Option<Vec<Vertex>>>,
+) -> Result<Option<MemberLines>> {
     let mut outer_segments = Vec::new();
     let mut inner_segments = Vec::new();
     for member in &stub.members {
@@ -2473,11 +2475,8 @@ pub(crate) enum SetItem {
 }
 
 impl BoundarySet {
-    pub(crate) fn save(
-        &self,
-        scratch: &std::sync::Arc<crate::extsort::Scratch>,
-    ) -> crate::error::Result<crate::extsort::SpoolFile<SetItem>> {
-        let mut spool = crate::extsort::Spool::create(scratch, "boundaries")?;
+    pub(crate) fn save(&self, scratch: &Arc<Scratch>) -> Result<SpoolFile<SetItem>> {
+        let mut spool = Spool::create(scratch, "boundaries")?;
         for candidate in &self.candidates {
             spool.write(&SetItem::Candidate(Box::new(candidate.clone())))?;
         }
@@ -2493,10 +2492,7 @@ impl BoundarySet {
         spool.finish()
     }
 
-    pub(crate) fn load(
-        saved: &crate::extsort::SpoolFile<SetItem>,
-        shapes: Arc<Shapes>,
-    ) -> crate::error::Result<Self> {
+    pub(crate) fn load(saved: &SpoolFile<SetItem>, shapes: Arc<Shapes>) -> Result<Self> {
         let mut set = Self {
             candidates: Vec::new(),
             derived_countries: Vec::new(),
@@ -2517,7 +2513,7 @@ impl BoundarySet {
             .iter()
             .map(|candidate| candidate.boundary.shape);
         if !set.shapes.holds(shapes) {
-            return Err(crate::error::Error::BadScratch {
+            return Err(Error::BadScratch {
                 path: set.shapes.path().to_path_buf(),
                 detail: "a saved boundary's shape lies past the end of the shape file",
             });
@@ -2526,7 +2522,7 @@ impl BoundarySet {
     }
 }
 
-impl crate::extsort::Spill for SetItem {
+impl Spill for SetItem {
     fn encode(&self, out: &mut Vec<u8>) {
         use super::{checkpoint::put_f64, spill::put_strs};
         use crate::util::codec::{put_extent, put_i64, put_opt_str, put_str, put_u64};
@@ -2599,10 +2595,9 @@ impl crate::extsort::Spill for SetItem {
         }
     }
 
-    fn decode(input: &mut &[u8]) -> crate::error::Result<Self> {
-        use crate::{
-            error::Error,
-            util::codec::{get_extent, get_i64, get_opt_string, get_string, get_u8, get_u64},
+    fn decode(input: &mut &[u8]) -> Result<Self> {
+        use crate::util::codec::{
+            get_extent, get_i64, get_opt_string, get_string, get_u8, get_u64,
         };
         let layer = |code: u8| {
             PlaceLayer::ALL
@@ -2620,10 +2615,10 @@ impl crate::extsort::Spill for SetItem {
                 let name = get_string(input)?;
                 let alt_names = (0..get_u64(input)?)
                     .map(|_| get_string(input))
-                    .collect::<crate::error::Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?;
                 let language_names = (0..get_u64(input)?)
                     .map(|_| Ok((get_string(input)?, get_string(input)?)))
-                    .collect::<crate::error::Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?;
                 let prominence = Prominence::from_byte(get_u8(input)?, get_u8(input)?);
                 let wikidata = match get_u64(input)? {
                     0 => None,
@@ -2653,7 +2648,7 @@ impl crate::extsort::Spill for SetItem {
                 let [min_x, min_y, max_x, max_y, area, lon, lat] = values;
                 let point_names = (0..get_u64(input)?)
                     .map(|_| get_string(input))
-                    .collect::<crate::error::Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?;
                 let flag = |input: &mut &[u8], what| match get_u8(input)? {
                     0 => Ok(false),
                     1 => Ok(true),
@@ -2738,13 +2733,13 @@ fn object_type_code(object_type: ObjectType) -> u8 {
     }
 }
 
-fn object_type_of(code: u8) -> crate::error::Result<ObjectType> {
+fn object_type_of(code: u8) -> Result<ObjectType> {
     Ok(match code {
         0 => ObjectType::Node,
         1 => ObjectType::Way,
         2 => ObjectType::Relation,
         3 => ObjectType::Row,
-        _ => return Err(crate::error::Error::Decode("unknown object type")),
+        _ => return Err(Error::Decode("unknown object type")),
     })
 }
 
@@ -2904,7 +2899,6 @@ mod tests {
 
     #[test]
     fn a_saved_boundary_keeps_whether_its_rings_closed() {
-        use crate::extsort::Spill;
         for rings_closed in [false, true] {
             let mut boundary = test_boundary(PlaceLayer::Region);
             boundary.rings_closed = rings_closed;
@@ -2946,10 +2940,7 @@ mod tests {
             SetItem::decode(&mut bytes.as_slice())
                 .err()
                 .map(|error| error.to_string()),
-            Some(
-                crate::error::Error::Decode("a saved boundary's ring flag is not 0 or 1")
-                    .to_string()
-            )
+            Some(Error::Decode("a saved boundary's ring flag is not 0 or 1").to_string())
         );
     }
 
@@ -3567,9 +3558,9 @@ mod tests {
         }
     }
 
-    fn test_scratch() -> (TempDir, Arc<crate::extsort::Scratch>) {
+    fn test_scratch() -> (TempDir, Arc<Scratch>) {
         let dir = TempDir::new("boundary");
-        let scratch = crate::extsort::Scratch::create(dir.join("scratch")).expect("scratch");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
         (dir, scratch)
     }
 
