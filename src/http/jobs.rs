@@ -1311,17 +1311,11 @@ fn write_results<A: Answer>(
     let width = headers.as_ref().map_or(0, ByteRecord::len);
     let mut csv = match output {
         Format::Csv => {
-            let mut writer = WriterBuilder::new().flexible(true).from_writer(Vec::new());
             let mut header = headers.unwrap_or_else(|| ByteRecord::from(vec!["row", "id"]));
             for column in audit_columns() {
                 header.push_field(column.as_bytes());
             }
-            writer.write_byte_record(&header)?;
-            sink.write(
-                &writer
-                    .into_inner()
-                    .map_err(csv::IntoInnerError::into_error)?,
-            )?;
+            sink.write(&csv_line(&header)?)?;
             Some(BTreeMap::<usize, Vec<u8>>::new())
         }
         Format::Jsonl => None,
@@ -1438,8 +1432,12 @@ fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<V
         record.push_field(value.as_bytes());
     }
     record.push_field(reason.as_bytes());
+    csv_line(&record)
+}
+
+fn csv_line(record: &ByteRecord) -> io::Result<Vec<u8>> {
     let mut writer = WriterBuilder::new().flexible(true).from_writer(Vec::new());
-    writer.write_byte_record(&record)?;
+    writer.write_byte_record(record)?;
     writer.into_inner().map_err(csv::IntoInnerError::into_error)
 }
 
