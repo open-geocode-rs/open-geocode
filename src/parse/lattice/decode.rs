@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
 
-use super::{CountryCode, Tokens, Units, weights::Weights};
+use super::{CountryCode, Units, weights::Weights};
 use crate::{
     parse::types::Label,
     util::codec::{get_string, get_u8, get_u32, get_u64, put_str, put_u64},
@@ -162,11 +162,7 @@ impl Lattice {
             usize::try_from(get_u64(input)?)
                 .map_err(|_| Error::Decode("lattice length out of range"))
         };
-        let mut units = Units {
-            tokens: Tokens::default(),
-            token_of: Vec::new(),
-            glued: Vec::new(),
-        };
+        let mut units = Units::default();
         for _ in 0..count(input)? {
             units.tokens.words.push(get_string(input)?);
             let flags = get_u8(input)?;
@@ -281,11 +277,7 @@ pub(super) fn best(
     n: usize,
     allows: Option<Allows<'_>>,
 ) -> Vec<Path> {
-    let mut paths = countries(lattice)
-        .into_iter()
-        .flat_map(|country| decode(lattice, weights, country, n, allows))
-        .collect::<Vec<_>>();
-    sort_paths(&mut paths);
+    let mut paths = every_country(lattice, weights, n, allows);
     let mut seen = Vec::new();
     paths.retain(|path| {
         let labels = path.labels(lattice);
@@ -327,12 +319,23 @@ pub(super) fn best_allowed(
     weights: &Weights,
     allows: Allows<'_>,
 ) -> Option<Path> {
+    every_country(lattice, weights, 1, Some(allows))
+        .into_iter()
+        .next()
+}
+
+fn every_country(
+    lattice: &Lattice,
+    weights: &Weights,
+    k: usize,
+    allows: Option<Allows<'_>>,
+) -> Vec<Path> {
     let mut paths = countries(lattice)
         .into_iter()
-        .flat_map(|country| decode(lattice, weights, country, 1, Some(allows)))
+        .flat_map(|country| decode(lattice, weights, country, k, allows))
         .collect::<Vec<_>>();
-    sort_paths(&mut paths);
-    paths.into_iter().next()
+    paths.sort_by(|left, right| right.score.total_cmp(&left.score));
+    paths
 }
 
 pub(super) fn decode(
@@ -410,10 +413,6 @@ pub(super) fn decode(
             }
         })
         .collect()
-}
-
-pub(super) fn sort_paths(paths: &mut [Path]) {
-    paths.sort_by(|left, right| right.score.total_cmp(&left.score));
 }
 
 #[derive(Debug, Clone, Copy)]
