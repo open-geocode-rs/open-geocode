@@ -13832,26 +13832,18 @@ mod tests {
         let brampton = locality("Brampton", 1101);
         extend_context_names(writer, names, [(guelph, "Guelph"), (brampton, "Brampton")]);
         let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:1001", "10", "King St W", None, None),
-                    at,
-                )
-                .into(),
-                in_locality(guelph),
-            )
-            .expect("guelph address");
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:1002", "10", "King Street West", None, None),
-                    at,
-                )
-                .into(),
-                in_locality(brampton),
-            )
-            .expect("brampton address");
+        write_located(
+            writer,
+            address_record("osm:node:1001", "10", "King St W", None, None),
+            at,
+            in_locality(guelph),
+        );
+        write_located(
+            writer,
+            address_record("osm:node:1002", "10", "King Street West", None, None),
+            at,
+            in_locality(brampton),
+        );
     }
 
     #[test]
@@ -15553,16 +15545,12 @@ mod tests {
             [(toronto, "Toronto"), (st_catharines, "St. Catharines")],
         );
         let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:3001", "182", "Baldwin Street", None, None),
-                    at,
-                )
-                .into(),
-                None,
-            )
-            .expect("baldwin elsewhere");
+        write_located(
+            writer,
+            address_record("osm:node:3001", "182", "Baldwin Street", None, None),
+            at,
+            None,
+        );
         writer
             .write(
                 &InterpolationRecord {
@@ -15574,54 +15562,42 @@ mod tests {
                 in_locality(toronto),
             )
             .expect("baldwin range in toronto");
-        writer
-            .write(
-                &located(
-                    address_record(
-                        "osm:node:3003",
-                        "2228",
-                        "Gibraltar Road",
-                        Some("Kingston"),
-                        None,
-                    ),
-                    at,
-                )
-                .into(),
+        write_located(
+            writer,
+            address_record(
+                "osm:node:3003",
+                "2228",
+                "Gibraltar Road",
+                Some("Kingston"),
                 None,
-            )
-            .expect("kingston address");
+            ),
+            at,
+            None,
+        );
         writer
             .write(
                 &street_at("osm:way:3040", "Kingston Road", at).into(),
                 in_locality(toronto),
             )
             .expect("kingston road");
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:3005", "99", "Queen Street", None, None),
-                    at,
-                )
-                .into(),
-                None,
-            )
-            .expect("queen elsewhere");
+        write_located(
+            writer,
+            address_record("osm:node:3005", "99", "Queen Street", None, None),
+            at,
+            None,
+        );
         writer
             .write(
                 &street_at("osm:way:3050", "Queen Street", at).into(),
                 in_locality(toronto),
             )
             .expect("queen street");
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:3006", "5", "Geneva Street", None, None),
-                    at,
-                )
-                .into(),
-                in_locality(st_catharines),
-            )
-            .expect("st catharines address");
+        write_located(
+            writer,
+            address_record("osm:node:3006", "5", "Geneva Street", None, None),
+            at,
+            in_locality(st_catharines),
+        );
     }
 
     #[test]
@@ -16479,32 +16455,24 @@ mod tests {
             .expect("municipality");
         extend_context_names(writer, names, [(huron_east, "Huron East")]);
         let at = [-120.0, 20.0];
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:4003", "1", "The Square", Some("Goderich"), None),
-                    at,
-                )
-                .into(),
+        write_located(
+            writer,
+            address_record("osm:node:4003", "1", "The Square", Some("Goderich"), None),
+            at,
+            None,
+        );
+        write_located(
+            writer,
+            address_record(
+                "osm:node:4002",
+                "18",
+                "Main Street South",
+                Some("Seaforth"),
                 None,
-            )
-            .expect("goderich");
-        writer
-            .write(
-                &located(
-                    address_record(
-                        "osm:node:4002",
-                        "18",
-                        "Main Street South",
-                        Some("Seaforth"),
-                        None,
-                    ),
-                    at,
-                )
-                .into(),
-                chain(&[(PlaceLayer::Locality, huron_east)]),
-            )
-            .expect("address");
+            ),
+            at,
+            chain(&[(PlaceLayer::Locality, huron_east)]),
+        );
     }
 
     #[test]
@@ -16525,22 +16493,18 @@ mod tests {
     }
 
     fn write_partial_town(writer: &mut Writer) {
-        writer
-            .write(
-                &located(
-                    address_record(
-                        "osm:node:5001",
-                        "60",
-                        "Crompton Avenue",
-                        Some("West Warwick"),
-                        None,
-                    ),
-                    [-115.0, 20.0],
-                )
-                .into(),
+        write_located(
+            writer,
+            address_record(
+                "osm:node:5001",
+                "60",
+                "Crompton Avenue",
+                Some("West Warwick"),
                 None,
-            )
-            .expect("address");
+            ),
+            [-115.0, 20.0],
+            None,
+        );
     }
 
     #[test]
@@ -16591,26 +16555,18 @@ mod tests {
             [(county, county_name.as_str()), (town, town_name.as_str())],
         );
         let at = [-125.0, 20.0];
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:6003", "1", "Social Street", None, None),
-                    at,
-                )
-                .into(),
-                chain(&[(PlaceLayer::District, county), (PlaceLayer::Locality, town)]),
-            )
-            .expect("in a town");
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:6004", "7", "Farm Lane", None, None),
-                    at,
-                )
-                .into(),
-                chain(&[(PlaceLayer::District, county)]),
-            )
-            .expect("in no town");
+        write_located(
+            writer,
+            address_record("osm:node:6003", "1", "Social Street", None, None),
+            at,
+            chain(&[(PlaceLayer::District, county), (PlaceLayer::Locality, town)]),
+        );
+        write_located(
+            writer,
+            address_record("osm:node:6004", "7", "Farm Lane", None, None),
+            at,
+            chain(&[(PlaceLayer::District, county)]),
+        );
     }
 
     #[test]
@@ -16654,16 +16610,12 @@ mod tests {
             [(hamilton, "Hamilton"), (dickson, "Dickson")],
         );
         let at = [-130.0, 20.0];
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:7005", "1", "Jervois Road", Some("Frankton"), None),
-                    at,
-                )
-                .into(),
-                None,
-            )
-            .expect("frankton");
+        write_located(
+            writer,
+            address_record("osm:node:7005", "1", "Jervois Road", Some("Frankton"), None),
+            at,
+            None,
+        );
         let mut te_rapa = located(
             address_record("osm:node:7003", "123", "Crummer Road", None, None),
             at,
@@ -16672,16 +16624,12 @@ mod tests {
         writer
             .write(&te_rapa.into(), chain(&[(PlaceLayer::Locality, hamilton)]))
             .expect("stated suburb");
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:7004", "38", "Archer Street", None, None),
-                    at,
-                )
-                .into(),
-                chain(&[(PlaceLayer::SubLocality, dickson)]),
-            )
-            .expect("sub-locality");
+        write_located(
+            writer,
+            address_record("osm:node:7004", "38", "Archer Street", None, None),
+            at,
+            chain(&[(PlaceLayer::SubLocality, dickson)]),
+        );
     }
 
     #[test]
@@ -17330,22 +17278,18 @@ mod tests {
                 (sefton, "Sefton"),
             ],
         );
-        writer
-            .write(
-                &located(
-                    address_record(
-                        "osm:node:9010",
-                        "1",
-                        "Cedar Street",
-                        Some("Lorton"),
-                        Some("22079"),
-                    ),
-                    kingstowne_at,
-                )
-                .into(),
-                chain(&[(Locality, kingstowne)]),
-            )
-            .expect("lorton address");
+        write_located(
+            writer,
+            address_record(
+                "osm:node:9010",
+                "1",
+                "Cedar Street",
+                Some("Lorton"),
+                Some("22079"),
+            ),
+            kingstowne_at,
+            chain(&[(Locality, kingstowne)]),
+        );
         writer
             .write(
                 &PostcodeRecord {
@@ -17364,26 +17308,18 @@ mod tests {
                 chain(&[(Locality, kingstowne)]),
             )
             .expect("hollyhock lane");
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:9011", "5", "Elm Street", None, None),
-                    [-89.6, 39.8],
-                )
-                .into(),
-                chain(&[(Locality, peoria)]),
-            )
-            .expect("peoria address");
-        writer
-            .write(
-                &located(
-                    address_record("osm:node:9012", "7", "Stanley Road", Some("Bootle"), None),
-                    [-2.98, 53.45],
-                )
-                .into(),
-                chain(&[(District, sefton)]),
-            )
-            .expect("bootle address");
+        write_located(
+            writer,
+            address_record("osm:node:9011", "5", "Elm Street", None, None),
+            [-89.6, 39.8],
+            chain(&[(Locality, peoria)]),
+        );
+        write_located(
+            writer,
+            address_record("osm:node:9012", "7", "Stanley Road", Some("Bootle"), None),
+            [-2.98, 53.45],
+            chain(&[(District, sefton)]),
+        );
         writer
             .write(
                 &street_at("osm:way:9021", "Knowsley Road", [-3.0, 53.46]).into(),
@@ -17510,16 +17446,12 @@ mod tests {
                 chain(&[(Locality, dunedin)]),
             ),
         ] {
-            writer
-                .write(
-                    &located(
-                        address_record(id, number, street, None, None),
-                        [-140.0, 20.0],
-                    )
-                    .into(),
-                    context,
-                )
-                .expect("address");
+            write_located(
+                writer,
+                address_record(id, number, street, None, None),
+                [-140.0, 20.0],
+                context,
+            );
         }
     }
 
@@ -18082,22 +18014,18 @@ mod tests {
                 chain(&[(Locality, town)]),
             )
             .expect("lane");
-        writer
-            .write(
-                &located(
-                    address_record(
-                        "osm:node:12013",
-                        "1",
-                        "Maple Street",
-                        Some("Alexandria"),
-                        Some("22310"),
-                    ),
-                    [-77.16, 38.78],
-                )
-                .into(),
-                chain(&[(Locality, town)]),
-            )
-            .expect("postal town address");
+        write_located(
+            writer,
+            address_record(
+                "osm:node:12013",
+                "1",
+                "Maple Street",
+                Some("Alexandria"),
+                Some("22310"),
+            ),
+            [-77.16, 38.78],
+            chain(&[(Locality, town)]),
+        );
     }
 
     #[test]
