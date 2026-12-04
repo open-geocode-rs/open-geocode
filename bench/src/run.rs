@@ -148,25 +148,20 @@ pub(crate) fn timed<T>(
         let value = run()?;
         let after = host::sample()?;
         let noise = host::noise(&before, &after, sut);
-        if noise.steal_frac <= STEAL_LIMIT {
-            return Ok(Timed {
-                value,
-                noise,
-                valid: true,
-                retries,
-            });
+        let valid = noise.steal_frac <= STEAL_LIMIT;
+        if !valid {
+            let reason = format!(
+                "{label}: steal was {:.2}% of SUT core time",
+                noise.steal_frac * 100.0
+            );
+            log(&format!("invalid step, {reason}"));
+            retries.push(reason);
         }
-        let reason = format!(
-            "{label}: steal was {:.2}% of SUT core time",
-            noise.steal_frac * 100.0
-        );
-        log(&format!("invalid step, {reason}"));
-        retries.push(reason);
-        if retries.len() > MAX_RETRIES {
+        if valid || retries.len() > MAX_RETRIES {
             return Ok(Timed {
                 value,
                 noise,
-                valid: false,
+                valid,
                 retries,
             });
         }
