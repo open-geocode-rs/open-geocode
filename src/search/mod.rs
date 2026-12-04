@@ -12249,12 +12249,10 @@ mod tests {
             street.representative_point = [lon, 45.0];
             writer.write(&street.into(), None).expect("street");
         }
-        let mut prince = address_record("osm:node:21", "342", "Prince Regent Street", None, None);
-        prince.geometry = point_geometry(-60.0, 45.0);
-        writer.write(&prince.into(), None).expect("prince");
-        let mut regent = address_record("osm:node:22", "342", "Regent Street", None, None);
-        regent.geometry = point_geometry(-120.0, 45.0);
-        writer.write(&regent.into(), None).expect("regent");
+        let prince = address_record("osm:node:21", "342", "Prince Regent Street", None, None);
+        write_located(writer, prince, [-60.0, 45.0], None);
+        let regent = address_record("osm:node:22", "342", "Regent Street", None, None);
+        write_located(writer, regent, [-120.0, 45.0], None);
 
         for index in 1..=60 {
             writer
@@ -12288,19 +12286,22 @@ mod tests {
             .expect("kent");
 
         for number in 1..=6 {
-            let mut address = address_record(
+            let address = address_record(
                 &format!("osm:node:{}", 30 + number),
                 &number.to_string(),
                 "Birch Road",
                 None,
                 None,
             );
-            address.geometry = point_geometry(-79.0 + f64::from(number) * 0.001, 43.0);
-            writer.write(&address.into(), None).expect("address");
+            write_located(
+                writer,
+                address,
+                [-79.0 + f64::from(number) * 0.001, 43.0],
+                None,
+            );
         }
-        let mut far = address_record("osm:node:39", "2", "Birch Road", None, None);
-        far.geometry = point_geometry(10.0, 50.0);
-        writer.write(&far.into(), None).expect("far");
+        let far = address_record("osm:node:39", "2", "Birch Road", None, None);
+        write_located(writer, far, [10.0, 50.0], None);
     }
 
     #[test]
@@ -13242,9 +13243,8 @@ mod tests {
             .expect("write");
 
         let write_street = |writer: &mut Writer, id: &str, lon: f64, postcode: &str| {
-            let mut record = address_record(id, "10", "King Street", None, None);
-            record.geometry = point_geometry(lon, 43.0);
-            writer.write(&record.into(), None).expect("address");
+            let record = address_record(id, "10", "King Street", None, None);
+            write_located(writer, record, [lon, 43.0], None);
             writer
                 .write(&postcode_record(postcode, None, [lon + 0.001, 43.0]), None)
                 .expect("postcode");
@@ -13272,35 +13272,31 @@ mod tests {
         }
         for id in 1..=12 {
             let town = format!("Town {id}");
-            let mut record = address_record(
+            let record = address_record(
                 &format!("osm:node:{}", 200 + id),
                 "10",
                 "Church Street",
                 Some(&town),
                 None,
             );
-            record.geometry = point_geometry(-90.0 - f64::from(id), 30.0);
-            writer.write(&record.into(), None).expect("address");
+            write_located(writer, record, [-90.0 - f64::from(id), 30.0], None);
         }
-        let mut rural = address_record(
+        let rural = address_record(
             "osm:node:299",
             "10",
             "Church Street",
             Some("Bairnsdale"),
             None,
         );
-        rural.geometry = point_geometry(-76.0, 30.0);
-        writer.write(&rural.into(), None).expect("address");
+        write_located(writer, rural, [-76.0, 30.0], None);
 
-        let mut cobden = address_record("osm:node:301", "44", "Gould Street", None, None);
-        cobden.geometry = point_geometry(-76.88, 45.63);
-        writer.write(&cobden.into(), None).expect("cobden");
+        let cobden = address_record("osm:node:301", "44", "Gould Street", None, None);
+        write_located(writer, cobden, [-76.88, 45.63], None);
         writer
             .write(&postcode_record("J0J 1K0", None, [-76.881, 45.631]), None)
             .expect("postcode");
-        let mut remote = address_record("osm:node:302", "7", "Far Road", None, None);
-        remote.geometry = point_geometry(-90.0, 50.0);
-        writer.write(&remote.into(), None).expect("remote");
+        let remote = address_record("osm:node:302", "7", "Far Road", None, None);
+        write_located(writer, remote, [-90.0, 50.0], None);
 
         for (country, code, lon, lat) in [
             ("AU", "2110", 151.150, -33.830),
@@ -13318,9 +13314,8 @@ mod tests {
             ("osm:node:401", "Elliot Street", 174.945, -37.066),
             ("osm:node:402", "Ferry Street", 151.151, -33.831),
         ] {
-            let mut address = address_record(id, "10", street, None, None);
-            address.geometry = point_geometry(lon, lat);
-            writer.write(&address.into(), None).expect("address");
+            let address = address_record(id, "10", street, None, None);
+            write_located(writer, address, [lon, lat], None);
         }
 
         for (code, lon) in [
@@ -13345,9 +13340,8 @@ mod tests {
             writer.write(&record.into(), None).expect("address");
         }
 
-        let mut border = address_record("osm:node:601", "5", "Line Road", None, None);
-        border.geometry = point_geometry(-70.0, 43.0);
-        writer.write(&border.into(), None).expect("address");
+        let border = address_record("osm:node:601", "5", "Line Road", None, None);
+        write_located(writer, border, [-70.0, 43.0], None);
         for index in 0..20 {
             writer
                 .write(
@@ -13390,9 +13384,8 @@ mod tests {
             ("S5C 1A1".to_string(), [-79.0, 43.0005]),
             ("S8V 1A1".to_string(), [-79.5, 43.6]),
         ]));
-        let mut elsewhere = address_record("osm:node:901", "23", "Victoria Street", None, None);
-        elsewhere.geometry = point_geometry(-79.5, 43.6);
-        writer.write(&elsewhere.into(), None).expect("elsewhere");
+        let elsewhere = address_record("osm:node:901", "23", "Victoria Street", None, None);
+        write_located(writer, elsewhere, [-79.5, 43.6], None);
         writer
             .write(
                 &interpolation("Victoria Street", "odd", [1, 99], 920).into(),
@@ -13403,13 +13396,10 @@ mod tests {
         elm.geometry = queen_street_line();
         elm.representative_point = [-79.0, 43.0005];
         writer.write(&elm.into(), None).expect("street");
-        let mut number = address_record("osm:node:904", "7", "Elm Street", None, None);
-        number.geometry = point_geometry(-79.5, 43.6);
-        writer.write(&number.into(), None).expect("number");
-        let mut atlantis =
-            address_record("osm:node:905", "1", "Ocean Drive", Some("Atlantis"), None);
-        atlantis.geometry = point_geometry(-60.0, 30.0);
-        writer.write(&atlantis.into(), None).expect("atlantis");
+        let number = address_record("osm:node:904", "7", "Elm Street", None, None);
+        write_located(writer, number, [-79.5, 43.6], None);
+        let atlantis = address_record("osm:node:905", "1", "Ocean Drive", Some("Atlantis"), None);
+        write_located(writer, atlantis, [-60.0, 30.0], None);
     }
 
     #[test]
@@ -13692,10 +13682,8 @@ mod tests {
                 in_township,
             )
             .expect("fire station");
-        let mut lowther =
-            address_record("osm:node:103", "4", "Lowther Avenue", Some("Toronto"), None);
-        lowther.geometry = point_geometry(-80.5, 44.5);
-        writer.write(&lowther.into(), None).expect("address");
+        let lowther = address_record("osm:node:103", "4", "Lowther Avenue", Some("Toronto"), None);
+        write_located(writer, lowther, [-80.5, 44.5], None);
         let parkette_address = address_record(
             "osm:node:104",
             "227",
@@ -14046,9 +14034,8 @@ mod tests {
                 None,
             )
             .expect("poi");
-        let mut spadina = address_record("osm:node:1202", "300", "Spadina Avenue", None, None);
-        spadina.geometry = point_geometry(-81.0, 44.0);
-        writer.write(&spadina.into(), None).expect("address");
+        let spadina = address_record("osm:node:1202", "300", "Spadina Avenue", None, None);
+        write_located(writer, spadina, [-81.0, 44.0], None);
 
         let place = |id: i64, name: &str, importance: u8, lon: f64| PoiRecord {
             alt_names: if name == "Luchthaven Schiphol" {
@@ -14530,19 +14517,17 @@ mod tests {
             ("osm:node:1006", "2101", "North 34th Street"),
             ("osm:node:1007", "2101", "1st Avenue"),
         ] {
-            let mut record = address_record(id, number, street, Some("Seattle"), None);
-            record.geometry = point_geometry(-122.35, 47.62);
-            writer.write(&record.into(), None).expect("address");
+            let record = address_record(id, number, street, Some("Seattle"), None);
+            write_located(writer, record, [-122.35, 47.62], None);
         }
 
         for (id, number, postcode) in [
             ("osm:node:2001", "12", "1017AA"),
             ("osm:node:2002", "29", "1211CK"),
         ] {
-            let mut record =
+            let record =
                 address_record(id, number, "Kerkstraat", Some("Amsterdam"), Some(postcode));
-            record.geometry = point_geometry(4.88, 52.36);
-            writer.write(&record.into(), None).expect("address");
+            write_located(writer, record, [4.88, 52.36], None);
         }
         writer
             .write(
@@ -14550,9 +14535,8 @@ mod tests {
                 None,
             )
             .expect("poi");
-        let mut pier = address_record("osm:node:2004", "39", "Pier Street", None, None);
-        pier.geometry = point_geometry(-89.0, 41.0);
-        writer.write(&pier.into(), None).expect("pier street");
+        let pier = address_record("osm:node:2004", "39", "Pier Street", None, None);
+        write_located(writer, pier, [-89.0, 41.0], None);
 
         let known = Prominence {
             importance: 30,
@@ -14643,10 +14627,8 @@ mod tests {
             record.alt_names = other.iter().map(ToString::to_string).collect();
             writer.write(&record.into(), None).expect("poi");
         }
-        let mut house =
-            address_record("osm:node:10005", "10", "King Street", Some("Toronto"), None);
-        house.geometry = point_geometry(-127.35, 47.62);
-        writer.write(&house.into(), None).expect("address");
+        let house = address_record("osm:node:10005", "10", "King Street", Some("Toronto"), None);
+        write_located(writer, house, [-127.35, 47.62], None);
 
         writer
             .write(&poi(11001, "Moonbuks", cafe, [127.02, 37.62]).into(), None)
@@ -14679,10 +14661,8 @@ mod tests {
             ("osm:node:13011", "181", 33.751),
             ("osm:node:13012", "197", 33.753),
         ] {
-            let mut record =
-                address_record(id, number, street_name, Some("Atlanta"), Some("30313"));
-            record.geometry = point_geometry(-84.4001, lat);
-            writer.write(&record.into(), None).expect("address");
+            let record = address_record(id, number, street_name, Some("Atlanta"), Some("30313"));
+            write_located(writer, record, [-84.4001, lat], None);
         }
 
         let mut queen = interpolation("Queen Street West", "even", [2, 98], 14020);
