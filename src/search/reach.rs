@@ -77,7 +77,7 @@ pub(super) fn is_famed(layer: &str) -> bool {
     is_place(layer) || layer == Layer::Poi.as_str()
 }
 
-fn is_place(layer: &str) -> bool {
+pub(super) fn is_place(layer: &str) -> bool {
     [
         Layer::Country,
         Layer::Region,

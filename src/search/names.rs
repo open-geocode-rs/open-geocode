@@ -729,17 +729,7 @@ fn slot_label(layer: &str) -> Option<Label> {
 const NAMED_WINDOW: usize = 50;
 
 fn is_area(layer: &str) -> bool {
-    [
-        Layer::Country,
-        Layer::Region,
-        Layer::District,
-        Layer::Locality,
-        Layer::Neighbourhood,
-        Layer::Place,
-        Layer::Postcode,
-    ]
-    .iter()
-    .any(|area| area.as_str() == layer)
+    reach::is_place(layer) || layer == Layer::Postcode.as_str()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
