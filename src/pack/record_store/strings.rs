@@ -305,7 +305,7 @@ impl<W: Write, D: Write> Encoder<W, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{container, test_support::TempDir};
+    use crate::container;
 
     fn table(strings: &[&str]) -> Table {
         let mut sampler = Sampler::new(strings.len() as u64);
@@ -320,14 +320,7 @@ mod tests {
         }
         let (data, directory, count) = encoder.finish().expect("finish");
         assert_eq!(count, strings.len() as u64);
-        let root = TempDir::new("string-table");
-        let path = root.join("pack.ogp");
-        let mut pack = container::Writer::create(&path).expect("pack");
-        pack.add("strings", 1, &[head, data, directory].concat())
-            .expect("section");
-        pack.finish().expect("pack finish");
-        let container = container::Container::open(&path).expect("open");
-        Table::open(container.section("strings", 1).expect("section")).expect("table")
+        Table::open(container::Bytes::new([head, data, directory].concat())).expect("table")
     }
 
     #[test]
