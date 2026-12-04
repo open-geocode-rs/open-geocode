@@ -528,13 +528,8 @@ pub(crate) struct ShapeWriter {
 
 impl ShapeWriter {
     pub(crate) fn create(scratch: &Arc<Scratch>, label: &str) -> Result<Self> {
-        let path = scratch.new_file(label);
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Error::Decode("scratch file name is not UTF-8"))?;
         Ok(Self {
-            file: BufWriter::new(ScratchFile::create(scratch, label, name)?),
+            file: BufWriter::new(ScratchFile::create_numbered(scratch, label, label)?),
             bytes: 0,
         })
     }

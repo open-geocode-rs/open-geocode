@@ -29,6 +29,7 @@ use block::{
     BLOCK_BYTES, Block, Cursor, Failure, Frame, MIN_BLOCK_BYTES, Prefetch, Run, RunWriter, Stream,
 };
 pub use merge::Merge;
+pub(crate) use scratch::file_name;
 pub use scratch::{
     IoTimes, Ledger, MANIFEST_FILE, Owner, Scratch, ScratchFile, Shortfall, Traffic,
 };
@@ -117,10 +118,19 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         budget: &Arc<Budget>,
         share_bytes: usize,
     ) -> Self {
+        Self::owned(scratch, scratch.owner(label), budget, share_bytes)
+    }
+
+    fn owned(
+        scratch: &Arc<Scratch>,
+        owner: Arc<Owner>,
+        budget: &Arc<Budget>,
+        share_bytes: usize,
+    ) -> Self {
         Self {
             scratch: Arc::clone(scratch),
             budget: Arc::clone(budget),
-            owner: scratch.owner(label),
+            owner,
             share_bytes: share_bytes.max(1),
             reservation: Spillable::new(budget),
             buffer: Vec::new(),
@@ -208,22 +218,18 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         share_bytes: usize,
         state: &SorterState,
     ) -> Result<Self> {
-        let mut sorter = Self {
-            scratch: Arc::clone(scratch),
-            budget: Arc::clone(budget),
-            owner: scratch.owner(&state.label),
-            share_bytes: share_bytes.max(1),
-            reservation: Spillable::new(budget),
-            buffer: Vec::new(),
-            runs: Vec::new(),
-            spiller: None,
+        let sorter = Self::owned(scratch, scratch.owner(&state.label), budget, share_bytes);
+        let runs = state
+            .runs
+            .iter()
+            .map(|run| Run::restore(scratch, run))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            runs,
             items: state.items,
             runs_written: Arc::new(AtomicU64::new(state.runs_written)),
-        };
-        for run in &state.runs {
-            sorter.runs.push(Run::restore(scratch, run)?);
-        }
-        Ok(sorter)
+            ..sorter
+        })
     }
 
     pub fn finish(mut self) -> Result<Sorted<T>> {
@@ -583,15 +589,10 @@ pub struct IndexedSpool<T> {
 
 impl<T: Spill> IndexedSpool<T> {
     pub fn create(scratch: &Arc<Scratch>, label: &str) -> Result<Self> {
-        let path = scratch.new_file(label);
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Error::Decode("scratch file name is not UTF-8"))?;
         Ok(Self {
             file: BufWriter::with_capacity(
                 IO_BUFFER_BYTES,
-                ScratchFile::create(scratch, label, name)?,
+                ScratchFile::create_numbered(scratch, label, label)?,
             ),
             bytes: 0,
             offsets: Vec::new(),
@@ -660,13 +661,11 @@ impl<T> IndexedSpoolFile<T> {
 
     pub fn state(&mut self, scratch: &Arc<Scratch>) -> Result<IndexedState> {
         if self.saved.is_none() {
-            let name = scratch.new_file(&format!("{}-offsets", self.file.label()));
-            let name = name
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let mut offsets =
-                BufWriter::new(ScratchFile::create(scratch, self.file.label(), &name)?);
+            let mut offsets = BufWriter::new(ScratchFile::create_numbered(
+                scratch,
+                self.file.label(),
+                &format!("{}-offsets", self.file.label()),
+            )?);
             for offset in &self.offsets {
                 offsets.write_all(&offset.to_le_bytes())?;
             }

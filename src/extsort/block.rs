@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Spill,
-    scratch::{Owner, Scratch, Shortfall},
+    scratch::{Owner, Scratch, Shortfall, file_name},
 };
 use crate::{
     error::{Error, IoPathExt, Result},
@@ -162,14 +162,7 @@ impl Run {
             chunks: self
                 .chunks
                 .iter()
-                .map(|chunk| {
-                    let name = chunk
-                        .path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    (name, chunk.bytes)
-                })
+                .map(|chunk| (file_name(&chunk.path), chunk.bytes))
                 .collect(),
             items: self.items,
             bytes: self.bytes,

@@ -597,14 +597,9 @@ impl Locations {
             }
             let slots = match &self.slots {
                 Slots::Memory { locations, .. } => {
-                    let name = scratch.new_file(LOCATIONS_LABEL);
-                    let name = name
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
                     let mut file = std::io::BufWriter::with_capacity(
                         1 << 20,
-                        ScratchFile::create(scratch, LOCATIONS_LABEL, &name)?,
+                        ScratchFile::create_numbered(scratch, LOCATIONS_LABEL, LOCATIONS_LABEL)?,
                     );
                     for location in locations {
                         std::io::Write::write_all(&mut file, &location.lat_e7.to_le_bytes())?;
@@ -632,11 +627,7 @@ impl Locations {
         let saved = self.saved.as_ref().expect("saved");
         let slots = match (&saved.slots, &self.slots) {
             (Some(file), _) => file.name(),
-            (None, Slots::Mapped(mapped)) => mapped
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            (None, Slots::Mapped(mapped)) => crate::extsort::file_name(&mapped.path),
             (None, Slots::Memory { .. }) => unreachable!("coordinates in memory are saved"),
         };
         Ok(LocationsState {
