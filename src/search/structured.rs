@@ -219,7 +219,7 @@ impl Place {
     }
 }
 
-type Visit<'a> = dyn FnMut(&[u8], &[u8], u64) -> bool + 'a;
+type Visit<'a> = dyn FnMut(&[u8], &[u8], u64) + 'a;
 
 fn map_file(path: &Path) -> Result<Mmap> {
     let file = fs::File::open(path).at("failed to open", path)?;
@@ -269,19 +269,17 @@ impl StructuredIndex {
         let mut found = Vec::new();
         scan(
             &self.streets,
-            &[],
             street,
-            true,
             false,
             &mut |named, country, value| {
                 if !country_wanted(countries, country) {
-                    return true;
+                    return;
                 }
                 let (Ok(offset), Ok(len)) = (
                     usize::try_from(value >> LENGTH_BITS),
                     usize::try_from(value & ((1 << LENGTH_BITS) - 1)),
                 ) else {
-                    return true;
+                    return;
                 };
                 if let Some(docs) = List::open(&self.lists, offset, len) {
                     found.push(StreetList {
@@ -290,7 +288,6 @@ impl StructuredIndex {
                         docs,
                     });
                 }
-                true
             },
         );
         found
@@ -324,31 +321,23 @@ impl StructuredIndex {
 
     pub(crate) fn places(&self, name: &str, countries: &[String], fuzzy: bool) -> Vec<Place> {
         let mut found = Vec::new();
-        scan(
-            &self.places,
-            &[],
-            name,
-            true,
-            fuzzy,
-            &mut |named, country, value| {
-                if !country_wanted(countries, country) {
-                    return true;
-                }
-                let Some(entry) =
-                    self.place_table
-                        .get(&self.place_records, &self.place_cells, value)
-                else {
-                    return true;
-                };
-                found.push(Place {
-                    name: String::from_utf8_lossy(named).into_owned(),
-                    country: String::from_utf8_lossy(country).into_owned(),
-                    extent: entry.extent,
-                    cells: entry.cells,
-                });
-                true
-            },
-        );
+        scan(&self.places, name, fuzzy, &mut |named, country, value| {
+            if !country_wanted(countries, country) {
+                return;
+            }
+            let Some(entry) = self
+                .place_table
+                .get(&self.place_records, &self.place_cells, value)
+            else {
+                return;
+            };
+            found.push(Place {
+                name: String::from_utf8_lossy(named).into_owned(),
+                country: String::from_utf8_lossy(country).into_owned(),
+                extent: entry.extent,
+                cells: entry.cells,
+            });
+        });
         found
     }
 
@@ -385,74 +374,47 @@ impl StructuredIndex {
     }
 }
 
-fn scan(
-    map: &Map<Bytes>,
-    prefix: &[u8],
-    word: &str,
-    tail: bool,
-    fuzzy: bool,
-    visit: &mut Visit<'_>,
-) -> bool {
-    let mut split = |key: &[u8], value: u64| -> bool {
-        let rest = &key[prefix.len()..];
-        if tail {
-            match rest.iter().rposition(|byte| *byte == SEPARATOR) {
-                Some(at) => visit(&rest[..at], &rest[at + 1..], value),
-                None => true,
-            }
-        } else {
-            visit(rest, &[], value)
+fn scan(map: &Map<Bytes>, word: &str, fuzzy: bool, visit: &mut Visit<'_>) {
+    let mut split = |key: &[u8], value: u64| {
+        if let Some(at) = key.iter().rposition(|byte| *byte == SEPARATOR) {
+            visit(&key[..at], &key[at + 1..], value);
         }
     };
     if fuzzy {
         let Some(first) = word.chars().next() else {
-            return true;
+            return;
         };
         let dfa = automaton_builder(1).build_dfa(word);
-        let mut lower = prefix.to_vec();
         let mut buffer = [0; 4];
-        lower.extend(first.encode_utf8(&mut buffer).as_bytes());
+        let lower = first.encode_utf8(&mut buffer).as_bytes().to_vec();
         let mut upper = lower.clone();
         upper.push(0xFF);
-        let automaton = KeyAutomaton {
-            prefix,
-            dfa: &dfa,
-            tail,
-        };
-        let mut stream = map.search(automaton).ge(&lower).lt(&upper).into_stream();
+        let mut stream = map
+            .search(KeyAutomaton { dfa: &dfa })
+            .ge(&lower)
+            .lt(&upper)
+            .into_stream();
         while let Some((key, value)) = stream.next() {
-            if !split(key, value) {
-                return false;
-            }
+            split(key, value);
         }
-        return true;
+        return;
     }
-    let mut lower = prefix.to_vec();
-    lower.extend(word.as_bytes());
-    if !tail {
-        return map.get(&lower).is_none_or(|value| split(&lower, value));
-    }
+    let mut lower = word.as_bytes().to_vec();
     lower.push(SEPARATOR);
     let mut upper = lower.clone();
     *upper.last_mut().expect("separator pushed") = SEPARATOR + 1;
     let mut stream = map.range().ge(&lower).lt(&upper).into_stream();
     while let Some((key, value)) = stream.next() {
-        if !split(key, value) {
-            return false;
-        }
+        split(key, value);
     }
-    true
 }
 
 struct KeyAutomaton<'a> {
-    prefix: &'a [u8],
     dfa: &'a DFA,
-    tail: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum KeyState {
-    Prefix(usize),
     Word(u32),
     Country,
     Dead,
@@ -462,19 +424,11 @@ impl Automaton for KeyAutomaton<'_> {
     type State = KeyState;
 
     fn start(&self) -> KeyState {
-        if self.prefix.is_empty() {
-            KeyState::Word(self.dfa.initial_state())
-        } else {
-            KeyState::Prefix(0)
-        }
+        KeyState::Word(self.dfa.initial_state())
     }
 
     fn is_match(&self, state: &KeyState) -> bool {
-        match *state {
-            KeyState::Country => true,
-            KeyState::Word(at) => !self.tail && matches!(self.dfa.distance(at), Distance::Exact(_)),
-            KeyState::Prefix(_) | KeyState::Dead => false,
-        }
+        matches!(state, KeyState::Country)
     }
 
     fn can_match(&self, state: &KeyState) -> bool {
@@ -483,14 +437,7 @@ impl Automaton for KeyAutomaton<'_> {
 
     fn accept(&self, state: &KeyState, byte: u8) -> KeyState {
         match *state {
-            KeyState::Prefix(at) if self.prefix[at] == byte => {
-                if at + 1 == self.prefix.len() {
-                    KeyState::Word(self.dfa.initial_state())
-                } else {
-                    KeyState::Prefix(at + 1)
-                }
-            }
-            KeyState::Word(at) if self.tail && byte == SEPARATOR => match self.dfa.distance(at) {
+            KeyState::Word(at) if byte == SEPARATOR => match self.dfa.distance(at) {
                 Distance::Exact(_) => KeyState::Country,
                 Distance::AtLeast(_) => KeyState::Dead,
             },
@@ -499,7 +446,7 @@ impl Automaton for KeyAutomaton<'_> {
                 next => KeyState::Word(next),
             },
             KeyState::Country => KeyState::Country,
-            KeyState::Prefix(_) | KeyState::Dead => KeyState::Dead,
+            KeyState::Dead => KeyState::Dead,
         }
     }
 }
