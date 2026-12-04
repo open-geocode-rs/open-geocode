@@ -7371,8 +7371,10 @@ impl TextSearcher {
         &self,
         by_country: HashMap<Option<CountryCode>, Vec<(RecordId, [f64; 2])>>,
     ) -> Result<Vec<PostcodeArea>> {
-        by_country
-            .into_values()
+        let mut areas = by_country.into_values().collect::<Vec<_>>();
+        areas.sort_by_key(|members| members.iter().map(|(record, _)| *record).min());
+        areas
+            .into_iter()
             .map(|members| {
                 let neighbour_m = self.nearest_other_postcode_m(&members)?;
                 Ok(PostcodeArea::new(
