@@ -1686,60 +1686,36 @@ mod tests {
 
     #[test]
     fn out_of_range_line_coordinates_are_not_spilled_as_zero() {
-        let record = Record::Street(StreetRecord {
-            other_ways: Default::default(),
-            road_class: RoadClass::Residential,
-            alt_names: Vec::new(),
-            name: "Edge Road".into(),
-            locality: None,
-            geometry: Geometry::new(GeometryValue::LineString {
-                coordinates: vec![vec![-79.0, 43.0].into(), vec![300.0, 43.1].into()],
-            }),
-            representative_point: [-79.0, 43.05],
-            source: SourceProvenance::osm(ObjectType::Way, 13),
-        });
-        let mut out = Vec::new();
-        PendingRecord {
-            key: 0,
-            seq: 0,
-            origin: None,
-            body: record.clone().into(),
+        let edge_road = |far: f64| {
+            Record::Street(StreetRecord {
+                other_ways: Default::default(),
+                road_class: RoadClass::Residential,
+                alt_names: Vec::new(),
+                name: "Edge Road".into(),
+                locality: None,
+                geometry: Geometry::new(GeometryValue::LineString {
+                    coordinates: vec![vec![-79.0, 43.0].into(), vec![far, 43.1].into()],
+                }),
+                representative_point: [-79.0, 43.05],
+                source: SourceProvenance::osm(ObjectType::Way, 13),
+            })
+        };
+        for record in [edge_road(300.0), edge_road(f64::INFINITY)] {
+            let mut out = Vec::new();
+            PendingRecord {
+                key: 0,
+                seq: 0,
+                origin: None,
+                body: record.clone().into(),
+            }
+            .encode(&mut out);
+            let decoded = PendingRecord::decode(&mut out.as_slice()).expect("decode");
+            assert_eq!(
+                decoded.body,
+                record.into(),
+                "spilling must not change coordinates"
+            );
         }
-        .encode(&mut out);
-        let decoded = PendingRecord::decode(&mut out.as_slice()).expect("decode");
-        assert_eq!(
-            decoded.body,
-            record.into(),
-            "spilling must not change coordinates"
-        );
-
-        let mut infinite = Record::Street(StreetRecord {
-            other_ways: Default::default(),
-            road_class: RoadClass::Residential,
-            alt_names: Vec::new(),
-            name: "Edge Road".into(),
-            locality: None,
-            geometry: Geometry::new(GeometryValue::Point {
-                coordinates: vec![0.0, 0.0].into(),
-            }),
-            representative_point: [-79.0, 43.05],
-            source: SourceProvenance::osm(ObjectType::Way, 13),
-        });
-        if let Record::Street(street) = &mut infinite {
-            street.geometry = Geometry::new(GeometryValue::LineString {
-                coordinates: vec![vec![-79.0, 43.0].into(), vec![f64::INFINITY, 43.1].into()],
-            });
-        }
-        let mut out = Vec::new();
-        PendingRecord {
-            key: 0,
-            seq: 0,
-            origin: None,
-            body: infinite.clone().into(),
-        }
-        .encode(&mut out);
-        let decoded = PendingRecord::decode(&mut out.as_slice()).expect("decode");
-        assert_eq!(decoded.body, infinite.into());
     }
 
     #[test]
