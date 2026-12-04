@@ -519,18 +519,22 @@ fn key_chunk(
         chunk.second_keys += keyed.second_keys;
         let country = keyed.country.as_str();
         for street in &keyed.streets {
-            chunk.entries.push((street_key(street, country), doc));
+            chunk
+                .entries
+                .push((tagged_key(STREET_TAG, street, country), doc));
         }
         for street in &keyed.canonical {
             for cell in &keyed.cells {
                 chunk
                     .entries
-                    .push((cell_street_key(street, country), *cell));
+                    .push((tagged_key(CELL_TAG, country, street), *cell));
             }
         }
         for name in &keyed.names {
             for cell in &keyed.cells {
-                chunk.entries.push((place_key(name, country), *cell));
+                chunk
+                    .entries
+                    .push((tagged_key(PLACE_TAG, name, country), *cell));
             }
         }
         if keyed.areas.is_empty() || keyed.cells.is_empty() {
@@ -552,7 +556,7 @@ fn key_chunk(
         for name in areas.of(area) {
             chunk
                 .entries
-                .push((place_key(name, &countries[index]), cell));
+                .push((tagged_key(PLACE_TAG, name, &countries[index]), cell));
         }
     }
     chunk.entries.sort_unstable();
@@ -960,27 +964,11 @@ fn direction_spellings(street: &str) -> Vec<String> {
     out
 }
 
-pub(crate) fn street_key(street: &str, country: &str) -> Vec<u8> {
-    let mut key = vec![STREET_TAG];
-    key.extend(street.as_bytes());
+fn tagged_key(tag: u8, first: &str, second: &str) -> Vec<u8> {
+    let mut key = vec![tag];
+    key.extend(first.as_bytes());
     key.push(SEPARATOR);
-    key.extend(country.as_bytes());
-    key
-}
-
-fn place_key(name: &str, country: &str) -> Vec<u8> {
-    let mut key = vec![PLACE_TAG];
-    key.extend(name.as_bytes());
-    key.push(SEPARATOR);
-    key.extend(country.as_bytes());
-    key
-}
-
-fn cell_street_key(street: &str, country: &str) -> Vec<u8> {
-    let mut key = vec![CELL_TAG];
-    key.extend(country.as_bytes());
-    key.push(SEPARATOR);
-    key.extend(street.as_bytes());
+    key.extend(second.as_bytes());
     key
 }
 
