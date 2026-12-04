@@ -14785,10 +14785,10 @@ mod tests {
     fn finds_the_nearest_pois_of_a_category() {
         let places = TextSearcher::open(&*PLACES).expect("searcher").places();
 
-        let ids = |bbox| {
+        let ids = |category: &str, bbox| {
             places
                 .of_categories(
-                    &["amenity pharmacy"],
+                    &[category],
                     Some(([4.89, 52.37], BIAS_RADIUS_M)),
                     5,
                     &[],
@@ -14799,35 +14799,24 @@ mod tests {
                 .map(|hit| hit.record.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(None), ["osm:node:701", "osm:node:702"]);
+        assert_eq!(
+            ids("amenity pharmacy", None),
+            ["osm:node:701", "osm:node:702"]
+        );
         let amsterdam = BoundingBox {
             min_lon: 4.8,
             min_lat: 52.3,
             max_lon: 5.0,
             max_lat: 52.4,
         };
-        assert_eq!(ids(Some(amsterdam)), ["osm:node:701"]);
+        assert_eq!(ids("amenity pharmacy", Some(amsterdam)), ["osm:node:701"]);
         assert!(
             places
                 .category_count(&["amenity fast_food"])
                 .expect("count")
                 > 0
         );
-        assert_eq!(
-            places
-                .of_categories(
-                    &["amenity fast_food"],
-                    Some(([4.89, 52.37], BIAS_RADIUS_M)),
-                    5,
-                    &[],
-                    None,
-                )
-                .expect("nearest")
-                .into_iter()
-                .map(|hit| hit.record.id)
-                .collect::<Vec<_>>(),
-            ["osm:node:706"]
-        );
+        assert_eq!(ids("amenity fast_food", None), ["osm:node:706"]);
     }
 
     #[test]
@@ -15644,6 +15633,10 @@ mod tests {
         );
     }
 
+    fn tagged_plan(text: &str) -> Option<QueryPlan> {
+        QueryPlan::from_tagged(&tagged(text), &[], &[], &[], |_| false)
+    }
+
     fn tagged(text: &str) -> Vec<Tagged> {
         text.split_whitespace()
             .map(|pair| {
@@ -15719,8 +15712,7 @@ mod tests {
     #[test]
     fn a_number_the_parser_labels_is_kept_with_its_designator_or_suffix() {
         let number = |text: &str| {
-            let plan =
-                QueryPlan::from_tagged(&tagged(text), &[], &[], &[], |_| false).expect("plan");
+            let plan = tagged_plan(text).expect("plan");
             let plan = plan.with_base_house_number().unwrap_or(plan);
             (
                 plan.house_number.map(|number| number.text),
@@ -15748,11 +15740,7 @@ mod tests {
 
     #[test]
     fn a_unit_is_read_from_a_letter_or_a_word_glued_to_the_number() {
-        let unit = |text: &str| {
-            QueryPlan::from_tagged(&tagged(text), &[], &[], &[], |_| false)
-                .expect("plan")
-                .unit
-        };
+        let unit = |text: &str| tagged_plan(text).expect("plan").unit;
         assert_eq!(
             unit("g/unit 9/house_number gore/street street/street").as_deref(),
             Some("g")
@@ -15801,9 +15789,7 @@ mod tests {
 
     #[test]
     fn plans_numbers_units_streets_and_places_from_labelled_tokens() {
-        let plan = |text: &str| {
-            QueryPlan::from_tagged(&tagged(text), &[], &[], &[], |_| false).expect("plan")
-        };
+        let plan = |text: &str| tagged_plan(text).expect("plan");
         let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
         let part = |label: Label, words: &[&str]| ContextPart {
             label,
