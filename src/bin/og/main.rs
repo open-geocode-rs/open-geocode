@@ -255,14 +255,7 @@ fn build(
     }
     let inputs: Vec<BuildInput> = picked
         .iter()
-        .map(|region| {
-            let extract = home.extract_path(region);
-            BuildInput {
-                region,
-                download: download || !extract.is_file(),
-                extract,
-            }
-        })
+        .map(|region| BuildInput::of(&home, region, download))
         .collect();
     let pack = match (picked.as_slice(), name) {
         ([region], None) => home.pack_dir(region),

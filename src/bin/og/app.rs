@@ -287,11 +287,7 @@ impl App {
     pub(crate) fn build_inputs(&self) -> Vec<BuildInput> {
         self.build_regions()
             .into_iter()
-            .map(|region| BuildInput {
-                extract: self.home.extract_path(region),
-                download: self.force_download || self.home.extract(region).is_none(),
-                region,
-            })
+            .map(|region| BuildInput::of(&self.home, region, self.force_download))
             .collect()
     }
 

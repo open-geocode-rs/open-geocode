@@ -100,6 +100,17 @@ pub(crate) struct BuildInput {
     pub download: bool,
 }
 
+impl BuildInput {
+    pub(crate) fn of(home: &Home, region: &'static Region, download: bool) -> Self {
+        let extract = home.extract_path(region);
+        Self {
+            region,
+            download: download || !extract.is_file(),
+            extract,
+        }
+    }
+}
+
 pub(crate) struct BuildRequest {
     pub inputs: Vec<BuildInput>,
     pub pack: PathBuf,
