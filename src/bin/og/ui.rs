@@ -703,12 +703,7 @@ fn region_row(
     if let Some(trail) = row.trail.as_deref().filter(|trail| !trail.is_empty())
         && room >= 6
     {
-        let fitted: String = if width(trail) + 2 <= room {
-            trail.to_string()
-        } else {
-            let keep: String = trail.chars().take(room - 3).collect();
-            format!("{keep}…")
-        };
+        let fitted = cut(trail, room - 2);
         room -= width(&fitted) + 2;
         spans.push(span(format!("  {fitted}"), DIM));
     }

@@ -1056,10 +1056,7 @@ impl App {
 
     fn open_query(&mut self, mode: Mode) {
         self.query.clear();
-        self.answer = None;
-        self.reading.clear();
-        self.query_error = None;
-        self.hit_cursor = 0;
+        self.clear_answer();
         self.set_mode(mode);
         self.screen = Screen::Query;
     }
@@ -1090,11 +1087,21 @@ impl App {
             asker.ask(question);
         } else {
             asker.forget();
-            self.answer = None;
-            self.reading.clear();
-            self.query_error = None;
-            self.hit_cursor = 0;
+            self.clear_answer();
         }
+    }
+
+    fn clear_answer(&mut self) {
+        self.answer = None;
+        self.reading.clear();
+        self.query_error = None;
+        self.hit_cursor = 0;
+    }
+
+    fn open_json(&mut self) {
+        self.json_scroll = 0;
+        self.json_all = false;
+        self.screen = Screen::Json;
     }
 
     pub(crate) fn hits(&self) -> &[engine::Hit] {
@@ -1122,11 +1129,7 @@ impl App {
             KeyCode::Tab => self.set_mode(self.mode.next()),
             KeyCode::Up if hits > 0 => self.hit_cursor = wrap_back(self.hit_cursor, hits),
             KeyCode::Down if hits > 0 => self.hit_cursor = wrap_forward(self.hit_cursor, hits),
-            KeyCode::Enter if hits > 0 => {
-                self.json_scroll = 0;
-                self.json_all = false;
-                self.screen = Screen::Json;
-            }
+            KeyCode::Enter if hits > 0 => self.open_json(),
             KeyCode::Esc => {
                 if self.query.is_empty() {
                     self.screen = Screen::Home;
@@ -1182,9 +1185,7 @@ impl App {
                     .get(self.hit_cursor)
                     .is_some_and(|row| row.hit().is_some())
                 {
-                    self.json_scroll = 0;
-                    self.json_all = false;
-                    self.screen = Screen::Json;
+                    self.open_json();
                 } else {
                     self.flash("That row has no match to show.");
                 }
