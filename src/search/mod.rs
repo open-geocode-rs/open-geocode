@@ -7511,12 +7511,12 @@ impl TextSearcher {
                 .prominence(hit.record_id)?
                 .map_or(0, |prominence| prominence.importance))
         };
-        let first = |focus| -> Result<Option<(TextSearchHit, bool)>> {
+        let first = || -> Result<Option<(TextSearchHit, bool)>> {
             let mut best: Option<((bool, u8, bool), TextSearchHit)> = None;
             for hit in self.places_by_name_keeping(
                 words,
                 &Filters::default(),
-                focus,
+                None,
                 NAMED_PLACES_WINDOW,
                 true,
             )? {
@@ -7570,7 +7570,7 @@ impl TextSearcher {
         }
         let known = match near {
             Some(_) => None,
-            None => first(None)?,
+            None => first()?,
         };
         Ok(PlacePoint {
             near,
