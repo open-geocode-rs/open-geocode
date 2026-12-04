@@ -562,9 +562,7 @@ impl PlaceLayer {
         PlaceLayer::SubNeighbourhood,
         PlaceLayer::Place,
     ];
-}
 
-impl PlaceLayer {
     pub const ADMIN: [PlaceLayer; 9] = [
         PlaceLayer::Country,
         PlaceLayer::Region,
@@ -583,18 +581,12 @@ impl PlaceLayer {
             PlaceLayer::SubDistrict => "subdistrict",
             PlaceLayer::SubLocality => "sublocality",
             PlaceLayer::SubNeighbourhood => "subneighbourhood",
-            other => Layer::from_place(other).as_str(),
+            other => other.record_layer().as_str(),
         }
     }
 
     pub const fn record_layer(self) -> Layer {
-        Layer::from_place(self)
-    }
-}
-
-impl Layer {
-    pub const fn from_place(layer: PlaceLayer) -> Self {
-        match layer {
+        match self {
             PlaceLayer::Country => Layer::Country,
             PlaceLayer::Region | PlaceLayer::SubRegion => Layer::Region,
             PlaceLayer::District | PlaceLayer::SubDistrict => Layer::District,
@@ -607,7 +599,7 @@ impl Layer {
 
 impl From<PlaceLayer> for Layer {
     fn from(layer: PlaceLayer) -> Self {
-        Layer::from_place(layer)
+        layer.record_layer()
     }
 }
 
@@ -759,7 +751,7 @@ impl Record {
             Record::Interpolation(_) => Layer::Interpolation,
             Record::Street(_) => Layer::Street,
             Record::Postcode(_) => Layer::Postcode,
-            Record::Place(layer, _) => Layer::from_place(*layer),
+            Record::Place(layer, _) => layer.record_layer(),
             Record::Poi(_) => Layer::Poi,
         }
     }
