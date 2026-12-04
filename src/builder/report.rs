@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    builder::{osm::LOCALITY_KEYS, plan::BuildPlan},
+    builder::{osm::LOCALITY_KEYS, plan::BuildPlan, progress::mib},
     extsort::Traffic,
     labels::osm_record_id,
     parse::lattice::train::Report,
@@ -352,7 +352,6 @@ impl StageReport {
 
 impl BuilderReport {
     pub fn stage_table(&self) -> String {
-        let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
         let mut table = format!(
             "{:<28} {:>8} {:>6} {:>9} {:>17} {:>17} {:>9} {:>8} {:>8} {:>8}  {}\n",
             "stage",
