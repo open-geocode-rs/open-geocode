@@ -849,8 +849,7 @@ impl Writer {
                 self.put_string(&record.name)?;
                 self.put_string(&record.category)?;
                 self.put_strings(out, &record.alt_names)?;
-                out.push(record.prominence.to_byte());
-                out.push(record.prominence.importance);
+                put_prominence(out, record.prominence);
                 put_u64(out, record.wikidata.map_or(0, u64::from));
                 put_aliases(out, &record.aliases, &record.gers_aliases)?;
                 match &record.brand {
@@ -951,8 +950,7 @@ impl Writer {
                 self.put_string(&record.name)?;
                 self.put_string(&record.place_type)?;
                 self.put_strings(out, &record.alt_names)?;
-                out.push(record.prominence.to_byte());
-                out.push(record.prominence.importance);
+                put_prominence(out, record.prominence);
                 put_u64(out, record.wikidata.map_or(0, u64::from));
             }
         }
@@ -1663,10 +1661,7 @@ impl Reader {
                         name: self.string_field(fields)?,
                         place_type: self.string_field(fields)?,
                         alt_names: self.string_list(fields)?,
-                        prominence: Prominence::from_byte(
-                            get_u8(&mut fields.bytes)?,
-                            get_u8(&mut fields.bytes)?,
-                        ),
+                        prominence: prominence_field(&mut fields.bytes)?,
                         wikidata: item_field(&mut fields.bytes)?,
                         geometry: Self::geometry(&header, fields)?,
                         source: header.provenance(&self.datasets)?,
@@ -2086,8 +2081,7 @@ impl Reader {
                 fields.skip_ref()?;
                 fields.skip_ref()?;
                 skip_list(fields)?;
-                get_u8(&mut fields.bytes)?;
-                get_u8(&mut fields.bytes)?;
+                prominence_field(&mut fields.bytes)?;
                 item_field(&mut fields.bytes)?;
                 let (osm, gers) = aliases_field(&mut fields.bytes)?;
                 ids.extend(osm.into_iter().map(|(kind, alias)| id(kind, alias)));
@@ -2404,10 +2398,7 @@ impl Reader {
 
     fn address_fields(&self, fields: &mut Fields<'_>) -> Result<(AddressComponents, bool)> {
         let number = self.string_field(fields)?;
-        let flagged = fields
-            .bytes
-            .first()
-            .is_some_and(|present| present & ADDRESS_DETAILS != 0);
+        let flagged = fields.has_address_details();
         let [street, place, unit, locality, region, postcode, country] =
             self.optional_strings(fields)?;
         let areas = self.string_list(fields)?;
@@ -2433,8 +2424,7 @@ impl Reader {
         let name = self.string_field(fields)?;
         let category = self.string_field(fields)?;
         let alt_names = self.string_list(fields)?;
-        let prominence =
-            Prominence::from_byte(get_u8(&mut fields.bytes)?, get_u8(&mut fields.bytes)?);
+        let prominence = prominence_field(&mut fields.bytes)?;
         let wikidata = item_field(&mut fields.bytes)?;
         let (aliases, gers_aliases) = aliases_field(&mut fields.bytes)?;
         let brand = match get_u64(&mut fields.bytes)? {
@@ -2536,10 +2526,7 @@ impl Reader {
         match header.layer {
             Layer::Address => {
                 fields.skip_ref()?;
-                let flagged = fields
-                    .bytes
-                    .first()
-                    .is_some_and(|present| present & ADDRESS_DETAILS != 0);
+                let flagged = fields.has_address_details();
                 skip_optional(fields)?;
                 skip_list(fields)?;
                 skip_list(fields)?;
@@ -2609,10 +2596,16 @@ fn place_prominence(fields: &mut Fields<'_>) -> Result<Prominence> {
     fields.skip_ref()?;
     fields.skip_ref()?;
     skip_list(fields)?;
-    Ok(Prominence::from_byte(
-        get_u8(&mut fields.bytes)?,
-        get_u8(&mut fields.bytes)?,
-    ))
+    prominence_field(&mut fields.bytes)
+}
+
+fn put_prominence(out: &mut Vec<u8>, prominence: Prominence) {
+    out.push(prominence.to_byte());
+    out.push(prominence.importance);
+}
+
+fn prominence_field(bytes: &mut &[u8]) -> Result<Prominence> {
+    Ok(Prominence::from_byte(get_u8(bytes)?, get_u8(bytes)?))
 }
 
 fn list_len(fields: &mut Fields<'_>) -> Result<u64> {
@@ -2793,6 +2786,12 @@ struct Fields<'a> {
 }
 
 impl Fields<'_> {
+    fn has_address_details(&self) -> bool {
+        self.bytes
+            .first()
+            .is_some_and(|present| present & ADDRESS_DETAILS != 0)
+    }
+
     fn ref_at(&self, position: u64) -> Result<u32> {
         if self.width == 0 {
             return Ok(0);
