@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builder::progress::{BuildStage, Progress},
     error::{Error, Result},
-    extsort::{Owner, RunState, Scratch, ScratchFile, Spill, Spool, SpoolFile},
+    extsort::{Owner, RunState, Scratch, ScratchFile, Spill, Spool, SpoolFile, flushed},
     memory::{Budget, Reservation},
     util::codec::{
         Delta, get_delta, get_i64, get_string, get_u64, put_delta, put_i64, put_str, put_u64,
@@ -605,10 +605,7 @@ impl Locations {
                         std::io::Write::write_all(&mut file, &location.lat_e7.to_le_bytes())?;
                         std::io::Write::write_all(&mut file, &location.lon_e7.to_le_bytes())?;
                     }
-                    Some(
-                        file.into_inner()
-                            .map_err(std::io::IntoInnerError::into_error)?,
-                    )
+                    Some(flushed(file)?)
                 }
                 Slots::Mapped(mapped) => {
                     if let Some(map) = &mapped.map {

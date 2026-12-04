@@ -29,10 +29,10 @@ use block::{
     BLOCK_BYTES, Block, Cursor, Failure, Frame, MIN_BLOCK_BYTES, Prefetch, Run, RunWriter, Stream,
 };
 pub use merge::Merge;
-pub(crate) use scratch::file_name;
 pub use scratch::{
     IoTimes, Ledger, MANIFEST_FILE, Owner, Scratch, ScratchFile, Shortfall, Traffic,
 };
+pub(crate) use scratch::{file_name, flushed};
 
 const IO_BUFFER_BYTES: usize = 1 << 20;
 const MIN_RUN_FRACTION: usize = 16;
@@ -617,10 +617,7 @@ impl<T: Spill> IndexedSpool<T> {
     }
 
     pub fn finish(self) -> Result<IndexedSpoolFile<T>> {
-        let file = self
-            .file
-            .into_inner()
-            .map_err(|error| Error::Io(error.into_error()))?;
+        let file = flushed(self.file)?;
         IndexedSpoolFile::map(file, self.offsets, None)
     }
 }
@@ -667,11 +664,7 @@ impl<T> IndexedSpoolFile<T> {
             for offset in &self.offsets {
                 offsets.write_all(&offset.to_le_bytes())?;
             }
-            self.saved = Some(
-                offsets
-                    .into_inner()
-                    .map_err(std::io::IntoInnerError::into_error)?,
-            );
+            self.saved = Some(flushed(offsets)?);
         }
         let saved = self.saved.as_ref().expect("offsets saved");
         Ok(IndexedState {

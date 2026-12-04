@@ -793,6 +793,12 @@ pub struct ScratchFile {
     bytes: u64,
 }
 
+pub(crate) fn flushed<W: Write>(writer: io::BufWriter<W>) -> Result<W> {
+    writer
+        .into_inner()
+        .map_err(|error| Error::Io(error.into_error()))
+}
+
 pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())

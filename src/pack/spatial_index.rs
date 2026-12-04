@@ -143,10 +143,7 @@ impl TreeWriter {
             for bbox in &self.parents {
                 file.write_all(&bbox_bytes(*bbox))?;
             }
-            self.saved = Some(
-                file.into_inner()
-                    .map_err(std::io::IntoInnerError::into_error)?,
-            );
+            self.saved = Some(crate::extsort::flushed(file)?);
         }
         let saved = self.saved.as_ref().expect("parents saved");
         Ok(TreeState {

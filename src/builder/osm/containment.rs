@@ -8,8 +8,8 @@ use geo::MultiPolygon;
 use memmap2::Mmap;
 
 use crate::{
-    error::{Error, IoPathExt, Result},
-    extsort::{Scratch, ScratchFile},
+    error::{IoPathExt, Result},
+    extsort::{Scratch, ScratchFile, flushed},
     record::Extent,
     util::geo::{box_around, narrowest_box},
 };
@@ -545,10 +545,7 @@ impl ShapeWriter {
     }
 
     pub(crate) fn finish(self) -> Result<Shapes> {
-        let file = self
-            .file
-            .into_inner()
-            .map_err(|error| Error::Io(error.into_error()))?;
+        let file = flushed(self.file)?;
         Shapes::map(file)
     }
 }
