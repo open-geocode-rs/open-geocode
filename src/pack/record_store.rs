@@ -2936,7 +2936,7 @@ impl<'a> Block<'a> {
                 "continued address has no anchor in its block",
             ));
         }
-        Ok(63 - plain.leading_zeros() as usize)
+        Ok(plain.ilog2() as usize)
     }
 
     fn continuation_index(&self, slot: usize) -> usize {

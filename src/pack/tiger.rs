@@ -172,9 +172,7 @@ impl Ranges {
             return Ok(Self::default());
         };
         let malformed = || Error::Decode("TIGER address ranges are truncated");
-        let end = crate::util::codec::read_u64_le(&bytes, 0)
-            .and_then(|end| usize::try_from(end).ok())
-            .filter(|&end| end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(INDEX_WIDTH))
+        let end = index_end(&bytes, INDEX_WIDTH)
             .filter(|&end| (bytes.len() - end).is_multiple_of(RANGE_WIDTH))
             .ok_or_else(malformed)?;
         Ok(Self {
@@ -303,6 +301,12 @@ pub(crate) fn encode_blocks(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
     bytes
 }
 
+fn index_end(bytes: &[u8], row_width: usize) -> Option<usize> {
+    crate::util::codec::read_u64_le(bytes, 0)
+        .and_then(|end| usize::try_from(end).ok())
+        .filter(|&end| end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(row_width))
+}
+
 #[derive(Default)]
 pub(crate) struct Blocks {
     index: Option<Bytes>,
@@ -314,11 +318,7 @@ impl Blocks {
         let Some(bytes) = container.optional_section(section, VERSION)? else {
             return Ok(Self::default());
         };
-        let end = crate::util::codec::read_u64_le(&bytes, 0)
-            .and_then(|end| usize::try_from(end).ok())
-            .filter(|&end| {
-                end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(BLOCK_INDEX_WIDTH)
-            })
+        let end = index_end(&bytes, BLOCK_INDEX_WIDTH)
             .ok_or(Error::Decode("TIGER block codes are truncated"))?;
         Ok(Self {
             index: Some(bytes.slice(8..end)),
@@ -338,17 +338,11 @@ impl Blocks {
         use crate::util::codec::{get_i64, get_u64, read_u64_le};
         let index = self.index.as_deref()?;
         let body = self.body.as_deref()?;
-        let mut low = 0;
-        let mut high = index.len() / BLOCK_INDEX_WIDTH;
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if read_u64_le(index, mid * BLOCK_INDEX_WIDTH)? <= record_id {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        let row = low.checked_sub(1)? * BLOCK_INDEX_WIDTH;
+        let rows = index.as_chunks::<BLOCK_INDEX_WIDTH>().0;
+        let following = rows.partition_point(|row| {
+            read_u64_le(row, 0).expect("an index row starts with its record id") <= record_id
+        });
+        let row = following.checked_sub(1)? * BLOCK_INDEX_WIDTH;
         let mut id = read_u64_le(index, row)?;
         let start = usize::try_from(read_u64_le(index, row + 8)?).ok()?;
         let end = read_u64_le(index, row + BLOCK_INDEX_WIDTH + 8)
