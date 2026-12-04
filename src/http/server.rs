@@ -2007,7 +2007,7 @@ pub(crate) mod router_tests {
 
     use super::*;
     use crate::http::test_records::{address, house, place, poi};
-    use crate::http::test_reply::{Reply, send};
+    use crate::http::test_reply::{Reply, get_ok, send};
     use crate::pack::Writer;
     use crate::record::{
         AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
@@ -2035,6 +2035,18 @@ pub(crate) mod router_tests {
 
     fn features_state(jobs: &Path) -> AppState {
         open(&FEATURES, jobs, Limits::DEFAULT)
+    }
+
+    fn features_router(name: &str) -> (TempDir, Router) {
+        let jobs = TempDir::new(name);
+        let router = build_router(features_state(&jobs), None, None);
+        (jobs, router)
+    }
+
+    fn king_router(name: &str) -> (TempDir, Router) {
+        let jobs = TempDir::new(name);
+        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        (jobs, router)
     }
 
     #[derive(Default)]
@@ -2105,16 +2117,9 @@ pub(crate) mod router_tests {
                         disputed: false,
                         street_postcodes: Vec::new(),
                         address: AddressComponents {
-                            block_number_len: None,
-                            areas: Vec::new(),
-                            number: number.to_string(),
-                            street: Some(street.to_string()),
-                            place: None,
-                            unit: None,
                             locality: Some("Toronto".to_string()),
-                            region: None,
                             postcode: postcode.map(str::to_string),
-                            country: None,
+                            ..address(number, street)
                         },
                         geometry: point_geometry(lon, 43.0),
                         location_precision: LocationPrecision::Point,
@@ -2210,16 +2215,8 @@ pub(crate) mod router_tests {
                             .into_iter()
                             .collect(),
                         address: Some(AddressComponents {
-                            number: "10".to_string(),
-                            street: Some(street.to_string()),
                             locality: Some(town.to_string()),
-                            block_number_len: None,
-                            areas: Vec::new(),
-                            place: None,
-                            unit: None,
-                            region: None,
-                            postcode: None,
-                            country: None,
+                            ..address("10", street)
                         }),
                         prominence: Prominence {
                             importance,
@@ -2236,8 +2233,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn named_pois_keep_their_rank_in_mixed_search() {
-        let dir = TempDir::new("named-poi-order");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("named-poi-order");
         for route in ["autocomplete", "places"] {
             for (query, id) in [
                 ("Harbor Tower", "osm:node:701"),
@@ -2254,11 +2250,9 @@ pub(crate) mod router_tests {
                     ("limit", "5"),
                 ])
                 .expect("query");
-                let reply = send(&router, request("GET", &format!("/{route}?{params}"))).await;
-                assert_eq!(reply.status, StatusCode::OK, "{route}: {query}");
+                let answer = get_ok(&router, &format!("/{route}?{params}")).await;
                 assert_eq!(
-                    reply.json()["features"][0]["properties"]["id"],
-                    id,
+                    answer["features"][0]["properties"]["id"], id,
                     "{route}: {query}",
                 );
             }
@@ -2331,17 +2325,10 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn reverse_looks_as_far_as_its_radius() {
-        let jobs = TempDir::new("reverse-radius");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("reverse-radius");
         let at = "/reverse?lon=-79.0&lat=43.0006";
-        let reply = send(&router, request("GET", at)).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(
-            reply.json()["features"],
-            serde_json::json!([]),
-            "{}",
-            reply.json()
-        );
+        let answer = get_ok(&router, at).await;
+        assert_eq!(answer["features"], serde_json::json!([]), "{}", answer);
 
         let reply = send(&router, request("GET", &format!("{at}&radius=100"))).await;
         let house = &reply.json()["features"][0]["properties"];
@@ -2670,8 +2657,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_poi_carries_its_contact_and_hours_on_every_route() {
-        let dir = TempDir::new("poi-details");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("poi-details");
         let contact = serde_json::json!({
             "phone": "+1 (416) 555-0111",
             "website": "HTTP://Harbour.example/Cafe",
@@ -2702,9 +2688,8 @@ pub(crate) mod router_tests {
             ("/autocomplete?q=Bramble", &bare),
             ("/reverse?lon=-79.1&lat=44.0&layer=poi", &bare),
         ] {
-            let reply = send(&router, request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&details(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&details(&answer), expected, "{uri}");
         }
 
         for (route, body) in [
@@ -2742,19 +2727,9 @@ pub(crate) mod router_tests {
     fn write_shaped(writer: &mut Writer) -> crate::pack::RecordId {
         use crate::record::{PlaceLayer, PoiDetails, PoiRecord, StreetRecord};
         let poi = |id: i64, object_type, name: &str, lon: f64, details| PoiRecord {
-            alt_names: Vec::new(),
-            name: name.to_string(),
-            category: "amenity:cafe".to_string(),
-            address: None,
-            geometry: point_geometry(lon, 45.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(object_type, id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
             details,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            source: SourceProvenance::osm(object_type, id),
+            ..poi(id, name, "amenity:cafe", [lon, 45.0])
         };
         let records: [crate::record::Record; 5] = [
             crate::record::Record::Place(
@@ -3014,8 +2989,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_result_larger_than_a_point_carries_its_bbox_on_every_route() {
-        let dir = TempDir::new("bbox");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("bbox");
         let boxed = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (properties["id"].clone(), properties.get("bbox").cloned())
@@ -3054,9 +3028,8 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.1&lat=45.0&layer=poi", &cafe),
             ("/reverse?lon=-79.3&lat=45.3", &house),
         ] {
-            let reply = send(&router, request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&boxed(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&boxed(&answer), expected, "{uri}");
         }
 
         for (route, body, expected) in [
@@ -3164,8 +3137,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_result_carries_its_timezone_on_every_route() {
-        let dir = TempDir::new("timezone");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("timezone");
         let osm = serde_json::json!({
             "text": "© OpenStreetMap contributors",
             "licence": "ODbL 1.0",
@@ -3216,9 +3188,8 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.1&lat=47.0", &queen),
             ("/reverse?lon=-79.2&lat=47.0&layer=poi", &cafe),
         ] {
-            let reply = send(&router, request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&zoned(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&zoned(&answer), expected, "{uri}");
         }
 
         for (route, body, expected) in [
@@ -3268,8 +3239,7 @@ pub(crate) mod router_tests {
         assert_eq!(rows[0]["geocode_timezone"], "America/Toronto");
         assert_eq!(rows[1]["geocode_timezone"], "");
 
-        let jobs = TempDir::new("no-timezone");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("no-timezone");
         for uri in [
             "/geocode?q=10%20King%20Street%2C%20Toronto",
             "/reverse?lon=-79.0&lat=43.0",
@@ -3282,15 +3252,13 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_vendor_writes_the_zone_and_its_offset_now() {
-        let dir = TempDir::new("timezone-vendors");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("timezone-vendors");
         let now = |zone: &str| crate::compat::time_zone::Offset::now(zone).expect("a zone");
         let here = |uri: &'static str| {
             let router = router.clone();
             async move {
-                let reply = send(&router, request("GET", uri)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{uri}");
-                let body = reply.json();
+                let answer = get_ok(&router, uri).await;
+                let body = answer;
                 body["items"][0]["timeZone"].clone()
             }
         };
@@ -3343,18 +3311,7 @@ pub(crate) mod router_tests {
                 access,
                 disputed: false,
                 street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: "10".to_string(),
-                    street: Some(street.to_string()),
-                    place: None,
-                    unit: None,
-                    locality: None,
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
+                address: address("10", street),
                 geometry: point_geometry(lon, 49.0),
                 location_precision: LocationPrecision::Centroid,
                 source: SourceProvenance::osm(ObjectType::Way, id),
@@ -3398,8 +3355,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_result_carries_its_access_points_on_every_route() {
-        let dir = TempDir::new("access");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("access");
         let entered = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (properties["id"].clone(), properties.get("access").cloned())
@@ -3433,9 +3389,8 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.2&lat=49.0&layer=poi", &hall),
             ("/reverse?lon=-79.3&lat=49.0&layer=poi", &cafe),
         ] {
-            let reply = send(&router, request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&entered(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&entered(&answer), expected, "{uri}");
         }
 
         for (route, body, expected) in [
@@ -3676,8 +3631,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_stated_place_is_named_as_its_area_in_every_language() {
-        let dir = TempDir::new("stated-names");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("stated-names");
         let named = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (
@@ -3804,9 +3758,8 @@ pub(crate) mod router_tests {
                 format!("{route}{lang}"),
                 format!("/reverse?lon={lon}&lat=10.0{lang}"),
             ] {
-                let reply = send(&router, request("GET", &uri)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{uri}");
-                assert_eq!(named(&reply.json()), expected, "{uri}");
+                let answer = get_ok(&router, &uri).await;
+                assert_eq!(named(&answer), expected, "{uri}");
             }
         }
     }
@@ -3869,18 +3822,7 @@ pub(crate) mod router_tests {
 
     fn write_lined(writer: &mut Writer, areas: &Canada) {
         use crate::record::{PlaceLayer, PoiRecord, Record};
-        let stated = |number: &str, street: &str| AddressComponents {
-            block_number_len: None,
-            areas: Vec::new(),
-            number: number.to_string(),
-            street: Some(street.to_string()),
-            place: None,
-            unit: None,
-            locality: None,
-            region: None,
-            postcode: None,
-            country: None,
-        };
+        let stated = |number: &str, street: &str| address(number, street);
         let house = |id: i64, address: AddressComponents, lon: f64| -> Record {
             house(id, [lon, 51.0], address).into()
         };
@@ -3946,8 +3888,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_result_carries_its_address_lines_on_every_route() {
-        let dir = TempDir::new("address-lines");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("address-lines");
         let lined = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (
@@ -4014,9 +3955,8 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.4&lat=51.0&layer=poi", &cafe),
             ("/reverse?lon=-79.5&lat=51.0&layer=poi", &hall),
         ] {
-            let reply = send(&router, request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&lined(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&lined(&answer), expected, "{uri}");
         }
         let reply = send(&router, request("GET", "/reverse?lon=-79.0&lat=51.0")).await;
         let areas = reply.json()["features"]
@@ -4102,16 +4042,8 @@ pub(crate) mod router_tests {
             (PlaceLayer::Locality, areas.toronto),
         ]);
         let address = AddressComponents {
-            block_number_len: None,
-            areas: Vec::new(),
-            number: "10".to_string(),
-            street: Some("King Street West".to_string()),
-            place: None,
-            unit: None,
-            locality: None,
-            region: None,
             postcode: Some("M5H 1A1".to_string()),
-            country: None,
+            ..address("10", "King Street West")
         };
         let house = house(601, [-79.0, 53.0], address);
         let cafe = poi(605, "Lantern Cafe", "amenity:cafe", [-79.4, 53.0]);
@@ -4147,8 +4079,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_reverse_with_a_layer_answers_its_nearest_results_up_to_the_limit() {
-        let dir = TempDir::new("reverse-limit");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("reverse-limit");
         let reply = send(
             &router,
             request(
@@ -4221,8 +4152,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_reverse_with_a_limit_answers_each_street_once() {
-        let dir = TempDir::new("reverse-streets");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("reverse-streets");
         let reply = send(
             &router,
             request(
@@ -4324,9 +4254,8 @@ pub(crate) mod router_tests {
         ] {
             let query = serde_urlencoded::to_string([("q", query)]).expect("encode query");
             let uri = format!("/geocode?{query}&layer=address&limit=1{bbox}");
-            let reply = send(&router, request("GET", &uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            let body = reply.json();
+            let answer = get_ok(&router, &uri).await;
+            let body = answer;
             let features = body["features"].as_array().expect("features");
             match expected {
                 Some(id) => {
@@ -4343,8 +4272,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_geocode_result_says_how_the_query_matched_it_on_every_form() {
-        let dir = TempDir::new("query-match");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("query-match");
         let matched = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (properties["id"].clone(), properties.get("match").cloned())
@@ -4424,9 +4352,8 @@ pub(crate) mod router_tests {
             ("/places?ids=osm:node:605", &cafe),
             ("/autocomplete?q=10%20King%20St", &without("osm:node:601")),
         ] {
-            let reply = send(&router, request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&matched(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&matched(&answer), expected, "{uri}");
         }
         let reply = send(
             &router,
@@ -4475,8 +4402,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_suggestion_carries_its_highlights_and_no_other_result_does() {
-        let dir = TempDir::new("highlights");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("highlights");
         let highlights = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (
@@ -4529,16 +4455,14 @@ pub(crate) mod router_tests {
                 (serde_json::json!("Lantern Cafe, Toronto"), None),
             ),
         ] {
-            let reply = send(&router, request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(highlights(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(highlights(&answer), expected, "{uri}");
         }
     }
 
     #[tokio::test]
     async fn jobs_stream_a_csv_back_with_each_rows_answer() {
-        let jobs = TempDir::new("jobs-csv");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-csv");
 
         let body = "ref,street,town,zip\n\
                     a,10 King Street,,M5V 1A1\n\
@@ -4600,8 +4524,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn jobs_answer_jsonl_rows_as_their_get() {
-        let jobs = TempDir::new("jobs-jsonl");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-jsonl");
 
         let body = "{\"id\": \"p\", \"lon\": -79.0, \"lat\": 43.0}\n\
                     \n\
@@ -4635,8 +4558,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn jobs_answer_at_once_when_asked() {
-        let jobs = TempDir::new("jobs-async");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-async");
 
         let mut request_ = upload("/jobs", "text/csv", "Address,City\n10 King Street,\n");
         request_
@@ -4664,8 +4586,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn jobs_refuse_what_they_cannot_read() {
-        let jobs = TempDir::new("jobs-refused");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-refused");
         let code = |reply: &Reply| reply.json()["error_code"].as_str().map(str::to_string);
 
         let reply = send(&router, upload("/jobs", "application/json", "[]")).await;
@@ -4724,8 +4645,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn jobs_outlive_a_restart() {
-        let jobs = TempDir::new("jobs-restart");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (jobs, router) = king_router("jobs-restart");
         let reply = send(
             &router,
             upload("/jobs", "text/csv", "street\n10 King Street\n"),
@@ -4762,8 +4682,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn batch_answers_each_item_alone() {
-        let jobs = TempDir::new("batch-items");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("batch-items");
 
         let reply = send(
             &router,
@@ -4842,8 +4761,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn batch_item_with_a_repeated_field_fails_as_get_does() {
-        let jobs = TempDir::new("batch-repeated");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("batch-repeated");
 
         let get = send(
             &router,
@@ -4974,8 +4892,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn batchable_routes_take_query_and_post() {
-        let jobs = TempDir::new("batch-methods");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("batch-methods");
 
         let body = r#"[{"lon": -79.0, "lat": 43.0}, {"lon": 999, "lat": 0}]"#;
         let tagged = |method| {
@@ -5682,8 +5599,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn every_text_parameter_missing_empty_or_filled_answers_by_the_rules() {
-        let jobs = TempDir::new("param-matrix");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("param-matrix");
         for rules in rules() {
             let mut stated = rules
                 .fixed
@@ -5882,8 +5798,7 @@ pub(crate) mod router_tests {
     async fn responses_are_compressed_as_the_client_accepts() {
         use std::io::Read;
 
-        let jobs = TempDir::new("compress");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("compress");
         let uri = "/geocode?q=10%20King%20Street";
 
         let plain = send(&router, request("GET", uri)).await;
@@ -5932,8 +5847,7 @@ pub(crate) mod router_tests {
         use std::convert::Infallible;
         use std::io::Read;
 
-        let jobs = TempDir::new("compress-stream");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("compress-stream");
 
         for encoding in ["gzip", "zstd"] {
             let (upload, rows) = tokio::sync::mpsc::channel::<String>(4);

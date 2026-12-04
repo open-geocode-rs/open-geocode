@@ -64,3 +64,10 @@ pub(crate) fn get(uri: impl AsRef<str>) -> Request<Body> {
 pub(crate) async fn get_json(router: &Router, uri: impl AsRef<str>) -> Value {
     send(router, get(uri)).await.json()
 }
+
+pub(crate) async fn get_ok(router: &Router, uri: impl AsRef<str>) -> Value {
+    let uri = uri.as_ref();
+    let reply = send(router, get(uri)).await;
+    assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.text());
+    reply.json()
+}
