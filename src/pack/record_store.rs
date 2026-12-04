@@ -3500,6 +3500,10 @@ mod tests {
                 .expect("write");
             assert_eq!(id, index as u64);
         }
+        finished(&root, writer)
+    }
+
+    fn finished(root: &std::path::Path, writer: Writer) -> Reader {
         let path = root.join("pack.ogp");
         let mut pack = container::Writer::create(&path).expect("pack");
         writer.finish(&mut pack).expect("finish");
@@ -4014,11 +4018,7 @@ mod tests {
             "dictionary held {most_resident} strings"
         );
         assert!(budget.peak() < 200 * (DICTIONARY_ENTRY_OVERHEAD + 16));
-        let path = root.join("pack.ogp");
-        let mut pack = container::Writer::create(&path).expect("pack");
-        writer.finish(&mut pack).expect("finish");
-        pack.finish().expect("pack finish");
-        let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
+        let reader = finished(&root, writer);
         for (id, record) in records.iter().enumerate() {
             assert_eq!(&reader.record(id as u64).expect("record"), record);
         }
@@ -4046,11 +4046,7 @@ mod tests {
             budget.peak()
         );
         assert!(writer.strings.segments.len() > 1);
-        let path = root.join("pack.ogp");
-        let mut pack = container::Writer::create(&path).expect("pack");
-        writer.finish(&mut pack).expect("finish");
-        pack.finish().expect("pack finish");
-        let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
+        let reader = finished(&root, writer);
         for id in [0, 2_499, 4_999] {
             let Record::Address(address) = reader.record(id).expect("record") else {
                 panic!("address");
@@ -4220,11 +4216,7 @@ mod tests {
         for record in records {
             writer.write(record, None).expect("write");
         }
-        let path = root.join("pack.ogp");
-        let mut pack = container::Writer::create(&path).expect("pack");
-        writer.finish(&mut pack).expect("finish");
-        pack.finish().expect("pack finish");
-        Reader::open(&Container::open(&path).expect("open")).expect("reader")
+        finished(&root, writer)
     }
 
     fn postcode(code: &str, count: u64) -> Record {
@@ -4386,11 +4378,7 @@ mod tests {
         for record in &records {
             writer.write(record, None).expect("write");
         }
-        let path = root.join("pack.ogp");
-        let mut pack = container::Writer::create(&path).expect("pack");
-        writer.finish(&mut pack).expect("finish");
-        pack.finish().expect("pack finish");
-        let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
+        let reader = finished(&root, writer);
         let blocks = reader.blocks.as_slice().to_vec();
         for at in 0..blocks.len() {
             for flip in [0x01, 0x80, 0xff] {
@@ -4403,15 +4391,7 @@ mod tests {
 
     fn read_everything(reader: &Reader, blocks: &[u8]) {
         let mut corrupt = reader.clone();
-        let root = TempDir::new("records-corrupt-probe");
-        let container_path = root.join("pack.ogp");
-        let mut pack = container::Writer::create(&container_path).expect("pack");
-        pack.add("blocks", 1, blocks).expect("section");
-        pack.finish().expect("pack finish");
-        corrupt.blocks = Container::open(&container_path)
-            .expect("open")
-            .section("blocks", 1)
-            .expect("section");
+        corrupt.blocks = container::Bytes::new(blocks.to_vec());
         for id in 0..corrupt.record_count() {
             let _ = corrupt.record(id);
             let _ = corrupt.summary(id);
