@@ -515,7 +515,7 @@ fn names_count(pack: &Reader, hit: &TextSearchHit) -> Result<usize> {
     Ok(pack.language_names(hit.record_id).count() + alt_names)
 }
 
-fn alt_names(pack: &Reader, record_id: RecordId) -> Result<Vec<String>> {
+pub(super) fn alt_names(pack: &Reader, record_id: RecordId) -> Result<Vec<String>> {
     Ok(match pack.records().record(record_id)? {
         crate::record::Record::Poi(record) => record.alt_names,
         crate::record::Record::Place(_, record) => record.alt_names,

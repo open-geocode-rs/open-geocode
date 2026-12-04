@@ -191,6 +191,10 @@ impl<'a> Filters<'a> {
         }
     }
 
+    fn of(options: &'a TextSearchOptions) -> Self {
+        Self::new(options.layer.as_deref(), &options.countries, options.bbox)
+    }
+
     fn named_layer(&self) -> Option<&'a str> {
         self.layer.map(str::trim).filter(|layer| !layer.is_empty())
     }
@@ -527,15 +531,7 @@ impl TextSearcher {
                     .as_ref()
                     .and_then(|model| match (hit.fallback, numbered) {
                         (true, _) => Some(0.0),
-                        (false, Numbered::Yes)
-                            if ![
-                                hit.matched.region,
-                                hit.matched.country,
-                                hit.matched.postcode,
-                                hit.matched.locality,
-                            ]
-                            .contains(&Some(PartMatch::Unmatched)) =>
-                        {
+                        (false, Numbered::Yes) if !places_contradicted(hit.matched) => {
                             Some(model.rate(&hit.features))
                         }
                         (false, _) => None,
@@ -872,10 +868,9 @@ impl TextSearcher {
             .into_iter()
             .map(|(record_id, country)| self.listed_hit(record_id, country))
             .collect::<Result<Vec<_>>>()?;
-        let chosen = match chosen {
-            Some((record_id, country)) => Some(self.listed_hit(record_id, country)?),
-            None => None,
-        };
+        let chosen = chosen
+            .map(|(record_id, country)| self.listed_hit(record_id, country))
+            .transpose()?;
         let stand_in = chosen
             .filter(|hit| {
                 hit.record.point.is_some_and(|point| {
@@ -886,18 +881,10 @@ impl TextSearcher {
                 })
             })
             .map(|mut hit| {
-                let block = hit
-                    .record
-                    .address
-                    .housenumber
-                    .as_deref()
-                    .is_some_and(|stored| reading.number_distance(stored).0 == 0);
-                let exact = hit
-                    .record
-                    .address
-                    .housenumber
-                    .as_deref()
-                    .is_some_and(|stored| !reading.partial && reading.matches_number(stored));
+                let stored = hit.record.address.housenumber.as_deref();
+                let block = stored.is_some_and(|stored| reading.number_distance(stored).0 == 0);
+                let exact =
+                    stored.is_some_and(|stored| !reading.partial && reading.matches_number(stored));
                 hit.matched.housenumber = Some(match (exact, block) {
                     (true, _) => PartMatch::Matched,
                     (false, true) => PartMatch::Partial,
@@ -1119,7 +1106,7 @@ impl TextSearcher {
         let cleaned = clean_query(written);
         let query_text = cleaned.as_str();
 
-        let filters = Filters::new(options.layer.as_deref(), &options.countries, options.bbox);
+        let filters = Filters::of(options);
         let mut named = self.places_by_name(query_text, &filters, options.focus, limit)?;
         if named.len() >= limit {
             self.rate(&mut named, Numbered::No);
@@ -1261,13 +1248,7 @@ impl TextSearcher {
         if hits.first().is_some_and(|hit| {
             hit.matched.housenumber == Some(PartMatch::Matched)
                 && hit.matched.street == Some(PartMatch::Matched)
-                && ![
-                    hit.matched.locality,
-                    hit.matched.region,
-                    hit.matched.postcode,
-                    hit.matched.country,
-                ]
-                .contains(&Some(PartMatch::Unmatched))
+                && !places_contradicted(hit.matched)
         }) {
             return Ok(None);
         }
@@ -1334,13 +1315,7 @@ impl TextSearcher {
                         && hit.matched.street == Some(PartMatch::Matched)
                         && [hit.matched.locality, hit.matched.postcode]
                             .contains(&Some(PartMatch::Matched))
-                        && ![
-                            hit.matched.locality,
-                            hit.matched.region,
-                            hit.matched.postcode,
-                            hit.matched.country,
-                        ]
-                        .contains(&Some(PartMatch::Unmatched))
+                        && !places_contradicted(hit.matched)
                 })
             {
                 return Ok(Some(hit));
@@ -1425,12 +1400,7 @@ impl TextSearcher {
                         && hit.matched.housenumber == Some(PartMatch::Matched)
                         && hit.matched.street == Some(PartMatch::Matched)
                         && hit.matched.locality == Some(PartMatch::Matched)
-                        && ![
-                            hit.matched.region,
-                            hit.matched.country,
-                            hit.matched.postcode,
-                        ]
-                        .contains(&Some(PartMatch::Unmatched))
+                        && !places_contradicted(hit.matched)
                 })
             {
                 return Ok(Some(hit));
@@ -1467,12 +1437,7 @@ impl TextSearcher {
         let answers_named_street = |hit: &TextSearchHit| {
             if hit.matched.street != Some(PartMatch::Matched)
                 || hit.matched.locality != Some(PartMatch::Matched)
-                || [
-                    hit.matched.region,
-                    hit.matched.country,
-                    hit.matched.postcode,
-                ]
-                .contains(&Some(PartMatch::Unmatched))
+                || places_contradicted(hit.matched)
             {
                 return false;
             }
@@ -1659,7 +1624,7 @@ impl TextSearcher {
         if limit == 0 || query_text.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        let filters = Filters::new(options.layer.as_deref(), &options.countries, options.bbox);
+        let filters = Filters::of(options);
         let mut pooled = Vec::new();
         let mut hits = self
             .search_variants(
@@ -2041,7 +2006,6 @@ impl TextSearcher {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let records = self.pack.records();
         let mut found = Vec::<(u8, TextSearchHit)>::new();
         for tail in 1..words.len().min(4) {
             let (head, area) = words.split_at(words.len() - tail);
@@ -2102,10 +2066,7 @@ impl TextSearcher {
                     }
                 }
                 if holds {
-                    let fame = records
-                        .prominence(hit.record_id)?
-                        .map_or(0, |prominence| prominence.importance);
-                    found.push((fame, hit));
+                    found.push((self.importance(hit.record_id)?, hit));
                 }
             }
         }
@@ -2301,12 +2262,16 @@ impl TextSearcher {
         Ok(Vec::new())
     }
 
+    fn importance(&self, record_id: RecordId) -> Result<u8> {
+        Ok(self
+            .pack
+            .records()
+            .prominence(record_id)?
+            .map_or(0, |prominence| prominence.importance))
+    }
+
     fn names_of(&self, record_id: RecordId, name: &str) -> Result<Vec<String>> {
-        let alt_names = match self.pack.records().record(record_id)? {
-            crate::record::Record::Place(_, record) => record.alt_names,
-            crate::record::Record::Poi(record) => record.alt_names,
-            _ => Vec::new(),
-        };
+        let alt_names = reach::alt_names(&self.pack, record_id)?;
         Ok(std::iter::once(name)
             .chain(self.pack.language_names(record_id))
             .chain(alt_names.iter().map(String::as_str))
@@ -2588,13 +2553,7 @@ impl TextSearcher {
                 .any(|name| name.starts_with(&text))
         });
         if typed_width(&text) >= reach::TYPO_WIDTH && !typed_right {
-            let fame = |hit: &TextSearchHit| -> Result<u8> {
-                Ok(self
-                    .pack
-                    .records()
-                    .prominence(hit.record_id)?
-                    .map_or(0, |prominence| prominence.importance))
-            };
+            let fame = |hit: &TextSearchHit| self.importance(hit.record_id);
             let mut typed_best = 0;
             for hit in &hits {
                 if self
@@ -2624,7 +2583,7 @@ impl TextSearcher {
         {
             return Ok(Vec::new());
         }
-        let filters = Filters::new(options.layer.as_deref(), &options.countries, options.bbox);
+        let filters = Filters::of(options);
         let mut clauses: Vec<(Occur, Box<dyn Query>)> =
             vec![(Occur::Must, exact_term(self.fields.place_name_text, &text))];
         if let Some(layer) = filters.named_layer() {
@@ -2664,11 +2623,7 @@ impl TextSearcher {
             {
                 continue;
             }
-            let fame = self
-                .pack
-                .records()
-                .prominence(hit.record_id)?
-                .map_or(0, |prominence| prominence.importance);
+            let fame = self.importance(hit.record_id)?;
             hit.highlights = Vec::new();
             let (_, lon, lat) = self.pack.records().point(hit.record_id)?;
             let far = options.focus.is_none_or(|[from_lon, from_lat]| {
@@ -2686,7 +2641,7 @@ impl TextSearcher {
         tokens: &[String],
         completions: &[Completion],
     ) -> Result<Vec<TextSearchHit>> {
-        let filters = Filters::new(options.layer.as_deref(), &options.countries, options.bbox);
+        let filters = Filters::of(options);
         let mut query = None;
         for completion in completions {
             query = self.autocomplete_query(*completion, None, tokens, true, &filters)?;
@@ -2733,7 +2688,7 @@ impl TextSearcher {
             return Ok(Vec::new());
         }
 
-        let filters = Filters::new(options.layer.as_deref(), &options.countries, options.bbox);
+        let filters = Filters::of(options);
         let expanded;
         let text = if completion == Completion::AddressPrefix {
             expanded = expand_address_abbreviations(&query_text);
@@ -3178,11 +3133,9 @@ impl TextSearcher {
             } else {
                 what(&word.text)
             };
-            if word.required {
+            let occur = if word.required {
                 all_stand_in &= stands_in;
                 named.push((Occur::Should, what(&word.text)));
-            }
-            let occur = if word.required {
                 Occur::Must
             } else {
                 Occur::Should
@@ -3716,21 +3669,25 @@ impl TextSearcher {
                 ]
             };
             let context_fields = [self.fields.context_text];
-            let mut words = Vec::<(&str, Option<&str>, &[Field])>::new();
-            for word in &plan.subject {
-                words.push((&word.text, word.corrected.as_deref(), &subject_fields));
-            }
-            for word in &plan.unplaced {
-                words.push((&word.text, word.corrected.as_deref(), &subject_fields));
-            }
-            for word in &plan.optional {
-                words.push((word, None, &subject_fields));
-            }
-            for part in plan.context.iter().filter(|part| !part.is_postcode()) {
-                for word in &part.words {
-                    words.push((word, None, &context_fields));
-                }
-            }
+            let subject = &subject_fields[..];
+            let words = (plan.subject.iter())
+                .map(|word| (word.text.as_str(), word.corrected.as_deref(), subject))
+                .chain(
+                    (plan.unplaced.iter())
+                        .map(|word| (word.text.as_str(), word.corrected.as_deref(), subject)),
+                )
+                .chain(
+                    plan.optional
+                        .iter()
+                        .map(|word| (word.as_str(), None, subject)),
+                )
+                .chain(
+                    plan.context
+                        .iter()
+                        .filter(|part| !part.is_postcode())
+                        .flat_map(|part| &part.words)
+                        .map(|word| (word.as_str(), None, &context_fields[..])),
+                );
             for (word, correction, fields) in words {
                 for &field in fields {
                     let respelt = numbered_area::respellings(word)
@@ -4258,13 +4215,10 @@ impl TextSearcher {
             explained.spots,
             candidates,
         );
-        if best.found.form == FORM_STREET && best.found.support == 0 {
-            return Ok(None);
-        }
-        if best.found.form == FORM_STREET && margin <= 0.0 {
-            return Ok(None);
-        }
-        if best.found.form < STRUCTURED_MIN_FORM && best.found.form != FORM_STREET {
+        let form = best.found.form;
+        if form == FORM_STREET && (best.found.support == 0 || margin <= 0.0)
+            || form < STRUCTURED_MIN_FORM && form != FORM_STREET
+        {
             return Ok(None);
         }
         let reading = &cx.readings[best.found.reading];
@@ -4277,17 +4231,15 @@ impl TextSearcher {
                 .collect::<Vec<_>>()
         };
         let decline = |hits: Vec<TextSearchHit>| Some(Answer::of(reading, hits));
-        if logistic(&P_STRUCTURED, &features) - logistic(&P_TEXT, &features) < STRUCTURED_DELTA {
-            *declined = decline(hits_of(explained));
-            return Ok(None);
-        }
         let lone_name = reading.plan.context.is_empty()
             && !reading
                 .plan
                 .subject
                 .iter()
                 .any(|word| self.describes_street(&word.text));
-        if best.found.form == FORM_STREET && lone_name {
+        if logistic(&P_STRUCTURED, &features) - logistic(&P_TEXT, &features) < STRUCTURED_DELTA
+            || form == FORM_STREET && lone_name
+        {
             *declined = decline(hits_of(explained));
             return Ok(None);
         }
@@ -4583,13 +4535,8 @@ impl TextSearcher {
         let Some(context) = self.pack.boundary_context(postcode)? else {
             return Ok(true);
         };
-        let chain = context
-            .admin_context
-            .entries()
-            .iter()
-            .map(|entry| entry.record_id)
-            .collect::<Vec<_>>();
-        Ok(chain.is_empty() || chain.iter().any(|id| areas.contains(id)))
+        let chain = context.admin_context.entries();
+        Ok(chain.is_empty() || chain.iter().any(|entry| areas.contains(&entry.record_id)))
     }
 
     fn structured_found(
@@ -5185,14 +5132,9 @@ impl TextSearcher {
             let base = base_plan.house_number.as_ref().expect("a base number");
             for (doc, stated) in self.numbered_docs(searcher, docs, base, unit)? {
                 let form = if stated { FORM_RANGE_START } else { FORM_RANGE };
-                match forms.entry(doc) {
-                    Entry::Occupied(mut held) if held.get().0 < form => {
-                        held.insert((form, true));
-                    }
-                    Entry::Occupied(_) => {}
-                    Entry::Vacant(free) => {
-                        free.insert((form, true));
-                    }
+                let held = forms.entry(doc).or_insert((form, true));
+                if held.0 < form {
+                    *held = (form, true);
                 }
             }
         }
@@ -9032,6 +8974,16 @@ fn memo<T: ?Sized>(
     let value = read()?;
     cache.borrow_mut().insert(record_id, Rc::clone(&value));
     Ok(value)
+}
+
+fn places_contradicted(matched: QueryMatch) -> bool {
+    [
+        matched.locality,
+        matched.region,
+        matched.postcode,
+        matched.country,
+    ]
+    .contains(&Some(PartMatch::Unmatched))
 }
 
 fn exact_term(field: Field, text: &str) -> Box<dyn Query> {
