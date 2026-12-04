@@ -13851,11 +13851,6 @@ mod tests {
         let colosseo = |object_type, object_id, wikidata| {
             Record::from(PoiRecord {
                 alt_names: vec!["Colosseum".to_string()],
-                name: "Colosseo".to_string(),
-                category: "tourism:attraction".to_string(),
-                address: None,
-                geometry: point_geometry(12.49, 41.89),
-                location_precision: LocationPrecision::Point,
                 source: SourceProvenance::osm(object_type, object_id),
                 prominence: Prominence {
                     importance: 150,
@@ -13863,10 +13858,7 @@ mod tests {
                     languages: 50,
                 },
                 wikidata,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(object_id, "Colosseo", "tourism:attraction", [12.49, 41.89])
             })
         };
         for record in [
@@ -13953,12 +13945,6 @@ mod tests {
 
         let station = |object_type, name: &str| {
             Record::Poi(PoiRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                category: "railway:station".to_string(),
-                address: None,
-                geometry: point_geometry(-71.41, 41.82),
-                location_precision: crate::record::LocationPrecision::Point,
                 source: SourceProvenance::osm(object_type, 909),
                 prominence: Prominence {
                     importance: 10,
@@ -13966,10 +13952,7 @@ mod tests {
                     languages: 2,
                 },
                 wikidata: Some(9),
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(909, name, "railway:station", [-71.41, 41.82])
             })
         };
         writer
