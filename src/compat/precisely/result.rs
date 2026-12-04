@@ -224,6 +224,14 @@ impl From<&api::ReverseFeature> for Feature {
 }
 
 impl Candidate {
+    fn insert_present(&mut self, fields: impl IntoIterator<Item = (&'static str, Option<String>)>) {
+        for (key, value) in fields {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                self.custom_fields.insert(key, value);
+            }
+        }
+    }
+
     pub(super) fn in_language(mut self, lang: Option<&str>) -> Self {
         let code = lang
             .and_then(|lang| lang.split(['-', '_']).next())
@@ -285,6 +293,15 @@ pub(super) struct ResponseAddress {
     pub(super) postal_code_ext: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) country: Option<CountryField>,
+}
+
+impl ResponseAddress {
+    fn is_us(&self) -> bool {
+        self.country
+            .as_ref()
+            .and_then(|country| country.iso_alpha2_code.as_deref())
+            == Some("US")
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -502,12 +519,7 @@ impl Feature {
             if matches!(
                 self.properties.layer,
                 Layer::Address | Layer::Street | Layer::Interpolation
-            ) && candidate
-                .address
-                .country
-                .as_ref()
-                .and_then(|country| country.iso_alpha2_code.as_deref())
-                == Some("US")
+            ) && candidate.address.is_us()
             {
                 candidate.custom_fields.insert(
                     "NEAREST_DIST",
@@ -597,11 +609,7 @@ impl Feature {
                 ),
             ],
         };
-        for (key, value) in restated {
-            if let Some(value) = value.filter(|value| !value.is_empty()) {
-                candidate.custom_fields.insert(key, value);
-            }
-        }
+        candidate.insert_present(restated);
     }
 
     fn build(&self, product: Product, style: Style) -> (Candidate, Option<UsAddress>) {
@@ -787,12 +795,7 @@ impl Feature {
                 .custom_fields
                 .insert("COUNTY_FIPS", county.clone());
         }
-        if candidate
-            .address
-            .country
-            .as_ref()
-            .and_then(|country| country.iso_alpha2_code.as_deref())
-            == Some("US")
+        if candidate.address.is_us()
             && let Some(zip) = candidate.address.postal_code.as_deref()
             && let Some(extension) = candidate.address.postal_code_ext.as_deref()
         {
@@ -864,11 +867,7 @@ impl Feature {
                 point.map(|[lon, lat]| crate::util::geo::geohash(lat, lon, GEOHASH_CHARS)),
             ),
         ];
-        for (key, value) in restated {
-            if let Some(value) = value.filter(|value| !value.is_empty()) {
-                candidate.custom_fields.insert(key, value);
-            }
-        }
+        candidate.insert_present(restated);
     }
 
     fn us_address(&self, address: &ResponseAddress) -> Option<UsAddress> {
