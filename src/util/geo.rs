@@ -18,11 +18,19 @@ pub(crate) fn haversine_m(a_lon: f64, a_lat: f64, b_lon: f64, b_lat: f64) -> f64
 }
 
 pub(crate) fn nearest_lon_within(lon: f64, west: f64, east: f64) -> f64 {
-    if west <= east {
-        lon.clamp(west, east)
-    } else if lon >= west || lon <= east {
-        lon
-    } else if lon - east <= west - lon {
+    let inside = if west <= east {
+        (west..=east).contains(&lon)
+    } else {
+        lon >= west || lon <= east
+    };
+    if inside {
+        return lon;
+    }
+    let around = |edge: f64| {
+        let apart = (lon - edge).abs() % 360.0;
+        apart.min(360.0 - apart)
+    };
+    if around(east) <= around(west) {
         east
     } else {
         west
@@ -180,6 +188,8 @@ mod tests {
         assert_eq!(nearest_lon_within(-170.0, 157.98, 77.85), -170.0);
         assert_eq!(nearest_lon_within(100.0, 157.98, 77.85), 77.85);
         assert_eq!(nearest_lon_within(150.0, 157.98, 77.85), 157.98);
+        assert_eq!(nearest_lon_within(179.999, -179.999, -179.9), -179.999);
+        assert_eq!(nearest_lon_within(-179.999, 179.9, 179.999), 179.999);
     }
 
     #[test]
