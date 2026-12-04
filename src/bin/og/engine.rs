@@ -109,23 +109,7 @@ impl Engine {
             hits = self.places.search(&options)?;
         }
         let collection = api::forward_collection(&self.pack, query, hits)?;
-        let millis = started.elapsed().as_secs_f64() * 1_000.0;
-        let hits = collection
-            .features
-            .iter()
-            .map(|feature| {
-                hit(
-                    &feature.properties.common,
-                    &feature.geometry,
-                    Measure::Score(feature.properties.score),
-                )
-            })
-            .collect();
-        Ok(Answer {
-            hits,
-            collection: Collection::Forward(collection),
-            millis,
-        })
+        Ok(forward_answer(started, collection))
     }
 
     pub(crate) fn geocode_address(&self, address: &str) -> Result<Answer> {
@@ -145,23 +129,7 @@ impl Engine {
             address,
             found.into_iter().map(|found| found.hit).collect(),
         )?;
-        let millis = started.elapsed().as_secs_f64() * 1_000.0;
-        let hits = collection
-            .features
-            .iter()
-            .map(|feature| {
-                hit(
-                    &feature.properties.common,
-                    &feature.geometry,
-                    Measure::Score(feature.properties.score),
-                )
-            })
-            .collect();
-        Ok(Answer {
-            hits,
-            collection: Collection::Forward(collection),
-            millis,
-        })
+        Ok(forward_answer(started, collection))
     }
 
     pub(crate) fn reverse(&self, lat: f64, lon: f64) -> Result<Answer> {
@@ -202,6 +170,26 @@ impl Engine {
             }
         }
         Reading { parts }
+    }
+}
+
+fn forward_answer(started: Instant, collection: api::ForwardCollection) -> Answer {
+    let millis = started.elapsed().as_secs_f64() * 1_000.0;
+    let hits = collection
+        .features
+        .iter()
+        .map(|feature| {
+            hit(
+                &feature.properties.common,
+                &feature.geometry,
+                Measure::Score(feature.properties.score),
+            )
+        })
+        .collect();
+    Answer {
+        hits,
+        collection: Collection::Forward(collection),
+        millis,
     }
 }
 
