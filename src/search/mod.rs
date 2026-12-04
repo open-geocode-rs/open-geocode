@@ -13796,12 +13796,15 @@ mod tests {
         write_matched(writer, &mut names);
     }
 
-    fn extend_context_names(
+    fn extend_context_names<'a>(
         writer: &mut Writer,
         names: &mut HashMap<RecordId, Vec<String>>,
-        more: impl IntoIterator<Item = (RecordId, Vec<String>)>,
+        more: impl IntoIterator<Item = (RecordId, &'a str)>,
     ) {
-        names.extend(more);
+        names.extend(
+            more.into_iter()
+                .map(|(id, name)| (id, vec![name.to_string()])),
+        );
         writer.set_context_names(names.clone());
     }
 
@@ -13827,14 +13830,7 @@ mod tests {
         };
         let guelph = locality("Guelph", 1100);
         let brampton = locality("Brampton", 1101);
-        extend_context_names(
-            writer,
-            names,
-            [
-                (guelph, vec!["Guelph".to_string()]),
-                (brampton, vec!["Brampton".to_string()]),
-            ],
-        );
+        extend_context_names(writer, names, [(guelph, "Guelph"), (brampton, "Brampton")]);
         let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
         writer
             .write(
@@ -15554,10 +15550,7 @@ mod tests {
         extend_context_names(
             writer,
             names,
-            [
-                (toronto, vec!["Toronto".to_string()]),
-                (st_catharines, vec!["St. Catharines".to_string()]),
-            ],
+            [(toronto, "Toronto"), (st_catharines, "St. Catharines")],
         );
         let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
         writer
@@ -16484,11 +16477,7 @@ mod tests {
                 None,
             )
             .expect("municipality");
-        extend_context_names(
-            writer,
-            names,
-            [(huron_east, vec!["Huron East".to_string()])],
-        );
+        extend_context_names(writer, names, [(huron_east, "Huron East")]);
         let at = [-120.0, 20.0];
         writer
             .write(
@@ -16599,7 +16588,7 @@ mod tests {
         extend_context_names(
             writer,
             names,
-            [(county, vec![county_name]), (town, vec![town_name])],
+            [(county, county_name.as_str()), (town, town_name.as_str())],
         );
         let at = [-125.0, 20.0];
         writer
@@ -16662,10 +16651,7 @@ mod tests {
         extend_context_names(
             writer,
             names,
-            [
-                (hamilton, vec!["Hamilton".to_string()]),
-                (dickson, vec!["Dickson".to_string()]),
-            ],
+            [(hamilton, "Hamilton"), (dickson, "Dickson")],
         );
         let at = [-130.0, 20.0];
         writer
@@ -16978,9 +16964,7 @@ mod tests {
                 (highlands_nc, "Highlands"),
                 (highlands_tx, "Highlands"),
                 (addington, "Addington Highlands"),
-            ]
-            .into_iter()
-            .map(|(id, name)| (id, vec![name.to_string()])),
+            ],
         );
         let in_town = |country, region, locality| {
             chain(&[(Country, country), (Region, region), (Locality, locality)])
@@ -17344,9 +17328,7 @@ mod tests {
                 (kingstowne, "Kingstowne"),
                 (peoria, "Peoria"),
                 (sefton, "Sefton"),
-            ]
-            .into_iter()
-            .map(|(id, name)| (id, vec![name.to_string()])),
+            ],
         );
         writer
             .write(
@@ -17494,9 +17476,7 @@ mod tests {
                 (ladis, "Ladis"),
                 (dunedin, "Dunedin"),
                 (mount_eden, "Mount Eden"),
-            ]
-            .into_iter()
-            .map(|(id, name)| (id, vec![name.to_string()])),
+            ],
         );
         for (id, number, street, context) in [
             (
@@ -17771,9 +17751,7 @@ mod tests {
                 (wellington.1, "Wellington"),
                 (christchurch.0, "Canterbury"),
                 (christchurch.1, "Christchurch"),
-            ]
-            .into_iter()
-            .map(|(id, name)| (id, vec![name.to_string()])),
+            ],
         );
         for (id, name, at, town) in [
             (
@@ -18069,10 +18047,7 @@ mod tests {
         extend_context_names(
             writer,
             names,
-            [
-                (town, vec!["Franconia".to_string()]),
-                (west, vec!["West Franconia".to_string()]),
-            ],
+            [(town, "Franconia"), (west, "West Franconia")],
         );
         writer
             .write(
