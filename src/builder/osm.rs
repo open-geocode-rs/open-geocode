@@ -3734,35 +3734,15 @@ mod tests {
                     &[20, 9999],
                     &[("highway", "residential"), ("name", "Ghost Road")],
                 ),
-                way(
-                    605,
-                    &[30, 31, 32, 33, 30],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "10"),
-                        ("name", "Bay Ward"),
-                    ],
-                ),
+                way(605, &[30, 31, 32, 33, 30], &admin("10", "Bay Ward")),
             ],
             vec![
                 relation(
                     900,
                     &[(500, "outer"), (501, "outer")],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "8"),
-                        ("name", "Toronto"),
-                    ],
+                    &admin("8", "Toronto"),
                 ),
-                relation(
-                    902,
-                    &[(605, "outer")],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "10"),
-                        ("name", "Bay Ward Relation"),
-                    ],
-                ),
+                relation(902, &[(605, "outer")], &admin("10", "Bay Ward Relation")),
                 relation(
                     901,
                     &[(502, "outer")],
@@ -3828,12 +3808,8 @@ mod tests {
         let search = |countries: Vec<String>| {
             searcher
                 .search(&TextSearchOptions {
-                    query: "King Street".to_string(),
-                    limit: 20,
-                    layer: None,
                     countries,
-                    focus: None,
-                    bbox: None,
+                    ..search_options("King Street", 20, None)
                 })
                 .expect("search")
         };
@@ -3869,6 +3845,21 @@ mod tests {
                     hit.record_id
                 );
             }
+        }
+    }
+
+    fn search_options(
+        query: impl Into<String>,
+        limit: usize,
+        layer: Option<&str>,
+    ) -> TextSearchOptions {
+        TextSearchOptions {
+            query: query.into(),
+            limit,
+            layer: layer.map(str::to_string),
+            countries: Vec::new(),
+            focus: None,
+            bbox: None,
         }
     }
 
@@ -4046,14 +4037,11 @@ mod tests {
         let searcher = TextSearcher::open(&pack).expect("searcher");
         for (area, id) in [("字広畑", "parcels:row:1"), ("字田中", "parcels:row:2")] {
             let hits = searcher
-                .search(&TextSearchOptions {
-                    query: format!("福島県いわき市平幕ノ内{area}2-2"),
-                    limit: 1,
-                    layer: Some("address".to_owned()),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(
+                    format!("福島県いわき市平幕ノ内{area}2-2"),
+                    1,
+                    Some("address"),
+                ))
                 .expect("geocode parcel");
             let [hit] = hits.as_slice() else {
                 panic!("expected one parcel for {area}: {hits:?}");
@@ -4324,14 +4312,7 @@ mod tests {
         let searcher = TextSearcher::open(TOWN_IMPORTS.built.pack()).expect("searcher");
         let top = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 1,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(query, 1, None))
                 .expect("search")
                 .into_iter()
                 .map(|hit| hit.record.id)
@@ -4592,14 +4573,7 @@ mod tests {
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let top = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 1,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(query, 1, None))
                 .expect("search")
                 .into_iter()
                 .map(|hit| hit.record.id)
@@ -4733,14 +4707,7 @@ mod tests {
 
         let searcher = TextSearcher::open(TOWN.pack()).expect("searcher");
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "10 King Street".into(),
-                limit: 1,
-                layer: Some("address".into()),
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&search_options("10 King Street", 1, Some("address")))
             .expect("search");
         assert_eq!(hits[0].record.id, "osm:node:1");
         assert_eq!(hits[0].record.label, "10 King Street, Toronto, M5V 1A1");
@@ -4878,14 +4845,7 @@ mod tests {
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let first = |query: &str, layer: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.into(),
-                    limit: 1,
-                    layer: Some(layer.into()),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(query, 1, Some(layer)))
                 .expect("search")
                 .first()
                 .map(|hit| hit.record.id.clone())
@@ -5157,14 +5117,11 @@ mod tests {
                 Some(_) => &addresses,
             };
             searcher
-                .search(&TextSearchOptions {
-                    query: query.into(),
-                    limit: 5,
-                    layer: layer.filter(|layer| *layer != "poi").map(str::to_string),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(
+                    query,
+                    5,
+                    layer.filter(|layer| *layer != "poi"),
+                ))
                 .expect("search")
         };
         let ids = |hits: &[TextSearchHit]| {
@@ -5258,14 +5215,7 @@ mod tests {
         TextSearcher::open(NL_PLACES.pack())
             .expect("searcher")
             .places()
-            .search(&TextSearchOptions {
-                query: query.into(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&search_options(query, 5, None))
             .expect("search")
     }
 
@@ -5561,15 +5511,7 @@ mod tests {
                 way(104, &[44, 45, 46, 47, 44], &[]),
             ],
             vec![
-                relation(
-                    900,
-                    &[(100, "outer")],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "8"),
-                        ("name", "Kadestad"),
-                    ],
-                ),
+                relation(900, &[(100, "outer")], &admin("8", "Kadestad")),
                 relation(
                     901,
                     &[(103, "outer"), (104, "outer")],
@@ -5664,15 +5606,7 @@ mod tests {
                     &[("place", "suburb"), ("name", "Westwijk")],
                 ),
             ],
-            vec![relation(
-                900,
-                &[(100, "outer")],
-                &[
-                    ("boundary", "administrative"),
-                    ("admin_level", "8"),
-                    ("name", "Havenstad"),
-                ],
-            )],
+            vec![relation(900, &[(100, "outer")], &admin("8", "Havenstad"))],
         ]
     }
 
@@ -5779,15 +5713,7 @@ mod tests {
                     &[("place", "island"), ("name", "Groot Eiland")],
                 ),
             ],
-            vec![relation(
-                900,
-                &[(100, "outer")],
-                &[
-                    ("boundary", "administrative"),
-                    ("admin_level", "8"),
-                    ("name", "Eilandstad"),
-                ],
-            )],
+            vec![relation(900, &[(100, "outer")], &admin("8", "Eilandstad"))],
         ]
     }
 
@@ -6115,11 +6041,7 @@ mod tests {
                     relation(
                         relation_id,
                         &[(ways, "outer"), (ways + 1, "outer")],
-                        &[
-                            ("boundary", "administrative"),
-                            ("admin_level", level),
-                            ("name", name),
-                        ],
+                        &admin(level, name),
                     ),
                 )
             };
@@ -6295,14 +6217,7 @@ mod tests {
         );
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let found = searcher
-            .search(&TextSearchOptions {
-                query: "Grande Rue, Poitiers".to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&search_options("Grande Rue, Poitiers", 1, None))
             .expect("search")
             .into_iter()
             .map(|hit| hit.record.id)
@@ -6863,11 +6778,7 @@ mod tests {
                     .zip(ring)
                     .map(|(id, (lat, lon))| node(*id, *lat, *lon, &[])),
             );
-            let tags = [
-                ("boundary", "administrative"),
-                ("admin_level", level),
-                ("name", name),
-            ];
+            let tags = admin(level, name);
             blocks[2].push(way(way_id, &[&ids[..], &ids[..1]].concat(), &tags));
         }
         write_pbf(&input, &blocks);
@@ -8179,26 +8090,10 @@ mod tests {
                 node(203, 6.0, -1.0, &[]),
             ],
             vec![
-                way(
-                    100,
-                    &[100, 101, 102, 103, 100],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "10"),
-                        ("name", "Ballard"),
-                    ],
-                ),
+                way(100, &[100, 101, 102, 103, 100], &admin("10", "Ballard")),
                 way(200, &[200, 201, 202, 203, 200], &[]),
             ],
-            vec![relation(
-                900,
-                &[(200, "outer")],
-                &[
-                    ("boundary", "administrative"),
-                    ("admin_level", "8"),
-                    ("name", "Lake City"),
-                ],
-            )],
+            vec![relation(900, &[(200, "outer")], &admin("8", "Lake City"))],
         ]
     }
 
