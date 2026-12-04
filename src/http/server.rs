@@ -2006,6 +2006,7 @@ pub(crate) mod router_tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::http::test_records::{address, house, place, poi};
     use crate::http::test_reply::{Reply, send};
     use crate::pack::Writer;
     use crate::record::{
@@ -2204,8 +2205,6 @@ pub(crate) mod router_tests {
             writer
                 .write(
                     &PoiRecord {
-                        name: name.to_string(),
-                        category: category.to_string(),
                         alt_names: (!alias.is_empty())
                             .then(|| alias.to_string())
                             .into_iter()
@@ -2222,18 +2221,11 @@ pub(crate) mod router_tests {
                             postcode: None,
                             country: None,
                         }),
-                        geometry: point_geometry(lon, 55.0),
-                        location_precision: LocationPrecision::Point,
-                        source: SourceProvenance::osm(ObjectType::Node, id),
                         prominence: Prominence {
                             importance,
                             ..Default::default()
                         },
-                        wikidata: None,
-                        brand: None,
-                        details: None,
-                        gers_aliases: Vec::new(),
-                        aliases: Vec::new(),
+                        ..poi(id, name, category, [lon, 55.0])
                     }
                     .into(),
                     None,
@@ -2657,19 +2649,8 @@ pub(crate) mod router_tests {
     fn write_poi_cafes(writer: &mut Writer) {
         use crate::record::{Contact, PoiDetails, PoiRecord};
         let cafe = |id: i64, name: &str, lon: f64, details| PoiRecord {
-            alt_names: Vec::new(),
-            name: name.to_string(),
-            category: "amenity:cafe".to_string(),
-            address: None,
-            geometry: point_geometry(lon, 44.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
             details,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            ..poi(id, name, "amenity:cafe", [lon, 44.0])
         };
         let stated = PoiDetails::stated(
             Contact::stated(
@@ -2759,7 +2740,7 @@ pub(crate) mod router_tests {
     }
 
     fn write_shaped(writer: &mut Writer) -> crate::pack::RecordId {
-        use crate::record::{PlaceLayer, PlaceRecord, PoiDetails, PoiRecord, StreetRecord};
+        use crate::record::{PlaceLayer, PoiDetails, PoiRecord, StreetRecord};
         let poi = |id: i64, object_type, name: &str, lon: f64, details| PoiRecord {
             alt_names: Vec::new(),
             name: name.to_string(),
@@ -2778,15 +2759,7 @@ pub(crate) mod router_tests {
         let records: [crate::record::Record; 5] = [
             crate::record::Record::Place(
                 PlaceLayer::Locality,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: "Seaview".to_string(),
-                    place_type: "town".to_string(),
-                    geometry: point_geometry(-79.5, 45.5),
-                    source: SourceProvenance::osm(ObjectType::Relation, 207),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
+                place(207, "Seaview", "town", [-79.5, 45.5]),
             ),
             StreetRecord {
                 other_ways: Default::default(),
@@ -2823,27 +2796,15 @@ pub(crate) mod router_tests {
             )
             .into(),
             poi(202, ObjectType::Node, "Copper Cafe", -79.1, None).into(),
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: "10".to_string(),
-                    street: Some("Wharf Street".to_string()),
-                    place: None,
-                    unit: None,
+            house(
+                201,
+                [-79.3, 45.3],
+                AddressComponents {
                     locality: Some("Millbrook".to_string()),
-                    region: None,
                     postcode: Some("M5V 1A1".to_string()),
-                    country: None,
+                    ..address("10", "Wharf Street")
                 },
-                geometry: point_geometry(-79.3, 45.3),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, 201),
-            }
+            )
             .into(),
         ];
         let ids = records
@@ -3155,44 +3116,12 @@ pub(crate) mod router_tests {
 
     fn write_zoned(writer: &mut Writer) -> Vec<(crate::pack::RecordId, u16)> {
         use crate::context::{AdminContextTuple, RecordContext};
-        use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Record};
+        use crate::record::{PlaceLayer, Record};
         let area = |layer, name: &str, id: i64, lon: f64| {
-            Record::Place(
-                layer,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    place_type: "admin_level:8".to_string(),
-                    geometry: point_geometry(lon, 47.5),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
-            )
+            Record::Place(layer, place(id, name, "admin_level:8", [lon, 47.5]))
         };
         let house = |id: i64, street: &str, lon: f64| -> Record {
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: "10".to_string(),
-                    street: Some(street.to_string()),
-                    place: None,
-                    unit: None,
-                    locality: None,
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
-                geometry: point_geometry(lon, 47.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            }
-            .into()
+            house(id, [lon, 47.0], address("10", street)).into()
         };
         let region = writer
             .write(&area(PlaceLayer::Region, "Lakeland", 308, -79.6), None)
@@ -3226,22 +3155,7 @@ pub(crate) mod router_tests {
             .expect("a house zoned by its point");
         writer
             .write(
-                &PoiRecord {
-                    alt_names: Vec::new(),
-                    name: "Thistle Cafe".to_string(),
-                    category: "amenity:cafe".to_string(),
-                    address: None,
-                    geometry: point_geometry(-79.2, 47.0),
-                    location_precision: LocationPrecision::Point,
-                    source: SourceProvenance::osm(ObjectType::Node, 303),
-                    prominence: Default::default(),
-                    wikidata: None,
-                    brand: None,
-                    details: None,
-                    gers_aliases: Vec::new(),
-                    aliases: Vec::new(),
-                }
-                .into(),
+                &poi(303, "Thistle Cafe", "amenity:cafe", [-79.2, 47.0]).into(),
                 None,
             )
             .expect("a cafe in no zone");
@@ -3449,19 +3363,9 @@ pub(crate) mod router_tests {
         };
         let poi = |id: i64, name: &str, lon: f64, details| -> Record {
             PoiRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                category: "amenity:cafe".to_string(),
-                address: None,
-                geometry: point_geometry(lon, 49.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Way, id),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
                 details,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                source: SourceProvenance::osm(ObjectType::Way, id),
+                ..poi(id, name, "amenity:cafe", [lon, 49.0])
             }
             .into()
         };
@@ -3595,20 +3499,9 @@ pub(crate) mod router_tests {
 
     fn write_stated_names(writer: &mut Writer, areas: &mut Areas) {
         use crate::parse::lattice::CountryCode;
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+        use crate::record::{PlaceLayer, Record};
         let mut area = |layer, name: &str, id: i64| {
-            let record = Record::Place(
-                layer,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    place_type: "admin_level:4".to_string(),
-                    geometry: point_geometry(0.0, 0.0),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
-            );
+            let record = Record::Place(layer, place(id, name, "admin_level:4", [0.0, 0.0]));
             writer.write(&record, None).expect("area")
         };
         let austria = area(PlaceLayer::Country, "Österreich", 1);
@@ -3715,27 +3608,16 @@ pub(crate) mod router_tests {
                      postcode: &str,
                      country: Option<&str>|
          -> Record {
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: number.to_string(),
-                    street: Some(street.to_string()),
-                    place: None,
-                    unit: None,
+            house(
+                id,
+                [lon, 10.0],
+                AddressComponents {
                     locality: Some(town.to_string()),
-                    region: None,
                     postcode: Some(postcode.to_string()),
                     country: country.map(str::to_string),
+                    ..address(number, street)
                 },
-                geometry: point_geometry(lon, 10.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            }
+            )
             .into()
         };
         for (record, context) in [
@@ -3951,17 +3833,9 @@ pub(crate) mod router_tests {
 
     fn write_canada(writer: &mut Writer, areas: &mut Areas) -> Canada {
         use crate::parse::lattice::CountryCode;
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+        use crate::record::{PlaceLayer, Record};
         let mut place = |layer, name: &str, id, context| {
-            let area = PlaceRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                place_type: "admin_level:8".to_string(),
-                geometry: point_geometry(-79.6, 52.5),
-                source: SourceProvenance::osm(ObjectType::Relation, id),
-                prominence: Default::default(),
-                wikidata: None,
-            };
+            let area = place(id, name, "admin_level:8", [-79.6, 52.5]);
             let id = writer.write(&Record::Place(layer, area), context);
             id.expect("area")
         };
@@ -4008,33 +3882,12 @@ pub(crate) mod router_tests {
             country: None,
         };
         let house = |id: i64, address: AddressComponents, lon: f64| -> Record {
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address,
-                geometry: point_geometry(lon, 51.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            }
-            .into()
+            house(id, [lon, 51.0], address).into()
         };
         let poi = |id: i64, name: &str, address, lon: f64| -> Record {
             PoiRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                category: "amenity:cafe".to_string(),
                 address,
-                geometry: point_geometry(lon, 51.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(id, name, "amenity:cafe", [lon, 51.0])
             }
             .into()
         };
@@ -4242,7 +4095,7 @@ pub(crate) mod router_tests {
     }
 
     fn write_matched(writer: &mut Writer, areas: &Canada) {
-        use crate::record::{PlaceLayer, PoiRecord};
+        use crate::record::PlaceLayer;
         let context = within(&[
             (PlaceLayer::Country, areas.canada),
             (PlaceLayer::Region, areas.ontario),
@@ -4260,31 +4113,8 @@ pub(crate) mod router_tests {
             postcode: Some("M5H 1A1".to_string()),
             country: None,
         };
-        let house = AddressRecord {
-            building: None,
-            access: Vec::new(),
-            disputed: false,
-            street_postcodes: Vec::new(),
-            address,
-            geometry: point_geometry(-79.0, 53.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, 601),
-        };
-        let cafe = PoiRecord {
-            alt_names: Vec::new(),
-            name: "Lantern Cafe".to_string(),
-            category: "amenity:cafe".to_string(),
-            address: None,
-            geometry: point_geometry(-79.4, 53.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, 605),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
-        };
+        let house = house(601, [-79.0, 53.0], address);
+        let cafe = poi(605, "Lantern Cafe", "amenity:cafe", [-79.4, 53.0]);
         let abbreviated = AddressRecord {
             building: None,
             address: AddressComponents {
@@ -4310,27 +4140,7 @@ pub(crate) mod router_tests {
             (802, "12", -79.0001),
             (803, "14", -79.0002),
         ] {
-            let house = AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: number.to_string(),
-                    street: Some("Mill Lane".to_string()),
-                    place: None,
-                    unit: None,
-                    locality: None,
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
-                geometry: point_geometry(lon, 43.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            };
+            let house = house(id, [lon, 43.0], address(number, "Mill Lane"));
             writer.write(&house.into(), None).expect("house");
         }
     }
