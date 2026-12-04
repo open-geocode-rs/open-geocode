@@ -3614,29 +3614,41 @@ mod tests {
         assert_eq!(bare.get("bbox"), None);
     }
 
+    fn toronto_house(id: i64, number: &str, street: &str) -> AddressRecord {
+        AddressRecord {
+            building: None,
+            access: Vec::new(),
+            disputed: false,
+            street_postcodes: Vec::new(),
+            address: AddressComponents {
+                block_number_len: None,
+                areas: Vec::new(),
+                number: number.into(),
+                street: Some(street.into()),
+                place: None,
+                unit: None,
+                locality: Some("Toronto".into()),
+                region: None,
+                postcode: None,
+                country: None,
+            },
+            geometry: point_geometry(-79.0 + id as f64 * 1e-4, 43.0),
+            location_precision: LocationPrecision::Point,
+            source: SourceProvenance::osm(ObjectType::Way, id),
+        }
+    }
+
     #[test]
     fn an_address_without_a_postcode_has_the_one_its_street_agrees_on() {
         let house = |id: i64, postcodes: &[&str], access: Vec<Entrance>| {
             Record::Address(AddressRecord {
-                building: None,
                 access,
-                disputed: false,
                 street_postcodes: postcodes.iter().map(ToString::to_string).collect(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: (id * 2).to_string(),
-                    street: Some(format!("Street {}", postcodes.len())),
-                    place: None,
-                    unit: None,
-                    locality: Some("Toronto".into()),
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
-                geometry: point_geometry(-79.0 + id as f64 * 1e-4, 43.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Way, id),
+                ..toronto_house(
+                    id,
+                    &(id * 2).to_string(),
+                    &format!("Street {}", postcodes.len()),
+                )
             })
         };
         let door = vec![Entrance {
@@ -3663,23 +3675,8 @@ mod tests {
             Record::Address(AddressRecord {
                 access,
                 building,
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: number.into(),
-                    street: Some("King Street".into()),
-                    place: None,
-                    unit: None,
-                    locality: Some("Toronto".into()),
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
-                geometry: point_geometry(-79.0 + id as f64 * 1e-4, 43.0),
                 location_precision: LocationPrecision::Centroid,
-                source: SourceProvenance::osm(ObjectType::Way, id),
+                ..toronto_house(id, number, "King Street")
             })
         };
         let unnamed = || Some(Building::default());
@@ -3727,25 +3724,9 @@ mod tests {
         ];
         let house = |id: i64, number: &str, access: Vec<Entrance>| {
             Record::Address(AddressRecord {
-                building: None,
                 access,
-                disputed: false,
                 street_postcodes: vec!["M5V 1A1".into()],
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: number.into(),
-                    street: Some("King Street".into()),
-                    place: None,
-                    unit: None,
-                    locality: Some("Toronto".into()),
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
-                geometry: point_geometry(-79.0 + id as f64 * 1e-4, 43.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Way, id),
+                ..toronto_house(id, number, "King Street")
             })
         };
         let records = [
