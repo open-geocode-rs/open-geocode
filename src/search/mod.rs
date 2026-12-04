@@ -2398,7 +2398,7 @@ impl TextSearcher {
 
         crate::stop::check()?;
         let query = clean_query(options.query.trim());
-        let (plans, ..) = self.readings(&query, &[], Parses::Numbered)?;
+        let Readings { plans, .. } = self.readings(&query, &[], Parses::Numbered)?;
         let Some(plan) = plans.first() else {
             return Ok(Vec::new());
         };
@@ -3971,8 +3971,13 @@ impl TextSearcher {
         mut accept: impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
     ) -> Result<Variants> {
         let session = Session::new(self.budget);
-        let (plans, scores, pieces, explanation, text_count) =
-            self.readings(query_text, context, parses)?;
+        let Readings {
+            plans,
+            scores,
+            pieces,
+            explanation,
+            text_count,
+        } = self.readings(query_text, context, parses)?;
         let Some(first_plan) = plans.first() else {
             return Err(Error::UnparsableQuery {
                 query: query_text.to_string(),
@@ -6041,7 +6046,13 @@ impl TextSearcher {
             from_text = filter_by(from_text, keep);
         }
         let text_count = from_text.iter().take_while(|from| **from).count();
-        Ok((plans, scores, pieces, explanation, text_count))
+        Ok(Readings {
+            plans,
+            scores,
+            pieces,
+            explanation,
+            text_count,
+        })
     }
 
     fn joint_score(&self, explanation: &Explanation, parts: &Parts) -> Option<f32> {
@@ -6087,7 +6098,11 @@ impl TextSearcher {
         limit: usize,
     ) -> Result<Vec<TextSearchHit>> {
         let session = Session::new(self.budget);
-        let (mut plans, _, _, _, text_count) = self.readings(query_text, context, Parses::All)?;
+        let Readings {
+            mut plans,
+            text_count,
+            ..
+        } = self.readings(query_text, context, Parses::All)?;
         plans.truncate(text_count);
         let query_words = QueryWords::new(query_text);
         let no_places = HashSet::new();
@@ -9888,13 +9903,13 @@ struct Reading {
     pieces: Vec<Tagged>,
 }
 
-type Readings = (
-    Vec<QueryPlan>,
-    Vec<f32>,
-    Vec<Vec<Tagged>>,
-    Option<Explanation>,
-    usize,
-);
+struct Readings {
+    plans: Vec<QueryPlan>,
+    scores: Vec<f32>,
+    pieces: Vec<Vec<Tagged>>,
+    explanation: Option<Explanation>,
+    text_count: usize,
+}
 
 fn filter_by<T>(items: Vec<T>, keep: impl Fn(usize) -> bool) -> Vec<T> {
     items
