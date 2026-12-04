@@ -204,28 +204,7 @@ impl<'a> Filters<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct TextAutocompleteOptions {
-    pub query: String,
-    pub limit: usize,
-    pub layer: Option<String>,
-    pub countries: Vec<String>,
-    pub focus: Option<[f64; 2]>,
-    pub bbox: Option<BoundingBox>,
-}
-
-impl TextAutocompleteOptions {
-    pub(crate) fn new(query: impl Into<String>, limit: usize) -> Self {
-        Self {
-            query: query.into(),
-            limit,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        }
-    }
-}
+pub type TextAutocompleteOptions = TextSearchOptions;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TextSearchHit {
