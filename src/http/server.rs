@@ -2565,21 +2565,48 @@ pub(crate) mod router_tests {
     }
 
     fn batch_request(method: &str, uri: &str, body: impl Into<String>) -> Request<Body> {
+        typed_request(method, uri, "application/json", body)
+    }
+
+    fn upload(uri: &str, content_type: &str, body: &str) -> Request<Body> {
+        typed_request("POST", uri, content_type, body)
+    }
+
+    fn typed_request(
+        method: &str,
+        uri: &str,
+        content_type: &str,
+        body: impl Into<String>,
+    ) -> Request<Body> {
         Request::builder()
             .method(method)
             .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_TYPE, content_type)
             .body(Body::from(body.into()))
             .unwrap()
     }
 
-    fn upload(uri: &str, content_type: &str, body: &str) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header(header::CONTENT_TYPE, content_type)
-            .body(Body::from(body.to_string()))
-            .unwrap()
+    fn feature_ids(answer: &serde_json::Value) -> Vec<String> {
+        answer["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .map(|feature| {
+                feature["properties"]["id"]
+                    .as_str()
+                    .expect("id")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn result_statuses(body: &serde_json::Value) -> Vec<u64> {
+        body["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|result| result["status"].as_u64().expect("status"))
+            .collect()
     }
 
     async fn batch_results(
@@ -4312,19 +4339,6 @@ pub(crate) mod router_tests {
     async fn a_reverse_with_a_layer_answers_its_nearest_results_up_to_the_limit() {
         let dir = TempDir::new("reverse-limit");
         let router = build_router(features_state(&dir), None, None);
-        let ids = |answer: &serde_json::Value| {
-            answer["features"]
-                .as_array()
-                .expect("features")
-                .iter()
-                .map(|feature| {
-                    feature["properties"]["id"]
-                        .as_str()
-                        .expect("id")
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-        };
         let reply = send(
             &router,
             request(
@@ -4334,7 +4348,7 @@ pub(crate) mod router_tests {
         )
         .await;
         assert_eq!(reply.status, StatusCode::OK);
-        let nearest = ids(&reply.json());
+        let nearest = feature_ids(&reply.json());
         assert_eq!(nearest.len(), 3, "{nearest:?}");
         assert_eq!(nearest[2], "osm:node:803", "nearest first");
         let reply = send(
@@ -4345,13 +4359,13 @@ pub(crate) mod router_tests {
             ),
         )
         .await;
-        assert_eq!(ids(&reply.json()).len(), 2);
+        assert_eq!(feature_ids(&reply.json()).len(), 2);
         let reply = send(
             &router,
             request("GET", "/reverse?lon=-79.00005&lat=43.0&layer=address"),
         )
         .await;
-        assert_eq!(ids(&reply.json()).len(), 1);
+        assert_eq!(feature_ids(&reply.json()).len(), 1);
         let reply = send(
             &router,
             request("GET", "/reverse?lon=-79.0&lat=43.0&limit=2"),
@@ -4399,19 +4413,6 @@ pub(crate) mod router_tests {
     async fn a_reverse_with_a_limit_answers_each_street_once() {
         let dir = TempDir::new("reverse-streets");
         let router = build_router(features_state(&dir), None, None);
-        let ids = |answer: serde_json::Value| {
-            answer["features"]
-                .as_array()
-                .expect("features")
-                .iter()
-                .map(|feature| {
-                    feature["properties"]["id"]
-                        .as_str()
-                        .expect("id")
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-        };
         let reply = send(
             &router,
             request(
@@ -4420,13 +4421,13 @@ pub(crate) mod router_tests {
             ),
         )
         .await;
-        assert_eq!(ids(reply.json()), ["osm:way:901", "osm:way:902"]);
+        assert_eq!(feature_ids(&reply.json()), ["osm:way:901", "osm:way:902"]);
         let reply = send(
             &router,
             request("GET", "/reverse?lon=-79.00005&lat=59.0&layer=street"),
         )
         .await;
-        assert_eq!(ids(reply.json()), ["osm:way:901"]);
+        assert_eq!(feature_ids(&reply.json()), ["osm:way:901"]);
     }
 
     #[tokio::test]
@@ -5265,13 +5266,7 @@ pub(crate) mod router_tests {
         let reply = send(&router, tagged).await;
         assert_eq!(reply.status, StatusCode::OK);
         let body = reply.json();
-        let statuses = body["results"]
-            .as_array()
-            .expect("results")
-            .iter()
-            .map(|result| result["status"].as_u64().expect("status"))
-            .collect::<Vec<_>>();
-        assert_eq!(statuses, [200, 500, 200]);
+        assert_eq!(result_statuses(&body), [200, 500, 200]);
         let error = &body["results"][1]["error"];
         assert_eq!(body["results"][1]["id"], "x");
         assert_eq!(error["error_code"], "internal_error");
@@ -5410,13 +5405,7 @@ pub(crate) mod router_tests {
         let reply = send(&router, batch_request("POST", "/slow", body)).await;
         assert_eq!(reply.status, StatusCode::OK);
         let body = reply.json();
-        let statuses = body["results"]
-            .as_array()
-            .expect("results")
-            .iter()
-            .map(|result| result["status"].as_u64().expect("status"))
-            .collect::<Vec<_>>();
-        assert_eq!(statuses, [200, 503, 200]);
+        assert_eq!(result_statuses(&body), [200, 503, 200]);
         assert_eq!(body["results"][1]["error"]["error_code"], "timeout");
         assert_eq!(body["summary"]["failed"], 1);
     }
@@ -5552,24 +5541,34 @@ pub(crate) mod router_tests {
             .with_state(state)
     }
 
+    async fn serve_until_stopped(
+        app: Router,
+        state: AppState,
+        budget: Duration,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::oneshot::Sender<()>,
+        task::JoinHandle<Result<()>>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stop_signal = async move {
+            stopped
+                .await
+                .expect("the test sends stop before it drops the sender");
+        };
+        let server = tokio::spawn(run(listener, app, state, stop_signal, budget));
+        (addr, stop, server)
+    }
+
     #[tokio::test]
     async fn shutdown_lets_an_in_flight_request_finish() {
         let jobs = TempDir::new("shutdown-drain");
         let state = king_state(&jobs, Limits::DEFAULT);
         let started = Arc::new(tokio::sync::Notify::new());
         let app = drain_app(state.clone(), Arc::clone(&started));
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("address");
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(run(
-            listener,
-            app,
-            state,
-            async move {
-                let _ = stopped.await;
-            },
-            Duration::from_secs(10),
-        ));
+        let (addr, stop, server) = serve_until_stopped(app, state, Duration::from_secs(10)).await;
 
         let client = task::spawn_blocking(move || raw_get(addr, "/slow"));
         started.notified().await;
@@ -5624,18 +5623,8 @@ pub(crate) mod router_tests {
         let jobs = TempDir::new("shutdown-job");
         let state = king_state(&jobs, Limits::DEFAULT);
         let router = build_router(state.clone(), None, None);
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("address");
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(run(
-            listener,
-            router.clone(),
-            state.clone(),
-            async move {
-                let _ = stopped.await;
-            },
-            Duration::from_secs(30),
-        ));
+        let (addr, stop, server) =
+            serve_until_stopped(router.clone(), state.clone(), Duration::from_secs(30)).await;
 
         let (upload, location) = task::spawn_blocking(move || {
             use std::io::{Read, Write};
