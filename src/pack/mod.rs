@@ -1231,12 +1231,12 @@ pub struct Reader {
     language_names: HashMap<RecordId, LanguageNames>,
     extents: Extents,
     timezones: Timezones,
-    pub(crate) tiger_ranges: crate::tiger::Ranges,
-    pub(crate) tiger_blocks: crate::tiger::Blocks,
-    pub(crate) tiger_historical: crate::tiger::Blocks,
-    pub(crate) tiger_side_blocks: crate::tiger::Blocks,
-    pub(crate) tiger_side_zips: crate::tiger::Blocks,
-    pub(crate) tiger_zcta: crate::tiger::Blocks,
+    pub(crate) tiger_ranges: tiger::Ranges,
+    pub(crate) tiger_blocks: tiger::Blocks,
+    pub(crate) tiger_historical: tiger::Blocks,
+    pub(crate) tiger_side_blocks: tiger::Blocks,
+    pub(crate) tiger_side_zips: tiger::Blocks,
+    pub(crate) tiger_zcta: tiger::Blocks,
 }
 
 impl std::fmt::Debug for Reader {
@@ -1306,13 +1306,13 @@ impl Reader {
             .map(Timezones::open)
             .transpose()?
             .unwrap_or_default();
-        let tiger_ranges = crate::tiger::Ranges::open(&container)?;
-        let points = |section| crate::tiger::Blocks::open(&container, section);
-        let tiger_blocks = points(crate::tiger::BLOCKS_SECTION)?;
-        let tiger_historical = points(crate::tiger::HISTORICAL_SECTION)?;
-        let tiger_side_blocks = points(crate::tiger::SIDE_BLOCKS_SECTION)?;
-        let tiger_side_zips = points(crate::tiger::SIDE_ZIPS_SECTION)?;
-        let tiger_zcta = points(crate::tiger::ZCTA_SECTION)?;
+        let tiger_ranges = tiger::Ranges::open(&container)?;
+        let points = |section| tiger::Blocks::open(&container, section);
+        let tiger_blocks = points(tiger::BLOCKS_SECTION)?;
+        let tiger_historical = points(tiger::HISTORICAL_SECTION)?;
+        let tiger_side_blocks = points(tiger::SIDE_BLOCKS_SECTION)?;
+        let tiger_side_zips = points(tiger::SIDE_ZIPS_SECTION)?;
+        let tiger_zcta = points(tiger::ZCTA_SECTION)?;
         Ok(Self {
             path,
             container,
