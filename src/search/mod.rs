@@ -6802,12 +6802,15 @@ impl TextSearcher {
     }
 
     fn near_settlements(&self, hit: &TextSearchHit, session: &Session) -> Result<Rc<[String]>> {
-        if let Some(names) = session.settlements.borrow().get(&hit.record_id) {
-            return Ok(Rc::clone(names));
-        }
         let Some(point) = hit.record.point else {
             return Ok(Rc::default());
         };
+        memo(&session.settlements, hit.record_id, || {
+            self.read_near_settlements(point, session)
+        })
+    }
+
+    fn read_near_settlements(&self, point: Point, session: &Session) -> Result<Rc<[String]>> {
         let records = self.pack.records();
         let near = self.spatial.nearest_context_points(
             point.lon,
@@ -6835,12 +6838,7 @@ impl TextSearcher {
                 names.extend(own);
             }
         }
-        let names = Rc::<[String]>::from(names);
-        session
-            .settlements
-            .borrow_mut()
-            .insert(hit.record_id, Rc::clone(&names));
-        Ok(names)
+        Ok(Rc::from(names))
     }
 
     fn in_loose_areas(
@@ -6875,15 +6873,9 @@ impl TextSearcher {
     }
 
     fn areas_of(&self, record_id: RecordId, session: &Session) -> Result<Rc<RecordAreas>> {
-        if let Some(areas) = session.areas.borrow().get(&record_id) {
-            return Ok(Rc::clone(areas));
-        }
-        let areas = Rc::new(self.read_areas(record_id)?);
-        session
-            .areas
-            .borrow_mut()
-            .insert(record_id, Rc::clone(&areas));
-        Ok(areas)
+        memo(&session.areas, record_id, || {
+            Ok(Rc::new(self.read_areas(record_id)?))
+        })
     }
 
     fn parts(&self, hit: &TextSearchHit, session: &Session) -> Result<Parts> {
@@ -6928,32 +6920,26 @@ impl TextSearcher {
     }
 
     fn regions_of(&self, record_id: RecordId, session: &Session) -> Result<Rc<[RecordId]>> {
-        if let Some(regions) = session.regions.borrow().get(&record_id) {
-            return Ok(Rc::clone(regions));
-        }
-        let regions = Rc::<[RecordId]>::from(
-            self.pack
-                .boundary_context(record_id)?
-                .map(|context| {
-                    context
-                        .admin_context
-                        .entries()
-                        .iter()
-                        .filter(|entry| {
-                            entry.tiers.iter().any(|tier| {
-                                matches!(tier, PlaceLayer::Region | PlaceLayer::SubRegion)
+        memo(&session.regions, record_id, || {
+            Ok(Rc::from(
+                self.pack
+                    .boundary_context(record_id)?
+                    .map(|context| {
+                        context
+                            .admin_context
+                            .entries()
+                            .iter()
+                            .filter(|entry| {
+                                entry.tiers.iter().any(|tier| {
+                                    matches!(tier, PlaceLayer::Region | PlaceLayer::SubRegion)
+                                })
                             })
-                        })
-                        .map(|entry| entry.record_id)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-        );
-        session
-            .regions
-            .borrow_mut()
-            .insert(record_id, Rc::clone(&regions));
-        Ok(regions)
+                            .map(|entry| entry.record_id)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            ))
+        })
     }
 
     fn read_areas(&self, record_id: RecordId) -> Result<RecordAreas> {
@@ -9074,6 +9060,19 @@ fn within_bias(hit: &TextSearchHit, [lon, lat]: [f64; 2]) -> bool {
 
 fn known_abroad(prominence: u64) -> bool {
     prominence >> 8 > 0 || (prominence & 0x80 != 0 && prominence & 0x7f > 0)
+}
+
+fn memo<T: ?Sized>(
+    cache: &RefCell<HashMap<RecordId, Rc<T>>>,
+    record_id: RecordId,
+    read: impl FnOnce() -> Result<Rc<T>>,
+) -> Result<Rc<T>> {
+    if let Some(held) = cache.borrow().get(&record_id) {
+        return Ok(Rc::clone(held));
+    }
+    let value = read()?;
+    cache.borrow_mut().insert(record_id, Rc::clone(&value));
+    Ok(value)
 }
 
 fn exact_term(field: Field, text: &str) -> Box<dyn Query> {
