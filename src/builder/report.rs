@@ -1557,7 +1557,7 @@ mod tests {
 
     #[test]
     fn merging_worker_reports_matches_one_sequential_report() {
-        let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+        let tags = tag_map(&[("highway", "residential")]);
         let mut sequential = BuilderReport::default();
         let mut first = BuilderReport::default();
         let mut second = BuilderReport::default();
@@ -1590,6 +1590,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     #[test]
     fn records_accepted_address_quality_and_samples_missing_context() {
@@ -1602,10 +1603,7 @@ mod tests {
             None,
             None,
         );
-        let tags = BTreeMap::from([
-            ("addr:housenumber".to_string(), "10".to_string()),
-            ("addr:street".to_string(), "King Street".to_string()),
-        ]);
+        let tags = tag_map(&[("addr:housenumber", "10"), ("addr:street", "King Street")]);
         let mut report = BuilderReport::default();
 
         report.accept_address_with_tags(&address, Some(&tags));
@@ -1656,13 +1654,13 @@ mod tests {
 
     #[test]
     fn audits_missing_housenumber_by_shape_and_feature_context() {
-        let all_tags = BTreeMap::from([
-            ("addr:street".to_string(), "King Street".to_string()),
-            ("amenity".to_string(), "school".to_string()),
-            ("building".to_string(), "yes".to_string()),
-            ("name".to_string(), "Example School".to_string()),
+        let all_tags = tag_map(&[
+            ("addr:street", "King Street"),
+            ("amenity", "school"),
+            ("building", "yes"),
+            ("name", "Example School"),
         ]);
-        let addr_tags = BTreeMap::from([("addr:street".to_string(), "King Street".to_string())]);
+        let addr_tags = tag_map(&[("addr:street", "King Street")]);
         let mut report = BuilderReport::default();
 
         report.reject_with_context(
@@ -1711,10 +1709,7 @@ mod tests {
 
     #[test]
     fn triages_unnamed_service_highway_as_not_useful_with_sample() {
-        let tags = BTreeMap::from([
-            ("highway".to_string(), "service".to_string()),
-            ("service".to_string(), "parking_aisle".to_string()),
-        ]);
+        let tags = tag_map(&[("highway", "service"), ("service", "parking_aisle")]);
         let mut report = BuilderReport::default();
 
         report.reject_with_context(
@@ -1761,7 +1756,7 @@ mod tests {
 
     #[test]
     fn triages_unnamed_residential_highway_as_recoverable_gap() {
-        let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+        let tags = tag_map(&[("highway", "residential")]);
         let mut report = BuilderReport::default();
 
         report.reject_with_context(
@@ -1802,7 +1797,7 @@ mod tests {
 
     #[test]
     fn caps_rejection_samples_per_reason_bucket() {
-        let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+        let tags = tag_map(&[("highway", "residential")]);
         let mut report = BuilderReport::default();
 
         for object_id in 0..10 {

@@ -451,6 +451,7 @@ pub(super) fn get_f64(input: &mut &[u8]) -> Result<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     fn round_trip<T: Spill + PartialEq + std::fmt::Debug>(items: &[T]) {
         let mut out = Vec::new();
@@ -490,7 +491,7 @@ mod tests {
                     },
                 ],
                 label: Some(29_546_940),
-                tags: BTreeMap::from([("name".to_string(), "Toronto".to_string())]),
+                tags: tag_map(&[("name", "Toronto")]),
             }),
             GeometryItem::Relation(BoundaryRelationStub {
                 object_id: 901,

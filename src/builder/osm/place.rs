@@ -85,13 +85,11 @@ mod tests {
     use crate::record::Prominence;
 
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     #[test]
     fn builds_locality_record_from_city_node() {
-        let tags = BTreeMap::from([
-            ("place".to_string(), "city".to_string()),
-            ("name".to_string(), " Toronto ".to_string()),
-        ]);
+        let tags = tag_map(&[("place", "city"), ("name", " Toronto ")]);
 
         let (record, layer) = place_record_from_node(42, 43.6532, -79.3832, &tags).expect("place");
 
@@ -111,12 +109,12 @@ mod tests {
 
     #[test]
     fn a_linked_place_node_keeps_its_item_and_languages() {
-        let tags = BTreeMap::from([
-            ("place".to_string(), "city".to_string()),
-            ("name".to_string(), "Toronto".to_string()),
-            ("name:fr".to_string(), "Toronto".to_string()),
-            ("name:ja".to_string(), "トロント".to_string()),
-            ("wikidata".to_string(), "Q172".to_string()),
+        let tags = tag_map(&[
+            ("place", "city"),
+            ("name", "Toronto"),
+            ("name:fr", "Toronto"),
+            ("name:ja", "トロント"),
+            ("wikidata", "Q172"),
         ]);
 
         let (record, _) = place_record_from_node(42, 43.6532, -79.3832, &tags).expect("place");
@@ -134,15 +132,12 @@ mod tests {
 
     #[test]
     fn rejects_unnamed_or_unsupported_places() {
-        let unnamed = BTreeMap::from([("place".to_string(), "city".to_string())]);
+        let unnamed = tag_map(&[("place", "city")]);
         assert_eq!(
             place_record_from_node(42, 0.0, 0.0, &unnamed),
             Err(CandidateIssue::PlaceMissingName)
         );
-        let sea = BTreeMap::from([
-            ("place".to_string(), "sea".to_string()),
-            ("name".to_string(), "Example Sea".to_string()),
-        ]);
+        let sea = tag_map(&[("place", "sea"), ("name", "Example Sea")]);
         let mut out = Emitted::default();
         emit_place_node(42, 0.0, 0.0, &sea, &mut out);
         assert!(out.records.is_empty());

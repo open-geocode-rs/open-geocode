@@ -293,3 +293,10 @@ fn packed_field(out: &mut Vec<u8>, field: u32, values: &[u64]) {
     }
     bytes_field(out, field, &packed);
 }
+
+pub(crate) fn tag_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+}

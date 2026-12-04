@@ -2751,6 +2751,7 @@ fn object_type_of(code: u8) -> crate::error::Result<ObjectType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
     use crate::test_support::TempDir;
 
     fn dot_with_reach(point: [f64; 2], reach_m: f64) -> TownDot {
@@ -2973,10 +2974,10 @@ mod tests {
                         role: BoundaryMemberRole::Outer,
                     }],
                     label: Some(10),
-                    tags: boundary_tags(&BTreeMap::from([
-                        ("boundary".to_string(), "administrative".to_string()),
-                        ("admin_level".to_string(), "8".to_string()),
-                        ("name".to_string(), "Seattle".to_string()),
+                    tags: boundary_tags(&tag_map(&[
+                        ("boundary", "administrative"),
+                        ("admin_level", "8"),
+                        ("name", "Seattle"),
                     ])),
                 }],
                 |_| Ok(Some(ring.clone())),
@@ -3072,14 +3073,11 @@ mod tests {
     #[test]
     fn a_union_of_countries_is_no_area() {
         let tags = |level: &str| {
-            [
+            tag_map(&[
                 ("boundary", "administrative"),
                 ("admin_level", level),
                 ("name", "European Union"),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect::<BTreeMap<_, _>>()
+            ])
         };
         assert!(area_parts(&tags("1")).is_none());
         assert!(area_parts(&tags("0")).is_none());
@@ -3234,7 +3232,7 @@ mod tests {
 
     #[test]
     fn keeps_the_subdivision_code_of_a_province_ranked_below_the_region_tier() {
-        let tags = BTreeMap::from([("ISO3166-2".to_string(), "ca-on".to_string())]);
+        let tags = tag_map(&[("ISO3166-2", "ca-on")]);
         assert_eq!(
             subdivision_code_from_tags(&tags, PlaceLayer::SubRegion).as_deref(),
             Some("CA-ON")

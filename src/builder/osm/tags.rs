@@ -189,6 +189,7 @@ pub(super) fn add_alt_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     #[test]
     fn a_tag_pasted_into_a_value_is_cut_off() {
@@ -216,18 +217,12 @@ mod tests {
 
     #[test]
     fn prominence_counts_languages_and_links() {
-        let tags = |pairs: &[(&str, &str)]| {
-            pairs
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect::<BTreeMap<_, _>>()
-        };
         assert_eq!(
-            prominence(&tags(&[("name", "Corner Store")])),
+            prominence(&tag_map(&[("name", "Corner Store")])),
             Prominence::default()
         );
         assert_eq!(
-            prominence(&tags(&[
+            prominence(&tag_map(&[
                 ("name", "Tokyo Tower"),
                 ("name:en", "Tokyo Tower"),
                 ("name:ja", "東京タワー"),
@@ -245,7 +240,7 @@ mod tests {
             },
             "ja and its scripts are one language; an etymology, a blank and an alt name none"
         );
-        assert!(prominence(&tags(&[("wikipedia", "en:Tokyo Tower")])).linked);
+        assert!(prominence(&tag_map(&[("wikipedia", "en:Tokyo Tower")])).linked);
         let byte = Prominence {
             linked: true,
             languages: 5,
@@ -297,13 +292,13 @@ mod tests {
 
     #[test]
     fn language_names_keep_each_language_tag_and_its_first_name() {
-        let tags = BTreeMap::from([
-            ("name".to_string(), "Genève".to_string()),
-            ("name:de".to_string(), "Genf".to_string()),
-            ("name:it".to_string(), "Ginevra; Genevra".to_string()),
-            ("name:zh-Hant".to_string(), "日內瓦".to_string()),
-            ("name:etymology".to_string(), "river mouth".to_string()),
-            ("alt_name:de".to_string(), "Genff".to_string()),
+        let tags = tag_map(&[
+            ("name", "Genève"),
+            ("name:de", "Genf"),
+            ("name:it", "Ginevra; Genevra"),
+            ("name:zh-Hant", "日內瓦"),
+            ("name:etymology", "river mouth"),
+            ("alt_name:de", "Genff"),
         ]);
         assert_eq!(
             language_names(&tags),
@@ -317,23 +312,23 @@ mod tests {
 
     #[test]
     fn alternate_names_split_lists_and_drop_repeats() {
-        let tags = BTreeMap::from([
-            ("name".to_string(), "横浜市".to_string()),
-            ("name:ja".to_string(), "横浜市".to_string()),
-            ("name:ja-Hira".to_string(), "よこはまし".to_string()),
-            ("name:en".to_string(), "Yokohama".to_string()),
-            ("name:fr".to_string(), "yokohama".to_string()),
-            ("alt_name".to_string(), "Hama; 浜 ;".to_string()),
-            ("name:etymology".to_string(), "beach".to_string()),
+        let tags = tag_map(&[
+            ("name", "横浜市"),
+            ("name:ja", "横浜市"),
+            ("name:ja-Hira", "よこはまし"),
+            ("name:en", "Yokohama"),
+            ("name:fr", "yokohama"),
+            ("alt_name", "Hama; 浜 ;"),
+            ("name:etymology", "beach"),
         ]);
         assert_eq!(
             alternate_names(&tags, "横浜市"),
             vec!["Hama", "浜", "Yokohama", "よこはまし", "yokohamashi"]
         );
-        let tags = BTreeMap::from([
-            ("name".to_string(), "マクドナルド".to_string()),
-            ("name:ru".to_string(), "Макдоналдс".to_string()),
-            ("name:en".to_string(), "Makudonarudo".to_string()),
+        let tags = tag_map(&[
+            ("name", "マクドナルド"),
+            ("name:ru", "Макдоналдс"),
+            ("name:en", "Makudonarudo"),
         ]);
         assert_eq!(
             alternate_names(&tags, "マクドナルド"),
