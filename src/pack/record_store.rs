@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::error::{Error, Result};
+use crate::licences::OVERTURE_PREFIX;
 use geojson::{Geometry, GeometryValue};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -283,7 +284,7 @@ impl Header {
     fn source(&self, datasets: &[String]) -> Result<Source> {
         if self.source_kind == SourceKind::Other && self.dataset.is_none() {
             return Ok(Source {
-                dataset: "osm".into(),
+                dataset: OSM_DATASET.into(),
                 object_type: None,
                 object_id: None,
                 derived_from: Some(DERIVED_FROM_ADDRESS_RECORDS.into()),
@@ -1750,7 +1751,7 @@ impl Reader {
                 }
                 (
                     match header.gers {
-                        Some(gers) => format!("overture:places:{}", self.strings.get(gers)?),
+                        Some(gers) => format!("{OVERTURE_PREFIX}{}", self.strings.get(gers)?),
                         None => header.record_id(&self.datasets)?,
                     },
                     poi.name.clone(),
