@@ -80,7 +80,7 @@ struct EngineSummary {
     scale: BTreeMap<Direction, BTreeMap<u32, Ceiling>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct Summary {
     run: String,
     repeats: u32,
@@ -123,13 +123,7 @@ fn summarize(run: &str, records: Vec<Record>) -> Summary {
     let mut s = Summary {
         run: run.to_string(),
         repeats,
-        load_generator_max_rps: None,
-        load_generator_limit_rps: None,
-        engines: BTreeMap::new(),
-        retried_steps: Vec::new(),
-        invalid_steps: Vec::new(),
-        errors: Vec::new(),
-        records: Vec::new(),
+        ..Summary::default()
     };
     let mut note = |label: String, valid: bool, retries: &[String]| {
         s.retried_steps.extend(retries.iter().cloned());
