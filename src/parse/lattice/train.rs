@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     CountryCode, FIELD_BREAKS, LatticeTagger, NUMERALS, Suppression, Tokens,
     abbreviations::abbreviations,
-    decode::{self, END, LABELS, Lattice, START, STATES},
+    decode::{self, END, LABELS, Lattice, START, STATES, previous_states},
     dictionary::{Dictionaries, Field, admin_aliases, is_admin_type, level},
     dictionary_key, is_numeral, is_unspaced,
     weights::Weights,
@@ -1180,14 +1180,6 @@ pub(super) fn label_marginals(lattice: &Lattice, weights: &Weights) -> Vec<[f64;
         }
     }
     marginals
-}
-
-fn previous_states(start: usize) -> std::ops::Range<usize> {
-    if start == 0 {
-        START..START + 1
-    } else {
-        0..LABELS
-    }
 }
 
 fn log_add(left: f64, right: f64) -> f64 {

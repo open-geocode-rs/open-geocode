@@ -299,6 +299,14 @@ pub(super) fn best(
     paths
 }
 
+pub(super) fn previous_states(start: usize) -> std::ops::Range<usize> {
+    if start == 0 {
+        START..START + 1
+    } else {
+        0..LABELS
+    }
+}
+
 #[cfg(test)]
 pub(super) fn decode_gold(
     lattice: &Lattice,
@@ -345,11 +353,7 @@ pub(super) fn decode(
     for end in 1..=lattice.len {
         for &span_index in &lattice.by_end[end] {
             let span = &lattice.spans[span_index];
-            let starts = if span.start == 0 {
-                START..START + 1
-            } else {
-                0..LABELS
-            };
+            let starts = previous_states(span.start);
             for label in Label::ALL {
                 if allows.is_some_and(|allows| !allows(span, label)) {
                     continue;

@@ -234,7 +234,7 @@ fn internal(error: &crate::Error) -> TantivyError {
     TantivyError::InternalError(error.to_string())
 }
 
-fn does_not_match(doc: DocId) -> TantivyError {
+pub(super) fn does_not_match(doc: DocId) -> TantivyError {
     TantivyError::InvalidArgument(format!("Document #({doc}) does not match"))
 }
 
