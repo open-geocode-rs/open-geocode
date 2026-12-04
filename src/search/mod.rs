@@ -11489,11 +11489,10 @@ impl QueryPlan {
     ) -> Option<Self> {
         let mut plan = Self::default();
         let mut street = Vec::new();
-        let expanded = |words: &[String]| expand_street_words(words);
         let expanded_run = |words: &[String], corrected: &Option<Vec<String>>| {
             Word::paired(
-                expanded(words),
-                corrected.as_ref().map(|corrected| expanded(corrected)),
+                expand_street_words(words),
+                corrected.as_deref().map(expand_street_words),
             )
         };
         let mut runs = Vec::<(Label, Vec<String>, Option<Vec<String>>)>::new();
@@ -11533,11 +11532,18 @@ impl QueryPlan {
             .filter(|word| word.chars().any(|character| character.is_ascii_digit()));
         for (run, (label, words, corrected)) in runs.into_iter().enumerate() {
             let split = split.contains(&run);
+            let context_part = |words, corrected| ContextPart {
+                label,
+                words,
+                corrected,
+                respelt: false,
+                split,
+            };
             match label {
                 Label::HouseNumber if plan.house_number.is_none() => {
-                    if let Some(number) = HouseNumber::parse(&words.join("_")) {
-                        plan.house_number = Some(number);
-                    } else if let Some(number) = HouseNumber::compound(&words) {
+                    if let Some(number) = HouseNumber::parse(&words.join("_"))
+                        .or_else(|| HouseNumber::compound(&words))
+                    {
                         plan.house_number = Some(number);
                     } else if let Some((at, number)) = labelled_number(&words) {
                         plan.house_number = Some(number);
@@ -11594,24 +11600,12 @@ impl QueryPlan {
                     plan.unit_words.extend(unit);
                     for (words, corrected) in [before, after] {
                         if !words.is_empty() {
-                            plan.context.push(ContextPart {
-                                label,
-                                words,
-                                corrected,
-                                respelt: false,
-                                split,
-                            });
+                            plan.context.push(context_part(words, corrected));
                         }
                     }
                 }
                 Label::Locality | Label::Region | Label::Postcode | Label::Country => {
-                    plan.context.push(ContextPart {
-                        label,
-                        words,
-                        corrected,
-                        respelt: false,
-                        split,
-                    });
+                    plan.context.push(context_part(words, corrected));
                 }
             }
         }
