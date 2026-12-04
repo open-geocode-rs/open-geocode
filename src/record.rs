@@ -1065,15 +1065,7 @@ impl Serialize for PlaceRecord {
         state.serialize_field("place_type", &self.place_type)?;
         state.serialize_field("geometry", &self.geometry)?;
         state.serialize_field("source", &self.source)?;
-        if self.prominence == Prominence::default() {
-            state.skip_field("prominence")?;
-        } else {
-            state.serialize_field("prominence", &self.prominence)?;
-        }
-        match self.wikidata {
-            Some(item) => state.serialize_field("wikidata", &format!("Q{item}"))?,
-            None => state.skip_field("wikidata")?,
-        }
+        serialize_fame(&mut state, self.prominence, self.wikidata)?;
         state.end()
     }
 }
@@ -1135,15 +1127,7 @@ impl Serialize for PoiRecord {
         state.serialize_field("geometry", &self.geometry)?;
         state.serialize_field("location_precision", &self.location_precision)?;
         state.serialize_field("source", &self.source)?;
-        if self.prominence == Prominence::default() {
-            state.skip_field("prominence")?;
-        } else {
-            state.serialize_field("prominence", &self.prominence)?;
-        }
-        match self.wikidata {
-            Some(item) => state.serialize_field("wikidata", &format!("Q{item}"))?,
-            None => state.skip_field("wikidata")?,
-        }
+        serialize_fame(&mut state, self.prominence, self.wikidata)?;
         match &self.brand {
             Some(brand) => state.serialize_field("brand", brand)?,
             None => state.skip_field("brand")?,
@@ -1185,6 +1169,22 @@ fn serialize_access<S: SerializeStruct>(
     } else {
         let points = access.iter().map(AccessPoint::from).collect::<Vec<_>>();
         state.serialize_field("access", &points)
+    }
+}
+
+fn serialize_fame<S: SerializeStruct>(
+    state: &mut S,
+    prominence: Prominence,
+    wikidata: Option<u32>,
+) -> Result<(), S::Error> {
+    if prominence == Prominence::default() {
+        state.skip_field("prominence")?;
+    } else {
+        state.serialize_field("prominence", &prominence)?;
+    }
+    match wikidata {
+        Some(item) => state.serialize_field("wikidata", &format!("Q{item}")),
+        None => state.skip_field("wikidata"),
     }
 }
 
