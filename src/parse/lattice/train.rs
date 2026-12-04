@@ -2895,11 +2895,7 @@ mod tests {
     #[test]
     fn the_model_learns_a_toy_language() {
         use Label::*;
-        let entry = Entry {
-            count: 10,
-            country: None,
-            levels: 0,
-        };
+        let entry = Entry::counted(10);
         let dictionaries = Dictionaries::from_entries([
             (Field::Locality, "toronto", entry),
             (Field::Street, "king street", entry),

@@ -183,7 +183,7 @@ impl Field {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     pub count: u64,
     pub country: Option<CountryCode>,
@@ -191,6 +191,13 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub(crate) fn counted(count: u64) -> Self {
+        Self {
+            count,
+            ..Self::default()
+        }
+    }
+
     fn encode(self) -> u64 {
         self.count.min(COUNT_MASK)
             | self
@@ -1104,16 +1111,7 @@ impl Builder {
         let mut words = VOCABULARY
             .pre_override_list_word_counts
             .iter()
-            .map(|(word, count)| {
-                (
-                    word.clone(),
-                    Entry {
-                        count: *count,
-                        country: None,
-                        levels: 0,
-                    },
-                )
-            })
+            .map(|(word, count)| (word.clone(), Entry::counted(*count)))
             .collect::<BTreeMap<_, _>>();
         for (field, entries) in Field::ALL.into_iter().zip(&fields) {
             if field == Field::Poi {
@@ -1121,14 +1119,7 @@ impl Builder {
             }
             for name in entries.keys() {
                 for word in name.split_whitespace() {
-                    words
-                        .entry(word.to_string())
-                        .or_insert(Entry {
-                            count: 0,
-                            country: None,
-                            levels: 0,
-                        })
-                        .count += 1;
+                    words.entry(word.to_string()).or_default().count += 1;
                 }
             }
         }
@@ -1395,14 +1386,7 @@ fn street_types(ends: HashMap<String, u64>, names: u64) -> BTreeMap<String, Entr
     let mut types = VOCABULARY.street_types.clone();
     for (word, count) in ends {
         if count >= threshold && !word.chars().any(char::is_numeric) {
-            types
-                .entry(word)
-                .or_insert(Entry {
-                    count: 0,
-                    country: None,
-                    levels: 0,
-                })
-                .count += count;
+            types.entry(word).or_default().count += count;
         }
     }
     types
@@ -1532,16 +1516,7 @@ pub(super) fn vocabulary(list: &str) -> BTreeMap<String, Entry> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .flat_map(|line| line.split('|'))
         .filter_map(dictionary_key)
-        .map(|word| {
-            (
-                word,
-                Entry {
-                    count: 1,
-                    country: None,
-                    levels: 0,
-                },
-            )
-        })
+        .map(|word| (word, Entry::counted(1)))
         .collect()
 }
 
@@ -1809,11 +1784,7 @@ mod tests {
         let types = street_types(ends, 1000);
         assert_eq!(
             types.get("zorblax"),
-            Some(&Entry {
-                count: MIN_STREET_TYPE_NAMES,
-                country: None,
-                levels: 0,
-            })
+            Some(&Entry::counted(MIN_STREET_TYPE_NAMES))
         );
         assert!(!types.contains_key("quorlane"));
     }
