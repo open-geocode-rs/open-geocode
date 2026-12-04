@@ -13544,10 +13544,8 @@ mod tests {
 
         for limit in [1, 10] {
             assert_eq!(
-                top_ids_limited(&searcher, "1161 Dundas Street, M4M 1L3", limit)
-                    .first()
-                    .map(String::as_str),
-                Some("osm:node:501"),
+                top_ids_limited(&searcher, "1161 Dundas Street, M4M 1L3", limit)[0],
+                "osm:node:501",
                 "limit {limit}"
             );
         }
@@ -15159,10 +15157,8 @@ mod tests {
 
         assert_eq!(typo_distance("mcihael", "michael"), Some(1));
         assert_eq!(
-            top_ids(&searcher, "53 Mcihael Jones Drive")
-                .first()
-                .map(String::as_str),
-            Some("osm:node:301")
+            top_ids(&searcher, "53 Mcihael Jones Drive")[0],
+            "osm:node:301"
         );
     }
 
@@ -15170,30 +15166,15 @@ mod tests {
     fn an_abbreviated_street_type_ranks_the_street_of_that_type_first() {
         let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
 
-        assert_eq!(
-            top_ids(&searcher, "46 Highfield Tce")
-                .first()
-                .map(String::as_str),
-            Some("osm:node:402")
-        );
+        assert_eq!(top_ids(&searcher, "46 Highfield Tce")[0], "osm:node:402");
     }
 
     #[test]
     fn the_street_the_query_names_beats_one_with_more_words() {
         let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
 
-        assert_eq!(
-            top_ids(&searcher, "45 Lomond Crescent")
-                .first()
-                .map(String::as_str),
-            Some("osm:node:501")
-        );
-        assert_eq!(
-            top_ids(&searcher, "47 Mill Road")
-                .first()
-                .map(String::as_str),
-            Some("osm:node:503")
-        );
+        assert_eq!(top_ids(&searcher, "45 Lomond Crescent")[0], "osm:node:501");
+        assert_eq!(top_ids(&searcher, "47 Mill Road")[0], "osm:node:503");
     }
 
     fn write_unconfirmed_neighbourhood(writer: &mut Writer) {
@@ -16164,16 +16145,12 @@ mod tests {
         let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
 
         assert_eq!(
-            top_ids(&searcher, "Unit 3 5 Albion Street")
-                .first()
-                .map(String::as_str),
-            Some("osm:node:1402")
+            top_ids(&searcher, "Unit 3 5 Albion Street")[0],
+            "osm:node:1402"
         );
         assert_eq!(
-            top_ids(&searcher, "Unit 2 5 Albion Street")
-                .first()
-                .map(String::as_str),
-            Some("osm:node:1401")
+            top_ids(&searcher, "Unit 2 5 Albion Street")[0],
+            "osm:node:1401"
         );
     }
 
