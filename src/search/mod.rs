@@ -51,11 +51,11 @@ use crate::{
     text_index::{
         AREA_POSTCODE_FIELD, COUNTRY_CODE_FIELD, Fields, HOUSE_NUMBER_FIELD,
         INTERPOLATION_END_FIELD, INTERPOLATION_START_FIELD, MAX_LAT_FIELD, MAX_LON_FIELD,
-        MIN_LAT_FIELD, MIN_LON_FIELD, NAME_WORDS_FIELD, PLACE_RANK_FIELD, POSTCODE_AREA_RADIUS_M,
-        PROMINENCE_FIELD, RANK_POSTCODE_FIELD, RECORD_COUNT_FIELD, STREET_TYPE_ABBREVIATIONS,
-        address_number_terms, base_house_number, compact_postcode, expand_address_abbreviations,
-        expand_final_direction, flat_number_term, is_numeric_token, open_text_index,
-        street_search_text,
+        MIN_LAT_FIELD, MIN_LON_FIELD, NAME_WORDS_FIELD, PARCEL_LAYER, PLACE_RANK_FIELD,
+        POSTCODE_AREA_RADIUS_M, PROMINENCE_FIELD, RANK_POSTCODE_FIELD, RECORD_COUNT_FIELD,
+        STREET_TYPE_ABBREVIATIONS, address_number_terms, base_house_number, compact_postcode,
+        direction_word, expand_address_abbreviations, expand_final_direction, flat_number_term,
+        is_numeric_token, is_street_type, open_text_index, street_search_text,
     },
     util::fold::{exact_key, replaced_characters, search_key},
     util::geo::haversine_m,
@@ -669,7 +669,7 @@ impl TextSearcher {
         let area_text = match variants.iter().find(|reading| !reading.partial) {
             Some(reading) => Some(reading.area_text().to_owned()),
             None => Some(options.query.trim().to_owned())
-                .filter(|query| query.chars().any(crate::parse::lattice::is_unspaced))
+                .filter(|query| query.chars().any(lattice::is_unspaced))
                 .filter(|_| {
                     first
                         .as_ref()
@@ -754,10 +754,7 @@ impl TextSearcher {
                 ),
                 (Occur::Must, self.layer_query(Layer::Address.as_str())),
                 if parcels {
-                    (
-                        Occur::Must,
-                        self.layer_query(crate::text_index::PARCEL_LAYER),
-                    )
+                    (Occur::Must, self.layer_query(PARCEL_LAYER))
                 } else {
                     self.parcel_clause()
                 },
@@ -784,13 +781,7 @@ impl TextSearcher {
             }
         };
         let mut numbered = on_street();
-        numbered.push((
-            Occur::Must,
-            Box::new(TermQuery::new(
-                Term::from_field_text(number_field, reading.number()),
-                IndexRecordOption::Basic,
-            )),
-        ));
+        numbered.push((Occur::Must, exact_term(number_field, reading.number())));
         let mut exact = Vec::new();
         for (_, doc) in list(BooleanQuery::new(numbered))? {
             let (first, count) = self.document_records(&searcher, doc)?;
@@ -1291,7 +1282,7 @@ impl TextSearcher {
                 .enumerate()
                 .skip(1)
                 .find_map(|(index, pair)| {
-                    if !crate::text_index::is_street_type(pair[1]) {
+                    if !is_street_type(pair[1]) {
                         return None;
                     }
                     street_ordinal_number(pair[0]).map(|number| (index, number))
@@ -1325,7 +1316,7 @@ impl TextSearcher {
             None
         };
         let street_type = words[index + 1];
-        let abbreviated = crate::text_index::STREET_TYPE_ABBREVIATIONS
+        let abbreviated = STREET_TYPE_ABBREVIATIONS
             .iter()
             .find_map(|(short, full)| (*full == street_type).then_some(*short));
         for road_type in std::iter::once(street_type).chain(abbreviated) {
@@ -1388,7 +1379,7 @@ impl TextSearcher {
             .iter()
             .enumerate()
             .skip(2)
-            .find_map(|(index, word)| crate::text_index::is_street_type(word).then_some(index))
+            .find_map(|(index, word)| is_street_type(word).then_some(index))
         else {
             return Ok(None);
         };
@@ -1890,16 +1881,17 @@ impl TextSearcher {
                     let words = expand_address_abbreviations(&key);
                     let tokens = words.split_whitespace().collect::<Vec<_>>();
                     tokens.first().is_some_and(|word| is_numeric_token(word))
-                        && tokens.iter().skip(1).any(|word| {
-                            self.describes_street(word) || crate::text_index::is_street_type(word)
-                        })
+                        && tokens
+                            .iter()
+                            .skip(1)
+                            .any(|word| self.describes_street(word) || is_street_type(word))
                         && tokens.last().is_some_and(|word| {
                             self.describes_street(word)
-                                || crate::text_index::is_street_type(word)
+                                || is_street_type(word)
                                 || key
                                     .split_whitespace()
                                     .last()
-                                    .and_then(crate::text_index::direction_word)
+                                    .and_then(direction_word)
                                     .is_some()
                         })
                 })
@@ -1924,7 +1916,7 @@ impl TextSearcher {
         if words.len() < 4
             || !is_numeric_token(words[0])
             || !self.describes_street(words[words.len() - 2])
-            || crate::text_index::direction_word(words[words.len() - 1]).is_none()
+            || direction_word(words[words.len() - 1]).is_none()
         {
             return Ok(Vec::new());
         }
@@ -1977,9 +1969,7 @@ impl TextSearcher {
         let ordinal = street.as_deref().and_then(|street| {
             let mut words = street.split_whitespace().skip(1).peekable();
             while let Some(word) = words.next() {
-                if words
-                    .peek()
-                    .is_some_and(|next| crate::text_index::is_street_type(next))
+                if words.peek().is_some_and(|next| is_street_type(next))
                     && let Some(number) = street_ordinal_number(word)
                 {
                     return Some(number);
@@ -3896,17 +3886,12 @@ impl TextSearcher {
         unit: Option<&str>,
         pass: Pass,
     ) -> Result<Box<dyn Query>> {
-        let term = |text: &str| {
-            TermQuery::new(
-                Term::from_field_text(self.fields.address_number, text),
-                IndexRecordOption::Basic,
-            )
-        };
+        let term = |text: &str| exact_term(self.fields.address_number, text);
         let mut stated = number
             .forms
             .terms()
             .map(|spelling| {
-                Box::new(BoostQuery::new(Box::new(term(spelling)), NUMBER_BOOST)) as Box<dyn Query>
+                Box::new(BoostQuery::new(term(spelling), NUMBER_BOOST)) as Box<dyn Query>
             })
             .collect::<Vec<_>>();
         if let Some(unit) = unit {
@@ -3920,7 +3905,7 @@ impl TextSearcher {
             ))? as f32;
             let idf = tantivy_bm25_idf(documents, found);
             stated.push(Box::new(ConstScoreQuery::new(
-                Box::new(term(&number.flat_text(unit))),
+                term(&number.flat_text(unit)),
                 NUMBER_BOOST * idf,
             )));
         }
@@ -3985,10 +3970,7 @@ impl TextSearcher {
     }
 
     fn parcel_clause(&self) -> (Occur, Box<dyn Query>) {
-        (
-            Occur::MustNot,
-            self.layer_query(crate::text_index::PARCEL_LAYER),
-        )
+        (Occur::MustNot, self.layer_query(PARCEL_LAYER))
     }
 
     fn layer_query(&self, layer: &str) -> Box<dyn Query> {
@@ -4001,10 +3983,10 @@ impl TextSearcher {
             .map(|country| country.trim().to_ascii_uppercase())
             .filter(|country| !country.is_empty())
             .map(|country| {
-                let term = Term::from_field_text(self.fields.country_code, &country);
-                let query: Box<dyn Query> =
-                    Box::new(TermQuery::new(term, IndexRecordOption::Basic));
-                (Occur::Should, query)
+                (
+                    Occur::Should,
+                    exact_term(self.fields.country_code, &country),
+                )
             })
             .collect();
         (!clauses.is_empty()).then(|| {
@@ -7451,7 +7433,7 @@ impl TextSearcher {
                     let term = self.autocomplete_word_query(subject, token, typed);
                     let alternate = words
                         .get(at + 1)
-                        .filter(|next| crate::text_index::is_street_type(next))
+                        .filter(|next| is_street_type(next))
                         .and_then(|_| street_ordinal_number(token));
                     let term = match alternate {
                         Some(number) => Box::new(BooleanQuery::new(vec![
@@ -12212,7 +12194,7 @@ impl ParcelStatistics {
         layer: Field,
         country: Option<&StrColumn>,
     ) -> Result<()> {
-        let term = Term::from_field_text(layer, crate::text_index::PARCEL_LAYER);
+        let term = Term::from_field_text(layer, PARCEL_LAYER);
         let index = segment.inverted_index(layer)?;
         self.documents += u64::from(index.doc_freq(&term)?);
         let Some(country) = country else {
@@ -12263,8 +12245,7 @@ impl tantivy::query::Bm25StatisticsProvider for HouseStatistics<'_> {
         let parcels = match value.as_str() {
             Some(layer)
                 if field == self.layer
-                    && (layer == Layer::Address.as_str()
-                        || layer == crate::text_index::PARCEL_LAYER) =>
+                    && (layer == Layer::Address.as_str() || layer == PARCEL_LAYER) =>
             {
                 self.parcels.documents
             }
