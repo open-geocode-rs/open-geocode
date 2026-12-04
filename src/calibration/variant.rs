@@ -1,4 +1,5 @@
 use crate::text_index::STREET_TYPE_ABBREVIATIONS;
+use crate::util::random::SplitMix64;
 
 pub(super) fn abbreviation(word: &str) -> Option<&'static str> {
     STREET_TYPE_ABBREVIATIONS
@@ -7,7 +8,7 @@ pub(super) fn abbreviation(word: &str) -> Option<&'static str> {
         .map(|(short, _)| *short)
 }
 
-pub(super) fn typo(token: &mut String, rng: &mut Rng) {
+pub(super) fn typo(token: &mut String, rng: &mut SplitMix64) {
     let mut chars = token.chars().collect::<Vec<_>>();
     match rng.below(3) {
         0 => {
@@ -37,7 +38,7 @@ pub(super) fn typo(token: &mut String, rng: &mut Rng) {
     *token = chars.into_iter().collect();
 }
 
-fn substitute(chars: &[char], original: char, rng: &mut Rng) -> Option<char> {
+fn substitute(chars: &[char], original: char, rng: &mut SplitMix64) -> Option<char> {
     let alphabet = if original.is_ascii_lowercase() {
         ('a'..='z').collect::<Vec<_>>()
     } else if ('а'..='я').contains(&original) {
@@ -55,44 +56,13 @@ fn substitute(chars: &[char], original: char, rng: &mut Rng) -> Option<char> {
     (!choices.is_empty()).then(|| choices[rng.below(choices.len())])
 }
 
-#[derive(Debug)]
-pub(super) struct Rng(u64);
-
-impl Rng {
-    pub(super) fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    pub(super) fn below(&mut self, bound: usize) -> usize {
-        ((u128::from(self.next()) * bound as u128) >> 64) as usize
-    }
-
-    pub(super) fn coin(&mut self) -> bool {
-        self.next() >> 63 == 1
-    }
-
-    pub(super) fn shuffle<T>(&mut self, items: &mut [T]) {
-        for index in (1..items.len()).rev() {
-            items.swap(index, self.below(index + 1));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn substitutions_stay_in_the_script() {
-        let mut rng = Rng::new(1);
+        let mut rng = SplitMix64(1);
         for _ in 0..100 {
             let latin = substitute(&['a', 'b'], 'a', &mut rng).expect("letter");
             assert!(latin.is_ascii_lowercase() && latin != 'a');

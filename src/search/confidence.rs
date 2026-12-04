@@ -329,34 +329,24 @@ fn solve(mut matrix: [[f64; FEATURES]; FEATURES], mut vector: Weights) -> Weight
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Draws(u64);
-
-    impl Draws {
-        fn next(&mut self) -> f64 {
-            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut value = self.0;
-            value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (value ^ (value >> 31)) as f64 / u64::MAX as f64
-        }
-    }
+    use crate::util::random::SplitMix64;
 
     fn synthetic(count: usize, country: Option<CountryCode>, seed: u64) -> Vec<Example> {
-        let mut draws = Draws(seed);
+        let mut random = SplitMix64(seed);
+        let mut draw = || random.next() as f64 / u64::MAX as f64;
         (0..count)
             .map(|_| {
                 let features = Features {
                     country,
-                    margin: draws.next() as f32,
-                    edits: u8::from(draws.next() < 0.3),
+                    margin: draw() as f32,
+                    edits: u8::from(draw() < 0.3),
                     ..Features::default()
                 };
                 let chance = sigmoid(
                     -1.0 + 4.0 * f64::from(features.margin) - 2.0 * f64::from(features.edits),
                 );
                 Example {
-                    correct: draws.next() < chance,
+                    correct: draw() < chance,
                     features,
                 }
             })

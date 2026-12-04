@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
+use crate::util::random::SplitMix64;
 use crate::{
     builder::addresses::{AddressFile, read_file},
     confidence::{Example, Model},
@@ -19,7 +20,7 @@ use crate::{
 
 mod variant;
 
-use variant::{Rng, abbreviation, typo};
+use variant::{abbreviation, typo};
 
 const ANSWERS_PER_QUERY: usize = 3;
 const NO_COUNTRY: &str = "--";
@@ -81,7 +82,7 @@ pub fn run(options: &Options) -> Result<Report> {
     let mut searcher =
         TextSearcher::from_pack(Arc::clone(&pack))?.with_budget(Duration::from_secs(3_600));
     searcher.set_ranker(None);
-    let mut rng = Rng::new(options.seed);
+    let mut rng = SplitMix64(options.seed);
     let names = business_names(&pack, &mut rng)?;
     let mut rows = Vec::new();
     for file in &options.files {
@@ -91,7 +92,7 @@ pub fn run(options: &Options) -> Result<Report> {
         .iter()
         .enumerate()
         .map(|(index, row)| {
-            let mut rng = Rng::new(xxh3_64_with_seed(&index.to_le_bytes(), options.seed));
+            let mut rng = SplitMix64(xxh3_64_with_seed(&index.to_le_bytes(), options.seed));
             row_queries(
                 row,
                 options,
@@ -224,7 +225,7 @@ pub fn run(options: &Options) -> Result<Report> {
 }
 
 fn draw_rows(file: &AddressFile, count: usize, seed: u64) -> Result<Vec<AddressRecord>> {
-    let mut rng = Rng::new(xxh3_64_with_seed(file.dataset.as_bytes(), seed));
+    let mut rng = SplitMix64(xxh3_64_with_seed(file.dataset.as_bytes(), seed));
     let mut drawn = Vec::with_capacity(count);
     let mut seen = 0usize;
     read_file(file, |record| {
@@ -242,7 +243,7 @@ fn draw_rows(file: &AddressFile, count: usize, seed: u64) -> Result<Vec<AddressR
     Ok(drawn)
 }
 
-fn business_names(pack: &pack::Reader, rng: &mut Rng) -> Result<Vec<String>> {
+fn business_names(pack: &pack::Reader, rng: &mut SplitMix64) -> Result<Vec<String>> {
     let records = pack.records();
     let total = usize::try_from(records.record_count())?;
     let mut names = Vec::new();
@@ -268,7 +269,7 @@ fn row_queries(
     options: &Options,
     names: &[String],
     describes_street: impl Fn(&str) -> bool + Copy,
-    rng: &mut Rng,
+    rng: &mut SplitMix64,
 ) -> (Vec<String>, Option<String>) {
     let queries = (0..options.variants)
         .map(|_| messy_query(row, names, describes_street, rng))
@@ -321,7 +322,7 @@ fn messy_query(
     row: &AddressRecord,
     names: &[String],
     describes_street: impl Fn(&str) -> bool,
-    rng: &mut Rng,
+    rng: &mut SplitMix64,
 ) -> String {
     let address = &row.address;
     let mut street = address
@@ -375,7 +376,7 @@ fn messy_query(
     parts.join(", ")
 }
 
-fn typo_in_a_long_word(parts: &mut [String], rng: &mut Rng) {
+fn typo_in_a_long_word(parts: &mut [String], rng: &mut SplitMix64) {
     let long = |word: &str| {
         word.chars().count() >= MIN_TYPO_CHARS && word.chars().all(char::is_alphabetic)
     };
@@ -403,7 +404,7 @@ fn typo_in_a_long_word(parts: &mut [String], rng: &mut Rng) {
     parts[part] = words.join(" ");
 }
 
-fn typed_prefix(row: &AddressRecord, rng: &mut Rng) -> Option<String> {
+fn typed_prefix(row: &AddressRecord, rng: &mut SplitMix64) -> Option<String> {
     let street = row.address.street.as_deref()?;
     let typed = format!("{} {street}", row.address.number);
     let least = row.address.number.chars().count() + 1 + MIN_PREFIX_STREET_CHARS;
@@ -456,7 +457,7 @@ mod tests {
     fn messy_queries_keep_the_number_and_vary_the_rest() {
         let names = vec!["Queen Bakery".to_string()];
         let describes = |word: &str| matches!(word, "street" | "west");
-        let mut rng = Rng::new(3);
+        let mut rng = SplitMix64(3);
         let queries = (0..200)
             .map(|_| messy_query(&row(), &names, describes, &mut rng))
             .collect::<std::collections::BTreeSet<_>>();
@@ -536,7 +537,7 @@ mod tests {
 
     #[test]
     fn a_prefix_keeps_the_number_and_some_of_the_street() {
-        let mut rng = Rng::new(5);
+        let mut rng = SplitMix64(5);
         for _ in 0..50 {
             let prefix = typed_prefix(&row(), &mut rng).expect("prefix");
             assert!(prefix.starts_with("10 Kin"), "{prefix}");

@@ -20,6 +20,7 @@ use super::{
     dictionary_key, is_numeral, is_unspaced,
     weights::Weights,
 };
+use crate::util::random::SplitMix64;
 use crate::{
     address_template::{self, Piece},
     extsort::{ExternalSorter, IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
@@ -110,7 +111,7 @@ pub struct Accuracy {
 #[derive(Debug)]
 pub struct Sampler {
     reservoirs: BTreeMap<(Option<RecordId>, Draw), Reservoir>,
-    random: Random,
+    random: SplitMix64,
 }
 
 #[derive(Debug, Default)]
@@ -123,7 +124,7 @@ impl Default for Sampler {
     fn default() -> Self {
         Self {
             reservoirs: BTreeMap::new(),
-            random: Random::new(SEED),
+            random: SplitMix64(SEED),
         }
     }
 }
@@ -149,7 +150,7 @@ impl Sampler {
         if reservoir.ids.len() < capacity {
             reservoir.ids.push(id);
         } else {
-            let at = self.random.below(reservoir.seen) as usize;
+            let at = self.random.below(reservoir.seen as usize);
             if at < capacity {
                 reservoir.ids[at] = id;
             }
@@ -177,7 +178,7 @@ impl Sampler {
 
     pub fn from_bytes(mut input: &[u8]) -> Result<Self> {
         let input = &mut input;
-        let random = Random(get_u64(input)?);
+        let random = SplitMix64(get_u64(input)?);
         let mut reservoirs = BTreeMap::new();
         for _ in 0..get_u64(input)? {
             let country = get_u64(input)?.checked_sub(1);
@@ -209,7 +210,7 @@ impl Sampler {
             .sum()
     }
 
-    fn candidates(self, random: &mut Random) -> BTreeMap<Option<RecordId>, Vec<Candidate>> {
+    fn candidates(self, random: &mut SplitMix64) -> BTreeMap<Option<RecordId>, Vec<Candidate>> {
         let mut countries = BTreeMap::<Option<RecordId>, Vec<Candidate>>::new();
         for ((country, draw), reservoir) in self.reservoirs {
             let mut ids = reservoir.ids;
@@ -280,7 +281,7 @@ pub(crate) fn train_with(
     report.pack_prefaulted =
         dictionaries.prefault_sections("parse/", Resources::probe().available_memory_bytes) > 0;
     let tagger = LatticeTagger::new(Dictionaries::open(dictionaries)?, Weights::zero());
-    let mut random = Random::new(SEED);
+    let mut random = SplitMix64(SEED);
 
     let mut shuffled =
         ExternalSorter::<Shuffled>::new(scratch, "parse-rows", memory, sort_budget_bytes);
@@ -444,7 +445,7 @@ pub(crate) fn train_with(
         .par_iter()
         .enumerate()
         .map(|(shard, cache)| -> Result<_> {
-            let mut order = Random::new(SEED ^ shard as u64);
+            let mut order = SplitMix64(SEED ^ shard as u64);
             let mut model = Model::from_weights(Weights::zero());
             let at = Instant::now();
             for (seen, index) in shuffled_order(cache.len(), &mut order)
@@ -471,7 +472,7 @@ pub(crate) fn train_with(
     Ok((Some(weights), report))
 }
 
-fn shuffled_order(len: usize, random: &mut Random) -> Vec<u32> {
+fn shuffled_order(len: usize, random: &mut SplitMix64) -> Vec<u32> {
     let mut order = Vec::with_capacity(len);
     let mut window = Vec::with_capacity(SHUFFLE_WINDOW.min(len));
     for index in 0..len as u32 {
@@ -479,7 +480,7 @@ fn shuffled_order(len: usize, random: &mut Random) -> Vec<u32> {
             window.push(index);
             continue;
         }
-        let at = random.below(window.len() as u64) as usize;
+        let at = random.below(window.len());
         order.push(std::mem::replace(&mut window[at], index));
     }
     random.shuffle(&mut window);
@@ -1539,14 +1540,14 @@ impl Seen {
         unit_words: &[Vec<String>; 3],
         fields: &Fields,
         groups: &mut Vec<Group>,
-        random: &mut Random,
+        random: &mut SplitMix64,
     ) {
-        let keep = |seen: &mut Vec<Tokens>, value: &Option<Tokens>, random: &mut Random| {
+        let keep = |seen: &mut Vec<Tokens>, value: &Option<Tokens>, random: &mut SplitMix64| {
             if let Some(value) = value {
                 if seen.len() < SEEN_NAMES {
                     seen.push(value.clone());
                 } else {
-                    let at = random.below(SEEN_NAMES as u64) as usize;
+                    let at = random.below(SEEN_NAMES);
                     seen[at] = value.clone();
                 }
             }
@@ -1576,8 +1577,7 @@ impl Seen {
         if groups.len() > 1 && random.chance(MIDDLE_UNIT_SHARE) {
             let vocabulary = &unit_words[if random.chance(0.5) { 0 } else { 2 }];
             if !vocabulary.is_empty()
-                && let Some(mut phrase) =
-                    words(&vocabulary[random.below(vocabulary.len() as u64) as usize])
+                && let Some(mut phrase) = words(&vocabulary[random.below(vocabulary.len())])
             {
                 let number = 1 + random.below(200);
                 let letter = (b'a' + random.below(6) as u8) as char;
@@ -1590,7 +1590,7 @@ impl Seen {
                     false,
                     None,
                 );
-                let at = 1 + random.below(groups.len() as u64 - 1) as usize;
+                let at = 1 + random.below(groups.len() - 1);
                 groups.insert(
                     at,
                     Group {
@@ -1603,7 +1603,7 @@ impl Seen {
             }
         }
         if !self.venues.is_empty() && fields.house.is_none() && random.chance(VENUE_BEFORE_SHARE) {
-            let venue = self.venues[random.below(self.venues.len() as u64) as usize].clone();
+            let venue = self.venues[random.below(self.venues.len())].clone();
             groups.insert(
                 0,
                 Group {
@@ -1618,7 +1618,7 @@ impl Seen {
             }
         }
         if !self.regions.is_empty() && random.chance(EXTRA_REGION_SHARE) {
-            let region = self.regions[random.below(self.regions.len() as u64) as usize].clone();
+            let region = self.regions[random.below(self.regions.len())].clone();
             let at = groups
                 .iter()
                 .position(|group| matches!(group.label, Label::Postcode | Label::Country))
@@ -1675,7 +1675,12 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn row(&mut self, id: RecordId, record: &Record, random: &mut Random) -> Result<Option<Row>> {
+    fn row(
+        &mut self,
+        id: RecordId,
+        record: &Record,
+        random: &mut SplitMix64,
+    ) -> Result<Option<Row>> {
         let context = self.context(id, random)?;
         let mut fields = Fields::default();
         let mut stated = None;
@@ -1733,7 +1738,7 @@ impl<'a> Renderer<'a> {
         {
             return Ok(None);
         }
-        let pick = |stated: Option<&str>, area: Option<&str>, random: &mut Random| match (
+        let pick = |stated: Option<&str>, area: Option<&str>, random: &mut SplitMix64| match (
             stated.and_then(words),
             area.and_then(words),
         ) {
@@ -1778,7 +1783,7 @@ impl<'a> Renderer<'a> {
         &mut self,
         mut fields: Fields,
         country: Option<CountryCode>,
-        random: &mut Random,
+        random: &mut SplitMix64,
     ) -> Option<Row> {
         let has_subject = fields.house.is_some() || fields.street.is_some();
         let address_line = fields.house_number.is_some()
@@ -1836,7 +1841,7 @@ impl<'a> Renderer<'a> {
                     short.to_vec()
                 };
                 if !other.is_empty() {
-                    word.clone_from(&other[random.below(other.len() as u64) as usize]);
+                    word.clone_from(&other[random.below(other.len())]);
                 }
             }
         }
@@ -1880,7 +1885,7 @@ impl<'a> Renderer<'a> {
                 })
                 .collect::<Vec<_>>();
             if script.is_some() && !markers.is_empty() {
-                let marker = markers[random.below(markers.len() as u64) as usize];
+                let marker = markers[random.below(markers.len())];
                 number.push(marker.clone(), false, None);
             }
         }
@@ -1900,9 +1905,7 @@ impl<'a> Renderer<'a> {
         }
         let template_country = match country {
             Some(code) if random.chance(0.7) => code.to_string(),
-            _ => self.template_countries
-                [random.below(self.template_countries.len() as u64) as usize]
-                .clone(),
+            _ => self.template_countries[random.below(self.template_countries.len())].clone(),
         };
         let template = templates()
             .get(&template_country)
@@ -1929,7 +1932,7 @@ impl<'a> Renderer<'a> {
         }
         if groups.len() > 1 && random.chance(0.1) {
             if random.chance(0.5) {
-                let index = random.below(groups.len() as u64 - 1) as usize;
+                let index = random.below(groups.len() - 1);
                 groups.swap(index, index + 1);
             } else {
                 let last = groups.pop().expect("groups");
@@ -1958,7 +1961,7 @@ impl<'a> Renderer<'a> {
         if (fields.house.is_some() || fields.subject.is_some())
             && !self.near.is_empty()
             && random.chance(NEAR_SHARE)
-            && let Some(phrase) = words(&self.near[random.below(self.near.len() as u64) as usize])
+            && let Some(phrase) = words(&self.near[random.below(self.near.len())])
         {
             Self::add_near(&mut groups, phrase);
         }
@@ -1973,8 +1976,8 @@ impl<'a> Renderer<'a> {
             && !self.near.is_empty()
             && random.chance(CATEGORY_SHARE)
             && let (Some(category), Some(near)) = (
-                words(&self.categories[random.below(self.categories.len() as u64) as usize]),
-                words(&self.near[random.below(self.near.len() as u64) as usize]),
+                words(&self.categories[random.below(self.categories.len())]),
+                words(&self.near[random.below(self.near.len())]),
             )
         {
             groups.retain(|group| {
@@ -2014,7 +2017,7 @@ impl<'a> Renderer<'a> {
                 })
                 .collect::<Vec<_>>();
             if !written.is_empty()
-                && let (phrase, before) = written[random.below(written.len() as u64) as usize]
+                && let (phrase, before) = written[random.below(written.len())]
                 && let Some(words) = words(phrase)
             {
                 let group = Group {
@@ -2075,9 +2078,9 @@ impl<'a> Renderer<'a> {
             && random.chance(CUT_LAST_WORD_SHARE)
             && let Some(last) = tokens.words.last_mut()
         {
-            let chars = last.chars().count() as u64;
+            let chars = last.chars().count();
             if chars > 1 {
-                let kept = 1 + random.below(chars - 1) as usize;
+                let kept = 1 + random.below(chars - 1);
                 *last = last.chars().take(kept).collect();
             }
         }
@@ -2091,7 +2094,7 @@ impl<'a> Renderer<'a> {
         })
     }
 
-    fn district(context: &Areas, random: &mut Random) -> Option<Tokens> {
+    fn district(context: &Areas, random: &mut SplitMix64) -> Option<Tokens> {
         context
             .district
             .as_deref()
@@ -2114,7 +2117,7 @@ impl<'a> Renderer<'a> {
         known
     }
 
-    fn island(context: &Areas, random: &mut Random) -> Option<Tokens> {
+    fn island(context: &Areas, random: &mut SplitMix64) -> Option<Tokens> {
         context
             .island
             .as_deref()
@@ -2147,7 +2150,7 @@ impl<'a> Renderer<'a> {
         );
     }
 
-    fn add_unit(&self, groups: &mut Vec<Group>, unit: Option<Tokens>, random: &mut Random) {
+    fn add_unit(&self, groups: &mut Vec<Group>, unit: Option<Tokens>, random: &mut SplitMix64) {
         let value = unit.unwrap_or_else(|| {
             let number = 1 + random.below(2_000);
             let letter = (b'a' + random.below(6) as u8) as char;
@@ -2192,7 +2195,7 @@ impl<'a> Renderer<'a> {
         };
         let vocabulary = &self.unit_words[kind];
         let phrase = (!vocabulary.is_empty())
-            .then(|| &vocabulary[random.below(vocabulary.len() as u64) as usize])
+            .then(|| &vocabulary[random.below(vocabulary.len())])
             .and_then(|phrase| words(phrase));
         let after = random.chance(UNIT_WORD_AFTER_SHARE);
         if let Some(phrase) = &phrase
@@ -2240,7 +2243,7 @@ impl<'a> Renderer<'a> {
         Self::insert_unit(groups, words, random);
     }
 
-    fn insert_unit(groups: &mut Vec<Group>, words: Tokens, random: &mut Random) {
+    fn insert_unit(groups: &mut Vec<Group>, words: Tokens, random: &mut SplitMix64) {
         let street_end = groups
             .iter()
             .rposition(|group| matches!(group.label, Label::Street | Label::HouseNumber))
@@ -2262,7 +2265,7 @@ impl<'a> Renderer<'a> {
         );
     }
 
-    fn context(&mut self, id: RecordId, random: &mut Random) -> Result<Areas> {
+    fn context(&mut self, id: RecordId, random: &mut SplitMix64) -> Result<Areas> {
         let Some(context) = self.pack.boundary_context(id)? else {
             return Ok(Areas::default());
         };
@@ -2316,7 +2319,7 @@ impl<'a> Renderer<'a> {
     fn region_group(
         &mut self,
         id: Option<RecordId>,
-        random: &mut Random,
+        random: &mut SplitMix64,
     ) -> Result<Option<String>> {
         let Some(id) = id.and_then(|id| u32::try_from(id).ok()) else {
             return Ok(None);
@@ -2325,7 +2328,7 @@ impl<'a> Renderer<'a> {
         if groups.is_empty() || !random.chance(REGION_GROUP_SHARE) {
             return Ok(None);
         }
-        let group = groups[random.below(groups.len() as u64) as usize];
+        let group = groups[random.below(groups.len())];
         self.admin_name(Some(RecordId::from(group)), Field::Region, random)
     }
 
@@ -2348,7 +2351,7 @@ impl<'a> Renderer<'a> {
         code
     }
 
-    fn name(&mut self, id: Option<RecordId>, random: &mut Random) -> Result<Option<String>> {
+    fn name(&mut self, id: Option<RecordId>, random: &mut SplitMix64) -> Result<Option<String>> {
         let names = self.names(id)?;
         Ok(pick_name(&names, random).map(str::to_string))
     }
@@ -2357,7 +2360,7 @@ impl<'a> Renderer<'a> {
         &mut self,
         id: Option<RecordId>,
         field: Field,
-        random: &mut Random,
+        random: &mut SplitMix64,
     ) -> Result<Option<String>> {
         let Some(name) = self.name(id, random)? else {
             return Ok(None);
@@ -2370,7 +2373,7 @@ impl<'a> Renderer<'a> {
                 .filter(|alias| self.tagger.dictionaries().contains(field, alias))
                 .collect::<Vec<_>>();
             if !aliases.is_empty() {
-                let pick = random.below(aliases.len() as u64) as usize;
+                let pick = random.below(aliases.len());
                 return Ok(aliases.into_iter().nth(pick));
             }
         }
@@ -2404,13 +2407,13 @@ fn standalone_unit_words() -> &'static std::collections::HashSet<String> {
     })
 }
 
-fn pick_name<'n, S: AsRef<str>>(names: &'n [S], random: &mut Random) -> Option<&'n str> {
+fn pick_name<'n, S: AsRef<str>>(names: &'n [S], random: &mut SplitMix64) -> Option<&'n str> {
     let name = match names {
         [] => return None,
         [only] => only,
         [first, others @ ..] => {
             if random.chance(ALT_NAME_SHARE) {
-                &others[random.below(others.len() as u64) as usize]
+                &others[random.below(others.len())]
             } else {
                 first
             }
@@ -2459,7 +2462,7 @@ fn address_fields(address: &AddressComponents, fields: &mut Fields) {
     fields.postcode = address.postcode.as_deref().and_then(words);
 }
 
-fn with_country_prefix(postcode: &Tokens, country: CountryCode, random: &mut Random) -> Tokens {
+fn with_country_prefix(postcode: &Tokens, country: CountryCode, random: &mut SplitMix64) -> Tokens {
     let code = country.as_str().to_ascii_lowercase();
     let prefix = if random.chance(0.5) {
         code
@@ -2488,7 +2491,7 @@ fn with_country_prefix(postcode: &Tokens, country: CountryCode, random: &mut Ran
     written
 }
 
-fn number_areas(fields: &mut Fields, random: &mut Random) {
+fn number_areas(fields: &mut Fields, random: &mut SplitMix64) {
     let Some(areas) = fields.suburb.as_mut() else {
         return;
     };
@@ -2507,7 +2510,7 @@ fn number_areas(fields: &mut Fields, random: &mut Random) {
     }
 }
 
-fn chained_areas(address: &AddressComponents, random: &mut Random) -> Option<Tokens> {
+fn chained_areas(address: &AddressComponents, random: &mut SplitMix64) -> Option<Tokens> {
     let region = address.region.as_deref().filter(|_| random.chance(0.5));
     let locality = address.locality.as_deref().or(address.place.as_deref());
     let parts = region
@@ -2562,7 +2565,7 @@ fn words(value: &str) -> Option<Tokens> {
     (!tokens.is_empty()).then_some(tokens)
 }
 
-fn typo(word: &str, random: &mut Random) -> String {
+fn typo(word: &str, random: &mut SplitMix64) -> String {
     let mut chars = word.chars().collect::<Vec<_>>();
     if chars.len() < 4
         || !chars.iter().all(|character| character.is_alphabetic())
@@ -2570,7 +2573,7 @@ fn typo(word: &str, random: &mut Random) -> String {
     {
         return word.to_string();
     }
-    let at = 1 + random.below(chars.len() as u64 - 2) as usize;
+    let at = 1 + random.below(chars.len() - 2);
     let swap = at.min(chars.len() - 3);
     match random.below(4) {
         0 => {
@@ -2581,37 +2584,6 @@ fn typo(word: &str, random: &mut Random) -> String {
         _ => chars.swap(swap, swap + 1),
     }
     chars.into_iter().collect()
-}
-
-#[derive(Debug, Clone)]
-struct Random(u64);
-
-impl Random {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-
-    fn below(&mut self, bound: u64) -> u64 {
-        ((u128::from(self.next()) * u128::from(bound)) >> 64) as u64
-    }
-
-    fn chance(&mut self, probability: f64) -> bool {
-        ((self.next() >> 11) as f64 / (1u64 << 53) as f64) < probability
-    }
-
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for index in (1..items.len()).rev() {
-            items.swap(index, self.below(index as u64 + 1) as usize);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -2671,7 +2643,7 @@ mod tests {
             Vec::new(),
             vec!["floor".to_string()],
         ];
-        let mut random = Random::new(7);
+        let mut random = SplitMix64(7);
         let rows = 4_000;
         let mut counts = [0; 5];
         for row in 0..rows {
@@ -2782,7 +2754,7 @@ mod tests {
         assert_eq!(held(Some(2), Draw::BlockAddress), 10);
         assert_eq!(held(None, Draw::Layer(Layer::Address)), 10);
 
-        let candidates = sampler.candidates(&mut Random::new(5));
+        let candidates = sampler.candidates(&mut SplitMix64(5));
         let large = &candidates[&Some(1)];
         assert!(large.windows(2).all(|pair| pair[0].id < pair[1].id));
         assert!(large.last().expect("drawn").id > 2 * addresses as u64);
@@ -2843,7 +2815,7 @@ mod tests {
             country: None,
         };
         let mut chains = std::collections::BTreeSet::new();
-        let mut random = Random::new(3);
+        let mut random = SplitMix64(3);
         for _ in 0..40 {
             let chain = chained_areas(&address, &mut random).expect("chain");
             chains.insert(chain.words.join(" "));
@@ -2882,7 +2854,7 @@ mod tests {
 
     #[test]
     fn typos_are_one_edit_inside_long_words() {
-        let mut random = Random::new(7);
+        let mut random = SplitMix64(7);
         for _ in 0..50 {
             let typo = typo("toronto", &mut random);
             assert!(typo.starts_with('t') && typo.ends_with('o'), "{typo}");
@@ -2972,7 +2944,7 @@ mod tests {
     #[test]
     fn the_shuffle_reads_every_row_exactly_once() {
         for len in [0, 1, 7, SHUFFLE_WINDOW, SHUFFLE_WINDOW + 4_321] {
-            let mut order = shuffled_order(len, &mut Random::new(len as u64));
+            let mut order = shuffled_order(len, &mut SplitMix64(len as u64));
             order.sort_unstable();
             assert!(order.into_iter().eq(0..len as u32), "every row once");
         }
