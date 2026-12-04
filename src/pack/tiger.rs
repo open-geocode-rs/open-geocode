@@ -247,6 +247,19 @@ mod tests {
         assert_eq!(decoded.fraction(153), None);
         assert!((decoded.fraction(125).unwrap() - 0.538).abs() < 0.000001);
     }
+
+    #[test]
+    fn a_block_code_is_found_for_its_record_in_any_index_row_and_for_no_other() {
+        let entries = (0..200)
+            .map(|at| (10 + 3 * at, 1_000 + at))
+            .collect::<Vec<_>>();
+        let blocks = Blocks::from_bytes(&Bytes::new(encode_blocks(entries.clone()))).unwrap();
+        for (record_id, code) in entries {
+            assert_eq!(blocks.value(record_id), Some(code as i64), "{record_id}");
+            assert_eq!(blocks.value(record_id + 1), None, "{}", record_id + 1);
+        }
+        assert_eq!(blocks.value(9), None);
+    }
 }
 
 pub(crate) const BLOCKS_SECTION: &str = "tiger/blocks2020";
@@ -315,10 +328,13 @@ pub(crate) struct Blocks {
 
 impl Blocks {
     pub(crate) fn open(container: &Container, section: &str) -> Result<Self> {
-        let Some(bytes) = container.optional_section(section, VERSION)? else {
-            return Ok(Self::default());
-        };
-        let end = index_end(&bytes, BLOCK_INDEX_WIDTH)
+        container
+            .optional_section(section, VERSION)?
+            .map_or_else(|| Ok(Self::default()), |bytes| Self::from_bytes(&bytes))
+    }
+
+    fn from_bytes(bytes: &Bytes) -> Result<Self> {
+        let end = index_end(bytes, BLOCK_INDEX_WIDTH)
             .ok_or(Error::Decode("TIGER block codes are truncated"))?;
         Ok(Self {
             index: Some(bytes.slice(8..end)),
