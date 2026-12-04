@@ -1015,12 +1015,9 @@ impl<'a> Reading<'a> {
         edges: Vec<[f64; LABELS]>,
     ) -> Self {
         let table = weights.transitions(country);
-        let mut transitions = [[0.0; STATES]; STATES];
-        for (previous, row) in transitions.iter_mut().enumerate() {
-            for (next, value) in row.iter_mut().enumerate() {
-                *value = f64::from(table.get(previous, next));
-            }
-        }
+        let transitions: [[f64; STATES]; STATES] = std::array::from_fn(|previous| {
+            std::array::from_fn(|next| f64::from(table.get(previous, next)))
+        });
         let len = lattice.len;
         let mut alpha = vec![[f64::NEG_INFINITY; STATES]; len + 1];
         alpha[0][START] = 0.0;
@@ -1127,11 +1124,7 @@ impl<'a> Reading<'a> {
             transitions[label * STATES + END] +=
                 (self.alpha[len][label] + self.beta[len][label] - self.log_z).exp();
         }
-        let mut tables = vec![None];
-        if country.is_some() {
-            tables.push(country);
-        }
-        for table in tables {
+        for table in std::iter::once(None).chain(country.map(Some)) {
             let target = gradient
                 .transitions
                 .entry(table)
