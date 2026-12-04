@@ -2589,6 +2589,35 @@ pub(crate) mod router_tests {
             .unwrap()
     }
 
+    async fn batch_results(
+        router: &Router,
+        method: &str,
+        route: &str,
+        body: &str,
+    ) -> serde_json::Value {
+        let reply = send(router, batch_request(method, route, body)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
+        reply.json()["results"].clone()
+    }
+
+    async fn job_lines(router: &Router, uri: &str, rows: &str) -> Vec<serde_json::Value> {
+        let reply = send(router, upload(uri, "application/jsonl", rows)).await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        let mut lines = std::str::from_utf8(&reply.body)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        lines.sort_by_key(|line| line["row"].as_u64());
+        lines
+    }
+
+    async fn job_csv(router: &Router, uri: &str, rows: &str) -> Vec<BTreeMap<String, String>> {
+        let reply = send(router, upload(uri, "text/csv", rows)).await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        csv_rows(&reply.body)
+    }
+
     fn csv_rows(body: &[u8]) -> Vec<BTreeMap<String, String>> {
         let mut reader = csv::Reader::from_reader(body);
         let headers = reader.headers().expect("headers").clone();
@@ -2690,9 +2719,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(&router, batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in [&stating, &stating, &bare].into_iter().enumerate() {
                     assert_eq!(
                         &details(&results[item]["response"]),
@@ -2705,18 +2732,7 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.0, \"lat\": 44.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.1, \"lat\": 44.0, \"layer\": \"poi\"}\n";
-        let reply = send(
-            &router,
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(details(&lines[0]["response"]), stating);
         assert_eq!(details(&lines[1]["response"]), bare);
@@ -2819,7 +2835,6 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn autocomplete_names_the_best_known_namesakes_each_by_where_it_lies() {
-        use crate::context::{AdminContextTuple, RecordContext};
         use crate::parse::lattice::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
 
@@ -2843,12 +2858,6 @@ pub(crate) mod router_tests {
                     wikidata,
                 },
             )
-        };
-        let within = |tiers: &[(PlaceLayer, u64)]| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                ..Default::default()
-            })
         };
         let mut codes = std::collections::HashMap::new();
         let mut subdivisions = std::collections::HashMap::new();
@@ -2944,7 +2953,6 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn autocomplete_writes_a_state_as_a_code_a_name_or_not_at_all() {
-        use crate::context::{AdminContextTuple, RecordContext};
         use crate::parse::lattice::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
 
@@ -2968,12 +2976,6 @@ pub(crate) mod router_tests {
                     wikidata: None,
                 },
             )
-        };
-        let within = |tiers: &[(PlaceLayer, u64)]| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                ..Default::default()
-            })
         };
         let mut codes = std::collections::HashMap::new();
         let mut subdivisions = std::collections::HashMap::new();
@@ -3095,9 +3097,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(&router, batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &boxed(&results[item]["response"]),
@@ -3109,18 +3109,7 @@ pub(crate) mod router_tests {
         }
 
         let rows = "{\"lon\": -79.2, \"lat\": 45.1}\n{\"lon\": -79.3, \"lat\": 45.3}\n";
-        let reply = send(
-            &router,
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(boxed(&lines[0]["response"]), street);
         assert_eq!(boxed(&lines[1]["response"]), house);
@@ -3317,9 +3306,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(&router, batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &zoned(&results[item]["response"]),
@@ -3332,33 +3319,17 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.1, \"lat\": 47.0}\n\
                     {\"lon\": -79.2, \"lat\": 47.0, \"layer\": \"poi\"}\n";
-        let reply = send(
-            &router,
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(zoned(&lines[0]["response"]), queen);
         assert_eq!(zoned(&lines[1]["response"]), cafe);
 
-        let reply = send(
+        let rows = job_csv(
             &router,
-            upload(
-                "/jobs?endpoint=geocode",
-                "text/csv",
-                "address\n10 Maple Street\nBorderton\n",
-            ),
+            "/jobs?endpoint=geocode",
+            "address\n10 Maple Street\nBorderton\n",
         )
         .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["geocode_timezone"], "America/Toronto");
         assert_eq!(rows[1]["geocode_timezone"], "");
@@ -3562,9 +3533,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(&router, batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &entered(&results[item]["response"]),
@@ -3577,33 +3546,17 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.2, \"lat\": 49.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.1, \"lat\": 49.0}\n";
-        let reply = send(
-            &router,
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(entered(&lines[0]["response"]), hall);
         assert_eq!(entered(&lines[1]["response"]), queen);
 
-        let reply = send(
+        let rows = job_csv(
             &router,
-            upload(
-                "/jobs?endpoint=geocode",
-                "text/csv",
-                "address\n10 Birch Street\n10 Elm Street\n",
-            ),
+            "/jobs?endpoint=geocode",
+            "address\n10 Birch Street\n10 Elm Street\n",
         )
         .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[0]["geocode_access"],
@@ -3621,7 +3574,6 @@ pub(crate) mod router_tests {
     }
 
     fn write_stated_names(writer: &mut Writer, areas: &mut Areas) {
-        use crate::context::{AdminContextTuple, RecordContext};
         use crate::parse::lattice::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Record};
         let mut area = |layer, name: &str, id: i64| {
@@ -3735,12 +3687,6 @@ pub(crate) mod router_tests {
             ),
         ]);
         areas.replace_writer_maps(writer);
-        let within = |tiers: &[(PlaceLayer, crate::pack::RecordId)]| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                ..Default::default()
-            })
-        };
         let house = |id: i64,
                      lon: f64,
                      number: &str,
@@ -4239,9 +4185,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(&router, batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &lined(&results[item]["response"]),
@@ -4254,33 +4198,17 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.4, \"lat\": 51.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.3, \"lat\": 51.0}\n";
-        let reply = send(
-            &router,
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(lined(&lines[0]["response"]), cafe);
         assert_eq!(lined(&lines[1]["response"]), lone);
 
-        let reply = send(
+        let rows = job_csv(
             &router,
-            upload(
-                "/jobs?endpoint=geocode",
-                "text/csv",
-                "address\n10 Front Street West\n30 Lone Road\n20 Dundas Street\n",
-            ),
+            "/jobs?endpoint=geocode",
+            "address\n10 Front Street West\n30 Lone Road\n20 Dundas Street\n",
         )
         .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 3);
         assert_eq!(
             rows[0]["geocode_address_lines"],
@@ -4735,18 +4663,7 @@ pub(crate) mod router_tests {
 
         let rows = "{\"q\": \"10 Knig Street West\"}\n\
                     {\"address\": \"10 King Street West\", \"region\": \"Ontario\"}\n";
-        let reply = send(
-            &router,
-            upload("/jobs?endpoint=geocode", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=geocode", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(matched(&lines[0]["response"]), typo);
         assert_eq!(matched(&lines[1]["response"]), in_region);
