@@ -6322,10 +6322,10 @@ impl TextSearcher {
             .filter(|part| part.label == Label::Locality)
             .collect::<Vec<_>>();
         let known = self.known_area_words(localities.iter().flat_map(|part| &part.words))?;
-        let mut stated = Vec::with_capacity(localities.len());
-        for part in &localities {
-            stated.push(self.stated_area(part, &known, postcode)?);
-        }
+        let stated = localities
+            .iter()
+            .map(|part| self.stated_area(part, &known, postcode))
+            .collect::<Result<_>>()?;
         Ok((known, stated))
     }
 
@@ -6983,23 +6983,20 @@ impl TextSearcher {
     }
 
     fn unlike_postcode_near(&self, lon: f64, lat: f64, postcode: &QueryPostcode) -> Result<bool> {
-        for candidate in self.spatial.context_candidates(
-            lon,
-            lat,
-            POSTCODE_AREA_RADIUS_M,
-            POSTCODE_NEIGHBOURS,
-        )? {
-            if candidate.layer != Layer::Postcode {
-                continue;
-            }
-            return Ok(self
-                .pack
-                .records()
-                .postcode(candidate.record_id)?
-                .and_then(|near| compact_postcode(&near))
-                .is_some_and(|near| postcode.agreement(&near) == 0));
-        }
-        Ok(false)
+        let Some(candidate) = self
+            .spatial
+            .context_candidates(lon, lat, POSTCODE_AREA_RADIUS_M, POSTCODE_NEIGHBOURS)?
+            .into_iter()
+            .find(|candidate| candidate.layer == Layer::Postcode)
+        else {
+            return Ok(false);
+        };
+        Ok(self
+            .pack
+            .records()
+            .postcode(candidate.record_id)?
+            .and_then(|near| compact_postcode(&near))
+            .is_some_and(|near| postcode.agreement(&near) == 0))
     }
 
     fn query_postcode(&self, plan: &QueryPlan) -> Result<QueryPostcode> {
@@ -7031,11 +7028,10 @@ impl TextSearcher {
 
     fn postcode_areas(&self, exact: &str) -> Result<Vec<PostcodeArea>> {
         let searcher = self.reader.searcher();
-        let mut ends = exact
+        let ends = exact
             .char_indices()
-            .map(|(at, character)| at + character.len_utf8())
-            .collect::<Vec<_>>();
-        ends.reverse();
+            .rev()
+            .map(|(at, character)| at + character.len_utf8());
         let mut sparse = None;
         for end in ends {
             let prefix = &exact[..end];
@@ -7095,20 +7091,18 @@ impl TextSearcher {
     fn nearest_other_postcode_m(&self, members: &[(RecordId, [f64; 2])]) -> Result<f64> {
         let mut nearest = POSTCODE_AREA_REACH_LIMIT_M;
         for (_, [lon, lat]) in members {
-            for candidate in self.spatial.context_candidates(
-                *lon,
-                *lat,
-                POSTCODE_AREA_REACH_LIMIT_M,
-                POSTCODE_NEIGHBOURS,
-            )? {
-                if candidate.layer == Layer::Postcode
-                    && !members
-                        .iter()
-                        .any(|(member, _)| *member == candidate.record_id)
-                {
-                    nearest = nearest.min(candidate.distance_m);
-                    break;
-                }
+            let other = self
+                .spatial
+                .context_candidates(*lon, *lat, POSTCODE_AREA_REACH_LIMIT_M, POSTCODE_NEIGHBOURS)?
+                .into_iter()
+                .find(|candidate| {
+                    candidate.layer == Layer::Postcode
+                        && !members
+                            .iter()
+                            .any(|(member, _)| *member == candidate.record_id)
+                });
+            if let Some(other) = other {
+                nearest = nearest.min(other.distance_m);
             }
         }
         Ok(nearest)
@@ -7316,13 +7310,12 @@ impl TextSearcher {
             let Some(terms) = near.get(&(field, at)) else {
                 return query;
             };
-            let mut either = vec![(Occur::Should, query)];
-            for term in terms {
-                either.push((
-                    Occur::Should,
-                    self.term_query(Term::from_field_text(field, term), IndexRecordOption::Basic),
-                ));
-            }
+            let either = std::iter::once(query)
+                .chain(terms.iter().map(|term| {
+                    self.term_query(Term::from_field_text(field, term), IndexRecordOption::Basic)
+                }))
+                .map(|query| (Occur::Should, query))
+                .collect();
             Box::new(BooleanQuery::new(either))
         };
         let mut clauses = Vec::new();
@@ -8228,10 +8221,9 @@ impl TextSearcher {
         count: u64,
         ranking: &Ranking,
     ) -> Result<Vec<(RecordId, Option<String>)>> {
-        if ranking.number_texts.is_empty() {
-            return Ok(vec![(first, None)]);
-        }
-        if self.pack.records().header(first)?.layer != Layer::Address {
+        if ranking.number_texts.is_empty()
+            || self.pack.records().header(first)?.layer != Layer::Address
+        {
             return Ok(vec![(first, None)]);
         }
         let mut matched = Vec::new();
