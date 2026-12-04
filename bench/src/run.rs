@@ -71,14 +71,12 @@ impl Profile {
     pub(crate) fn quick() -> Profile {
         Profile {
             name: "quick".into(),
-            queries: 10_000,
             step: Duration::from_secs(30),
             lead_in: Duration::from_secs(5),
             confirm_runs: 0,
-            start_timeout: Duration::from_secs(1800),
-            smoke: false,
             ceiling_tolerance: 0.10,
             memory_ladder: Some(vec![16384, 8192, 4096, 2048, 1024, 512, 256]),
+            ..Profile::full()
         }
     }
 
@@ -91,8 +89,7 @@ impl Profile {
             confirm_runs: 0,
             start_timeout: Duration::from_secs(600),
             smoke: true,
-            ceiling_tolerance: search::CEILING_TOLERANCE,
-            memory_ladder: None,
+            ..Profile::full()
         }
     }
 }
