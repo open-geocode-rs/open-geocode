@@ -12660,10 +12660,6 @@ mod tests {
     });
 
     fn write_numbers(writer: &mut Writer) -> RecordId {
-        use crate::record::{
-            InterpolationAddressComponents, InterpolationRange, InterpolationRecord,
-        };
-
         for (id, locality, point) in [
             ("osm:node:101", "Portside", [-90.0, 35.0]),
             ("osm:node:102", "Queensport", [-89.0, 35.0]),
@@ -12721,27 +12717,7 @@ mod tests {
         writer.write(&street.into(), None).expect("street");
         writer
             .write(
-                &InterpolationRecord {
-                    address: InterpolationAddressComponents {
-                        street: Some("Wellesley Street".to_string()),
-                        place: None,
-                        locality: None,
-                        region: None,
-                        postcode: None,
-                        country: None,
-                    },
-                    interpolation: InterpolationRange {
-                        kind: "even".to_string(),
-                        start: 2,
-                        end: 98,
-                        step: 2,
-                    },
-                    anchor_node_ids: [2, 98],
-                    geometry: queen_street_line(),
-                    representative_point: [-79.0, 43.0005],
-                    source: SourceProvenance::osm(ObjectType::Way, 620),
-                }
-                .into(),
+                &interpolation("Wellesley Street", "even", [2, 98], 620).into(),
                 None,
             )
             .expect("interpolation");
@@ -13439,10 +13415,6 @@ mod tests {
     }
 
     fn write_postcodes(writer: &mut Writer) {
-        use crate::record::{
-            InterpolationAddressComponents, InterpolationRange, InterpolationRecord,
-        };
-
         writer
             .write(
                 &address_record("osm:node:1", "10", "Gerrard Street", None, Some("M5V 1A1")).into(),
@@ -13604,27 +13576,7 @@ mod tests {
         writer.write(&elsewhere.into(), None).expect("elsewhere");
         writer
             .write(
-                &InterpolationRecord {
-                    address: InterpolationAddressComponents {
-                        street: Some("Victoria Street".to_string()),
-                        place: None,
-                        locality: None,
-                        region: None,
-                        postcode: None,
-                        country: None,
-                    },
-                    interpolation: InterpolationRange {
-                        kind: "odd".to_string(),
-                        start: 1,
-                        end: 99,
-                        step: 2,
-                    },
-                    anchor_node_ids: [1, 99],
-                    geometry: queen_street_line(),
-                    representative_point: [-79.0, 43.0005],
-                    source: SourceProvenance::osm(ObjectType::Way, 920),
-                }
-                .into(),
+                &interpolation("Victoria Street", "odd", [1, 99], 920).into(),
                 None,
             )
             .expect("range");
@@ -14769,10 +14721,6 @@ mod tests {
         LazyLock::new(|| corpus("search-autocomplete", write_autocomplete));
 
     fn write_autocomplete(writer: &mut Writer) {
-        use crate::record::{
-            InterpolationAddressComponents, InterpolationRange, InterpolationRecord,
-        };
-
         fn town(
             object_id: i64,
             name: &str,
@@ -14972,32 +14920,9 @@ mod tests {
             writer.write(&record.into(), None).expect("address");
         }
 
-        writer
-            .write(
-                &InterpolationRecord {
-                    address: InterpolationAddressComponents {
-                        street: Some("Queen Street West".to_string()),
-                        locality: Some("Toronto Centre".to_string()),
-                        place: None,
-                        region: None,
-                        postcode: None,
-                        country: None,
-                    },
-                    interpolation: InterpolationRange {
-                        kind: "even".to_string(),
-                        start: 2,
-                        end: 98,
-                        step: 2,
-                    },
-                    anchor_node_ids: [2, 98],
-                    geometry: queen_street_line(),
-                    representative_point: [-79.0, 43.0005],
-                    source: SourceProvenance::osm(ObjectType::Way, 14020),
-                }
-                .into(),
-                None,
-            )
-            .expect("interpolation");
+        let mut queen = interpolation("Queen Street West", "even", [2, 98], 14020);
+        queen.address.locality = Some("Toronto Centre".to_string());
+        writer.write(&queen.into(), None).expect("interpolation");
         writer
             .write(
                 &address_record("osm:node:14021", "1", "Bay Street", Some("Toronto"), None).into(),
@@ -15605,10 +15530,7 @@ mod tests {
     }
 
     fn write_named_localities(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
-        use crate::record::{
-            InterpolationAddressComponents, InterpolationRange, InterpolationRecord, PlaceLayer,
-            Record,
-        };
+        use crate::record::{InterpolationRecord, PlaceLayer, Record};
 
         let at = [-110.0, 20.0];
         let mut locality = |name: &str, object_id: i64| {
@@ -15651,24 +15573,9 @@ mod tests {
         writer
             .write(
                 &InterpolationRecord {
-                    address: InterpolationAddressComponents {
-                        street: Some("Baldwin Street".to_string()),
-                        place: None,
-                        locality: None,
-                        region: None,
-                        postcode: None,
-                        country: None,
-                    },
-                    interpolation: InterpolationRange {
-                        kind: "even".to_string(),
-                        start: 100,
-                        end: 200,
-                        step: 2,
-                    },
-                    anchor_node_ids: [100, 200],
                     geometry: line(at[0], [at[1], at[1] + 0.001]),
                     representative_point: [at[0], at[1] + 0.0005],
-                    source: SourceProvenance::osm(ObjectType::Way, 3020),
+                    ..interpolation("Baldwin Street", "even", [100, 200], 3020)
                 }
                 .into(),
                 in_locality(toronto),
@@ -16915,6 +16822,34 @@ mod tests {
         writer
             .write(&located(record, at).into(), context)
             .expect("address")
+    }
+
+    fn interpolation(
+        street: &str,
+        kind: &str,
+        [start, end]: [u32; 2],
+        way_id: i64,
+    ) -> crate::record::InterpolationRecord {
+        crate::record::InterpolationRecord {
+            address: crate::record::InterpolationAddressComponents {
+                street: Some(street.to_string()),
+                place: None,
+                locality: None,
+                region: None,
+                postcode: None,
+                country: None,
+            },
+            interpolation: crate::record::InterpolationRange {
+                kind: kind.to_string(),
+                start,
+                end,
+                step: 2,
+            },
+            anchor_node_ids: [start.into(), end.into()],
+            geometry: queen_street_line(),
+            representative_point: [-79.0, 43.0005],
+            source: SourceProvenance::osm(ObjectType::Way, way_id),
+        }
     }
 
     fn place_record(
