@@ -12436,11 +12436,10 @@ mod tests {
     #[test]
     fn equal_scores_prefer_the_closest_label_then_points_then_lower_ids() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
-        let hits = searcher
-            .search(&TextSearchOptions::new("342 Albert Street", 3))
-            .expect("search");
-        let ids = hit_ids(&hits);
-        assert_eq!(ids, vec!["osm:node:5", "osm:node:7", "osm:way:9"]);
+        assert_eq!(
+            top_ids_limited(&searcher, "342 Albert Street", 3),
+            ["osm:node:5", "osm:node:7", "osm:way:9"]
+        );
     }
 
     #[test]
@@ -13131,13 +13130,7 @@ mod tests {
     #[test]
     fn a_parcel_answers_a_whole_number_no_house_holds_and_never_a_house_number() {
         let searcher = TextSearcher::open(&*PARCELS).expect("searcher");
-        let first = |query: &str| {
-            searcher
-                .search(&TextSearchOptions::new(query, 1))
-                .expect("search")
-                .first()
-                .map(|hit| hit.record.id.clone())
-        };
+        let first = |query: &str| top_ids_limited(&searcher, query, 1).pop();
         assert_eq!(
             first("高槻市大蔵司二丁目1-12").as_deref(),
             Some("osm:node:1")
@@ -14305,14 +14298,7 @@ mod tests {
     #[test]
     fn pois_named_after_a_place_or_street_are_found_apart_from_it() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
-        let top = |query: &str| {
-            searcher
-                .search(&TextSearchOptions::new(query, 5))
-                .expect("search")[0]
-                .record
-                .id
-                .clone()
-        };
+        let top = |query: &str| top_ids(&searcher, query)[0].clone();
 
         assert_eq!(top("Muskoka Lakes Township"), "osm:relation:101");
         assert_eq!(top("Lowther Avenue"), "osm:node:103");
@@ -15250,11 +15236,7 @@ mod tests {
     #[test]
     fn a_poi_mapped_as_a_node_and_a_building_answers_the_node() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher").places();
-        let hits = searcher
-            .search(&TextSearchOptions::new("Providence", 5))
-            .expect("search");
-        let ids = hit_ids(&hits);
-        assert_eq!(ids, ["osm:node:909"]);
+        assert_eq!(top_ids(&searcher, "Providence"), ["osm:node:909"]);
     }
 
     #[test]
