@@ -279,24 +279,20 @@ impl Units {
     }
 
     fn push(&mut self, tokens: &Tokens, index: usize, text: String, first: bool) {
-        let glued = if first {
-            let spaced = !tokens.breaks[index] && tokens.joiners[index].is_none();
-            spaced
+        let glued = !first
+            || (!tokens.breaks[index]
+                && tokens.joiners[index].is_none()
                 && self.tokens.words.last().is_some_and(|before| {
                     let unspaced_before = before.chars().last().is_some_and(is_unspaced);
                     let unspaced_after = text.chars().next().is_some_and(is_unspaced);
                     (unspaced_before && (unspaced_after || is_neutral(&text)))
                         || (unspaced_after && is_neutral(before))
-                })
-        } else {
-            true
-        };
-        if first {
-            self.tokens
-                .push(text, tokens.breaks[index], tokens.joiners[index]);
-        } else {
-            self.tokens.push(text, false, None);
-        }
+                }));
+        self.tokens.push(
+            text,
+            first && tokens.breaks[index],
+            tokens.joiners[index].filter(|_| first),
+        );
         self.token_of.push(index);
         self.glued.push(glued);
     }
