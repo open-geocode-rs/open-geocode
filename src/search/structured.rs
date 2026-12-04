@@ -1067,8 +1067,8 @@ mod tests {
 
     #[test]
     fn identical_street_lists_share_one_copy() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("lists");
+        let dir = crate::test_support::TempDir::new("structured-lists");
+        let path = dir.join("lists");
         let mut lists = SharedLists::create(&path, &Budget::unlimited()).expect("create");
         let mut placed = Vec::new();
         let long = (0..129).collect::<Vec<u32>>();
