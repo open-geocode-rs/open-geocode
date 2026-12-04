@@ -153,9 +153,7 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
                 self.spill()?;
                 (growth, needed) = self.needed(heap, share);
             }
-            if !self.reservation.reservation().try_grow(needed) {
-                self.reservation.reservation().force_grow(needed);
-            }
+            self.reservation.reservation().force_grow(needed);
         }
         if self.buffer.try_reserve_exact(growth).is_err() {
             self.spill()?;

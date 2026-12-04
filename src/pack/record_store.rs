@@ -500,9 +500,7 @@ impl StringTable {
         self.count += 1;
         self.ids.insert(value.into(), id);
         let bytes = value.len() + DICTIONARY_ENTRY_OVERHEAD;
-        if !self.memory.try_grow(bytes) {
-            self.memory.force_grow(bytes);
-        }
+        self.memory.force_grow(bytes);
         Ok(id)
     }
 

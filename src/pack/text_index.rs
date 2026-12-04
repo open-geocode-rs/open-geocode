@@ -379,9 +379,7 @@ impl Writer {
     fn writers(&mut self) -> Result<&mut Vec<IndexWriter>> {
         if self.writers.is_none() {
             let mut memory = Reservation::empty(&self.budget);
-            if !memory.try_grow(self.memory_bytes) {
-                memory.force_grow(self.memory_bytes);
-            }
+            memory.force_grow(self.memory_bytes);
             let share = self.memory_bytes / self.parts.len();
             let writers = self
                 .parts
