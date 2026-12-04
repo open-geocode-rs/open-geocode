@@ -302,13 +302,6 @@ fn respond(
     (status, Json(Responses { responses })).into_response()
 }
 
-fn request_id(request: &Request) -> Option<String> {
-    request
-        .extensions()
-        .get::<RequestId>()
-        .map(|id| id.0.clone())
-}
-
 pub(super) async fn geocode(
     State(state): State<AppState>,
     request: Request,
@@ -329,7 +322,7 @@ async fn addresses(
     product: Product,
 ) -> Result<Response, VendorError> {
     let started = Instant::now();
-    let id = request_id(&request);
+    let id = RequestId::of(&request);
     let body = read_json::<GeocodeRequest>(&state, request, INVALID_REQUEST).await?;
     let max = body.preferences.max_results()?;
     let mut outcomes = Vec::new();
@@ -379,7 +372,7 @@ pub(super) async fn reverse(
     request: Request,
 ) -> Result<Response, VendorError> {
     let started = Instant::now();
-    let id = request_id(&request);
+    let id = RequestId::of(&request);
     let body = read_json::<ReverseRequest>(&state, request, INVALID_REQUEST).await?;
     let max = body.preferences.max_results()?;
     let radius_m = body
@@ -440,7 +433,7 @@ pub(super) async fn lookup(
     request: Request,
 ) -> Result<Response, VendorError> {
     let started = Instant::now();
-    let id = request_id(&request);
+    let id = RequestId::of(&request);
     let body = read_json::<LookupRequest>(&state, request, INVALID_REQUEST).await?;
     let invalid = |message: String| Outcome::failed(None, Failure::invalid(message), None);
     let mut outcomes = Vec::new();

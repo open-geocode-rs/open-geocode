@@ -77,6 +77,12 @@ impl ErrorLog {
 #[derive(Debug, Clone)]
 pub(crate) struct RequestId(pub String);
 
+impl RequestId {
+    pub(crate) fn of(request: &Request) -> Option<String> {
+        request.extensions().get::<Self>().map(|id| id.0.clone())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Logged(pub Problem);
 

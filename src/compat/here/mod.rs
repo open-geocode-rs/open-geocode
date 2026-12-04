@@ -12,7 +12,7 @@ mod tests;
 use axum::{
     Router,
     extract::{FromRequestParts, OriginalUri},
-    http::{StatusCode, header, request::Parts},
+    http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post, put},
 };
@@ -488,14 +488,4 @@ impl Area {
             "Provide countryCode:{codes}, circle:{latitude},{longitude};r={radius} or bbox:{west},{south},{east},{north}",
         ))
     }
-}
-
-fn media_type(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers
-        .get(header::CONTENT_TYPE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .next()
-        .map(|media_type| media_type.trim().to_ascii_lowercase())
 }

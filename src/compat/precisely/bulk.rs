@@ -241,11 +241,7 @@ pub(super) async fn put_content(
             format!("The file is over {max_bytes} bytes"),
         )
     };
-    let declared = request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let declared = crate::http::batch::declared_length(request.headers());
     if declared.is_some_and(|length| length > max_bytes) {
         return Err(too_large());
     }

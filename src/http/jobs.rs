@@ -782,11 +782,7 @@ pub(crate) async fn start(state: AppState, request: Request) -> Result<Response,
         .ok_or_else(|| Problem::unsupported_media_type("text/csv or application/jsonl"))?;
     let output = Format::accepted(request.headers()).unwrap_or(input);
     let respond_async = prefers_async(request.headers());
-    let declared = request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let declared = batch::declared_length(request.headers());
     let max_upload = state.limits().max_job_upload_bytes();
     if declared.is_some_and(|length| length > max_upload) {
         return Err(Problem::body_too_large(
@@ -794,10 +790,7 @@ pub(crate) async fn start(state: AppState, request: Request) -> Result<Response,
         ));
     }
     let plan = Plan::read(request.uri().query(), input)?;
-    let request_id = request
-        .extensions()
-        .get::<RequestId>()
-        .map(|id| id.0.clone());
+    let request_id = RequestId::of(&request);
     let id = uuid::Uuid::new_v4();
     let (job, uploaded_rx) = launch(
         &state,

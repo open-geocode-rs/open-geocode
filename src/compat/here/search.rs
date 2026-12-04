@@ -21,7 +21,7 @@ use super::{
     Area, Gs7Error, LatLng, Params, Rid,
     category::{Filter, Listed},
     item::{Feature, Item, ParsedTerm, Parsing, item},
-    media_type, respond,
+    respond,
 };
 
 const MAX_AUTOCOMPLETE_LIMIT: usize = 20;
@@ -660,8 +660,9 @@ pub(super) async fn multi_revgeocode(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let accepted = media_type(&headers).is_some_and(|media_type| {
-            media_type == "text/plain" || media_type == "application/x-www-form-urlencoded"
+        let accepted = crate::http::batch::media_type(&headers).is_some_and(|media_type| {
+            media_type.eq_ignore_ascii_case("text/plain")
+                || media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
         });
         if !accepted {
             return Err(Gs7Error::new(
