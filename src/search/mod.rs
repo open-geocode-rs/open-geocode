@@ -9021,6 +9021,13 @@ struct SegmentFocus {
 }
 
 impl SegmentFocus {
+    fn of(focus: Option<[f64; 2]>, columns: &SegmentColumns) -> Option<Self> {
+        focus.map(|focus| Self {
+            focus,
+            extent: columns.extent.clone(),
+        })
+    }
+
     fn nearness(&self, doc: DocId) -> u8 {
         let Some([min_lon, min_lat, max_lon, max_lat]) = self.extent.extent(doc) else {
             return 0;
@@ -9139,6 +9146,15 @@ impl PostcodeNearness {
     }
 }
 
+fn tweaker_columns<'a>(
+    columns: &'a HashMap<SegmentId, SegmentColumns>,
+    segment: &SegmentReader,
+) -> tantivy::Result<&'a SegmentColumns> {
+    columns.get(&segment.segment_id()).ok_or_else(|| {
+        tantivy::TantivyError::InternalError("text index segment has no fast fields".into())
+    })
+}
+
 struct FameKeys<'a> {
     columns: &'a HashMap<SegmentId, SegmentColumns>,
     focus: Option<[f64; 2]>,
@@ -9153,15 +9169,10 @@ impl ScoreTweaker<(u8, u64, Score)> for FameKeys<'_> {
     type Child = SegmentFameKeys;
 
     fn segment_tweaker(&self, segment: &SegmentReader) -> tantivy::Result<SegmentFameKeys> {
-        let columns = self.columns.get(&segment.segment_id()).ok_or_else(|| {
-            tantivy::TantivyError::InternalError("text index segment has no fast fields".into())
-        })?;
+        let columns = tweaker_columns(self.columns, segment)?;
         Ok(SegmentFameKeys {
             prominence: columns.prominence.clone(),
-            focus: self.focus.map(|focus| SegmentFocus {
-                focus,
-                extent: columns.extent.clone(),
-            }),
+            focus: SegmentFocus::of(self.focus, columns),
         })
     }
 }
@@ -9180,9 +9191,7 @@ impl ScoreTweaker<RankKey> for RankKeys<'_> {
     type Child = SegmentRankKeys;
 
     fn segment_tweaker(&self, segment: &SegmentReader) -> tantivy::Result<SegmentRankKeys> {
-        let columns = self.columns.get(&segment.segment_id()).ok_or_else(|| {
-            tantivy::TantivyError::InternalError("text index segment has no fast fields".into())
-        })?;
+        let columns = tweaker_columns(self.columns, segment)?;
         let named = &self.ranking.postcode;
         let column = |column: &Option<StrColumn>| {
             column
@@ -9220,10 +9229,7 @@ impl ScoreTweaker<RankKey> for RankKeys<'_> {
             prominence: columns.prominence.clone(),
             place_rank: columns.place_rank.clone(),
             postcode,
-            focus: self.ranking.focus.map(|focus| SegmentFocus {
-                focus,
-                extent: columns.extent.clone(),
-            }),
+            focus: SegmentFocus::of(self.ranking.focus, columns),
         })
     }
 }
