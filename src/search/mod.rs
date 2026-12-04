@@ -6782,20 +6782,18 @@ impl TextSearcher {
         let record = &hit.record;
         let address = &record.address;
         let areas = self.areas_of(hit.record_id, session)?;
+        let area_words = |names: &[String]| -> HashSet<String> {
+            names
+                .iter()
+                .flat_map(|name| name.split_whitespace().map(str::to_string))
+                .collect()
+        };
         let mut parts = Parts {
             house_number: words(address.housenumber.as_deref()),
             unit: words(address.unit.as_deref()),
             street: words(address.street.as_deref().or(address.place.as_deref())),
-            locality: areas
-                .localities
-                .iter()
-                .flat_map(|name| name.split_whitespace().map(str::to_string))
-                .collect(),
-            region: areas
-                .regions
-                .iter()
-                .flat_map(|name| name.split_whitespace().map(str::to_string))
-                .collect(),
+            locality: area_words(&areas.localities),
+            region: area_words(&areas.regions),
             regions: self.regions_of(hit.record_id, session)?,
             postcode: words(address.postcode.as_deref()),
         };
@@ -6849,10 +6847,11 @@ impl TextSearcher {
                 ..
             }) => {
                 areas.add_region(address.region.as_deref());
-                for name in [&address.locality, &address.place].into_iter().flatten() {
-                    areas.add_locality(name);
-                }
-                for name in &address.areas {
+                for name in [&address.locality, &address.place]
+                    .into_iter()
+                    .flatten()
+                    .chain(&address.areas)
+                {
                     areas.add_locality(name);
                 }
             }
