@@ -6275,30 +6275,22 @@ impl TextSearcher {
         focus: Option<[f64; 2]>,
         postcode: QueryPostcode,
     ) -> Ranking {
+        let number = plan.house_number.as_ref();
         Ranking {
             fame_first: false,
             query_words: query_words.clone(),
-            house_number: plan.house_number.as_ref().and_then(HouseNumber::plain),
-            number_texts: plan
-                .house_number
-                .as_ref()
+            house_number: number.and_then(HouseNumber::plain),
+            number_texts: number
                 .map(|number| number.forms.stated.clone())
                 .unwrap_or_default(),
-            abbreviated_numbers: plan
-                .house_number
-                .as_ref()
+            abbreviated_numbers: number
                 .map(|number| number.forms.abbreviated.clone())
                 .unwrap_or_default(),
-            flat_text: plan
-                .house_number
-                .as_ref()
+            flat_text: number
                 .zip(plan.unit.as_deref())
                 .map(|(number, unit)| number.flat_text(unit)),
             unit: plan.unit.clone().or_else(|| {
-                let number = plan
-                    .house_number
-                    .as_ref()
-                    .filter(|number| number.short.is_none())?;
+                let number = number.filter(|number| number.short.is_none())?;
                 Some(number.text.split_once(' ')?.0.to_string())
             }),
             numbered: plan.house_number.is_some(),
