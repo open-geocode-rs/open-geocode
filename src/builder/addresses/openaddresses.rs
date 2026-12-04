@@ -85,11 +85,14 @@ impl OpenAddresses {
         Ok(select(listed, coverage))
     }
 
-    fn download(&self, source: &Source) -> Result<PathBuf> {
-        let path = self
-            .cache
+    fn cached(&self, source: &Source, extension: &str) -> PathBuf {
+        self.cache
             .join(source.source.replace('/', "_"))
-            .join(format!("{}.geojson.gz", source.job));
+            .join(format!("{}.{extension}", source.job))
+    }
+
+    fn download(&self, source: &Source) -> Result<PathBuf> {
+        let path = self.cached(source, "geojson.gz");
         if path.is_file() {
             return Ok(path);
         }
@@ -149,10 +152,7 @@ impl OpenAddresses {
     }
 
     fn job_licence(&self, source: &Source) -> Result<Option<Stated>> {
-        let path = self
-            .cache
-            .join(source.source.replace('/', "_"))
-            .join(format!("{}.job.json", source.job));
+        let path = self.cached(source, "job.json");
         if let Some(job) = cached_job(&path) {
             return Ok(job_licence(job.license));
         }
