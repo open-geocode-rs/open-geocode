@@ -11849,12 +11849,7 @@ impl QueryPlan {
         let number = self.house_number.as_ref()?;
         if let Some(short) = &number.short {
             let mut plan = Self {
-                house_number: Some(HouseNumber {
-                    forms: NumberForms::of(&short.text),
-                    text: short.text.clone(),
-                    base: number.base,
-                    short: None,
-                }),
+                house_number: Some(HouseNumber::new(short.text.clone(), number.base, None)),
                 number_kept: short.kept,
                 ..self.clone()
             };
@@ -11865,12 +11860,7 @@ impl QueryPlan {
             return None;
         }
         Some(Self {
-            house_number: Some(HouseNumber {
-                text: number.base.to_string(),
-                forms: NumberForms::of(&number.base.to_string()),
-                base: number.base,
-                short: None,
-            }),
+            house_number: Some(HouseNumber::new(number.base.to_string(), number.base, None)),
             ..self.clone()
         })
     }
@@ -12037,6 +12027,15 @@ struct ShortNumber {
 }
 
 impl HouseNumber {
+    fn new(text: String, base: u32, short: Option<ShortNumber>) -> Self {
+        Self {
+            forms: NumberForms::of(&text),
+            text,
+            base,
+            short,
+        }
+    }
+
     fn compound(words: &[String]) -> Option<Self> {
         let first = words.first()?;
         if !first.starts_with(|character: char| character.is_ascii_digit()) {
@@ -12055,12 +12054,7 @@ impl HouseNumber {
             },
         };
         let text = words.join(" ");
-        Some(Self {
-            forms: NumberForms::of(&text),
-            text,
-            base: base_house_number(first)?,
-            short: Some(short),
-        })
+        Some(Self::new(text, base_house_number(first)?, Some(short)))
     }
 
     fn flat_text(&self, unit: &str) -> String {
@@ -12077,12 +12071,7 @@ impl HouseNumber {
             return None;
         }
         let text = word.replace('_', " ");
-        Some(Self {
-            forms: NumberForms::of(&text),
-            text,
-            base: base_house_number(word)?,
-            short: None,
-        })
+        Some(Self::new(text, base_house_number(word)?, None))
     }
 
     fn plain(&self) -> Option<u32> {
