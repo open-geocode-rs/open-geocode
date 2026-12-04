@@ -247,45 +247,44 @@ impl fmt::Debug for Dictionaries {
 
 impl Dictionaries {
     pub fn open(container: &Container) -> Result<Self> {
+        let section = |name: &str, version| -> Result<Option<Bytes>> {
+            container
+                .sections()
+                .contains_key(name)
+                .then(|| container.section(name, version))
+                .transpose()
+        };
+        let packed_map = |bytes| {
+            Map::new(bytes).map_err(|_| Error::Decode("invalid dictionary map in the Pack"))
+        };
         let maps = Field::ALL
             .into_iter()
-            .map(|field| {
-                if !container.sections().contains_key(field.section()) {
-                    return Ok(empty_map());
-                }
-                let bytes = container.section(field.section(), DICTIONARY_VERSION)?;
-                Ok(Map::new(bytes)?)
-            })
+            .map(
+                |field| match section(field.section(), DICTIONARY_VERSION)? {
+                    Some(bytes) => Ok(Map::new(bytes)?),
+                    None => Ok(empty_map()),
+                },
+            )
             .collect::<Result<Vec<_>>>()?;
-        let section = |name: &str| -> Result<Option<Bytes>> {
-            if container.sections().contains_key(name) {
-                Ok(Some(container.section(name, DICTIONARY_VERSION)?))
-            } else {
-                Ok(None)
-            }
-        };
         let mut dictionaries = Self::from_maps(maps);
-        let nesting = if container.sections().contains_key(NESTING_SECTION) {
-            Some(container.section(NESTING_SECTION, NESTING_VERSION)?)
-        } else {
-            None
-        };
-        if let (Some(areas), Some(area_ids), Some(nesting)) =
-            (section(AREAS_SECTION)?, section(AREA_IDS_SECTION)?, nesting)
-        {
-            dictionaries.areas =
-                Map::new(areas).map_err(|_| Error::Decode("invalid dictionary map in the Pack"))?;
+        let nesting = section(NESTING_SECTION, NESTING_VERSION)?;
+        if let (Some(areas), Some(area_ids), Some(nesting)) = (
+            section(AREAS_SECTION, DICTIONARY_VERSION)?,
+            section(AREA_IDS_SECTION, DICTIONARY_VERSION)?,
+            nesting,
+        ) {
+            dictionaries.areas = packed_map(areas)?;
             dictionaries.area_ids = area_ids;
             dictionaries.nesting = Nesting::new(nesting)?;
         }
-        if let Some(region_groups) = section(REGION_GROUPS_SECTION)? {
+        if let Some(region_groups) = section(REGION_GROUPS_SECTION, DICTIONARY_VERSION)? {
             dictionaries.region_groups = region_groups;
         }
-        if let (Some(regions), Some(region_ids)) =
-            (section(REGIONS_SECTION)?, section(REGION_IDS_SECTION)?)
-        {
-            dictionaries.regions = Map::new(regions)
-                .map_err(|_| Error::Decode("invalid dictionary map in the Pack"))?;
+        if let (Some(regions), Some(region_ids)) = (
+            section(REGIONS_SECTION, DICTIONARY_VERSION)?,
+            section(REGION_IDS_SECTION, DICTIONARY_VERSION)?,
+        ) {
+            dictionaries.regions = packed_map(regions)?;
             dictionaries.region_ids = region_ids;
         }
         Ok(dictionaries)
