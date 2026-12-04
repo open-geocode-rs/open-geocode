@@ -65,6 +65,10 @@ pub struct Commit {
     pub context_point_count: u64,
 }
 
+fn overlaps(left: BoundingBox, right: BoundingBox) -> bool {
+    left[0] <= right[2] && right[0] <= left[2] && left[1] <= right[3] && right[1] <= left[3]
+}
+
 fn union(left: BoundingBox, right: BoundingBox) -> BoundingBox {
     [
         left[0].min(right[0]),
@@ -684,21 +688,15 @@ impl Tree {
         let Some(root) = self.levels.len().checked_sub(1) else {
             return Ok(false);
         };
-        let overlaps = |bbox: BoundingBox| {
-            bbox[0] <= bounds[2]
-                && bounds[0] <= bbox[2]
-                && bbox[1] <= bounds[3]
-                && bounds[1] <= bbox[3]
-        };
         let mut pending = vec![(root, 0)];
         while let Some((level, node)) = pending.pop() {
             let (start, _) = self.levels[level];
-            if !overlaps(self.bbox(start + node)?) {
+            if !overlaps(self.bbox(start + node)?, bounds) {
                 continue;
             }
             if level == 1 {
                 for (_, (bbox, id)) in self.leaves(node)?.iter().rev() {
-                    if overlaps(*bbox) && matches(*id)? {
+                    if overlaps(*bbox, bounds) && matches(*id)? {
                         return Ok(true);
                     }
                 }
@@ -995,22 +993,19 @@ impl Reader {
             return Ok(());
         };
         let mut pending = vec![(root, 0)];
-        let overlaps = |box_: BoundingBox| {
-            box_[0] <= bbox[2] && bbox[0] <= box_[2] && box_[1] <= bbox[3] && bbox[1] <= box_[3]
-        };
         while let Some((level, node)) = pending.pop() {
             let (start, _) = self.blocks.levels[level];
-            if !overlaps(self.blocks.bbox(start + node)?) {
+            if !overlaps(self.blocks.bbox(start + node)?, bbox) {
                 continue;
             }
             if level == 1 {
                 for (_, (block_box, block)) in self.blocks.leaves(node)?.iter() {
-                    if !overlaps(*block_box) {
+                    if !overlaps(*block_box, bbox) {
                         continue;
                     }
                     self.records
                         .block_points(*block, |id, layer, lon, lat, _| {
-                            if layer == Layer::Address && overlaps([lon, lat, lon, lat]) {
+                            if layer == Layer::Address && overlaps([lon, lat, lon, lat], bbox) {
                                 visit(id, [dequantize(lon), dequantize(lat)])?;
                             }
                             Ok(())
@@ -1144,27 +1139,7 @@ impl Reader {
         radius_m: f64,
         limit: usize,
     ) -> Result<Vec<PointCandidate>> {
-        let mut candidates = Vec::new();
-        let mut closest = Closest::new(limit);
-        for found in self.context.nearest(lon, lat, radius_m)? {
-            let (record_id, bound) = found?;
-            if closest.settled(bound) {
-                break;
-            }
-            let (layer, point_lon, point_lat) = self.records.point(record_id)?;
-            let distance_m = haversine_m(lon, lat, point_lon, point_lat);
-            if distance_m <= radius_m && layer.is_context() {
-                closest.add(distance_m);
-                candidates.push(PointCandidate {
-                    record_id,
-                    layer,
-                    lon: point_lon,
-                    lat: point_lat,
-                    distance_m,
-                });
-            }
-        }
-        Ok(closest_candidates(candidates, limit))
+        self.nearest_context_points(lon, lat, radius_m, limit, |layer, _| Ok(layer.is_context()))
     }
 
     pub fn nearest_context_points(
