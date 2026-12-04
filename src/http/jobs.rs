@@ -756,10 +756,7 @@ pub(crate) struct JobQuery {
     ),
 )]
 pub(crate) async fn create(State(state): State<AppState>, request: Request) -> Response {
-    match start(state, request).await {
-        Ok(response) => response,
-        Err(problem) => problem.into_response(),
-    }
+    start(state, request).await.into_response()
 }
 
 pub(crate) async fn start(state: AppState, request: Request) -> Result<Response, Problem> {

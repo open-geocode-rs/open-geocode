@@ -177,10 +177,7 @@ where
     A: Serialize + Send + 'static,
     K: Ord + 'static,
 {
-    match answer(state, lookup, request).await {
-        Ok(response) => response,
-        Err(problem) => problem.into_response(),
-    }
+    answer(state, lookup, request).await.into_response()
 }
 
 async fn answer<P, Q, A, K>(

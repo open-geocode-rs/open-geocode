@@ -51,8 +51,8 @@ use crate::{
     search::{
         AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT,
         TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher,
-        autocomplete_tokens, category_typo, effective_autocomplete_limit, name_starts_as, suggest,
-        typed_highlights,
+        autocomplete_tokens, category_typo, effective_autocomplete_limit, effective_limit,
+        name_starts_as, suggest, typed_highlights,
     },
     stop::{self, CancelOnDrop, Stop},
     util::geo::haversine_m,
@@ -243,9 +243,8 @@ pub(crate) struct AutocompleteParams {
 }
 
 fn parse_layer(layer: &Param) -> Result<Option<Layer>, Problem> {
-    let value = match layer {
-        Param::Missing | Param::Empty => return Ok(None),
-        Param::Value(value) => value.trim(),
+    let Some(value) = layer.value().map(str::trim) else {
+        return Ok(None);
     };
     Layer::parse(value).map(Some).ok_or_else(|| {
         let valid = Layer::ALL
@@ -259,9 +258,8 @@ fn parse_layer(layer: &Param) -> Result<Option<Layer>, Problem> {
 }
 
 fn parse_countries(country: &Param) -> Result<Vec<String>, Problem> {
-    let value = match country {
-        Param::Missing | Param::Empty => return Ok(Vec::new()),
-        Param::Value(value) => value.trim(),
+    let Some(value) = country.value().map(str::trim) else {
+        return Ok(Vec::new());
     };
     let mut codes = Vec::new();
     for part in value
@@ -317,9 +315,8 @@ pub(crate) struct ReverseRequest {
 }
 
 fn parse_lang(lang: &Param) -> Result<api::Languages, Problem> {
-    let value = match lang {
-        Param::Missing | Param::Empty => return Ok(api::Languages::default()),
-        Param::Value(value) => value,
+    let Some(value) = lang.value() else {
+        return Ok(api::Languages::default());
     };
     api::Languages::parse(value).map_err(|error| match error {
         api::LanguagesError::NotACode(code) => Problem::malformed_parameter(format!(
@@ -996,10 +993,12 @@ pub(crate) const AUTOCOMPLETE: batch::Lookup<
 };
 
 fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteRequest, Problem> {
-    let query = match &params.q {
-        Param::Missing | Param::Empty => String::new(),
-        Param::Value(q) => bounds::validate_query_length(q)?,
-    };
+    let query = params
+        .q
+        .value()
+        .map(bounds::validate_query_length)
+        .transpose()?
+        .unwrap_or_default();
     bounds::validate_autocomplete_limit(params.limit)?;
     let languages = parse_lang(&params.lang)?;
     let layer = parse_layer(&params.layer)?;
@@ -1028,7 +1027,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
     let focus = options.focus;
     let languages = named.languages;
     let asked = effective_autocomplete_limit(options.limit);
-    options.limit = asked.max(crate::search::DEFAULT_SEARCH_LIMIT);
+    options.limit = asked.max(DEFAULT_SEARCH_LIMIT);
     let caller = match (focus, layer) {
         (Some([lon, lat]), layer) if layer != Some(Layer::Poi) => caller_at(state, lon, lat)?,
         _ => crate::search::Caller::default(),
@@ -1249,10 +1248,7 @@ pub(crate) async fn of_categories(
 ) -> Result<Json<ForwardCollection>, Problem> {
     let Query(params) = params.map_err(malformed_parameters)?;
     bounds::validate_search_limit(params.limit)?;
-    let limit = match params.limit {
-        0 => DEFAULT_SEARCH_LIMIT,
-        limit => limit,
-    };
+    let limit = effective_limit(params.limit);
     let languages = parse_lang(&params.lang)?;
     let countries = parse_countries(&params.country)?;
     let focus = bounds::parse_focus(&params.focus)?;
@@ -1699,11 +1695,11 @@ fn geocode_request(_: &AppState, params: GeocodeParams) -> Result<GeocodeRequest
 }
 
 fn geocode_fields(params: &GeocodeParams) -> Result<AddressGeocodeOptions, Problem> {
-    let address = match &params.address {
-        Param::Missing | Param::Empty => None,
-        Param::Value(address) => bounds::validate_query(address).ok(),
-    }
-    .ok_or_else(|| Problem::invalid_query("give q, or address with its other fields"))?;
+    let address = params
+        .address
+        .value()
+        .and_then(|address| bounds::validate_query(address).ok())
+        .ok_or_else(|| Problem::invalid_query("give q, or address with its other fields"))?;
     let locality = context_field(&params.locality)?;
     let region = context_field(&params.region)?;
     let postcode = context_field(&params.postcode)?;
@@ -1721,10 +1717,7 @@ fn geocode_fields(params: &GeocodeParams) -> Result<AddressGeocodeOptions, Probl
 }
 
 fn context_field(field: &Param) -> Result<Option<String>, Problem> {
-    match field {
-        Param::Missing | Param::Empty => Ok(None),
-        Param::Value(value) => bounds::validate_query_length(value).map(Some),
-    }
+    field.value().map(bounds::validate_query_length).transpose()
 }
 
 fn geocode_place(request: &GeocodeRequest) -> [String; 3] {

@@ -36,24 +36,22 @@ pub(crate) fn empty_query() -> Problem {
     Problem::invalid_query("q must not be empty")
 }
 
-pub(crate) fn validate_search_limit(limit: usize) -> Result<(), Problem> {
-    if limit > MAX_SEARCH_LIMIT {
+fn validate_limit(limit: usize, max: usize) -> Result<(), Problem> {
+    if limit > max {
         return Err(Problem::limit_too_large(vec![InvalidParam::new(
             "limit",
-            format!("must be at most {MAX_SEARCH_LIMIT}"),
+            format!("must be at most {max}"),
         )]));
     }
     Ok(())
 }
 
+pub(crate) fn validate_search_limit(limit: usize) -> Result<(), Problem> {
+    validate_limit(limit, MAX_SEARCH_LIMIT)
+}
+
 pub(crate) fn validate_autocomplete_limit(limit: usize) -> Result<(), Problem> {
-    if limit > MAX_AUTOCOMPLETE_LIMIT {
-        return Err(Problem::limit_too_large(vec![InvalidParam::new(
-            "limit",
-            format!("must be at most {MAX_AUTOCOMPLETE_LIMIT}"),
-        )]));
-    }
-    Ok(())
+    validate_limit(limit, MAX_AUTOCOMPLETE_LIMIT)
 }
 
 pub(crate) fn validate_coords(lon: f64, lat: f64) -> Result<(), Problem> {
@@ -72,9 +70,8 @@ pub(crate) fn validate_coords(lon: f64, lat: f64) -> Result<(), Problem> {
 }
 
 fn degrees(name: &str, value: &Param, count: usize) -> Result<Option<Vec<f64>>, Problem> {
-    let value = match value {
-        Param::Missing | Param::Empty => return Ok(None),
-        Param::Value(value) => value.trim(),
+    let Some(value) = value.value().map(str::trim) else {
+        return Ok(None);
     };
     let numbers = value
         .split(',')
