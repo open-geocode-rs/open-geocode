@@ -95,8 +95,8 @@ use checkpoint::{
 use containment::Shapes;
 use emitted::{Emitted, Ready};
 pub(crate) use locations::{
-    CHUNK_BYTES as NODE_SET_CHUNK_BYTES, LOCATION_BYTES as NODE_SLOT_BYTES, LoadStats,
-    TABLE_BYTES as NODE_SET_TABLE_BYTES,
+    CHUNK_BYTES as NODE_SET_CHUNK_BYTES, CHUNK_IDS as NODE_SET_CHUNK_IDS,
+    LOCATION_BYTES as NODE_SLOT_BYTES, LoadStats, TABLE_BYTES as NODE_SET_TABLE_BYTES,
 };
 use locations::{ChunkBits, Locations, NodeSet, Slots};
 use pbf::for_each_block;

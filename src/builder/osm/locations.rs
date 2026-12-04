@@ -31,7 +31,7 @@ use super::{
 };
 
 const CHUNK_BITS: u32 = 16;
-const CHUNK_IDS: u64 = 1 << CHUNK_BITS;
+pub(crate) const CHUNK_IDS: u64 = 1 << CHUNK_BITS;
 const WORDS: usize = (CHUNK_IDS / 64) as usize;
 const BLOCK_WORDS: usize = 8;
 const BLOCKS: usize = WORDS / BLOCK_WORDS;
