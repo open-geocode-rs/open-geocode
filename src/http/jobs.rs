@@ -161,6 +161,13 @@ pub(crate) struct JobStatus {
     pub(crate) error: Option<String>,
 }
 
+impl JobStatus {
+    fn settle(&mut self, now: u64, retention: Duration) {
+        self.completed_at = Some(now);
+        self.expires_at = Some(now + retention.as_secs());
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Progress {
     bytes: u64,
@@ -183,6 +190,10 @@ impl Job {
 
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    fn expired(&self, now: u64) -> bool {
+        self.snapshot().expires_at.is_some_and(|at| at <= now)
     }
 
     pub(crate) async fn ended(&self) {
@@ -240,11 +251,10 @@ impl JobStore {
             if status.status == Status::Running {
                 status.status = Status::Failed;
                 status.error = Some("the server restarted while the job ran".to_string());
-                status.completed_at = Some(now);
-                status.expires_at = Some(now + retention.as_secs());
+                status.settle(now, retention);
             }
             let job = store.job(status);
-            if job.snapshot().expires_at.is_some_and(|at| at <= now) {
+            if job.expired(now) {
                 job.remove_files();
                 continue;
             }
@@ -314,7 +324,7 @@ impl JobStore {
 
     pub(crate) fn get(&self, id: &str) -> Option<Arc<Job>> {
         let job = self.jobs.lock().expect("jobs").get(id).cloned()?;
-        if job.snapshot().expires_at.is_some_and(|at| at <= unix_now()) {
+        if job.expired(unix_now()) {
             self.remove(id);
             return None;
         }
@@ -355,7 +365,7 @@ impl JobStore {
             .lock()
             .expect("jobs")
             .iter()
-            .filter(|(_, job)| job.snapshot().expires_at.is_some_and(|at| at <= now))
+            .filter(|(_, job)| job.expired(now))
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in expired {
@@ -365,17 +375,13 @@ impl JobStore {
 
     pub(crate) fn cancel_running(&self) {
         for job in self.running() {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.cancel();
         }
     }
 
     pub(crate) async fn stopped(&self) {
         for job in self.running() {
-            let _ = job
-                .progress
-                .subscribe()
-                .wait_for(|progress| progress.done)
-                .await;
+            job.ended().await;
         }
     }
 
@@ -1208,8 +1214,7 @@ impl Run {
         };
         status.status = state;
         status.error = error;
-        status.completed_at = Some(now);
-        status.expires_at = Some(now + self.state.limits().job_retention().as_secs());
+        status.settle(now, self.state.limits().job_retention());
         if self.job.deleted.load(Ordering::Relaxed) {
             self.job.remove_files();
         } else {
