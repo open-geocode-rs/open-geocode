@@ -270,28 +270,39 @@ fn finish<A>(
         .into_iter()
         .enumerate()
         .map(|(index, mut item)| {
-            let Some(mut error) = item.error.take() else {
+            let Some(error) = item.error.take() else {
                 summary.succeeded += 1;
                 return item;
             };
             summary.failed += 1;
-            if error.status() == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
-                state.error_log().internal_error(
-                    request_id.unwrap_or("-"),
-                    route,
-                    Some(index),
-                    started,
-                    error.cause().map(|cause| format!("{cause:#}")).as_deref(),
-                );
-            }
-            if let Some(id) = request_id {
-                error = error.with_request_id(id);
-            }
-            item.error = Some(error);
+            item.error = Some(failed_item(state, route, index, request_id, started, error));
             item
         })
         .collect();
     Batch { results, summary }
+}
+
+pub(crate) fn failed_item(
+    state: &AppState,
+    route: &str,
+    index: usize,
+    request_id: Option<&str>,
+    started: Instant,
+    error: Problem,
+) -> Problem {
+    if error.status() == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
+        state.error_log().internal_error(
+            request_id.unwrap_or("-"),
+            route,
+            Some(index),
+            started,
+            error.cause().map(|cause| format!("{cause:#}")).as_deref(),
+        );
+    }
+    match request_id {
+        Some(id) => error.with_request_id(id),
+        None => error,
+    }
 }
 
 pub(crate) fn prepare<P, Q, A, K>(

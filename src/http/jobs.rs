@@ -1388,19 +1388,9 @@ fn count<A>(
     };
     status.summary.failed += 1;
     drop(status);
-    if error.status() == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
-        state.error_log().internal_error(
-            request_id.unwrap_or("-"),
-            "/jobs",
-            Some(index),
-            started,
-            error.cause().map(|cause| format!("{cause:#}")).as_deref(),
-        );
-    }
-    item.error = Some(match request_id {
-        Some(id) => error.with_request_id(id),
-        None => error,
-    });
+    item.error = Some(batch::failed_item(
+        state, "/jobs", index, request_id, started, error,
+    ));
 }
 
 #[derive(Serialize)]
