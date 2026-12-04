@@ -127,6 +127,17 @@ pub struct Evidence {
     pub context_record_ids: Vec<RecordId>,
 }
 
+impl GeocodeResponse {
+    fn listed(lon: f64, lat: f64, mut result: GeocodeResult) -> Self {
+        result.evidence.context_record_ids.clear();
+        Self {
+            lon,
+            lat,
+            result: Some(result),
+        }
+    }
+}
+
 impl PackReverseGeocoder {
     pub fn open(pack_path: impl AsRef<Path>) -> Result<Self> {
         Self::from_pack(Arc::new(pack::Reader::open(pack_path)?))
@@ -266,26 +277,15 @@ impl PackReverseGeocoder {
                 return Ok(self
                     .reverse(options)?
                     .result
-                    .map_or_else(Vec::new, |result| {
-                        vec![GeocodeResponse {
-                            lon,
-                            lat,
-                            result: Some(result),
-                        }]
-                    }));
+                    .map(|result| GeocodeResponse::listed(lon, lat, result))
+                    .into_iter()
+                    .collect());
             }
         };
         Ok(found
             .into_iter()
             .flatten()
-            .map(|mut result| {
-                result.evidence.context_record_ids.clear();
-                GeocodeResponse {
-                    lon,
-                    lat,
-                    result: Some(result),
-                }
-            })
+            .map(|result| GeocodeResponse::listed(lon, lat, result))
             .collect())
     }
 
@@ -303,16 +303,7 @@ impl PackReverseGeocoder {
                 self.address_at(options, point, &mut Context::default(), &mut Vec::new())
                     .transpose()
             })
-            .map(|found| {
-                found.map(|mut result| {
-                    result.evidence.context_record_ids.clear();
-                    GeocodeResponse {
-                        lon,
-                        lat,
-                        result: Some(result),
-                    }
-                })
-            })
+            .map(|found| found.map(|result| GeocodeResponse::listed(lon, lat, result)))
             .collect()
     }
 
