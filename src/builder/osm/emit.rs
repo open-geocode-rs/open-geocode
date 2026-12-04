@@ -186,8 +186,8 @@ pub(crate) fn emit_feature(
             }
         }
         WayKind::Poi => {
-            let center = nodes.as_deref().and_then(|nodes| centroid(&points(nodes)));
-            match (center, nodes.as_deref()) {
+            let way_points = nodes.as_deref().map(points).unwrap_or_default();
+            match (centroid(&way_points), nodes.as_deref()) {
                 (Some((lat, lon)), Some(nodes)) => emit_poi(
                     &PoiCandidate {
                         object_type: ObjectType::Way,
@@ -196,7 +196,7 @@ pub(crate) fn emit_feature(
                         lon,
                         location_precision: LocationPrecision::Centroid,
                         tags: feature.tags,
-                        outline: closed_way_polygon(&points(nodes))
+                        outline: closed_way_polygon(&way_points)
                             .map(|polygon| outline(&MultiPolygon::new(vec![polygon]))),
                         nodes: nodes.iter().map(|node| node.id).collect(),
                         entrances: entrances(nodes),
