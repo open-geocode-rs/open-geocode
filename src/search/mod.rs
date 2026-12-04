@@ -12771,15 +12771,7 @@ mod tests {
 
     fn write_tiger_street(writer: &mut Writer) -> RecordId {
         let at = [-71.4, 41.8];
-        let region = place(
-            writer,
-            PlaceLayer::Region,
-            "Rhode Island",
-            ObjectType::Relation,
-            802,
-            at,
-            None,
-        );
+        let region = boundary(writer, PlaceLayer::Region, "Rhode Island", 802, at, None);
         writer.set_subdivision_codes([(region, "US-RI".to_string())].into_iter().collect());
         let locality = place(
             writer,
@@ -13137,38 +13129,20 @@ mod tests {
 
     static STATED: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-stated", |writer| {
-            let kochi = place(
-                writer,
-                PlaceLayer::Region,
-                "高知県",
-                ObjectType::Relation,
-                1,
-                [133.3, 33.6],
-                None,
-            );
-            let sakawa = place(
+            let kochi = boundary(writer, PlaceLayer::Region, "高知県", 1, [133.3, 33.6], None);
+            let sakawa = boundary(
                 writer,
                 PlaceLayer::Locality,
                 "佐川町",
-                ObjectType::Relation,
                 2,
                 [133.29, 33.5],
                 chain(&[(PlaceLayer::Region, kochi)]),
             );
-            let ibaraki = place(
-                writer,
-                PlaceLayer::Region,
-                "茨城県",
-                ObjectType::Relation,
-                3,
-                [140.3, 36.3],
-                None,
-            );
-            let chikusei = place(
+            let ibaraki = boundary(writer, PlaceLayer::Region, "茨城県", 3, [140.3, 36.3], None);
+            let chikusei = boundary(
                 writer,
                 PlaceLayer::Locality,
                 "筑西市",
-                ObjectType::Relation,
                 4,
                 [139.98, 36.3],
                 chain(&[(PlaceLayer::Region, ibaraki)]),
@@ -16300,15 +16274,7 @@ mod tests {
         use crate::record::PlaceLayer;
 
         let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
-            place(
-                writer,
-                layer,
-                name,
-                ObjectType::Relation,
-                object_id,
-                [175.28, -37.78],
-                None,
-            )
+            boundary(writer, layer, name, object_id, [175.28, -37.78], None)
         };
         let hamilton = area(PlaceLayer::Locality, "Hamilton", 7001);
         let dickson = area(PlaceLayer::SubLocality, "Dickson", 7002);
@@ -16442,20 +16408,31 @@ mod tests {
             .expect("place")
     }
 
+    fn boundary(
+        writer: &mut Writer,
+        layer: crate::record::PlaceLayer,
+        name: &str,
+        object_id: i64,
+        at: [f64; 2],
+        context: Option<crate::pack::RecordContext>,
+    ) -> RecordId {
+        place(
+            writer,
+            layer,
+            name,
+            ObjectType::Relation,
+            object_id,
+            at,
+            context,
+        )
+    }
+
     fn countries<const N: usize>(
         writer: &mut Writer,
         countries: [(&str, &str, i64, [f64; 2]); N],
     ) -> [RecordId; N] {
         let ids = countries.map(|(_, name, object_id, at)| {
-            place(
-                writer,
-                PlaceLayer::Country,
-                name,
-                ObjectType::Relation,
-                object_id,
-                at,
-                None,
-            )
+            boundary(writer, PlaceLayer::Country, name, object_id, at, None)
         });
         writer.set_country_codes(
             ids.iter()
@@ -16558,57 +16535,44 @@ mod tests {
                 ("CA", "Canada", 8002, at),
             ],
         );
-        let carolina = place(
+        let carolina = boundary(
             writer,
             Region,
             "North Carolina",
-            ObjectType::Relation,
             8003,
             at,
             chain(&[(Country, us)]),
         );
-        let texas = place(
-            writer,
-            Region,
-            "Texas",
-            ObjectType::Relation,
-            8004,
-            at,
-            chain(&[(Country, us)]),
-        );
-        let ontario = place(
+        let texas = boundary(writer, Region, "Texas", 8004, at, chain(&[(Country, us)]));
+        let ontario = boundary(
             writer,
             Region,
             "Ontario",
-            ObjectType::Relation,
             8005,
             at,
             chain(&[(Country, canada)]),
         );
         let in_region = |country, region| chain(&[(Country, country), (Region, region)]);
-        let highlands_nc = place(
+        let highlands_nc = boundary(
             writer,
             Locality,
             "Highlands",
-            ObjectType::Relation,
             8006,
             at,
             in_region(us, carolina),
         );
-        let highlands_tx = place(
+        let highlands_tx = boundary(
             writer,
             Locality,
             "Highlands",
-            ObjectType::Relation,
             8007,
             at,
             in_region(us, texas),
         );
-        let addington = place(
+        let addington = boundary(
             writer,
             Locality,
             "Addington Highlands",
-            ObjectType::Relation,
             8008,
             at,
             in_region(canada, ontario),
@@ -16664,29 +16628,26 @@ mod tests {
                 ("CA", "Canada", 8102, there),
             ],
         );
-        let california = place(
+        let california = boundary(
             writer,
             Region,
             "California",
-            ObjectType::Relation,
             8103,
             here,
             chain(&[(Country, us)]),
         );
-        let alberta = place(
+        let alberta = boundary(
             writer,
             Region,
             "Alberta",
-            ObjectType::Relation,
             8104,
             there,
             chain(&[(Country, canada)]),
         );
-        let mountain_view_us = place(
+        let mountain_view_us = boundary(
             writer,
             Locality,
             "Mountain View",
-            ObjectType::Relation,
             8105,
             here,
             chain(&[(Country, us), (Region, california)]),
@@ -16927,33 +16888,9 @@ mod tests {
         use crate::record::PlaceLayer::{District, Locality, Neighbourhood};
 
         let kingstowne_at = [-80.5, 37.2];
-        let kingstowne = place(
-            writer,
-            Locality,
-            "Kingstowne",
-            ObjectType::Relation,
-            9001,
-            kingstowne_at,
-            None,
-        );
-        let peoria = place(
-            writer,
-            Locality,
-            "Peoria",
-            ObjectType::Relation,
-            9002,
-            [-89.6, 39.8],
-            None,
-        );
-        let sefton = place(
-            writer,
-            District,
-            "Sefton",
-            ObjectType::Relation,
-            9003,
-            [-3.0, 53.46],
-            None,
-        );
+        let kingstowne = boundary(writer, Locality, "Kingstowne", 9001, kingstowne_at, None);
+        let peoria = boundary(writer, Locality, "Peoria", 9002, [-89.6, 39.8], None);
+        let sefton = boundary(writer, District, "Sefton", 9003, [-3.0, 53.46], None);
         place(
             writer,
             Neighbourhood,
@@ -17052,47 +16989,14 @@ mod tests {
         use crate::record::PlaceLayer::{Locality, Neighbourhood};
 
         let at = [10.6, 47.03];
-        let serfaus = place(
-            writer,
-            Locality,
-            "Serfaus",
-            ObjectType::Relation,
-            10001,
-            at,
-            None,
-        );
-        let fiss = place(
-            writer,
-            Locality,
-            "Fiss",
-            ObjectType::Relation,
-            10002,
-            at,
-            None,
-        );
-        let ladis = place(
-            writer,
-            Locality,
-            "Ladis",
-            ObjectType::Relation,
-            10003,
-            at,
-            None,
-        );
-        let dunedin = place(
-            writer,
-            Locality,
-            "Dunedin",
-            ObjectType::Relation,
-            10004,
-            at,
-            None,
-        );
-        let mount_eden = place(
+        let serfaus = boundary(writer, Locality, "Serfaus", 10001, at, None);
+        let fiss = boundary(writer, Locality, "Fiss", 10002, at, None);
+        let ladis = boundary(writer, Locality, "Ladis", 10003, at, None);
+        let dunedin = boundary(writer, Locality, "Dunedin", 10004, at, None);
+        let mount_eden = boundary(
             writer,
             Neighbourhood,
             "Mount Eden",
-            ObjectType::Relation,
             10005,
             at,
             chain(&[(Locality, dunedin)]),
@@ -17324,20 +17228,11 @@ mod tests {
         .enumerate()
         {
             let object_id = 11000 + object_id as i64 * 2;
-            let region = place(
-                writer,
-                Region,
-                region,
-                ObjectType::Relation,
-                object_id + 1,
-                at,
-                None,
-            );
-            let town = place(
+            let region = boundary(writer, Region, region, object_id + 1, at, None);
+            let town = boundary(
                 writer,
                 Locality,
                 town,
-                ObjectType::Relation,
                 object_id + 2,
                 at,
                 chain(&[(Region, region)]),
@@ -17652,20 +17547,11 @@ mod tests {
         use crate::record::PlaceLayer::Locality;
 
         let town_at = [-77.15, 38.78];
-        let town = place(
-            writer,
-            Locality,
-            "Franconia",
-            ObjectType::Relation,
-            12001,
-            town_at,
-            None,
-        );
-        let west = place(
+        let town = boundary(writer, Locality, "Franconia", 12001, town_at, None);
+        let west = boundary(
             writer,
             Locality,
             "West Franconia",
-            ObjectType::Relation,
             12002,
             [-78.0, 39.5],
             None,
