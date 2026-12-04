@@ -5,6 +5,7 @@ use crate::{
     api::{Address, Context, ContextArea},
     labels,
     record::Layer,
+    util::text::collapse_whitespace,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +130,7 @@ fn parts<'a>(
 
 fn separator(gap: &[&str], skipped: bool) -> String {
     let squeeze = |text: &str| {
-        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let words = collapse_whitespace(text).unwrap_or_default();
         let lead = if text.starts_with(char::is_whitespace) {
             " "
         } else {
