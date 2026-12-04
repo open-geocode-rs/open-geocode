@@ -8213,6 +8213,11 @@ impl TextSearcher {
                 focus,
             }),
         )?;
+        let mut grouped = HashMap::with_capacity(docs.len());
+        for (_, doc) in &docs {
+            let (first, count) = self.document_records(&searcher, *doc)?;
+            grouped.insert(first, count);
+        }
         let top_docs = docs
             .into_iter()
             .map(|((_, _, text_score), doc)| (RankKey::text(text_score), doc))
@@ -8241,12 +8246,14 @@ impl TextSearcher {
                 std::cmp::Reverse(own),
                 std::cmp::Reverse(fame),
             );
+            let grouped = grouped.get(&hit.record_id).copied().unwrap_or(1);
             found.push((
                 order,
                 hit,
                 ByName {
                     exact,
                     known: known.is_some(),
+                    grouped,
                 },
             ));
         }
@@ -9916,6 +9923,7 @@ struct Variants {
 struct ByName {
     exact: bool,
     known: bool,
+    grouped: u64,
 }
 
 fn named_part(layer: &str) -> Option<Label> {
