@@ -1707,8 +1707,10 @@ impl<'a> Renderer<'a> {
                     }
                     _ => {
                         fields.locality = name;
-                        fields.island = Self::island(&context, random);
-                        fields.district = Self::district(&context, random);
+                        fields.island =
+                            words_by_chance(context.island.as_deref(), ISLAND_SHARE, random);
+                        fields.district =
+                            words_by_chance(context.district.as_deref(), DISTRICT_SHARE, random);
                         fields.region = context.region.as_deref().and_then(words);
                     }
                 }
@@ -1738,8 +1740,8 @@ impl<'a> Renderer<'a> {
         if fields.suburb.is_none() && random.chance(0.3) {
             fields.suburb = context.suburb.as_deref().and_then(words);
         }
-        fields.island = Self::island(&context, random);
-        fields.district = Self::district(&context, random);
+        fields.island = words_by_chance(context.island.as_deref(), ISLAND_SHARE, random);
+        fields.district = words_by_chance(context.district.as_deref(), DISTRICT_SHARE, random);
         if let Some(chain) = stated
             .filter(|_| random.chance(CHAIN_SHARE))
             .and_then(|address| chained_areas(address, random))
@@ -2071,14 +2073,6 @@ impl<'a> Renderer<'a> {
         })
     }
 
-    fn district(context: &Areas, random: &mut SplitMix64) -> Option<Tokens> {
-        context
-            .district
-            .as_deref()
-            .filter(|_| random.chance(DISTRICT_SHARE))
-            .and_then(words)
-    }
-
     fn names_a_locality(&self, name: Option<&Tokens>) -> bool {
         let Some(name) = name else {
             return false;
@@ -2092,14 +2086,6 @@ impl<'a> Renderer<'a> {
             .is_some_and(|entry| entry.levels & level::LOCALITY != 0);
         self.localities.borrow_mut().insert(name, known);
         known
-    }
-
-    fn island(context: &Areas, random: &mut SplitMix64) -> Option<Tokens> {
-        context
-            .island
-            .as_deref()
-            .filter(|_| random.chance(ISLAND_SHARE))
-            .and_then(words)
     }
 
     fn add_near(groups: &mut Vec<Group>, phrase: Tokens) {
@@ -2530,6 +2516,10 @@ fn in_numerals(word: &str) -> String {
                 .unwrap_or(character)
         })
         .collect()
+}
+
+fn words_by_chance(value: Option<&str>, share: f64, random: &mut SplitMix64) -> Option<Tokens> {
+    value.filter(|_| random.chance(share)).and_then(words)
 }
 
 fn words(value: &str) -> Option<Tokens> {
