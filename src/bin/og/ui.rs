@@ -51,6 +51,18 @@ fn bold(text: impl Into<Cow<'static, str>>) -> Span<'static> {
     Span::styled(text, Style::new().add_modifier(Modifier::BOLD))
 }
 
+fn marker(selected: bool) -> Span<'static> {
+    if selected {
+        span(" ❯ ", ACCENT)
+    } else {
+        plain("   ")
+    }
+}
+
+fn emphasis(text: impl Into<Cow<'static, str>>, selected: bool) -> Span<'static> {
+    if selected { bold(text) } else { plain(text) }
+}
+
 fn strong(text: impl Into<Cow<'static, str>>, color: Color) -> Span<'static> {
     Span::styled(text, Style::new().fg(color).add_modifier(Modifier::BOLD))
 }
@@ -195,8 +207,8 @@ pub(crate) fn choices(app: &App) -> Vec<Line<'static>> {
         .collect()
 }
 
-pub(crate) fn content_width(terminal: u16) -> usize {
-    terminal.saturating_sub(2).min(96) as usize
+pub(crate) fn content_width(terminal: u16) -> u16 {
+    terminal.saturating_sub(2).min(96)
 }
 
 pub(crate) fn build_header(app: &App) -> Vec<Line<'static>> {
@@ -261,7 +273,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let full = frame.area();
     let area = Rect {
         x: full.x + 1,
-        width: full.width.saturating_sub(2).min(96),
+        width: content_width(full.width),
         height: full.height.saturating_sub(2),
         ..full
     };
@@ -297,7 +309,7 @@ fn footer(frame: &mut Frame, app: &App, hints: &[(&str, &str)]) {
     let hints = Rect {
         x: full.x + 1,
         y: full.y + full.height.saturating_sub(1),
-        width: full.width.saturating_sub(2).min(96),
+        width: content_width(full.width),
         height: 1.min(full.height),
     };
     let rule = Rect {
@@ -360,17 +372,9 @@ fn home(frame: &mut Frame, area: Rect, app: &App) {
     }
     list.push(Line::raw(""));
     list.push(Line::from(vec![
-        if on_build {
-            span(" ❯ ", ACCENT)
-        } else {
-            plain("   ")
-        },
+        marker(on_build),
         span("+ ", ACCENT),
-        if on_build {
-            bold("Build a Pack")
-        } else {
-            plain("Build a Pack")
-        },
+        emphasis("Build a Pack", on_build),
     ]));
     frame.render_widget(Paragraph::new(list), left);
 
@@ -416,17 +420,9 @@ fn pack_row(
     now: i64,
 ) -> Line<'static> {
     let shown = cut(&pack.name, name_width);
-    let name = if selected {
-        bold(pad(&shown, name_width))
-    } else {
-        plain(pad(&shown, name_width))
-    };
+    let name = emphasis(pad(&shown, name_width), selected);
     Line::from(vec![
-        if selected {
-            span(" ❯ ", ACCENT)
-        } else {
-            plain("   ")
-        },
+        marker(selected),
         name,
         span(format!("{:>8}", format::bytes(pack.bytes)), DIM),
         span(format!("  {:>7}", format::ago(pack.built_at, now)), DIM),
@@ -1602,17 +1598,9 @@ fn batch_table(app: &App, area: Rect) -> Vec<Line<'static>> {
         let selected = index == app.hit_cursor;
         let address = pad(&cut(&row.input, address_width), address_width);
         let mut spans = vec![
-            if selected {
-                span(" ❯ ", ACCENT)
-            } else {
-                plain("   ")
-            },
+            marker(selected),
             span(format!("{:>3}  ", index + 1), DIM),
-            if selected {
-                bold(address)
-            } else {
-                plain(address)
-            },
+            emphasis(address, selected),
             plain("  "),
         ];
         match row.hit() {
@@ -1641,19 +1629,11 @@ fn measure(measure: Measure) -> String {
 
 fn hit_row(hit: &Hit, selected: bool) -> Line<'static> {
     Line::from(vec![
-        if selected {
-            span(" ❯ ", ACCENT)
-        } else {
-            plain("   ")
-        },
+        marker(selected),
         span(measure(hit.measure), DIM),
         plain("  "),
         span(pad(&hit.layer, 13), layer_color(&hit.layer)),
-        if selected {
-            bold(hit.label.clone())
-        } else {
-            plain(hit.label.clone())
-        },
+        emphasis(hit.label.clone(), selected),
     ])
 }
 
