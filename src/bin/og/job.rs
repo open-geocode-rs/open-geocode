@@ -103,6 +103,11 @@ pub(crate) struct BuildInput {
 pub(crate) struct BuildRequest {
     pub inputs: Vec<BuildInput>,
     pub pack: PathBuf,
+    pub options: BuildOptions,
+}
+
+#[derive(Default)]
+pub(crate) struct BuildOptions {
     pub memory_budget_bytes: Option<usize>,
     pub scratch_budget_bytes: Option<u64>,
     pub force: bool,
@@ -413,7 +418,7 @@ fn run(
     use open_geocode::builder::addresses::{
         AddressSource, AddressSources, japan_chiban::JapanChiban,
     };
-    if request.overture {
+    if request.options.overture {
         open_geocode::builder::check_overture_duckdb()?;
     }
     let mut offset = 0;
@@ -472,7 +477,7 @@ fn run(
     }
 
     let mut overture_boundaries = Vec::new();
-    if request.overture {
+    if request.options.overture {
         for input in &request.inputs {
             let Some(id) = &input.region.osm.id else {
                 overture_boundaries.push(None);
@@ -490,12 +495,13 @@ fn run(
         }
     }
 
-    let openaddresses = if request.openaddresses {
+    let openaddresses = if request.options.openaddresses {
         Some(Arc::new(OpenAddresses::from_env(home.openaddresses_dir())?) as Arc<dyn AddressSource>)
     } else {
         None
     };
     let chiban = request
+        .options
         .japan_chiban
         .then(|| Arc::new(JapanChiban::new(&request.pack)) as Arc<dyn AddressSource>);
     let addresses = match (openaddresses, chiban) {
@@ -511,10 +517,10 @@ fn run(
             .map(|input| input.extract.clone())
             .collect(),
         pack: request.pack.clone(),
-        memory_budget_bytes: request.memory_budget_bytes,
-        scratch_budget_bytes: request.scratch_budget_bytes,
-        force: request.force,
-        leftover: request.leftover,
+        memory_budget_bytes: request.options.memory_budget_bytes,
+        scratch_budget_bytes: request.options.scratch_budget_bytes,
+        force: request.options.force,
+        leftover: request.options.leftover,
         input_sources: request
             .inputs
             .iter()
@@ -526,7 +532,7 @@ fn run(
         }),
         cancel: Arc::clone(cancel),
         addresses,
-        imported_rows: if request.openaddresses {
+        imported_rows: if request.options.openaddresses {
             request
                 .inputs
                 .iter()
@@ -536,11 +542,11 @@ fn run(
         } else {
             0
         },
-        overture: request.overture,
-        overture_verified: request.overture_verified.clone(),
+        overture: request.options.overture,
+        overture_verified: request.options.overture_verified.clone(),
         overture_boundaries,
         overture_cache: Some(home.overture_cache_dir()),
-        tiger: request.tiger,
+        tiger: request.options.tiger,
         ..BuildOsmOptions::default()
     };
     let plan = plan_osm_build(&options)?;
@@ -569,8 +575,8 @@ fn run(
             threads: report.resources.threads,
             finished_at,
             pack_format: open_geocode::pack::PACK_SCHEMA_VERSION,
-            openaddresses: request.openaddresses,
-            overture: request.overture,
+            openaddresses: request.options.openaddresses,
+            overture: request.options.overture,
         })?;
     }
     Ok(Built {

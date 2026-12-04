@@ -22,7 +22,7 @@ use crate::{
     engine::{self, Answer, Engine},
     format,
     home::{self, BuildRecord, Estimate, Home, PackInfo},
-    job::{self, BuildInput, BuildJob, BuildRequest, Built},
+    job::{self, BuildInput, BuildJob, BuildOptions, BuildRequest, Built},
     net,
     regions::{self, Region},
     ui,
@@ -984,15 +984,12 @@ impl App {
             BuildRequest {
                 inputs,
                 pack,
-                memory_budget_bytes: None,
-                scratch_budget_bytes: None,
-                force: self.force,
-                leftover: Leftover::Resume,
-                openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
-                overture: false,
-                overture_verified: None,
-                tiger: false,
-                japan_chiban: false,
+                options: BuildOptions {
+                    force: self.force,
+                    leftover: Leftover::Resume,
+                    openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
+                    ..BuildOptions::default()
+                },
             },
             Arc::clone(&self.home),
         ));
