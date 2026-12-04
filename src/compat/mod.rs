@@ -28,6 +28,18 @@ use crate::{
     runtime::{self, AppState},
 };
 
+pub(crate) fn utc_date_time(seconds: u64) -> String {
+    let (year, month, day) =
+        civil_date_from_unix_days(i64::try_from(seconds / 86_400).unwrap_or(i64::MAX));
+    let of_day = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        of_day / 3600,
+        of_day / 60 % 60,
+        of_day % 60
+    )
+}
+
 fn civil_date_from_unix_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);

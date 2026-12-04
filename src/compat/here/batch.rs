@@ -313,15 +313,7 @@ fn unix_now() -> u64 {
 }
 
 pub(super) fn date_time(seconds: u64) -> String {
-    let days = seconds / 86_400;
-    let rest = seconds % 86_400;
-    let (year, month, day) = super::super::civil_date_from_unix_days(days as i64);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest / 60 % 60,
-        rest % 60
-    )
+    format!("{}Z", crate::compat::utc_date_time(seconds))
 }
 
 pub(super) fn store_dir(state: &AppState) -> PathBuf {

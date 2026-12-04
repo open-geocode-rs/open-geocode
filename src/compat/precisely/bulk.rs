@@ -773,17 +773,8 @@ pub(super) async fn list_jobs(
 }
 
 pub(super) fn iso8601(millis: u64) -> String {
-    let seconds = millis / 1000;
-    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
-    let of_day = seconds % 86_400;
-    let (year, month, day) = super::super::civil_date_from_unix_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        of_day / 3600,
-        of_day / 60 % 60,
-        of_day % 60,
-        millis % 1000
-    )
+    let date_time = crate::compat::utc_date_time(millis / 1000);
+    format!("{date_time}.{:03}Z", millis % 1000)
 }
 
 #[derive(Debug, Deserialize)]
