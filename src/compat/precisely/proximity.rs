@@ -7,8 +7,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BODY_NOT_VALID, Failure, INVALID_REQUEST, MAX_RESULTS_MESSAGE, country_code, found_status,
-    given, invalid_request, read_json,
+    BODY_NOT_VALID, DistanceUnit, Failure, INVALID_REQUEST, MAX_RESULTS_MESSAGE, country_code,
+    found_status, given, invalid_request, read_json,
     result::{self, Feature, Product},
 };
 use crate::compat::{Args, VendorError};
@@ -72,13 +72,14 @@ struct Point {
 }
 
 fn metres_per(unit: &str) -> Option<f64> {
-    Some(match unit.to_ascii_uppercase().as_str() {
-        "METER" => 1.0,
-        "KILOMETER" => 1000.0,
-        "FOOT" => 0.3048,
-        "MILE" => 1609.344,
+    let unit = match unit.to_ascii_uppercase().as_str() {
+        "METER" => DistanceUnit::Meter,
+        "KILOMETER" => DistanceUnit::Kilometer,
+        "FOOT" => DistanceUnit::Foot,
+        "MILE" => DistanceUnit::Mile,
         _ => return None,
-    })
+    };
+    Some(unit.metres())
 }
 
 const DATASETS: [&str; 2] = ["osm", "openaddresses"];

@@ -509,9 +509,10 @@ impl Feature {
                 .and_then(|country| country.iso_alpha2_code.as_deref())
                 == Some("US")
             {
-                candidate
-                    .custom_fields
-                    .insert("NEAREST_DIST", (distance_m / 0.3048).to_string());
+                candidate.custom_fields.insert(
+                    "NEAREST_DIST",
+                    (distance_m / super::DistanceUnit::Foot.metres()).to_string(),
+                );
             }
         }
         candidate
