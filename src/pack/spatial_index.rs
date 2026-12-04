@@ -65,6 +65,19 @@ pub struct Commit {
     pub context_point_count: u64,
 }
 
+fn bbox_bytes(bbox: BoundingBox) -> [u8; BOX_BYTES] {
+    let mut bytes = [0; BOX_BYTES];
+    for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(bbox) {
+        *chunk = value.to_le_bytes();
+    }
+    bytes
+}
+
+fn bbox_of(bytes: &[u8; BOX_BYTES]) -> BoundingBox {
+    let (values, _) = bytes.as_chunks::<4>();
+    std::array::from_fn(|at| i32::from_le_bytes(values[at]))
+}
+
 fn overlaps(left: BoundingBox, right: BoundingBox) -> bool {
     left[0] <= right[2] && right[0] <= left[2] && left[1] <= right[3] && right[1] <= left[3]
 }
@@ -128,9 +141,7 @@ impl TreeWriter {
                 &format!("spatial-{}-parents.bin", self.name),
             )?);
             for bbox in &self.parents {
-                for value in bbox {
-                    file.write_all(&value.to_le_bytes())?;
-                }
+                file.write_all(&bbox_bytes(*bbox))?;
             }
             self.saved = Some(
                 file.into_inner()
@@ -168,11 +179,7 @@ impl TreeWriter {
             .as_chunks::<BOX_BYTES>()
             .0
             .iter()
-            .map(|bbox| {
-                std::array::from_fn(|at| {
-                    i32::from_le_bytes(bbox[at * 4..at * 4 + 4].try_into().expect("4 bytes"))
-                })
-            })
+            .map(bbox_of)
             .collect();
         Ok(Self {
             name: name.to_string(),
@@ -186,9 +193,7 @@ impl TreeWriter {
     }
 
     fn push(&mut self, bbox: BoundingBox, id: u64) -> Result<()> {
-        for value in bbox {
-            self.leaves.write_all(&value.to_le_bytes())?;
-        }
+        self.leaves.write_all(&bbox_bytes(bbox))?;
         if let Some(ids) = &mut self.ids {
             ids.write_all(&id.to_le_bytes())?;
         }
@@ -242,9 +247,7 @@ impl TreeWriter {
         pack.write_all(&[u8::from(self.ids.is_some()), offset_width])?;
         for level in &levels {
             for bbox in level {
-                for value in bbox {
-                    pack.write_all(&value.to_le_bytes())?;
-                }
+                pack.write_all(&bbox_bytes(*bbox))?;
             }
         }
         for offset in offsets {
@@ -285,8 +288,7 @@ impl TreeWriter {
             while node.len() < NODE_SIZE && item < self.count {
                 let mut bytes = [0; BOX_BYTES];
                 leaves.read_exact(&mut bytes)?;
-                let (values, _) = bytes.as_chunks::<4>();
-                let bbox = std::array::from_fn(|at| i32::from_le_bytes(values[at]));
+                let bbox = bbox_of(&bytes);
                 let id = match &mut ids {
                     Some(ids) => {
                         let mut id = [0; 8];
@@ -599,13 +601,12 @@ impl Tree {
             .and_then(|offset| offset.checked_add(HEADER_BYTES))
             .filter(|at| at + BOX_BYTES <= self.directory_start)
             .ok_or_else(|| self.inconsistent())?;
-        let mut bbox = [0; 4];
-        for (index, value) in bbox.iter_mut().enumerate() {
-            let bytes =
-                read_u32_le(&self.bytes, at + index * 4).ok_or_else(|| self.inconsistent())?;
-            *value = i32::from_le_bytes(bytes.to_le_bytes());
-        }
-        Ok(bbox)
+        let bytes = self
+            .bytes
+            .get(at..)
+            .and_then(|bytes| bytes.first_chunk())
+            .ok_or_else(|| self.inconsistent())?;
+        Ok(bbox_of(bytes))
     }
 
     fn leaves(&self, node: usize) -> Result<LeafNode> {
