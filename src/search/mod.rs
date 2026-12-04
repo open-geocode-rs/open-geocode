@@ -7859,11 +7859,7 @@ impl TextSearcher {
             let named = |name: &String| search_key(name).as_deref() == Some(key);
             let exact = names.iter().any(named);
             let own = names.first().is_some_and(named);
-            let band = focus
-                .zip(hit.record.point)
-                .map_or(0, |([lon, lat], point)| {
-                    focus_band(haversine_m(lon, lat, point.lon, point.lat))
-                });
+            let band = focus_band_of(focus, hit.record.point);
             let known = records.prominence(hit.record_id)?;
             let fame = known.unwrap_or_default();
             let order = (
@@ -9017,6 +9013,12 @@ fn focus_band(distance_m: f64) -> u8 {
         .unwrap_or(FOCUS_BANDS_M.len()) as u8
 }
 
+fn focus_band_of(focus: Option<[f64; 2]>, point: Option<Point>) -> u8 {
+    focus.zip(point).map_or(0, |([lon, lat], point)| {
+        focus_band(haversine_m(lon, lat, point.lon, point.lat))
+    })
+}
+
 struct SegmentFocus {
     focus: [f64; 2],
     extent: ExtentColumns,
@@ -9325,12 +9327,7 @@ impl TieBreak {
             Some(ObjectType::Row) => 3,
             None => 4,
         };
-        let focus_band = ranking
-            .focus
-            .zip(record.point)
-            .map_or(0, |([lon, lat], point)| {
-                focus_band(haversine_m(lon, lat, point.lon, point.lat))
-            });
+        let focus_band = focus_band_of(ranking.focus, record.point);
         let street = if ranking.numbered {
             street_or_place(record)
         } else {
