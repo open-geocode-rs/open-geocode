@@ -7961,6 +7961,7 @@ impl TextSearcher {
             focus,
             limit.max(NAMED_PLACES_WINDOW),
             &[],
+            &[],
         )?;
         let mut hits = Vec::with_capacity(found.len());
         for (mut hit, by_name) in found {
@@ -8047,8 +8048,15 @@ impl TextSearcher {
                 bbox: filters.bbox.or_else(|| nearby.map(bias_bounds)),
                 ..filters
             };
-            let mut candidates =
-                self.by_name(&key, name, &filters, options.focus, limit.max(32), &words)?;
+            let mut candidates = self.by_name(
+                &key,
+                name,
+                &filters,
+                options.focus,
+                limit.max(32),
+                &words,
+                &[],
+            )?;
             if candidates.is_empty() && nearby.is_some() {
                 candidates = self.by_name(
                     &key,
@@ -8056,6 +8064,7 @@ impl TextSearcher {
                     &qualified_filters,
                     options.focus,
                     limit.max(32),
+                    &[],
                     &[],
                 )?;
             }
@@ -8140,6 +8149,10 @@ impl TextSearcher {
         Ok(false)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn by_name(
         &self,
         key: &str,
@@ -8148,6 +8161,7 @@ impl TextSearcher {
         focus: Option<[f64; 2]>,
         window: usize,
         context: &[String],
+        except: &[Layer],
     ) -> Result<Vec<(TextSearchHit, ByName)>> {
         let words = key.split_whitespace().collect::<Vec<_>>();
         if words.is_empty() {
@@ -8167,6 +8181,9 @@ impl TextSearcher {
             .collect::<Vec<_>>();
         if let Some(layer) = filters.layer {
             clauses.push((Occur::Must, self.layer_query(layer)));
+        }
+        for layer in except {
+            clauses.push((Occur::MustNot, self.layer_query(layer.as_str())));
         }
         for word in context {
             let either = [self.fields.context_text, self.fields.content_text].map(|field| {

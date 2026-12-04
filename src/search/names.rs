@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +35,18 @@ struct Part {
     areas: HashSet<RecordId>,
     named: Vec<RecordId>,
     postcode: Option<QueryPostcode>,
+    stating: Vec<StatingAddress>,
+}
+
+#[derive(Debug, Clone)]
+struct StatingAddress {
+    street: String,
+    point: [f64; 2],
+}
+
+struct PostcodeEvidence {
+    standing: Option<Standing>,
+    point: Option<[f64; 2]>,
 }
 
 impl Part {
@@ -48,8 +62,8 @@ impl Part {
 #[derive(Debug)]
 pub(super) struct NameOrder {
     parts: Vec<Part>,
-    numbered: HashSet<(String, RecordId)>,
     found: Vec<TextSearchHit>,
+    holding_found: HashSet<RecordId>,
     written: String,
 }
 
@@ -61,6 +75,17 @@ struct Keys {
     naming: Naming,
     placed_by: PlacedBy,
     alone: usize,
+}
+
+impl Keys {
+    const UNNAMED: Self = Self {
+        unnamed: true,
+        placing: Placing::Placed,
+        postcode: Standing::Own,
+        naming: Naming::None,
+        placed_by: PlacedBy::Whole,
+        alone: usize::MAX,
+    };
 }
 
 impl TextSearcher {
@@ -125,13 +150,13 @@ impl TextSearcher {
         let mut stated = Vec::new();
         for part in &parts {
             match (&part.postcode, part.label) {
-                (Some(postcode), _) => {
-                    if let Some(&point) =
-                        postcode.areas.first().and_then(|area| area.points.first())
-                    {
-                        stated.push((Some(point), Vec::new()));
-                    }
-                }
+                (Some(postcode), _) => stated.extend(
+                    postcode
+                        .areas
+                        .iter()
+                        .filter_map(|area| area.points.first())
+                        .map(|&point| (Some(point), Vec::new())),
+                ),
                 (None, Label::Locality) => stated.push((
                     focus,
                     part.key.split_whitespace().map(String::from).collect(),
@@ -163,29 +188,33 @@ impl TextSearcher {
             filters.countries,
             filters.bbox,
         );
-        let mut numbered = HashSet::new();
-        for postcode_part in parts.iter().filter(|part| part.postcode.is_some()) {
-            let within = postcode_part
+        let street_keys = parts
+            .iter()
+            .filter(|part| part.may_name_a_street())
+            .flat_map(|part| self.asked_keys(&part.key))
+            .collect::<BTreeSet<_>>();
+        for part in &mut parts {
+            let Some(postcode) = &part.postcode else {
+                continue;
+            };
+            let within = part
                 .key
                 .split_whitespace()
                 .map(String::from)
                 .collect::<Vec<_>>();
-            for part in parts.iter().filter(|part| part.may_name_a_street()) {
-                for (hit, _) in self.by_name(
-                    &part.key,
-                    &part.key,
-                    &addresses,
-                    focus,
-                    NAMED_WINDOW,
-                    &within,
-                )? {
-                    if self.postcode_standing_of(postcode_part, hit.record_id)?
-                        == Some(Standing::Own)
+            for asked in &street_keys {
+                for (hit, _) in
+                    self.by_name(asked, asked, &addresses, focus, NAMED_WINDOW, &within, &[])?
+                {
+                    if self.postcode_standing(&hit, postcode)? == Some(Standing::Own)
                         && let Some(street) =
                             hit.record.address.street.as_deref().and_then(search_key)
-                        && let Some(locality) = self.locality_of(hit.record_id)?
+                        && let Some(point) = hit.record.point
                     {
-                        numbered.insert((street, locality));
+                        part.stating.push(StatingAddress {
+                            street,
+                            point: [point.lon, point.lat],
+                        });
                     }
                 }
             }
@@ -193,9 +222,13 @@ impl TextSearcher {
         if !parts.iter().any(Part::names_anything) {
             return Ok(None);
         }
+        let mut holding_found = HashSet::new();
+        for hit in &found {
+            holding_found.extend(self.areas_holding(hit.record_id)?);
+        }
         Ok(Some(NameOrder {
             parts,
-            numbered,
+            holding_found,
             found,
             written: format!(" {} ", exact_key(query_text).unwrap_or_default()),
         }))
@@ -288,7 +321,7 @@ impl TextSearcher {
                     continue;
                 }
                 for &record in other {
-                    if self.postcode_holds(order, part, record)?
+                    if self.postcode_holds(part, record)?
                         || self
                             .areas_holding(record)?
                             .iter()
@@ -377,6 +410,7 @@ impl TextSearcher {
                 areas,
                 named,
                 postcode,
+                stating: Vec::new(),
             },
             hits,
         )))
@@ -391,12 +425,16 @@ impl TextSearcher {
         loosest: Naming,
     ) -> Result<Vec<TextSearchHit>> {
         let mut named = Vec::new();
-        let mut keys = vec![key.to_string()];
-        for kind in [Kind::Area, Kind::Street] {
-            keys.extend(type_free(key, kind, self.tagger.dictionaries()));
-        }
-        for asked in keys {
-            for (hit, _) in self.by_name(&asked, &asked, filters, focus, NAMED_WINDOW, within)? {
+        for asked in self.asked_keys(key) {
+            for (hit, _) in self.by_name(
+                &asked,
+                &asked,
+                filters,
+                focus,
+                NAMED_WINDOW,
+                within,
+                &[Layer::Address, Layer::Interpolation],
+            )? {
                 if self.naming(key, hit.record_id, &hit.record.layer)? <= loosest
                     && !named
                         .iter()
@@ -407,6 +445,14 @@ impl TextSearcher {
             }
         }
         Ok(named)
+    }
+
+    fn asked_keys(&self, key: &str) -> Vec<String> {
+        let mut keys = vec![key.to_string()];
+        for kind in [Kind::Area, Kind::Street] {
+            keys.extend(type_free(key, kind, self.tagger.dictionaries()));
+        }
+        keys
     }
 
     fn naming(&self, key: &str, record: RecordId, layer: &str) -> Result<Naming> {
@@ -513,7 +559,7 @@ impl TextSearcher {
                 continue;
             }
             if part.postcode.is_some() {
-                match self.postcode_places(order, part, record)? {
+                match self.postcode_places(part, record)?.standing {
                     Some(standing) => postcode = postcode.max(Some(standing)),
                     None => placed_by = placed_by.max(PlacedBy::Unknown),
                 }
@@ -521,15 +567,9 @@ impl TextSearcher {
             }
             let own = coarseness(&self.pack.record_summary(record)?.layer);
             let mut could_hold = HashSet::new();
-            let mut best_named = None::<(Naming, std::cmp::Reverse<usize>)>;
             for &area in &part.areas {
                 let layer = self.pack.record_summary(area)?.layer;
                 if coarseness(&layer) < own {
-                    let named = (
-                        self.naming(&part.key, area, &layer)?,
-                        std::cmp::Reverse(coarseness(&layer)),
-                    );
-                    best_named = Some(best_named.map_or(named, |held| held.min(named)));
                     could_hold.insert(layer);
                 }
             }
@@ -541,17 +581,18 @@ impl TextSearcher {
                 placed_by = placed_by.max(PlacedBy::Unknown);
                 continue;
             }
-            let mut best = None::<(Naming, std::cmp::Reverse<usize>)>;
+            let mut best = None::<(Naming, std::cmp::Reverse<usize>, RecordId)>;
             for &area in holding.iter().filter(|area| part.areas.contains(area)) {
                 let layer = self.pack.record_summary(area)?.layer;
                 let named = (
                     self.naming(&part.key, area, &layer)?,
                     std::cmp::Reverse(coarseness(&layer)),
+                    area,
                 );
                 best = Some(best.map_or(named, |held| held.min(named)));
             }
-            if let Some((naming, held)) = best {
-                if best_named.is_some_and(|(named, finest)| named == naming && finest < held) {
+            if let Some((naming, _, held)) = best {
+                if self.finer_namesake_within(order, part, naming, held, own)? {
                     placing = placing.max(Placing::Coarser);
                 }
                 placed_by = placed_by.max(match naming {
@@ -570,27 +611,79 @@ impl TextSearcher {
         Ok((placing, postcode.unwrap_or(Standing::Taken), placed_by))
     }
 
-    fn postcode_places(
+    fn finer_namesake_within(
         &self,
         order: &NameOrder,
         part: &Part,
-        record: RecordId,
-    ) -> Result<Option<Standing>> {
-        let summary = self.pack.record_summary(record)?;
-        if summary.layer == Layer::Street.as_str()
-            && let Some(name) = search_key(&summary.name)
-            && let Some(locality) = self.locality_of(record)?
-            && order.numbered.contains(&(name, locality))
-        {
-            return Ok(Some(Standing::Own));
+        naming: Naming,
+        held: RecordId,
+        own: usize,
+    ) -> Result<bool> {
+        let held_coarseness = coarseness(&self.pack.record_summary(held)?.layer);
+        for &area in &part.areas {
+            let layer = self.pack.record_summary(area)?.layer;
+            if (held_coarseness + 1..own).contains(&coarseness(&layer))
+                && order.holding_found.contains(&area)
+                && self.naming(&part.key, area, &layer)? == naming
+                && self.areas_holding(area)?.contains(&held)
+            {
+                return Ok(true);
+            }
         }
-        self.postcode_standing_of(part, record)
+        Ok(false)
     }
 
-    fn locality_of(&self, record: RecordId) -> Result<Option<RecordId>> {
-        for area in self.areas_holding(record)? {
-            if self.pack.record_summary(area)?.layer == Layer::Locality.as_str() {
-                return Ok(Some(area));
+    fn postcode_places(&self, part: &Part, record: RecordId) -> Result<PostcodeEvidence> {
+        let summary = self.pack.record_summary(record)?;
+        if summary.layer == Layer::Street.as_str() {
+            let names = self
+                .pack
+                .records()
+                .names(record)?
+                .iter()
+                .filter_map(|name| search_key(name))
+                .collect::<HashSet<_>>();
+            let points = part
+                .stating
+                .iter()
+                .filter(|address| names.contains(&address.street))
+                .map(|address| address.point)
+                .collect::<Vec<_>>();
+            if !points.is_empty()
+                && let Some(projected) = self.spatial.project_on_line(record, &points)?
+                && let Some(point) = densest(
+                    &projected
+                        .into_iter()
+                        .zip(points)
+                        .filter(|((_, distance), _)| *distance <= NEIGHBOUR_STREET_RADIUS_M)
+                        .map(|(_, point)| point)
+                        .collect::<Vec<_>>(),
+                )
+            {
+                return Ok(PostcodeEvidence {
+                    standing: Some(Standing::Own),
+                    point: Some(point),
+                });
+            }
+        }
+        Ok(PostcodeEvidence {
+            standing: self.postcode_standing_of(part, record)?,
+            point: None,
+        })
+    }
+
+    fn stated_postcode_point(
+        &self,
+        order: &NameOrder,
+        sought: usize,
+        record: RecordId,
+    ) -> Result<Option<[f64; 2]>> {
+        for (at, part) in order.parts.iter().enumerate() {
+            if at != sought
+                && part.postcode.is_some()
+                && let Some(point) = self.postcode_places(part, record)?.point
+            {
+                return Ok(Some(point));
             }
         }
         Ok(None)
@@ -621,10 +714,10 @@ impl TextSearcher {
         self.postcode_standing(&hit, postcode)
     }
 
-    fn postcode_holds(&self, order: &NameOrder, part: &Part, record: RecordId) -> Result<bool> {
+    fn postcode_holds(&self, part: &Part, record: RecordId) -> Result<bool> {
         Ok(part.postcode.is_some()
             && !is_area(&self.pack.record_summary(record)?.layer)
-            && self.postcode_places(order, part, record)? != Some(Standing::Contradicts))
+            && self.postcode_places(part, record)?.standing != Some(Standing::Contradicts))
     }
 
     fn placing_by_longer(&self, part: &Part, holding: &[RecordId]) -> Result<bool> {
@@ -672,12 +765,13 @@ impl TextSearcher {
     fn keys(&self, order: &NameOrder, sought: usize, hit: &TextSearchHit) -> Result<Keys> {
         let part = &order.parts[sought];
         let naming = match self.naming(&part.key, hit.record_id, &hit.record.layer)? {
+            Naming::None => return Ok(Keys::UNNAMED),
             Naming::Whole if self.written_as(order, hit.record_id)? => Naming::AsWritten,
             naming => naming,
         };
         let (placing, postcode, placed_by) = self.placing(order, sought, hit.record_id)?;
         Ok(Keys {
-            unnamed: naming == Naming::None,
+            unnamed: false,
             placing,
             postcode,
             naming,
@@ -704,6 +798,9 @@ impl TextSearcher {
             let part = &order.parts[sought];
             if self.naming(&part.key, hit.record_id, &hit.record.layer)? < Naming::None {
                 hit.matched = self.judged_by_names(order, sought, hit)?;
+                if let Some(point) = self.stated_postcode_point(order, sought, hit.record_id)? {
+                    street_at(&mut hit.record, point);
+                }
             }
         }
         let first = match order.parts.len() {
@@ -725,17 +822,17 @@ impl TextSearcher {
         for (at, hit) in hits.drain(first..).enumerate() {
             keyed.push((self.keys(order, sought, &hit)?, at, hit));
         }
-        keyed.sort_by_key(|(keys, at, _)| (order_key(*keys), *at));
+        keyed.sort_by_key(|(keys, at, _)| (*keys, *at));
         let shown = (effective_limit(options.limit) + 1).min(keyed.len());
         let tied = keyed[..shown]
             .windows(2)
-            .any(|pair| !pair[0].0.unnamed && order_key(pair[0].0) == order_key(pair[1].0));
+            .any(|pair| !pair[0].0.unnamed && pair[0].0 == pair[1].0);
         let locality_in_country = order.parts.len() == 2
             && order.parts[1 - sought].label == Label::Country
             && matches!(
                 keyed.as_slice(),
                 [(first, _, locality), (second, _, area), ..]
-                    if order_key(*first) == order_key(*second)
+                    if first == second
                         && locality.record.layer == Layer::Locality.as_str()
                         && matches!(
                             Layer::parse(&area.record.layer),
@@ -756,7 +853,7 @@ impl TextSearcher {
                     .position(|held| held.record_id == hit.record_id)
                     .unwrap_or(usize::MAX);
             }
-            keyed.sort_by_key(|(keys, at, _)| (order_key(*keys), *at));
+            keyed.sort_by_key(|(keys, at, _)| (*keys, *at));
         }
         hits.extend(keyed.into_iter().map(|(_, _, hit)| hit));
         Ok(())
@@ -771,11 +868,7 @@ impl TextSearcher {
             return Ok(false);
         };
         let sought = self.sought(order, answer)?;
-        let ahead = |hit: &TextSearchHit| -> Result<_> {
-            let (unnamed, placing, contradicted, naming, postcode, placed_by, _) =
-                order_key(self.keys(order, sought, hit)?);
-            Ok((unnamed, placing, contradicted, naming, postcode, placed_by))
-        };
+        let ahead = |hit: &TextSearchHit| self.keys(order, sought, hit);
         let first_key = ahead(first)?;
         for hit in answer.iter().skip(1).chain(&order.found) {
             if hit.record_id != first.record_id && ahead(hit)? <= first_key {
@@ -809,7 +902,7 @@ impl TextSearcher {
                 };
                 (how, Some(hit.record.layer.clone()))
             } else if part.postcode.is_some() {
-                let how = Standing::part(self.postcode_places(order, part, hit.record_id)?);
+                let how = Standing::part(self.postcode_places(part, hit.record_id)?.standing);
                 (how, Some(Layer::Postcode.as_str().to_string()))
             } else if let Some(&area) = holding.iter().find(|area| part.areas.contains(area)) {
                 (
@@ -843,30 +936,6 @@ impl TextSearcher {
             }
         }
         Ok(matched)
-    }
-}
-
-fn order_key(keys: Keys) -> (bool, Placing, bool, Naming, Standing, PlacedBy, usize) {
-    if keys.unnamed {
-        (
-            true,
-            Placing::Placed,
-            false,
-            Naming::None,
-            Standing::Own,
-            PlacedBy::Whole,
-            usize::MAX,
-        )
-    } else {
-        (
-            false,
-            keys.placing,
-            keys.postcode == Standing::Contradicts,
-            keys.naming,
-            keys.postcode,
-            keys.placed_by,
-            keys.alone,
-        )
     }
 }
 
@@ -1081,6 +1150,13 @@ mod tests {
             }),
             (18, [1.1, 44.1, 1.9, 44.9], admin("8", "Newport")),
             (19, [2.1, 44.1, 2.9, 44.9], admin("8", "Tiverton")),
+            (7, [1.0, 46.0, 3.0, 48.0], {
+                let mut tags = admin("6", "Lindale County");
+                tags.push(("alt_name", "Lindale"));
+                tags
+            }),
+            (20, [1.1, 46.1, 1.9, 46.9], admin("8", "Lindale")),
+            (21, [7.1, 46.1, 7.9, 46.9], admin("10", "Lindale")),
         ] {
             square(id, bounds, &tags, &mut nodes, &mut ways, &mut relations);
         }
@@ -1113,6 +1189,10 @@ mod tests {
         street(115, "Spring Street", 2.4, 44.5);
         street(116, "Hope Road", 3.4, 42.6);
         street(117, "Oak Street", 2.5, 41.5);
+        street(121, "Pine Road", 1.4, 46.5);
+        street(122, "Pine Station Road", 7.4, 46.5);
+        street(123, "Oak Road", 1.7, 41.703);
+        street(124, "Cedar Street", 1.4, 41.4);
         let mut primary = |id: i64, name: &'static str, lon: f64, lat: f64| {
             let first = next_node;
             nodes.push(node(first, lat, lon, &[]));
@@ -1207,6 +1287,36 @@ mod tests {
             1.5,
             &[("place", "village"), ("name", "Plainfield")],
         ));
+        nodes.push(node(
+            910,
+            47.8,
+            2.8,
+            &[("place", "town"), ("name", "Lindale")],
+        ));
+        for at in 0..super::NAMED_WINDOW {
+            nodes.push(node(
+                1000 + at as i64,
+                41.8001,
+                1.6 + at as f64 * 0.002,
+                &[
+                    ("addr:housenumber", String::leak((at + 1).to_string())),
+                    ("addr:street", "Cedar Street"),
+                    ("addr:postcode", String::leak(format!("029{at:02}"))),
+                ],
+            ));
+        }
+        for (at, number) in ["1", "2"].into_iter().enumerate() {
+            nodes.push(node(
+                1050 + at as i64,
+                41.4001,
+                1.42 + at as f64 * 0.01,
+                &[
+                    ("addr:housenumber", number),
+                    ("addr:street", "Cedar Street"),
+                    ("addr:postcode", "02885"),
+                ],
+            ));
+        }
         vec![nodes, ways, relations]
     }
 
@@ -1370,6 +1480,43 @@ mod tests {
     fn a_street_the_town_holds_comes_before_one_its_namesake_county_holds() {
         answers("Spring Street, Newport", "osm:way:119");
         answers("Spring Street, Tiverton", "osm:way:115");
+    }
+
+    #[test]
+    fn a_namesake_holding_no_answer_or_lying_elsewhere_never_puts_a_street_behind() {
+        answers("Pine Road, Lindale", "osm:way:121");
+    }
+
+    #[test]
+    fn a_street_its_numbers_place_in_the_postcode_comes_before_a_namesake_they_do_not() {
+        answers("Oak Road 02809", "osm:way:120");
+    }
+
+    #[test]
+    fn a_street_answers_where_its_numbers_state_the_postcode() {
+        let hits = ask(searcher(), "Hope Street 02809");
+        let first = hits.first().expect("an answer");
+        assert_eq!(first.record.id, "osm:way:100");
+        assert_eq!(first.matched.postcode, Some(super::PartMatch::Matched));
+        let point = first.record.point.expect("a point");
+        assert!((point.lat - 41.5001).abs() < 1e-6, "{point:?}");
+    }
+
+    #[test]
+    fn a_street_answers_though_its_numbers_elsewhere_fill_the_name_lookup() {
+        let hits = searcher()
+            .search(&TextSearchOptions {
+                query: "Cedar Street 02885".to_string(),
+                limit: 5,
+                layer: None,
+                countries: Vec::new(),
+                focus: Some([1.65, 41.8]),
+                bbox: None,
+            })
+            .expect("search");
+        let first = hits.first().expect("an answer");
+        assert_eq!(first.record.id, "osm:way:124");
+        assert_eq!(first.matched.postcode, Some(super::PartMatch::Matched));
     }
 
     #[test]
