@@ -17,7 +17,7 @@ use crate::{
     record::Layer,
     search::road,
     spatial_index,
-    tiger::Range,
+    tiger::{self, Range},
 };
 
 const NAME: &str = "2026_Gaz_counties_national";
@@ -230,20 +230,20 @@ pub(super) fn add_ranges(
         (ranges, block_sides, zip_sides)
     };
     [
-        (crate::tiger::SECTION, crate::tiger::encode(ranges)?),
+        (tiger::SECTION, tiger::encode(ranges)?),
         (
-            crate::tiger::SIDE_BLOCKS_SECTION,
-            crate::tiger::encode_unambiguous(block_sides),
+            tiger::SIDE_BLOCKS_SECTION,
+            tiger::encode_unambiguous(block_sides),
         ),
         (
-            crate::tiger::SIDE_ZIPS_SECTION,
-            crate::tiger::encode_unambiguous(zip_sides),
+            tiger::SIDE_ZIPS_SECTION,
+            tiger::encode_unambiguous(zip_sides),
         ),
     ]
     .into_iter()
     .filter(|(_, bytes)| !bytes.is_empty())
     .map(|(section, bytes)| {
-        sealed.add_section(section, crate::tiger::VERSION, &bytes)?;
+        sealed.add_section(section, tiger::VERSION, &bytes)?;
         Ok((section, bytes.len() as u64))
     })
     .collect()
@@ -518,14 +518,14 @@ pub(super) fn add_blocks(
         }
         codes
     };
-    let bytes = crate::tiger::encode_blocks(codes);
+    let bytes = tiger::encode_blocks(codes);
     if !bytes.is_empty() {
         let section = if historical {
-            crate::tiger::HISTORICAL_SECTION
+            tiger::HISTORICAL_SECTION
         } else {
-            crate::tiger::BLOCKS_SECTION
+            tiger::BLOCKS_SECTION
         };
-        sealed.add_section(section, crate::tiger::VERSION, &bytes)?;
+        sealed.add_section(section, tiger::VERSION, &bytes)?;
     }
     Ok(bytes.len() as u64)
 }
@@ -630,9 +630,9 @@ pub(super) fn add_zcta(
         }
         codes
     };
-    let bytes = crate::tiger::encode_unambiguous(zip_codes);
+    let bytes = tiger::encode_unambiguous(zip_codes);
     if !bytes.is_empty() {
-        sealed.add_section(crate::tiger::ZCTA_SECTION, crate::tiger::VERSION, &bytes)?;
+        sealed.add_section(tiger::ZCTA_SECTION, tiger::VERSION, &bytes)?;
     }
     Ok(bytes.len() as u64)
 }
