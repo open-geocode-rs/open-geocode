@@ -30,7 +30,10 @@ use crate::{
     record::{AddressComponents, Layer, PlaceLayer, Record},
     resources::Resources,
     util::{
-        codec::{Delta, get_delta, get_string, get_u8, get_u64, put_delta, put_str, put_u64},
+        codec::{
+            Delta, get_bytes, get_delta, get_string, get_u8, get_u64, put_bytes, put_delta,
+            put_str, put_u64,
+        },
         fold::search_key,
     },
 };
@@ -496,38 +499,48 @@ struct Learned {
     lattice: Lattice,
 }
 
+fn put_labels(out: &mut Vec<u8>, labels: &[Label]) {
+    put_u64(out, labels.len() as u64);
+    out.extend(labels.iter().map(|label| *label as u8));
+}
+
+fn get_labels(input: &mut &[u8], what: &str) -> Result<Vec<Label>> {
+    (0..get_u64(input)?)
+        .map(|_| {
+            Label::ALL
+                .get(usize::from(get_u8(input)?))
+                .copied()
+                .ok_or_else(|| Error::BadFixtureRow(format!("invalid label in a training {what}")))
+        })
+        .collect()
+}
+
+fn put_country(out: &mut Vec<u8>, country: Option<CountryCode>) {
+    put_u64(
+        out,
+        country.map_or(0, |country| u64::from(country.to_u16()) + 1),
+    );
+}
+
+fn get_country(input: &mut &[u8]) -> Result<Option<CountryCode>> {
+    Ok(get_u64(input)?
+        .checked_sub(1)
+        .and_then(|code| u16::try_from(code).ok())
+        .and_then(CountryCode::from_u16))
+}
+
 impl Spill for Learned {
     fn encode(&self, out: &mut Vec<u8>) {
-        put_u64(out, self.gold.len() as u64);
-        out.extend(self.gold.iter().map(|label| *label as u8));
-        put_u64(out, self.free.len() as u64);
-        out.extend(self.free.iter().copied());
-        put_u64(
-            out,
-            self.country
-                .map_or(0, |country| u64::from(country.to_u16()) + 1),
-        );
+        put_labels(out, &self.gold);
+        put_bytes(out, &self.free);
+        put_country(out, self.country);
         self.lattice.encode(out);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        let mut gold = Vec::new();
-        for _ in 0..get_u64(input)? {
-            let Some(label) = Label::ALL.get(usize::from(get_u8(input)?)) else {
-                return Err(Error::BadFixtureRow(
-                    "invalid label in a training lattice".into(),
-                ));
-            };
-            gold.push(*label);
-        }
-        let mut free = Vec::new();
-        for _ in 0..get_u64(input)? {
-            free.push(get_u8(input)?);
-        }
-        let country = get_u64(input)?
-            .checked_sub(1)
-            .and_then(|code| u16::try_from(code).ok())
-            .and_then(CountryCode::from_u16);
+        let gold = get_labels(input, "lattice")?;
+        let free = get_bytes(input)?.to_vec();
+        let country = get_country(input)?;
         Ok(Self {
             gold,
             free,
@@ -699,8 +712,7 @@ impl Spill for Row {
             out.push(u8::from(*break_before));
             put_u64(out, joiner.map_or(0, u64::from));
         }
-        put_u64(out, self.gold.len() as u64);
-        out.extend(self.gold.iter().map(|label| *label as u8));
+        put_labels(out, &self.gold);
         put_u64(out, self.suppression.0.len() as u64);
         for (field, start, end) in &self.suppression.0 {
             let field = HIDDEN_FIELDS
@@ -712,14 +724,9 @@ impl Spill for Row {
             put_u64(out, *end as u64);
         }
         out.push(u8::from(self.block_address));
-        put_u64(out, self.free.len() as u64);
-        out.extend(self.free.iter().copied());
+        put_bytes(out, &self.free);
         out.push(u8::from(self.suppression.1));
-        put_u64(
-            out,
-            self.country
-                .map_or(0, |country| u64::from(country.to_u16()) + 1),
-        );
+        put_country(out, self.country);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
@@ -742,15 +749,7 @@ impl Spill for Row {
             tokens.breaks.push(break_before);
             tokens.joiners.push(joiner);
         }
-        let mut gold = Vec::new();
-        for _ in 0..get_u64(input)? {
-            let Some(label) = Label::ALL.get(usize::from(get_u8(input)?)) else {
-                return Err(Error::BadFixtureRow(
-                    "invalid label in a training row".into(),
-                ));
-            };
-            gold.push(*label);
-        }
+        let gold = get_labels(input, "row")?;
         let mut suppression = Suppression::default();
         for _ in 0..get_u64(input)? {
             let Some(field) = HIDDEN_FIELDS.get(usize::from(get_u8(input)?)) else {
@@ -763,15 +762,9 @@ impl Spill for Row {
             suppression.hide(*field, start, end);
         }
         let block_address = get_u8(input)? != 0;
-        let mut free = Vec::new();
-        for _ in 0..get_u64(input)? {
-            free.push(get_u8(input)?);
-        }
+        let free = get_bytes(input)?.to_vec();
         suppression.1 = get_u8(input)? != 0;
-        let country = get_u64(input)?
-            .checked_sub(1)
-            .and_then(|code| u16::try_from(code).ok())
-            .and_then(CountryCode::from_u16);
+        let country = get_country(input)?;
         Ok(Self {
             tokens,
             gold,
