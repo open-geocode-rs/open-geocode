@@ -89,17 +89,14 @@ pub(crate) fn headroom(ctx: &mut Ctx) -> Result<HeadroomRecord> {
     let Some(max) = found.ceiling else {
         bail!("the load generator could not sustain any rate against a trivial endpoint");
     };
-    let max_rps = Some(max);
-    let limit_rps = Some((max / 3.0).floor());
-    ctx.load_limit = limit_rps;
+    let limit = (max / 3.0).floor();
+    ctx.load_limit = Some(limit);
     log(&format!(
-        "load generator sustains {} req/s; ceilings above {} req/s will be marked load-generator bound",
-        max_rps.map_or_else(|| "no".into(), |m| m.to_string()),
-        limit_rps.map_or_else(|| "-".into(), |l| l.to_string())
+        "load generator sustains {max} req/s; ceilings above {limit} req/s will be marked load-generator bound"
     ));
     let rec = HeadroomRecord {
-        max_rps,
-        limit_rps,
+        max_rps: Some(max),
+        limit_rps: Some(limit),
         search: found,
         steps,
     };
