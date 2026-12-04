@@ -884,11 +884,7 @@ impl Serialize for AddressRecord {
         state.serialize_field("geometry", &self.geometry)?;
         state.serialize_field("location_precision", &self.location_precision)?;
         state.serialize_field("source", &self.source)?;
-        if self.disputed {
-            state.serialize_field("disputed", &true)?;
-        } else {
-            state.skip_field("disputed")?;
-        }
+        serialize_present(&mut state, "disputed", self.disputed.then_some(&true))?;
         serialize_access(&mut state, &self.access)?;
         state.end()
     }
@@ -1099,27 +1095,14 @@ impl Serialize for PoiRecord {
         state.serialize_field("name", &self.name)?;
         serialize_alt_names(&mut state, &self.alt_names)?;
         state.serialize_field("category", &self.category)?;
-        if let Some(address) = &self.address {
-            state.serialize_field("address", address)?;
-        } else {
-            state.skip_field("address")?;
-        }
+        serialize_present(&mut state, "address", self.address.as_ref())?;
         state.serialize_field("geometry", &self.geometry)?;
         state.serialize_field("location_precision", &self.location_precision)?;
         state.serialize_field("source", &self.source)?;
         serialize_fame(&mut state, self.prominence, self.wikidata)?;
-        match &self.brand {
-            Some(brand) => state.serialize_field("brand", brand)?,
-            None => state.skip_field("brand")?,
-        }
-        match self.contact() {
-            Some(contact) => state.serialize_field("contact", contact)?,
-            None => state.skip_field("contact")?,
-        }
-        match self.opening_hours() {
-            Some(hours) => state.serialize_field("opening_hours", hours)?,
-            None => state.skip_field("opening_hours")?,
-        }
+        serialize_present(&mut state, "brand", self.brand.as_ref())?;
+        serialize_present(&mut state, "contact", self.contact())?;
+        serialize_present(&mut state, "opening_hours", self.opening_hours())?;
         serialize_access(&mut state, self.access())?;
         if self.aliases.is_empty() && self.gers_aliases.is_empty() {
             state.skip_field("aliases")?;
@@ -1157,25 +1140,31 @@ fn serialize_fame<S: SerializeStruct>(
     prominence: Prominence,
     wikidata: Option<u32>,
 ) -> Result<(), S::Error> {
-    if prominence == Prominence::default() {
-        state.skip_field("prominence")?;
-    } else {
-        state.serialize_field("prominence", &prominence)?;
-    }
-    match wikidata {
-        Some(item) => state.serialize_field("wikidata", &format!("Q{item}")),
-        None => state.skip_field("wikidata"),
-    }
+    let known = prominence != Prominence::default();
+    serialize_present(state, "prominence", known.then_some(&prominence))?;
+    let item = wikidata.map(|item| format!("Q{item}"));
+    serialize_present(state, "wikidata", item.as_deref())
 }
 
 fn serialize_alt_names<S: SerializeStruct>(
     state: &mut S,
     alt_names: &[String],
 ) -> Result<(), S::Error> {
-    if alt_names.is_empty() {
-        state.skip_field("alt_names")
-    } else {
-        state.serialize_field("alt_names", alt_names)
+    serialize_present(
+        state,
+        "alt_names",
+        (!alt_names.is_empty()).then_some(alt_names),
+    )
+}
+
+fn serialize_present<S: SerializeStruct, T: Serialize + ?Sized>(
+    state: &mut S,
+    key: &'static str,
+    value: Option<&T>,
+) -> Result<(), S::Error> {
+    match value {
+        Some(value) => state.serialize_field(key, value),
+        None => state.skip_field(key),
     }
 }
 
