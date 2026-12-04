@@ -18,19 +18,25 @@ pub(crate) struct CeilingSearch {
     pub load_generator_bound: bool,
 }
 
+impl CeilingSearch {
+    fn starting_at(start: f64) -> Self {
+        Self {
+            start,
+            probes: Vec::new(),
+            ceiling: None,
+            first_fail: None,
+            load_generator_bound: false,
+        }
+    }
+}
+
 pub(crate) fn ceiling(
     start: f64,
     tolerance: f64,
     limit: Option<f64>,
     mut passes: impl FnMut(f64) -> Result<bool>,
 ) -> Result<CeilingSearch> {
-    let mut s = CeilingSearch {
-        start,
-        probes: Vec::new(),
-        ceiling: None,
-        first_fail: None,
-        load_generator_bound: false,
-    };
+    let mut s = CeilingSearch::starting_at(start);
     let above_limit = |rate: f64| limit.is_some_and(|l| rate > l);
     let mut probe = |s: &mut CeilingSearch, rate: f64| -> Result<bool> {
         let ok = passes(rate)?;
@@ -96,13 +102,7 @@ pub(crate) fn fixed(
     limit: Option<f64>,
     mut passes: impl FnMut(f64) -> Result<bool>,
 ) -> Result<CeilingSearch> {
-    let mut s = CeilingSearch {
-        start: rates.first().copied().unwrap_or(0.0),
-        probes: Vec::new(),
-        ceiling: None,
-        first_fail: None,
-        load_generator_bound: false,
-    };
+    let mut s = CeilingSearch::starting_at(rates.first().copied().unwrap_or(0.0));
     for &rate in rates {
         let ok = passes(rate)?;
         s.probes.push((rate, ok));
