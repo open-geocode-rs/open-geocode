@@ -13374,9 +13374,7 @@ mod tests {
 
         let mut elsewhere = address_record("osm:node:801", "8", "High Street", None, Some("7018"));
         elsewhere.geometry = point_geometry(147.4, -42.9);
-        let mut street = street_record("osm:way:802", "High Street");
-        street.geometry = point_geometry(146.65, -41.52);
-        street.representative_point = [146.65, -41.52];
+        let street = street_at("osm:way:802", "High Street", [146.65, -41.52]);
         writer.write(&elsewhere.into(), None).expect("address");
         writer.write(&street.into(), None).expect("street");
 
@@ -13748,9 +13746,7 @@ mod tests {
             })
         };
         for id in 10_002..=(10_000 + TIE_WINDOW as i64 + 100) {
-            let mut street = street_record(&format!("osm:way:{id}"), "Paris");
-            street.geometry = point_geometry(-75.0, 40.0);
-            street.representative_point = [-75.0, 40.0];
+            let street = street_at(&format!("osm:way:{id}"), "Paris", [-75.0, 40.0]);
             writer.write(&street.into(), None).expect("street");
         }
         for id in 10_002..=(10_001 + NAMED_PLACES_WINDOW as i64) {
@@ -13794,9 +13790,7 @@ mod tests {
         };
         let roma = [12.48, 41.89];
         let georgia = [-85.16, 34.26];
-        let mut rome_street = street_record("osm:way:404", "Rome");
-        rome_street.geometry = point_geometry(-86.0, 36.0);
-        rome_street.representative_point = [-86.0, 36.0];
+        let rome_street = street_at("osm:way:404", "Rome", [-86.0, 36.0]);
         for record in [
             place(
                 (ObjectType::Node, 401),
@@ -14003,9 +13997,7 @@ mod tests {
                 None,
             )
             .expect("firenze");
-        let mut queen = street_record("osm:way:1102", "Queen Street");
-        queen.geometry = point_geometry(-82.0, 42.0);
-        queen.representative_point = [-82.0, 42.0];
+        let queen = street_at("osm:way:1102", "Queen Street", [-82.0, 42.0]);
         writer.write(&queen.into(), None).expect("street");
 
         let mut dental = address_record(
@@ -14606,9 +14598,7 @@ mod tests {
                 None,
             )
             .expect("region");
-        let mut street = street_record("osm:way:7002", "Amazon Street");
-        street.geometry = point_geometry(-107.34, 47.61);
-        street.representative_point = [-107.34, 47.61];
+        let street = street_at("osm:way:7002", "Amazon Street", [-107.34, 47.61]);
         writer.write(&street.into(), None).expect("street");
 
         for (object_id, name) in [(9001, "Blackbirds"), (9002, "Gasworks Harbor Market")] {
@@ -14647,9 +14637,7 @@ mod tests {
                 .write(&poi(object_id, name, cafe, [129.0, 35.0]).into(), None)
                 .expect("far");
         }
-        let mut road = street_record("osm:way:12004", "Sunbucks Road");
-        road.geometry = point_geometry(-84.0, 40.0);
-        road.representative_point = [-84.0, 40.0];
+        let road = street_at("osm:way:12004", "Sunbucks Road", [-84.0, 40.0]);
         writer.write(&road.into(), None).expect("street");
 
         let street_name = "Haynes Street Southwest";
