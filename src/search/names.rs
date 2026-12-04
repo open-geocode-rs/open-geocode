@@ -999,17 +999,6 @@ mod tests {
             .map(|hit| hit.record.id)
     }
 
-    fn record(searcher: &TextSearcher, id: &str) -> (String, String) {
-        let pack = &searcher.pack;
-        (0..pack.records().record_count())
-            .map(|record| pack.record_summary(record).expect("summary"))
-            .find(|summary| summary.id == id)
-            .map_or_else(
-                || panic!("no record {id}"),
-                |summary| (summary.layer, summary.name),
-            )
-    }
-
     fn answers(query: &str, expected: &str) {
         assert_eq!(
             first(searcher(), query).as_deref(),
@@ -1281,7 +1270,12 @@ mod tests {
     }
 
     fn record_layer(searcher: &TextSearcher, id: &str) -> String {
-        record(searcher, id).0
+        let pack = &searcher.pack;
+        (0..pack.records().record_count())
+            .map(|record| pack.record_summary(record).expect("summary"))
+            .find(|summary| summary.id == id)
+            .unwrap_or_else(|| panic!("no record {id}"))
+            .layer
     }
 
     fn rows(dir: &Path) -> PathBuf {
