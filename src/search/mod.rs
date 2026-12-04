@@ -8615,38 +8615,34 @@ impl TextSearcher {
             .ok_or_else(|| Error::Inconsistent("text index segment has no fast fields".into()))
     }
 
-    fn on_named_street(&self, [lon, lat]: [f64; 2], street: &str) -> Result<bool> {
-        let mut seen = HashSet::new();
-        for candidate in self.spatial.segment_candidates(
-            lon,
-            lat,
-            Layer::Street,
-            NEIGHBOUR_STREET_RADIUS_M,
-            0,
-        )? {
-            if seen.insert(candidate.record_id)
-                && street_search_text(&self.pack.records().summary(candidate.record_id)?.name)
-                    .as_deref()
-                    == Some(street)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    fn on_named_street(&self, at: [f64; 2], street: &str) -> Result<bool> {
+        self.street_near(at, NEIGHBOUR_STREET_RADIUS_M, |name| {
+            street_search_text(name).as_deref() == Some(street)
+        })
     }
 
-    fn on_road(&self, [lon, lat]: [f64; 2], street: &str, within_m: f64) -> Result<bool> {
+    fn on_road(&self, at: [f64; 2], street: &str, within_m: f64) -> Result<bool> {
         let Some(road) = road::RoadName::of(street) else {
             return Ok(false);
         };
+        self.street_near(at, within_m, |name| {
+            road::RoadName::of(name).is_some_and(|other| other.same_road(&road))
+        })
+    }
+
+    fn street_near(
+        &self,
+        [lon, lat]: [f64; 2],
+        within_m: f64,
+        named: impl Fn(&str) -> bool,
+    ) -> Result<bool> {
         let mut seen = HashSet::new();
         for candidate in self
             .spatial
             .segment_candidates(lon, lat, Layer::Street, within_m, 0)?
         {
             if seen.insert(candidate.record_id)
-                && road::RoadName::of(&self.pack.records().summary(candidate.record_id)?.name)
-                    .is_some_and(|other| other.same_road(&road))
+                && named(&self.pack.records().summary(candidate.record_id)?.name)
             {
                 return Ok(true);
             }
