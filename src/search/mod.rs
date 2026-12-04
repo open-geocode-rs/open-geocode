@@ -6557,12 +6557,10 @@ impl TextSearcher {
                 .max()
                 .unwrap_or(0);
             let features = &mut hit.features;
-            features.pass = match scope {
-                Scope::Open => Pass::Lenient,
-                Scope::Scoped if plan.house_number.is_some() && !hit.signals.house_level => {
-                    Pass::Street
-                }
-                Scope::Scoped => Pass::Strict,
+            features.pass = if plan.house_number.is_some() && !hit.signals.house_level {
+                scope.pass()
+            } else {
+                scope.best_pass()
             };
             features.edits = edits;
             features.postcode = if ranking.postcode.forms.is_empty() {
