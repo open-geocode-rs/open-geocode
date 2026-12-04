@@ -3848,6 +3848,13 @@ mod tests {
         }
     }
 
+    fn record_of(reader: &Reader, id: &str) -> RecordId {
+        reader
+            .find_by_source_id(id)
+            .expect("lookup")
+            .unwrap_or_else(|| panic!("{id} is in the Pack"))
+    }
+
     fn search_options(
         query: impl Into<String>,
         limit: usize,
@@ -5529,10 +5536,7 @@ mod tests {
     fn a_built_area_street_and_outlined_place_answer_with_their_bbox() {
         let reader = Reader::open(NL_PLACES.pack()).expect("reader");
         let bbox = |id: &str| {
-            let record = reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"));
+            let record = record_of(&reader, id);
             reader.record_summary(record).expect("summary").bbox
         };
         assert_eq!(bbox("osm:relation:5900"), Some([4.0, 54.0, 4.2, 54.1]));
@@ -5613,12 +5617,7 @@ mod tests {
     #[test]
     fn a_built_area_lies_in_the_areas_broader_than_it() {
         let reader = Reader::open(ZONELESS.pack()).expect("reader");
-        let record = |id: &str| {
-            reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"))
-        };
+        let record = |id: &str| record_of(&reader, id);
         let chain = |id: &str| {
             reader
                 .boundary_context(record(id))
@@ -5753,12 +5752,7 @@ mod tests {
         );
 
         let reader = Reader::open(NL_PLACES.pack()).expect("reader");
-        let record = |id: &str| {
-            reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"))
-        };
+        let record = |id: &str| record_of(&reader, id);
         let timezone = |id: &str| {
             let record = record(id);
             let zone = reader
@@ -5958,10 +5952,7 @@ mod tests {
         use crate::record::AccessPoint;
         let reader = Reader::open(NL_PLACES.pack()).expect("reader");
         let access = |id: &str| {
-            let record = reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"));
+            let record = record_of(&reader, id);
             reader.record_summary(record).expect("summary").access
         };
         let point = |lon: f64, lat: f64, kind: &str| AccessPoint {
