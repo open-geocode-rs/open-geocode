@@ -1379,6 +1379,15 @@ struct Group {
     joiner: Option<char>,
 }
 
+impl Group {
+    fn is_area(&self) -> bool {
+        matches!(
+            self.label,
+            Label::Locality | Label::Region | Label::Postcode | Label::Country
+        )
+    }
+}
+
 fn render(nodes: &[Node], fields: &Fields, groups: &mut Vec<Group>, pending_break: &mut bool) {
     address_template::write(
         nodes,
@@ -1950,12 +1959,7 @@ impl<'a> Renderer<'a> {
         {
             Self::add_near(&mut groups, phrase);
         }
-        let areas = groups.iter().any(|group| {
-            matches!(
-                group.label,
-                Label::Locality | Label::Region | Label::Postcode | Label::Country
-            )
-        });
+        let areas = groups.iter().any(Group::is_area);
         if areas
             && !self.categories.is_empty()
             && !self.near.is_empty()
@@ -1965,12 +1969,7 @@ impl<'a> Renderer<'a> {
                 words(&self.near[random.below(self.near.len())]),
             )
         {
-            groups.retain(|group| {
-                matches!(
-                    group.label,
-                    Label::Locality | Label::Region | Label::Postcode | Label::Country
-                )
-            });
+            groups.retain(Group::is_area);
             Self::add_near(&mut groups, near);
             groups.insert(
                 0,
@@ -2113,12 +2112,7 @@ impl<'a> Renderer<'a> {
     fn add_near(groups: &mut Vec<Group>, phrase: Tokens) {
         let at = groups
             .iter()
-            .position(|group| {
-                matches!(
-                    group.label,
-                    Label::Locality | Label::Region | Label::Postcode | Label::Country
-                )
-            })
+            .position(Group::is_area)
             .unwrap_or(groups.len());
         if let Some(next) = groups.get_mut(at) {
             next.break_before = false;
