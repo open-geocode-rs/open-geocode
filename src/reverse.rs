@@ -961,20 +961,15 @@ fn context_point(point: crate::pack::Point) -> Point {
 }
 
 fn set_option_if_missing(target: &mut Option<String>, value: Option<String>) -> bool {
-    if let Some(value) = value {
-        set_if_missing(target, value)
-    } else {
-        false
-    }
+    value.is_some_and(|value| set_if_missing(target, value))
 }
 
 fn set_if_missing(target: &mut Option<String>, value: String) -> bool {
-    if target.is_none() && !value.trim().is_empty() {
+    let fill = target.is_none() && !value.trim().is_empty();
+    if fill {
         *target = Some(value);
-        true
-    } else {
-        false
     }
+    fill
 }
 
 fn same_text(left: &str, right: &str) -> bool {
