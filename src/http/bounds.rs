@@ -15,7 +15,7 @@ pub(crate) const MAX_BATCH_ID_CHARS: usize = 128;
 pub(crate) const UPLOAD_STALL_SECONDS: u64 = 30;
 
 pub(crate) fn validate_query_length(raw: &str) -> Result<String, Problem> {
-    let query = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let query = crate::util::text::collapse_whitespace(raw).unwrap_or_default();
     if query.chars().count() > MAX_QUERY_CHARS {
         return Err(Problem::invalid_query(format!(
             "q must be at most {MAX_QUERY_CHARS} characters"

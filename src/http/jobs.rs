@@ -29,7 +29,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
-    batch::{audit_columns, delimiter_of, text},
+    batch::{
+        BYTE_ORDER_MARK, SNIFF_BYTES, audit_columns, cell, column_values, compose_query,
+        delimiter_of, text,
+    },
     http::{
         batch::{self, Item, Lookup, Prepared, RawItem},
         bounds::UPLOAD_STALL_SECONDS,
@@ -53,10 +56,6 @@ const REPEAT_CACHE_ENTRIES: usize = 100_000;
 const STORE_FULL_RETRY_AFTER_SECONDS: u32 = 60;
 
 pub(crate) const STREAM_CHUNK_BYTES: usize = 64 << 10;
-
-const SNIFF_BYTES: usize = 64 << 10;
-
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 /// The lookup every row of a job runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -403,10 +402,7 @@ impl Answer for ForwardCollection {
             Some(_) => "resolved",
             None => "unresolved",
         };
-        let values = api::flat_columns(feature)
-            .into_iter()
-            .map(|(_, value)| value)
-            .collect();
+        let values = column_values(feature);
         (status, self.geocoding.query.clone(), values)
     }
 }
@@ -543,11 +539,7 @@ impl Columns {
     }
 
     fn item(&self, endpoint: Endpoint, row: &ByteRecord) -> RawItem {
-        let cell = |index: Option<usize>| -> Option<String> {
-            let value = text(row.get(index?)?);
-            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!value.is_empty()).then_some(value)
-        };
+        let cell = |index: Option<usize>| cell(row, index?);
         let mut fields = Vec::new();
         let mut push = |name: &str, value: Option<String>| {
             if let Some(value) = value {
@@ -556,12 +548,7 @@ impl Columns {
         };
         match endpoint {
             Endpoint::Geocode => {
-                let address = self
-                    .address
-                    .iter()
-                    .filter_map(|index| cell(Some(*index)))
-                    .collect::<Vec<_>>();
-                push("address", (!address.is_empty()).then(|| address.join(", ")));
+                push("address", compose_query(row, &self.address));
                 push("locality", cell(self.locality));
                 push("region", cell(self.region));
                 push("postcode", cell(self.postcode));
@@ -1449,10 +1436,7 @@ fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<V
                     None => code.to_string(),
                 }
             });
-            let values = api::flat_columns(None)
-                .into_iter()
-                .map(|(_, value)| value)
-                .collect();
+            let values = column_values(None);
             ("error", String::new(), values, reason)
         }
     };

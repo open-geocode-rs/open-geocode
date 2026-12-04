@@ -20,6 +20,7 @@ use crate::{
     api::{self, Contexts, ForwardFeature},
     pack::Reader,
     search::{AddressGeocodeOptions, TextSearcher},
+    util::text::collapse_whitespace,
 };
 
 pub const AUDIT_COLUMNS_FILE: &str = "batch-audit-columns.txt";
@@ -336,7 +337,7 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
 }
 
 const DELIMITERS: [u8; 4] = *b",;\t|";
-const SNIFF_BYTES: usize = 64 << 10;
+pub(crate) const SNIFF_BYTES: usize = 64 << 10;
 
 pub fn detect_delimiter(path: &Path) -> Result<u8> {
     let mut sample = Vec::with_capacity(SNIFF_BYTES);
@@ -385,7 +386,7 @@ pub fn open_delimited(path: &Path, delimiter: u8) -> Result<csv::Reader<File>> {
         .map_err(Error::from)
 }
 
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+pub(crate) const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 fn starts_with_byte_order_mark(path: &Path) -> Result<bool> {
     let mut start = Vec::with_capacity(BYTE_ORDER_MARK.len());
@@ -831,16 +832,14 @@ fn field_value(row: &ByteRecord, index: Option<usize>) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-fn compose_query(row: &ByteRecord, columns: &[usize]) -> Option<String> {
+pub(crate) fn cell(row: &ByteRecord, index: usize) -> Option<String> {
+    collapse_whitespace(&text(row.get(index)?))
+}
+
+pub(crate) fn compose_query(row: &ByteRecord, columns: &[usize]) -> Option<String> {
     let parts = columns
         .iter()
-        .filter_map(|index| {
-            let value = text(row.get(*index)?)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            (!value.is_empty()).then_some(value)
-        })
+        .filter_map(|index| cell(row, *index))
         .collect::<Vec<_>>();
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -856,7 +855,7 @@ fn audit_record(width: usize, row: &ByteRecord, audit: &AuditFields) -> ByteReco
     record
 }
 
-fn column_values(feature: Option<&api::ForwardFeature>) -> Vec<String> {
+pub(crate) fn column_values(feature: Option<&api::ForwardFeature>) -> Vec<String> {
     api::flat_columns(feature)
         .into_iter()
         .map(|(_, value)| value)
