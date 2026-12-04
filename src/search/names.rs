@@ -72,9 +72,7 @@ impl TextSearcher {
             {
                 fields.next();
                 for hit in hits {
-                    if !found.iter().any(|held| held.record_id == hit.record_id) {
-                        found.push(hit);
-                    }
+                    push_new_record(&mut found, hit);
                 }
                 parts.push(part);
                 continue;
@@ -88,10 +86,7 @@ impl TextSearcher {
                 naming_whole += usize::from(self.names_whole(run)?);
             }
             let whole = if runs.len() > 1 {
-                let words = field
-                    .iter()
-                    .flat_map(|(words, _)| words.iter().cloned())
-                    .collect::<Vec<_>>();
+                let words = field_words(&field);
                 let label = field
                     .iter()
                     .max_by_key(|(words, _)| words.len())
@@ -106,9 +101,7 @@ impl TextSearcher {
             };
             for (part, hits) in field_parts {
                 for hit in hits {
-                    if !found.iter().any(|held| held.record_id == hit.record_id) {
-                        found.push(hit);
-                    }
+                    push_new_record(&mut found, hit);
                 }
                 parts.push(part);
             }
@@ -130,14 +123,8 @@ impl TextSearcher {
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
     ) -> Result<Option<(Part, Vec<TextSearchHit>)>> {
-        let words = |field: &[(Vec<String>, Label)]| {
-            field
-                .iter()
-                .flat_map(|(words, _)| words.iter().cloned())
-                .collect::<Vec<_>>()
-        };
-        let left = words(left);
-        let right = words(right);
+        let left = field_words(left);
+        let right = field_words(right);
         let joined = [&left[..], &right[..]].concat();
         let Some(key) = lattice::dictionary_key(&joined.join(" ")) else {
             return Ok(None);
@@ -259,9 +246,7 @@ impl TextSearcher {
         {
             for record in self.postcode_records(&[code], NAMED_WINDOW)? {
                 let summary = self.pack.record_summary(record)?;
-                if !hits.iter().any(|held| held.record_id == record) {
-                    hits.push(TextSearchHit::of_record(record, summary));
-                }
+                push_new_record(&mut hits, TextSearchHit::of_record(record, summary));
             }
         }
         let mut given = areas.iter().copied().collect::<Vec<_>>();
@@ -274,13 +259,12 @@ impl TextSearcher {
                 ));
             }
         }
-        let mut named = Vec::with_capacity(hits.len());
-        for hit in &hits {
-            if is_area(&hit.record.layer) {
-                areas.insert(hit.record_id);
-            }
-            named.push(hit.record_id);
-        }
+        areas.extend(
+            hits.iter()
+                .filter(|hit| is_area(&hit.record.layer))
+                .map(|hit| hit.record_id),
+        );
+        let named = hits.iter().map(|hit| hit.record_id).collect();
         Ok(Some((
             Part {
                 key,
@@ -778,6 +762,13 @@ fn type_free(key: &str, kind: Kind, dictionaries: &Dictionaries) -> Vec<String> 
     free.sort();
     free.dedup();
     free
+}
+
+fn field_words(field: &[(Vec<String>, Label)]) -> Vec<String> {
+    field
+        .iter()
+        .flat_map(|(words, _)| words.iter().cloned())
+        .collect()
 }
 
 fn query_fields(query_text: &str, pieces: &[Tagged]) -> Vec<Vec<(Vec<String>, Label)>> {
