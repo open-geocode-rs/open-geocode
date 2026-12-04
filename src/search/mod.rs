@@ -10544,14 +10544,9 @@ impl Pool {
             if hits.len() >= limit {
                 break;
             }
-            if !hits
-                .iter()
-                .any(|held| held.record_id == candidate.hit.record_id)
-            {
-                let mut hit = candidate.hit;
-                hit.signals.ranked = score;
-                hits.push(hit);
-            }
+            let mut hit = candidate.hit;
+            hit.signals.ranked = score;
+            push_new_record(&mut hits, hit);
         }
         Some(Answer::of(&readings[reading], hits))
     }
