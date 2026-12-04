@@ -8,6 +8,7 @@ use axum::{
 use serde_json::{Value, json};
 
 use super::{Area, Context, attribution, place_line};
+use crate::http::test_records::{address, place, poi};
 use crate::{
     api::Attribution,
     compat::encode_parts,
@@ -56,13 +57,8 @@ fn write_toronto(writer: &mut Writer) {
                 &Record::Place(
                     layer,
                     PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(lon, 43.0),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
                         wikidata: (id == 1).then_some(16),
+                        ..place(id, name, "admin_level:8", [lon, 43.0])
                     },
                 ),
                 (!within.is_empty()).then(|| RecordContext {
@@ -141,16 +137,10 @@ fn write_toronto(writer: &mut Writer) {
         )
         .expect("postcode");
     let king = AddressComponents {
-        block_number_len: None,
-        areas: Vec::new(),
-        number: "10".to_string(),
-        street: Some("King Street".to_string()),
-        place: None,
         unit: Some("2".to_string()),
         locality: Some("Toronto".to_string()),
-        region: None,
         postcode: Some("M5V 1A1".to_string()),
-        country: None,
+        ..address("10", "King Street")
     };
     writer
         .write(
@@ -174,19 +164,11 @@ fn write_toronto(writer: &mut Writer) {
     writer
         .write(
             &PoiRecord {
-                alt_names: Vec::new(),
-                name: "Queen Cafe".to_string(),
-                category: "amenity:cafe".to_string(),
                 address: Some(AddressComponents {
                     number: "12".to_string(),
                     unit: Some("A".to_string()),
                     ..king
                 }),
-                geometry: point_geometry(-79.005, 43.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, 11),
-                prominence: Default::default(),
-                wikidata: None,
                 brand: Some(Brand {
                     name: "Queen Coffee".to_string(),
                     wikidata: None,
@@ -212,8 +194,7 @@ fn write_toronto(writer: &mut Writer) {
                     cuisine: Vec::new(),
                 }
                 .kept(),
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(11, "Queen Cafe", "amenity:cafe", [-79.005, 43.0])
             }
             .into(),
             context.clone(),
@@ -275,6 +256,12 @@ async fn get(router: &Router, uri: &str) -> (StatusCode, Value) {
     send(router, "GET", uri, None).await
 }
 
+async fn ok(router: &Router, uri: &str) -> Value {
+    let (status, body) = get(router, uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    body
+}
+
 const OSM: &str =
     "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)";
 
@@ -316,12 +303,7 @@ fn merged(mut base: Value, extra: Value) -> Value {
 async fn geocoding_forward_answers_an_address_in_mapbox_shape() {
     let pack = write_pack();
     let router = router(&pack);
-    let (status, body) = get(
-        &router,
-        "/compat/mapbox/search/geocode/v6/forward?q=10%20King%20Street&access_token=pk.x&language=en&worldview=us&permanent=true",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let body = ok(&router, "/compat/mapbox/search/geocode/v6/forward?q=10%20King%20Street&access_token=pk.x&language=en&worldview=us&permanent=true").await;
     let address = address_vendor_id("osm:node:10");
     assert_eq!(
         body,
@@ -695,12 +677,11 @@ async fn every_og_value_lands_in_its_mapbox_slot() {
 async fn geocoding_reverse_lists_the_areas_holding_the_point() {
     let pack = write_pack();
     let router = router(&pack);
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/geocode/v6/reverse?longitude=-79.0&latitude=43.0&country=ca",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     let types = body["features"]
         .as_array()
         .expect("features")
@@ -729,12 +710,7 @@ async fn geocoding_reverse_lists_the_areas_holding_the_point() {
         "Toronto, Ontario, Canada"
     );
 
-    let (status, body) = get(
-        &router,
-        "/compat/mapbox/search/geocode/v6/reverse?longitude=-79.0&latitude=43.0&types=region,country",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let body = ok(&router, "/compat/mapbox/search/geocode/v6/reverse?longitude=-79.0&latitude=43.0&types=region,country").await;
     let names = body["features"]
         .as_array()
         .expect("features")
@@ -743,12 +719,7 @@ async fn geocoding_reverse_lists_the_areas_holding_the_point() {
         .collect::<Vec<_>>();
     assert_eq!(names, ["Ontario", "Canada"]);
 
-    let (status, body) = get(
-        &router,
-        "/compat/mapbox/search/geocode/v6/reverse?longitude=-79.0&latitude=43.0&types=address&limit=5",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let body = ok(&router, "/compat/mapbox/search/geocode/v6/reverse?longitude=-79.0&latitude=43.0&types=address&limit=5").await;
     assert_eq!(body["features"].as_array().map(Vec::len), Some(1));
     assert_eq!(body["features"][0]["properties"]["name"], "10 King Street");
 }
@@ -784,20 +755,18 @@ async fn geocoding_structured_input_is_og_structured_geocode() {
         "unmatched"
     );
 
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/geocode/v6/forward?address_line1=10%20King%20Street&country=NZ",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["features"], json!([]));
 
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/geocode/v6/forward?place=Toronto&types=place",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["features"][0]["id"], id("osm:relation:3"));
     assert_eq!(body["features"][0]["properties"]["feature_type"], "place");
 }
@@ -807,12 +776,11 @@ async fn geocoding_forward_takes_a_mapbox_id_as_q() {
     let pack = write_pack();
     let router = router(&pack);
     let poi = encode_parts("osm:node:11", Some(Layer::Poi), "");
-    let (status, body) = get(
+    let body = ok(
         &router,
         &format!("/compat/mapbox/search/geocode/v6/forward?q={poi}"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["features"].as_array().map(Vec::len), Some(1));
     assert_eq!(body["features"][0]["id"], poi);
 }
@@ -1038,12 +1006,7 @@ async fn forward_address_filters_include_mapped_house_number_ranges() {
 async fn search_box_suggest_then_retrieve() {
     let pack = write_pack();
     let router = router(&pack);
-    let (status, body) = get(
-        &router,
-        "/compat/mapbox/search/searchbox/v1/suggest?q=Queen%20Cafe&session_token=s&types=poi&proximity=ip",
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let body = ok(&router, "/compat/mapbox/search/searchbox/v1/suggest?q=Queen%20Cafe&session_token=s&types=poi&proximity=ip").await;
     let poi = encode_parts("osm:node:11", Some(Layer::Poi), "");
     let context = json!({
         "address": {"name": "12 King Street", "address_number": "12", "street_name": "King Street"},
@@ -1100,12 +1063,11 @@ async fn search_box_suggest_then_retrieve() {
         })
     );
 
-    let (status, body) = get(
+    let body = ok(
         &router,
         &format!("/compat/mapbox/search/searchbox/v1/retrieve/{poi}?session_token=s"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
         json!({
@@ -1209,12 +1171,11 @@ async fn search_box_forward_keeps_places_with_one_lookup_slot() {
             ..Limits::DEFAULT
         },
     );
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/searchbox/v1/forward?q=Queen%20Cafe",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["features"][0]["properties"]["name"], "Queen Cafe");
 }
 
@@ -1277,12 +1238,11 @@ async fn search_box_forward_keeps_a_verified_block_address_without_country() {
 async fn search_box_reverse_keys_context_by_id() {
     let pack = write_pack();
     let router = router(&pack);
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/searchbox/v1/reverse?longitude=-79.0&latitude=43.0&types=address",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     let address = address_vendor_id("osm:node:10");
     assert_eq!(
         body["features"][0]["properties"]["context"]["address"],
@@ -1329,8 +1289,7 @@ async fn search_box_category_answers_the_places_of_one_kind() {
             .collect::<Vec<_>>()
     };
 
-    let (status, body) = get(&router, &format!("{base}/coffee?proximity=-79,43")).await;
-    assert_eq!(status, StatusCode::OK);
+    let body = ok(&router, &format!("{base}/coffee?proximity=-79,43")).await;
     assert_eq!(body["type"], "FeatureCollection");
     assert_eq!(body["attribution"], OSM);
     let properties = &body["features"][0]["properties"];
@@ -1382,12 +1341,11 @@ async fn search_box_category_answers_the_places_of_one_kind() {
 async fn search_box_lists_the_categories_it_searches_by() {
     let pack = write_pack();
     let router = router(&pack);
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/searchbox/v1/list/category?language=fr",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     let items = body["listItems"].as_array().expect("listItems");
     let coffee = items
         .iter()
@@ -1687,12 +1645,11 @@ async fn geocoding_language_names_layers_and_translates_them() {
 async fn search_box_names_results_in_its_first_language() {
     let pack = write_pack();
     let router = router(&pack);
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/searchbox/v1/forward?q=10%20King%20Street&language=de,fr",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     let country = &body["features"][0]["properties"]["context"]["country"];
     assert_eq!(country["name"], "Kanada");
     assert!(country.get("translations").is_none());
@@ -1713,12 +1670,11 @@ async fn filters_are_honoured_or_refused() {
             .collect::<Vec<_>>()
     };
 
-    let (status, body) = get(
+    let body = ok(
         &router,
         &format!("{geocoding}/reverse?longitude=-79.0&latitude=43.0&types=region"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(names(&body, "features"), ["Ontario"]);
 
     for uri in [
@@ -1743,12 +1699,11 @@ async fn filters_are_honoured_or_refused() {
     assert_eq!(code["address_number"], "matched", "{body}");
     assert_eq!(code["place"], "unmatched", "{body}");
 
-    let (status, body) = get(
+    let body = ok(
         &router,
         &format!("{search_box}/suggest?q=Queen&session_token=t&poi_category=bank"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(body["suggestions"], json!([]));
 
     for (uri, expected, message) in [
@@ -1773,12 +1728,11 @@ async fn filters_are_honoured_or_refused() {
 async fn searchbox_uses_the_external_id_the_record_holds() {
     let pack = write_pack();
     let router = router(&pack);
-    let (status, body) = get(
+    let body = ok(
         &router,
         "/compat/mapbox/search/searchbox/v1/forward?q=Canada&types=country",
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body["features"][0]["properties"]["external_ids"]["wikidata"],
         "Q16"

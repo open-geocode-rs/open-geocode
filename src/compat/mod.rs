@@ -1157,26 +1157,16 @@ mod tests {
 
     fn write_defaults_pack(dir: &std::path::Path) {
         use crate::{
+            http::test_records::{address, place},
             pack::{RecordContext, Writer},
             record::{
                 AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
-                PlaceRecord, Record, SourceProvenance, point_geometry,
+                Record, SourceProvenance, point_geometry,
             },
         };
         let mut writer = Writer::create(dir).expect("writer");
         let mut area = |layer, name: &str, id: i64| {
-            let record = Record::Place(
-                layer,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    place_type: "admin_level:4".to_string(),
-                    geometry: point_geometry(-122.08, 37.42),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
-            );
+            let record = Record::Place(layer, place(id, name, "admin_level:4", [-122.08, 37.42]));
             writer.write(&record, None).expect("area")
         };
         let country = area(PlaceLayer::Country, "United States", 1);
@@ -1242,16 +1232,8 @@ mod tests {
             disputed: false,
             street_postcodes: Vec::new(),
             address: AddressComponents {
-                block_number_len: None,
-                areas: Vec::new(),
-                number: "1600".to_string(),
-                street: Some("Amphitheatre Parkway".to_string()),
-                place: None,
-                unit: None,
-                locality: None,
-                region: None,
                 postcode: Some("94043".to_string()),
-                country: None,
+                ..address("1600", "Amphitheatre Parkway")
             },
             geometry: point_geometry(-122.084, 37.422),
             location_precision: LocationPrecision::Point,
@@ -1304,10 +1286,9 @@ mod tests {
 
     fn write_nested_areas(writer: &mut crate::pack::Writer) {
         use crate::{
+            http::test_records::place,
             pack::RecordContext,
-            record::{
-                ObjectType, PlaceLayer, PlaceRecord, Record, SourceProvenance, point_geometry,
-            },
+            record::{PlaceLayer, PlaceRecord, Record},
         };
         let mut area = |layer,
                         name: &str,
@@ -1319,12 +1300,7 @@ mod tests {
                 layer,
                 PlaceRecord {
                     alt_names: alt.iter().map(ToString::to_string).collect(),
-                    name: name.to_string(),
-                    place_type: "admin_level:8".to_string(),
-                    geometry: point_geometry(at[0], at[1]),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
+                    ..place(id, name, "admin_level:8", at)
                 },
             );
             let context = (!within.is_empty()).then(|| RecordContext {

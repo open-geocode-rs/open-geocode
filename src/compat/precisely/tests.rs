@@ -8,6 +8,7 @@ use axum::{
 use geojson::{Geometry, GeometryValue};
 use serde_json::{Value, json};
 
+use crate::http::test_records::{address, house, place, poi};
 use crate::{
     compat::{decode_id, encode_parts},
     confidence::{FEATURES, Model},
@@ -17,9 +18,9 @@ use crate::{
     limits::Limits,
     pack::Writer,
     record::{
-        AddressComponents, AddressRecord, DerivedSourceProvenance, InterpolationAddressComponents,
+        AddressComponents, DerivedSourceProvenance, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, Layer, LocationPrecision, ObjectType, PlaceLayer,
-        PlaceRecord, PoiRecord, PostcodeRecord, Record, SourceProvenance, point_geometry,
+        PoiRecord, PostcodeRecord, Record, SourceProvenance, point_geometry,
     },
     runtime::{AppState, build_router},
     test_support::TempDir,
@@ -68,18 +69,7 @@ fn write_pack(dir: &Path) {
     let mut place = |layer, name: &str, id| {
         writer
             .write(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-79.38, 43.65),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
-                ),
+                &Record::Place(layer, place(id, name, "admin_level:8", [-79.38, 43.65])),
                 None,
             )
             .expect("place")
@@ -111,53 +101,28 @@ fn write_pack(dir: &Path) {
         ..Default::default()
     });
     let address = AddressComponents {
-        block_number_len: None,
-        areas: Vec::new(),
-        number: "100".to_string(),
-        street: Some("King Street West".to_string()),
-        place: None,
         unit: Some("5".to_string()),
-        locality: None,
         region: Some("ON".to_string()),
         postcode: Some("M5X 1A9".to_string()),
-        country: None,
+        ..address("100", "King Street West")
     };
     writer
         .write(
-            &AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: address.clone(),
-                geometry: point_geometry(-79.3817, 43.6493),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, 10),
-            }
-            .into(),
+            &house(10, [-79.3817, 43.6493], address.clone()).into(),
             context.clone(),
         )
         .expect("address");
     writer
         .write(
             &PoiRecord {
-                alt_names: Vec::new(),
-                name: "Queen Bakery".to_string(),
-                category: "shop:bakery".to_string(),
                 address: Some(AddressComponents {
                     number: "120".to_string(),
                     unit: None,
                     ..address
                 }),
-                geometry: point_geometry(-79.3830, 43.6490),
                 location_precision: LocationPrecision::Centroid,
                 source: SourceProvenance::osm(ObjectType::Way, 11),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(11, "Queen Bakery", "shop:bakery", [-79.3830, 43.6490])
             }
             .into(),
             context.clone(),

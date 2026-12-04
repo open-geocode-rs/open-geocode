@@ -7,6 +7,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+use crate::http::test_records::{address, place, poi};
 use crate::{
     compat::{decode_id, encode_parts},
     confidence::{FEATURES, Model},
@@ -18,7 +19,7 @@ use crate::{
     record::{
         AddressComponents, AddressRecord, Contact, Entrance, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, Layer, LocationPrecision, ObjectType, PlaceLayer,
-        PlaceRecord, PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord, point_geometry,
+        PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord, point_geometry,
     },
     runtime::{AppState, build_router},
     test_support::TempDir,
@@ -66,18 +67,7 @@ fn write_pack(dir: &Path) {
     let mut place = |layer, name: &str, id| {
         writer
             .write(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-79.0, 43.0),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
-                ),
+                &Record::Place(layer, place(id, name, "admin_level:8", [-79.0, 43.0])),
                 None,
             )
             .expect("place")
@@ -122,16 +112,9 @@ fn write_pack(dir: &Path) {
         ..Default::default()
     });
     let king = AddressComponents {
-        block_number_len: None,
-        areas: Vec::new(),
-        number: "10".to_string(),
-        street: Some("King Street".to_string()),
-        place: None,
         unit: Some("5".to_string()),
-        locality: None,
-        region: None,
         postcode: Some("M5V 1A1".to_string()),
-        country: None,
+        ..address("10", "King Street")
     };
     let address = |address: AddressComponents, lon, id, access| {
         Record::from(AddressRecord {
@@ -174,9 +157,6 @@ fn write_pack(dir: &Path) {
     writer
         .write(
             &PoiRecord {
-                alt_names: Vec::new(),
-                name: "Queen Bakery".to_string(),
-                category: "shop:bakery".to_string(),
                 address: Some(AddressComponents {
                     number: "12".to_string(),
                     unit: None,
@@ -184,11 +164,7 @@ fn write_pack(dir: &Path) {
                     areas: vec!["Harbourfront".to_string()],
                     ..king
                 }),
-                geometry: point_geometry(-79.005, 43.0),
                 location_precision: LocationPrecision::Centroid,
-                source: SourceProvenance::osm(ObjectType::Way, 11),
-                prominence: Default::default(),
-                wikidata: None,
                 brand: Some(crate::record::Brand {
                     name: "Queen Bakery".to_string(),
                     wikidata: None,
@@ -207,8 +183,8 @@ fn write_pack(dir: &Path) {
                     cuisine: vec!["coffee_shop".to_string(), "sandwich".to_string()],
                 }
                 .kept(),
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                source: SourceProvenance::osm(ObjectType::Way, 11),
+                ..poi(11, "Queen Bakery", "shop:bakery", [-79.005, 43.0])
             }
             .into(),
             context.clone(),
@@ -428,6 +404,18 @@ fn area(id: &str, title: &str, kind: (&str, &str, &str), slot: &str) -> Value {
 fn coded(mut item: Value, slot: &str, code: &str) -> Value {
     item["address"][slot] = code.into();
     item
+}
+
+#[track_caller]
+fn assert_here_error(
+    reply: &Reply,
+    status: u16,
+    title: &str,
+    cause: Option<&str>,
+    action: Option<&str>,
+) {
+    assert_eq!(reply.status.as_u16(), status, "{}", reply.text());
+    assert_eq!(reply.json(), here_error(status, title, cause, action));
 }
 
 fn here_error(status: u16, title: &str, cause: Option<&str>, action: Option<&str>) -> Value {
@@ -664,25 +652,20 @@ async fn revgeocode_answers_the_nearest_first() {
         "/compat/here/v1/revgeocode?at=43.0,-79.0&in=circle:43,-79;r=5",
     )
     .await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Parameters 'at' and 'in' are mutually exclusive",
-            None,
-            Some("Provide either 'at' or 'in=circle', not both"),
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Parameters 'at' and 'in' are mutually exclusive",
+        None,
+        Some("Provide either 'at' or 'in=circle', not both"),
     );
     let reply = get(&router, "/compat/here/v1/revgeocode?at=91,0").await;
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Illegal input for parameter 'at'",
-            Some("Actual parameter value: '91,0'"),
-            Some("Provide {latitude},{longitude}"),
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Illegal input for parameter 'at'",
+        Some("Actual parameter value: '91,0'"),
+        Some("Provide {latitude},{longitude}"),
     );
 }
 
@@ -814,17 +797,14 @@ async fn autosuggest_autocomplete_and_discover() {
     assert_eq!(reply["items"][0]["id"], address_vendor_id("osm:node:20"));
 
     let reply = get(&router, "/compat/here/v1/autosuggest?q=Queen").await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Missing parameter 'at', 'in=circle' or 'in=bbox'",
-            None,
-            Some(
-                "Provide one of 'at', 'in=circle' or 'in=bbox'; 'in=countryCode' needs 'at' beside it"
-            ),
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Missing parameter 'at', 'in=circle' or 'in=bbox'",
+        None,
+        Some(
+            "Provide one of 'at', 'in=circle' or 'in=bbox'; 'in=countryCode' needs 'at' beside it",
+        ),
     );
     let reply = get(&router, "/compat/here/v1/autosuggest?q=+&at=43,-79").await;
     assert_eq!(reply.json(), json!({"items": [], "queryTerms": []}));
@@ -931,21 +911,20 @@ async fn browse_answers_the_places_around_a_point_by_kind_and_name() {
     );
 
     let reply = get(&router, &format!("{base}?categories=100")).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        reply.json(),
-        here_error(400, "Missing parameter 'at'", None, Some("Provide 'at'"))
+    assert_here_error(
+        &reply,
+        400,
+        "Missing parameter 'at'",
+        None,
+        Some("Provide 'at'"),
     );
     let reply = get(&router, &format!("{base}?at=43,-79&categories=coffee")).await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Illegal input for parameter 'categories'",
-            Some("Actual parameter value: 'coffee'"),
-            Some("'coffee' is not a category id, such as 100-1000-0009"),
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Illegal input for parameter 'categories'",
+        Some("Actual parameter value: 'coffee'"),
+        Some("'coffee' is not a category id, such as 100-1000-0009"),
     );
 }
 
@@ -979,9 +958,12 @@ async fn lookup_finds_what_a_search_returned() {
         );
     }
     let reply = get(&router, "/compat/here/v1/lookup").await;
-    assert_eq!(
-        reply.json(),
-        here_error(400, "Missing parameter 'id'", None, Some("Provide 'id'"))
+    assert_here_error(
+        &reply,
+        400,
+        "Missing parameter 'id'",
+        None,
+        Some("Provide 'id'"),
     );
 }
 
@@ -1031,15 +1013,12 @@ async fn errors_take_here_shapes() {
     let router = pack.router();
 
     let reply = get(&router, "/compat/here/v1/geocode").await;
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Missing parameter 'q' or 'qq'",
-            None,
-            Some("Provide 'q', 'qq' or both")
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Missing parameter 'q' or 'qq'",
+        None,
+        Some("Provide 'q', 'qq' or both"),
     );
     for (limit, status) in [
         ("0", 400),
@@ -1056,34 +1035,28 @@ async fn errors_take_here_shapes() {
         assert_eq!(reply.status.as_u16(), status, "limit={limit}");
     }
     let reply = get(&router, "/compat/here/v1/geocode?q=King&limit=101").await;
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Illegal input for parameter 'limit'",
-            Some("Actual parameter value: '101'"),
-            Some("Provide an integer from 1 to 100"),
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Illegal input for parameter 'limit'",
+        Some("Actual parameter value: '101'"),
+        Some("Provide an integer from 1 to 100"),
     );
     let reply = get(&router, "/compat/here/v1/geocode?q=King&q=Queen").await;
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Duplicate parameter 'q'",
-            None,
-            Some("Send each parameter once")
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Duplicate parameter 'q'",
+        None,
+        Some("Send each parameter once"),
     );
     let reply = get(&router, "/compat/here/v1/geocode?q=King&in=countryCode:XXX").await;
-    assert_eq!(
-        reply.json(),
-        here_error(
-            400,
-            "Illegal input for parameter 'in'",
-            Some("Actual parameter value: 'countryCode:XXX'"),
-            Some("Unsupported country code: 'XXX'. Provide ISO 3166-1 alpha-3 codes"),
-        )
+    assert_here_error(
+        &reply,
+        400,
+        "Illegal input for parameter 'in'",
+        Some("Actual parameter value: 'countryCode:XXX'"),
+        Some("Unsupported country code: 'XXX'. Provide ISO 3166-1 alpha-3 codes"),
     );
     let long = "a".repeat(300);
     let reply = get(&router, &format!("/compat/here/v1/geocode?q={long}")).await;
@@ -1100,22 +1073,15 @@ async fn errors_take_here_shapes() {
     .await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     let reply = get(&router, "/compat/here/v1/nowhere").await;
-    assert_eq!(reply.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        reply.json(),
-        here_error(
-            404,
-            "Not Found",
-            Some("No endpoint at /compat/here/v1/nowhere"),
-            None
-        )
+    assert_here_error(
+        &reply,
+        404,
+        "Not Found",
+        Some("No endpoint at /compat/here/v1/nowhere"),
+        None,
     );
     let reply = send(&router, "POST", "/compat/here/v1/geocode?q=King", None).await;
-    assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(
-        reply.json(),
-        here_error(405, "Method Not Allowed", None, None)
-    );
+    assert_here_error(&reply, 405, "Method Not Allowed", None, None);
     let reply = send(&router, "DELETE", "/compat/here/v1/lookup", None).await;
     assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
 
