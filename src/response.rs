@@ -1193,9 +1193,11 @@ pub fn localize_to_query(pack: &Reader, collection: &mut ForwardCollection, quer
         let typed_as = |name: &str| {
             crate::util::fold::search_key(name).is_some_and(|name| name.starts_with(&first))
         };
-        let holds = crate::util::fold::search_key(&common.name)
-            .is_some_and(|name| name.split_whitespace().any(|word| word.starts_with(&first)));
-        if holds {
+        let holds_typed = |name: &str| {
+            crate::util::fold::search_key(name)
+                .is_some_and(|name| name.split_whitespace().any(|word| word.starts_with(&first)))
+        };
+        if holds_typed(&common.name) {
             if !scripts(&common.label).is_subset(&typed) {
                 let areas = common
                     .context
@@ -1224,10 +1226,6 @@ pub fn localize_to_query(pack: &Reader, collection: &mut ForwardCollection, quer
             continue;
         }
         let foreign = !scripts(&common.label).is_subset(&typed);
-        let holds_typed = |name: &str| {
-            crate::util::fold::search_key(name)
-                .is_some_and(|name| name.split_whitespace().any(|word| word.starts_with(&first)))
-        };
         let fits = |name: &str| scripts(name).is_subset(&typed) && (foreign || holds_typed(name));
         let code = pack
             .names_by_language(record_id)
