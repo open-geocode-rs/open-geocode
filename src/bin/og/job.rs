@@ -409,6 +409,13 @@ impl BuildObserver for Observer {
     }
 }
 
+fn geofabrik_link<'a>(index: &'a mut Option<net::Index>, id: &str) -> Result<&'a str> {
+    if index.is_none() {
+        *index = Some(net::Index::fetch(net::GEOFABRIK_INDEX)?);
+    }
+    index.as_ref().context("the index was not read")?.link(id)
+}
+
 fn run(
     request: &BuildRequest,
     home: &Home,
@@ -425,16 +432,7 @@ fn run(
     let mut index = None;
     for input in request.inputs.iter().filter(|input| input.download) {
         let url = match &input.region.osm.id {
-            Some(id) => {
-                if index.is_none() {
-                    index = Some(net::Index::fetch(net::GEOFABRIK_INDEX)?);
-                }
-                index
-                    .as_ref()
-                    .context("the index was not read")?
-                    .link(id)?
-                    .to_string()
-            }
+            Some(id) => geofabrik_link(&mut index, id)?.to_string(),
             None => input.region.osm.url.clone(),
         };
         let url = &url;
@@ -485,11 +483,7 @@ fn run(
             };
             let path = input.extract.with_extension("pbf.geojson");
             if input.download || !path.is_file() {
-                if index.is_none() {
-                    index = Some(net::Index::fetch(net::GEOFABRIK_INDEX)?);
-                }
-                let url = index.as_ref().context("the index was not read")?.link(id)?;
-                net::cache_cutline(url, &path)?;
+                net::cache_cutline(geofabrik_link(&mut index, id)?, &path)?;
             }
             overture_boundaries.push(Some(path));
         }
