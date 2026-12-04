@@ -12962,34 +12962,12 @@ mod tests {
                 parcel.source = SourceProvenance::imported("registry:parcels", row);
                 write_located(writer, parcel, point, None);
             }
-            let countries = [
+            let japan_and_korea = [
                 ("JP", "日本", 201, [135.63, 34.87]),
                 ("KR", "한국", 202, [129.02, 35.10]),
-            ]
-            .map(|(code, name, id, at)| {
-                let country = place(
-                    writer,
-                    PlaceLayer::Country,
-                    name,
-                    ObjectType::Relation,
-                    id,
-                    at,
-                    None,
-                );
-                (
-                    country,
-                    CountryCode::parse(code).expect("country code"),
-                    at,
-                    id,
-                )
-            });
-            writer.set_country_codes(
-                countries
-                    .iter()
-                    .map(|(country, code, _, _)| (*country, *code))
-                    .collect(),
-            );
-            for (country, _, at, row) in countries {
+            ];
+            let ids = countries(writer, japan_and_korea);
+            for (country, (_, _, row, at)) in ids.into_iter().zip(japan_and_korea) {
                 let mut parcel = address_record("", "14-23", "富田町三丁目", Some("高槻市"), None);
                 parcel.source = SourceProvenance::imported("registry:parcels", row);
                 write_located(writer, parcel, at, chain(&[(PlaceLayer::Country, country)]));
@@ -13103,34 +13081,12 @@ mod tests {
     static PARCEL_COUNTRIES: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-parcel-countries", |writer| {
             parcel_dataset(writer, "registry");
-            let countries = [
+            let japan_and_korea = [
                 ("JP", "Japan", 1, [135.63, 34.87]),
                 ("KR", "Korea", 2, [129.02, 35.10]),
-            ]
-            .map(|(code, name, id, point)| {
-                let country = place(
-                    writer,
-                    PlaceLayer::Country,
-                    name,
-                    ObjectType::Relation,
-                    id,
-                    point,
-                    None,
-                );
-                (
-                    country,
-                    CountryCode::parse(code).expect("country code"),
-                    id,
-                    point,
-                )
-            });
-            writer.set_country_codes(
-                countries
-                    .iter()
-                    .map(|(id, code, ..)| (*id, *code))
-                    .collect(),
-            );
-            for (country, _, id, point) in countries {
+            ];
+            let ids = countries(writer, japan_and_korea);
+            for (country, (_, _, id, point)) in ids.into_iter().zip(japan_and_korea) {
                 let house = address_record(&format!("osm:node:{id}"), "8", "Pine Road", None, None);
                 write_located(
                     writer,
@@ -13550,35 +13506,17 @@ mod tests {
 
         let dir = TempDir::new("search-postcode-scope");
         let mut writer = Writer::create(&dir).expect("writer");
-        let countries = [
-            ("AU", "Australia", 9001, [134.0, -25.0], [151.150, -33.830]),
-            (
-                "NZ",
-                "New Zealand",
-                9002,
-                [172.0, -41.0],
-                [174.944, -37.065],
-            ),
-        ]
-        .map(|(code, name, id, at, point)| {
-            let country = place(
-                &mut writer,
-                Country,
-                name,
-                ObjectType::Relation,
-                id,
-                at,
-                None,
-            );
-            (code, country, point)
-        });
-        writer.set_country_codes(
-            countries
-                .iter()
-                .map(|(code, country, _)| (*country, CountryCode::parse(code).expect("code")))
-                .collect(),
+        let ids = countries(
+            &mut writer,
+            [
+                ("AU", "Australia", 9001, [134.0, -25.0]),
+                ("NZ", "New Zealand", 9002, [172.0, -41.0]),
+            ],
         );
-        for (code, country, point) in countries {
+        for (country, code, point) in [
+            (ids[0], "AU", [151.150, -33.830]),
+            (ids[1], "NZ", [174.944, -37.065]),
+        ] {
             writer
                 .write(
                     &postcode_record("2110", Some(code), point),
@@ -16586,6 +16524,30 @@ mod tests {
             .expect("place")
     }
 
+    fn countries<const N: usize>(
+        writer: &mut Writer,
+        countries: [(&str, &str, i64, [f64; 2]); N],
+    ) -> [RecordId; N] {
+        let ids = countries.map(|(_, name, object_id, at)| {
+            place(
+                writer,
+                PlaceLayer::Country,
+                name,
+                ObjectType::Relation,
+                object_id,
+                at,
+                None,
+            )
+        });
+        writer.set_country_codes(
+            ids.iter()
+                .zip(countries)
+                .map(|(id, (code, ..))| (*id, CountryCode::parse(code).expect("country code")))
+                .collect(),
+        );
+        ids
+    }
+
     #[expect(
         clippy::unnecessary_wraps,
         reason = "a test fills an optional context with it"
@@ -16671,31 +16633,12 @@ mod tests {
         use crate::record::PlaceLayer::{Country, Locality, Region};
 
         let at = [-83.2, 35.05];
-        let us = place(
+        let [us, canada] = countries(
             writer,
-            Country,
-            "United States",
-            ObjectType::Relation,
-            8001,
-            at,
-            None,
-        );
-        let canada = place(
-            writer,
-            Country,
-            "Canada",
-            ObjectType::Relation,
-            8002,
-            at,
-            None,
-        );
-        writer.set_country_codes(
             [
-                (us, CountryCode::parse("US").expect("code")),
-                (canada, CountryCode::parse("CA").expect("code")),
-            ]
-            .into_iter()
-            .collect(),
+                ("US", "United States", 8001, at),
+                ("CA", "Canada", 8002, at),
+            ],
         );
         let carolina = place(
             writer,
@@ -16796,31 +16739,12 @@ mod tests {
         use crate::record::PlaceLayer::{Country, Locality, Region};
 
         let (here, there) = ([-122.08, 37.42], [-113.6, 49.13]);
-        let us = place(
+        let [us, canada] = countries(
             writer,
-            Country,
-            "United States",
-            ObjectType::Relation,
-            8101,
-            here,
-            None,
-        );
-        let canada = place(
-            writer,
-            Country,
-            "Canada",
-            ObjectType::Relation,
-            8102,
-            there,
-            None,
-        );
-        writer.set_country_codes(
             [
-                (us, CountryCode::parse("US").expect("code")),
-                (canada, CountryCode::parse("CA").expect("code")),
-            ]
-            .into_iter()
-            .collect(),
+                ("US", "United States", 8101, here),
+                ("CA", "Canada", 8102, there),
+            ],
         );
         let california = place(
             writer,
