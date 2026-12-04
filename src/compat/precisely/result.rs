@@ -1422,31 +1422,35 @@ mod tests {
         );
     }
 
+    fn judged_street_parts(
+        feature: &Feature,
+        asked: &str,
+    ) -> (Option<&'static str>, Option<&'static str>) {
+        let mut candidate = feature.candidate(Product::Geocode);
+        candidate.explanation.address_match.description = LABELS
+            .into_iter()
+            .map(|label| MatchDescription {
+                label,
+                match_type: if label == "street" { "EXACT" } else { "NONE" },
+                matched_substring: None,
+            })
+            .collect();
+        feature.judge_street_parts(&mut candidate, Some(asked));
+        let of = |label: &str| {
+            candidate
+                .explanation
+                .address_match
+                .description
+                .iter()
+                .find(|entry| entry.label == label)
+                .map(|entry| entry.match_type)
+        };
+        (of("streetType"), of("streetDirectional"))
+    }
+
     #[test]
     fn a_streets_parts_are_judged_where_they_stand() {
-        let judged = |asked: &str| {
-            let feature = jordan();
-            let mut candidate = feature.candidate(Product::Geocode);
-            candidate.explanation.address_match.description = LABELS
-                .into_iter()
-                .map(|label| MatchDescription {
-                    label,
-                    match_type: if label == "street" { "EXACT" } else { "NONE" },
-                    matched_substring: None,
-                })
-                .collect();
-            feature.judge_street_parts(&mut candidate, Some(asked));
-            let of = |label: &str| {
-                candidate
-                    .explanation
-                    .address_match
-                    .description
-                    .iter()
-                    .find(|entry| entry.label == label)
-                    .map(|entry| entry.match_type)
-            };
-            (of("streetType"), of("streetDirectional"))
-        };
+        let judged = |asked: &str| judged_street_parts(&jordan(), asked);
         assert_eq!(judged("jordan ave ste"), (Some("EXACT"), Some("EXACT")));
         assert_eq!(judged("Jordan Avenue"), (Some("EXACT"), Some("EXACT")));
         assert_eq!(judged("jordan rd"), (Some("NONE"), Some("EXACT")));
@@ -1468,24 +1472,10 @@ mod tests {
             kind: Some("ST".to_string()),
             suffix: None,
         });
-        let mut candidate = botolph.candidate(Product::Geocode);
-        candidate.explanation.address_match.description = LABELS
-            .into_iter()
-            .map(|label| MatchDescription {
-                label,
-                match_type: if label == "street" { "EXACT" } else { "NONE" },
-                matched_substring: None,
-            })
-            .collect();
-        botolph.judge_street_parts(&mut candidate, Some("St Botolph Ave"));
-        let kind = candidate
-            .explanation
-            .address_match
-            .description
-            .iter()
-            .find(|entry| entry.label == "streetType")
-            .map(|entry| entry.match_type);
-        assert_eq!(kind, Some("NONE"));
+        assert_eq!(
+            judged_street_parts(&botolph, "St Botolph Ave").0,
+            Some("NONE")
+        );
     }
 
     #[test]
