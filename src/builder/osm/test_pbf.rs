@@ -98,10 +98,17 @@ pub(crate) fn moved(blocks: Vec<Vec<TestElement>>, north: f64, east: f64) -> Vec
 }
 
 pub(crate) fn write_pbf(path: &Path, blocks: &[Vec<TestElement>]) {
+    write_pbf_at(path, blocks, None);
+}
+
+pub(crate) fn write_pbf_at(path: &Path, blocks: &[Vec<TestElement>], timestamp: Option<u64>) {
     let mut file = Vec::new();
     let mut header = Vec::new();
     for feature in ["OsmSchema-V0.6", "DenseNodes"] {
         bytes_field(&mut header, 4, feature.as_bytes());
+    }
+    if let Some(timestamp) = timestamp {
+        varint_field(&mut header, 32, timestamp);
     }
     blob(&mut file, "OSMHeader", &header);
     for elements in blocks {

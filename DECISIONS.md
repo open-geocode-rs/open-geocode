@@ -4,6 +4,23 @@ Why parts of og are built the way they are, and what was tried before.
 Each entry names the code it governs, says what og does, lists what was rejected and why, and keeps the evidence that decided it.
 Change or delete an entry in the same pull request that changes its code.
 
+## Building Packs
+
+### Recover missing OSM ways before assembling regional boundaries
+
+Where. `boundaries` in `src/builder/osm.rs` and `fetch` in `src/builder/osm/boundary_repair.rs`.
+
+A regional extract can contain an administrative relation and omit ways outside its cut. With a read-only Overpass endpoint configured, OG requests only the missing member IDs, at the input snapshot. The relation's label must be present in an input so a neighboring area whose border grazes the extract does not trigger a request. The existing builder connects the returned ways to the local ways by their OSM node IDs.
+
+Rejected.
+
+- **Replace the administrative dataset.** A different hierarchy changes the area names and tiers used by address ranking.
+- **Close the gaps along the extract.** This requires deciding which side of the cut belongs to the area and invents new border segments.
+
+Evidence.
+
+The Illinois extract of November 11, 2026 lacks five distinct ways across Illinois, Cook County and Lake County. Supplying those original ways restores the context of the same address and lets the existing OpenAddresses selector see `US-IL`.
+
 ## Parsing queries
 
 ### A bare pair of whole numbers is not a position

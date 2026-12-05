@@ -116,6 +116,11 @@ enum Command {
         #[arg(long)]
         openaddresses: bool,
 
+        /// Fetch missing administrative boundary ways from this read-only
+        /// Overpass interpreter URL at the extract's replication timestamp.
+        #[arg(long, value_name = "URL")]
+        boundary_overpass: Option<String>,
+
         /// Add openly licensed Overture Maps places. Needs duckdb on PATH.
         #[arg(long)]
         overture: bool,
@@ -159,6 +164,7 @@ fn main() -> Result<()> {
             fresh,
             download,
             openaddresses,
+            boundary_overpass,
             overture,
             overture_verified,
             tiger,
@@ -183,6 +189,7 @@ fn main() -> Result<()> {
                     },
                     download,
                     openaddresses,
+                    boundary_overpass,
                     overture,
                     overture_verified,
                     tiger,
@@ -232,6 +239,7 @@ struct Flags {
     leftover: Leftover,
     download: bool,
     openaddresses: bool,
+    boundary_overpass: Option<String>,
     overture: bool,
     overture_verified: Option<PathBuf>,
     tiger: bool,
@@ -246,6 +254,7 @@ fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result
         leftover,
         download,
         openaddresses,
+        boundary_overpass,
         overture,
         overture_verified,
         tiger,
@@ -302,6 +311,7 @@ fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result
         force,
         leftover,
         openaddresses,
+        boundary_overpass,
         overture,
         overture_verified,
         tiger,
@@ -657,6 +667,7 @@ mod tests {
             force: false,
             leftover: open_geocode::builder::Leftover::Refuse,
             openaddresses: false,
+            boundary_overpass: None,
             overture: false,
             overture_verified: None,
             tiger: false,

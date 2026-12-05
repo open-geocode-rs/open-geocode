@@ -131,6 +131,16 @@ For better address coverage, see [how to add OpenAddresses](#add-data-sources). 
 
 ## Build a Pack
 
+### Repair boundaries cut by a regional extract
+
+Pass `--boundary-overpass URL` to `og build` or `open-geocode pack build` to recover missing administrative boundary ways from a read-only [Overpass](https://dev.overpass-api.de/overpass-doc/en/) interpreter with historical data. For example:
+
+```sh
+og build --region us/illinois --boundary-overpass "$OVERPASS_URL" --openaddresses
+```
+
+OG requests missing ways only for administrative relations whose label node is in the input. All inputs must have the same OSM replication timestamp when a request is needed. The request is limited to 512 ways. The Pack directory caches the response for that snapshot and set of missing ways in `boundary-ways.json`.
+
 ### Add data sources
 
 For better address coverage, use `--openaddresses` for every build where OpenAddresses has data. It adds address points missing from OpenStreetMap.

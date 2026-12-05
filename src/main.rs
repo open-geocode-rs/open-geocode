@@ -45,6 +45,16 @@ use open_geocode::{
     search::{TextSearchOptions, TextSearcher},
 };
 
+fn boundary_overpass_url(value: &str) -> Result<Box<ureq::http::Uri>, &'static str> {
+    let url = value
+        .parse::<ureq::http::Uri>()
+        .map_err(|_| "invalid Overpass URL")?;
+    if !matches!(url.scheme_str(), Some("http" | "https")) || url.authority().is_none() {
+        return Err("expected an absolute HTTP or HTTPS Overpass URL");
+    }
+    Ok(Box::new(url))
+}
+
 #[global_allocator]
 static ALLOCATOR: CountingAlloc<mimalloc::MiMalloc> = CountingAlloc::new(mimalloc::MiMalloc);
 
@@ -273,6 +283,11 @@ enum PackCommand {
         /// licence. Without one, no result has a timezone.
         #[arg(long, value_name = "PATH")]
         timezones: Option<PathBuf>,
+
+        /// Fetch missing administrative boundary ways from this read-only
+        /// Overpass interpreter URL at the extract's replication timestamp.
+        #[arg(long, value_name = "URL", value_parser = boundary_overpass_url)]
+        boundary_overpass: Option<Box<ureq::http::Uri>>,
     },
 
     /// Inspect Pack records as readable JSON.
@@ -573,6 +588,7 @@ async fn main() -> Result<()> {
             address_files,
             qrank,
             timezones,
+            boundary_overpass,
         }) => {
             resources::opt_out_of_power_throttling();
             resources::yield_to_interactive_programs();
@@ -595,6 +611,7 @@ async fn main() -> Result<()> {
                 addresses,
                 qrank,
                 timezones,
+                boundary_overpass: boundary_overpass.map(|url| url.to_string()),
                 overture,
                 overture_verified,
                 overture_boundaries: overture_boundaries.into_iter().map(Some).collect(),

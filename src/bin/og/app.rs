@@ -991,6 +991,7 @@ impl App {
                 openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
                 overture: false,
                 overture_verified: None,
+                boundary_overpass: None,
                 tiger: false,
                 japan_chiban: false,
             },
