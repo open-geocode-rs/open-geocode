@@ -344,20 +344,16 @@ struct Run<'a> {
     checkpoints: CheckpointReport,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a build holds one stage at a time, never a collection of them"
-)]
 enum Stage {
     Inputs { gathered: Gathered, next: usize },
-    Scanned(Box<OpenInput>),
-    Membered(Box<OpenInput>),
-    Located(Box<OpenInput>),
+    Scanned(Box<MarkedInput>),
+    Membered(Box<MarkedInput>),
+    Located(Box<LocatedInput>),
     Bounded(Bounded),
     WithAddresses(WithAddresses),
     WithOverture(WithAddresses),
-    Placed(Placed),
-    Streets(Placed),
+    Placed(Unjoined),
+    Streets(Joined),
     Book(Booked),
     Houses(Judged),
     Addresses(Addressed),
@@ -365,15 +361,41 @@ enum Stage {
     Sealed(Box<Finished>),
 }
 
-#[derive(Default)]
 struct Gathered {
     geometry: Geometry,
     saved: Vec<SpoolFile<GeometryItem>>,
+    sorters: Sorters,
 }
 
-struct OpenInput {
+struct Sorters {
+    records: ExternalSorter<PendingRecord>,
+    addresses: ExternalSorter<PendingAddress>,
+    streets: ExternalSorter<PendingNamed>,
+    places: ExternalSorter<PendingNamed>,
+    context_records: ExternalSorter<PendingRecord>,
+    town_votes: TownVotes,
+}
+
+struct TownVotes {
+    open: Spool<NamedPoint>,
+    saved: Vec<SpoolFile<NamedPoint>>,
+}
+
+struct MarkedInput {
     gathered: Gathered,
     input: InputPasses,
+    marked: Marked,
+}
+
+struct Marked {
+    nodes: NodeSet,
+    tag_ids: Vec<i64>,
+}
+
+struct LocatedInput {
+    gathered: Gathered,
+    input: InputPasses,
+    locations: Locations,
 }
 
 struct BoundaryFiles {
@@ -389,6 +411,7 @@ struct BoundaryFiles {
 struct Bounded {
     boundaries: BoundarySet,
     files: BoundaryFiles,
+    sorters: Sorters,
 }
 
 struct WithAddresses {
@@ -400,16 +423,38 @@ struct Placed {
     contexts: Contexts,
     files: BoundaryFiles,
     imports: Vec<AddressFile>,
+    records: ExternalSorter<PendingRecord>,
+}
+
+struct Unjoined {
+    placed: Placed,
+    addresses: ExternalSorter<PendingAddress>,
+    streets: ExternalSorter<PendingNamed>,
+    places: ExternalSorter<PendingNamed>,
+}
+
+struct Joined {
+    placed: Placed,
+    addresses: ExternalSorter<PendingAddress>,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a build holds one stage at a time, never a collection of them"
+)]
+enum Ordered<T> {
+    Sorter(ExternalSorter<PendingAddress>),
+    Book(T),
 }
 
 struct Booked {
     placed: Placed,
-    book: Option<BookFile<PendingAddress>>,
+    addresses: Ordered<BookFile<PendingAddress>>,
 }
 
 struct Judged {
     placed: Placed,
-    judged: Option<Judgement>,
+    addresses: Ordered<Judgement>,
 }
 
 struct Judgement {
@@ -443,8 +488,18 @@ struct Finished {
 
 #[derive(Default)]
 struct Saved<'s> {
-    gathered: Option<&'s Gathered>,
-    input: Option<&'s mut InputPasses>,
+    geometry: Option<&'s [SpoolFile<GeometryItem>]>,
+    input: Option<(
+        &'s mut InputPasses,
+        Option<&'s Marked>,
+        Option<&'s mut Locations>,
+    )>,
+    records: Option<&'s mut ExternalSorter<PendingRecord>>,
+    addresses: Option<&'s mut ExternalSorter<PendingAddress>>,
+    streets: Option<&'s mut ExternalSorter<PendingNamed>>,
+    places: Option<&'s mut ExternalSorter<PendingNamed>>,
+    context_records: Option<&'s mut ExternalSorter<PendingRecord>>,
+    town_votes: Option<&'s mut TownVotes>,
     boundaries: Option<&'s BoundaryFiles>,
     imports: Option<&'s [AddressFile]>,
     contexts: Option<&'s Contexts>,
@@ -460,44 +515,63 @@ struct Saved<'s> {
 impl<'s> Saved<'s> {
     fn of(stage: &'s mut Stage) -> Self {
         match stage {
-            Stage::Inputs { gathered, .. } => Self {
-                gathered: Some(gathered),
-                ..Self::default()
-            },
-            Stage::Scanned(open) | Stage::Membered(open) | Stage::Located(open) => Self {
-                gathered: Some(&open.gathered),
-                input: Some(&mut open.input),
-                ..Self::default()
-            },
+            Stage::Inputs { gathered, .. } => Saved::gathered(gathered, None),
+            Stage::Scanned(open) | Stage::Membered(open) => Saved::gathered(
+                &mut open.gathered,
+                Some((&mut open.input, Some(&open.marked), None)),
+            ),
+            Stage::Located(open) => Saved::gathered(
+                &mut open.gathered,
+                Some((&mut open.input, None, Some(&mut open.locations))),
+            ),
             Stage::Bounded(bounded) => Self {
                 boundaries: Some(&bounded.files),
-                ..Self::default()
+                ..Saved::sorters(&mut bounded.sorters)
             },
             Stage::WithAddresses(with) | Stage::WithOverture(with) => Self {
                 boundaries: Some(&with.bounded.files),
                 imports: Some(&with.imports),
-                ..Self::default()
+                ..Saved::sorters(&mut with.bounded.sorters)
             },
-            Stage::Placed(placed) | Stage::Streets(placed) => Saved::placed(placed),
-            Stage::Book(booked) => Self {
-                book: booked.book.as_mut(),
-                ..Saved::placed(&booked.placed)
+            Stage::Placed(unjoined) => Self {
+                addresses: Some(&mut unjoined.addresses),
+                streets: Some(&mut unjoined.streets),
+                places: Some(&mut unjoined.places),
+                ..Saved::placed(&mut unjoined.placed)
             },
-            Stage::Houses(judged) => {
-                let (book, verdicts) = match &mut judged.judged {
-                    Some(Judgement { book, verdicts }) => (Some(book), Some(verdicts)),
-                    None => (None, None),
+            Stage::Streets(joined) => Self {
+                addresses: Some(&mut joined.addresses),
+                ..Saved::placed(&mut joined.placed)
+            },
+            Stage::Book(booked) => {
+                let (addresses, book) = match &mut booked.addresses {
+                    Ordered::Sorter(addresses) => (Some(addresses), None),
+                    Ordered::Book(book) => (None, Some(book)),
                 };
                 Self {
+                    addresses,
+                    book,
+                    ..Saved::placed(&mut booked.placed)
+                }
+            }
+            Stage::Houses(judged) => {
+                let (addresses, book, verdicts) = match &mut judged.addresses {
+                    Ordered::Sorter(addresses) => (Some(addresses), None, None),
+                    Ordered::Book(Judgement { book, verdicts }) => {
+                        (None, Some(book), Some(verdicts))
+                    }
+                };
+                Self {
+                    addresses,
                     book,
                     verdicts,
-                    ..Saved::placed(&judged.placed)
+                    ..Saved::placed(&mut judged.placed)
                 }
             }
             Stage::Addresses(addressed) => Self {
                 books: Some(&mut addressed.books),
                 postcodes: Some(&addressed.postcodes),
-                ..Saved::placed(&addressed.placed)
+                ..Saved::placed(&mut addressed.placed)
             },
             Stage::Sealing(indexing) => Self {
                 sample: Some(&mut indexing.sample),
@@ -512,8 +586,37 @@ impl<'s> Saved<'s> {
         }
     }
 
-    fn placed(placed: &'s Placed) -> Self {
+    fn gathered(
+        gathered: &'s mut Gathered,
+        input: Option<(
+            &'s mut InputPasses,
+            Option<&'s Marked>,
+            Option<&'s mut Locations>,
+        )>,
+    ) -> Self {
+        let Gathered { saved, sorters, .. } = gathered;
         Self {
+            geometry: Some(saved),
+            input,
+            ..Saved::sorters(sorters)
+        }
+    }
+
+    fn sorters(sorters: &'s mut Sorters) -> Self {
+        Self {
+            records: Some(&mut sorters.records),
+            addresses: Some(&mut sorters.addresses),
+            streets: Some(&mut sorters.streets),
+            places: Some(&mut sorters.places),
+            context_records: Some(&mut sorters.context_records),
+            town_votes: Some(&mut sorters.town_votes),
+            ..Self::default()
+        }
+    }
+
+    fn placed(placed: &'s mut Placed) -> Self {
+        Self {
+            records: Some(&mut placed.records),
             boundaries: Some(&placed.files),
             imports: Some(&placed.imports),
             contexts: Some(&placed.contexts),
@@ -524,8 +627,8 @@ impl<'s> Saved<'s> {
 
 impl Stage {
     fn step(&self) -> Option<Step> {
-        let input = |open: &OpenInput, pass| Step::Input {
-            index: open.input.index,
+        let input = |input: &InputPasses, pass| Step::Input {
+            index: input.index,
             pass,
         };
         Some(match self {
@@ -533,9 +636,9 @@ impl Stage {
                 index: next.checked_sub(1)?,
                 pass: Pass::Ways,
             },
-            Self::Scanned(open) => input(open, Pass::Scan),
-            Self::Membered(open) => input(open, Pass::Members),
-            Self::Located(open) => input(open, Pass::Nodes),
+            Self::Scanned(open) => input(&open.input, Pass::Scan),
+            Self::Membered(open) => input(&open.input, Pass::Members),
+            Self::Located(open) => input(&open.input, Pass::Nodes),
             Self::Bounded(_) => Step::Boundaries,
             Self::WithAddresses(_) => Step::ImportAddresses,
             Self::WithOverture(_) => Step::ImportOverture,
@@ -870,25 +973,20 @@ impl<'a> Run<'a> {
                 ..BuilderReport::default()
             },
             audit: Audit::create(generation.path())?,
-            records: Some(ExternalSorter::new(&scratch, "records", &memory, budget)),
-            addresses: Some(ExternalSorter::new(&scratch, "addresses", &memory, budget)),
-            streets: Some(ExternalSorter::new(&scratch, "streets", &memory, budget)),
-            places: Some(ExternalSorter::new(&scratch, "places", &memory, budget)),
-            context_records: Some(context_sorter(&scratch, &memory, budget)),
-            town_votes: Some(Spool::create(&scratch, TOWN_VOTES)?),
-            town_votes_saved: Vec::new(),
             datasets: Datasets::default(),
             seq: 0,
-            memory,
+            memory: Arc::clone(&memory),
         };
         build.report.scratch.memory_budget_bytes = plan.memory_budget_bytes;
         build.report.resources.threads = rayon::current_num_threads();
         build.report.resources.plan = plan.clone();
-        let run = Self::new(options, plan, fingerprint, typed_queries, scratch, build);
-        let stage = Stage::Inputs {
-            gathered: Gathered::default(),
-            next: 0,
+        let gathered = Gathered {
+            geometry: Geometry::default(),
+            saved: Vec::new(),
+            sorters: Sorters::new(&scratch, &memory, budget)?,
         };
+        let run = Self::new(options, plan, fingerprint, typed_queries, scratch, build);
+        let stage = Stage::Inputs { gathered, next: 0 };
         Ok(InGeneration::new(generation, (run, stage)))
     }
 
@@ -937,7 +1035,7 @@ impl<'a> Run<'a> {
         fingerprint
             .imported
             .clone_from(&manifest.fingerprint.imported);
-        let state = manifest.state;
+        let mut state = manifest.state;
         let files = manifest
             .files
             .iter()
@@ -965,231 +1063,33 @@ impl<'a> Run<'a> {
                 options.observer.warned(warning);
             }
         }
-        let mut report = state.report;
+        let mut report = std::mem::take(&mut state.report);
         report.resources.threads = rayon::current_num_threads();
         report.resources.plan = plan.clone();
         report.scratch.memory_budget_bytes = plan.memory_budget_bytes;
-        let sorters = &state.sorters;
         let build = Build {
             audit: Audit::reopen(generation.path(), &state.audit)?,
-            records: sorter_of(sorters, "records", &scratch, &memory, budget)?,
-            addresses: sorter_of(sorters, "addresses", &scratch, &memory, budget)?,
-            streets: sorter_of(sorters, "streets", &scratch, &memory, budget)?,
-            places: sorter_of(sorters, "places", &scratch, &memory, budget)?,
-            context_records: sorter_of(
-                sorters,
-                CONTEXT_RECORDS,
-                &scratch,
-                &memory,
-                context_share(budget),
-            )?,
-            town_votes: if state.step < Step::Contexts {
-                Some(Spool::create(&scratch, TOWN_VOTES)?)
-            } else {
-                None
-            },
-            town_votes_saved: state
-                .town_votes
-                .iter()
-                .map(|part| SpoolFile::restore(&scratch, part))
-                .collect::<Result<Vec<_>>>()?,
             datasets: Datasets::from_names(state.datasets.clone()),
             seq: state.seq,
             memory,
             report,
         };
-        let step = state.step;
         let stages_before = build.report.stages.clone();
         let mut run = Self::new(options, plan, fingerprint, typed_queries, scratch, build);
         run.elapsed_before = Duration::from_millis(manifest.elapsed_ms);
         run.stages_before = stages_before;
-        run.sorted = state.sorted;
-        run.scanned = state.scanned;
+        run.sorted.clone_from(&state.sorted);
+        run.scanned.clone_from(&state.scanned);
         run.checkpoints = run.build.report.checkpoints.clone();
-        let scratch = Arc::clone(&run.scratch);
-        let memory = Arc::clone(&run.memory);
-        let lacks = |what: &str| {
-            Error::BadOptions(
-                format!(
-                    "the checkpoint of the build that stopped in {} lacks {what}; pass --fresh to clear it and start over",
-                    found.scratch.display()
-                )
-                .into(),
-            )
-        };
-        let gathered = || -> Result<Gathered> {
-            let mut gathered = Gathered::default();
-            for part in &state.geometry {
-                let part = SpoolFile::<GeometryItem>::restore(&scratch, part)?;
-                gathered.geometry.add(part.reader()?)?;
-                gathered.saved.push(part);
-            }
-            Ok(gathered)
-        };
-        let bounded = || -> Result<Bounded> {
-            let saved = state
-                .boundaries
-                .as_ref()
-                .ok_or_else(|| lacks("its boundaries"))?;
-            let shapes = state
-                .boundary_shapes
-                .as_ref()
-                .ok_or_else(|| lacks("its boundary shapes"))?;
-            let shapes = Arc::new(Shapes::restore(&scratch, shapes)?);
-            let saved = SpoolFile::restore(&scratch, saved)?;
-            let boundaries = BoundarySet::load(&saved, Arc::clone(&shapes))?;
-            let memory = Reservation::forced(&memory, boundaries.heap_bytes());
-            Ok(Bounded {
-                boundaries,
-                files: BoundaryFiles {
-                    saved,
-                    shapes,
-                    memory,
-                },
-            })
-        };
-        let imports = || {
-            state
-                .imports
-                .clone()
-                .ok_or_else(|| lacks("its address files"))
-        };
-        let placed = || -> Result<Placed> {
-            let Bounded { boundaries, files } = bounded()?;
-            let saved = state
-                .contexts
-                .as_ref()
-                .ok_or_else(|| lacks("its contexts"))?;
-            let contexts = Contexts::derive(
-                boundaries,
-                SpoolFile::restore(&scratch, &saved.ordered)?,
-                saved.boundary_ids.clone(),
-                saved.country_ids.clone().into_iter().collect(),
-                saved.settled.iter().copied().collect(),
-                TownReach::Measured(saved.town_reach.iter().copied().collect()),
-            )?;
-            Ok(Placed {
-                contexts,
-                files,
-                imports: imports()?,
-            })
-        };
-        let addresses = state.addresses.clone().unwrap_or_default();
-        let book = || {
-            addresses
-                .book
-                .as_ref()
-                .map(|book| BookFile::restore(&scratch, book))
-                .transpose()
-        };
-        let sample = || -> Result<Sample> {
-            let (name, bytes) = state.sample.as_ref().ok_or_else(|| lacks("its sample"))?;
-            let file = ScratchFile::reopen(&scratch, "sample", name, *bytes)?;
-            Ok(Sample {
-                sampler: Sampler::from_bytes(&fs::read(file.path())?)?,
-                saved: Some(file),
-            })
-        };
-        let stage = match step {
-            Step::Input { index, pass } => {
-                let gathered = gathered()?;
-                if pass == Pass::Ways {
-                    Stage::Inputs {
-                        gathered,
-                        next: index + 1,
-                    }
-                } else {
-                    let input = state.input.as_ref().ok_or_else(|| lacks("its input"))?;
-                    let open = Box::new(OpenInput {
-                        gathered,
-                        input: InputPasses::restore(&scratch, &memory, input)?,
-                    });
-                    match pass {
-                        Pass::Scan => Stage::Scanned(open),
-                        Pass::Members => Stage::Membered(open),
-                        Pass::Nodes | Pass::Ways => Stage::Located(open),
-                    }
-                }
-            }
-            Step::Boundaries => Stage::Bounded(bounded()?),
-            Step::ImportAddresses => Stage::WithAddresses(WithAddresses {
-                bounded: bounded()?,
-                imports: imports()?,
-            }),
-            Step::ImportOverture => Stage::WithOverture(WithAddresses {
-                bounded: bounded()?,
-                imports: imports()?,
-            }),
-            Step::Contexts => Stage::Placed(placed()?),
-            Step::Streets => Stage::Streets(placed()?),
-            Step::AddressBook => Stage::Book(Booked {
-                placed: placed()?,
-                book: book()?,
-            }),
-            Step::Houses => {
-                let judged = match book()? {
-                    Some(book) => {
-                        let verdicts =
-                            sorter_of(sorters, "house-verdicts", &scratch, &memory, budget)?
-                                .ok_or_else(|| lacks("its house verdicts"))?;
-                        Some(Judgement { book, verdicts })
-                    }
-                    None => None,
-                };
-                Stage::Houses(Judged {
-                    placed: placed()?,
-                    judged,
-                })
-            }
-            Step::Addresses => {
-                let (book, lent) = addresses
-                    .placed
-                    .as_ref()
-                    .ok_or_else(|| lacks("its placed address book"))?;
-                let postcodes = state
-                    .postcodes
-                    .as_ref()
-                    .ok_or_else(|| lacks("its postcode points"))?;
-                Stage::Addresses(Addressed {
-                    placed: placed()?,
-                    books: AddressBook {
-                        addresses: BookFile::restore(&scratch, book)?,
-                        lent: BookFile::restore(&scratch, lent)?,
-                        datasets: Datasets::from_names(state.datasets.clone()),
-                    },
-                    postcodes: SpoolFile::restore(&scratch, postcodes)?,
-                })
-            }
-            Step::Records | Step::Seal(_) => {
-                let sealing = state.sealing.as_ref().ok_or_else(|| lacks("its sealing"))?;
-                Stage::Sealing(Box::new(Indexing {
-                    sealing: Sealing::restore(
-                        generation.path(),
-                        Arc::clone(&scratch),
-                        &run.writer_options(),
-                        sealing,
-                    )?,
-                    sample: sample()?,
-                    started: None,
-                    parts: match step {
-                        Step::Seal(parts) => parts,
-                        _ => 0,
-                    },
-                }))
-            }
-            Step::Sealed => {
-                let sealed = state
-                    .sealed
-                    .as_ref()
-                    .ok_or_else(|| lacks("its sealed Pack"))?;
-                let (sealed, stats) = SealedPack::restore(generation.path(), sealed)?;
-                Stage::Sealed(Box::new(Finished {
-                    sealed,
-                    stats,
-                    sample: sample()?,
-                }))
-            }
-        };
+        let stage = Restore {
+            state: &state,
+            scratch: &run.scratch,
+            memory: &run.memory,
+            budget,
+            stopped: &found.scratch,
+        }
+        .stage(generation.path(), &run.writer_options())?;
+        let scratch = &run.scratch;
         let resumed = ResumeReport {
             after: manifest.stage,
             reused: scratch
@@ -1224,10 +1124,7 @@ impl<'a> Run<'a> {
                 self.members(&mut open)?;
                 Stage::Membered(open)
             }
-            Stage::Membered(mut open) => {
-                self.nodes(&mut open)?;
-                Stage::Located(open)
-            }
+            Stage::Membered(open) => Stage::Located(Box::new(self.nodes(*open)?)),
             Stage::Located(open) => {
                 let next = open.input.index + 1;
                 Stage::Inputs {
@@ -1236,17 +1133,13 @@ impl<'a> Run<'a> {
                 }
             }
             Stage::Bounded(bounded) => Stage::WithAddresses(self.import_addresses(bounded)?),
-            Stage::WithAddresses(with) => {
-                self.import_overture()?;
+            Stage::WithAddresses(mut with) => {
+                self.import_overture(&mut with.bounded.sorters.places)?;
                 Stage::WithOverture(with)
             }
             Stage::WithOverture(with) => Stage::Placed(self.order_contexts(with)?),
-            Stage::Placed(placed) => {
-                self.join_streets(&placed.contexts)?;
-                self.resolve_places()?;
-                Stage::Streets(placed)
-            }
-            Stage::Streets(placed) => Stage::Book(self.write_address_book(placed)?),
+            Stage::Placed(unjoined) => Stage::Streets(self.join_streets(unjoined)?),
+            Stage::Streets(joined) => Stage::Book(self.write_address_book(joined)?),
             Stage::Book(booked) => Stage::Houses(self.find_repeated_houses(booked)?),
             Stage::Houses(judged) => Stage::Addresses(self.place_addresses(judged)?),
             Stage::Addresses(addressed) => {
@@ -1261,7 +1154,7 @@ impl<'a> Run<'a> {
         })
     }
 
-    fn scan(&mut self, mut gathered: Gathered, index: usize) -> Result<OpenInput> {
+    fn scan(&mut self, mut gathered: Gathered, index: usize) -> Result<MarkedInput> {
         let input = &self.options.inputs[index];
         let phase = Instant::now();
         let nodes = NodeSet::new(&self.memory);
@@ -1272,6 +1165,7 @@ impl<'a> Run<'a> {
         let mut kept = KeptWays::default();
         let mut part = Vec::new();
         let build = &mut self.build;
+        let sorters = &mut gathered.sorters;
         let geometry = &mut gathered.geometry;
         let read = for_each_block(
             input,
@@ -1325,7 +1219,7 @@ impl<'a> Run<'a> {
                 }
                 part.extend(output.relations.iter().cloned().map(GeometryItem::Relation));
                 geometry.relations.extend(output.relations);
-                build.absorb(output.emitted)
+                build.absorb(sorters, output.emitted)
             },
         )?;
         self.build.report.geometry_passes.scan_read_bytes += read;
@@ -1337,29 +1231,34 @@ impl<'a> Run<'a> {
         gathered.saved.push(spool.finish()?);
         let input = InputPasses {
             index,
-            nodes: Some(nodes),
-            tag_ids: interpolation_anchor_ids,
             node_blobs,
             way_blobs,
             kept_blobs,
             kept,
             members: HashSet::new(),
-            locations: None,
             saved: InputSaved::default(),
             changed: true,
         };
-        Ok(OpenInput { gathered, input })
+        Ok(MarkedInput {
+            gathered,
+            input,
+            marked: Marked {
+                nodes,
+                tag_ids: interpolation_anchor_ids,
+            },
+        })
     }
 
-    fn members(&mut self, open: &mut OpenInput) -> Result<()> {
-        let OpenInput { gathered, input } = open;
+    fn members(&mut self, open: &mut MarkedInput) -> Result<()> {
+        let MarkedInput {
+            gathered,
+            input,
+            marked,
+        } = open;
         let index = input.index;
         let input_path = &self.options.inputs[index];
         let phase = Instant::now();
-        let nodes = input
-            .nodes
-            .as_ref()
-            .ok_or_else(|| missing("the node set"))?;
+        let nodes = &marked.nodes;
         let member_ids = boundary::required_boundary_way_ids(&gathered.geometry.relations)
             .into_iter()
             .filter(|way_id| !gathered.geometry.boundary_feature_ids.contains(way_id))
@@ -1432,12 +1331,14 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn nodes(&mut self, open: &mut OpenInput) -> Result<()> {
+    fn nodes(&mut self, open: MarkedInput) -> Result<LocatedInput> {
         let phase = Instant::now();
-        let input = &mut open.input;
+        let MarkedInput {
+            gathered,
+            mut input,
+            marked: Marked { nodes, mut tag_ids },
+        } = open;
         let index = input.index;
-        let nodes = input.nodes.take().ok_or_else(|| missing("the node set"))?;
-        let mut tag_ids = std::mem::take(&mut input.tag_ids);
         tag_ids.sort_unstable();
         tag_ids.dedup();
         let slots = Slots::new(
@@ -1454,37 +1355,38 @@ impl<'a> Run<'a> {
             slots,
             &self.progress,
         )?;
-        input.locations = Some(locations);
         input.saved.node_set = None;
         input.saved.tag_ids = None;
         self.build.report.geometry_passes.add(&stored);
         self.build.report.phases.node_join_ms += phase.elapsed().as_millis();
-        Ok(())
+        Ok(LocatedInput {
+            gathered,
+            input,
+            locations,
+        })
     }
 
-    fn ways(&mut self, open: OpenInput) -> Result<Gathered> {
+    fn ways(&mut self, open: LocatedInput) -> Result<Gathered> {
         let phase = Instant::now();
-        let OpenInput {
+        let LocatedInput {
             mut gathered,
             mut input,
+            locations,
         } = open;
         let index = input.index;
-        let locations = input
-            .locations
-            .as_ref()
-            .ok_or_else(|| missing("the node store"))?;
         input.kept_blobs.sort_unstable();
         input.kept_blobs.dedup();
         let mut input_members = HashSet::new();
         let mut part = Spool::create(&self.scratch, "geometry")?;
         let build = &mut self.build;
+        let sorters = &mut gathered.sorters;
         let read = for_each_block(
             &self.options.inputs[index],
             &self.progress,
             BuildStage::AssembleWays,
             Some(&input.kept_blobs),
             |_, block| {
-                let mut assembled = emit::assemble(&block, locations, &input.members);
+                let mut assembled = emit::assemble(&block, &locations, &input.members);
                 assembled.output.emitted.prepare()?;
                 Ok(assembled)
             },
@@ -1503,12 +1405,12 @@ impl<'a> Run<'a> {
                 for way in assembled.output.boundary_ways {
                     part.write(&GeometryItem::Way(way))?;
                 }
-                build.absorb(assembled.output.emitted)
+                build.absorb(sorters, assembled.output.emitted)
             },
         )?;
         self.build.report.geometry_passes.way_read_bytes += read;
         self.build.report.phases.feature_emission_ms += phase.elapsed().as_millis();
-        drop(input);
+        drop((input, locations));
         gathered.saved.push(part.finish()?);
         Ok(gathered)
     }
@@ -1528,6 +1430,7 @@ impl<'a> Run<'a> {
                     boundary_feature_ids,
                 },
             saved: geometry_saved,
+            mut sorters,
         } = gathered;
         drop(boundary_feature_ids);
         let batch_bytes = self
@@ -1642,10 +1545,10 @@ impl<'a> Run<'a> {
         }
         drop((line_at, lines, relations, batch_memory));
         let held = Reservation::forced(&self.memory, builder.heap_bytes());
-        self.build.absorb(places)?;
+        self.build.absorb(&mut sorters, places)?;
         self.build.report.geometry_passes.boundary_shape_vertices = builder.vertices();
         let mut boundaries = builder.finish()?;
-        self.merge_place_points(&mut boundaries)?;
+        self.merge_place_points(&mut boundaries, &mut sorters.context_records)?;
         let passes = &mut self.build.report.geometry_passes;
         passes.boundary_shape_bytes = boundaries.shapes().bytes();
         passes.boundary_heap_bytes = boundaries.heap_bytes() as u64;
@@ -1656,7 +1559,7 @@ impl<'a> Run<'a> {
             .unmatched_admin_level_ids
             .extend_from_slice(boundaries.unmatched_admin_ids());
         for (origin, record) in boundaries.place_records(&mut self.build.report) {
-            self.build.push(record, Some(origin))?;
+            self.build.push(&mut sorters, record, Some(origin))?;
         }
         let files = BoundaryFiles {
             saved: boundaries.save(&self.scratch)?,
@@ -1666,18 +1569,27 @@ impl<'a> Run<'a> {
         drop(geometry_saved);
         self.progress.finish(BuildStage::Boundaries);
         self.build.report.phases.boundary_build_ms = phase.elapsed().as_millis();
-        Ok(Bounded { boundaries, files })
+        Ok(Bounded {
+            boundaries,
+            files,
+            sorters,
+        })
     }
 
-    fn merge_place_points(&mut self, boundaries: &mut BoundarySet) -> Result<()> {
+    fn merge_place_points(
+        &mut self,
+        boundaries: &mut BoundarySet,
+        context_records: &mut ExternalSorter<PendingRecord>,
+    ) -> Result<()> {
         let mut links = boundaries.place_links();
         if links.is_empty() {
             return Ok(());
         }
         let mut link_memory = Reservation::forced(&self.memory, links.heap_bytes());
-        let Some(points) = self.build.context_records.take() else {
-            return Ok(());
-        };
+        let points = std::mem::replace(
+            context_records,
+            context_sorter(&self.scratch, &self.memory, self.budget),
+        );
         self.sorted
             .insert("place_points".to_string(), sorter_report(&points));
         let mut staged = Spool::<PendingRecord>::create(&self.scratch, "place-points")?;
@@ -1690,7 +1602,7 @@ impl<'a> Run<'a> {
             staged.write(&pending)?;
         }
         boundaries.group_place_points(&mut links);
-        let mut kept = context_sorter(&self.scratch, &self.memory, self.budget);
+        let kept = context_records;
         let mut merged = 0;
         for (at, pending) in staged.into_reader()?.enumerate() {
             let pending = pending?;
@@ -1704,14 +1616,17 @@ impl<'a> Run<'a> {
         }
         boundaries.finish_place_merges(links);
         drop(link_memory);
-        self.build.context_records = Some(kept);
         self.build.report.accepted.place_points_merged = merged;
         Ok(())
     }
 
-    fn import_addresses(&mut self, bounded: Bounded) -> Result<WithAddresses> {
+    fn import_addresses(&mut self, mut bounded: Bounded) -> Result<WithAddresses> {
         let phase = Instant::now();
-        let boundaries = &bounded.boundaries;
+        let Bounded {
+            boundaries,
+            sorters,
+            ..
+        } = &mut bounded;
         let picked = match &self.options.addresses {
             Some(source) => source.pick(&boundaries.coverage())?,
             None => addresses::Picked::default(),
@@ -1782,7 +1697,7 @@ impl<'a> Run<'a> {
                 },
                 |address| {
                     let id = *dataset.get_or_insert_with(|| build.datasets.id(&file.dataset));
-                    build.push_address(address, id, !parcels)?;
+                    build.push_address(sorters, address, id, !parcels)?;
                     Ok(None)
                 },
             )?;
@@ -1808,17 +1723,26 @@ impl<'a> Run<'a> {
         })
     }
 
-    fn order_contexts(&mut self, with: WithAddresses) -> Result<Placed> {
+    fn order_contexts(&mut self, with: WithAddresses) -> Result<Unjoined> {
         let phase = Instant::now();
         let WithAddresses {
-            bounded: Bounded { boundaries, files },
+            bounded:
+                Bounded {
+                    boundaries,
+                    files,
+                    sorters:
+                        Sorters {
+                            records,
+                            addresses,
+                            streets,
+                            places,
+                            context_records,
+                            town_votes,
+                        },
+                },
             imports,
         } = with;
-        let context_records = take_sorted(
-            &mut self.build.context_records,
-            &mut self.sorted,
-            "context_records",
-        )?;
+        let context_records = sorted(&mut self.sorted, "context_records", context_records);
         let mut ordered = Spool::<PendingRecord>::create(&self.scratch, "context-ordered")?;
         let mut boundary_ids = vec![0; boundaries.len()];
         let mut country_ids = HashMap::new();
@@ -1847,59 +1771,67 @@ impl<'a> Run<'a> {
             }
             ordered.write(&item)?;
         }
-        let open = self
-            .build
-            .town_votes
-            .take()
-            .ok_or_else(|| missing("the towns the addresses name"))?;
-        let mut votes = std::mem::take(&mut self.build.town_votes_saved);
-        if open.written() > 0 {
-            votes.push(open.finish()?);
-        }
         let contexts = Contexts::derive(
             boundaries,
             ordered.finish()?,
             boundary_ids,
             country_ids,
             settled,
-            TownReach::Votes(votes),
+            TownReach::Votes(town_votes.finish()?),
         )?;
         self.build.report.phases.context_record_write_ms = phase.elapsed().as_millis();
-        Ok(Placed {
-            contexts,
-            files,
-            imports,
+        Ok(Unjoined {
+            placed: Placed {
+                contexts,
+                files,
+                imports,
+                records,
+            },
+            addresses,
+            streets,
+            places,
         })
     }
 
-    fn join_streets(&mut self, contexts: &Contexts) -> Result<()> {
+    fn join_streets(&mut self, unjoined: Unjoined) -> Result<Joined> {
         let phase = Instant::now();
-        let streets = take_sorted(&mut self.build.streets, &mut self.sorted, "streets")?;
-        let records = open(&mut self.build.records, "records")?;
+        let Unjoined {
+            mut placed,
+            addresses,
+            streets,
+            places,
+        } = unjoined;
+        let streets = sorted(&mut self.sorted, "streets", streets);
+        let contexts = &placed.contexts;
         self.build.report.accepted.streets = join_streets(
             streets,
             &contexts.index,
             &contexts.settled,
             &contexts.area_names,
-            records,
+            &mut placed.records,
             &mut self.build.seq,
         )?;
         self.build.report.phases.street_join_ms = phase.elapsed().as_millis();
-        Ok(())
+        self.resolve_places(places, &mut placed.records)?;
+        Ok(Joined { placed, addresses })
     }
 
-    fn import_overture(&mut self) -> Result<()> {
+    fn import_overture(&mut self, places: &mut ExternalSorter<PendingNamed>) -> Result<()> {
         let present = self.fingerprint.overture.is_some();
         self.progress
             .start(BuildStage::ImportOverture, (!present).then_some(0))?;
         if let Some(release) = self.fingerprint.overture.clone() {
-            self.read_overture(&release)?;
+            self.read_overture(&release, places)?;
         }
         self.progress.finish(BuildStage::ImportOverture);
         Ok(())
     }
 
-    fn read_overture(&mut self, release: &str) -> Result<()> {
+    fn read_overture(
+        &mut self,
+        release: &str,
+        places: &mut ExternalSorter<PendingNamed>,
+    ) -> Result<()> {
         let boundaries = &self.fingerprint.overture_boundaries;
         let mut inputs = Vec::with_capacity(self.options.inputs.len());
         for (index, input) in self.options.inputs.iter().enumerate() {
@@ -1944,7 +1876,7 @@ impl<'a> Run<'a> {
             &verified,
             || progress.check(),
             |place| {
-                build.push_place(place)?;
+                build.push_place(places, place)?;
                 progress.advance(1);
                 Ok(())
             },
@@ -1959,10 +1891,13 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn resolve_places(&mut self) -> Result<()> {
+    fn resolve_places(
+        &mut self,
+        places: ExternalSorter<PendingNamed>,
+        records: &mut ExternalSorter<PendingRecord>,
+    ) -> Result<()> {
         let phase = Instant::now();
-        let places = take_sorted(&mut self.build.places, &mut self.sorted, "places")?;
-        let records = open(&mut self.build.records, "records")?;
+        let places = sorted(&mut self.sorted, "places", places);
         let mut overture = self.build.report.overture.take();
         let report = &mut self.build.report;
         let mut emit = |place: crate::record::PoiRecord| {
@@ -1998,12 +1933,16 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn write_address_book(&mut self, placed: Placed) -> Result<Booked> {
+    fn write_address_book(&mut self, joined: Joined) -> Result<Booked> {
+        let Joined { placed, addresses } = joined;
         if placed.imports.is_empty() {
-            return Ok(Booked { placed, book: None });
+            return Ok(Booked {
+                placed,
+                addresses: Ordered::Sorter(addresses),
+            });
         }
         let phase = Instant::now();
-        let addresses = take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
+        let addresses = sorted(&mut self.sorted, "addresses", addresses);
         let parcel_sources: HashSet<_> = placed
             .imports
             .iter()
@@ -2031,17 +1970,19 @@ impl<'a> Run<'a> {
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
         Ok(Booked {
             placed,
-            book: Some(book),
+            addresses: Ordered::Book(book),
         })
     }
 
     fn find_repeated_houses(&mut self, booked: Booked) -> Result<Judged> {
-        let Booked { placed, book } = booked;
-        let Some(book) = book else {
-            return Ok(Judged {
-                placed,
-                judged: None,
-            });
+        let book = match booked.addresses {
+            Ordered::Sorter(addresses) => {
+                return Ok(Judged {
+                    placed: booked.placed,
+                    addresses: Ordered::Sorter(addresses),
+                });
+            }
+            Ordered::Book(book) => book,
         };
         let phase = Instant::now();
         let verdicts = find_repeated_houses(
@@ -2054,22 +1995,24 @@ impl<'a> Run<'a> {
         )?;
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
         Ok(Judged {
-            placed,
-            judged: Some(Judgement { book, verdicts }),
+            placed: booked.placed,
+            addresses: Ordered::Book(Judgement { book, verdicts }),
         })
     }
 
     fn place_addresses(&mut self, judged: Judged) -> Result<Addressed> {
         let phase = Instant::now();
-        let Judged { placed, judged } = judged;
+        let Judged {
+            mut placed,
+            addresses,
+        } = judged;
         let contexts = &placed.contexts;
         let lent = Book::create(&self.scratch, "street-lending")?;
-        let records = open(&mut self.build.records, "records")?;
+        let records = &mut placed.records;
         let seq = &mut self.build.seq;
-        let (postcodes, book, lent) = match judged {
-            None => {
-                let addresses =
-                    take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
+        let (postcodes, book, lent) = match addresses {
+            Ordered::Sorter(addresses) => {
+                let addresses = sorted(&mut self.sorted, "addresses", addresses);
                 let mut runs = AddressRuns::new(
                     records,
                     seq,
@@ -2094,7 +2037,7 @@ impl<'a> Run<'a> {
                 let book = book.expect("the addresses were written to the book");
                 (postcodes, book.finish()?, lent)
             }
-            Some(Judgement { book, verdicts }) => {
+            Ordered::Book(Judgement { book, verdicts }) => {
                 let mut runs = AddressRuns::new(
                     records,
                     seq,
@@ -2124,8 +2067,7 @@ impl<'a> Run<'a> {
                 name: record.postcode.clone(),
                 point,
             })?;
-            let records = open(&mut self.build.records, "records")?;
-            records.push(PendingRecord::next(
+            placed.records.push(PendingRecord::next(
                 point,
                 &mut self.build.seq,
                 None,
@@ -2149,6 +2091,7 @@ impl<'a> Run<'a> {
                     contexts,
                     files,
                     imports,
+                    records,
                 },
             books,
             postcodes,
@@ -2233,7 +2176,7 @@ impl<'a> Run<'a> {
             .map(|point| point.map(|NamedPoint { name, point }| (name, point)))
             .collect::<Result<Vec<_>>>()?;
         writer.set_postcode_areas(PostcodeAreas::new(points));
-        let records = take_sorted(&mut self.build.records, &mut self.sorted, "records")?;
+        let records = sorted(&mut self.sorted, "records", records);
         let items = records.stats().items;
         let (writer, ranked) = write_ordered(
             writer,
@@ -2334,14 +2277,12 @@ impl<'a> Run<'a> {
         let scratch = Arc::clone(&self.scratch);
         let mut files = Vec::new();
         let mut sorters = Vec::new();
-        save_sorter(&mut self.build.records, &mut sorters)?;
-        save_sorter(&mut self.build.addresses, &mut sorters)?;
-        save_sorter(&mut self.build.streets, &mut sorters)?;
-        save_sorter(&mut self.build.places, &mut sorters)?;
-        save_sorter(&mut self.build.context_records, &mut sorters)?;
-        if let Some(verdicts) = saved.verdicts {
-            sorters.push(verdicts.checkpoint()?);
-        }
+        save_sorter(saved.records, &mut sorters)?;
+        save_sorter(saved.addresses, &mut sorters)?;
+        save_sorter(saved.streets, &mut sorters)?;
+        save_sorter(saved.places, &mut sorters)?;
+        save_sorter(saved.context_records, &mut sorters)?;
+        save_sorter(saved.verdicts, &mut sorters)?;
         for sorter in &sorters {
             files.extend(sorter.files(&scratch));
         }
@@ -2359,31 +2300,16 @@ impl<'a> Run<'a> {
             files.extend(books.lent.files());
         }
         let geometry = saved
-            .gathered
-            .map(|gathered| {
-                gathered
-                    .saved
-                    .iter()
-                    .map(SpoolFile::state)
-                    .collect::<Vec<_>>()
-            })
+            .geometry
+            .map(|saved| saved.iter().map(SpoolFile::state).collect::<Vec<_>>())
             .unwrap_or_default();
-        if let Some(open) = &mut self.build.town_votes
-            && open.written() > 0
-        {
-            let next = Spool::create(&scratch, TOWN_VOTES)?;
-            let closed = std::mem::replace(open, next);
-            self.build.town_votes_saved.push(closed.finish()?);
-        }
-        let town_votes = self
-            .build
-            .town_votes_saved
-            .iter()
-            .map(SpoolFile::state)
-            .collect::<Vec<_>>();
+        let town_votes = match saved.town_votes {
+            Some(votes) => votes.save(&scratch)?,
+            None => Vec::new(),
+        };
         let input = match saved.input {
-            Some(input) => {
-                let (state, input_files) = input.save(&scratch)?;
+            Some((input, marked, locations)) => {
+                let (state, input_files) = input.save(&scratch, marked, locations)?;
                 files.extend(input_files);
                 Some(state)
             }
@@ -2658,7 +2584,7 @@ impl<'a> Run<'a> {
 }
 
 fn save_sorter<T: Spill + Ord + Send + Sync + 'static>(
-    sorter: &mut Option<ExternalSorter<T>>,
+    sorter: Option<&mut ExternalSorter<T>>,
     states: &mut Vec<SorterState>,
 ) -> Result<()> {
     if let Some(sorter) = sorter {
@@ -2667,18 +2593,304 @@ fn save_sorter<T: Spill + Ord + Send + Sync + 'static>(
     Ok(())
 }
 
-fn sorter_of<T: Spill + Ord + Send + Sync + 'static>(
-    states: &[SorterState],
-    label: &str,
-    scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
-    share: usize,
-) -> Result<Option<ExternalSorter<T>>> {
-    states
-        .iter()
-        .find(|state| state.label == label)
-        .map(|state| ExternalSorter::restore(scratch, memory, share, state))
-        .transpose()
+struct Restore<'r> {
+    state: &'r State,
+    scratch: &'r Arc<Scratch>,
+    memory: &'r Arc<Budget>,
+    budget: usize,
+    stopped: &'r Path,
+}
+
+impl Restore<'_> {
+    fn lacks(&self, what: &str) -> Error {
+        Error::BadOptions(
+            format!(
+                "the checkpoint of the build that stopped in {} lacks {what}; pass --fresh to clear it and start over",
+                self.stopped.display()
+            )
+            .into(),
+        )
+    }
+
+    fn sorter<T: Spill + Ord + Send + Sync + 'static>(
+        &self,
+        label: &str,
+        share: usize,
+    ) -> Result<ExternalSorter<T>> {
+        let state = self
+            .state
+            .sorters
+            .iter()
+            .find(|state| state.label == label)
+            .ok_or_else(|| self.lacks(&format!("its {label} sorter")))?;
+        ExternalSorter::restore(self.scratch, self.memory, share, state)
+    }
+
+    fn sorters(&self) -> Result<Sorters> {
+        Ok(Sorters {
+            records: self.sorter("records", self.budget)?,
+            addresses: self.sorter("addresses", self.budget)?,
+            streets: self.sorter("streets", self.budget)?,
+            places: self.sorter("places", self.budget)?,
+            context_records: self.sorter(CONTEXT_RECORDS, context_share(self.budget))?,
+            town_votes: TownVotes {
+                open: Spool::create(self.scratch, TOWN_VOTES)?,
+                saved: self
+                    .state
+                    .town_votes
+                    .iter()
+                    .map(|part| SpoolFile::restore(self.scratch, part))
+                    .collect::<Result<Vec<_>>>()?,
+            },
+        })
+    }
+
+    fn gathered(&self) -> Result<Gathered> {
+        let mut geometry = Geometry::default();
+        let mut saved = Vec::new();
+        for part in &self.state.geometry {
+            let part = SpoolFile::<GeometryItem>::restore(self.scratch, part)?;
+            geometry.add(part.reader()?)?;
+            saved.push(part);
+        }
+        Ok(Gathered {
+            geometry,
+            saved,
+            sorters: self.sorters()?,
+        })
+    }
+
+    fn input(&self) -> Result<(&InputState, InputPasses)> {
+        let saved = self
+            .state
+            .input
+            .as_ref()
+            .ok_or_else(|| self.lacks("its input"))?;
+        Ok((saved, InputPasses::restore(self.scratch, saved)?))
+    }
+
+    fn boundaries(&self) -> Result<(BoundarySet, BoundaryFiles)> {
+        let saved = self
+            .state
+            .boundaries
+            .as_ref()
+            .ok_or_else(|| self.lacks("its boundaries"))?;
+        let shapes = self
+            .state
+            .boundary_shapes
+            .as_ref()
+            .ok_or_else(|| self.lacks("its boundary shapes"))?;
+        let shapes = Arc::new(Shapes::restore(self.scratch, shapes)?);
+        let saved = SpoolFile::restore(self.scratch, saved)?;
+        let boundaries = BoundarySet::load(&saved, Arc::clone(&shapes))?;
+        let memory = Reservation::forced(self.memory, boundaries.heap_bytes());
+        Ok((
+            boundaries,
+            BoundaryFiles {
+                saved,
+                shapes,
+                memory,
+            },
+        ))
+    }
+
+    fn with_addresses(&self) -> Result<WithAddresses> {
+        let (boundaries, files) = self.boundaries()?;
+        Ok(WithAddresses {
+            bounded: Bounded {
+                boundaries,
+                files,
+                sorters: self.sorters()?,
+            },
+            imports: self.imports()?,
+        })
+    }
+
+    fn imports(&self) -> Result<Vec<AddressFile>> {
+        self.state
+            .imports
+            .clone()
+            .ok_or_else(|| self.lacks("its address files"))
+    }
+
+    fn placed(&self) -> Result<Placed> {
+        let (boundaries, files) = self.boundaries()?;
+        let saved = self
+            .state
+            .contexts
+            .as_ref()
+            .ok_or_else(|| self.lacks("its contexts"))?;
+        let contexts = Contexts::derive(
+            boundaries,
+            SpoolFile::restore(self.scratch, &saved.ordered)?,
+            saved.boundary_ids.clone(),
+            saved.country_ids.clone().into_iter().collect(),
+            saved.settled.iter().copied().collect(),
+            TownReach::Measured(saved.town_reach.iter().copied().collect()),
+        )?;
+        Ok(Placed {
+            contexts,
+            files,
+            imports: self.imports()?,
+            records: self.sorter("records", self.budget)?,
+        })
+    }
+
+    fn addresses<T>(&self, book: impl FnOnce() -> Result<T>) -> Result<Ordered<T>> {
+        if self.imports()?.is_empty() {
+            Ok(Ordered::Sorter(self.sorter("addresses", self.budget)?))
+        } else {
+            Ok(Ordered::Book(book()?))
+        }
+    }
+
+    fn book(&self) -> Result<BookFile<PendingAddress>> {
+        let book = self
+            .state
+            .addresses
+            .as_ref()
+            .and_then(|addresses| addresses.book.as_ref())
+            .ok_or_else(|| self.lacks("its address book"))?;
+        BookFile::restore(self.scratch, book)
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        let (name, bytes) = self
+            .state
+            .sample
+            .as_ref()
+            .ok_or_else(|| self.lacks("its sample"))?;
+        let file = ScratchFile::reopen(self.scratch, "sample", name, *bytes)?;
+        Ok(Sample {
+            sampler: Sampler::from_bytes(&fs::read(file.path())?)?,
+            saved: Some(file),
+        })
+    }
+
+    fn stage(&self, generation: &Path, writer: &WriterOptions) -> Result<Stage> {
+        let state = self.state;
+        Ok(match state.step {
+            Step::Input {
+                index,
+                pass: Pass::Ways,
+            } => Stage::Inputs {
+                gathered: self.gathered()?,
+                next: index + 1,
+            },
+            Step::Input {
+                pass: Pass::Nodes, ..
+            } => {
+                let (saved, input) = self.input()?;
+                let locations = saved
+                    .locations
+                    .as_ref()
+                    .ok_or_else(|| self.lacks("its node store"))?;
+                Stage::Located(Box::new(LocatedInput {
+                    gathered: self.gathered()?,
+                    input,
+                    locations: Locations::restore(self.scratch, self.memory, locations)?,
+                }))
+            }
+            Step::Input { pass, .. } => {
+                let (_, input) = self.input()?;
+                let open = Box::new(MarkedInput {
+                    gathered: self.gathered()?,
+                    marked: input.marked(self.memory, || self.lacks("its node set"))?,
+                    input,
+                });
+                if pass == Pass::Scan {
+                    Stage::Scanned(open)
+                } else {
+                    Stage::Membered(open)
+                }
+            }
+            Step::Boundaries => {
+                let (boundaries, files) = self.boundaries()?;
+                Stage::Bounded(Bounded {
+                    boundaries,
+                    files,
+                    sorters: self.sorters()?,
+                })
+            }
+            Step::ImportAddresses => Stage::WithAddresses(self.with_addresses()?),
+            Step::ImportOverture => Stage::WithOverture(self.with_addresses()?),
+            Step::Contexts => Stage::Placed(Unjoined {
+                placed: self.placed()?,
+                addresses: self.sorter("addresses", self.budget)?,
+                streets: self.sorter("streets", self.budget)?,
+                places: self.sorter("places", self.budget)?,
+            }),
+            Step::Streets => Stage::Streets(Joined {
+                placed: self.placed()?,
+                addresses: self.sorter("addresses", self.budget)?,
+            }),
+            Step::AddressBook => Stage::Book(Booked {
+                placed: self.placed()?,
+                addresses: self.addresses(|| self.book())?,
+            }),
+            Step::Houses => Stage::Houses(Judged {
+                placed: self.placed()?,
+                addresses: self.addresses(|| {
+                    Ok(Judgement {
+                        book: self.book()?,
+                        verdicts: self.sorter("house-verdicts", self.budget)?,
+                    })
+                })?,
+            }),
+            Step::Addresses => {
+                let (book, lent) = state
+                    .addresses
+                    .as_ref()
+                    .and_then(|addresses| addresses.placed.as_ref())
+                    .ok_or_else(|| self.lacks("its placed address book"))?;
+                let postcodes = state
+                    .postcodes
+                    .as_ref()
+                    .ok_or_else(|| self.lacks("its postcode points"))?;
+                Stage::Addresses(Addressed {
+                    placed: self.placed()?,
+                    books: AddressBook {
+                        addresses: BookFile::restore(self.scratch, book)?,
+                        lent: BookFile::restore(self.scratch, lent)?,
+                        datasets: Datasets::from_names(state.datasets.clone()),
+                    },
+                    postcodes: SpoolFile::restore(self.scratch, postcodes)?,
+                })
+            }
+            Step::Records | Step::Seal(_) => {
+                let sealing = state
+                    .sealing
+                    .as_ref()
+                    .ok_or_else(|| self.lacks("its sealing"))?;
+                Stage::Sealing(Box::new(Indexing {
+                    sealing: Sealing::restore(
+                        generation,
+                        Arc::clone(self.scratch),
+                        writer,
+                        sealing,
+                    )?,
+                    sample: self.sample()?,
+                    started: None,
+                    parts: match state.step {
+                        Step::Seal(parts) => parts,
+                        _ => 0,
+                    },
+                }))
+            }
+            Step::Sealed => {
+                let sealed = state
+                    .sealed
+                    .as_ref()
+                    .ok_or_else(|| self.lacks("its sealed Pack"))?;
+                let (sealed, stats) = SealedPack::restore(generation, sealed)?;
+                Stage::Sealed(Box::new(Finished {
+                    sealed,
+                    stats,
+                    sample: self.sample()?,
+                }))
+            }
+        })
+    }
 }
 
 fn budget_of(plan: &BuildPlan) -> Arc<Budget> {
@@ -2710,25 +2922,13 @@ fn add_section(
     Ok(())
 }
 
-fn take_sorted<T: Spill + Ord + Send + Sync + 'static>(
-    sorter: &mut Option<ExternalSorter<T>>,
+fn sorted<T: Spill + Ord + Send + Sync + 'static>(
     sorted: &mut BTreeMap<String, SorterReport>,
     name: &str,
-) -> Result<ExternalSorter<T>> {
-    let sorter = sorter
-        .take()
-        .ok_or_else(|| missing(&format!("the {}", name.replace('_', " "))))?;
+    sorter: ExternalSorter<T>,
+) -> ExternalSorter<T> {
     sorted.insert(name.to_string(), sorter_report(&sorter));
-    Ok(sorter)
-}
-
-fn open<'s, T>(
-    sorter: &'s mut Option<ExternalSorter<T>>,
-    label: &str,
-) -> Result<&'s mut ExternalSorter<T>> {
     sorter
-        .as_mut()
-        .ok_or_else(|| Error::Inconsistent(format!("the {label} sorter was read already")))
 }
 
 const CONTEXT_RECORDS: &str = "context-records";
@@ -2757,20 +2957,44 @@ fn context_sorter(
 
 const TOWN_VOTES: &str = "town-votes";
 
-fn missing(what: &str) -> Error {
-    Error::Inconsistent(format!("{what} is missing: a build step ran out of order"))
+impl Sorters {
+    fn new(scratch: &Arc<Scratch>, memory: &Arc<Budget>, budget: usize) -> Result<Self> {
+        Ok(Self {
+            records: ExternalSorter::new(scratch, "records", memory, budget),
+            addresses: ExternalSorter::new(scratch, "addresses", memory, budget),
+            streets: ExternalSorter::new(scratch, "streets", memory, budget),
+            places: ExternalSorter::new(scratch, "places", memory, budget),
+            context_records: context_sorter(scratch, memory, budget),
+            town_votes: TownVotes {
+                open: Spool::create(scratch, TOWN_VOTES)?,
+                saved: Vec::new(),
+            },
+        })
+    }
+}
+
+impl TownVotes {
+    fn save(&mut self, scratch: &Arc<Scratch>) -> Result<Vec<RunState>> {
+        if self.open.written() > 0 {
+            let next = Spool::create(scratch, TOWN_VOTES)?;
+            let closed = std::mem::replace(&mut self.open, next);
+            self.saved.push(closed.finish()?);
+        }
+        Ok(self.saved.iter().map(SpoolFile::state).collect())
+    }
+
+    fn finish(self) -> Result<Vec<SpoolFile<NamedPoint>>> {
+        let Self { open, mut saved } = self;
+        if open.written() > 0 {
+            saved.push(open.finish()?);
+        }
+        Ok(saved)
+    }
 }
 
 struct Build {
     report: BuilderReport,
     audit: Audit,
-    records: Option<ExternalSorter<PendingRecord>>,
-    addresses: Option<ExternalSorter<PendingAddress>>,
-    streets: Option<ExternalSorter<PendingNamed>>,
-    places: Option<ExternalSorter<PendingNamed>>,
-    context_records: Option<ExternalSorter<PendingRecord>>,
-    town_votes: Option<Spool<NamedPoint>>,
-    town_votes_saved: Vec<SpoolFile<NamedPoint>>,
     datasets: Datasets,
     seq: u64,
     memory: Arc<Budget>,
@@ -2781,7 +3005,7 @@ impl Build {
         &self.memory
     }
 
-    fn absorb(&mut self, emitted: Emitted) -> Result<()> {
+    fn absorb(&mut self, sorters: &mut Sorters, emitted: Emitted) -> Result<()> {
         let Emitted {
             report,
             records,
@@ -2795,61 +3019,79 @@ impl Build {
         }
         for item in ready {
             match item {
-                Ready::Address(address) => self.push_address(address, 0, true)?,
-                Ready::Record(record) => self.push(*record, None)?,
+                Ready::Address(address) => self.push_address(sorters, address, 0, true)?,
+                Ready::Record(record) => self.push(sorters, *record, None)?,
             }
         }
         for record in records {
-            self.push(record, None)?;
+            self.push(sorters, record, None)?;
         }
         for place in places {
-            self.push_place(place)?;
+            self.push_place(&mut sorters.places, place)?;
         }
         Ok(())
     }
 
-    fn push_place(&mut self, place: Place) -> Result<()> {
+    fn push_place(
+        &mut self,
+        places: &mut ExternalSorter<PendingNamed>,
+        place: Place,
+    ) -> Result<()> {
         self.seq += 1;
-        open(&mut self.places, "places")?.push(PendingNamed::place(place, self.seq - 1)?)
+        places.push(PendingNamed::place(place, self.seq - 1)?)
     }
 
-    fn push_address(&mut self, address: PendingAddress, dataset: u32, votes: bool) -> Result<()> {
+    fn push_address(
+        &mut self,
+        sorters: &mut Sorters,
+        address: PendingAddress,
+        dataset: u32,
+        votes: bool,
+    ) -> Result<()> {
         let fields = address.fields();
         for name in [fields.locality, fields.place]
             .into_iter()
             .flatten()
             .filter(|_| votes)
         {
-            self.town_votes
-                .as_mut()
-                .ok_or_else(|| missing("the towns the addresses name"))?
-                .write(&NamedPoint {
-                    name: name.to_string(),
-                    point: address.point,
-                })?;
+            sorters.town_votes.open.write(&NamedPoint {
+                name: name.to_string(),
+                point: address.point,
+            })?;
         }
         self.seq += 1;
-        open(&mut self.addresses, "addresses")?.push(address.numbered(self.seq - 1, dataset))
+        sorters
+            .addresses
+            .push(address.numbered(self.seq - 1, dataset))
     }
 
-    fn push(&mut self, record: Record, origin: Option<ContextOrigin>) -> Result<()> {
+    fn push(
+        &mut self,
+        sorters: &mut Sorters,
+        record: Record,
+        origin: Option<ContextOrigin>,
+    ) -> Result<()> {
         if let Record::Address(address) = record {
             let dataset = match address.source.object_type {
                 ObjectType::Row => self.datasets.id(&address.source.dataset),
                 _ => 0,
             };
-            return self.push_address(PendingAddress::new(&address, 0, 0)?, dataset, true);
+            return self.push_address(sorters, PendingAddress::new(&address, 0, 0)?, dataset, true);
         }
         if let Record::Street(street) = record {
             self.seq += 1;
-            return open(&mut self.streets, "streets")?
+            return sorters
+                .streets
                 .push(PendingNamed::new(street, self.seq - 1)?);
         }
         if let Record::Poi(record) = record {
-            return self.push_place(Place {
-                record,
-                identity: Identity::default(),
-            });
+            return self.push_place(
+                &mut sorters.places,
+                Place {
+                    record,
+                    identity: Identity::default(),
+                },
+            );
         }
         let point = record.display_point().ok_or_else(|| {
             Error::BadGeometry(format!("record {} has no display point", record.id()))
@@ -2857,9 +3099,9 @@ impl Build {
         let context = record.layer().is_context();
         let pending = PendingRecord::next(point, &mut self.seq, origin, record.into())?;
         if context {
-            open(&mut self.context_records, "context records")?.push(pending)
+            sorters.context_records.push(pending)
         } else {
-            open(&mut self.records, "records")?.push(pending)
+            sorters.records.push(pending)
         }
     }
 }
@@ -3455,14 +3697,11 @@ impl Geometry {
 
 struct InputPasses {
     index: usize,
-    nodes: Option<NodeSet>,
-    tag_ids: Vec<i64>,
     node_blobs: Vec<u64>,
     way_blobs: Vec<u64>,
     kept_blobs: Vec<u64>,
     kept: KeptWays,
     members: HashSet<i64>,
-    locations: Option<Locations>,
     saved: InputSaved,
     changed: bool,
 }
@@ -3489,54 +3728,86 @@ fn save_ids(
     spool.finish()
 }
 
+fn saved_once<T>(
+    slot: &mut Option<SpoolFile<T>>,
+    save: impl FnOnce() -> Result<SpoolFile<T>>,
+) -> Result<&SpoolFile<T>> {
+    let saved = match slot.take() {
+        Some(saved) => saved,
+        None => save()?,
+    };
+    Ok(slot.insert(saved))
+}
+
 fn load_ids(saved: &SpoolFile<Id>) -> Result<Vec<i64>> {
     saved.reader()?.map(|id| id.map(|Id(id)| id)).collect()
 }
 
 impl InputPasses {
-    fn save(&mut self, scratch: &Arc<Scratch>) -> Result<(InputState, Vec<PathBuf>)> {
+    fn save(
+        &mut self,
+        scratch: &Arc<Scratch>,
+        marked: Option<&Marked>,
+        locations: Option<&mut Locations>,
+    ) -> Result<(InputState, Vec<PathBuf>)> {
         let offsets = |values: &[u64]| values.iter().map(|value| *value as i64).collect::<Vec<_>>();
         let saved = &mut self.saved;
-        if saved.node_blobs.is_none() {
-            saved.node_blobs = Some(save_ids(scratch, "node-blobs", offsets(&self.node_blobs))?);
-            saved.way_blobs = Some(save_ids(scratch, "way-blobs", offsets(&self.way_blobs))?);
+        if self.changed {
+            saved.kept_blobs = None;
+            saved.members = None;
         }
-        if let Some(nodes) = &self.nodes {
-            if saved.tag_ids.is_none() {
-                saved.tag_ids = Some(save_ids(scratch, "tag-ids", self.tag_ids.iter().copied())?);
+        let node_blobs = saved_once(&mut saved.node_blobs, || {
+            save_ids(scratch, "node-blobs", offsets(&self.node_blobs))
+        })?
+        .state();
+        let way_blobs = saved_once(&mut saved.way_blobs, || {
+            save_ids(scratch, "way-blobs", offsets(&self.way_blobs))
+        })?
+        .state();
+        let (tag_ids, node_set) = match marked {
+            Some(marked) => {
+                let tag_ids = saved_once(&mut saved.tag_ids, || {
+                    save_ids(scratch, "tag-ids", marked.tag_ids.iter().copied())
+                })?
+                .state();
+                if self.changed {
+                    saved.node_set = None;
+                }
+                let node_set =
+                    saved_once(&mut saved.node_set, || marked.nodes.save(scratch))?.state();
+                (Some(tag_ids), Some(node_set))
             }
-            if self.changed || saved.node_set.is_none() {
-                saved.node_set = Some(nodes.save(scratch)?);
-            }
-        }
-        if self.changed || saved.kept_blobs.is_none() {
-            saved.kept_blobs = Some(save_ids(scratch, "kept-blobs", offsets(&self.kept_blobs))?);
-            saved.members = Some(save_ids(scratch, "members", self.members.iter().copied())?);
-        }
+            None => (None, None),
+        };
+        let kept_blobs = saved_once(&mut saved.kept_blobs, || {
+            save_ids(scratch, "kept-blobs", offsets(&self.kept_blobs))
+        })?
+        .state();
+        let members = saved_once(&mut saved.members, || {
+            save_ids(scratch, "members", self.members.iter().copied())
+        })?
+        .state();
         self.changed = false;
-        let locations = self
-            .locations
-            .as_mut()
-            .map(|locations| locations.save(scratch))
-            .transpose()?;
-        let required = |spool: &Option<SpoolFile<Id>>| {
-            spool
-                .as_ref()
-                .map(SpoolFile::state)
-                .ok_or_else(|| missing("a saved list of the input"))
+        let mut files = Vec::new();
+        let locations = match locations {
+            Some(locations) => {
+                let state = locations.save(scratch)?;
+                files.extend(locations.files(scratch));
+                Some(state)
+            }
+            None => None,
         };
         let input = InputState {
             index: self.index,
             kept: self.kept.clone(),
-            node_blobs: required(&saved.node_blobs)?,
-            way_blobs: required(&saved.way_blobs)?,
-            kept_blobs: required(&saved.kept_blobs)?,
-            node_set: saved.node_set.as_ref().map(SpoolFile::state),
-            tag_ids: saved.tag_ids.as_ref().map(SpoolFile::state),
-            members: saved.members.as_ref().map(SpoolFile::state),
+            node_blobs,
+            way_blobs,
+            kept_blobs,
+            node_set,
+            tag_ids,
+            members: Some(members),
             locations,
         };
-        let mut files = Vec::new();
         for run in [
             Some(&input.node_blobs),
             Some(&input.way_blobs),
@@ -3550,13 +3821,10 @@ impl InputPasses {
         {
             files.extend(run.files(scratch));
         }
-        if let Some(locations) = &self.locations {
-            files.extend(locations.files(scratch));
-        }
         Ok((input, files))
     }
 
-    fn restore(scratch: &Arc<Scratch>, memory: &Arc<Budget>, state: &InputState) -> Result<Self> {
+    fn restore(scratch: &Arc<Scratch>, state: &InputState) -> Result<Self> {
         let spool = |run: &RunState| SpoolFile::<Id>::restore(scratch, run);
         let unsigned = |values: Vec<i64>| values.into_iter().map(|value| value as u64).collect();
         let node_blobs = spool(&state.node_blobs)?;
@@ -3571,15 +3839,6 @@ impl InputPasses {
             .transpose()?;
         Ok(Self {
             index: state.index,
-            nodes: node_set
-                .as_ref()
-                .map(|saved| NodeSet::load(memory, saved))
-                .transpose()?,
-            tag_ids: tag_ids
-                .as_ref()
-                .map(load_ids)
-                .transpose()?
-                .unwrap_or_default(),
             node_blobs: unsigned(load_ids(&node_blobs)?),
             way_blobs: unsigned(load_ids(&way_blobs)?),
             kept_blobs: unsigned(load_ids(&kept_blobs)?),
@@ -3591,11 +3850,6 @@ impl InputPasses {
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
-            locations: state
-                .locations
-                .as_ref()
-                .map(|locations| Locations::restore(scratch, memory, locations))
-                .transpose()?,
             saved: InputSaved {
                 node_blobs: Some(node_blobs),
                 way_blobs: Some(way_blobs),
@@ -3605,6 +3859,15 @@ impl InputPasses {
                 members,
             },
             changed: false,
+        })
+    }
+
+    fn marked(&self, memory: &Arc<Budget>, lacks: impl Fn() -> Error) -> Result<Marked> {
+        let nodes = self.saved.node_set.as_ref().ok_or_else(&lacks)?;
+        let tag_ids = self.saved.tag_ids.as_ref().ok_or_else(&lacks)?;
+        Ok(Marked {
+            nodes: NodeSet::load(memory, nodes)?,
+            tag_ids: load_ids(tag_ids)?,
         })
     }
 }
