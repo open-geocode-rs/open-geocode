@@ -751,7 +751,7 @@ impl TextSearcher {
             if let Some(hit) = recovered {
                 hits.insert(0, hit);
             } else if let Some(hit) = self.address_with_unconfirmed_neighbourhood(options, &hits)? {
-                promote_neighbourhood(&mut hits, hit);
+                promote_neighbourhood(&mut hits, hit, &variants.countries);
             } else if options.layer.is_none() {
                 self.prefer_exact_street(options, &mut hits)?;
             }
@@ -775,17 +775,7 @@ impl TextSearcher {
             self.order_by_names(order, options, depth, &mut hits)?;
         }
         if !self.places && variants.numbered == Numbered::Yes {
-            hits.retain(|hit| {
-                let parts = &hit.matched;
-                let unplaced = parts.region == Some(PartMatch::Unmatched)
-                    && parts.postcode == Some(PartMatch::Unmatched);
-                !(unplaced
-                    || contradicts_country(
-                        parts.country,
-                        &variants.countries,
-                        hit.features.country,
-                    ))
-            });
+            hits.retain(|hit| respects_stated_places(hit, &variants.countries));
             if hits.is_empty() && filters.layer.is_none() {
                 hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1)?;
             }
@@ -2581,6 +2571,13 @@ fn contradicts_country(
         && actual.is_some_and(|country| !stated.contains(&country))
 }
 
+fn respects_stated_places(hit: &TextSearchHit, countries: &[CountryCode]) -> bool {
+    let parts = &hit.matched;
+    let unplaced =
+        parts.region == Some(PartMatch::Unmatched) && parts.postcode == Some(PartMatch::Unmatched);
+    !(unplaced || contradicts_country(parts.country, countries, hit.features.country))
+}
+
 fn stated_country(countries: &[String], hits: &mut [TextSearchHit]) {
     if countries.is_empty() {
         return;
@@ -2763,13 +2760,20 @@ fn lead_with(
     hits
 }
 
-fn promote_neighbourhood(hits: &mut Vec<TextSearchHit>, recovered: TextSearchHit) {
+fn promote_neighbourhood(
+    hits: &mut Vec<TextSearchHit>,
+    recovered: TextSearchHit,
+    countries: &[CountryCode],
+) {
     if let Some(index) = hits.iter().position(|held| {
         held.record_id == recovered.record_id
             && held.record.id == recovered.record.id
             && held.record.layer == recovered.record.layer
     }) {
         hits[..=index].rotate_right(1);
+        if !respects_stated_places(&hits[0], countries) {
+            hits[0] = recovered;
+        }
     } else {
         hits.insert(0, recovered);
     }
@@ -4690,10 +4694,19 @@ mod tests {
         scored.matched.unit = Some(PartMatch::Unmatched);
         let mut other = recovered.clone();
         other.record.id = "osm:node:2042".to_owned();
-        let mut hits = vec![other, scored];
-        promote_neighbourhood(&mut hits, recovered);
+        let mut hits = vec![other.clone(), scored.clone()];
+        promote_neighbourhood(&mut hits, recovered.clone(), &[]);
         assert_eq!(hit_ids(&hits), ["osm:node:2041", "osm:node:2042"]);
         assert_eq!(hits[0].matched.unit, Some(PartMatch::Unmatched));
+
+        scored.matched.region = Some(PartMatch::Unmatched);
+        scored.matched.postcode = Some(PartMatch::Unmatched);
+        let mut hits = vec![other, scored];
+        let verified = recovered.matched;
+        promote_neighbourhood(&mut hits, recovered, &[]);
+        hits.retain(|hit| respects_stated_places(hit, &[]));
+        assert_eq!(hit_ids(&hits), ["osm:node:2041", "osm:node:2042"]);
+        assert_eq!(hits[0].matched, verified);
     }
 
     #[test]
