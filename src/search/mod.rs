@@ -200,11 +200,13 @@ impl<'a> Filters<'a> {
     }
 
     fn admit(&self, hit: &TextSearchHit) -> bool {
-        self.bbox.is_none_or(|bbox| {
-            hit.record
-                .point
-                .is_some_and(|point| bbox.contains(point.lon, point.lat))
-        })
+        self.named_layer()
+            .is_none_or(|layer| layer == hit.record.layer)
+            && self.bbox.is_none_or(|bbox| {
+                hit.record
+                    .point
+                    .is_some_and(|point| bbox.contains(point.lon, point.lat))
+            })
     }
 }
 
@@ -17987,5 +17989,18 @@ mod tests {
             })
             .expect("search");
         assert_eq!(hit_ids(&hits), ["osm:node:9202"]);
+    }
+
+    #[test]
+    fn a_numbered_query_asked_for_streets_answers_only_streets() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let hits = searcher
+            .search(&TextSearchOptions {
+                layer: Some("street".to_owned()),
+                countries: vec!["BE".to_owned()],
+                ..TextSearchOptions::new("12 Maple Street", 5)
+            })
+            .expect("search");
+        assert_eq!(hit_ids(&hits), ["osm:way:91021"]);
     }
 }
