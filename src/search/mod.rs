@@ -1219,7 +1219,7 @@ impl TextSearcher {
         let ranking = Self::plan_ranking(plan, &QueryWords::default(), None, postcode.clone());
         let Judged { hits, .. } = self.judged(
             plan,
-            Scope::Scoped,
+            Attempt::Scoped,
             &ranking,
             &localities,
             &self.stated_places(&plan.context),
@@ -2443,7 +2443,7 @@ impl TextSearcher {
             };
             let Judged { mut hits, .. } = self.search_plan(
                 plan,
-                Scope::Scoped,
+                Attempt::Scoped,
                 &search,
                 &session,
                 &mut |_, _, _, hit| {
@@ -4268,7 +4268,7 @@ impl TextSearcher {
             contradicted,
         } = self.judged(
             plan,
-            Scope::Scoped,
+            Attempt::Scoped,
             &ranking,
             &localities,
             &self.stated_places(&plan.context),
@@ -5888,15 +5888,15 @@ impl TextSearcher {
             if best.is_some_and(|held| !held.open()) {
                 break;
             }
-            for scope in Scope::ALL {
-                if !scope.searches(&reading.plan) {
+            for attempt in Attempt::ALL {
+                if !attempt.searches(&reading.plan) {
                     continue;
                 }
                 let variants = std::iter::successors(Some(reading.plan.clone()), |plan| {
                     plan.with_base_house_number()
                 });
                 for (variant, plan) in variants.enumerate() {
-                    if best.is_some_and(|held| !held.beaten_by(scope.best_pass())) {
+                    if best.is_some_and(|held| !held.beaten_by(attempt.best_pass())) {
                         break;
                     }
                     crate::stop::check()?;
@@ -5906,7 +5906,7 @@ impl TextSearcher {
                     let Judged {
                         mut hits,
                         mut contradicted,
-                    } = self.search_plan(&plan, scope, search, session, &mut *accept)?;
+                    } = self.search_plan(&plan, attempt, search, session, &mut *accept)?;
                     if variant > 0 {
                         for hit in hits.iter_mut().chain(&mut contradicted) {
                             let number = &mut hit.matched.housenumber;
@@ -6117,7 +6117,7 @@ impl TextSearcher {
                         contradicted,
                     } = self.search_plan(
                         &area,
-                        Scope::Scoped,
+                        Attempt::Scoped,
                         &search,
                         &session,
                         &mut |_, _, _, _| Ok(true),
@@ -6174,7 +6174,7 @@ impl TextSearcher {
     fn search_plan(
         &self,
         plan: &QueryPlan,
-        scope: Scope,
+        attempt: Attempt,
         search: &Search<'_>,
         session: &Session,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
@@ -6186,7 +6186,7 @@ impl TextSearcher {
             focus,
             limit,
         } = *search;
-        let pass = scope.pass();
+        let pass = attempt.pass();
         let ranking = Self::plan_ranking(plan, query_words, focus, self.query_postcode(plan)?);
         let postcode =
             (!ranking.postcode.forms.is_empty()).then_some(ranking.postcode.exact.as_str());
@@ -6207,7 +6207,7 @@ impl TextSearcher {
             |hit: &TextSearchHit| self.kept(&checks, &filters, hit, &ranking.postcode, session);
         let query = self.build_query(plan, pass, &filters, &areas)?;
         let mut range_seeds = Vec::new();
-        let can_estimate = scope == Scope::Scoped
+        let can_estimate = attempt == Attempt::Scoped
             && plan.house_number.is_some()
             && plan.unit.is_none()
             && !self.pack.tiger_ranges.is_empty();
@@ -6229,7 +6229,7 @@ impl TextSearcher {
         let mut keep = |hit: &TextSearchHit| -> Result<bool> {
             Ok(checked(hit)? && accept(session, plan, &ranking.postcode, hit)?)
         };
-        let estimated = scope == Scope::Scoped
+        let estimated = attempt == Attempt::Scoped
             && plan.house_number.is_some()
             && !candidates.iter().any(|hit| hit.signals.house_level)
             && filters
@@ -6263,7 +6263,7 @@ impl TextSearcher {
         }
         self.judged(
             plan,
-            scope,
+            attempt,
             &ranking,
             &localities_stated,
             &checks.places,
@@ -6389,7 +6389,7 @@ impl TextSearcher {
     fn judged(
         &self,
         plan: &QueryPlan,
-        scope: Scope,
+        attempt: Attempt,
         ranking: &Ranking,
         localities_stated: &[Option<StatedArea>],
         places: &StatedPlaces,
@@ -6457,9 +6457,9 @@ impl TextSearcher {
                 .unwrap_or(0);
             let features = &mut hit.features;
             features.pass = if plan.house_number.is_some() && !hit.signals.house_level {
-                scope.pass()
+                attempt.pass()
             } else {
-                scope.best_pass()
+                attempt.best_pass()
             };
             features.edits = edits;
             features.postcode = if ranking.postcode.forms.is_empty() {
@@ -9847,12 +9847,12 @@ impl Pass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+enum Attempt {
     Scoped,
     Open,
 }
 
-impl Scope {
+impl Attempt {
     const ALL: [Self; 2] = [Self::Scoped, Self::Open];
 
     fn pass(self) -> Pass {
@@ -16359,8 +16359,8 @@ mod tests {
 
     fn answer_plan(searcher: &TextSearcher, plan: &QueryPlan) -> Vec<TextSearchHit> {
         let mut contradicted = Vec::<TextSearchHit>::new();
-        for scope in Scope::ALL {
-            if !scope.searches(plan) {
+        for attempt in Attempt::ALL {
+            if !attempt.searches(plan) {
                 continue;
             }
             let search = Search {
@@ -16376,7 +16376,7 @@ mod tests {
             } = searcher
                 .search_plan(
                     plan,
-                    scope,
+                    attempt,
                     &search,
                     &Session::new(SEARCH_BUDGET),
                     &mut |_, _, _, _| Ok(true),
@@ -17226,7 +17226,7 @@ mod tests {
         let Judged { hits, .. } = searcher
             .search_plan(
                 &spelt,
-                Scope::Scoped,
+                Attempt::Scoped,
                 &search,
                 &Session::new(SEARCH_BUDGET),
                 &mut |_, _, _, _| Ok(true),
