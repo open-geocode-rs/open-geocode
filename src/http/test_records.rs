@@ -1,6 +1,7 @@
+use crate::geo::point_geometry;
 use crate::record::{
     AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceRecord, PoiRecord,
-    SourceProvenance, point_geometry,
+    SourceProvenance,
 };
 
 pub(crate) fn address(number: &str, street: &str) -> AddressComponents {

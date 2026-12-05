@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use crate::{error::Result, record::Layer, util::geo::haversine_m};
 
 use crate::{
+    country::CountryCode,
     pack::{Reader, RecordId},
-    parse::lattice::CountryCode,
 };
 
 use super::{

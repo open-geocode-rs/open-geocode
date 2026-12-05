@@ -43,9 +43,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::training::{
+    self, Sampler, TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION, TypedQueriesCorpus,
+};
 use crate::error::{Error, IoPathExt, Result};
 use rayon::prelude::*;
 
+use crate::country::CountryCode;
+use crate::geo::Extent;
+use crate::licences::OSM_DATASET;
 use crate::{
     alloc,
     builder::{
@@ -71,14 +77,10 @@ use crate::{
         RecordContext, RecordId, SCRATCH_POINTER_FILE, SealedPack, Sealing, Writer, WriterOptions,
     },
     parse::lattice::{
-        CountryCode, dictionary_key,
-        train::{self, Sampler, TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION, TypedQueriesCorpus},
+        dictionary_key,
         weights::{WEIGHTS_SECTION, WEIGHTS_VERSION},
     },
-    record::{
-        Extent, OSM_DATASET, ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord,
-        StreetRecord,
-    },
+    record::{ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord, StreetRecord},
     resources::Resources,
     text_index::PostcodeAreas,
     util::geo::point_lon_lat,
@@ -849,7 +851,7 @@ impl<'a> Run<'a> {
         )?;
         let leftover = settle_leftovers(options)?;
         if options.cancel.load(Ordering::Relaxed) {
-            return Err(crate::builder::BuildCancelled.into());
+            return Err(crate::error::BuildCancelled.into());
         }
         let typed_queries = TypedQueriesCorpus::fetch(&options.pack)?;
         fingerprint.tiger = options.tiger;
@@ -2459,7 +2461,7 @@ impl<'a> Run<'a> {
         let resources = Resources::probe();
         self.memory.sample(&resources);
         self.build.report.resources.at_training = resources;
-        let (weights, training) = train::train_with(
+        let (weights, training) = training::train_with(
             &sealed.path(),
             sampler,
             &self.typed_queries,

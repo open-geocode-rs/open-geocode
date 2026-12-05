@@ -12,9 +12,9 @@ use crate::{
     api::{Common, ForwardCollection, ReverseCollection},
     categories,
     compat::{Args, VendorError, decode_id, native},
+    http::server::AppState,
     pack::Reader,
     record::Contact,
-    runtime::AppState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

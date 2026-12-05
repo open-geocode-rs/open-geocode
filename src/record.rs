@@ -1,9 +1,18 @@
+use crate::licences::OSM_DATASET;
+pub mod context;
+pub mod labels;
+
+pub type RecordId = u64;
+
 use std::collections::BTreeMap;
 
-use geojson::{Geometry, GeometryValue};
+use geojson::Geometry;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{labels, parse::lattice::CountryCode, util::geo::point_lon_lat};
+use crate::{
+    country::CountryCode,
+    util::geo::{Entrance, Extent, point_lon_lat},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
@@ -246,12 +255,6 @@ pub struct Brand {
     pub wikidata: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entrance {
-    pub at_e7: [i32; 2],
-    pub kind: String,
-}
-
 impl Entrance {
     pub fn of_tag(kind: Option<&str>, lon: f64, lat: f64) -> Option<Self> {
         let kind = kind
@@ -259,8 +262,8 @@ impl Entrance {
             .filter(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("no"))?;
         Some(Self {
             at_e7: [
-                crate::records::quantize(lon).ok()?,
-                crate::records::quantize(lat).ok()?,
+                crate::geo::quantize(lon).ok()?,
+                crate::geo::quantize(lat).ok()?,
             ],
             kind: kind.to_string(),
         })
@@ -283,35 +286,12 @@ pub struct AccessPoint {
 
 impl From<&Entrance> for AccessPoint {
     fn from(entrance: &Entrance) -> Self {
-        let [lon, lat] = entrance.at_e7.map(crate::records::dequantize);
+        let [lon, lat] = entrance.at_e7.map(crate::geo::dequantize);
         Self {
             lon,
             lat,
             kind: entrance.kind.clone(),
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Extent {
-    pub west: i32,
-    pub south: i32,
-    pub east: i32,
-    pub north: i32,
-}
-
-impl Extent {
-    pub const fn from_sides([west, south, east, north]: [i32; 4]) -> Self {
-        Self {
-            west,
-            south,
-            east,
-            north,
-        }
-    }
-
-    pub const fn sides(self) -> [i32; 4] {
-        [self.west, self.south, self.east, self.north]
     }
 }
 
@@ -691,12 +671,6 @@ impl InterpolationRange {
 pub enum LocationPrecision {
     Point,
     Centroid,
-}
-
-pub fn point_geometry(lon: f64, lat: f64) -> Geometry {
-    Geometry::new(GeometryValue::Point {
-        coordinates: vec![lon, lat].into(),
-    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1167,8 +1141,6 @@ fn serialize_present<S: SerializeStruct, T: Serialize + ?Sized>(
         None => state.skip_field(key),
     }
 }
-
-pub const OSM_DATASET: &str = "osm";
 
 pub(crate) fn gers_object_id(id: &uuid::Uuid) -> i64 {
     (xxhash_rust::xxh3::xxh3_64(id.as_bytes()) & ((1 << 62) - 1)) as i64

@@ -13,30 +13,28 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::country::CountryCode;
+use crate::geo::Extent;
 use crate::{
-    container::Container,
+    container::{self, Container},
     context::TupleWriter,
     enclosing::AreaTags,
     extsort::Scratch,
-    labels,
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES},
-    parse::lattice::{
-        CountryCode,
-        dictionary::{Builder, RecordNames},
-    },
-    record::{Extent, InterpolationRecord, Layer, Record, RejectedRecord, StreetRecord},
+    parse::lattice::dictionary::{Builder, RecordNames},
+    record::labels,
+    record::{InterpolationRecord, Layer, Record, RejectedRecord, StreetRecord},
     records,
     text_index::PostcodeAreas,
 };
 
 pub use crate::{
-    context::{AdminContextTuple, RecordContext},
+    record::context::{AdminContextTuple, RecordContext},
     records::{ContextRecord, Point, PointPrecision, Source, Summary},
 };
 
-pub type RecordId = u64;
+pub use crate::record::RecordId;
 
-pub mod container;
 pub mod context;
 pub mod context_postings;
 pub mod enclosing;
@@ -450,8 +448,8 @@ struct AreaZones {
 #[derive(Debug)]
 pub struct Writer {
     scratch: Arc<Scratch>,
-    memory: Arc<Budget>,
-    sorter_bytes: usize,
+    pub(crate) memory: Arc<Budget>,
+    pub(crate) sorter_bytes: usize,
     records: records::Writer,
     contexts: TupleWriter,
     text: text_index::Writer,
@@ -634,16 +632,6 @@ impl InGeneration<Writer> {
             Ok(sealed)
         })?;
         Ok((sealed, stats))
-    }
-
-    pub fn finish(self) -> Result<Manifest> {
-        let scratch = Arc::clone(&self.scratch);
-        let memory = Arc::clone(&self.memory);
-        let sorter_bytes = self.sorter_bytes;
-        let (mut sealed, _) = self.seal()?;
-        crate::structured::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        crate::ids::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        sealed.publish()
     }
 }
 
@@ -1779,16 +1767,23 @@ fn written_in(name: &str, code: &str) -> bool {
     letters.peek().is_some() && letters.all(|script| script == wanted)
 }
 
+impl crate::parse::lattice::LatticeTagger {
+    pub fn open(pack: &Path) -> Result<Self> {
+        let path = resolve_pack_path(pack)?;
+        Self::from_container(&Container::open(&path)?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::pack::fixture::PackFixture;
 
     use std::io::Write;
 
+    use crate::geo::point_geometry;
     use crate::{
         record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
-            point_geometry,
         },
         search::{TextSearchOptions, TextSearcher},
         test_support::TempDir,

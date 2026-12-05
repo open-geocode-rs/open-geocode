@@ -1718,7 +1718,7 @@ mod tests {
             .expect("the country");
         assert_eq!(
             country.matched.country,
-            Some(crate::api::PartMatch::Matched)
+            Some(crate::feature_properties::PartMatch::Matched)
         );
         answers("Exeter, R.I.", "osm:relation:11");
         answers("Exeter, R I", "osm:relation:11");
@@ -1763,7 +1763,7 @@ mod tests {
 
     #[test]
     fn each_part_is_judged_by_what_it_names() {
-        use crate::api::PartMatch;
+        use crate::feature_properties::PartMatch;
         let matched = |query: &str| ask(searcher(), query).remove(0).matched;
         let usa = matched("Exeter, USA");
         assert_eq!(usa.locality, Some(PartMatch::Matched));

@@ -12,10 +12,12 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    CountryCode, FIELD_BREAKS, LatticeTagger, NUMERALS, Suppression, Tokens,
+use crate::country::CountryCode;
+use crate::parse::lattice::marginals::{Reading, allowed, log_sum, span_edges, span_order};
+use crate::parse::lattice::{
+    FIELD_BREAKS, LatticeTagger, NUMERALS, Suppression, Tokens,
     abbreviations::abbreviations,
-    decode::{self, END, LABELS, Lattice, START, STATES, previous_states},
+    decode::{self, END, LABELS, Lattice, STATES, previous_states},
     dictionary::{Dictionaries, Field, admin_aliases, is_admin_type, level},
     dictionary_key, is_numeral, is_unspaced,
     weights::Weights,
@@ -962,24 +964,6 @@ impl Gradient {
     }
 }
 
-fn span_edges(
-    lattice: &Lattice,
-    weights: &Weights,
-    country: Option<CountryCode>,
-) -> Vec<[f64; LABELS]> {
-    lattice
-        .spans
-        .iter()
-        .map(|span| weights.edges(span, country).map(f64::from))
-        .collect()
-}
-
-fn span_order(lattice: &Lattice) -> Vec<usize> {
-    let mut order = (0..lattice.spans.len()).collect::<Vec<_>>();
-    order.sort_by_key(|index| lattice.spans[*index].end);
-    order
-}
-
 fn gold_labels(lattice: &Lattice, gold: &[Label], free: &[u8]) -> Vec<u8> {
     lattice
         .spans
@@ -996,80 +980,7 @@ fn gold_labels(lattice: &Lattice, gold: &[Label], free: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-struct Reading<'a> {
-    golds: Option<&'a [u8]>,
-    edges: Vec<[f64; LABELS]>,
-    transitions: [[f64; STATES]; STATES],
-    alpha: Vec<[f64; STATES]>,
-    beta: Vec<[f64; STATES]>,
-    log_z: f64,
-}
-
-impl<'a> Reading<'a> {
-    fn new(
-        lattice: &Lattice,
-        weights: &Weights,
-        country: Option<CountryCode>,
-        golds: Option<&'a [u8]>,
-        order: &[usize],
-        edges: Vec<[f64; LABELS]>,
-    ) -> Self {
-        let table = weights.transitions(country);
-        let transitions: [[f64; STATES]; STATES] = std::array::from_fn(|previous| {
-            std::array::from_fn(|next| f64::from(table.get(previous, next)))
-        });
-        let len = lattice.len;
-        let mut alpha = vec![[f64::NEG_INFINITY; STATES]; len + 1];
-        alpha[0][START] = 0.0;
-        let mut sums = vec![[None; LABELS]; len + 1];
-        for &index in order {
-            let span = &lattice.spans[index];
-            for label in Label::ALL {
-                if !allowed(golds, index, label) {
-                    continue;
-                }
-                let next = label as usize;
-                let incoming =
-                    *sums[span.start][next].get_or_insert_with(|| {
-                        log_sum(previous_states(span.start).map(|previous| {
-                            alpha[span.start][previous] + transitions[previous][next]
-                        }))
-                    });
-                let value = incoming + edges[index][next];
-                alpha[span.end][next] = log_add(alpha[span.end][next], value);
-            }
-        }
-        let mut beta = vec![[f64::NEG_INFINITY; STATES]; len + 1];
-        for label in 0..LABELS {
-            beta[len][label] = transitions[label][END];
-        }
-        for &index in order.iter().rev() {
-            let span = &lattice.spans[index];
-            for label in Label::ALL {
-                if !allowed(golds, index, label) {
-                    continue;
-                }
-                let next = label as usize;
-                let onward = edges[index][next] + beta[span.end][next];
-                for previous in previous_states(span.start) {
-                    beta[span.start][previous] = log_add(
-                        beta[span.start][previous],
-                        transitions[previous][next] + onward,
-                    );
-                }
-            }
-        }
-        let log_z = log_sum((0..LABELS).map(|label| alpha[len][label] + beta[len][label]));
-        Self {
-            golds,
-            edges,
-            transitions,
-            alpha,
-            beta,
-            log_z,
-        }
-    }
-
+impl Reading<'_> {
     fn add_expectations(
         &self,
         lattice: &Lattice,
@@ -1134,58 +1045,6 @@ impl<'a> Reading<'a> {
             }
         }
     }
-}
-
-fn allowed(golds: Option<&[u8]>, index: usize, label: Label) -> bool {
-    golds.is_none_or(|golds| golds[index] & (1 << label as u8) != 0)
-}
-
-pub(super) fn label_marginals(lattice: &Lattice, weights: &Weights) -> Vec<[f64; LABELS]> {
-    let order = span_order(lattice);
-    let readings = decode::countries(lattice)
-        .into_iter()
-        .map(|country| {
-            let edges = span_edges(lattice, weights, country);
-            Reading::new(lattice, weights, country, None, &order, edges)
-        })
-        .collect::<Vec<_>>();
-    let total = log_sum(readings.iter().map(|reading| reading.log_z));
-    let mut marginals = vec![[0.0; LABELS]; lattice.len];
-    if !total.is_finite() {
-        return marginals;
-    }
-    for reading in &readings {
-        for (index, span) in lattice.spans.iter().enumerate() {
-            for label in 0..LABELS {
-                let onward = reading.edges[index][label] + reading.beta[span.end][label] - total;
-                let probability = previous_states(span.start)
-                    .map(|previous| {
-                        (reading.alpha[span.start][previous]
-                            + reading.transitions[previous][label]
-                            + onward)
-                            .exp()
-                    })
-                    .sum::<f64>();
-                for unit in &mut marginals[span.start..span.end] {
-                    unit[label] += probability;
-                }
-            }
-        }
-    }
-    marginals
-}
-
-fn log_add(left: f64, right: f64) -> f64 {
-    let high = left.max(right);
-    let gap = -(left - right).abs();
-    if high == f64::NEG_INFINITY || gap < -37.5 {
-        return high;
-    }
-    high + (1.0 + gap.exp()).ln()
-}
-
-fn log_sum(values: impl Iterator<Item = f64>) -> f64 {
-    values.fold(f64::NEG_INFINITY, log_add)
 }
 
 fn evaluate_file(
@@ -1456,8 +1315,8 @@ fn insert_area(groups: &mut Vec<Group>, label: Label, words: &Tokens) {
     );
 }
 
-const QUERY_WORDS: &str = include_str!("data/query_words.txt");
-const NUMBER_MARKERS: &str = include_str!("data/house_number_markers.txt");
+const QUERY_WORDS: &str = include_str!("../parse/lattice/data/query_words.txt");
+const NUMBER_MARKERS: &str = include_str!("../parse/lattice/data/house_number_markers.txt");
 const NUMBER_MARKER_SHARE: f64 = 0.2;
 
 fn number_markers() -> &'static [String] {
@@ -1499,8 +1358,8 @@ const HIDDEN_STREET_SHARE: f64 = 0.3;
 const HIDDEN_POI_SHARE: f64 = 0.15;
 const SPLIT_STREET_TYPE_SHARE: f64 = 0.15;
 const STANDALONE_UNIT_WORDS: [&str; 2] = [
-    include_str!("data/level_standalone.txt"),
-    include_str!("data/unit_standalone.txt"),
+    include_str!("../parse/lattice/data/level_standalone.txt"),
+    include_str!("../parse/lattice/data/unit_standalone.txt"),
 ];
 const GLUED_UNIT_SHARE: f64 = 0.3;
 const NEAR_SHARE: f64 = 0.04;
@@ -2550,7 +2409,8 @@ fn typo(word: &str, random: &mut SplitMix64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::dictionary::Dictionaries, super::dictionary::Entry, *};
+    use super::*;
+    use crate::parse::lattice::dictionary::Entry;
     use crate::test_support::TempDir;
 
     fn fields() -> Fields {
@@ -2685,7 +2545,7 @@ mod tests {
                 postcode: None,
                 country: None,
             },
-            geometry: crate::record::point_geometry(0.0, 0.0),
+            geometry: crate::geo::point_geometry(0.0, 0.0),
             location_precision: crate::record::LocationPrecision::Point,
             source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
         })
@@ -2845,7 +2705,7 @@ mod tests {
         );
         let mut gradient = Gradient::default();
         reading.add_expectations(&lattice, None, 1.0, &mut gradient);
-        let bias = super::super::features::by_name("bias:bias") as usize;
+        let bias = crate::parse::lattice::features::by_name("bias:bias") as usize;
         let (values, set) = gradient.edge[&bias];
         let total = (0..LABELS)
             .filter(|label| set & (1 << label) != 0)

@@ -25,10 +25,10 @@ use unicode_script::{Script, UnicodeScript};
 use super::{CountryCode, dictionary_key, is_numeral, is_unspaced, mask_numerals};
 use crate::{
     container::{Bytes, Container, Writer},
-    context::AdminContextTuple,
     extsort::Scratch,
     memory::Budget,
-    pack::{RecordContext, RecordId},
+    record::RecordId,
+    record::context::{AdminContextTuple, RecordContext},
     record::{AddressComponents, PlaceLayer, Record},
 };
 
@@ -70,7 +70,7 @@ const ADMIN_TYPES: &str = include_str!("data/admin_types.txt");
 const LIBPOSTAL_ADMIN_AFFIXES: &str = include_str!("data/admin_affixes.txt");
 const MIN_NUMBERED_NAMES: usize = 5;
 
-pub(super) mod level {
+pub(crate) mod level {
     pub(crate) const COUNTRY: u8 = 1;
     pub(crate) const REGION: u8 = 1 << 1;
     pub(crate) const DISTRICT: u8 = 1 << 2;
@@ -1294,7 +1294,7 @@ pub fn designates_unit(key: &str) -> bool {
     VOCABULARY.units.contains_key(key)
 }
 
-pub(super) fn is_admin_type(key: &str) -> bool {
+pub(crate) fn is_admin_type(key: &str) -> bool {
     admin_types().contains_key(key)
 }
 
@@ -1791,7 +1791,7 @@ mod tests {
                 name: "横浜市".into(),
                 alt_names: vec!["よこはま し".into(), "Yokohama-shi".into()],
                 place_type: "admin_level:7".into(),
-                geometry: crate::record::point_geometry(139.6, 35.4),
+                geometry: crate::geo::point_geometry(139.6, 35.4),
                 source: crate::record::SourceProvenance::osm(
                     crate::record::ObjectType::Relation,
                     1,
@@ -1817,7 +1817,7 @@ mod tests {
             alt_names: vec!["カフェ ウノ".into()],
             category: "amenity:cafe".into(),
             address: None,
-            geometry: crate::record::point_geometry(0.0, 0.0),
+            geometry: crate::geo::point_geometry(0.0, 0.0),
             location_precision: crate::record::LocationPrecision::Point,
             source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
             prominence: Default::default(),
@@ -1856,7 +1856,7 @@ mod tests {
                     postcode: None,
                     country: None,
                 },
-                geometry: crate::record::point_geometry(0.0, 0.0),
+                geometry: crate::geo::point_geometry(0.0, 0.0),
                 location_precision: crate::record::LocationPrecision::Point,
                 source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
             })
@@ -2014,7 +2014,7 @@ mod tests {
                 postcode: Some("M5V 1M9".into()),
                 country: Some("CA".into()),
             },
-            geometry: crate::record::point_geometry(-79.4, 43.6),
+            geometry: crate::geo::point_geometry(-79.4, 43.6),
             location_precision: crate::record::LocationPrecision::Point,
             source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
         }));

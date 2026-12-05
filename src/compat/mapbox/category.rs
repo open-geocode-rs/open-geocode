@@ -8,7 +8,7 @@ use super::{Api, Params, not_found, searchbox};
 use crate::{
     categories,
     compat::{Args, VendorError, native},
-    runtime::AppState,
+    http::server::AppState,
     util::geo::METRES_PER_DEGREE,
 };
 

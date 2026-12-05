@@ -464,10 +464,11 @@ mod tests {
     }
 
     fn write_pack(dir: &Path) {
+        use open_geocode::geo::point_geometry;
         use open_geocode::pack::Writer;
         use open_geocode::record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
-            PlaceRecord, Record, SourceProvenance, point_geometry,
+            PlaceRecord, Record, SourceProvenance,
         };
         let mut writer = Writer::create(dir).unwrap();
         for (name, id, lon, lat) in [

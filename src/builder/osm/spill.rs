@@ -3,15 +3,17 @@ use std::collections::{BTreeMap, HashMap};
 use crate::error::{Error, Result};
 use geojson::{Geometry, GeometryValue};
 
+use crate::geo::Entrance;
+use crate::geo::point_geometry;
 use crate::{
     builder::places::{Identity, Place},
+    country::CountryCode,
     extsort::Spill,
-    parse::lattice::CountryCode,
     record::{
         AddressComponents, AddressRecord, Brand, Building, Contact, DerivedSourceProvenance,
-        Entrance, InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
+        InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
         LocationPrecision, ObjectType, PlaceRecord, PoiDetails, PoiRecord, PostcodeRecord,
-        Prominence, Record, RoadClass, SourceProvenance, StreetRecord, point_geometry,
+        Prominence, Record, RoadClass, SourceProvenance, StreetRecord,
     },
     util::{
         codec::{
@@ -71,8 +73,8 @@ impl PendingRecord {
 
 pub(super) fn point_key([lon, lat]: [f64; 2]) -> Result<u64> {
     Ok(crate::util::hilbert::hilbert_key(
-        crate::records::quantize(lon)?,
-        crate::records::quantize(lat)?,
+        crate::geo::quantize(lon)?,
+        crate::geo::quantize(lat)?,
     ))
 }
 
@@ -2068,7 +2070,7 @@ mod tests {
             PoiDetails::stated(None, text("24/7")),
             PoiDetails::stated(Contact::stated(None, None, text("peize@shell.nl")), None),
             PoiDetails {
-                extent: Some(crate::record::Extent::from_sides([
+                extent: Some(crate::geo::Extent::from_sides([
                     65_660_000,
                     532_190_000,
                     65_670_000,

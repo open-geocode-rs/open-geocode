@@ -237,7 +237,7 @@ pub(super) fn begun_by(
 ) -> Vec<(&'static str, &'static str, usize, usize)> {
     let typed = typed.trim().to_lowercase();
     let length = typed.chars().count();
-    if length < crate::search::MIN_TYPO_CHARS || typed.contains(char::is_whitespace) {
+    if length < crate::util::text::MIN_TYPO_CHARS || typed.contains(char::is_whitespace) {
         return Vec::new();
     }
     let english = language.is_none_or(|code| code == "en" || code.starts_with("en-"));

@@ -1,34 +1,28 @@
 use std::{
-    net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Query, Request, State, rejection::QueryRejection},
-    handler::{Handler, HandlerWithoutStateExt},
+    handler::Handler,
     middleware,
     response::{IntoResponse, Response},
     routing::{MethodFilter, MethodRouter, on},
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::Deserialize;
-use tokio::{net::TcpListener, sync::Semaphore, task};
+use tokio::{sync::Semaphore, task};
 use tokio_util::sync::CancellationToken;
-use tower_http::{
-    compression::CompressionLayer,
-    services::{ServeDir, ServeFile},
-};
 
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
-    categories, compat,
+    categories,
     http::{
         batch::{self, Lookup},
         bounds, health, house,
@@ -36,14 +30,13 @@ use crate::{
         method, openapi,
         param::Param,
         problem::{InvalidParam, Problem},
-        request_id::{self, ErrorLog},
-        shutdown::shutdown_signal,
+        request_id::ErrorLog,
         version,
     },
     ids::{self, Catalogue},
-    labels,
     limits::Limits,
     pack::Reader,
+    record::labels,
     record::{Layer, ObjectType},
     resources::Resources,
     reverse::{GeocodeOptions, PackReverseGeocoder},
@@ -59,21 +52,6 @@ use crate::{
 };
 
 const LOOKUP_RETRY_AFTER_SECONDS: u32 = 1;
-
-pub const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 30;
-
-#[derive(Debug, Clone)]
-pub struct ServeOptions {
-    pub pack: PathBuf,
-    pub demo: Option<PathBuf>,
-    pub bind: SocketAddr,
-    pub basemap: Option<PathBuf>,
-    pub job_dir: Option<PathBuf>,
-    pub limits: Limits,
-    pub hook_hosts: Vec<String>,
-    pub public_url: Option<String>,
-    pub shutdown_timeout: Duration,
-}
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -339,85 +317,9 @@ pub(crate) struct Named<R> {
     languages: api::Languages,
 }
 
-pub async fn serve(options: ServeOptions) -> Result<()> {
-    let listener = TcpListener::bind(options.bind)
-        .await
-        .map_err(|source| Error::io_path("failed to bind", options.bind.to_string(), source))?;
-    serve_on(listener, options).await
-}
-
-pub async fn serve_on(listener: TcpListener, options: ServeOptions) -> Result<()> {
-    let address = listener.local_addr()?;
-    let jobs_dir = options
-        .job_dir
-        .clone()
-        .unwrap_or_else(|| jobs::default_dir(address.port()));
-    let state = AppState::open(&options.pack, &jobs_dir, options.limits)?
-        .with_hook_hosts(options.hook_hosts.clone())
-        .with_public_url(options.public_url.clone());
-    tokio::spawn(sweep_forever(state.clone()));
-    let app = build_router(
-        state.clone(),
-        options.demo.as_deref(),
-        options.basemap.as_deref(),
-    );
-    println!("Serving {} at http://{address}", options.pack.display());
-    run(
-        listener,
-        app,
-        state,
-        shutdown_signal(),
-        options.shutdown_timeout,
-    )
-    .await
-}
-
-async fn sweep_forever(state: AppState) {
-    let mut every = tokio::time::interval(Duration::from_secs(600));
-    loop {
-        every.tick().await;
-        state.jobs().sweep();
-        compat::here::sweep(&state).await;
-        compat::precisely::sweep(&state);
-    }
-}
-
-async fn run(
-    listener: TcpListener,
-    app: Router,
-    state: AppState,
-    stop: impl Future<Output = ()>,
-    budget: Duration,
-) -> Result<()> {
-    let stopping = state.stopping().clone();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(stopping.clone().cancelled_owned())
-        .into_future();
-    tokio::pin!(server);
-    tokio::select! {
-        served = &mut server => return served.map_err(Error::from),
-        () = stop => {}
-    }
-    eprintln!("Shutting down, for at most {} s", budget.as_secs());
-    state.jobs().cancel_running();
-    stopping.cancel();
-    let stopped = tokio::time::timeout(budget, async {
-        let served = (&mut server).await;
-        state.jobs().stopped().await;
-        served
-    })
-    .await;
-    match stopped {
-        Ok(served) => served.map_err(Error::from)?,
-        Err(_) => eprintln!("Shutdown timeout reached; dropping what is still open"),
-    }
-    eprintln!("Stopped");
-    Ok(())
-}
-
-pub(crate) fn build_router(state: AppState, demo: Option<&Path>, basemap: Option<&Path>) -> Router {
+pub(crate) fn native_router(state: &AppState) -> Router<AppState> {
     let max_body = state.limits().max_batch_body_bytes();
-    let mut app: Router<AppState> = Router::new()
+    Router::new()
         .route("/places", batchable(places, places_batch, max_body))
         .route("/autocomplete", get_only(autocomplete))
         .route("/geocode", batchable(geocode, geocode_batch, max_body))
@@ -444,34 +346,6 @@ pub(crate) fn build_router(state: AppState, demo: Option<&Path>, basemap: Option
         .route("/healthz", get_only(health::healthz))
         .route("/readyz", get_only(health::readyz))
         .route("/version", get_only(version::version))
-        .merge(compat::router());
-
-    match basemap {
-        Some(basemap) if basemap.exists() => {
-            app = app.route_service("/basemap.pmtiles", ServeFile::new(basemap));
-            println!("Serving basemap {}", basemap.display());
-        }
-        Some(basemap) => eprintln!(
-            "basemap {} not found; serving demo without a basemap",
-            basemap.display()
-        ),
-        None => {}
-    }
-
-    let error_log = state.error_log.clone();
-    let app = app.method_not_allowed_fallback(method::method_not_allowed);
-    let app = match demo {
-        Some(demo) => app.fallback_service(
-            ServeDir::new(demo).not_found_service(method::not_found.into_service()),
-        ),
-        None => app.fallback(method::not_found),
-    };
-    app.layer(middleware::from_fn_with_state(
-        error_log,
-        request_id::propagate,
-    ))
-    .layer(CompressionLayer::new())
-    .with_state(state)
 }
 
 fn get_only<H, T>(handler: H) -> MethodRouter<AppState>
@@ -2015,14 +1889,20 @@ pub(crate) mod router_tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::error::Error;
+    use crate::geo::point_geometry;
+    use crate::http::request_id;
     use crate::http::test_records::{address, house, place, poi};
     use crate::http::test_reply::{Reply, get_ok, send};
     use crate::pack::fixture::PackFixture;
     use crate::record::{
         AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
-        point_geometry,
     };
+    use crate::runtime::{build_router, run};
     use crate::test_support::TempDir;
+    use std::net::SocketAddr;
+    use tokio::net::TcpListener;
+    use tower_http::compression::CompressionLayer;
 
     pub(crate) static KING: LazyLock<TempDir> = LazyLock::new(|| shared("router-king", write_pack));
     static FEATURES: LazyLock<TempDir> =
@@ -2061,7 +1941,7 @@ pub(crate) mod router_tests {
     #[derive(Default)]
     struct Areas {
         country_codes:
-            std::collections::HashMap<crate::pack::RecordId, crate::parse::lattice::CountryCode>,
+            std::collections::HashMap<crate::pack::RecordId, crate::country::CountryCode>,
         subdivision_codes: std::collections::HashMap<crate::pack::RecordId, String>,
         language_names:
             std::collections::HashMap<crate::pack::RecordId, crate::pack::LanguageNames>,
@@ -2093,12 +1973,7 @@ pub(crate) mod router_tests {
         write_reverse_streets(&mut writer);
         writer.set_extents(vec![(
             town,
-            crate::record::Extent::from_sides([
-                -796_000_000,
-                454_000_000,
-                -794_000_000,
-                456_000_000,
-            ]),
+            crate::geo::Extent::from_sides([-796_000_000, 454_000_000, -794_000_000, 456_000_000]),
         )]);
         writer.set_timezones(
             vec![
@@ -2768,7 +2643,7 @@ pub(crate) mod router_tests {
                 "Foundry Hall",
                 -79.0,
                 PoiDetails {
-                    extent: Some(crate::record::Extent::from_sides([
+                    extent: Some(crate::geo::Extent::from_sides([
                         -790_002_000,
                         449_999_000,
                         -789_998_500,
@@ -2800,7 +2675,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn autocomplete_names_the_best_known_namesakes_each_by_where_it_lies() {
-        use crate::parse::lattice::CountryCode;
+        use crate::country::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
 
         let dir = TempDir::new("autocomplete-namesakes");
@@ -2918,7 +2793,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn autocomplete_writes_a_state_as_a_code_a_name_or_not_at_all() {
-        use crate::parse::lattice::CountryCode;
+        use crate::country::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
 
         let dir = TempDir::new("autocomplete-state-forms");
@@ -3097,7 +2972,7 @@ pub(crate) mod router_tests {
     }
 
     fn write_zoned(writer: &mut PackFixture) -> Vec<(crate::pack::RecordId, u16)> {
-        use crate::context::{AdminContextTuple, RecordContext};
+        use crate::record::context::{AdminContextTuple, RecordContext};
         use crate::record::{PlaceLayer, Record};
         let area = |layer, name: &str, id: i64, lon: f64| {
             Record::Place(layer, place(id, name, "admin_level:8", [lon, 47.5]))
@@ -3309,7 +3184,8 @@ pub(crate) mod router_tests {
     }
 
     fn write_entered(writer: &mut PackFixture) {
-        use crate::record::{Entrance, PoiDetails, PoiRecord, Record};
+        use crate::geo::Entrance;
+        use crate::record::{PoiDetails, PoiRecord, Record};
         let entrance = |lon: i32, lat: i32, kind: &str| Entrance {
             at_e7: [lon, lat],
             kind: kind.to_string(),
@@ -3462,7 +3338,7 @@ pub(crate) mod router_tests {
     }
 
     fn write_stated_names(writer: &mut PackFixture, areas: &mut Areas) {
-        use crate::parse::lattice::CountryCode;
+        use crate::country::CountryCode;
         use crate::record::{PlaceLayer, Record};
         let mut area = |layer, name: &str, id: i64| {
             let record = Record::Place(layer, place(id, name, "admin_level:4", [0.0, 0.0]));
@@ -3786,15 +3662,17 @@ pub(crate) mod router_tests {
     )]
     fn within(
         tiers: &[(crate::record::PlaceLayer, crate::pack::RecordId)],
-    ) -> Option<crate::context::RecordContext> {
-        Some(crate::context::RecordContext {
-            admin_context: crate::context::AdminContextTuple::from_tiers(tiers.iter().copied()),
+    ) -> Option<crate::record::context::RecordContext> {
+        Some(crate::record::context::RecordContext {
+            admin_context: crate::record::context::AdminContextTuple::from_tiers(
+                tiers.iter().copied(),
+            ),
             ..Default::default()
         })
     }
 
     fn write_canada(writer: &mut PackFixture, areas: &mut Areas) -> Canada {
-        use crate::parse::lattice::CountryCode;
+        use crate::country::CountryCode;
         use crate::record::{PlaceLayer, Record};
         let mut place = |layer, name: &str, id, context| {
             let area = place(id, name, "admin_level:8", [-79.6, 52.5]);
@@ -5514,12 +5392,21 @@ pub(crate) mod router_tests {
             let mut state = opened.clone();
             state.jobs = Arc::new(JobStore::open(jobs.to_path_buf(), retention).expect("jobs"));
             state.stopping = CancellationToken::new();
-            let (sender, received) =
+            let (sender, mut received) =
                 tokio::sync::mpsc::unbounded_channel::<std::io::Result<axum::body::Bytes>>();
-            let body = Body::from_stream(futures_util::stream::unfold(
-                received,
-                |mut received| async { received.recv().await.map(|chunk| (chunk, received)) },
-            ));
+            let (idle_at, mut idle) = tokio::sync::watch::channel(None);
+            let mut received_chunks = 0;
+            let body = Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+                let next = received.poll_recv(cx);
+                match &next {
+                    std::task::Poll::Pending => {
+                        idle_at.send_replace(Some(received_chunks));
+                    }
+                    std::task::Poll::Ready(Some(_)) => received_chunks += 1,
+                    std::task::Poll::Ready(None) => {}
+                }
+                next
+            }));
             let job = jobs::submit(
                 &state,
                 uuid::Uuid::new_v4(),
@@ -5532,18 +5419,16 @@ pub(crate) mod router_tests {
             let id = job.snapshot().id;
             let mut upload = Some(sender);
             let mut cancelled_while_open = false;
+            let mut sent_chunks = 0;
             for event in &order {
                 match event {
                     Row => {
                         if let Some(upload) = &upload {
                             let answered = job.snapshot().summary.total + jobs::WINDOW_ROWS;
                             let rows = "{}\n".repeat(jobs::WINDOW_ROWS);
-                            let sent = upload.send(Ok(rows.into())).is_ok();
-                            while sent
-                                && job.snapshot().lifecycle == jobs::Lifecycle::Running
-                                && job.snapshot().summary.total < answered
-                            {
-                                task::yield_now().await;
+                            if upload.send(Ok(rows.into())).is_ok() {
+                                sent_chunks += 1;
+                                job.answered_rows(answered).await;
                             }
                         }
                     }
@@ -5559,8 +5444,22 @@ pub(crate) mod router_tests {
                     }
                     Stall => {
                         let stalled = Duration::from_secs(bounds::UPLOAD_STALL_SECONDS + 1);
-                        tokio::time::advance(stalled).await;
-                        job.ended().await;
+                        let waiting = async {
+                            idle.wait_for(|chunks| {
+                                chunks.is_some_and(|chunks| chunks >= sent_chunks)
+                            })
+                            .await
+                            .is_ok()
+                        };
+                        tokio::select! {
+                            () = job.ended() => {}
+                            upload_idle = waiting => {
+                                if upload_idle {
+                                    tokio::time::advance(stalled).await;
+                                }
+                                job.ended().await;
+                            }
+                        }
                         upload = None;
                     }
                     End => upload = None,

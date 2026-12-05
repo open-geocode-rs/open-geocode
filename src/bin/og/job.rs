@@ -15,8 +15,8 @@ use open_geocode::{
         BuildObserver, BuildOsmOptions, BuildPlan, BuildStage, Leftover, LiveStage, StageUnit,
         build_planned_osm_pack, plan_osm_build,
     },
+    licences::OSM_DATASET,
     openaddresses::OpenAddresses,
-    record::OSM_DATASET,
 };
 
 use crate::{

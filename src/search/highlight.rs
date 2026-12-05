@@ -4,7 +4,7 @@ use levenshtein_automata::{DFA, Distance};
 
 use super::{Completion, allowed_edits, first_chars, stands_for, typo_distance};
 use crate::{
-    api::Highlight,
+    feature_properties::Highlight,
     parse::lattice::{automaton_builder, forms_both_ways},
     util::fold::{Span, search_spans},
 };

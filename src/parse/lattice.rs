@@ -1,13 +1,15 @@
-mod abbreviations;
+use crate::country::CountryCode;
+
+pub(crate) mod abbreviations;
 mod cut;
-mod decode;
+pub(crate) mod decode;
 pub mod dictionary;
-mod features;
+pub(crate) mod features;
+pub(crate) mod marginals;
 pub mod postcode;
-pub mod train;
 pub mod weights;
 
-use std::{collections::HashMap, fmt, path::Path, rc::Rc, sync::OnceLock};
+use std::{collections::HashMap, fmt, rc::Rc, sync::OnceLock};
 
 use crate::error::Result;
 use levenshtein_automata::{DFA, LevenshteinAutomatonBuilder};
@@ -21,10 +23,10 @@ use self::{
     weights::Weights,
 };
 use super::types::{Label, Tagged, Tagger};
+use crate::util::street_words::expand_address_abbreviations;
+use crate::util::street_words::expand_final_direction;
 use crate::{
     container::Container,
-    pack::resolve_pack_path,
-    text_index::{expand_address_abbreviations, expand_final_direction},
     util::fold::{Piece, search_key, search_pieces},
 };
 
@@ -40,46 +42,8 @@ const MAX_TWO_EDIT_CHARS: usize = 16;
 const MAX_FUZZY_CHARS: usize = 32;
 const MIN_FUZZY_POI_CHARS: usize = 6;
 const MIN_PREFIX_CHARS: usize = 2;
-const FIELD_BREAKS: [char; 4] = [',', ';', '\n', '|'];
+pub(crate) const FIELD_BREAKS: [char; 4] = [',', ';', '\n', '|'];
 pub const JOINERS: [char; 3] = ['.', '/', '-'];
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct CountryCode([u8; 2]);
-
-impl CountryCode {
-    pub fn parse(code: &str) -> Option<Self> {
-        let bytes = code.trim().as_bytes();
-        let [first, second] = bytes else {
-            return None;
-        };
-        (first.is_ascii_alphabetic() && second.is_ascii_alphabetic())
-            .then(|| Self([first.to_ascii_uppercase(), second.to_ascii_uppercase()]))
-    }
-
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("country codes are ASCII")
-    }
-
-    pub(crate) fn to_u16(self) -> u16 {
-        u16::from_be_bytes(self.0)
-    }
-
-    pub(crate) fn from_u16(value: u16) -> Option<Self> {
-        Self::parse(std::str::from_utf8(&value.to_be_bytes()).ok()?)
-    }
-}
-
-impl fmt::Debug for CountryCode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-impl fmt::Display for CountryCode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tokens {
@@ -174,7 +138,7 @@ fn is_neutral(word: &str) -> bool {
         })
 }
 
-pub(super) const NUMERALS: &str = include_str!("lattice/data/numerals.tsv");
+pub(crate) const NUMERALS: &str = include_str!("lattice/data/numerals.tsv");
 
 pub fn numeral_value(character: char) -> Option<u32> {
     static TABLE: OnceLock<HashMap<char, u32>> = OnceLock::new();
@@ -582,11 +546,6 @@ impl fmt::Debug for LatticeTagger {
 }
 
 impl LatticeTagger {
-    pub fn open(pack: &Path) -> Result<Self> {
-        let path = resolve_pack_path(pack)?;
-        Self::from_container(&Container::open(&path)?)
-    }
-
     pub fn from_container(container: &Container) -> Result<Self> {
         let dictionaries = Dictionaries::open(container)?;
         let weights = Weights::from_container(container)?.unwrap_or_else(Weights::built_in);
@@ -737,7 +696,7 @@ impl LatticeTagger {
 
     pub fn place_probabilities(&self, explanation: &Explanation) -> Vec<f32> {
         let lattice = &explanation.lattice;
-        let marginals = train::label_marginals(lattice, &self.weights);
+        let marginals = marginals::label_marginals(lattice, &self.weights);
         let words = lattice
             .units
             .token_of
@@ -883,7 +842,7 @@ impl LatticeTagger {
         })
     }
 
-    fn lattice(&self, tokens: &Tokens, suppression: &Suppression) -> Lattice {
+    pub(crate) fn lattice(&self, tokens: &Tokens, suppression: &Suppression) -> Lattice {
         let units = Units::of(tokens);
         let suppression = suppression.in_units(&units);
         let tokens = &units.tokens;
@@ -1417,7 +1376,7 @@ fn expand_key(key: &str) -> String {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Suppression(Vec<(Field, usize, usize)>, bool);
+pub(crate) struct Suppression(pub(crate) Vec<(Field, usize, usize)>, pub(crate) bool);
 
 impl Suppression {
     pub(crate) fn hide(&mut self, field: Field, start: usize, end: usize) {

@@ -1,9 +1,7 @@
 use std::borrow::Cow;
 
-use open_geocode::{
-    builder::BuildPlan,
-    record::{Layer, OSM_DATASET},
-};
+use open_geocode::licences::OSM_DATASET;
+use open_geocode::{builder::BuildPlan, record::Layer};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},

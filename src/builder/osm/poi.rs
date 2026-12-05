@@ -10,11 +10,13 @@ use rstar::{
 };
 use serde::Deserialize;
 
+use crate::geo::Entrance;
+use crate::geo::point_geometry;
 use crate::{
     builder::places::{Identity, Place, normalized_phone, normalized_website},
     record::{
-        AddressComponents, AddressRecord, Brand, Contact, Entrance, LocationPrecision, ObjectType,
-        PoiDetails, PoiRecord, Record, SourceProvenance, point_geometry,
+        AddressComponents, AddressRecord, Brand, Contact, LocationPrecision, ObjectType,
+        PoiDetails, PoiRecord, Record, SourceProvenance,
     },
     util::fold::search_key,
 };

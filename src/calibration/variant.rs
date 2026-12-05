@@ -1,5 +1,5 @@
-use crate::text_index::STREET_TYPE_ABBREVIATIONS;
 use crate::util::random::SplitMix64;
+use crate::util::street_words::STREET_TYPE_ABBREVIATIONS;
 
 pub(super) fn abbreviation(word: &str) -> Option<&'static str> {
     STREET_TYPE_ABBREVIATIONS

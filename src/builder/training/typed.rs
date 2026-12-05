@@ -7,14 +7,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::Row;
+use crate::country::CountryCode;
 use crate::{
-    builder::pinned::Asset,
     container::Container,
     error::{Error, Result},
     parse::{
-        lattice::{CountryCode, Suppression, Tokens},
+        lattice::{Suppression, Tokens},
         types::Label,
     },
+    pinned::Asset,
 };
 
 pub const SECTION: &str = "parse/typed_queries";
@@ -78,7 +79,7 @@ pub(crate) struct Corpus(Vec<u8>);
 impl Corpus {
     #[cfg(not(test))]
     pub(crate) fn fetch(pack: &Path) -> Result<Self> {
-        crate::builder::pinned::read(&pack.join("typed-queries"), &ASSET).map(Self)
+        crate::pinned::read(&pack.join("typed-queries"), &ASSET).map(Self)
     }
 
     #[cfg(test)]
@@ -92,7 +93,7 @@ impl Corpus {
 }
 
 #[cfg(test)]
-const SAMPLE: &[u8] = include_bytes!("../data/typed_queries.sample.tsv.zst");
+const SAMPLE: &[u8] = include_bytes!("../../parse/lattice/data/typed_queries.sample.tsv.zst");
 
 pub(super) fn stated_countries(
     read_in: &BTreeMap<Option<CountryCode>, usize>,

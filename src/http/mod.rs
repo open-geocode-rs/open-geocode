@@ -9,7 +9,7 @@ pub(crate) mod openapi;
 pub(crate) mod param;
 pub(crate) mod problem;
 pub(crate) mod request_id;
-pub mod server;
+pub(crate) mod server;
 pub(crate) mod shutdown;
 #[cfg(test)]
 pub(crate) mod test_records;

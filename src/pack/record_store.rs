@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::error::{Error, Result};
+use crate::geo::{dequantize, quantize};
 use crate::licences::OVERTURE_PREFIX;
 use geojson::{Geometry, GeometryValue};
 use rayon::prelude::*;
@@ -16,21 +17,24 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::geo::Entrance;
+use crate::geo::Extent;
+use crate::geo::point_geometry;
+use crate::licences::OSM_DATASET;
 use crate::{
-    api::Address,
     container::{self, Container},
+    country::CountryCode,
     extsort::{Delta, ExternalSorter, Scratch, ScratchFile, Spill, Spool},
+    feature_properties::Address,
     licences::Licence,
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES, Reservation},
     pack::RecordId,
-    parse::lattice::CountryCode,
     record::{
         AccessPoint, AddressComponents, AddressRecord, Brand, Building, Contact,
-        DERIVED_FROM_ADDRESS_RECORDS, DatasetMeta, DerivedSourceProvenance, Entrance, Extent,
+        DERIVED_FROM_ADDRESS_RECORDS, DatasetMeta, DerivedSourceProvenance,
         InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
-        LocationPrecision, OSM_DATASET, ObjectType, PlaceRecord, PoiDetails, PoiRecord,
-        PostcodeRecord, Prominence, Record, RoadClass, SortedWayIds, SourceProvenance,
-        StreetRecord, point_geometry,
+        LocationPrecision, ObjectType, PlaceRecord, PoiDetails, PoiRecord, PostcodeRecord,
+        Prominence, Record, RoadClass, SortedWayIds, SourceProvenance, StreetRecord,
     },
     util::{
         bits::{BitReader, BitWriter, Code, get, get_rice_run, put_rice_run, width as bit_width},
@@ -68,7 +72,6 @@ const TRANSCODE_BATCH: u64 = 4096;
 const DICTIONARY_ENTRY_OVERHEAD: usize = 48;
 pub const SEGMENT_RECORDS: u64 = 1 << 20;
 const DICTIONARY_BUDGET_FRACTION: usize = 8;
-const COORDINATE_SCALE: f64 = 10_000_000.0;
 const BLOCK_HEADER_BYTES: usize = 17;
 const COLUMN_LENGTH_BITS: u32 = 13;
 const BLOCK_CENTROIDS: u8 = 1;
@@ -274,7 +277,7 @@ impl Header {
 
     fn record_id(&self, datasets: &[String]) -> Result<String> {
         let (object_type, object_id) = self.object()?;
-        Ok(crate::labels::record_id(
+        Ok(crate::record::labels::record_id(
             self.dataset(datasets)?,
             object_type,
             object_id,
@@ -1725,8 +1728,8 @@ impl Reader {
                 stated = Address::from(&address);
                 (
                     header.record_id(&self.datasets)?,
-                    crate::labels::address_name(&address),
-                    crate::labels::address_label(&address),
+                    crate::record::labels::address_name(&address),
+                    crate::record::labels::address_label(&address),
                 )
             }
             Layer::Poi => {
@@ -1748,18 +1751,18 @@ impl Reader {
                         None => header.record_id(&self.datasets)?,
                     },
                     poi.name.clone(),
-                    crate::labels::poi_label(&poi.name, poi.address.as_ref(), None),
+                    crate::record::labels::poi_label(&poi.name, poi.address.as_ref(), None),
                 )
             }
             Layer::Interpolation => {
                 let (address, range, anchors) = self.interpolation_fields(fields)?;
                 let (_, way_id) = header.object()?;
-                let name = crate::labels::interpolation_name(&address);
+                let name = crate::record::labels::interpolation_name(&address);
                 stated = Address::from(&address);
                 (
-                    crate::labels::interpolation_record_id(way_id, anchors[0], anchors[1]),
+                    crate::record::labels::interpolation_record_id(way_id, anchors[0], anchors[1]),
                     name.clone(),
-                    crate::labels::interpolation_label(&name, &range, &address),
+                    crate::record::labels::interpolation_label(&name, &range, &address),
                 )
             }
             Layer::Street => {
@@ -1778,16 +1781,16 @@ impl Reader {
                     );
                 }
                 (
-                    crate::labels::osm_record_id(object_type, object_id),
+                    crate::record::labels::osm_record_id(object_type, object_id),
                     name.clone(),
-                    crate::labels::street_label(&name, locality.as_deref()),
+                    crate::record::labels::street_label(&name, locality.as_deref()),
                 )
             }
             Layer::Postcode => {
                 let postcode = self.string_field(fields)?;
                 stated = Address::postcode(&postcode);
                 (
-                    crate::labels::derived_postcode_id(
+                    crate::record::labels::derived_postcode_id(
                         country_field(&mut fields.bytes)?,
                         &postcode,
                     ),
@@ -1800,7 +1803,7 @@ impl Reader {
                 let place_type = self.string_field(fields)?;
                 let (object_type, object_id) = header.object()?;
                 (
-                    crate::labels::place_record_id(object_type, object_id, &place_type),
+                    crate::record::labels::place_record_id(object_type, object_id, &place_type),
                     name.clone(),
                     name,
                 )
@@ -3299,21 +3302,6 @@ fn line_coordinates(geometry: &Geometry) -> Result<Option<LineVertices>> {
         })
         .collect::<Result<Vec<_>>>()
         .map(Some)
-}
-
-pub(crate) fn quantize(value: f64) -> Result<i32> {
-    if !value.is_finite() {
-        return Err(Error::CoordinateNotFinite);
-    }
-    let scaled = (value * COORDINATE_SCALE).round();
-    if scaled < f64::from(i32::MIN) || scaled > f64::from(i32::MAX) {
-        return Err(Error::CoordinateOutOfRange { value });
-    }
-    Ok(scaled as i32)
-}
-
-pub(crate) fn dequantize(value: i32) -> f64 {
-    f64::from(value) / COORDINATE_SCALE
 }
 
 pub(crate) fn bbox(extent: Extent) -> [f64; 4] {

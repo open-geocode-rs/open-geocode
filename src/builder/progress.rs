@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fmt,
     io::IsTerminal,
     path::Path,
     sync::{
@@ -13,7 +12,7 @@ use std::{
 use crate::{
     alloc,
     builder::report::{Bound, BoundShares, InputRead, ResumeReport, StageReport},
-    error::Result,
+    error::{BuildCancelled, Result},
     extsort::{IoTimes, Scratch, Traffic},
     memory::Budget,
     resources,
@@ -164,17 +163,6 @@ impl LiveStage {
 pub(crate) fn mib(bytes: u64) -> f64 {
     bytes as f64 / f64::from(1 << 20)
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BuildCancelled;
-
-impl fmt::Display for BuildCancelled {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("build cancelled")
-    }
-}
-
-impl std::error::Error for BuildCancelled {}
 
 #[derive(Clone)]
 pub(crate) struct Progress {

@@ -21,14 +21,15 @@ use super::{
     estimate::{Estimator, NEIGHBOUR_STREET_RADIUS_M},
     known_abroad, number_runs, street_or_place, typo_distance, unit_rank,
 };
+use crate::country::CountryCode;
 use crate::{
     confidence::Features,
     error::{Error, Result},
+    geo::dequantize,
     pack::{self, Point, PointPrecision, RecordId, Summary},
-    parse::lattice::{self, CountryCode},
+    parse::lattice,
     rank::Signals,
     record::{Layer, ObjectType, Prominence, place_rank},
-    records::dequantize,
     text_index::{address_number_terms, flat_number_term, street_search_text},
     util::{
         fold::{exact_key, search_key},

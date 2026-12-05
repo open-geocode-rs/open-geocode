@@ -23,12 +23,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     compat::VendorError,
+    http::server::AppState,
     http::{
         bounds::{MAX_BATCH_ID_CHARS, UPLOAD_STALL_SECONDS},
         jobs::{self, Endpoint, Status},
         problem::{ErrorCode, Problem},
     },
-    runtime::AppState,
 };
 
 use super::{

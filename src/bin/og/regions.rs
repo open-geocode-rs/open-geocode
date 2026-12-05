@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use open_geocode::record::OSM_DATASET;
+use open_geocode::licences::OSM_DATASET;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

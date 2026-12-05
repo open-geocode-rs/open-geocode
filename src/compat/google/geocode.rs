@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     compat::{Args, VendorError, native},
-    runtime::AppState,
+    http::server::AppState,
 };
 
 #[derive(Debug, Serialize)]

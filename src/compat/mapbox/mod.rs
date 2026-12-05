@@ -21,9 +21,9 @@ use crate::{
     },
     compat::{Args, VendorError, encode_area_id, encode_id, native},
     http::problem::Problem,
+    http::server::AppState,
     iso,
     record::Layer,
-    runtime::AppState,
 };
 
 async fn autocomplete_with_interpolation(
@@ -748,7 +748,7 @@ impl Translated {
             Some(common.name.as_str())
         };
         let full_address = address_name.map(|name| {
-            let unit = parts.unit.as_deref().map(crate::labels::unit_label);
+            let unit = parts.unit.as_deref().map(crate::record::labels::unit_label);
             [Some(name), unit.as_deref(), place_formatted.as_deref()]
                 .into_iter()
                 .flatten()

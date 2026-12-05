@@ -18,8 +18,8 @@ use super::{
 use crate::{
     api::Common,
     compat::{Args, VendorError, fieldmask::FieldMask, native},
+    http::server::AppState,
     record::Layer,
-    runtime::AppState,
 };
 
 #[derive(Debug, Default, Deserialize)]

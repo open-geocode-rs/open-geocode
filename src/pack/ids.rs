@@ -51,7 +51,7 @@ pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
             .map(|id| Some((ObjectType::Row, crate::record::gers_object_id(&id))))
             .map_err(|_| malformed());
     }
-    if dataset != crate::record::OSM_DATASET {
+    if dataset != crate::licences::OSM_DATASET {
         return Ok(None);
     }
     let object_type = match kind {
@@ -394,11 +394,12 @@ mod tests {
 
     use std::sync::LazyLock;
 
+    use crate::geo::point_geometry;
     use crate::{
         pack::Reader,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, PlaceLayer, PlaceRecord,
-            PoiRecord, Record, RoadClass, SourceProvenance, StreetRecord, point_geometry,
+            PoiRecord, Record, RoadClass, SourceProvenance, StreetRecord,
         },
         test_support::TempDir,
         util::geo::line_geometry,
@@ -642,7 +643,7 @@ mod tests {
                 assert!(found.is_empty(), "an address is not catalogued");
                 continue;
             }
-            let id = crate::labels::osm_record_id(object_type, object_id);
+            let id = crate::record::labels::osm_record_id(object_type, object_id);
             assert_eq!(found, vec![by_source[&id]], "{id}");
             assert_eq!(pack.record_summary(found[0]).expect("summary").layer, layer);
         }

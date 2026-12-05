@@ -104,17 +104,6 @@ pub trait Observer: Send + Sync {
     fn row(&self, row: &Row);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cancelled;
-
-impl fmt::Display for Cancelled {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("batch run cancelled")
-    }
-}
-
-impl std::error::Error for Cancelled {}
-
 #[derive(Debug, Clone)]
 pub struct CoordinateJoinOptions {
     pub path: PathBuf,
@@ -311,7 +300,7 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
     };
     loop {
         if options.cancel.load(Ordering::Relaxed) {
-            return Err(Cancelled.into());
+            return Err(Error::Cancelled);
         }
         let chunk = records
             .by_ref()
@@ -503,7 +492,7 @@ where
         .into_par_iter()
         .map(|index| {
             if cancel.load(Ordering::Relaxed) {
-                return Err(Cancelled.into());
+                return Err(Error::Cancelled);
             }
             Ok((index, work(index, &items[index])?))
         })
@@ -980,7 +969,7 @@ mod tests {
             }
         }
         let root = crate::test_support::TempDir::new("batch-stream");
-        let pack = &*crate::runtime::router_tests::KING;
+        let pack = &*crate::http::server::router_tests::KING;
         let input = root.join("in.csv");
         std::fs::write(
             &input,

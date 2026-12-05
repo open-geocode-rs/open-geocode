@@ -6,10 +6,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::Accuracy,
+    country::CountryCode,
     error::Result,
+    feature_properties::Accuracy,
     pack,
-    parse::lattice::CountryCode,
     search::{Pass, sidecar},
 };
 

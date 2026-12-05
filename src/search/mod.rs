@@ -25,32 +25,41 @@ use tantivy::{
     schema::{Field, IndexRecordOption},
 };
 
+use crate::country::CountryCode;
+use crate::feature_properties::Accuracy;
+use crate::feature_properties::Highlight;
+use crate::feature_properties::PartMatch;
+use crate::feature_properties::QueryMatch;
+use crate::geo::dequantize;
+use crate::geo::quantize;
+use crate::util::street_words::STREET_TYPE_ABBREVIATIONS;
+use crate::util::street_words::direction_word;
+use crate::util::street_words::expand_address_abbreviations;
+use crate::util::street_words::expand_final_direction;
+use crate::util::street_words::is_numeric_token;
+use crate::util::street_words::is_street_type;
 use crate::{
-    api::{Accuracy, Highlight, PartMatch, QueryMatch},
     confidence::{Agreement, Features},
     context_postings::ContextPostings,
-    labels,
     pack::{self, Point, PointPrecision, RecordId, Summary},
     parse::{
         lattice::{
-            self, CountryCode, Explanation, LabelSet, LatticeTagger, Tokens, automaton_builder,
+            self, Explanation, LabelSet, LatticeTagger, Tokens, automaton_builder,
             dictionary::{Dictionaries, Field as NameField, designates_unit},
             dictionary_key, glued_stem,
         },
         types::{Label, Tagged},
     },
     rank::{Ranker, Signals},
+    record::labels,
     record::{AddressComponents, AddressRecord, Layer, ObjectType, PlaceLayer, PoiRecord, Record},
-    records::{dequantize, quantize},
     spatial_index,
     text_index::{
         AREA_POSTCODE_FIELD, COUNTRY_CODE_FIELD, Fields, HOUSE_NUMBER_FIELD,
         INTERPOLATION_END_FIELD, INTERPOLATION_START_FIELD, MAX_LAT_FIELD, MAX_LON_FIELD,
         MIN_LAT_FIELD, MIN_LON_FIELD, NAME_WORDS_FIELD, PARCEL_LAYER, PLACE_RANK_FIELD,
         POSTCODE_AREA_RADIUS_M, PROMINENCE_FIELD, RANK_POSTCODE_FIELD, RECORD_COUNT_FIELD,
-        STREET_TYPE_ABBREVIATIONS, base_house_number, compact_postcode, direction_word,
-        expand_address_abbreviations, expand_final_direction, is_numeric_token, is_street_type,
-        open_text_index, street_search_text,
+        base_house_number, compact_postcode, open_text_index, street_search_text,
     },
     util::fold::{exact_key, replaced_characters, search_key},
     util::geo::haversine_m,
@@ -295,7 +304,7 @@ const NUMBER_BOOST: Score = 2.0;
 const MATCH_AGREEMENT: f64 = 0.95;
 const AREA_STANDS_IN_BOOST: Score = 0.5;
 const CORRECTED_BOOST: Score = 0.5;
-pub(crate) const MIN_TYPO_CHARS: usize = 4;
+use crate::util::text::MIN_TYPO_CHARS;
 const LONG_TYPO_CHARS: usize = 7;
 const TYPO_PREFIX_CHARS: usize = 1;
 const MAX_TYPO_TERMS: usize = 32;

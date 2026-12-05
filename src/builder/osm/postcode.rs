@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use rayon::prelude::*;
 use xxhash_rust::xxh3::xxh3_64;
 
+use crate::geo::point_geometry;
 use crate::{
-    parse::lattice::CountryCode,
-    record::{DerivedSourceProvenance, PostcodeRecord, point_geometry},
+    country::CountryCode,
+    record::{DerivedSourceProvenance, PostcodeRecord},
     util::{geo::haversine_m, text::collapse_whitespace},
 };
 

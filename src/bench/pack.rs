@@ -591,12 +591,13 @@ mod tests {
 
     use std::sync::LazyLock;
 
+    use crate::geo::point_geometry;
     use crate::{
-        context::AdminContextTuple,
         pack::RecordContext,
+        record::context::AdminContextTuple,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
-            PlaceRecord, PoiRecord, SourceProvenance, point_geometry,
+            PlaceRecord, PoiRecord, SourceProvenance,
         },
         test_support::TempDir,
     };

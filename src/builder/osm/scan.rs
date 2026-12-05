@@ -2,9 +2,10 @@ use std::{cell::OnceCell, collections::BTreeMap};
 
 use osmpbf::{Element, PrimitiveBlock, RelMemberType};
 
+use crate::geo::Entrance;
 use crate::{
     builder::report::CandidateIssue,
-    record::{Entrance, LocationPrecision, ObjectType},
+    record::{LocationPrecision, ObjectType},
 };
 
 use super::{

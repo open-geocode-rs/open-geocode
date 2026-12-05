@@ -14,9 +14,9 @@ use crate::{
         ReverseProperties, Source, Version,
     },
     http::batch,
+    http::server::AppState,
     limits::Limits,
     record::{AccessPoint, Brand, Contact, Layer, RoadClass},
-    runtime::AppState,
 };
 
 pub(crate) const PROBLEM_JSON: &str = "application/problem+json";
@@ -41,13 +41,13 @@ const REQUEST_ID_HEADER: &str = "X-Request-Id";
          description = "Local server on the default address."),
     ),
     paths(
-        crate::runtime::places,
-        crate::runtime::places_batch,
-        crate::runtime::autocomplete,
-        crate::runtime::geocode,
-        crate::runtime::geocode_batch,
-        crate::runtime::reverse,
-        crate::runtime::reverse_batch,
+        crate::http::server::places,
+        crate::http::server::places_batch,
+        crate::http::server::autocomplete,
+        crate::http::server::geocode,
+        crate::http::server::geocode_batch,
+        crate::http::server::reverse,
+        crate::http::server::reverse_batch,
         crate::http::jobs::create,
         crate::http::jobs::status,
         crate::http::jobs::results,

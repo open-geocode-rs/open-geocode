@@ -11,12 +11,14 @@ use crate::error::{Error, Result};
 use geojson::Geometry;
 use serde::{Deserialize, Serialize};
 
+use crate::geo::dequantize;
+use crate::geo::quantize;
 use crate::{
     container::{self, Bytes, Container},
     extsort::{Scratch, ScratchFile},
     pack::RecordId,
     record::{Layer, Record},
-    records::{self, BLOCK_RECORDS, dequantize, quantize},
+    records::{self, BLOCK_RECORDS},
     util::{
         bits::{self, BitWriter},
         codec::{get_u8, get_u64, put_u64, read_u32_le, read_u64_le},
@@ -1512,10 +1514,11 @@ fn closest_candidates<T: CandidateDistance>(mut candidates: Vec<T>, limit: usize
 mod tests {
 
     use super::*;
+    use crate::geo::point_geometry;
     use crate::{
         record::{
             AddressComponents, AddressRecord, DerivedSourceProvenance, LocationPrecision,
-            ObjectType, PostcodeRecord, SourceProvenance, StreetRecord, point_geometry,
+            ObjectType, PostcodeRecord, SourceProvenance, StreetRecord,
         },
         records,
         test_support::TempDir,

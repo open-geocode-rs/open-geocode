@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::{
     builder::addresses::{AddressFile, AddressSource, Coverage, Picked},
     error::{Error, IoPathExt, Result},
-    licences::{self, Stated, Terms},
+    licences::{self, OPENADDRESSES_PREFIX, Stated, Terms},
 };
 
 pub const TOKEN_VARIABLE: &str = "OA_TOKEN";
@@ -20,7 +20,6 @@ const RETRY_WAITS: [Duration; 3] = [
     Duration::from_secs(8),
     Duration::from_secs(30),
 ];
-pub const DATASET_PREFIX: &str = "openaddresses:";
 
 #[derive(Clone)]
 pub struct OpenAddresses {
@@ -290,9 +289,9 @@ fn dataset_of(source: &Source, sources: &[(Source, String)]) -> String {
         .count()
         > 1;
     if shared {
-        format!("{DATASET_PREFIX}{}/{}", source.source, source.name)
+        format!("{OPENADDRESSES_PREFIX}{}/{}", source.source, source.name)
     } else {
-        format!("{DATASET_PREFIX}{}", source.source)
+        format!("{OPENADDRESSES_PREFIX}{}", source.source)
     }
 }
 

@@ -7,18 +7,21 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+use crate::geo::Entrance;
+use crate::geo::point_geometry;
 use crate::http::test_records::{address, house, place, poi};
 use crate::{
     compat::encode_parts,
-    context::{AdminContextTuple, RecordContext},
+    http::server::AppState,
     http::test_reply,
     limits::Limits,
     pack::fixture::PackFixture,
+    record::context::{AdminContextTuple, RecordContext},
     record::{
-        AddressComponents, AddressRecord, Contact, Entrance, Layer, LocationPrecision, ObjectType,
-        PlaceLayer, PoiDetails, PoiRecord, Record, SourceProvenance, point_geometry,
+        AddressComponents, AddressRecord, Contact, Layer, LocationPrecision, ObjectType,
+        PlaceLayer, PoiDetails, PoiRecord, Record, SourceProvenance,
     },
-    runtime::{AppState, build_router},
+    runtime::build_router,
     test_support::TempDir,
 };
 
@@ -98,7 +101,7 @@ fn write_pack(dir: &Path) {
     writer.set_country_codes(
         [(
             tiers[0].1,
-            crate::parse::lattice::CountryCode::parse("CA").expect("code"),
+            crate::country::CountryCode::parse("CA").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -168,7 +171,7 @@ fn write_pack(dir: &Path) {
                         email: Some("hello@queenbakery.example".to_string()),
                     }),
                     opening_hours: Some("Mo-Fr 07:00-18:00; Sa 08:00-14:00".to_string()),
-                    extent: Some(crate::record::Extent::from_sides([
+                    extent: Some(crate::geo::Extent::from_sides([
                         -790_051_000,
                         429_995_000,
                         -790_049_000,
@@ -1956,7 +1959,7 @@ fn write_us_pack(pack: &Path) {
     writer.set_country_codes(
         [(
             tiers[0].1,
-            crate::parse::lattice::CountryCode::parse("US").expect("code"),
+            crate::country::CountryCode::parse("US").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -2257,7 +2260,7 @@ fn write_landmarks(writer: &mut PackFixture) {
     );
     writer.set_extents(vec![(
         mall,
-        crate::record::Extent::from_sides([-790_030_000, 429_990_000, -789_990_000, 430_010_000]),
+        crate::geo::Extent::from_sides([-790_030_000, 429_990_000, -789_990_000, 430_010_000]),
     )]);
 }
 

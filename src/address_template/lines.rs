@@ -1,10 +1,12 @@
 use std::{cell::Cell, collections::BTreeMap, sync::OnceLock};
 
+use crate::feature_properties::Address;
+use crate::feature_properties::Context;
+use crate::feature_properties::ContextArea;
 use crate::{
     address_template::{self, Node, Piece},
-    api::{Address, Context, ContextArea},
-    labels,
     record::Layer,
+    record::labels,
     util::text::collapse_whitespace,
 };
 

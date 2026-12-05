@@ -31,9 +31,9 @@ use serde_json::{Value, json};
 
 use crate::{
     compat::VendorError,
+    http::server::AppState,
     http::{problem::Problem, request_id::RequestId},
     iso,
-    runtime::AppState,
 };
 
 pub(crate) fn router() -> Router<AppState> {

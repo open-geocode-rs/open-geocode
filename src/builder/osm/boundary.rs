@@ -11,17 +11,20 @@ use geo::{
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
 
+use crate::geo::Entrance;
+use crate::geo::Extent;
+use crate::geo::point_geometry;
 use crate::{
     builder::report::BuilderReport,
-    context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
+    country::CountryCode,
     enclosing::AreaTags,
     error::{Error, Result},
     extsort::{Scratch, Spill, Spool, SpoolFile},
     pack::RecordId,
-    parse::lattice::CountryCode,
+    record::context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
     record::{
-        AddressComponents, Entrance, Extent, Layer, LocationPrecision, ObjectType, PlaceLayer,
-        PlaceRecord, Prominence, Record, SourceProvenance, place_rank, point_geometry,
+        AddressComponents, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord,
+        Prominence, Record, SourceProvenance, place_rank,
     },
     util::{
         codec::read_u32_le,
@@ -1076,7 +1079,7 @@ impl BoundaryIndex {
                     .get(&entry.record_id)
                     .is_none_or(|&at| self.boundaries[at].bounds.contains(&own))
         });
-        context.flags = crate::context::CONTEXT_FLAG_OUTER_ONLY;
+        context.flags = crate::record::context::CONTEXT_FLAG_OUTER_ONLY;
         Some(context)
     }
 

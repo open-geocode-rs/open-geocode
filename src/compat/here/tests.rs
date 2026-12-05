@@ -7,21 +7,24 @@ use axum::{
 };
 use serde_json::{Value, json};
 
+use crate::geo::Entrance;
+use crate::geo::point_geometry;
 use crate::http::test_records::{address, place, poi};
 use crate::{
     compat::{decode_id, encode_parts},
     confidence::{FEATURES, Model},
-    context::{AdminContextTuple, RecordContext},
+    http::server::AppState,
     http::test_reply::{self, Reply},
     iso,
     limits::Limits,
     pack::fixture::PackFixture,
+    record::context::{AdminContextTuple, RecordContext},
     record::{
-        AddressComponents, AddressRecord, Contact, Entrance, InterpolationAddressComponents,
+        AddressComponents, AddressRecord, Contact, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, Layer, LocationPrecision, ObjectType, PlaceLayer,
-        PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord, point_geometry,
+        PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord,
     },
-    runtime::{AppState, build_router},
+    runtime::build_router,
     test_support::TempDir,
 };
 
@@ -81,7 +84,7 @@ fn write_pack(dir: &Path) {
     writer.set_country_codes(
         [(
             country,
-            crate::parse::lattice::CountryCode::parse("CA").expect("code"),
+            crate::country::CountryCode::parse("CA").expect("code"),
         )]
         .into_iter()
         .collect(),

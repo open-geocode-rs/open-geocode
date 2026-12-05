@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
+use crate::geo::Entrance;
+use crate::geo::point_geometry;
 use crate::{
     builder::report::CandidateIssue,
     record::{
-        AddressComponents, AddressRecord, Building, Entrance, LocationPrecision, ObjectType,
-        Record, SourceProvenance, point_geometry,
+        AddressComponents, AddressRecord, Building, LocationPrecision, ObjectType, Record,
+        SourceProvenance,
     },
     util::text::collapse_whitespace,
 };

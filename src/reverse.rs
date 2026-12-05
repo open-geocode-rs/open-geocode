@@ -4,8 +4,8 @@ use crate::error::Result;
 use serde::Serialize;
 
 use crate::{
-    labels,
     pack::{self, ContextRecord, RecordId},
+    record::labels,
     record::{AddressComponents, AddressRecord, InterpolationAddressComponents, Layer, Record},
     spatial_index,
 };
@@ -975,12 +975,13 @@ pub(crate) mod tests {
 
     use geojson::{Geometry, GeometryValue};
 
+    use crate::geo::point_geometry;
     use crate::{
-        context::AdminContextTuple,
         pack::RecordContext,
+        record::context::AdminContextTuple,
         record::{
             InterpolationRange, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, PoiRecord,
-            SourceProvenance, StreetRecord, point_geometry,
+            SourceProvenance, StreetRecord,
         },
         test_support::TempDir,
     };

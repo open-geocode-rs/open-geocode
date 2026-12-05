@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::error::{Error, IoPathExt, Result};
+use crate::error::{CONTAINER_VERSION, Error, IoPathExt, Result};
 use memmap2::{Mmap, MmapOptions};
 use serde::{Deserialize, Serialize};
 pub use tantivy::directory::OwnedBytes as Bytes;
@@ -20,7 +20,6 @@ use crate::util::codec::{get_string, get_u32, get_u64, put_str, put_u64, read_u6
 
 const MAGIC: &[u8; 8] = b"OGPACK01";
 const TRAILER_MAGIC: &[u8; 8] = b"OGPACKTC";
-pub(crate) const CONTAINER_VERSION: u32 = 2;
 const HEADER_BYTES: u64 = 16;
 const TRAILER_BYTES: usize = 24;
 const SECTION_ALIGN: u64 = 64;

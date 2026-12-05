@@ -10,7 +10,7 @@ use memmap2::Mmap;
 use crate::{
     error::{IoPathExt, Result},
     extsort::{Scratch, ScratchFile, flushed},
-    record::Extent,
+    geo::Extent,
     util::geo::{box_around, narrowest_box},
 };
 

@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, HashSet};
 use geo::MultiPolygon;
 use osmpbf::{Element, PrimitiveBlock};
 
+use crate::geo::Entrance;
 use crate::{
     builder::report::CandidateIssue,
-    record::{Entrance, LocationPrecision, ObjectType},
+    record::{LocationPrecision, ObjectType},
 };
 
 use super::{

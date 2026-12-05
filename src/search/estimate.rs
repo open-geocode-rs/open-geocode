@@ -15,10 +15,10 @@ use super::{
     road,
 };
 use crate::{
-    api::Address,
     error::Result,
-    labels,
+    feature_properties::Address,
     pack::{self, Point, PointPrecision, RecordId, Source, Summary},
+    record::labels,
     record::{
         AddressComponents, DERIVED_FROM_ADDRESS_RECORDS, InterpolationAddressComponents, Layer,
         PlaceLayer, PoiRecord, Record,
@@ -551,7 +551,7 @@ fn tiger_street_written(query: &str, number: u32, street: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::PartMatch;
+    use crate::feature_properties::PartMatch;
     use crate::search::{
         AddressGeocodeOptions, TextAutocompleteOptions, TextSearchOptions, suggest, test_corpus::*,
     };

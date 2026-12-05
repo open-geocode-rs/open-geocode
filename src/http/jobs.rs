@@ -33,6 +33,7 @@ use crate::{
         BYTE_ORDER_MARK, SNIFF_BYTES, audit_columns, cell, column_values, compose_query,
         delimiter_of, text,
     },
+    http::server::{AppState, GEOCODE, REVERSE},
     http::{
         batch::{self, Item, Lookup, Prepared, RawItem},
         bounds::UPLOAD_STALL_SECONDS,
@@ -40,7 +41,6 @@ use crate::{
         problem::{InvalidParam, Problem},
         request_id::RequestId,
     },
-    runtime::{AppState, GEOCODE, REVERSE},
 };
 
 const CSV: &str = "text/csv";
@@ -338,6 +338,21 @@ impl Job {
     pub(crate) async fn ended(&self) {
         let mut progress = self.progress.subscribe();
         let _ = progress.wait_for(|progress| progress.done).await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn answered_rows(&self, rows: usize) {
+        let mut progress = self.progress.subscribe();
+        loop {
+            let status = self.snapshot();
+            if status.summary.total >= rows || status.lifecycle != Lifecycle::Running {
+                return;
+            }
+            progress
+                .changed()
+                .await
+                .expect("the job owns the progress sender");
+        }
     }
 
     pub(crate) fn open_results(&self) -> io::Result<File> {

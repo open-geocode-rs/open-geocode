@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use md5::{Digest, Md5};
-use open_geocode::builder::BuildCancelled;
+use open_geocode::error::BuildCancelled;
 use serde::Deserialize;
 use ureq::{Agent, ResponseExt, http::Response};
 

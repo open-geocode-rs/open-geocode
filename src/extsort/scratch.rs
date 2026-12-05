@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    builder::BuildCancelled,
+    error::BuildCancelled,
     error::{Error, IoPathExt, Result},
     resources,
 };

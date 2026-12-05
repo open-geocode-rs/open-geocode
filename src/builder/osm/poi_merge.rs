@@ -255,12 +255,13 @@ mod tests {
     use crate::pack::fixture::PackFixture;
 
     use super::*;
+    use crate::geo::point_geometry;
     use crate::{
         builder::places::Identity,
         pack::{Reader, ids},
         record::{
             AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, ObjectType, Record,
-            SourceProvenance, point_geometry,
+            SourceProvenance,
         },
     };
 

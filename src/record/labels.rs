@@ -1,9 +1,7 @@
+use crate::licences::OSM_DATASET;
 use crate::{
-    parse::lattice::CountryCode,
-    record::{
-        AddressComponents, InterpolationAddressComponents, InterpolationRange, OSM_DATASET,
-        ObjectType,
-    },
+    country::CountryCode,
+    record::{AddressComponents, InterpolationAddressComponents, InterpolationRange, ObjectType},
 };
 
 pub fn address_name(components: &AddressComponents) -> String {

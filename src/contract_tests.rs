@@ -9,17 +9,19 @@ use geojson::{Geometry, GeometryValue};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use crate::geo::point_geometry;
 use crate::{
     batch,
     confidence::{FEATURES, Model},
-    context::{AdminContextTuple, RecordContext},
+    http::server::AppState,
     pack::fixture::PackFixture,
+    record::context::{AdminContextTuple, RecordContext},
     record::{
         AddressComponents, AddressRecord, Contact, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, LocationPrecision, ObjectType, PlaceLayer,
-        PlaceRecord, PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord, point_geometry,
+        PlaceRecord, PoiDetails, PoiRecord, Record, SourceProvenance, StreetRecord,
     },
-    runtime::{AppState, build_router},
+    runtime::build_router,
     test_support::{TempDir, assert_committed},
 };
 
@@ -672,7 +674,7 @@ fn write_pack(dir: &Path) {
     writer.set_country_codes(
         [(
             country,
-            crate::parse::lattice::CountryCode::parse("CA").expect("code"),
+            crate::country::CountryCode::parse("CA").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -681,7 +683,7 @@ fn write_pack(dir: &Path) {
     writer.set_extents(vec![
         (
             country,
-            crate::record::Extent::from_sides([
+            crate::geo::Extent::from_sides([
                 -1_410_027_000,
                 416_765_000,
                 -523_231_000,
@@ -690,21 +692,11 @@ fn write_pack(dir: &Path) {
         ),
         (
             region,
-            crate::record::Extent::from_sides([
-                -951_537_000,
-                416_765_000,
-                -743_199_000,
-                568_593_000,
-            ]),
+            crate::geo::Extent::from_sides([-951_537_000, 416_765_000, -743_199_000, 568_593_000]),
         ),
         (
             locality,
-            crate::record::Extent::from_sides([
-                -796_392_727,
-                435_796_082,
-                -791_132_193,
-                438_554_425,
-            ]),
+            crate::geo::Extent::from_sides([-796_392_727, 435_796_082, -791_132_193, 438_554_425]),
         ),
     ]);
     writer.set_timezones(vec!["America/Toronto".to_string()], vec![(locality, 0)]);
@@ -768,13 +760,13 @@ fn write_pack(dir: &Path) {
                         Some("hello@queenbakery.example".to_string()),
                     ),
                     opening_hours: Some("Mo-Fr 07:00-18:00; Sa 08:00-14:00".to_string()),
-                    extent: Some(crate::record::Extent::from_sides([
+                    extent: Some(crate::geo::Extent::from_sides([
                         -790_051_000,
                         429_999_200,
                         -790_049_000,
                         430_000_800,
                     ])),
-                    access: vec![crate::record::Entrance {
+                    access: vec![crate::geo::Entrance {
                         at_e7: [-790_050_000, 429_999_200],
                         kind: "main".to_string(),
                     }],
@@ -912,7 +904,7 @@ fn write_geneva_pack(dir: &Path) {
     writer.set_country_codes(
         [(
             country,
-            crate::parse::lattice::CountryCode::parse("CH").expect("code"),
+            crate::country::CountryCode::parse("CH").expect("code"),
         )]
         .into_iter()
         .collect(),

@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use crate::geo::point_geometry;
 use crate::{
     builder::report::CandidateIssue,
-    record::{ObjectType, PlaceLayer, PlaceRecord, Record, SourceProvenance, point_geometry},
+    record::{ObjectType, PlaceLayer, PlaceRecord, Record, SourceProvenance},
     util::text::normalize_for_compare,
 };
 

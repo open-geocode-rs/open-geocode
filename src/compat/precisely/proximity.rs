@@ -12,7 +12,7 @@ use super::{
     result::{self, Feature, Product},
 };
 use crate::compat::{Args, VendorError};
-use crate::runtime::{self, AppState};
+use crate::http::server::{self, AppState};
 
 #[derive(Debug, Deserialize)]
 struct ProximityRequest {
@@ -136,7 +136,7 @@ pub(super) async fn proximity_search(
         .set("limit", max_results.to_string())
         .maybe("radius", radius.map(crate::compat::radius));
     let wanted = country_code(country);
-    let collection = runtime::reverse_addresses_where(&state, args.query(), move |state, id| {
+    let collection = server::reverse_addresses_where(&state, args.query(), move |state, id| {
         let pack = state.pack();
         let record = pack.record_summary(id)?;
         let source = &record.source.dataset;

@@ -8,21 +8,23 @@ use axum::{
 use geojson::{Geometry, GeometryValue};
 use serde_json::{Value, json};
 
+use crate::geo::point_geometry;
 use crate::http::test_records::{address, house, place, poi};
 use crate::{
     compat::{decode_id, encode_parts},
     confidence::{FEATURES, Model},
-    context::{AdminContextTuple, RecordContext},
+    http::server::AppState,
     http::test_reply::{Reply, send},
     iso,
     limits::Limits,
     pack::fixture::PackFixture,
+    record::context::{AdminContextTuple, RecordContext},
     record::{
         AddressComponents, DerivedSourceProvenance, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, Layer, LocationPrecision, ObjectType, PlaceLayer,
-        PoiRecord, PostcodeRecord, Record, SourceProvenance, point_geometry,
+        PoiRecord, PostcodeRecord, Record, SourceProvenance,
     },
-    runtime::{AppState, build_router},
+    runtime::build_router,
     test_support::TempDir,
 };
 
@@ -83,7 +85,7 @@ fn write_pack(dir: &Path) {
     writer.set_country_codes(
         [(
             country,
-            crate::parse::lattice::CountryCode::parse("CA").expect("code"),
+            crate::country::CountryCode::parse("CA").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -161,7 +163,7 @@ fn write_pack(dir: &Path) {
         .add(
             &Record::Postcode(PostcodeRecord {
                 postcode: "M5X 1A9".to_string(),
-                country: Some(crate::parse::lattice::CountryCode::parse("CA").expect("code")),
+                country: Some(crate::country::CountryCode::parse("CA").expect("code")),
                 geometry: point_geometry(-79.3815, 43.6492),
                 source: DerivedSourceProvenance::osm_address_records(1),
             }),

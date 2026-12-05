@@ -2,7 +2,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::{api::PartMatch, pack::PointPrecision, record::Layer, util::fold::search_key};
+use crate::{
+    feature_properties::PartMatch, pack::PointPrecision, record::Layer, util::fold::search_key,
+};
 
 use super::{TextSearchHit, numbered_area};
 
@@ -302,7 +304,7 @@ impl AddressVariant {
         self.matches_written(hit)
             && (Self::reads_right(hit)
                 || (!self.french
-                    && hit.features.country == crate::parse::lattice::CountryCode::parse("JP")
+                    && hit.features.country == crate::country::CountryCode::parse("JP")
                     && self.writes_town(hit)))
     }
 
@@ -363,8 +365,7 @@ impl AddressVariant {
                 .as_deref()
                 .is_some_and(|stored| {
                     if self.french {
-                        return hit.features.country
-                            == crate::parse::lattice::CountryCode::parse("FR")
+                        return hit.features.country == crate::country::CountryCode::parse("FR")
                             && stored
                                 .split_whitespace()
                                 .collect::<String>()
@@ -1028,15 +1029,15 @@ mod tests {
         assert_eq!(full.query, query);
         assert_eq!(
             full.unit_match(Some("7")),
-            Some(crate::api::PartMatch::Matched)
+            Some(crate::feature_properties::PartMatch::Matched)
         );
         assert_eq!(
             full.unit_match(Some("9")),
-            Some(crate::api::PartMatch::Unmatched)
+            Some(crate::feature_properties::PartMatch::Unmatched)
         );
         assert_eq!(
             full.unit_match(Some("7-2")),
-            Some(crate::api::PartMatch::Unmatched)
+            Some(crate::feature_properties::PartMatch::Unmatched)
         );
         assert!(variants.into_iter().flat_map(|variant| variant.into_stored(|street| u64::from(street == "大蔵司2丁目"))).all(|variant| variant.query.ends_with(" #7")));
         for query in ["高槻市大蔵司二丁目1-12/7", "高槻市大蔵司二丁目1-12 ／7"] {
@@ -1060,10 +1061,10 @@ mod tests {
             "高槻市大蔵司2丁目1-12 #7-2",
         );
         for (stored, expected) in [
-            ("7-2", crate::api::PartMatch::Matched),
-            ("Unit 7-2", crate::api::PartMatch::Matched),
-            ("7", crate::api::PartMatch::Unmatched),
-            ("7-3", crate::api::PartMatch::Unmatched),
+            ("7-2", crate::feature_properties::PartMatch::Matched),
+            ("Unit 7-2", crate::feature_properties::PartMatch::Matched),
+            ("7", crate::feature_properties::PartMatch::Unmatched),
+            ("7-3", crate::feature_properties::PartMatch::Unmatched),
         ] {
             assert_eq!(full.unit_match(Some(stored)), Some(expected), "{stored}");
         }

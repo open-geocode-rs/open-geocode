@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    builder::training::Report,
     builder::{osm::LOCALITY_KEYS, plan::BuildPlan, progress::mib},
     extsort::Traffic,
-    labels::osm_record_id,
-    parse::lattice::train::Report,
+    record::labels::osm_record_id,
     record::{AddressRecord, LocationPrecision, ObjectType, PlaceLayer, PoiRecord},
     resources::Resources,
     util::geo::point_lon_lat,
@@ -1089,7 +1089,7 @@ impl BuilderReport {
         *audit.by_shape.entry(shape.to_string()).or_default() += 1;
         *audit
             .by_object_type
-            .entry(crate::labels::object_type_name(object_type).to_string())
+            .entry(crate::record::labels::object_type_name(object_type).to_string())
             .or_default() += 1;
 
         for key in addr_tags.keys() {
@@ -1507,7 +1507,8 @@ const POI_CONTEXT_KEYS: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
-    use crate::record::{AddressComponents, SourceProvenance, point_geometry};
+    use crate::geo::point_geometry;
+    use crate::record::{AddressComponents, SourceProvenance};
 
     #[test]
     fn a_stage_is_bound_by_the_resource_it_kept_busiest() {

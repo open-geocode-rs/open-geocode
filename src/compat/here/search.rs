@@ -10,8 +10,8 @@ use crate::{
     api::{ForwardCollection, Highlight, LonLat, PartMatch, ReverseCollection},
     compat::{Args, decode_id, native},
     http::bounds::MAX_SEARCH_LIMIT,
+    http::server::AppState,
     record::Layer,
-    runtime::AppState,
     util::geo::haversine_m,
     util::{fold::search_key, geo::EARTH_RADIUS_M},
 };

@@ -8,21 +8,24 @@ use axum::{
 use serde_json::{Value, json};
 
 use super::{Area, Context, attribution, place_line};
+use crate::geo::Entrance;
+use crate::geo::point_geometry;
 use crate::http::test_records::{address, place, poi};
 use crate::{
     api::Attribution,
     compat::encode_parts,
-    context::{AdminContextTuple, RecordContext},
+    http::server::AppState,
     http::test_reply,
     limits::Limits,
     pack::fixture::PackFixture,
+    record::context::{AdminContextTuple, RecordContext},
     record::{
-        AddressComponents, AddressRecord, Brand, Contact, DerivedSourceProvenance, Entrance,
+        AddressComponents, AddressRecord, Brand, Contact, DerivedSourceProvenance,
         InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
         LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, PoiDetails, PoiRecord,
-        PostcodeRecord, Record, SourceProvenance, point_geometry,
+        PostcodeRecord, Record, SourceProvenance,
     },
-    runtime::{AppState, build_router},
+    runtime::build_router,
     test_support::TempDir,
 };
 
@@ -83,7 +86,7 @@ fn write_toronto(writer: &mut PackFixture) {
     );
     writer.set_extents(vec![(
         locality,
-        crate::record::Extent::from_sides([-793_000_000, 429_000_000, -789_000_000, 431_000_000]),
+        crate::geo::Extent::from_sides([-793_000_000, 429_000_000, -789_000_000, 431_000_000]),
     )]);
     let neighbourhood = place(
         writer,
@@ -96,7 +99,7 @@ fn write_toronto(writer: &mut PackFixture) {
     writer.set_country_codes(
         [(
             country,
-            crate::parse::lattice::CountryCode::parse("CA").expect("code"),
+            crate::country::CountryCode::parse("CA").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -129,7 +132,7 @@ fn write_toronto(writer: &mut PackFixture) {
         .add(
             &PostcodeRecord {
                 postcode: "M5V 1A1".to_string(),
-                country: crate::parse::lattice::CountryCode::parse("CA"),
+                country: crate::country::CountryCode::parse("CA"),
                 geometry: point_geometry(-79.0, 43.0),
                 source: DerivedSourceProvenance::osm_address_records(2),
             }
@@ -182,7 +185,7 @@ fn write_toronto(writer: &mut PackFixture) {
                         email: Some("hello@queencafe.example".to_string()),
                     }),
                     opening_hours: Some("Mo-Fr 08:00-18:00; Sa 09:00-13:00".to_string()),
-                    extent: Some(crate::record::Extent::from_sides([
+                    extent: Some(crate::geo::Extent::from_sides([
                         -790_052_000,
                         429_999_000,
                         -790_048_000,

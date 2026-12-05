@@ -425,7 +425,8 @@ fn typed_prefix(row: &AddressRecord, rng: &mut SplitMix64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::record::{AddressComponents, LocationPrecision, SourceProvenance, point_geometry};
+    use crate::geo::point_geometry;
+    use crate::record::{AddressComponents, LocationPrecision, SourceProvenance};
 
     use super::*;
 

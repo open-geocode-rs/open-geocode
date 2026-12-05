@@ -12,12 +12,10 @@ use std::{
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::geo::point_geometry;
 use crate::{
     error::{Error, IoPathExt, Result},
-    record::{
-        AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, SourceProvenance,
-        point_geometry,
-    },
+    record::{AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, SourceProvenance},
     util::text::collapse_whitespace,
 };
 

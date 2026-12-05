@@ -3,12 +3,13 @@ use std::{collections::BTreeMap, sync::LazyLock};
 
 use super::rank_window::{MAX_RANK_WINDOW, TIE_WINDOW};
 use super::*;
+use crate::geo::point_geometry;
 use crate::{
-    api::Address,
+    feature_properties::Address,
     pack::Source,
     record::{
         AddressComponents, AddressRecord, DerivedSourceProvenance, LocationPrecision, ObjectType,
-        PostcodeRecord, Prominence, SourceProvenance, StreetRecord, point_geometry,
+        PostcodeRecord, Prominence, SourceProvenance, StreetRecord,
     },
     test_support::TempDir,
     text_index::PostcodeAreas,
@@ -877,7 +878,7 @@ fn write_places(writer: &mut PackFixture) {
         .expect("boundary");
     extents.push((
         boundary,
-        crate::record::Extent::from_sides([-717_900_000, 415_000_000, -715_000_000, 416_000_000]),
+        crate::geo::Extent::from_sides([-717_900_000, 415_000_000, -715_000_000, 416_000_000]),
     ));
 
     let station = |object_type, name: &str| {
@@ -900,7 +901,7 @@ fn write_places(writer: &mut PackFixture) {
         .expect("building");
     extents.push((
         building,
-        crate::record::Extent::from_sides([-714_200_000, 418_100_000, -714_000_000, 418_300_000]),
+        crate::geo::Extent::from_sides([-714_200_000, 418_100_000, -714_000_000, 418_300_000]),
     ));
     writer.set_extents(extents);
 
@@ -1520,7 +1521,7 @@ pub(super) fn chain(
     tiers: &[(crate::record::PlaceLayer, RecordId)],
 ) -> Option<crate::pack::RecordContext> {
     Some(crate::pack::RecordContext {
-        admin_context: crate::context::AdminContextTuple::from_tiers(tiers.iter().copied()),
+        admin_context: crate::record::context::AdminContextTuple::from_tiers(tiers.iter().copied()),
         ..Default::default()
     })
 }

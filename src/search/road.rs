@@ -1,8 +1,6 @@
-use crate::{
-    parse::lattice,
-    text_index::{direction_word, is_street_type},
-    util::fold::search_key,
-};
+use crate::util::street_words::direction_word;
+use crate::util::street_words::is_street_type;
+use crate::{parse::lattice, util::fold::search_key};
 
 pub(crate) const ROAD_LINK_M: f64 = 1_000.0;
 

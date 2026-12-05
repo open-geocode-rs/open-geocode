@@ -23,13 +23,13 @@ use tokio::task;
 
 use crate::{
     batch::map_in_order,
+    http::server::AppState,
     http::{
         bounds::MAX_BATCH_ID_CHARS,
         problem::{InvalidParam, Problem},
         request_id::RequestId,
     },
     limits::Limits,
-    runtime::AppState,
     stop::{self, CancelOnDrop, Stop},
 };
 

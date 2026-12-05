@@ -14,14 +14,15 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::geo::point_geometry;
 use crate::{
     builder::osm::containment,
+    country::CountryCode,
     error::{Error, Result},
     licences,
-    parse::lattice::CountryCode,
     record::{
         AddressComponents, Brand, Contact, LocationPrecision, PoiDetails, PoiRecord,
-        SourceProvenance, point_geometry,
+        SourceProvenance,
     },
     util::{fold::search_key, geo::haversine_m},
 };
@@ -1540,7 +1541,7 @@ mod tests {
             json!({"freeform": "987 Unique End Lane", "country": "US", "locality": "Seattle"});
         let place = decode(feature, &mut Report::default()).unwrap();
         let record = Record::Poi(place.record.clone());
-        let mut sampler = crate::parse::lattice::train::Sampler::default();
+        let mut sampler = crate::builder::training::Sampler::default();
         let before = sampler.to_bytes();
         sampler.offer(0, None, &record);
         assert_eq!(sampler.to_bytes(), before);

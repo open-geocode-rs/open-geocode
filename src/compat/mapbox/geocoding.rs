@@ -23,12 +23,12 @@ use crate::{
     },
     batch::map_in_order,
     compat::{Args, decode_id, encode_area_id, encode_id, native},
+    http::server::{self, AppState, GeocodeRequest, Named, PlacesRequest},
     http::{
         batch::{self as og_batch, Prepared, RawItem},
         problem::Problem,
     },
     iso,
-    runtime::{self, AppState, GeocodeRequest, Named, PlacesRequest},
     stop::CancelOnDrop,
 };
 
@@ -503,7 +503,7 @@ fn numbered_with_context(args: &Args) -> bool {
             !context.trim().is_empty()
                 && address
                     .split_whitespace()
-                    .any(crate::text_index::is_numeric_token)
+                    .any(crate::util::street_words::is_numeric_token)
         })
     })
 }
@@ -741,13 +741,13 @@ enum Checked {
     Geocode(Named<GeocodeRequest>),
     Typed(Box<BatchCompletion>),
     Labelled(Named<GeocodeRequest>, crate::compat::OgRef),
-    Reverse(Named<runtime::ReverseRequest>, Vec<String>),
+    Reverse(Named<server::ReverseRequest>, Vec<String>),
 }
 
 #[derive(Clone)]
 struct BatchCompletion {
     geocode: Named<GeocodeRequest>,
-    autocomplete: runtime::AutocompleteRequest,
+    autocomplete: server::AutocompleteRequest,
     numbered_with_context: bool,
     limit: usize,
 }
@@ -871,7 +871,7 @@ fn check(
     }
     let checked = match lookup {
         Lookup::Geocode(args) => {
-            prepared(og_batch::prepare(state, runtime::GEOCODE, &[], item(args)))
+            prepared(og_batch::prepare(state, server::GEOCODE, &[], item(args)))
                 .map(Checked::Geocode)
         }
         Lookup::Typed {
@@ -883,7 +883,7 @@ fn check(
                 let numbered_with_context = numbered_with_context(&geocode);
                 let geocode = prepared(og_batch::prepare(
                     state,
-                    runtime::GEOCODE,
+                    server::GEOCODE,
                     &[],
                     item(geocode),
                 ))?;
@@ -895,7 +895,7 @@ fn check(
                 );
                 let autocomplete = prepared(og_batch::prepare(
                     state,
-                    runtime::AUTOCOMPLETE,
+                    server::AUTOCOMPLETE,
                     &[],
                     item(complete),
                 ))?;
@@ -915,24 +915,24 @@ fn check(
                         .set("q", label.clone())
                         .set("limit", native::LABEL_CANDIDATES.to_string())
                         .maybe("lang", lang);
-                    return prepared(og_batch::prepare(state, runtime::GEOCODE, &[], item(args)))
+                    return prepared(og_batch::prepare(state, server::GEOCODE, &[], item(args)))
                         .map(|request| Checked::Labelled(request, named))
                         .map_err(|problem| Api::Geocoding.failed(problem));
                 }
                 crate::compat::OgRef::Catalogued { id, .. } => id.as_str().to_string(),
             };
             let ids = Args::new().set("ids", id).maybe("lang", lang);
-            match prepared(og_batch::prepare(state, runtime::PLACES, &[], item(ids))) {
+            match prepared(og_batch::prepare(state, server::PLACES, &[], item(ids))) {
                 Ok(request) => Ok(Checked::Places(request, named)),
                 Err(problem) if problem.status() == 400 => {
-                    prepared(og_batch::prepare(state, runtime::GEOCODE, &[], item(text)))
+                    prepared(og_batch::prepare(state, server::GEOCODE, &[], item(text)))
                         .map(Checked::Geocode)
                 }
                 Err(problem) => Err(problem),
             }
         }
         Lookup::Reverse { args, countries } => {
-            prepared(og_batch::prepare(state, runtime::REVERSE, &[], item(args)))
+            prepared(og_batch::prepare(state, server::REVERSE, &[], item(args)))
                 .map(|options| Checked::Reverse(options, countries))
         }
     };
@@ -950,12 +950,12 @@ fn item(args: Args) -> RawItem {
 
 fn place(query: &Checked) -> Place {
     match query {
-        Checked::Places(request, _) => Place::Places((runtime::PLACES.place)(request)),
+        Checked::Places(request, _) => Place::Places((server::PLACES.place)(request)),
         Checked::Geocode(request) | Checked::Labelled(request, _) => {
-            Place::Geocode((runtime::GEOCODE.place)(request))
+            Place::Geocode((server::GEOCODE.place)(request))
         }
-        Checked::Typed(query) => Place::Geocode((runtime::GEOCODE.place)(&query.geocode)),
-        Checked::Reverse(options, _) => Place::Reverse((runtime::REVERSE.place)(options)),
+        Checked::Typed(query) => Place::Geocode((server::GEOCODE.place)(&query.geocode)),
+        Checked::Reverse(options, _) => Place::Reverse((server::REVERSE.place)(options)),
     }
 }
 
@@ -963,7 +963,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
     match query {
         Checked::Places(request, named) => outcome(og_batch::look_up(
             state,
-            runtime::PLACES,
+            server::PLACES,
             None,
             request.clone(),
             cancel,
@@ -974,7 +974,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         }),
         Checked::Geocode(request) => outcome(og_batch::look_up(
             state,
-            runtime::GEOCODE,
+            server::GEOCODE,
             None,
             request.clone(),
             cancel,
@@ -983,7 +983,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         Checked::Typed(query) => {
             let found = outcome(og_batch::look_up(
                 state,
-                runtime::GEOCODE,
+                server::GEOCODE,
                 None,
                 query.geocode.clone(),
                 cancel,
@@ -993,7 +993,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
             }
             let mut completed = outcome(og_batch::look_up(
                 state,
-                runtime::AUTOCOMPLETE,
+                server::AUTOCOMPLETE,
                 None,
                 query.autocomplete.clone(),
                 cancel,
@@ -1003,7 +1003,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         }
         Checked::Labelled(request, named) => outcome(og_batch::look_up(
             state,
-            runtime::GEOCODE,
+            server::GEOCODE,
             None,
             request.clone(),
             cancel,
@@ -1014,7 +1014,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         }),
         Checked::Reverse(options, countries) => outcome(og_batch::look_up(
             state,
-            runtime::REVERSE,
+            server::REVERSE,
             None,
             options.clone(),
             cancel,

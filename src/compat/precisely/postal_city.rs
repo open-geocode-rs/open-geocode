@@ -10,7 +10,7 @@ use super::{
     result::{AdminField, CountryField, Feature, Product, SimpleFeature},
 };
 use crate::compat::{Args, VendorError, native};
-use crate::runtime::AppState;
+use crate::http::server::AppState;
 
 #[derive(Debug, Deserialize)]
 struct PostalCityRequest {

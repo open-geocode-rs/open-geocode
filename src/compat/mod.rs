@@ -22,9 +22,9 @@ use serde_json::Value;
 
 use crate::{
     api::{ForwardCollection, ForwardFeature, PartMatch, QueryMatch, ReverseCollection},
+    http::server::{self, AppState},
     http::{house, problem::Problem, request_id::Logged},
     record::Layer,
-    runtime::{self, AppState},
 };
 
 pub(crate) fn utc_date_time(seconds: u64) -> String {
@@ -499,11 +499,7 @@ pub(crate) mod native {
             args,
             crate::http::bounds::MAX_SEARCH_LIMIT,
             |found: &mut ForwardCollection| &mut found.features,
-            |args| async move {
-                Ok(runtime::geocode(State(state.clone()), args.query())
-                    .await?
-                    .0)
-            },
+            |args| async move { Ok(server::geocode(State(state.clone()), args.query()).await?.0) },
         )
         .await
         .map(|found| local_forward(state, args_lang, found))
@@ -511,7 +507,7 @@ pub(crate) mod native {
 
     pub(crate) async fn places(state: &AppState, args: Args) -> Result<ForwardCollection, Problem> {
         let args_lang = args.get("lang").is_some();
-        runtime::places(State(state.clone()), args.query())
+        server::places(State(state.clone()), args.query())
             .await
             .map(|json| local_forward(state, args_lang, json.0))
     }
@@ -521,7 +517,7 @@ pub(crate) mod native {
         args: Args,
     ) -> Result<ForwardCollection, Problem> {
         let args_lang = args.get("lang").is_some();
-        runtime::autocomplete_lookup(state.clone(), args.query())
+        server::autocomplete_lookup(state.clone(), args.query())
             .await
             .map(|found| local_forward(state, args_lang, found))
     }
@@ -556,7 +552,7 @@ pub(crate) mod native {
         places: Vec<ForwardFeature>,
         query: Option<&str>,
     ) -> Vec<ForwardFeature> {
-        use crate::{text_index::expand_address_abbreviations, util::fold::search_key};
+        use crate::{util::fold::search_key, util::street_words::expand_address_abbreviations};
 
         let qualified_query = query.filter(|_| !places.is_empty()).and_then(|query| {
             let lowercase = query.to_ascii_lowercase();
@@ -668,11 +664,7 @@ pub(crate) mod native {
             args,
             crate::http::bounds::MAX_SEARCH_LIMIT,
             |found: &mut ReverseCollection| &mut found.features,
-            |args| async move {
-                Ok(runtime::reverse(State(state.clone()), args.query())
-                    .await?
-                    .0)
-            },
+            |args| async move { Ok(server::reverse(State(state.clone()), args.query()).await?.0) },
         )
         .await
         .map(|mut found| {
@@ -729,7 +721,7 @@ pub(crate) mod native {
         args: Args,
     ) -> Result<ForwardCollection, Problem> {
         let args_lang = args.get("lang").is_some();
-        runtime::of_categories(State(state.clone()), categories, args.query())
+        server::of_categories(State(state.clone()), categories, args.query())
             .await
             .map(|json| local_forward(state, args_lang, json.0))
     }
@@ -953,7 +945,7 @@ mod tests {
 
     static STATED_NAMES: LazyLock<TempDir> = LazyLock::new(|| {
         let dir = TempDir::new("compat-stated-names");
-        crate::runtime::router_tests::write_stated_names_pack(&dir.join("pack"));
+        crate::http::server::router_tests::write_stated_names_pack(&dir.join("pack"));
         dir
     });
 
@@ -1077,9 +1069,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_country_named_in_several_languages_takes_the_places_own() {
-        use crate::runtime::router_tests::state_for;
+        use crate::http::server::router_tests::state_for;
         let pack = STATED_NAMES.join("pack");
-        let router = runtime::build_router(state_for(&pack, true), None, None);
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
         let q = "q=67%20Route%20de%20la%20T%C3%A9l%C3%A9cabine";
         let here = get_json(&router, &format!("/compat/here/v1/geocode?{q}")).await;
         assert_eq!(
@@ -1104,9 +1096,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_local_name_is_in_the_language_its_place_speaks() {
-        use crate::runtime::router_tests::state_for;
+        use crate::http::server::router_tests::state_for;
         let pack = STATED_NAMES.join("pack");
-        let router = runtime::build_router(state_for(&pack, true), None, None);
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
         let get = |uri: String| get_json(&router, uri);
         let q = "addressQuery=1%20Marienplatz";
         let languages = |answer: &Value| {
@@ -1157,12 +1149,13 @@ mod tests {
     }
 
     fn write_defaults_pack(dir: &std::path::Path) {
+        use crate::geo::point_geometry;
         use crate::{
             http::test_records::{address, place},
             pack::RecordContext,
             record::{
                 AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
-                Record, SourceProvenance, point_geometry,
+                Record, SourceProvenance,
             },
         };
         let mut writer = PackFixture::create(dir).expect("writer");
@@ -1209,7 +1202,7 @@ mod tests {
         writer.set_country_codes(
             [(
                 country,
-                crate::parse::lattice::CountryCode::parse("US").expect("code"),
+                crate::country::CountryCode::parse("US").expect("code"),
             )]
             .into_iter()
             .collect(),
@@ -1217,7 +1210,7 @@ mod tests {
         writer.set_plate_codes([(county, "SIM".to_string())].into_iter().collect());
         writer.set_subdivision_codes([(paris, "FR-75C".to_string())].into_iter().collect());
         let context = Some(RecordContext {
-            admin_context: crate::context::AdminContextTuple::from_tiers([
+            admin_context: crate::record::context::AdminContextTuple::from_tiers([
                 (PlaceLayer::Country, country),
                 (PlaceLayer::Region, state),
                 (PlaceLayer::District, county),
@@ -1243,7 +1236,7 @@ mod tests {
         writer
             .add(&house.clone().into(), context.clone())
             .expect("house");
-        let door = crate::record::Entrance::of_tag(Some("main"), -122.09, 37.43)
+        let door = crate::geo::Entrance::of_tag(Some("main"), -122.09, 37.43)
             .into_iter()
             .collect::<Vec<_>>();
         let front = AddressRecord {
@@ -1273,7 +1266,7 @@ mod tests {
             ..house
         };
         let in_paris = Some(RecordContext {
-            admin_context: crate::context::AdminContextTuple::from_tiers([(
+            admin_context: crate::record::context::AdminContextTuple::from_tiers([(
                 PlaceLayer::District,
                 paris,
             )]),
@@ -1305,7 +1298,7 @@ mod tests {
                 },
             );
             let context = (!within.is_empty()).then(|| RecordContext {
-                admin_context: crate::context::AdminContextTuple::from_tiers(
+                admin_context: crate::record::context::AdminContextTuple::from_tiers(
                     within.iter().copied(),
                 ),
                 ..Default::default()
@@ -1341,9 +1334,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_default_language_picks_among_alike_names_and_a_plate_code_is_the_county_code() {
-        use crate::runtime::router_tests::state_for;
+        use crate::http::server::router_tests::state_for;
         let pack = DEFAULTS.join("pack");
-        let router = runtime::build_router(state_for(&pack, true), None, None);
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
         let google = get_json(
             &router,
             "/compat/google/v4/geocode/address?addressQuery=1600%20Amphitheatre%20Parkway",
@@ -1374,9 +1367,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_building_is_the_premise_and_a_door_is_a_door() {
-        use crate::runtime::router_tests::state_for;
+        use crate::http::server::router_tests::state_for;
         let pack = DEFAULTS.join("pack");
-        let router = runtime::build_router(state_for(&pack, true), None, None);
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
         let router = &router;
         let call = |request| async move { send(router, request).await.json() };
         let google = call(get(
@@ -1425,9 +1418,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_narrowest_of_nested_areas_answers_and_unrelated_ones_stay() {
-        use crate::runtime::router_tests::state_for;
+        use crate::http::server::router_tests::state_for;
         let pack = DEFAULTS.join("pack");
-        let router = runtime::build_router(state_for(&pack, true), None, None);
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
         let titles = |q: &str| {
             let answer = get_json(&router, format!("/compat/here/v1/geocode?q={q}"));
             async move {
@@ -1448,9 +1441,9 @@ mod tests {
 
     #[tokio::test]
     async fn every_vendor_names_a_stated_town_in_the_language_asked() {
-        use crate::runtime::router_tests::state_for;
+        use crate::http::server::router_tests::state_for;
         let pack = STATED_NAMES.join("pack");
-        let router = runtime::build_router(state_for(&pack, true), None, None);
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
         let router = &router;
         let call = |request| async move { send(router, request).await.json() };
         let get = |uri: String| get_json(router, uri);

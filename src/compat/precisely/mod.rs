@@ -18,7 +18,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 
 use super::VendorError;
-use crate::{http::problem::Problem, runtime::AppState};
+use crate::{http::problem::Problem, http::server::AppState};
 
 pub(crate) use bulk::sweep;
 

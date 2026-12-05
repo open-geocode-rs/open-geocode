@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::{
     compat::{self, VendorError, fieldmask::FieldMask},
     http::problem::{ErrorCode, Problem},
-    runtime::AppState,
+    http::server::AppState,
 };
 
 pub(crate) fn router() -> Router<AppState> {
