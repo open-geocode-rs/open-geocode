@@ -123,9 +123,12 @@ Not:
 - The library returns `open_geocode::Error` through `thiserror`.
   Binaries and tooling use `anyhow`.
 - The real error propagates through a typed error, never a sentinel value.
+  Use `IoPathExt::at` or `Error::io_path` for path errors.
+  `scripts/construct_lint.py` checks that only the error module constructs `Error::IoPath`.
 - A message names what failed, the value rejected, the cause and the fix.
 - A query, a CLI argument, an HTTP parameter or a Pack file returns an error and never panics.
   Panics are for broken internal invariants only, through an `expect` that names the invariant.
+  Clippy denies `unwrap_used` and `panic` outside tests.
 
 ## Correctness
 
@@ -134,9 +137,11 @@ Not:
 - Empty, zero and missing are three different states.
 - Every added line is live.
   A new field has a reader, and a new flag is set somewhere.
+  Rust denies dead code, unused variables and unreachable code.
 - Verify what a helper does by reading it, never from its name.
 - One source of truth.
   The Pack writer and reader share one definition, and a change to a serialized format bumps its version.
+  `the_schema_moves_with_every_section` checks Pack section versions.
 - Cache keys cover every input that shapes the output.
 - Answers are deterministic.
   No `HashMap` iteration order reaches a result, and ties break on a stated key.
@@ -159,6 +164,7 @@ Not:
   Prefer a safe API when one exists.
 - Every acquisition has its release at the same site, through a guard (`Drop`), armed before any fallible call.
 - Every allocation has one owner, freed once.
+  `every_stage_of_a_build_holds_its_memory_within_the_budget` checks the build stages against the memory budget.
 - Sizes, offsets and counts from a Pack, a PBF or a register are adversarial.
   Check the total length before reading fields, check again after every re-slice, and widen before multiplying.
   Use `checked_*` and `try_from`, never a bare `as` on a size.
@@ -227,6 +233,7 @@ Not:
   Nothing warns, because a warning is never fixed.
 - A new lint is picked on its own, never enabled as a whole group.
 - A justified exception is `#[expect(lint, reason = "...")]`, never `#[allow(...)]`.
+  Clippy denies `allow_attributes` and `allow_attributes_without_reason`.
 
 ## Working in this repository
 
