@@ -755,17 +755,8 @@ impl TextSearcher {
                     self.parcel_clause()
                 },
             ];
-            if japan_only {
-                clauses.extend(
-                    self.countries_query(&["JP".to_owned()])
-                        .map(|country| (Occur::Must, country)),
-                );
-            }
-            clauses.extend(
-                filters
-                    .bbox
-                    .map(|bbox| (Occur::Must, self.bbox_query(bbox))),
-            );
+            let japan: &[String] = if japan_only { &["JP".to_owned()] } else { &[] };
+            clauses.extend(self.scope_clauses(&Filters::new(None, japan, filters.bbox)));
             clauses
         };
         let list = |query: BooleanQuery| {
@@ -1817,13 +1808,13 @@ impl TextSearcher {
             Occur::Must,
             Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>,
         )];
-        query.extend(self.scope_clauses(countries, bbox));
+        let filters = Filters::new(None, countries, bbox);
+        query.extend(self.scope_clauses(&filters));
         let ranking = Ranking {
             focus: focus.map(|(point, _)| point),
             near_first: focus.is_some(),
             ..Ranking::default()
         };
-        let filters = Filters::new(None, countries, bbox);
         let records = self.pack.records();
         self.ranked_hits(&BooleanQuery::new(query), &ranking, limit, &mut |hit| {
             Ok(hit.record.layer == Layer::Poi.as_str()
@@ -2586,10 +2577,7 @@ impl TextSearcher {
         let filters = Filters::of(options);
         let mut clauses: Vec<(Occur, Box<dyn Query>)> =
             vec![(Occur::Must, exact_term(self.fields.place_name_text, &text))];
-        if let Some(layer) = filters.named_layer() {
-            clauses.push((Occur::Must, self.layer_query(layer)));
-        }
-        clauses.extend(self.scope_clauses(filters.countries, filters.bbox));
+        clauses.extend(self.scope_clauses(&filters));
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
         let ranking = Ranking {
             query_words: QueryWords::new(&options.query),
@@ -3048,10 +3036,7 @@ impl TextSearcher {
         }
         clauses.push(self.product_clause());
         clauses.push(self.parcel_clause());
-        if let Some(layer) = filters.named_layer() {
-            clauses.push((Occur::Must, self.layer_query(layer)));
-        }
-        clauses.extend(self.scope_clauses(filters.countries, filters.bbox));
+        clauses.extend(self.scope_clauses(filters));
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
 
@@ -7190,11 +7175,9 @@ impl TextSearcher {
                 )),
             ),
         ];
-        clauses.extend(
-            options
-                .into_iter()
-                .flat_map(|options| self.scope_clauses(&options.countries, options.bbox)),
-        );
+        clauses.extend(options.into_iter().flat_map(|options| {
+            self.scope_clauses(&Filters::new(None, &options.countries, options.bbox))
+        }));
         let query = BooleanQuery::new(clauses);
         let searcher = self.reader.searcher();
         self.house_search(&searcher, &query, &TopDocs::with_limit(limit))?
@@ -7205,14 +7188,18 @@ impl TextSearcher {
 
     fn scope_clauses(
         &self,
-        countries: &[String],
-        bbox: Option<BoundingBox>,
+        filters: &Filters<'_>,
     ) -> impl Iterator<Item = (Occur, Box<dyn Query>)> + use<> {
+        let layer = filters
+            .named_layer()
+            .map(|layer| (Occur::Must, self.layer_query(layer)));
         let countries = self
-            .countries_query(countries)
+            .countries_query(filters.countries)
             .map(|query| (Occur::Must, query));
-        let bbox = bbox.map(|bbox| (Occur::Must, self.bbox_query(bbox)));
-        countries.into_iter().chain(bbox)
+        let bbox = filters
+            .bbox
+            .map(|bbox| (Occur::Must, self.bbox_query(bbox)));
+        layer.into_iter().chain(countries).chain(bbox)
     }
 
     pub(crate) fn in_scope(
@@ -7417,10 +7404,7 @@ impl TextSearcher {
         if let Some(number) = number {
             clauses.push((Occur::Must, exact_term(self.fields.address_number, number)));
         }
-        if let Some(layer) = filters.named_layer() {
-            clauses.push((Occur::Must, self.layer_query(layer)));
-        }
-        clauses.extend(self.scope_clauses(filters.countries, filters.bbox));
+        clauses.extend(self.scope_clauses(filters));
         clauses.push(self.product_clause());
         clauses.push(self.parcel_clause());
         Ok(Some(Box::new(BooleanQuery::new(clauses))))
@@ -7845,9 +7829,7 @@ impl TextSearcher {
                 )
             })
             .collect::<Vec<_>>();
-        if let Some(layer) = filters.layer {
-            clauses.push((Occur::Must, self.layer_query(layer)));
-        }
+        clauses.extend(self.scope_clauses(filters));
         for layer in except {
             clauses.push((Occur::MustNot, self.layer_query(layer.as_str())));
         }
@@ -7856,12 +7838,6 @@ impl TextSearcher {
                 self.term_query(Term::from_field_text(field, word), IndexRecordOption::Basic)
             });
             clauses.push((Occur::Must, Box::new(BooleanQuery::union(either.into()))));
-        }
-        if let Some(bbox) = filters.bbox {
-            clauses.push((Occur::Must, self.bbox_query(bbox)));
-        }
-        if let Some(countries) = self.countries_query(filters.countries) {
-            clauses.push((Occur::Must, countries));
         }
         clauses.push(self.product_clause());
         clauses.push(self.parcel_clause());
@@ -8529,10 +8505,11 @@ impl TextSearcher {
     ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
         let searcher = self.reader.searcher();
         let mut clauses = self.subject_clauses(plan, pass, areas);
-        clauses.push((Occur::Must, self.layer_query(Layer::Address.as_str())));
-        if let Some(countries) = self.countries_query(filters.countries) {
-            clauses.push((Occur::Must, countries));
-        }
+        clauses.extend(self.scope_clauses(&Filters::new(
+            Some(Layer::Address.as_str()),
+            filters.countries,
+            None,
+        )));
         let docs = self.house_search(
             &searcher,
             &BooleanQuery::new(clauses),
