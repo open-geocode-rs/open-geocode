@@ -7970,8 +7970,11 @@ impl TextSearcher {
             };
             top_docs.push((tweaker.score(doc.doc_id, text_score), doc));
         }
-        top_docs.sort_by(|(left, _), (right, _)| {
-            right.partial_cmp(left).unwrap_or(std::cmp::Ordering::Equal)
+        top_docs.sort_by(|(left, left_doc), (right, right_doc)| {
+            right
+                .partial_cmp(left)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| left_doc.cmp(right_doc))
         });
         Ok(top_docs)
     }
