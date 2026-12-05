@@ -1,0 +1,539 @@
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+
+use tantivy::{
+    DocAddress, Searcher, collector::TopDocs, columnar::StrColumn, index::SegmentId,
+    query::BooleanQuery,
+};
+
+use super::{
+    AreaWords, Filters, NEIGHBOUR_DOCUMENTS, Pass, QueryPlan, Ranking, SegmentColumns,
+    TextSearchHit, TextSearcher, document_records, road, segment_columns,
+};
+use crate::{
+    api::Address,
+    error::Result,
+    labels,
+    pack::{self, Point, PointPrecision, RecordId, Source, Summary},
+    record::{
+        AddressComponents, DERIVED_FROM_ADDRESS_RECORDS, InterpolationAddressComponents, Layer,
+        PlaceLayer, PoiRecord, Record,
+    },
+    spatial_index,
+    text_index::{base_house_number, street_search_text},
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct Estimator<'a> {
+    pack: &'a pack::Reader,
+    spatial: &'a spatial_index::Reader,
+    columns: &'a HashMap<SegmentId, SegmentColumns>,
+}
+
+impl TextSearcher {
+    pub(super) fn estimator(&self) -> Estimator<'_> {
+        Estimator {
+            pack: &self.pack,
+            spatial: &self.spatial,
+            columns: &self.columns,
+        }
+    }
+
+    pub(super) fn place_between_neighbours(
+        &self,
+        plan: &QueryPlan,
+        pass: Pass,
+        ranking: &Ranking,
+        areas: &AreaWords,
+        filters: &Filters<'_>,
+    ) -> Result<Option<TextSearchHit>> {
+        let Some(number) = plan.house_number.as_ref().map(|number| number.base) else {
+            return Ok(None);
+        };
+        let (lower, higher) = self.neighbours(plan, pass, ranking, areas, filters, number)?;
+        self.estimator()
+            .place_between(number, &lower, &higher, NEIGHBOUR_STREET_RADIUS_M)
+    }
+
+    fn neighbours(
+        &self,
+        plan: &QueryPlan,
+        pass: Pass,
+        ranking: &Ranking,
+        areas: &AreaWords,
+        filters: &Filters<'_>,
+        number: u32,
+    ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
+        let searcher = self.reader.searcher();
+        let mut clauses = self.subject_clauses(plan, pass, areas);
+        clauses.extend(self.scope_clauses(&Filters::new(
+            Some(Layer::Address.as_str()),
+            filters.countries,
+            None,
+        )));
+        let docs = self.house_search(
+            &searcher,
+            &BooleanQuery::new(clauses),
+            &TopDocs::with_limit(NEIGHBOUR_DOCUMENTS),
+        )?;
+        self.estimator().neighbours_of(
+            &searcher,
+            docs.into_iter().map(|(_, doc)| doc).collect(),
+            ranking,
+            number,
+        )
+    }
+}
+
+impl Estimator<'_> {
+    pub(super) fn place_on_street_line(
+        &self,
+        record_id: RecordId,
+        record: &mut Summary,
+    ) -> Result<()> {
+        let Some(point) = record.point else {
+            return Ok(());
+        };
+        let Some([lon, lat]) = self.spatial.point_along_line(record_id, 0.5)? else {
+            return Ok(());
+        };
+        record.point = Some(Point {
+            lon,
+            lat,
+            precision: point.precision,
+        });
+        Ok(())
+    }
+
+    pub(super) fn estimate_house(
+        &self,
+        record_id: RecordId,
+        number: u32,
+        record: &mut Summary,
+    ) -> Result<bool> {
+        let Some(interpolation) = self.pack.interpolation(record_id)? else {
+            return Ok(false);
+        };
+        let Some(fraction) = interpolation.interpolation.fraction_of(number) else {
+            return Ok(false);
+        };
+        let Some([lon, lat]) = self.spatial.point_along_line(record_id, fraction)? else {
+            return Ok(false);
+        };
+        record.point = Some(Point {
+            lon,
+            lat,
+            precision: PointPrecision::Estimated,
+        });
+        if let Some(label) = labels::estimated_address_label(number, &interpolation.address) {
+            record.label = label;
+        }
+        if let Some(name) = labels::estimated_address_name(number, &interpolation.address) {
+            record.name = name;
+        }
+        record.address = Address {
+            housenumber: Some(number.to_string()),
+            ..Address::from(&interpolation.address)
+        };
+        Ok(true)
+    }
+
+    pub(super) fn tiger_estimate(
+        &self,
+        street: &TextSearchHit,
+        ranking: &Ranking,
+    ) -> Result<Option<TextSearchHit>> {
+        let Some(number) = ranking.house_number else {
+            return Ok(None);
+        };
+        if street.record.layer != Layer::Street.as_str() {
+            return Ok(None);
+        }
+        let written = &ranking.query_words.written;
+        let same_street = if ranking.postcode.explicit {
+            let number = number.to_string();
+            written
+                .split_once(' ')
+                .filter(|(first, _)| *first == number)
+                .map(|(_, street)| street)
+                .or_else(|| {
+                    written
+                        .rsplit_once(' ')
+                        .filter(|(_, last)| *last == number)
+                        .map(|(street, _)| street)
+                })
+                .and_then(street_search_text)
+                .zip(street_search_text(&street.record.name))
+                .is_some_and(|(asked, name)| asked == name)
+        } else {
+            tiger_street_written(written, number, &street.record.name)
+        };
+        if !same_street {
+            return Ok(None);
+        }
+        let mut ranges = self
+            .pack
+            .tiger_ranges
+            .for_street(street.record_id)
+            .filter_map(|range| {
+                let fraction = range.fraction(number)?;
+                let postcode = range.postcode().or_else(|| {
+                    self.pack
+                        .tiger_side_zips
+                        .postcode(range.side_key(range.side))
+                });
+                if !ranking.postcode.exact.is_empty()
+                    && postcode
+                        .as_ref()
+                        .is_some_and(|zip| zip != &ranking.postcode.exact)
+                {
+                    return None;
+                }
+                Some((range, fraction, postcode))
+            });
+        let Some((range, fraction, postcode)) = ranges.next() else {
+            return Ok(None);
+        };
+        if ranges.next().is_some() {
+            return Ok(None);
+        }
+        let Some([lon, lat]) = self.spatial.point_along_line(street.record_id, fraction)? else {
+            return Ok(None);
+        };
+        let mut hit = street.clone();
+        let address = &hit.record.address;
+        let locality = self
+            .pack
+            .street(street.record_id)?
+            .and_then(|record| record.locality);
+        let region = self
+            .pack
+            .boundary_context(street.record_id)?
+            .and_then(|context| context.admin_context.get(PlaceLayer::Region))
+            .and_then(|id| self.pack.subdivision_code(id))
+            .and_then(|iso| iso.strip_prefix("US-"))
+            .map(str::to_string);
+        let components = InterpolationAddressComponents {
+            street: Some(hit.record.name.clone()),
+            locality: address.locality.clone().or(locality),
+            region: address.region.clone().or(region),
+            country: address.country.clone(),
+            postcode,
+            place: None,
+        };
+        let record = &mut hit.record;
+        record.id = range.id(number);
+        record.layer = Layer::Interpolation.as_str().into();
+        record.name = labels::estimated_address_name(number, &components)
+            .unwrap_or_else(|| format!("{number} {}", street.record.name));
+        record.label = labels::estimated_address_label(number, &components)
+            .unwrap_or_else(|| record.name.clone());
+        record.address = Address {
+            housenumber: Some(number.to_string()),
+            ..Address::from(&components)
+        };
+        record.point = Some(Point {
+            lon,
+            lat,
+            precision: PointPrecision::Estimated,
+        });
+        record.source = Source {
+            dataset: crate::tiger::DATASET.into(),
+            object_type: None,
+            object_id: None,
+            derived_from: None,
+            record_count: None,
+        };
+        hit.signals.house_level = true;
+        Ok(Some(hit))
+    }
+
+    pub(super) fn place_between(
+        &self,
+        number: u32,
+        lower: &[Neighbour],
+        higher: &[Neighbour],
+        setback_m: f64,
+    ) -> Result<Option<TextSearchHit>> {
+        if lower.is_empty() {
+            return Ok(None);
+        }
+        let parity = |neighbour: &Neighbour| neighbour.number % 2 == number % 2;
+        let mut pairs = lower
+            .iter()
+            .flat_map(|low| higher.iter().map(move |high| (low, high)))
+            .filter(|(low, high)| {
+                low.street == high.street
+                    || road::same_road_near(
+                        &low.street,
+                        low.point,
+                        &high.street,
+                        high.point,
+                        road::ROAD_LINK_M,
+                    )
+            })
+            .collect::<Vec<_>>();
+        pairs.sort_by_key(|(low, high)| {
+            (
+                !(parity(low) && parity(high)),
+                std::cmp::Reverse(low.postcode_agreement.min(high.postcode_agreement)),
+                high.number - low.number,
+            )
+        });
+        let mut on_street = HashMap::new();
+        for (low, high) in pairs {
+            let mut neighbours_on_street = true;
+            for neighbour in [low, high] {
+                let on = match on_street.entry(neighbour.record_id) {
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => *entry.insert(self.on_road(
+                        neighbour.point,
+                        &neighbour.street,
+                        setback_m,
+                    )?),
+                };
+                neighbours_on_street &= on;
+            }
+            if !neighbours_on_street {
+                continue;
+            }
+            let fraction = f64::from(number - low.number) / f64::from(high.number - low.number);
+            let point = [
+                low.point[0] + fraction * (high.point[0] - low.point[0]),
+                low.point[1] + fraction * (high.point[1] - low.point[1]),
+            ];
+            if self.on_road(point, &low.street, setback_m)? {
+                return Ok(Some(self.neighbour_estimate(number, low, high, point)?));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn neighbours_of(
+        &self,
+        searcher: &Searcher,
+        docs: Vec<DocAddress>,
+        ranking: &Ranking,
+        number: u32,
+    ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
+        let mut lower = Vec::new();
+        let mut higher = Vec::new();
+        for doc in docs {
+            let columns = segment_columns(self.columns, searcher, doc.segment_ord)?;
+            let postcodes = |column: &Option<StrColumn>| -> Result<Vec<String>> {
+                let Some(column) = column else {
+                    return Ok(Vec::new());
+                };
+                let mut postcodes = Vec::new();
+                for ord in column.term_ords(doc.doc_id) {
+                    let mut postcode = String::new();
+                    if column.ord_to_str(ord, &mut postcode)? {
+                        postcodes.push(postcode);
+                    }
+                }
+                Ok(postcodes)
+            };
+            let postcode_agreement = ranking.postcode.rank_of(
+                &postcodes(&columns.rank_postcode)?,
+                postcodes(&columns.area_postcode)?
+                    .first()
+                    .map(String::as_str),
+            );
+            let mut consider = |record_id: RecordId, stated: &str| {
+                if let Some(base) = base_house_number(stated) {
+                    let side = if base <= number {
+                        &mut lower
+                    } else {
+                        &mut higher
+                    };
+                    side.push((base, record_id, postcode_agreement));
+                }
+            };
+            let (first, count) = document_records(self.columns, searcher, doc)?;
+            match self.pack.records().record(first)? {
+                Record::Address(_) => {
+                    self.pack
+                        .records()
+                        .address_numbers(first, count, |record_id, stated, _| {
+                            consider(record_id, stated);
+                            Ok(())
+                        })?;
+                }
+                Record::Poi(PoiRecord {
+                    address: Some(address),
+                    ..
+                }) => consider(first, &address.number),
+                _ => {}
+            }
+        }
+        lower.sort_by_key(|&(base, record_id, _)| (std::cmp::Reverse(base), record_id));
+        higher.sort_by_key(|&(base, record_id, _)| (base, record_id));
+        let found = |candidates: Vec<(u32, RecordId, u8)>| -> Result<Vec<Neighbour>> {
+            let mut neighbours = Vec::new();
+            for (number, record_id, postcode_agreement) in
+                candidates.into_iter().take(NEIGHBOUR_CANDIDATES)
+            {
+                neighbours.extend(self.neighbour(record_id, number, postcode_agreement)?);
+            }
+            Ok(neighbours)
+        };
+        Ok((found(lower)?, found(higher)?))
+    }
+
+    fn neighbour(
+        &self,
+        record_id: RecordId,
+        number: u32,
+        postcode_agreement: u8,
+    ) -> Result<Option<Neighbour>> {
+        let address = match self.pack.records().record(record_id)? {
+            Record::Address(record) => record.address,
+            Record::Poi(PoiRecord {
+                address: Some(address),
+                ..
+            }) => address,
+            _ => return Ok(None),
+        };
+        let Some(street) = address
+            .street
+            .as_deref()
+            .or(address.place.as_deref())
+            .and_then(street_search_text)
+        else {
+            return Ok(None);
+        };
+        let (_, lon, lat) = self.pack.records().point(record_id)?;
+        Ok(Some(Neighbour {
+            record_id,
+            number,
+            point: [lon, lat],
+            street,
+            address,
+            postcode_agreement,
+        }))
+    }
+
+    pub(super) fn on_named_street(&self, at: [f64; 2], street: &str) -> Result<bool> {
+        self.street_near(at, NEIGHBOUR_STREET_RADIUS_M, |name| {
+            street_search_text(name).as_deref() == Some(street)
+        })
+    }
+
+    fn on_road(&self, at: [f64; 2], street: &str, within_m: f64) -> Result<bool> {
+        let Some(road) = road::RoadName::of(street) else {
+            return Ok(false);
+        };
+        self.street_near(at, within_m, |name| {
+            road::RoadName::of(name).is_some_and(|other| other.same_road(&road))
+        })
+    }
+
+    fn street_near(
+        &self,
+        [lon, lat]: [f64; 2],
+        within_m: f64,
+        named: impl Fn(&str) -> bool,
+    ) -> Result<bool> {
+        let mut seen = HashSet::new();
+        for candidate in self
+            .spatial
+            .segment_candidates(lon, lat, Layer::Street, within_m, 0)?
+        {
+            if seen.insert(candidate.record_id)
+                && named(&self.pack.records().summary(candidate.record_id)?.name)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn neighbour_estimate(
+        &self,
+        number: u32,
+        low: &Neighbour,
+        high: &Neighbour,
+        [lon, lat]: [f64; 2],
+    ) -> Result<TextSearchHit> {
+        let nearer = if number - low.number <= high.number - number {
+            low
+        } else {
+            high
+        };
+        let address = AddressComponents {
+            number: number.to_string(),
+            unit: None,
+            postcode: low
+                .address
+                .postcode
+                .clone()
+                .filter(|_| low.address.postcode == high.address.postcode),
+            ..nearer.address.clone()
+        };
+        let id = |neighbour: &Neighbour| -> Result<String> {
+            Ok(self.pack.records().summary(neighbour.record_id)?.id)
+        };
+        Ok(TextSearchHit::of_record(
+            nearer.record_id,
+            Summary {
+                id: labels::estimated_address_id(number, &id(low)?, &id(high)?),
+                layer: Layer::Address.as_str().to_string(),
+                name: labels::address_name(&address),
+                label: labels::address_label(&address),
+                address: Address::from(&address),
+                category: None,
+                road_class: None,
+                brand: None,
+                contact: None,
+                opening_hours: None,
+                cuisine: Vec::new(),
+                bbox: None,
+                timezone: None,
+                street_postcode: None,
+                access: Vec::new(),
+                building: None,
+                point: Some(Point {
+                    lon,
+                    lat,
+                    precision: PointPrecision::Estimated,
+                }),
+                source: Source {
+                    dataset: "osm".to_string(),
+                    object_type: None,
+                    object_id: None,
+                    derived_from: Some(DERIVED_FROM_ADDRESS_RECORDS.to_string()),
+                    record_count: Some(2),
+                },
+            },
+        ))
+    }
+}
+
+const NEIGHBOUR_CANDIDATES: usize = 4;
+
+pub(super) const NEIGHBOUR_STREET_RADIUS_M: f64 = 100.0;
+
+#[derive(Debug)]
+pub(super) struct Neighbour {
+    record_id: RecordId,
+    pub(super) number: u32,
+    point: [f64; 2],
+    street: String,
+    pub(super) address: AddressComponents,
+    postcode_agreement: u8,
+}
+
+fn tiger_street_written(query: &str, number: u32, street: &str) -> bool {
+    let mut words = query.split_whitespace();
+    if !words.any(|word| word.parse::<u32>() == Ok(number)) {
+        return false;
+    }
+    let mut name = String::new();
+    let max = street.split_whitespace().count() + 2;
+    words.take(max).any(|word| {
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(word);
+        road::same_road(&name, street)
+    })
+}
