@@ -1351,14 +1351,14 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
-    let records = app.engine.as_ref().map_or(0, |engine| engine.records());
+    let records = app.records();
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             badge(),
             span(
                 format!(
                     "  {} · {} records",
-                    app.active_name,
+                    app.active_name(),
                     format::thousands(records)
                 ),
                 DIM,
@@ -1451,7 +1451,7 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
     let millis = match app.mode {
         Mode::Batch if !app.batch_rows.is_empty() => Some(app.batch_millis),
         Mode::Batch => None,
-        _ => app.answer.as_ref().map(|answer| answer.millis),
+        _ => app.answer().map(|answer| answer.millis),
     };
     let took = if app.asking() {
         Some(span(format!("{} ", spinner(app)), ACCENT))
@@ -1467,7 +1467,7 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
         batch_card(app)
     } else if app.mode == Mode::Batch {
         batch_table(app, results)
-    } else if let Some(error) = &app.query_error {
+    } else if let Some(Err(error)) = &app.answer {
         vec![Line::from(span(format!("  {error}"), ERR))]
     } else if app.query.is_empty() {
         vec![
@@ -1933,7 +1933,7 @@ fn batch_setup(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             plain("   "),
             bold("Batch geocode"),
-            span(format!("  ·  {}", app.active_name), DIM),
+            span(format!("  ·  {}", app.active_name()), DIM),
         ]),
         Line::raw(""),
         Line::from(vec![

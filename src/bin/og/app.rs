@@ -120,6 +120,13 @@ impl BuildView {
     }
 }
 
+struct Active {
+    name: String,
+    dir: PathBuf,
+    engine: Arc<Engine>,
+    asker: Asker,
+}
+
 pub(crate) struct OnDisk {
     pub path: PathBuf,
     pub bytes: u64,
@@ -142,10 +149,7 @@ pub(crate) struct App {
     pub packs: Vec<PackInfo>,
     pub updates: Arc<Mutex<HashMap<PathBuf, i64>>>,
     pub history: Vec<BuildRecord>,
-    pub engine: Option<Arc<Engine>>,
-    asker: Option<Asker>,
-    pub active_name: String,
-    pub active_dir: PathBuf,
+    active: Option<Active>,
     pub region_query: String,
     pub region_cursor: usize,
     pub region_scroll: usize,
@@ -168,9 +172,8 @@ pub(crate) struct App {
     pub done_cursor: usize,
     pub query: String,
     pub mode: Mode,
-    pub answer: Option<Answer>,
+    pub answer: Option<Result<Answer, String>>,
     pub reading: Vec<(String, &'static str)>,
-    pub query_error: Option<String>,
     pub hit_cursor: usize,
     pub json_scroll: usize,
     pub json_all: bool,
@@ -215,10 +218,7 @@ impl App {
             packs,
             updates: Arc::new(Mutex::new(HashMap::new())),
             history,
-            engine: None,
-            asker: None,
-            active_name: String::new(),
-            active_dir: PathBuf::new(),
+            active: None,
             region_query: String::new(),
             region_cursor: 0,
             picked: Vec::new(),
@@ -243,7 +243,6 @@ impl App {
             mode: Mode::Search,
             answer: None,
             reading: Vec::new(),
-            query_error: None,
             hit_cursor: 0,
             json_scroll: 0,
             json_all: false,
@@ -727,7 +726,7 @@ impl App {
     }
 
     fn take_reply(&mut self) {
-        let Some(reply) = self.asker.as_mut().and_then(Asker::take) else {
+        let Some(reply) = self.active.as_mut().and_then(|active| active.asker.take()) else {
             return;
         };
         match reply {
@@ -759,20 +758,29 @@ impl App {
 
     fn show_answer(&mut self, answer: Result<Answer, String>) {
         self.hit_cursor = 0;
-        match answer {
-            Ok(answer) => {
-                self.answer = Some(answer);
-                self.query_error = None;
-            }
-            Err(error) => {
-                self.answer = None;
-                self.query_error = Some(error);
-            }
-        }
+        self.answer = Some(answer);
+    }
+
+    pub(crate) fn answer(&self) -> Option<&Answer> {
+        self.answer.as_ref()?.as_ref().ok()
     }
 
     pub(crate) fn asking(&self) -> bool {
-        self.asker.as_ref().is_some_and(Asker::busy)
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.asker.busy())
+    }
+
+    pub(crate) fn active_name(&self) -> &str {
+        self.active
+            .as_ref()
+            .map_or("", |active| active.name.as_str())
+    }
+
+    pub(crate) fn records(&self) -> u64 {
+        self.active
+            .as_ref()
+            .map_or(0, |active| active.engine.records())
     }
 
     pub(crate) fn on_key(&mut self, key: KeyEvent) {
@@ -858,20 +866,22 @@ impl App {
     }
 
     fn activate(&mut self, dir: &Path) -> bool {
-        if self.engine.is_some() && self.active_dir == dir {
+        if self.active.as_ref().is_some_and(|active| active.dir == dir) {
             return true;
         }
         match Engine::open(dir) {
             Ok(engine) => {
-                self.active_name = self
-                    .packs
-                    .iter()
-                    .find(|pack| pack.dir == dir)
-                    .map_or_else(|| dir.display().to_string(), |pack| pack.name.clone());
-                self.active_dir = dir.to_path_buf();
                 let engine = Arc::new(engine);
-                self.asker = Some(Asker::new(Arc::clone(&engine)));
-                self.engine = Some(engine);
+                self.active = Some(Active {
+                    name: self
+                        .packs
+                        .iter()
+                        .find(|pack| pack.dir == dir)
+                        .map_or_else(|| dir.display().to_string(), |pack| pack.name.clone()),
+                    dir: dir.to_path_buf(),
+                    asker: Asker::new(Arc::clone(&engine)),
+                    engine,
+                });
                 self.batch_dirty = true;
                 true
             }
@@ -1050,9 +1060,8 @@ impl App {
                 0 => {
                     let dir = self.pack_dir();
                     self.erase_flow();
-                    if self.active_dir == dir {
-                        self.engine = None;
-                        self.asker = None;
+                    if self.active.as_ref().is_some_and(|active| active.dir == dir) {
+                        self.active = None;
                     }
                     if self.activate(&dir) {
                         self.open_query(Mode::Search);
@@ -1093,7 +1102,7 @@ impl App {
     }
 
     fn refresh_query(&mut self) {
-        let Some(asker) = &mut self.asker else {
+        let Some(Active { asker, .. }) = &mut self.active else {
             return;
         };
         let question = match self.mode {
@@ -1116,7 +1125,6 @@ impl App {
     fn clear_answer(&mut self) {
         self.answer = None;
         self.reading.clear();
-        self.query_error = None;
         self.hit_cursor = 0;
     }
 
@@ -1127,9 +1135,7 @@ impl App {
     }
 
     pub(crate) fn hits(&self) -> &[engine::Hit] {
-        self.answer
-            .as_ref()
-            .map_or(&[], |answer| answer.hits.as_slice())
+        self.answer().map_or(&[], |answer| answer.hits.as_slice())
     }
 
     fn query_key(&mut self, key: KeyEvent) {
@@ -1259,14 +1265,14 @@ impl App {
                 self.batch_choice = 0;
                 self.batch_rows.clear();
                 self.batch_note.clear();
-                if let Some(asker) = &mut self.asker {
-                    asker.forget();
+                if let Some(active) = &mut self.active {
+                    active.asker.forget();
                 }
                 return;
             }
         }
         self.batch_candidate = None;
-        let Some(asker) = &mut self.asker else {
+        let Some(Active { asker, .. }) = &mut self.active else {
             return;
         };
         if self.batch_text.trim().is_empty() {
@@ -1308,7 +1314,7 @@ impl App {
     }
 
     fn ask_preview(&mut self) {
-        let (Some(session), Some(asker)) = (&self.batch, &mut self.asker) else {
+        let (Some(session), Some(Active { asker, .. })) = (&self.batch, &mut self.active) else {
             return;
         };
         if session.previews.contains_key(&session.used) {
@@ -1353,11 +1359,11 @@ impl App {
     }
 
     fn start_batch_run(&mut self) {
-        let Some(session) = &mut self.batch else {
+        let (Some(session), Some(active)) = (&mut self.batch, &self.active) else {
             return;
         };
         self.batch_error = None;
-        session.start(&self.active_dir);
+        session.start(&active.dir);
         let lines = ui::batch_header(self);
         self.push_flow(lines);
         self.screen = Screen::BatchRun;
@@ -1411,8 +1417,7 @@ impl App {
                 .unwrap_or_default();
         }
         let only = (!self.json_all).then_some(self.hit_cursor);
-        self.answer
-            .as_ref()
+        self.answer()
             .map(|answer| answer.collection.json(only))
             .unwrap_or_default()
     }
