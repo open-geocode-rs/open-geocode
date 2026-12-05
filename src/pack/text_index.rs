@@ -1,5 +1,5 @@
+use crate::util::street_words::{direction_word, expand_address_abbreviations};
 use std::{
-    borrow::Cow,
     collections::{BTreeSet, HashMap},
     fmt, fs, io,
     path::{Path, PathBuf},
@@ -25,13 +25,13 @@ use crate::{
     container::{self, Bytes, Container},
     context_postings,
     extsort::Scratch,
+    geo::quantize,
     memory::{Budget, Reservation},
-    pack::RecordId,
+    pack::RowIndex,
     record::{
         AddressComponents, AddressRecord, InterpolationAddressComponents, InterpolationRecord,
         Layer, PlaceRecord, PoiRecord, PostcodeRecord, Record, StreetRecord, place_rank,
     },
-    records::quantize,
     util::geo::haversine_m,
     util::{fold::search_key, geo::line_parts, text::collapse_whitespace},
 };
@@ -58,6 +58,11 @@ fn part_count(memory_bytes: usize) -> usize {
         .min(MAX_INDEX_PARTS)
         .min(memory_bytes / INDEX_THREAD_MEMORY_BYTES)
         .max(1)
+}
+
+fn open_directory(path: &Path) -> Result<MmapDirectory> {
+    MmapDirectory::open(path)
+        .map_err(|error| Error::Inconsistent(format!("text index directory: {error}")))
 }
 
 fn create_dir(path: &Path) -> Result<PathBuf> {
@@ -246,9 +251,9 @@ pub struct Commit {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
-    pub record_id: RecordId,
+    pub record_id: RowIndex,
     pub record_count: u64,
     pub layers: Vec<String>,
     pub content_text: String,
@@ -288,7 +293,7 @@ impl Writer {
     ) -> Result<Self> {
         let (schema, fields) = build_schema();
         let path = scratch.path().join(DIRECTORY);
-        fs::create_dir_all(&path).at("failed to create", &path)?;
+        let path = create_dir(&path)?;
         scratch.watch(LABEL, &path);
         let memory_bytes = memory_bytes.clamp(MIN_INDEX_MEMORY_BYTES, MAX_INDEX_MEMORY_BYTES);
         let parts = (0..part_count(memory_bytes))
@@ -374,9 +379,7 @@ impl Writer {
     fn writers(&mut self) -> Result<&mut Vec<IndexWriter>> {
         if self.writers.is_none() {
             let mut memory = Reservation::empty(&self.budget);
-            if !memory.try_grow(self.memory_bytes) {
-                memory.force_grow(self.memory_bytes);
-            }
+            memory.force_grow(self.memory_bytes);
             let share = self.memory_bytes / self.parts.len();
             let writers = self
                 .parts
@@ -507,12 +510,8 @@ impl Writer {
         }
         let built = context_postings::build(segments.first(), self.fields.context_text)?;
         if let Some(segment) = index.searchable_segments()?.first() {
-            let open = |path: &Path| {
-                MmapDirectory::open(path)
-                    .map_err(|error| Error::Inconsistent(format!("text index directory: {error}")))
-            };
-            let source = open(merged)?;
-            let target = ManagedDirectory::wrap(Box::new(open(compact)?))?;
+            let source = open_directory(merged)?;
+            let target = ManagedDirectory::wrap(Box::new(open_directory(compact)?))?;
             for component in [
                 SegmentComponent::Postings,
                 SegmentComponent::Terms,
@@ -556,8 +555,7 @@ impl Writer {
             self.scratch.remove_dir(&merged)?;
         }
         let merged = create_dir(&merged)?;
-        let directory = MmapDirectory::open(&merged)
-            .map_err(|error| Error::Inconsistent(format!("text index directory: {error}")))?;
+        let directory = open_directory(&merged)?;
         let index = merge_indices(&self.parts, directory)?;
         drop(index);
         self.merged = true;
@@ -566,6 +564,13 @@ impl Writer {
 }
 
 impl Fields {
+    fn add_extent(&self, document: &mut TantivyDocument, extent: Extent) {
+        document.add_i64(self.min_lon, extent.min_lon.into());
+        document.add_i64(self.min_lat, extent.min_lat.into());
+        document.add_i64(self.max_lon, extent.max_lon.into());
+        document.add_i64(self.max_lat, extent.max_lat.into());
+    }
+
     pub fn from_schema(schema: &Schema) -> Result<Self> {
         Ok(Self {
             record_id: schema.get_field("record_id")?,
@@ -602,7 +607,7 @@ impl Fields {
 
     pub fn prepare(
         self,
-        record_id: RecordId,
+        record_id: RowIndex,
         record: &Record,
         context_names: &[&str],
         postcode_areas: &PostcodeAreas,
@@ -669,10 +674,7 @@ impl Fields {
                 document.add_text(number, &term);
             }
             if let Some(extent) = projected.extent {
-                document.add_i64(self.min_lon, extent.min_lon.into());
-                document.add_i64(self.min_lat, extent.min_lat.into());
-                document.add_i64(self.max_lon, extent.max_lon.into());
-                document.add_i64(self.max_lat, extent.max_lat.into());
+                self.add_extent(&mut document, extent);
             }
             return document;
         }
@@ -725,10 +727,7 @@ impl Fields {
             document.add_text(self.area_postcode, postcode);
         }
         if let Some(extent) = projected.extent {
-            document.add_i64(self.min_lon, extent.min_lon.into());
-            document.add_i64(self.min_lat, extent.min_lat.into());
-            document.add_i64(self.max_lon, extent.max_lon.into());
-            document.add_i64(self.max_lat, extent.max_lat.into());
+            self.add_extent(&mut document, extent);
         }
         if let Some(words) = projected.name_words {
             document.add_u64(self.name_words, words);
@@ -759,7 +758,7 @@ impl Document {
     }
 
     pub fn from_record(
-        record_id: RecordId,
+        record_id: RowIndex,
         record: &Record,
         context_names: &[&str],
         postcode_areas: &PostcodeAreas,
@@ -806,8 +805,8 @@ impl Document {
         document
     }
 
-    fn project_address(record_id: RecordId, address: &AddressRecord) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "address");
+    fn project_address(record_id: RowIndex, address: &AddressRecord) -> ProjectionBuilder {
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Address.as_str());
         if let Some(subject) = address.address.subject() {
             builder.name_for_search(subject);
             if let Some(words) = &mut builder.projected.name_words {
@@ -823,7 +822,7 @@ impl Document {
         builder
     }
 
-    fn project_poi(record_id: RecordId, poi: &PoiRecord) -> ProjectionBuilder {
+    fn project_poi(record_id: RowIndex, poi: &PoiRecord) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, Layer::Poi.as_str());
         builder.name(&poi.name);
         for name in &poi.alt_names {
@@ -847,10 +846,10 @@ impl Document {
     }
 
     fn project_interpolation(
-        record_id: RecordId,
+        record_id: RowIndex,
         interpolation: &InterpolationRecord,
     ) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "interpolation");
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Interpolation.as_str());
         builder.name_for_search(&interpolation.name());
         let address = &interpolation.address;
         builder.street(address.street.as_deref().or(address.place.as_deref()));
@@ -860,8 +859,8 @@ impl Document {
         builder
     }
 
-    fn project_street(record_id: RecordId, street: &StreetRecord) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "street");
+    fn project_street(record_id: RowIndex, street: &StreetRecord) -> ProjectionBuilder {
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Street.as_str());
         for name in std::iter::once(&street.name).chain(&street.alt_names) {
             builder.name(name);
             builder.street(Some(name));
@@ -869,14 +868,14 @@ impl Document {
         builder
     }
 
-    fn project_postcode(record_id: RecordId, postcode: &PostcodeRecord) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "postcode");
+    fn project_postcode(record_id: RowIndex, postcode: &PostcodeRecord) -> ProjectionBuilder {
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Postcode.as_str());
         builder.name_for_search(&postcode.name());
         builder.postcode(&postcode.postcode);
         builder
     }
 
-    fn project_place(record_id: RecordId, layer: &str, place: &PlaceRecord) -> ProjectionBuilder {
+    fn project_place(record_id: RowIndex, layer: &str, place: &PlaceRecord) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, layer);
         builder.name(&place.name);
         for name in &place.alt_names {
@@ -1104,7 +1103,7 @@ fn exact_string_options() -> TextOptions {
     )
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct ProjectionBuilder {
     projected: Document,
     name_parts: Vec<String>,
@@ -1114,34 +1113,15 @@ struct ProjectionBuilder {
 }
 
 impl ProjectionBuilder {
-    fn new(record_id: RecordId, layer: &str) -> Self {
+    fn new(record_id: RowIndex, layer: &str) -> Self {
         Self {
             projected: Document {
                 record_id,
                 record_count: 1,
                 layers: vec![layer.to_string()],
-                content_text: String::new(),
-                context_text: String::new(),
-                name: None,
-                streets: Vec::new(),
-                address_numbers: Vec::new(),
-                flat_numbers: Vec::new(),
-                units: Vec::new(),
-                postcode: None,
-                autocomplete_subject_text: String::new(),
-                interpolation_range: None,
-                rank_postcodes: Vec::new(),
-                area_postcode: None,
-                country_code: None,
-                extent: None,
-                name_words: None,
-                place_rank: None,
-                prominence: None,
+                ..Document::default()
             },
-            name_parts: Vec::new(),
-            content_parts: Vec::new(),
-            context_parts: Vec::new(),
-            autocomplete_subject_parts: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -1304,128 +1284,6 @@ fn add_normalized_text_if_present(
     }
 }
 
-pub(crate) const STREET_TYPE_ABBREVIATIONS: &[(&str, &str)] = &[
-    ("ave", "avenue"),
-    ("av", "avenue"),
-    ("blvd", "boulevard"),
-    ("cir", "circle"),
-    ("ct", "court"),
-    ("crt", "court"),
-    ("cres", "crescent"),
-    ("gdns", "gardens"),
-    ("grv", "grove"),
-    ("hts", "heights"),
-    ("dr", "drive"),
-    ("hwy", "highway"),
-    ("ln", "lane"),
-    ("pkwy", "parkway"),
-    ("pl", "place"),
-    ("rd", "road"),
-    ("sq", "square"),
-    ("st", "street"),
-    ("ter", "terrace"),
-    ("terr", "terrace"),
-    ("trl", "trail"),
-    ("tr", "trail"),
-    ("wy", "way"),
-];
-
-pub(crate) fn expand_address_abbreviations(value: &str) -> String {
-    let mut words = Vec::<Cow<'_, str>>::new();
-    let mut previous: Option<&str> = None;
-    let mut last_word: Option<&str> = None;
-    for token in value.split_whitespace() {
-        let replacement = match token {
-            "st" if previous.is_none_or(is_numeric_token) => None,
-            _ => STREET_TYPE_ABBREVIATIONS
-                .iter()
-                .find(|(abbreviation, _)| *abbreviation == token)
-                .map(|(_, word)| *word)
-                .or_else(|| {
-                    last_word
-                        .is_some_and(is_street_type)
-                        .then(|| direction_word(token))
-                        .flatten()
-                }),
-        };
-        let word = replacement.unwrap_or(token);
-        if is_street_type(word)
-            && let Some(ordinal) = words.last().and_then(|last| ordinal_number(last))
-        {
-            words.pop();
-            let tens = (ordinal < 10)
-                .then(|| words.last().and_then(|last| tens_number(last)))
-                .flatten();
-            if tens.is_some() {
-                words.pop();
-            }
-            words.push(numbered_ordinal(tens.unwrap_or(0) + ordinal).into());
-        }
-        words.push(word.into());
-        previous = Some(token);
-        last_word = Some(word);
-    }
-    words.join(" ")
-}
-
-fn ordinal_number(word: &str) -> Option<u32> {
-    Some(match word {
-        "first" => 1,
-        "second" => 2,
-        "third" => 3,
-        "fourth" => 4,
-        "fifth" => 5,
-        "sixth" => 6,
-        "seventh" => 7,
-        "eighth" => 8,
-        "ninth" => 9,
-        "tenth" => 10,
-        "eleventh" => 11,
-        "twelfth" => 12,
-        "thirteenth" => 13,
-        "fourteenth" => 14,
-        "fifteenth" => 15,
-        "sixteenth" => 16,
-        "seventeenth" => 17,
-        "eighteenth" => 18,
-        "nineteenth" => 19,
-        "twentieth" => 20,
-        "thirtieth" => 30,
-        "fortieth" => 40,
-        "fiftieth" => 50,
-        "sixtieth" => 60,
-        "seventieth" => 70,
-        "eightieth" => 80,
-        "ninetieth" => 90,
-        _ => return None,
-    })
-}
-
-fn tens_number(word: &str) -> Option<u32> {
-    Some(match word {
-        "twenty" => 20,
-        "thirty" => 30,
-        "forty" => 40,
-        "fifty" => 50,
-        "sixty" => 60,
-        "seventy" => 70,
-        "eighty" => 80,
-        "ninety" => 90,
-        _ => return None,
-    })
-}
-
-fn numbered_ordinal(number: u32) -> String {
-    let suffix = match (number % 100, number % 10) {
-        (11..=13, _) => "th",
-        (_, 1) => "st",
-        (_, 2) => "nd",
-        (_, 3) => "rd",
-        _ => "th",
-    };
-    format!("{number}{suffix}")
-}
-
 pub(crate) fn street_search_text(value: &str) -> Option<String> {
     let text = search_text(value)?;
     let mut street = String::with_capacity(text.len() + 4);
@@ -1438,70 +1296,6 @@ pub(crate) fn street_search_text(value: &str) -> Option<String> {
         street.push_str(last.then(|| direction_word(word)).flatten().unwrap_or(word));
     }
     Some(street)
-}
-
-pub(crate) fn expand_final_direction(words: &mut [String]) {
-    if let Some(last) = words.last_mut()
-        && let Some(direction) = direction_word(last)
-    {
-        *last = direction.to_string();
-    }
-}
-
-pub(crate) fn direction_word(abbreviation: &str) -> Option<&'static str> {
-    Some(match abbreviation {
-        "e" => "east",
-        "n" => "north",
-        "s" => "south",
-        "w" => "west",
-        "ne" => "northeast",
-        "nw" => "northwest",
-        "se" => "southeast",
-        "sw" => "southwest",
-        _ => return None,
-    })
-}
-
-pub(crate) fn is_street_type(word: &str) -> bool {
-    matches!(
-        word,
-        "avenue"
-            | "boulevard"
-            | "circle"
-            | "close"
-            | "court"
-            | "crescent"
-            | "crossing"
-            | "drive"
-            | "esplanade"
-            | "gardens"
-            | "gate"
-            | "grove"
-            | "heights"
-            | "highway"
-            | "hill"
-            | "lane"
-            | "line"
-            | "mews"
-            | "parkway"
-            | "path"
-            | "place"
-            | "promenade"
-            | "quay"
-            | "ridge"
-            | "road"
-            | "row"
-            | "square"
-            | "street"
-            | "terrace"
-            | "trail"
-            | "walk"
-            | "way"
-    )
-}
-
-pub(crate) fn is_numeric_token(token: &str) -> bool {
-    token.chars().all(|character| character.is_ascii_digit())
 }
 
 pub(crate) fn address_number_terms(number: &str) -> impl Iterator<Item = String> + '_ {
@@ -1655,9 +1449,10 @@ fn unique_parts(parts: Vec<String>) -> Vec<String> {
 mod tests {
     use std::collections::BTreeMap;
 
+    use crate::geo::point_geometry;
     use crate::record::{
         AddressRecord, DerivedSourceProvenance, InterpolationRange, LocationPrecision, ObjectType,
-        PlaceLayer, PostcodeRecord, SourceProvenance, point_geometry,
+        PlaceLayer, PostcodeRecord, SourceProvenance,
     };
 
     use super::*;
@@ -1683,7 +1478,7 @@ mod tests {
         let dir = TempDir::new("text-parts");
         let chunk = 64;
         let count = 2 * chunk + 5;
-        let mut writer = crate::pack::Writer::create(&dir).expect("writer");
+        let mut writer = crate::pack::fixture::PackFixture::create(&dir).expect("writer");
         writer.text.chunk_documents = chunk;
         for index in 0..count {
             let record = AddressRecord {
@@ -1707,7 +1502,7 @@ mod tests {
                 location_precision: LocationPrecision::Point,
                 source: SourceProvenance::osm(ObjectType::Node, index as i64 + 1),
             };
-            writer.write(&record.into(), None).expect("address");
+            writer.add(&record.into(), None).expect("address");
         }
         writer.finish().expect("finish");
         let pack = crate::pack::Reader::open(&dir).expect("pack");

@@ -4,7 +4,7 @@ use super::invalid;
 use crate::{
     api::{Context, Languages},
     compat::{self, VendorError, header},
-    pack::{Reader, RecordId},
+    pack::{Reader, RowIndex},
 };
 
 pub(super) struct Language<'a> {
@@ -32,7 +32,7 @@ impl<'a> Language<'a> {
         self.code.as_deref()
     }
 
-    pub(super) fn of(&self, record_id: Option<RecordId>, place: &Context) -> Option<String> {
+    pub(super) fn of(&self, record_id: Option<RowIndex>, place: &Context) -> Option<String> {
         self.held(record_id)
             .or_else(|| compat::place_language(self.pack, place))
     }
@@ -41,12 +41,12 @@ impl<'a> Language<'a> {
         compat::place_language(self.pack, place)
     }
 
-    pub(super) fn reference_point(&self, id: RecordId) -> Option<(f64, f64)> {
+    pub(super) fn reference_point(&self, id: RowIndex) -> Option<(f64, f64)> {
         let (_, lon, lat) = self.pack.records().point(id).ok()?;
         Some((lon, lat))
     }
 
-    fn held(&self, record_id: Option<RecordId>) -> Option<String> {
+    fn held(&self, record_id: Option<RowIndex>) -> Option<String> {
         let (held, _) = self
             .pack
             .language_name_as(record_id?, self.code.as_deref()?)?;

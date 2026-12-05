@@ -6,7 +6,7 @@ use utoipa::ToSchema;
 use crate::{
     container::{Bytes, Container, Writer},
     error::{Error, Result},
-    pack::RecordId,
+    pack::RowIndex,
     util::codec::{get_opt_string, get_u64, put_opt_str, put_u64},
 };
 
@@ -53,8 +53,8 @@ impl AreaTags {
 
 pub(crate) fn write(
     pack: &mut Writer,
-    lists: &[Vec<RecordId>],
-    tags: &BTreeMap<RecordId, AreaTags>,
+    lists: &[Vec<RowIndex>],
+    tags: &BTreeMap<RowIndex, AreaTags>,
 ) -> Result<()> {
     let mut bytes = Vec::new();
     put_u64(&mut bytes, lists.len() as u64);
@@ -77,15 +77,14 @@ pub(crate) fn write(
 pub(crate) struct Reader {
     bytes: Bytes,
     lists: Vec<usize>,
-    tags: Vec<(RecordId, usize)>,
+    tags: Vec<(RowIndex, usize)>,
 }
 
 impl Reader {
     pub(crate) fn open(container: &Container, tuples: u64, records: u64) -> Result<Option<Self>> {
-        if !container.sections().contains_key(SECTION) {
+        let Some(bytes) = container.optional_section(SECTION, VERSION)? else {
             return Ok(None);
-        }
-        let bytes = container.section(SECTION, VERSION)?;
+        };
         let corrupt = |detail: String| Error::Inconsistent(format!("{SECTION} {detail}"));
         let mut input: &[u8] = &bytes;
         let offset = |input: &[u8]| bytes.len() - input.len();
@@ -121,7 +120,7 @@ impl Reader {
             }
         }
         let count = counted(&mut input, "tagged areas")?;
-        let mut tags: Vec<(RecordId, usize)> = Vec::with_capacity(count);
+        let mut tags: Vec<(RowIndex, usize)> = Vec::with_capacity(count);
         for _ in 0..count {
             let area = get_u64(&mut input)?;
             if area >= records || tags.last().is_some_and(|(last, _)| *last >= area) {
@@ -141,7 +140,7 @@ impl Reader {
         Ok(Some(Self { bytes, lists, tags }))
     }
 
-    pub(crate) fn areas(&self, tuple_id: u32) -> Result<Vec<RecordId>> {
+    pub(crate) fn areas(&self, tuple_id: u32) -> Result<Vec<RowIndex>> {
         let Some(&at) = self.lists.get(tuple_id as usize) else {
             return Err(Error::IdOutOfRange {
                 what: "context tuple",
@@ -153,7 +152,7 @@ impl Reader {
         (0..len).map(|_| get_u64(&mut input)).collect()
     }
 
-    pub(crate) fn tags(&self, area: RecordId) -> Result<Option<AreaTags>> {
+    pub(crate) fn tags(&self, area: RowIndex) -> Result<Option<AreaTags>> {
         let Ok(found) = self.tags.binary_search_by_key(&area, |(id, _)| *id) else {
             return Ok(None);
         };

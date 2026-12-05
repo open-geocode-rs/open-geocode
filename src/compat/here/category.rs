@@ -237,7 +237,7 @@ pub(super) fn begun_by(
 ) -> Vec<(&'static str, &'static str, usize, usize)> {
     let typed = typed.trim().to_lowercase();
     let length = typed.chars().count();
-    if length < crate::search::MIN_TYPO_CHARS || typed.contains(char::is_whitespace) {
+    if length < crate::util::text::MIN_TYPO_CHARS || typed.contains(char::is_whitespace) {
         return Vec::new();
     }
     let english = language.is_none_or(|code| code == "en" || code.starts_with("en-"));
@@ -283,6 +283,11 @@ pub(super) struct Listed {
 }
 
 impl Listed {
+    pub(super) fn admits(&self, holds: impl Fn(&str) -> bool) -> bool {
+        let any = |asked: &[String]| asked.iter().any(|asked| holds(asked));
+        (self.included.is_empty() || any(&self.included)) && !any(&self.excluded)
+    }
+
     pub(super) fn parse(value: Option<&str>) -> Self {
         let mut listed = Self::default();
         for id in value
@@ -347,12 +352,8 @@ impl Filter {
     }
 
     pub(super) fn admits(&self, of_place: &[ItemCategory]) -> bool {
-        let any = |asked: &[String]| {
-            asked
-                .iter()
-                .any(|asked| of_place.iter().any(|category| names(asked, category.id)))
-        };
-        (self.0.included.is_empty() || any(&self.0.included)) && !any(&self.0.excluded)
+        self.0
+            .admits(|asked| of_place.iter().any(|category| names(asked, category.id)))
     }
 }
 

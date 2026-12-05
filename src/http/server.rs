@@ -1,58 +1,49 @@
 use std::{
-    net::SocketAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Query, Request, State, rejection::QueryRejection},
-    handler::{Handler, HandlerWithoutStateExt},
+    handler::Handler,
     middleware,
     response::{IntoResponse, Response},
     routing::{MethodFilter, MethodRouter, on},
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::Deserialize;
-use tokio::{net::TcpListener, sync::Semaphore, task};
+use tokio::{sync::Semaphore, task};
 use tokio_util::sync::CancellationToken;
-use tower_http::{
-    compression::CompressionLayer,
-    services::{ServeDir, ServeFile},
-};
 
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
-    categories, compat,
-    compat::house,
+    categories,
     http::{
         batch::{self, Lookup},
-        bounds, health,
+        bounds, health, house,
         jobs::{self, JobStore},
         method, openapi,
         param::Param,
         problem::{InvalidParam, Problem},
-        request_id::{self, ErrorLog},
-        shutdown::shutdown_signal,
+        request_id::ErrorLog,
         version,
     },
-    ids::{self, Catalogue},
-    labels,
+    ids::{self, Catalogue, RecordId},
     limits::Limits,
     pack::Reader,
-    record::{Layer, ObjectType},
+    record::Layer,
     resources::Resources,
     reverse::{GeocodeOptions, PackReverseGeocoder},
     search::{
         AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT,
         TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher,
-        autocomplete_tokens, category_typo, effective_autocomplete_limit, name_starts_as, suggest,
-        typed_highlights,
+        autocomplete_tokens, category_typo, effective_autocomplete_limit, effective_limit,
+        name_starts_as, suggest, typed_highlights,
     },
     stop::{self, CancelOnDrop, Stop},
     util::geo::haversine_m,
@@ -60,21 +51,6 @@ use crate::{
 };
 
 const LOOKUP_RETRY_AFTER_SECONDS: u32 = 1;
-
-pub const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 30;
-
-#[derive(Debug, Clone)]
-pub struct ServeOptions {
-    pub pack: PathBuf,
-    pub demo: Option<PathBuf>,
-    pub bind: SocketAddr,
-    pub basemap: Option<PathBuf>,
-    pub job_dir: Option<PathBuf>,
-    pub limits: Limits,
-    pub hook_hosts: Vec<String>,
-    pub public_url: Option<String>,
-    pub shutdown_timeout: Duration,
-}
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -243,9 +219,8 @@ pub(crate) struct AutocompleteParams {
 }
 
 fn parse_layer(layer: &Param) -> Result<Option<Layer>, Problem> {
-    let value = match layer {
-        Param::Missing | Param::Empty => return Ok(None),
-        Param::Value(value) => value.trim(),
+    let Some(value) = layer.value().map(str::trim) else {
+        return Ok(None);
     };
     Layer::parse(value).map(Some).ok_or_else(|| {
         let valid = Layer::ALL
@@ -259,9 +234,8 @@ fn parse_layer(layer: &Param) -> Result<Option<Layer>, Problem> {
 }
 
 fn parse_countries(country: &Param) -> Result<Vec<String>, Problem> {
-    let value = match country {
-        Param::Missing | Param::Empty => return Ok(Vec::new()),
-        Param::Value(value) => value.trim(),
+    let Some(value) = country.value().map(str::trim) else {
+        return Ok(Vec::new());
     };
     let mut codes = Vec::new();
     for part in value
@@ -317,9 +291,8 @@ pub(crate) struct ReverseRequest {
 }
 
 fn parse_lang(lang: &Param) -> Result<api::Languages, Problem> {
-    let value = match lang {
-        Param::Missing | Param::Empty => return Ok(api::Languages::default()),
-        Param::Value(value) => value,
+    let Some(value) = lang.value() else {
+        return Ok(api::Languages::default());
     };
     api::Languages::parse(value).map_err(|error| match error {
         api::LanguagesError::NotACode(code) => Problem::malformed_parameter(format!(
@@ -343,75 +316,9 @@ pub(crate) struct Named<R> {
     languages: api::Languages,
 }
 
-pub async fn serve(options: ServeOptions) -> Result<()> {
-    let listener = TcpListener::bind(options.bind)
-        .await
-        .map_err(|source| Error::io_path("failed to bind", options.bind.to_string(), source))?;
-    serve_on(listener, options).await
-}
-
-pub async fn serve_on(listener: TcpListener, options: ServeOptions) -> Result<()> {
-    let address = listener.local_addr()?;
-    let jobs_dir = options
-        .job_dir
-        .clone()
-        .unwrap_or_else(|| jobs::default_dir(address.port()));
-    let state = AppState::open(&options.pack, &jobs_dir, options.limits)?
-        .with_hook_hosts(options.hook_hosts.clone())
-        .with_public_url(options.public_url.clone());
-    tokio::spawn(jobs::sweep_forever(state.clone()));
-    let app = build_router(
-        state.clone(),
-        options.demo.as_deref(),
-        options.basemap.as_deref(),
-    );
-    println!("Serving {} at http://{address}", options.pack.display());
-    run(
-        listener,
-        app,
-        state,
-        shutdown_signal(),
-        options.shutdown_timeout,
-    )
-    .await
-}
-
-async fn run(
-    listener: TcpListener,
-    app: Router,
-    state: AppState,
-    stop: impl Future<Output = ()>,
-    budget: Duration,
-) -> Result<()> {
-    let stopping = state.stopping().clone();
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(stopping.clone().cancelled_owned())
-        .into_future();
-    tokio::pin!(server);
-    tokio::select! {
-        served = &mut server => return served.map_err(Error::from),
-        () = stop => {}
-    }
-    eprintln!("Shutting down, for at most {} s", budget.as_secs());
-    state.jobs().cancel_running();
-    stopping.cancel();
-    let stopped = tokio::time::timeout(budget, async {
-        let served = (&mut server).await;
-        state.jobs().stopped().await;
-        served
-    })
-    .await;
-    match stopped {
-        Ok(served) => served.map_err(Error::from)?,
-        Err(_) => eprintln!("Shutdown timeout reached; dropping what is still open"),
-    }
-    eprintln!("Stopped");
-    Ok(())
-}
-
-pub(crate) fn build_router(state: AppState, demo: Option<&Path>, basemap: Option<&Path>) -> Router {
+pub(crate) fn native_router(state: &AppState) -> Router<AppState> {
     let max_body = state.limits().max_batch_body_bytes();
-    let mut app: Router<AppState> = Router::new()
+    Router::new()
         .route("/places", batchable(places, places_batch, max_body))
         .route("/autocomplete", get_only(autocomplete))
         .route("/geocode", batchable(geocode, geocode_batch, max_body))
@@ -438,34 +345,6 @@ pub(crate) fn build_router(state: AppState, demo: Option<&Path>, basemap: Option
         .route("/healthz", get_only(health::healthz))
         .route("/readyz", get_only(health::readyz))
         .route("/version", get_only(version::version))
-        .merge(compat::router());
-
-    match basemap {
-        Some(basemap) if basemap.exists() => {
-            app = app.route_service("/basemap.pmtiles", ServeFile::new(basemap));
-            println!("Serving basemap {}", basemap.display());
-        }
-        Some(basemap) => eprintln!(
-            "basemap {} not found; serving demo without a basemap",
-            basemap.display()
-        ),
-        None => {}
-    }
-
-    let error_log = state.error_log.clone();
-    let app = app.method_not_allowed_fallback(method::method_not_allowed);
-    let app = match demo {
-        Some(demo) => app.fallback_service(
-            ServeDir::new(demo).not_found_service(method::not_found.into_service()),
-        ),
-        None => app.fallback(method::not_found),
-    };
-    app.layer(middleware::from_fn_with_state(
-        error_log,
-        request_id::propagate,
-    ))
-    .layer(CompressionLayer::new())
-    .with_state(state)
 }
 
 fn get_only<H, T>(handler: H) -> MethodRouter<AppState>
@@ -714,7 +593,7 @@ pub(crate) enum PlacesRequest {
     Text(TextSearchOptions),
     Ids {
         catalogue: Arc<Catalogue>,
-        ids: Vec<String>,
+        ids: Vec<RecordId<'static>>,
     },
 }
 
@@ -823,10 +702,10 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
     let records = state.pack.records();
     let mut hits = Vec::new();
     for id in &ids {
-        for record_id in catalogue.find_id(records, id)? {
+        for row in catalogue.find_id(records, id)? {
             hits.push(TextSearchHit::of_record(
-                record_id,
-                state.pack.record_summary(record_id)?,
+                row.index(),
+                state.pack.record_summary(row.index())?,
             ));
         }
     }
@@ -838,7 +717,7 @@ fn no_ids() -> Problem {
         .with_invalid_params(vec![InvalidParam::new("ids", "empty")])
 }
 
-fn place_ids(ids: &str, max: usize) -> Result<Vec<String>, Problem> {
+fn place_ids(ids: &str, max: usize) -> Result<Vec<RecordId<'static>>, Problem> {
     let ids = ids
         .split(',')
         .map(str::trim)
@@ -863,10 +742,7 @@ fn place_ids(ids: &str, max: usize) -> Result<Vec<String>, Problem> {
                 ))
                 .with_invalid_params(vec![InvalidParam::new("ids", "not a record id")])
             })?;
-            Ok(parsed.map(|(kind, number)| match kind {
-                ObjectType::Row => id.to_ascii_lowercase(),
-                _ => labels::osm_record_id(kind, number),
-            }))
+            Ok(parsed.map(RecordId::canonical))
         })
         .collect::<Result<Vec<_>, Problem>>()?;
     Ok(parsed.into_iter().flatten().collect())
@@ -996,10 +872,12 @@ pub(crate) const AUTOCOMPLETE: batch::Lookup<
 };
 
 fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteRequest, Problem> {
-    let query = match &params.q {
-        Param::Missing | Param::Empty => String::new(),
-        Param::Value(q) => bounds::validate_query_length(q)?,
-    };
+    let query = params
+        .q
+        .value()
+        .map(bounds::validate_query_length)
+        .transpose()?
+        .unwrap_or_default();
     bounds::validate_autocomplete_limit(params.limit)?;
     let languages = parse_lang(&params.lang)?;
     let layer = parse_layer(&params.layer)?;
@@ -1028,7 +906,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
     let focus = options.focus;
     let languages = named.languages;
     let asked = effective_autocomplete_limit(options.limit);
-    options.limit = asked.max(crate::search::DEFAULT_SEARCH_LIMIT);
+    options.limit = asked.max(DEFAULT_SEARCH_LIMIT);
     let caller = match (focus, layer) {
         (Some([lon, lat]), layer) if layer != Some(Layer::Poi) => caller_at(state, lon, lat)?,
         _ => crate::search::Caller::default(),
@@ -1249,10 +1127,7 @@ pub(crate) async fn of_categories(
 ) -> Result<Json<ForwardCollection>, Problem> {
     let Query(params) = params.map_err(malformed_parameters)?;
     bounds::validate_search_limit(params.limit)?;
-    let limit = match params.limit {
-        0 => DEFAULT_SEARCH_LIMIT,
-        limit => limit,
-    };
+    let limit = effective_limit(params.limit);
     let languages = parse_lang(&params.lang)?;
     let countries = parse_countries(&params.country)?;
     let focus = bounds::parse_focus(&params.focus)?;
@@ -1699,11 +1574,11 @@ fn geocode_request(_: &AppState, params: GeocodeParams) -> Result<GeocodeRequest
 }
 
 fn geocode_fields(params: &GeocodeParams) -> Result<AddressGeocodeOptions, Problem> {
-    let address = match &params.address {
-        Param::Missing | Param::Empty => None,
-        Param::Value(address) => bounds::validate_query(address).ok(),
-    }
-    .ok_or_else(|| Problem::invalid_query("give q, or address with its other fields"))?;
+    let address = params
+        .address
+        .value()
+        .and_then(|address| bounds::validate_query(address).ok())
+        .ok_or_else(|| Problem::invalid_query("give q, or address with its other fields"))?;
     let locality = context_field(&params.locality)?;
     let region = context_field(&params.region)?;
     let postcode = context_field(&params.postcode)?;
@@ -1721,10 +1596,7 @@ fn geocode_fields(params: &GeocodeParams) -> Result<AddressGeocodeOptions, Probl
 }
 
 fn context_field(field: &Param) -> Result<Option<String>, Problem> {
-    match field {
-        Param::Missing | Param::Empty => Ok(None),
-        Param::Value(value) => bounds::validate_query_length(value).map(Some),
-    }
+    field.value().map(bounds::validate_query_length).transpose()
 }
 
 fn geocode_place(request: &GeocodeRequest) -> [String; 3] {
@@ -1955,7 +1827,7 @@ fn reverse_answer(state: &AppState, request: ReverseRequest) -> Result<ReverseCo
 pub(crate) async fn reverse_addresses_where(
     state: &AppState,
     query: Result<Query<ReverseParams>, QueryRejection>,
-    accept: impl Fn(&AppState, crate::pack::RecordId) -> Result<bool> + Send + 'static,
+    accept: impl Fn(&AppState, crate::pack::RowIndex) -> Result<bool> + Send + 'static,
 ) -> Result<ReverseCollection, Problem> {
     let Query(query) = query.map_err(malformed_parameters)?;
     let request = reverse_request(state, query)?;
@@ -2013,12 +1885,20 @@ pub(crate) mod router_tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::pack::Writer;
+    use crate::error::Error;
+    use crate::geo::point_geometry;
+    use crate::http::request_id;
+    use crate::http::test_records::{address, house, place, poi};
+    use crate::http::test_reply::{Reply, get_ok, send};
+    use crate::pack::fixture::PackFixture;
     use crate::record::{
         AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
-        point_geometry,
     };
+    use crate::runtime::{build_router, run};
     use crate::test_support::TempDir;
+    use std::net::SocketAddr;
+    use tokio::net::TcpListener;
+    use tower_http::compression::CompressionLayer;
 
     pub(crate) static KING: LazyLock<TempDir> = LazyLock::new(|| shared("router-king", write_pack));
     static FEATURES: LazyLock<TempDir> =
@@ -2042,18 +1922,30 @@ pub(crate) mod router_tests {
         open(&FEATURES, jobs, Limits::DEFAULT)
     }
 
+    fn features_router(name: &str) -> (TempDir, Router) {
+        let jobs = TempDir::new(name);
+        let router = build_router(features_state(&jobs), None, None);
+        (jobs, router)
+    }
+
+    fn king_router(name: &str) -> (TempDir, Router) {
+        let jobs = TempDir::new(name);
+        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        (jobs, router)
+    }
+
     #[derive(Default)]
     struct Areas {
         country_codes:
-            std::collections::HashMap<crate::pack::RecordId, crate::parse::lattice::CountryCode>,
-        subdivision_codes: std::collections::HashMap<crate::pack::RecordId, String>,
+            std::collections::HashMap<crate::pack::RowIndex, crate::country::CountryCode>,
+        subdivision_codes: std::collections::HashMap<crate::pack::RowIndex, String>,
         language_names:
-            std::collections::HashMap<crate::pack::RecordId, crate::pack::LanguageNames>,
-        context_names: std::collections::HashMap<crate::pack::RecordId, Vec<String>>,
+            std::collections::HashMap<crate::pack::RowIndex, crate::pack::LanguageNames>,
+        context_names: std::collections::HashMap<crate::pack::RowIndex, Vec<String>>,
     }
 
     impl Areas {
-        fn replace_writer_maps(&self, writer: &mut Writer) {
+        fn replace_writer_maps(&self, writer: &mut PackFixture) {
             writer.set_country_codes(self.country_codes.clone());
             writer.set_subdivision_codes(self.subdivision_codes.clone());
             writer.set_language_names(self.language_names.clone());
@@ -2062,7 +1954,7 @@ pub(crate) mod router_tests {
     }
 
     fn write_features_pack(dir: &Path) {
-        let mut writer = Writer::create(dir).expect("writer");
+        let mut writer = PackFixture::create(dir).expect("writer");
         let mut areas = Areas::default();
         write_poi_cafes(&mut writer);
         let town = write_shaped(&mut writer);
@@ -2077,12 +1969,7 @@ pub(crate) mod router_tests {
         write_reverse_streets(&mut writer);
         writer.set_extents(vec![(
             town,
-            crate::record::Extent::from_sides([
-                -796_000_000,
-                454_000_000,
-                -794_000_000,
-                456_000_000,
-            ]),
+            crate::geo::Extent::from_sides([-796_000_000, 454_000_000, -794_000_000, 456_000_000]),
         )]);
         writer.set_timezones(
             vec![
@@ -2097,29 +1984,22 @@ pub(crate) mod router_tests {
 
     fn write_pack(dir: &Path) {
         let _ = std::fs::remove_dir_all(dir);
-        let mut writer = Writer::create(dir).expect("writer");
+        let mut writer = PackFixture::create(dir).expect("writer");
         for (object_id, number, street, postcode, lon) in [
             (1, "10", "King Street", Some("M5V 1A1"), -79.0),
             (2, "20", "Queen Street", None, -79.1),
         ] {
             writer
-                .write(
+                .add(
                     &AddressRecord {
                         building: None,
                         access: Vec::new(),
                         disputed: false,
                         street_postcodes: Vec::new(),
                         address: AddressComponents {
-                            block_number_len: None,
-                            areas: Vec::new(),
-                            number: number.to_string(),
-                            street: Some(street.to_string()),
-                            place: None,
-                            unit: None,
                             locality: Some("Toronto".to_string()),
-                            region: None,
                             postcode: postcode.map(str::to_string),
-                            country: None,
+                            ..address(number, street)
                         },
                         geometry: point_geometry(lon, 43.0),
                         location_precision: LocationPrecision::Point,
@@ -2163,48 +2043,7 @@ pub(crate) mod router_tests {
             .unwrap()
     }
 
-    struct Reply {
-        status: StatusCode,
-        headers: axum::http::HeaderMap,
-        body: Vec<u8>,
-    }
-
-    impl Reply {
-        fn content_type(&self) -> &str {
-            self.headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .unwrap_or_default()
-        }
-
-        fn json(&self) -> serde_json::Value {
-            serde_json::from_slice(&self.body).expect("response body is JSON")
-        }
-
-        fn request_id(&self) -> Option<String> {
-            self.headers
-                .get("x-request-id")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string)
-        }
-    }
-
-    async fn send(router: Router, request: Request<Body>) -> Reply {
-        let response = router.oneshot(request).await.expect("router response");
-        let status = response.status();
-        let headers = response.headers().clone();
-        let body = to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("read body")
-            .to_vec();
-        Reply {
-            status,
-            headers,
-            body,
-        }
-    }
-
-    fn write_named_pois(writer: &mut Writer) {
+    fn write_named_pois(writer: &mut PackFixture) {
         use crate::record::{PoiRecord, Prominence};
         for (id, name, alias, category, street, town, lon, importance) in [
             (
@@ -2249,38 +2088,21 @@ pub(crate) mod router_tests {
             ),
         ] {
             writer
-                .write(
+                .add(
                     &PoiRecord {
-                        name: name.to_string(),
-                        category: category.to_string(),
                         alt_names: (!alias.is_empty())
                             .then(|| alias.to_string())
                             .into_iter()
                             .collect(),
                         address: Some(AddressComponents {
-                            number: "10".to_string(),
-                            street: Some(street.to_string()),
                             locality: Some(town.to_string()),
-                            block_number_len: None,
-                            areas: Vec::new(),
-                            place: None,
-                            unit: None,
-                            region: None,
-                            postcode: None,
-                            country: None,
+                            ..address("10", street)
                         }),
-                        geometry: point_geometry(lon, 55.0),
-                        location_precision: LocationPrecision::Point,
-                        source: SourceProvenance::osm(ObjectType::Node, id),
                         prominence: Prominence {
                             importance,
                             ..Default::default()
                         },
-                        wikidata: None,
-                        brand: None,
-                        details: None,
-                        gers_aliases: Vec::new(),
-                        aliases: Vec::new(),
+                        ..poi(id, name, category, [lon, 55.0])
                     }
                     .into(),
                     None,
@@ -2291,8 +2113,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn named_pois_keep_their_rank_in_mixed_search() {
-        let dir = TempDir::new("named-poi-order");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("named-poi-order");
         for route in ["autocomplete", "places"] {
             for (query, id) in [
                 ("Harbor Tower", "osm:node:701"),
@@ -2309,15 +2130,9 @@ pub(crate) mod router_tests {
                     ("limit", "5"),
                 ])
                 .expect("query");
-                let reply = send(
-                    router.clone(),
-                    request("GET", &format!("/{route}?{params}")),
-                )
-                .await;
-                assert_eq!(reply.status, StatusCode::OK, "{route}: {query}");
+                let answer = get_ok(&router, &format!("/{route}?{params}")).await;
                 assert_eq!(
-                    reply.json()["features"][0]["properties"]["id"],
-                    id,
+                    answer["features"][0]["properties"]["id"], id,
                     "{route}: {query}",
                 );
             }
@@ -2337,13 +2152,11 @@ pub(crate) mod router_tests {
             Some(&no_basemap),
         );
         assert_eq!(
-            send(router.clone(), request("GET", "/healthz"))
-                .await
-                .status,
+            send(&router, request("GET", "/healthz")).await.status,
             StatusCode::OK
         );
         assert_eq!(
-            send(router, request("GET", "/readyz")).await.status,
+            send(&router, request("GET", "/readyz")).await.status,
             StatusCode::OK
         );
 
@@ -2351,7 +2164,7 @@ pub(crate) mod router_tests {
         not_ready.ready.store(false, Ordering::Release);
         let not_ready = build_router(not_ready, Some(&demo), Some(&no_basemap));
         assert_eq!(
-            send(not_ready, request("GET", "/readyz")).await.status,
+            send(&not_ready, request("GET", "/readyz")).await.status,
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
@@ -2363,7 +2176,7 @@ pub(crate) mod router_tests {
         let manifest = reader.manifest();
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
 
-        let reply = send(router.clone(), request("GET", "/version")).await;
+        let reply = send(&router, request("GET", "/version")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.content_type(), "application/json");
         assert_eq!(
@@ -2385,37 +2198,26 @@ pub(crate) mod router_tests {
         }
 
         assert_eq!(
-            send(router, request("HEAD", "/version")).await.status,
+            send(&router, request("HEAD", "/version")).await.status,
             StatusCode::METHOD_NOT_ALLOWED
         );
     }
 
     #[tokio::test]
     async fn reverse_looks_as_far_as_its_radius() {
-        let jobs = TempDir::new("reverse-radius");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("reverse-radius");
         let at = "/reverse?lon=-79.0&lat=43.0006";
-        let reply = send(router.clone(), request("GET", at)).await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(
-            reply.json()["features"],
-            serde_json::json!([]),
-            "{}",
-            reply.json()
-        );
+        let answer = get_ok(&router, at).await;
+        assert_eq!(answer["features"], serde_json::json!([]), "{}", answer);
 
-        let reply = send(router.clone(), request("GET", &format!("{at}&radius=100"))).await;
+        let reply = send(&router, request("GET", &format!("{at}&radius=100"))).await;
         let house = &reply.json()["features"][0]["properties"];
         assert_eq!(house["name"], "10 King Street", "{}", reply.json());
         let distance = house["distance_m"].as_f64().expect("distance");
         assert!((66.0..68.0).contains(&distance), "{distance}");
 
         for radius in ["0", "-5", "1001", "NaN"] {
-            let reply = send(
-                router.clone(),
-                request("GET", &format!("{at}&radius={radius}")),
-            )
-            .await;
+            let reply = send(&router, request("GET", &format!("{at}&radius={radius}"))).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST, "radius {radius}");
             assert_eq!(reply.json()["invalid_params"][0]["name"], "radius");
         }
@@ -2441,15 +2243,15 @@ pub(crate) mod router_tests {
             header::RANGE,
             header::HeaderValue::from_static("bytes=0-511999"),
         );
-        let reply = send(router.clone(), req).await;
+        let reply = send(&router, req).await;
         assert_eq!(reply.status, StatusCode::PARTIAL_CONTENT);
         assert_eq!(reply.body.len(), 512_000);
 
-        let reply = send(router.clone(), request("GET", "/basemap.pmtiles")).await;
+        let reply = send(&router, request("GET", "/basemap.pmtiles")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.body.len(), 600_000);
 
-        let reply = send(router, request("HEAD", "/basemap.pmtiles")).await;
+        let reply = send(&router, request("HEAD", "/basemap.pmtiles")).await;
         assert_eq!(reply.status, StatusCode::OK);
     }
 
@@ -2492,11 +2294,11 @@ pub(crate) mod router_tests {
         tagged
             .headers_mut()
             .insert("cf-ray", header::HeaderValue::from_static("ray-500"));
-        let reply = send(failing_router(&log), tagged).await;
+        let reply = send(&failing_router(&log), tagged).await;
 
         assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(reply.content_type(), "application/problem+json");
-        assert_eq!(reply.request_id().as_deref(), Some("ray-500"));
+        assert_eq!(reply.header("x-request-id"), Some("ray-500"));
         let body = reply.json();
         assert_eq!(body["error_code"], "internal_error");
         assert_eq!(body["request_id"], "ray-500");
@@ -2521,7 +2323,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn panic_in_blocking_work_is_logged_with_its_message() {
         let log = ErrorLog::capture();
-        let reply = send(failing_router(&log), request("GET", "/panic")).await;
+        let reply = send(&failing_router(&log), request("GET", "/panic")).await;
 
         assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(!reply.json().to_string().contains("out of range"));
@@ -2533,7 +2335,7 @@ pub(crate) mod router_tests {
         );
         assert_eq!(
             lines[0]["request_id"].as_str(),
-            reply.request_id().as_deref()
+            reply.header("x-request-id")
         );
     }
 
@@ -2606,15 +2408,15 @@ pub(crate) mod router_tests {
             ),
             ("GET", "/geocode?q=King%20Street", StatusCode::OK, ""),
         ] {
-            let reply = send(router.clone(), request(method, uri)).await;
+            let reply = send(&router, request(method, uri)).await;
             assert_eq!(reply.status, status, "{method} {uri}");
-            assert!(reply.request_id().is_some(), "{method} {uri}");
+            assert!(reply.header("x-request-id").is_some(), "{method} {uri}");
             if status != StatusCode::OK {
                 assert_eq!(reply.content_type(), "application/problem+json");
                 assert_eq!(reply.json()["error_code"], error_code, "{method} {uri}");
                 assert_eq!(
                     reply.json()["request_id"].as_str(),
-                    reply.request_id().as_deref()
+                    reply.header("x-request-id")
                 );
             }
         }
@@ -2622,28 +2424,77 @@ pub(crate) mod router_tests {
     }
 
     fn batch_request(method: &str, uri: &str, body: impl Into<String>) -> Request<Body> {
+        typed_request(method, uri, "application/json", body)
+    }
+
+    fn upload(uri: &str, content_type: &str, body: &str) -> Request<Body> {
+        typed_request("POST", uri, content_type, body)
+    }
+
+    fn typed_request(
+        method: &str,
+        uri: &str,
+        content_type: &str,
+        body: impl Into<String>,
+    ) -> Request<Body> {
         Request::builder()
             .method(method)
             .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_TYPE, content_type)
             .body(Body::from(body.into()))
             .unwrap()
     }
 
-    fn header_value<'a>(reply: &'a Reply, name: &str) -> Option<&'a str> {
-        reply
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
+    fn feature_ids(answer: &serde_json::Value) -> Vec<String> {
+        answer["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .map(|feature| {
+                feature["properties"]["id"]
+                    .as_str()
+                    .expect("id")
+                    .to_string()
+            })
+            .collect()
     }
 
-    fn upload(uri: &str, content_type: &str, body: &str) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header(header::CONTENT_TYPE, content_type)
-            .body(Body::from(body.to_string()))
+    fn result_statuses(body: &serde_json::Value) -> Vec<u64> {
+        body["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|result| result["status"].as_u64().expect("status"))
+            .collect()
+    }
+
+    async fn batch_results(
+        router: &Router,
+        method: &str,
+        route: &str,
+        body: &str,
+    ) -> serde_json::Value {
+        let reply = send(router, batch_request(method, route, body)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
+        reply.json()["results"].clone()
+    }
+
+    async fn job_lines(router: &Router, uri: &str, rows: &str) -> Vec<serde_json::Value> {
+        let reply = send(router, upload(uri, "application/jsonl", rows)).await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        let mut lines = std::str::from_utf8(&reply.body)
             .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        lines.sort_by_key(|line| line["row"].as_u64());
+        lines
+    }
+
+    async fn job_csv(router: &Router, uri: &str, rows: &str) -> Vec<BTreeMap<String, String>> {
+        let reply = send(router, upload(uri, "text/csv", rows)).await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        csv_rows(&reply.body)
     }
 
     fn csv_rows(body: &[u8]) -> Vec<BTreeMap<String, String>> {
@@ -2662,22 +2513,11 @@ pub(crate) mod router_tests {
             .collect()
     }
 
-    fn write_poi_cafes(writer: &mut Writer) {
+    fn write_poi_cafes(writer: &mut PackFixture) {
         use crate::record::{Contact, PoiDetails, PoiRecord};
         let cafe = |id: i64, name: &str, lon: f64, details| PoiRecord {
-            alt_names: Vec::new(),
-            name: name.to_string(),
-            category: "amenity:cafe".to_string(),
-            address: None,
-            geometry: point_geometry(lon, 44.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
             details,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            ..poi(id, name, "amenity:cafe", [lon, 44.0])
         };
         let stated = PoiDetails::stated(
             Contact::stated(
@@ -2691,14 +2531,13 @@ pub(crate) mod router_tests {
             cafe(101, "Saffron Cafe", -79.0, stated),
             cafe(102, "Bramble Cafe", -79.1, None),
         ] {
-            writer.write(&record.into(), None).expect("write poi");
+            writer.add(&record.into(), None).expect("write poi");
         }
     }
 
     #[tokio::test]
     async fn a_poi_carries_its_contact_and_hours_on_every_route() {
-        let dir = TempDir::new("poi-details");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("poi-details");
         let contact = serde_json::json!({
             "phone": "+1 (416) 555-0111",
             "website": "HTTP://Harbour.example/Cafe",
@@ -2729,9 +2568,8 @@ pub(crate) mod router_tests {
             ("/autocomplete?q=Bramble", &bare),
             ("/reverse?lon=-79.1&lat=44.0&layer=poi", &bare),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&details(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&details(&answer), expected, "{uri}");
         }
 
         for (route, body) in [
@@ -2747,9 +2585,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in [&stating, &stating, &bare].into_iter().enumerate() {
                     assert_eq!(
                         &details(&results[item]["response"]),
@@ -2762,52 +2598,23 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.0, \"lat\": 44.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.1, \"lat\": 44.0, \"layer\": \"poi\"}\n";
-        let reply = send(
-            router.clone(),
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(details(&lines[0]["response"]), stating);
         assert_eq!(details(&lines[1]["response"]), bare);
     }
 
-    fn write_shaped(writer: &mut Writer) -> crate::pack::RecordId {
-        use crate::record::{PlaceLayer, PlaceRecord, PoiDetails, PoiRecord, StreetRecord};
+    fn write_shaped(writer: &mut PackFixture) -> crate::pack::RowIndex {
+        use crate::record::{PlaceLayer, PoiDetails, PoiRecord, StreetRecord};
         let poi = |id: i64, object_type, name: &str, lon: f64, details| PoiRecord {
-            alt_names: Vec::new(),
-            name: name.to_string(),
-            category: "amenity:cafe".to_string(),
-            address: None,
-            geometry: point_geometry(lon, 45.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(object_type, id),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
             details,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
+            source: SourceProvenance::osm(object_type, id),
+            ..poi(id, name, "amenity:cafe", [lon, 45.0])
         };
         let records: [crate::record::Record; 5] = [
             crate::record::Record::Place(
                 PlaceLayer::Locality,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: "Seaview".to_string(),
-                    place_type: "town".to_string(),
-                    geometry: point_geometry(-79.5, 45.5),
-                    source: SourceProvenance::osm(ObjectType::Relation, 207),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
+                place(207, "Seaview", "town", [-79.5, 45.5]),
             ),
             StreetRecord {
                 other_ways: Default::default(),
@@ -2832,7 +2639,7 @@ pub(crate) mod router_tests {
                 "Foundry Hall",
                 -79.0,
                 PoiDetails {
-                    extent: Some(crate::record::Extent::from_sides([
+                    extent: Some(crate::geo::Extent::from_sides([
                         -790_002_000,
                         449_999_000,
                         -789_998_500,
@@ -2844,45 +2651,32 @@ pub(crate) mod router_tests {
             )
             .into(),
             poi(202, ObjectType::Node, "Copper Cafe", -79.1, None).into(),
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: "10".to_string(),
-                    street: Some("Wharf Street".to_string()),
-                    place: None,
-                    unit: None,
+            house(
+                201,
+                [-79.3, 45.3],
+                AddressComponents {
                     locality: Some("Millbrook".to_string()),
-                    region: None,
                     postcode: Some("M5V 1A1".to_string()),
-                    country: None,
+                    ..address("10", "Wharf Street")
                 },
-                geometry: point_geometry(-79.3, 45.3),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, 201),
-            }
+            )
             .into(),
         ];
         let ids = records
             .iter()
-            .map(|record| writer.write(record, None).expect("write"))
+            .map(|record| writer.add(record, None).expect("write"))
             .collect::<Vec<_>>();
         ids[0]
     }
 
     #[tokio::test]
     async fn autocomplete_names_the_best_known_namesakes_each_by_where_it_lies() {
-        use crate::context::{AdminContextTuple, RecordContext};
-        use crate::parse::lattice::CountryCode;
+        use crate::country::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
 
         let dir = TempDir::new("autocomplete-namesakes");
         let pack = dir.join("pack");
-        let mut writer = Writer::create(&pack).expect("writer");
+        let mut writer = PackFixture::create(&pack).expect("writer");
         let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance, wikidata| {
             Record::Place(
                 layer,
@@ -2901,17 +2695,11 @@ pub(crate) mod router_tests {
                 },
             )
         };
-        let within = |tiers: &[(PlaceLayer, u64)]| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                ..RecordContext::default()
-            })
-        };
         let mut codes = std::collections::HashMap::new();
         let mut subdivisions = std::collections::HashMap::new();
-        let mut country = |writer: &mut Writer, name, id, code: &str, at| {
+        let mut country = |writer: &mut PackFixture, name, id, code: &str, at| {
             let record = writer
-                .write(&place(PlaceLayer::Country, name, id, at, 0, None), None)
+                .add(&place(PlaceLayer::Country, name, id, at, 0, None), None)
                 .expect("country");
             codes.insert(record, CountryCode::parse(code).expect("code"));
             record
@@ -2919,9 +2707,9 @@ pub(crate) mod router_tests {
         let us = country(&mut writer, "United States", 1, "US", [-98.0, 39.0]);
         let ca = country(&mut writer, "Canada", 2, "CA", [-100.0, 56.0]);
         let gb = country(&mut writer, "United Kingdom", 3, "GB", [-2.0, 54.0]);
-        let mut region = |writer: &mut Writer, name, id, code: &str, nation, at| {
+        let mut region = |writer: &mut PackFixture, name, id, code: &str, nation, at| {
             let record = writer
-                .write(
+                .add(
                     &place(PlaceLayer::Region, name, id, at, 0, None),
                     within(&[(PlaceLayer::Country, nation)]),
                 )
@@ -2967,7 +2755,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             writer
-                .write(
+                .add(
                     &place(PlaceLayer::Locality, name, id, at, importance, wikidata),
                     within(&[(PlaceLayer::Country, nation), (PlaceLayer::Region, state)]),
                 )
@@ -2978,7 +2766,7 @@ pub(crate) mod router_tests {
         writer.finish().expect("finish");
         let router = build_router(state_for(&pack, true), None, None);
 
-        let found = send(router, request("GET", "/autocomplete?q=London"))
+        let found = send(&router, request("GET", "/autocomplete?q=London"))
             .await
             .json();
         let labels = found["features"]
@@ -3001,13 +2789,12 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn autocomplete_writes_a_state_as_a_code_a_name_or_not_at_all() {
-        use crate::context::{AdminContextTuple, RecordContext};
-        use crate::parse::lattice::CountryCode;
+        use crate::country::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
 
         let dir = TempDir::new("autocomplete-state-forms");
         let pack = dir.join("pack");
-        let mut writer = Writer::create(&pack).expect("writer");
+        let mut writer = PackFixture::create(&pack).expect("writer");
         let place = |layer, name: &str, id, [lon, lat]: [f64; 2]| {
             Record::Place(
                 layer,
@@ -3026,12 +2813,6 @@ pub(crate) mod router_tests {
                 },
             )
         };
-        let within = |tiers: &[(PlaceLayer, u64)]| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                ..RecordContext::default()
-            })
-        };
         let mut codes = std::collections::HashMap::new();
         let mut subdivisions = std::collections::HashMap::new();
         for (country, nation, state, code, lon) in [
@@ -3041,18 +2822,18 @@ pub(crate) mod router_tests {
         ] {
             let id = (lon as i64 + 1000) * 10;
             let nation_record = writer
-                .write(&place(PlaceLayer::Country, country, id, [lon, 40.0]), None)
+                .add(&place(PlaceLayer::Country, country, id, [lon, 40.0]), None)
                 .expect("country");
             codes.insert(nation_record, CountryCode::parse(nation).expect("code"));
             let region = writer
-                .write(
+                .add(
                     &place(PlaceLayer::Region, state, id + 1, [lon, 41.0]),
                     within(&[(PlaceLayer::Country, nation_record)]),
                 )
                 .expect("region");
             subdivisions.insert(region, code.to_string());
             writer
-                .write(
+                .add(
                     &place(PlaceLayer::Locality, "Rivertown", id + 2, [lon, 42.0]),
                     within(&[
                         (PlaceLayer::Country, nation_record),
@@ -3066,7 +2847,7 @@ pub(crate) mod router_tests {
         writer.finish().expect("finish");
         let router = build_router(state_for(&pack, true), None, None);
 
-        let found = send(router, request("GET", "/autocomplete?q=Rivertown"))
+        let found = send(&router, request("GET", "/autocomplete?q=Rivertown"))
             .await
             .json();
         let mut labels = found["features"]
@@ -3088,8 +2869,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_result_larger_than_a_point_carries_its_bbox_on_every_route() {
-        let dir = TempDir::new("bbox");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("bbox");
         let boxed = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (properties["id"].clone(), properties.get("bbox").cloned())
@@ -3128,9 +2908,8 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.1&lat=45.0&layer=poi", &cafe),
             ("/reverse?lon=-79.3&lat=45.3", &house),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&boxed(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&boxed(&answer), expected, "{uri}");
         }
 
         for (route, body, expected) in [
@@ -3152,9 +2931,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &boxed(&results[item]["response"]),
@@ -3166,24 +2943,13 @@ pub(crate) mod router_tests {
         }
 
         let rows = "{\"lon\": -79.2, \"lat\": 45.1}\n{\"lon\": -79.3, \"lat\": 45.3}\n";
-        let reply = send(
-            router.clone(),
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(boxed(&lines[0]["response"]), street);
         assert_eq!(boxed(&lines[1]["response"]), house);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload(
                 "/jobs?endpoint=geocode",
                 "text/csv",
@@ -3201,97 +2967,48 @@ pub(crate) mod router_tests {
         assert_eq!(rows[1]["geocode_bbox"], "");
     }
 
-    fn write_zoned(writer: &mut Writer) -> Vec<(crate::pack::RecordId, u16)> {
-        use crate::context::{AdminContextTuple, RecordContext};
-        use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Record};
+    fn write_zoned(writer: &mut PackFixture) -> Vec<(crate::pack::RowIndex, u16)> {
+        use crate::record::context::{AdminContextTuple, RecordContext};
+        use crate::record::{PlaceLayer, Record};
         let area = |layer, name: &str, id: i64, lon: f64| {
-            Record::Place(
-                layer,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    place_type: "admin_level:8".to_string(),
-                    geometry: point_geometry(lon, 47.5),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
-            )
+            Record::Place(layer, place(id, name, "admin_level:8", [lon, 47.5]))
         };
         let house = |id: i64, street: &str, lon: f64| -> Record {
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: "10".to_string(),
-                    street: Some(street.to_string()),
-                    place: None,
-                    unit: None,
-                    locality: None,
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
-                geometry: point_geometry(lon, 47.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            }
-            .into()
+            house(id, [lon, 47.0], address("10", street)).into()
         };
         let region = writer
-            .write(&area(PlaceLayer::Region, "Lakeland", 308, -79.6), None)
+            .add(&area(PlaceLayer::Region, "Lakeland", 308, -79.6), None)
             .expect("region");
         let town = writer
-            .write(&area(PlaceLayer::Locality, "Portside", 307, -79.5), None)
+            .add(&area(PlaceLayer::Locality, "Portside", 307, -79.5), None)
             .expect("town");
         writer
-            .write(&area(PlaceLayer::Locality, "Borderton", 309, -79.4), None)
+            .add(&area(PlaceLayer::Locality, "Borderton", 309, -79.4), None)
             .expect("an area in two zones");
         writer
-            .write(
+            .add(
                 &house(301, "Maple Street", -79.0),
                 Some(RecordContext {
                     admin_context: AdminContextTuple::from_tiers([
                         (PlaceLayer::Region, region),
                         (PlaceLayer::Locality, town),
                     ]),
-                    flags: 0,
-                    zone: None,
-                    enclosing: Vec::new(),
+                    ..Default::default()
                 }),
             )
             .expect("a house in the town");
         writer
-            .write(
+            .add(
                 &house(302, "Cedar Street", -79.1),
                 Some(RecordContext {
                     zone: Some(2),
-                    ..RecordContext::default()
+                    ..Default::default()
                 }),
             )
             .expect("a house zoned by its point");
         writer
-            .write(
-                &PoiRecord {
-                    alt_names: Vec::new(),
-                    name: "Thistle Cafe".to_string(),
-                    category: "amenity:cafe".to_string(),
-                    address: None,
-                    geometry: point_geometry(-79.2, 47.0),
-                    location_precision: LocationPrecision::Point,
-                    source: SourceProvenance::osm(ObjectType::Node, 303),
-                    prominence: Default::default(),
-                    wikidata: None,
-                    brand: None,
-                    details: None,
-                    gers_aliases: Vec::new(),
-                    aliases: Vec::new(),
-                }
-                .into(),
+            .add(
+                &poi(303, "Thistle Cafe", "amenity:cafe", [-79.2, 47.0]).into(),
                 None,
             )
             .expect("a cafe in no zone");
@@ -3300,8 +3017,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_result_carries_its_timezone_on_every_route() {
-        let dir = TempDir::new("timezone");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("timezone");
         let osm = serde_json::json!({
             "text": "© OpenStreetMap contributors",
             "licence": "ODbL 1.0",
@@ -3352,9 +3068,8 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.1&lat=47.0", &queen),
             ("/reverse?lon=-79.2&lat=47.0&layer=poi", &cafe),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&zoned(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&zoned(&answer), expected, "{uri}");
         }
 
         for (route, body, expected) in [
@@ -3376,9 +3091,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &zoned(&results[item]["response"]),
@@ -3391,60 +3104,41 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.1, \"lat\": 47.0}\n\
                     {\"lon\": -79.2, \"lat\": 47.0, \"layer\": \"poi\"}\n";
-        let reply = send(
-            router.clone(),
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(zoned(&lines[0]["response"]), queen);
         assert_eq!(zoned(&lines[1]["response"]), cafe);
 
-        let reply = send(
-            router.clone(),
-            upload(
-                "/jobs?endpoint=geocode",
-                "text/csv",
-                "address\n10 Maple Street\nBorderton\n",
-            ),
+        let rows = job_csv(
+            &router,
+            "/jobs?endpoint=geocode",
+            "address\n10 Maple Street\nBorderton\n",
         )
         .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["geocode_timezone"], "America/Toronto");
         assert_eq!(rows[1]["geocode_timezone"], "");
 
-        let jobs = TempDir::new("no-timezone");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("no-timezone");
         for uri in [
             "/geocode?q=10%20King%20Street%2C%20Toronto",
             "/reverse?lon=-79.0&lat=43.0",
             "/autocomplete?q=10%20King%20St",
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
+            let reply = send(&router, request("GET", uri)).await;
             assert_eq!(zoned(&reply.json()), without("osm:node:1"), "{uri}");
         }
     }
 
     #[tokio::test]
     async fn a_vendor_writes_the_zone_and_its_offset_now() {
-        let dir = TempDir::new("timezone-vendors");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("timezone-vendors");
         let now = |zone: &str| crate::compat::time_zone::Offset::now(zone).expect("a zone");
         let here = |uri: &'static str| {
             let router = router.clone();
             async move {
-                let reply = send(router, request("GET", uri)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{uri}");
-                let body = reply.json();
+                let answer = get_ok(&router, uri).await;
+                let body = answer;
                 body["items"][0]["timeZone"].clone()
             }
         };
@@ -3473,7 +3167,7 @@ pub(crate) mod router_tests {
             )
             .body(Body::from(r#"{"textQuery": "10 Maple Street"}"#))
             .unwrap();
-        let reply = send(router.clone(), google).await;
+        let reply = send(&router, google).await;
         assert_eq!(reply.status, StatusCode::OK);
         let place = reply.json()["places"][0].clone();
         assert_eq!(
@@ -3485,8 +3179,9 @@ pub(crate) mod router_tests {
         );
     }
 
-    fn write_entered(writer: &mut Writer) {
-        use crate::record::{Entrance, PoiDetails, PoiRecord, Record};
+    fn write_entered(writer: &mut PackFixture) {
+        use crate::geo::Entrance;
+        use crate::record::{PoiDetails, PoiRecord, Record};
         let entrance = |lon: i32, lat: i32, kind: &str| Entrance {
             at_e7: [lon, lat],
             kind: kind.to_string(),
@@ -3497,18 +3192,7 @@ pub(crate) mod router_tests {
                 access,
                 disputed: false,
                 street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: "10".to_string(),
-                    street: Some(street.to_string()),
-                    place: None,
-                    unit: None,
-                    locality: None,
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
+                address: address("10", street),
                 geometry: point_geometry(lon, 49.0),
                 location_precision: LocationPrecision::Centroid,
                 source: SourceProvenance::osm(ObjectType::Way, id),
@@ -3517,19 +3201,9 @@ pub(crate) mod router_tests {
         };
         let poi = |id: i64, name: &str, lon: f64, details| -> Record {
             PoiRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                category: "amenity:cafe".to_string(),
-                address: None,
-                geometry: point_geometry(lon, 49.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Way, id),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
                 details,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                source: SourceProvenance::osm(ObjectType::Way, id),
+                ..poi(id, name, "amenity:cafe", [lon, 49.0])
             }
             .into()
         };
@@ -3556,14 +3230,13 @@ pub(crate) mod router_tests {
             ),
             poi(404, "Pebble Cafe", -79.3, None),
         ] {
-            writer.write(&record, None).expect("write");
+            writer.add(&record, None).expect("write");
         }
     }
 
     #[tokio::test]
     async fn a_result_carries_its_access_points_on_every_route() {
-        let dir = TempDir::new("access");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("access");
         let entered = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (properties["id"].clone(), properties.get("access").cloned())
@@ -3597,9 +3270,8 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.2&lat=49.0&layer=poi", &hall),
             ("/reverse?lon=-79.3&lat=49.0&layer=poi", &cafe),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&entered(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&entered(&answer), expected, "{uri}");
         }
 
         for (route, body, expected) in [
@@ -3621,9 +3293,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &entered(&results[item]["response"]),
@@ -3636,33 +3306,17 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.2, \"lat\": 49.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.1, \"lat\": 49.0}\n";
-        let reply = send(
-            router.clone(),
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(entered(&lines[0]["response"]), hall);
         assert_eq!(entered(&lines[1]["response"]), queen);
 
-        let reply = send(
-            router.clone(),
-            upload(
-                "/jobs?endpoint=geocode",
-                "text/csv",
-                "address\n10 Birch Street\n10 Elm Street\n",
-            ),
+        let rows = job_csv(
+            &router,
+            "/jobs?endpoint=geocode",
+            "address\n10 Birch Street\n10 Elm Street\n",
         )
         .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[0]["geocode_access"],
@@ -3673,30 +3327,18 @@ pub(crate) mod router_tests {
 
     pub(crate) fn write_stated_names_pack(dir: &Path) {
         let _ = std::fs::remove_dir_all(dir);
-        let mut writer = Writer::create(dir).expect("writer");
+        let mut writer = PackFixture::create(dir).expect("writer");
         let mut areas = Areas::default();
         write_stated_names(&mut writer, &mut areas);
         writer.finish().expect("finish");
     }
 
-    fn write_stated_names(writer: &mut Writer, areas: &mut Areas) {
-        use crate::context::{AdminContextTuple, RecordContext};
-        use crate::parse::lattice::CountryCode;
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+    fn write_stated_names(writer: &mut PackFixture, areas: &mut Areas) {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, Record};
         let mut area = |layer, name: &str, id: i64| {
-            let record = Record::Place(
-                layer,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    place_type: "admin_level:4".to_string(),
-                    geometry: point_geometry(0.0, 0.0),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
-            );
-            writer.write(&record, None).expect("area")
+            let record = Record::Place(layer, place(id, name, "admin_level:4", [0.0, 0.0]));
+            writer.add(&record, None).expect("area")
         };
         let austria = area(PlaceLayer::Country, "Österreich", 1);
         let wien = area(PlaceLayer::Region, "Wien", 2);
@@ -3794,14 +3436,6 @@ pub(crate) mod router_tests {
             ),
         ]);
         areas.replace_writer_maps(writer);
-        let within = |tiers: &[(PlaceLayer, crate::pack::RecordId)]| {
-            Some(RecordContext {
-                admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-                flags: 0,
-                zone: None,
-                enclosing: Vec::new(),
-            })
-        };
         let house = |id: i64,
                      lon: f64,
                      number: &str,
@@ -3810,27 +3444,16 @@ pub(crate) mod router_tests {
                      postcode: &str,
                      country: Option<&str>|
          -> Record {
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: number.to_string(),
-                    street: Some(street.to_string()),
-                    place: None,
-                    unit: None,
+            house(
+                id,
+                [lon, 10.0],
+                AddressComponents {
                     locality: Some(town.to_string()),
-                    region: None,
                     postcode: Some(postcode.to_string()),
                     country: country.map(str::to_string),
+                    ..address(number, street)
                 },
-                geometry: point_geometry(lon, 10.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            }
+            )
             .into()
         };
         for (record, context) in [
@@ -3883,14 +3506,13 @@ pub(crate) mod router_tests {
                 ]),
             ),
         ] {
-            writer.write(&record, context).expect("write");
+            writer.add(&record, context).expect("write");
         }
     }
 
     #[tokio::test]
     async fn a_stated_place_is_named_as_its_area_in_every_language() {
-        let dir = TempDir::new("stated-names");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("stated-names");
         let named = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (
@@ -4017,18 +3639,17 @@ pub(crate) mod router_tests {
                 format!("{route}{lang}"),
                 format!("/reverse?lon={lon}&lat=10.0{lang}"),
             ] {
-                let reply = send(router.clone(), request("GET", &uri)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{uri}");
-                assert_eq!(named(&reply.json()), expected, "{uri}");
+                let answer = get_ok(&router, &uri).await;
+                assert_eq!(named(&answer), expected, "{uri}");
             }
         }
     }
 
     struct Canada {
-        canada: crate::pack::RecordId,
-        ontario: crate::pack::RecordId,
-        toronto: crate::pack::RecordId,
-        germany: crate::pack::RecordId,
+        canada: crate::pack::RowIndex,
+        ontario: crate::pack::RowIndex,
+        toronto: crate::pack::RowIndex,
+        germany: crate::pack::RowIndex,
     }
 
     #[expect(
@@ -4036,30 +3657,22 @@ pub(crate) mod router_tests {
         reason = "a test fills an optional context with it"
     )]
     fn within(
-        tiers: &[(crate::record::PlaceLayer, crate::pack::RecordId)],
-    ) -> Option<crate::context::RecordContext> {
-        Some(crate::context::RecordContext {
-            admin_context: crate::context::AdminContextTuple::from_tiers(tiers.iter().copied()),
-            flags: 0,
-            zone: None,
-            enclosing: Vec::new(),
+        tiers: &[(crate::record::PlaceLayer, crate::pack::RowIndex)],
+    ) -> Option<crate::record::context::RecordContext> {
+        Some(crate::record::context::RecordContext {
+            admin_context: crate::record::context::AdminContextTuple::from_tiers(
+                tiers.iter().copied(),
+            ),
+            ..Default::default()
         })
     }
 
-    fn write_canada(writer: &mut Writer, areas: &mut Areas) -> Canada {
-        use crate::parse::lattice::CountryCode;
-        use crate::record::{PlaceLayer, PlaceRecord, Record};
+    fn write_canada(writer: &mut PackFixture, areas: &mut Areas) -> Canada {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, Record};
         let mut place = |layer, name: &str, id, context| {
-            let area = PlaceRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                place_type: "admin_level:8".to_string(),
-                geometry: point_geometry(-79.6, 52.5),
-                source: SourceProvenance::osm(ObjectType::Relation, id),
-                prominence: Default::default(),
-                wikidata: None,
-            };
-            let id = writer.write(&Record::Place(layer, area), context);
+            let area = place(id, name, "admin_level:8", [-79.6, 52.5]);
+            let id = writer.add(&Record::Place(layer, area), context);
             id.expect("area")
         };
         let canada = place(PlaceLayer::Country, "Canada", 511, None);
@@ -4090,48 +3703,16 @@ pub(crate) mod router_tests {
         }
     }
 
-    fn write_lined(writer: &mut Writer, areas: &Canada) {
+    fn write_lined(writer: &mut PackFixture, areas: &Canada) {
         use crate::record::{PlaceLayer, PoiRecord, Record};
-        let stated = |number: &str, street: &str| AddressComponents {
-            block_number_len: None,
-            areas: Vec::new(),
-            number: number.to_string(),
-            street: Some(street.to_string()),
-            place: None,
-            unit: None,
-            locality: None,
-            region: None,
-            postcode: None,
-            country: None,
-        };
+        let stated = |number: &str, street: &str| address(number, street);
         let house = |id: i64, address: AddressComponents, lon: f64| -> Record {
-            AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address,
-                geometry: point_geometry(lon, 51.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            }
-            .into()
+            house(id, [lon, 51.0], address).into()
         };
         let poi = |id: i64, name: &str, address, lon: f64| -> Record {
             PoiRecord {
-                alt_names: Vec::new(),
-                name: name.to_string(),
-                category: "amenity:cafe".to_string(),
                 address,
-                geometry: point_geometry(lon, 51.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(id, name, "amenity:cafe", [lon, 51.0])
             }
             .into()
         };
@@ -4184,14 +3765,13 @@ pub(crate) mod router_tests {
             ),
             (poi(506, "Granary Hall", None, -79.5), in_toronto()),
         ] {
-            writer.write(&record, context).expect("write");
+            writer.add(&record, context).expect("write");
         }
     }
 
     #[tokio::test]
     async fn a_result_carries_its_address_lines_on_every_route() {
-        let dir = TempDir::new("address-lines");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("address-lines");
         let lined = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (
@@ -4258,15 +3838,10 @@ pub(crate) mod router_tests {
             ("/reverse?lon=-79.4&lat=51.0&layer=poi", &cafe),
             ("/reverse?lon=-79.5&lat=51.0&layer=poi", &hall),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&lined(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&lined(&answer), expected, "{uri}");
         }
-        let reply = send(
-            router.clone(),
-            request("GET", "/reverse?lon=-79.0&lat=51.0"),
-        )
-        .await;
+        let reply = send(&router, request("GET", "/reverse?lon=-79.0&lat=51.0")).await;
         let areas = reply.json()["features"]
             .as_array()
             .expect("features")
@@ -4306,9 +3881,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             for method in ["POST", "QUERY"] {
-                let reply = send(router.clone(), batch_request(method, route, body)).await;
-                assert_eq!(reply.status, StatusCode::OK, "{method} {route}");
-                let results = reply.json()["results"].clone();
+                let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
                     assert_eq!(
                         &lined(&results[item]["response"]),
@@ -4321,33 +3894,17 @@ pub(crate) mod router_tests {
 
         let rows = "{\"lon\": -79.4, \"lat\": 51.0, \"layer\": \"poi\"}\n\
                     {\"lon\": -79.3, \"lat\": 51.0}\n";
-        let reply = send(
-            router.clone(),
-            upload("/jobs?endpoint=reverse", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=reverse", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(lined(&lines[0]["response"]), cafe);
         assert_eq!(lined(&lines[1]["response"]), lone);
 
-        let reply = send(
-            router.clone(),
-            upload(
-                "/jobs?endpoint=geocode",
-                "text/csv",
-                "address\n10 Front Street West\n30 Lone Road\n20 Dundas Street\n",
-            ),
+        let rows = job_csv(
+            &router,
+            "/jobs?endpoint=geocode",
+            "address\n10 Front Street West\n30 Lone Road\n20 Dundas Street\n",
         )
         .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 3);
         assert_eq!(
             rows[0]["geocode_address_lines"],
@@ -4360,50 +3917,19 @@ pub(crate) mod router_tests {
         );
     }
 
-    fn write_matched(writer: &mut Writer, areas: &Canada) {
-        use crate::record::{PlaceLayer, PoiRecord};
+    fn write_matched(writer: &mut PackFixture, areas: &Canada) {
+        use crate::record::PlaceLayer;
         let context = within(&[
             (PlaceLayer::Country, areas.canada),
             (PlaceLayer::Region, areas.ontario),
             (PlaceLayer::Locality, areas.toronto),
         ]);
         let address = AddressComponents {
-            block_number_len: None,
-            areas: Vec::new(),
-            number: "10".to_string(),
-            street: Some("King Street West".to_string()),
-            place: None,
-            unit: None,
-            locality: None,
-            region: None,
             postcode: Some("M5H 1A1".to_string()),
-            country: None,
+            ..address("10", "King Street West")
         };
-        let house = AddressRecord {
-            building: None,
-            access: Vec::new(),
-            disputed: false,
-            street_postcodes: Vec::new(),
-            address,
-            geometry: point_geometry(-79.0, 53.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, 601),
-        };
-        let cafe = PoiRecord {
-            alt_names: Vec::new(),
-            name: "Lantern Cafe".to_string(),
-            category: "amenity:cafe".to_string(),
-            address: None,
-            geometry: point_geometry(-79.4, 53.0),
-            location_precision: LocationPrecision::Point,
-            source: SourceProvenance::osm(ObjectType::Node, 605),
-            prominence: Default::default(),
-            wikidata: None,
-            brand: None,
-            details: None,
-            gers_aliases: Vec::new(),
-            aliases: Vec::new(),
-        };
+        let house = house(601, [-79.0, 53.0], address);
+        let cafe = poi(605, "Lantern Cafe", "amenity:cafe", [-79.4, 53.0]);
         let abbreviated = AddressRecord {
             building: None,
             address: AddressComponents {
@@ -4416,63 +3942,29 @@ pub(crate) mod router_tests {
             source: SourceProvenance::osm(ObjectType::Node, 602),
             ..house.clone()
         };
-        writer.write(&house.into(), context.clone()).expect("house");
+        writer.add(&house.into(), context.clone()).expect("house");
         writer
-            .write(&abbreviated.into(), context.clone())
+            .add(&abbreviated.into(), context.clone())
             .expect("abbreviated house");
-        writer.write(&cafe.into(), context).expect("cafe");
+        writer.add(&cafe.into(), context).expect("cafe");
     }
 
-    fn write_reverse_houses(writer: &mut Writer) {
+    fn write_reverse_houses(writer: &mut PackFixture) {
         for (id, number, lon) in [
             (801, "10", -79.0),
             (802, "12", -79.0001),
             (803, "14", -79.0002),
         ] {
-            let house = AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: AddressComponents {
-                    block_number_len: None,
-                    areas: Vec::new(),
-                    number: number.to_string(),
-                    street: Some("Mill Lane".to_string()),
-                    place: None,
-                    unit: None,
-                    locality: None,
-                    region: None,
-                    postcode: None,
-                    country: None,
-                },
-                geometry: point_geometry(lon, 43.0),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, id),
-            };
-            writer.write(&house.into(), None).expect("house");
+            let house = house(id, [lon, 43.0], address(number, "Mill Lane"));
+            writer.add(&house.into(), None).expect("house");
         }
     }
 
     #[tokio::test]
     async fn a_reverse_with_a_layer_answers_its_nearest_results_up_to_the_limit() {
-        let dir = TempDir::new("reverse-limit");
-        let router = build_router(features_state(&dir), None, None);
-        let ids = |answer: &serde_json::Value| {
-            answer["features"]
-                .as_array()
-                .expect("features")
-                .iter()
-                .map(|feature| {
-                    feature["properties"]["id"]
-                        .as_str()
-                        .expect("id")
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-        };
+        let (_dir, router) = features_router("reverse-limit");
         let reply = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/reverse?lon=-79.00005&lat=43.0&layer=address&limit=5",
@@ -4480,33 +3972,33 @@ pub(crate) mod router_tests {
         )
         .await;
         assert_eq!(reply.status, StatusCode::OK);
-        let nearest = ids(&reply.json());
+        let nearest = feature_ids(&reply.json());
         assert_eq!(nearest.len(), 3, "{nearest:?}");
         assert_eq!(nearest[2], "osm:node:803", "nearest first");
         let reply = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/reverse?lon=-79.00005&lat=43.0&layer=address&limit=2",
             ),
         )
         .await;
-        assert_eq!(ids(&reply.json()).len(), 2);
+        assert_eq!(feature_ids(&reply.json()).len(), 2);
         let reply = send(
-            router.clone(),
+            &router,
             request("GET", "/reverse?lon=-79.00005&lat=43.0&layer=address"),
         )
         .await;
-        assert_eq!(ids(&reply.json()).len(), 1);
+        assert_eq!(feature_ids(&reply.json()).len(), 1);
         let reply = send(
-            router,
+            &router,
             request("GET", "/reverse?lon=-79.0&lat=43.0&limit=2"),
         )
         .await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     }
 
-    fn write_reverse_streets(writer: &mut Writer) {
+    fn write_reverse_streets(writer: &mut PackFixture) {
         let street = |id, name: &str, coordinates: Vec<[f64; 2]>| crate::record::StreetRecord {
             other_ways: Default::default(),
             road_class: crate::record::RoadClass::Residential,
@@ -4526,10 +4018,10 @@ pub(crate) mod router_tests {
             .map(|step| [-79.0 + f64::from(step) * 0.00002, 59.00005])
             .collect();
         writer
-            .write(&street(901, "Court Street", near).into(), None)
+            .add(&street(901, "Court Street", near).into(), None)
             .expect("near");
         writer
-            .write(
+            .add(
                 &street(
                     902,
                     "Park Place",
@@ -4543,36 +4035,22 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_reverse_with_a_limit_answers_each_street_once() {
-        let dir = TempDir::new("reverse-streets");
-        let router = build_router(features_state(&dir), None, None);
-        let ids = |answer: serde_json::Value| {
-            answer["features"]
-                .as_array()
-                .expect("features")
-                .iter()
-                .map(|feature| {
-                    feature["properties"]["id"]
-                        .as_str()
-                        .expect("id")
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-        };
+        let (_dir, router) = features_router("reverse-streets");
         let reply = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/reverse?lon=-79.00005&lat=59.0&layer=street&limit=5",
             ),
         )
         .await;
-        assert_eq!(ids(reply.json()), ["osm:way:901", "osm:way:902"]);
+        assert_eq!(feature_ids(&reply.json()), ["osm:way:901", "osm:way:902"]);
         let reply = send(
-            router,
+            &router,
             request("GET", "/reverse?lon=-79.00005&lat=59.0&layer=street"),
         )
         .await;
-        assert_eq!(ids(reply.json()), ["osm:way:901"]);
+        assert_eq!(feature_ids(&reply.json()), ["osm:way:901"]);
     }
 
     #[tokio::test]
@@ -4581,7 +4059,7 @@ pub(crate) mod router_tests {
 
         let dir = TempDir::new("parcel-geocode");
         let pack = dir.join("pack");
-        let mut writer = Writer::create(&pack).expect("writer");
+        let mut writer = PackFixture::create(&pack).expect("writer");
         writer.set_dataset_meta(BTreeMap::from([(
             "registry".to_owned(),
             crate::record::DatasetMeta {
@@ -4590,7 +4068,7 @@ pub(crate) mod router_tests {
             },
         )]));
         let osaka = writer
-            .write(
+            .add(
                 &Record::Place(
                     PlaceLayer::SubRegion,
                     PlaceRecord {
@@ -4612,7 +4090,7 @@ pub(crate) mod router_tests {
             (3, "42-53", 135.62),
         ] {
             writer
-                .write(
+                .add(
                     &AddressRecord {
                         building: None,
                         access: Vec::new(),
@@ -4659,9 +4137,8 @@ pub(crate) mod router_tests {
         ] {
             let query = serde_urlencoded::to_string([("q", query)]).expect("encode query");
             let uri = format!("/geocode?{query}&layer=address&limit=1{bbox}");
-            let reply = send(router.clone(), request("GET", &uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            let body = reply.json();
+            let answer = get_ok(&router, &uri).await;
+            let body = answer;
             let features = body["features"].as_array().expect("features");
             match expected {
                 Some(id) => {
@@ -4678,8 +4155,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_geocode_result_says_how_the_query_matched_it_on_every_form() {
-        let dir = TempDir::new("query-match");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("query-match");
         let matched = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (properties["id"].clone(), properties.get("match").cloned())
@@ -4759,12 +4235,11 @@ pub(crate) mod router_tests {
             ("/places?ids=osm:node:605", &cafe),
             ("/autocomplete?q=10%20King%20St", &without("osm:node:601")),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(&matched(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(&matched(&answer), expected, "{uri}");
         }
         let reply = send(
-            router.clone(),
+            &router,
             request("GET", "/geocode?q=99%20Nowhere%20Road,%20Toronto"),
         )
         .await;
@@ -4778,7 +4253,7 @@ pub(crate) mod router_tests {
                         "postcode": "M5H 1A1"},
                        {"q": "99 Nowhere Road, Toronto"}, {"q": "Toronto"}]"#;
         for method in ["POST", "QUERY"] {
-            let reply = send(router.clone(), batch_request(method, "/geocode", body)).await;
+            let reply = send(&router, batch_request(method, "/geocode", body)).await;
             assert_eq!(reply.status, StatusCode::OK, "{method}");
             let results = reply.json()["results"].clone();
             for (item, expected) in [&in_town, &by_fields, &town_for_it, &town]
@@ -4793,7 +4268,7 @@ pub(crate) mod router_tests {
             }
         }
         let reply = send(
-            router.clone(),
+            &router,
             batch_request("POST", "/places", r#"[{"q": "Lantern Cafe, Toronto"}]"#),
         )
         .await;
@@ -4802,18 +4277,7 @@ pub(crate) mod router_tests {
 
         let rows = "{\"q\": \"10 Knig Street West\"}\n\
                     {\"address\": \"10 King Street West\", \"region\": \"Ontario\"}\n";
-        let reply = send(
-            router.clone(),
-            upload("/jobs?endpoint=geocode", "application/jsonl", rows),
-        )
-        .await;
-        assert_eq!(reply.status, StatusCode::CREATED);
-        let mut lines = std::str::from_utf8(&reply.body)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        lines.sort_by_key(|line| line["row"].as_u64());
+        let lines = job_lines(&router, "/jobs?endpoint=geocode", rows).await;
         assert_eq!(lines.len(), 2);
         assert_eq!(matched(&lines[0]["response"]), typo);
         assert_eq!(matched(&lines[1]["response"]), in_region);
@@ -4821,8 +4285,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_suggestion_carries_its_highlights_and_no_other_result_does() {
-        let dir = TempDir::new("highlights");
-        let router = build_router(features_state(&dir), None, None);
+        let (_dir, router) = features_router("highlights");
         let highlights = |answer: &serde_json::Value| {
             let properties = &answer["features"][0]["properties"];
             (
@@ -4875,16 +4338,14 @@ pub(crate) mod router_tests {
                 (serde_json::json!("Lantern Cafe, Toronto"), None),
             ),
         ] {
-            let reply = send(router.clone(), request("GET", uri)).await;
-            assert_eq!(reply.status, StatusCode::OK, "{uri}");
-            assert_eq!(highlights(&reply.json()), expected, "{uri}");
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(highlights(&answer), expected, "{uri}");
         }
     }
 
     #[tokio::test]
     async fn jobs_stream_a_csv_back_with_each_rows_answer() {
-        let jobs = TempDir::new("jobs-csv");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-csv");
 
         let body = "ref,street,town,zip\n\
                     a,10 King Street,,M5V 1A1\n\
@@ -4892,7 +4353,7 @@ pub(crate) mod router_tests {
                     c,10 King Street,,V6B 1A1\n\
                     d,10 King Street,,M5V 1A1\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload(
                 "/jobs?address=street&locality=town&postcode=zip",
                 "text/csv",
@@ -4902,9 +4363,7 @@ pub(crate) mod router_tests {
         .await;
         assert_eq!(reply.status, StatusCode::CREATED);
         assert_eq!(reply.content_type(), "text/csv");
-        let location = header_value(&reply, "location")
-            .expect("location")
-            .to_string();
+        let location = reply.header("location").expect("location").to_string();
 
         let rows = csv_rows(&reply.body);
         assert_eq!(rows.len(), 4);
@@ -4915,7 +4374,7 @@ pub(crate) mod router_tests {
             ["a", "b", "c", "d"]
         );
         let get = send(
-            router.clone(),
+            &router,
             request(
                 "GET",
                 "/geocode?address=10%20King%20Street&postcode=M5V%201A1",
@@ -4934,7 +4393,7 @@ pub(crate) mod router_tests {
         assert_eq!(rows[2]["geocode_status"], "unresolved");
         assert_eq!(rows[3]["geocode_lon"], rows[0]["geocode_lon"]);
 
-        let status = send(router.clone(), request("GET", &location)).await.json();
+        let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "completed");
         assert_eq!(status["endpoint"], "geocode");
         assert_eq!(
@@ -4942,25 +4401,20 @@ pub(crate) mod router_tests {
             serde_json::json!({"total": 4, "succeeded": 3, "failed": 1})
         );
         assert!(status["expires_at"].is_u64());
-        let again = send(
-            router.clone(),
-            request("GET", &format!("{location}/results")),
-        )
-        .await;
+        let again = send(&router, request("GET", &format!("{location}/results"))).await;
         assert_eq!(again.body, reply.body);
     }
 
     #[tokio::test]
     async fn jobs_answer_jsonl_rows_as_their_get() {
-        let jobs = TempDir::new("jobs-jsonl");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-jsonl");
 
         let body = "{\"id\": \"p\", \"lon\": -79.0, \"lat\": 43.0}\n\
                     \n\
                     {\"lon\": 999, \"lat\": 0}\n\
                     not json\n";
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=reverse", "application/jsonl", body),
         )
         .await;
@@ -4974,7 +4428,7 @@ pub(crate) mod router_tests {
         lines.sort_by_key(|line| line["row"].as_u64());
         assert_eq!(lines.len(), 3);
 
-        let get = send(router.clone(), request("GET", "/reverse?lon=-79&lat=43"))
+        let get = send(&router, request("GET", "/reverse?lon=-79&lat=43"))
             .await
             .json();
         assert_eq!(lines[0]["id"], "p");
@@ -4987,51 +4441,41 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn jobs_answer_at_once_when_asked() {
-        let jobs = TempDir::new("jobs-async");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-async");
 
         let mut request_ = upload("/jobs", "text/csv", "Address,City\n10 King Street,\n");
         request_
             .headers_mut()
             .insert("prefer", header::HeaderValue::from_static("respond-async"));
-        let reply = send(router.clone(), request_).await;
+        let reply = send(&router, request_).await;
         assert_eq!(reply.status, StatusCode::ACCEPTED);
         let id = reply.json()["id"].as_str().expect("id").to_string();
         assert_eq!(
-            header_value(&reply, "location"),
+            reply.header("location"),
             Some(format!("/jobs/{id}").as_str())
         );
 
-        let results = send(
-            router.clone(),
-            request("GET", &format!("/jobs/{id}/results")),
-        )
-        .await;
+        let results = send(&router, request("GET", &format!("/jobs/{id}/results"))).await;
         let rows = csv_rows(&results.body);
         assert_eq!(rows[0]["geocode_status"], "resolved");
-        let status = send(router.clone(), request("GET", &format!("/jobs/{id}"))).await;
+        let status = send(&router, request("GET", &format!("/jobs/{id}"))).await;
         assert_eq!(status.json()["status"], "completed");
 
-        let deleted = send(router.clone(), request("DELETE", &format!("/jobs/{id}"))).await;
+        let deleted = send(&router, request("DELETE", &format!("/jobs/{id}"))).await;
         assert_eq!(deleted.status, StatusCode::NO_CONTENT);
-        let gone = send(router.clone(), request("GET", &format!("/jobs/{id}"))).await;
+        let gone = send(&router, request("GET", &format!("/jobs/{id}"))).await;
         assert_eq!(gone.status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn jobs_refuse_what_they_cannot_read() {
-        let jobs = TempDir::new("jobs-refused");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("jobs-refused");
         let code = |reply: &Reply| reply.json()["error_code"].as_str().map(str::to_string);
 
-        let reply = send(router.clone(), upload("/jobs", "application/json", "[]")).await;
+        let reply = send(&router, upload("/jobs", "application/json", "[]")).await;
         assert_eq!(reply.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
 
-        let reply = send(
-            router.clone(),
-            upload("/jobs", "text/csv", "foo,bar\n1,2\n"),
-        )
-        .await;
+        let reply = send(&router, upload("/jobs", "text/csv", "foo,bar\n1,2\n")).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
         assert!(
             reply.json()["detail"]
@@ -5041,18 +4485,18 @@ pub(crate) mod router_tests {
         );
 
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?address=street", "text/csv", "foo,bar\n1,2\n"),
         )
         .await;
         assert_eq!(code(&reply).as_deref(), Some("malformed_parameter"));
         assert_eq!(reply.json()["invalid_params"][0]["name"], "street");
 
-        let reply = send(router.clone(), upload("/jobs", "application/jsonl", "{}\n")).await;
+        let reply = send(&router, upload("/jobs", "application/jsonl", "{}\n")).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs?endpoint=search", "application/jsonl", "{}\n"),
         )
         .await;
@@ -5064,7 +4508,7 @@ pub(crate) mod router_tests {
             ("POST", "/jobs/nope/cancel"),
             ("DELETE", "/jobs/nope"),
         ] {
-            let reply = send(router.clone(), request(method, uri)).await;
+            let reply = send(&router, request(method, uri)).await;
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{method} {uri}");
         }
         for (method, uri, allow) in [
@@ -5072,28 +4516,25 @@ pub(crate) mod router_tests {
             ("PUT", "/jobs/nope", "DELETE, GET"),
             ("POST", "/jobs/nope/results", "GET"),
         ] {
-            let reply = send(router.clone(), request(method, uri)).await;
+            let reply = send(&router, request(method, uri)).await;
             assert_eq!(
                 reply.status,
                 StatusCode::METHOD_NOT_ALLOWED,
                 "{method} {uri}"
             );
-            assert_eq!(header_value(&reply, "allow"), Some(allow));
+            assert_eq!(reply.header("allow"), Some(allow));
         }
     }
 
     #[tokio::test]
     async fn jobs_outlive_a_restart() {
-        let jobs = TempDir::new("jobs-restart");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (jobs, router) = king_router("jobs-restart");
         let reply = send(
-            router,
+            &router,
             upload("/jobs", "text/csv", "street\n10 King Street\n"),
         )
         .await;
-        let location = header_value(&reply, "location")
-            .expect("location")
-            .to_string();
+        let location = reply.header("location").expect("location").to_string();
         std::fs::write(
             jobs.join("interrupted.json"),
             serde_json::json!({
@@ -5111,15 +4552,11 @@ pub(crate) mod router_tests {
         .expect("write a running job");
 
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
-        let status = send(router.clone(), request("GET", &location)).await.json();
+        let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "completed");
-        let results = send(
-            router.clone(),
-            request("GET", &format!("{location}/results")),
-        )
-        .await;
+        let results = send(&router, request("GET", &format!("{location}/results"))).await;
         assert_eq!(results.body, reply.body);
-        let interrupted = send(router, request("GET", "/jobs/interrupted"))
+        let interrupted = send(&router, request("GET", "/jobs/interrupted"))
             .await
             .json();
         assert_eq!(interrupted["status"], "failed");
@@ -5127,12 +4564,124 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
-    async fn batch_answers_each_item_alone() {
-        let jobs = TempDir::new("batch-items");
+    async fn a_job_file_an_earlier_version_wrote_reads_back_byte_for_byte() {
+        let jobs = TempDir::new("jobs-earlier-files");
+        let expires_at = crate::http::jobs::unix_now() + 3600;
+        let files = [
+            (
+                "done",
+                format!(
+                    r#"{{"id":"done","endpoint":"geocode","status":"completed","input_format":"csv","output_format":"csv","summary":{{"total":2,"succeeded":1,"failed":1}},"created_at":10,"completed_at":20,"expires_at":{expires_at},"results_url":"/jobs/done/results"}}"#
+                ),
+            ),
+            (
+                "stopped",
+                format!(
+                    r#"{{"id":"stopped","endpoint":"reverse","status":"cancelled","input_format":"jsonl","output_format":"jsonl","summary":{{"total":1,"succeeded":1,"failed":0}},"created_at":10,"completed_at":20,"expires_at":{expires_at},"results_url":"/jobs/stopped/results"}}"#
+                ),
+            ),
+            (
+                "broken",
+                format!(
+                    r#"{{"id":"broken","endpoint":"geocode","status":"failed","input_format":"csv","output_format":"jsonl","summary":{{"total":0,"succeeded":0,"failed":0}},"created_at":10,"completed_at":20,"expires_at":{expires_at},"results_url":"/jobs/broken/results","error":"the CSV could not be read: bad row"}}"#
+                ),
+            ),
+        ];
+        for (id, file) in &files {
+            std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
+        }
+
         let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        for (id, file) in &files {
+            let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
+            assert_eq!(reply.status, StatusCode::OK, "{id}");
+            assert_eq!(reply.text(), *file, "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_file_that_contradicts_itself_is_dropped() {
+        let jobs = TempDir::new("jobs-contradicting-files");
+        let files = [
+            (
+                "running-with-error",
+                r#"{"id":"running-with-error","endpoint":"geocode","status":"running","input_format":"csv","output_format":"csv","summary":{"total":0,"succeeded":0,"failed":0},"created_at":10,"results_url":"/jobs/running-with-error/results","error":"why"}"#,
+            ),
+            (
+                "failed-without-error",
+                r#"{"id":"failed-without-error","endpoint":"geocode","status":"failed","input_format":"csv","output_format":"csv","summary":{"total":0,"succeeded":0,"failed":0},"created_at":10,"completed_at":20,"expires_at":9999999999,"results_url":"/jobs/failed-without-error/results"}"#,
+            ),
+            (
+                "completed-without-expiry",
+                r#"{"id":"completed-without-expiry","endpoint":"geocode","status":"completed","input_format":"csv","output_format":"csv","summary":{"total":0,"succeeded":0,"failed":0},"created_at":10,"results_url":"/jobs/completed-without-expiry/results"}"#,
+            ),
+        ];
+        for (id, file) in files {
+            std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
+        }
+
+        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        for (id, _) in files {
+            let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
+            assert_eq!(reply.status, StatusCode::NOT_FOUND, "{id}");
+            assert!(!jobs.join(format!("{id}.json")).exists(), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_batch_answers_no_results() {
+        let (_jobs, router) = king_router("empty-batch");
+        for route in ["/geocode", "/places", "/reverse"] {
+            let reply = send(&router, batch_request("POST", route, "[]")).await;
+            assert_eq!(reply.status, StatusCode::OK, "{route}");
+            assert_eq!(
+                reply.json(),
+                serde_json::json!({
+                    "results": [],
+                    "summary": {"total": 0, "succeeded": 0, "failed": 0},
+                }),
+                "{route}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reverse_with_an_empty_point_is_refused() {
+        let (_jobs, router) = king_router("empty-point");
+        let reply = send(&router, request("GET", "/reverse?lon=&lat=")).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.content_type(), openapi::PROBLEM_JSON);
+    }
+
+    #[tokio::test]
+    async fn an_empty_job_upload_has_no_header_row_or_no_rows() {
+        let (_jobs, router) = king_router("empty-job");
+        let reply = send(&router, upload("/jobs", "text/csv", "")).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.content_type(), openapi::PROBLEM_JSON);
 
         let reply = send(
-            router.clone(),
+            &router,
+            upload("/jobs?endpoint=geocode", "application/jsonl", ""),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        assert_eq!(reply.text(), "");
+        let location = reply.header("location").expect("location").to_string();
+        let status = send(&router, request("GET", &location)).await.json();
+        assert_eq!(status["status"], "completed");
+        assert_eq!(
+            status["summary"],
+            serde_json::json!({"total": 0, "succeeded": 0, "failed": 0})
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_answers_each_item_alone() {
+        let (_jobs, router) = king_router("batch-items");
+
+        let reply = send(
+            &router,
             batch_request(
                 "POST",
                 "/geocode?postcode=M5V%201A1",
@@ -5176,7 +4725,7 @@ pub(crate) mod router_tests {
         assert_eq!(results[1]["error"]["error_code"], "invalid_query");
         assert_eq!(
             results[1]["error"]["request_id"].as_str(),
-            reply.request_id().as_deref()
+            reply.header("x-request-id")
         );
         assert!(results[1].get("response").is_none());
 
@@ -5208,16 +4757,15 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn batch_item_with_a_repeated_field_fails_as_get_does() {
-        let jobs = TempDir::new("batch-repeated");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("batch-repeated");
 
         let get = send(
-            router.clone(),
+            &router,
             request("GET", "/geocode?address=10%20King%20Street&address=x"),
         )
         .await;
         let batch = send(
-            router,
+            &router,
             batch_request(
                 "POST",
                 "/geocode",
@@ -5243,20 +4791,20 @@ pub(crate) mod router_tests {
         let router = build_router(state, None, None);
 
         let body = r#"[{"address": "10 King Street"}]"#;
-        let reply = send(router.clone(), batch_request("POST", "/geocode", body)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", body)).await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.json()["error_code"], "busy");
-        assert_eq!(header_value(&reply, "retry-after"), Some("1"));
+        assert_eq!(reply.header("retry-after"), Some("1"));
 
         let single = send(
-            router.clone(),
+            &router,
             request("GET", "/geocode?address=10%20King%20Street"),
         )
         .await;
         assert_eq!(single.status, StatusCode::OK);
 
         drop(taken);
-        let reply = send(router, batch_request("POST", "/geocode", body)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", body)).await;
         assert_eq!(reply.status, StatusCode::OK);
     }
 
@@ -5269,7 +4817,7 @@ pub(crate) mod router_tests {
         let error = |reply: &Reply| reply.json()["error_code"].as_str().map(str::to_string);
 
         for body in [r#"{"q": "King"}"#, "[1, 2]", "[{}, \"q\"]", "not json", ""] {
-            let reply = send(router.clone(), batch_request("POST", "/geocode", body)).await;
+            let reply = send(&router, batch_request("POST", "/geocode", body)).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{body}");
             assert_eq!(reply.content_type(), "application/problem+json");
             assert_eq!(error(&reply).as_deref(), Some("malformed_body"), "{body}");
@@ -5279,7 +4827,7 @@ pub(crate) mod router_tests {
             "[{}]",
             vec![r#"{"address": "King"}"#; limits.max_batch_items() + 1].join(",")
         );
-        let reply = send(router.clone(), batch_request("POST", "/geocode", too_many)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", too_many)).await;
         assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(error(&reply).as_deref(), Some("too_many_items"));
 
@@ -5287,7 +4835,7 @@ pub(crate) mod router_tests {
             "[{}]",
             vec![r#"{"address": "King"}"#; limits.max_batch_items()].join(",")
         );
-        let reply = send(router.clone(), batch_request("POST", "/geocode", full)).await;
+        let reply = send(&router, batch_request("POST", "/geocode", full)).await;
         assert_eq!(reply.status, StatusCode::OK);
 
         let mut declared = batch_request("POST", "/geocode", "[]");
@@ -5295,14 +4843,14 @@ pub(crate) mod router_tests {
             header::CONTENT_LENGTH,
             header::HeaderValue::from(limits.max_batch_body_bytes() + 1),
         );
-        let reply = send(router.clone(), declared).await;
+        let reply = send(&router, declared).await;
         assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(error(&reply).as_deref(), Some("body_too_large"));
 
         let oversized = " ".repeat(limits.max_batch_body_bytes() + 1);
         for method in ["POST", "QUERY"] {
             let request = batch_request(method, "/geocode", oversized.clone());
-            let reply = send(router.clone(), request).await;
+            let reply = send(&router, request).await;
             assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE, "{method}");
             assert_eq!(error(&reply).as_deref(), Some("body_too_large"));
         }
@@ -5316,7 +4864,7 @@ pub(crate) mod router_tests {
                 ),
                 None => request.headers_mut().remove(header::CONTENT_TYPE),
             };
-            let reply = send(router.clone(), request).await;
+            let reply = send(&router, request).await;
             assert_eq!(
                 reply.status,
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -5330,7 +4878,7 @@ pub(crate) mod router_tests {
             header::CONTENT_TYPE,
             header::HeaderValue::from_static("Application/JSON; charset=utf-8"),
         );
-        let reply = send(router.clone(), charset).await;
+        let reply = send(&router, charset).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(
             reply.json()["summary"],
@@ -5340,8 +4888,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn batchable_routes_take_query_and_post() {
-        let jobs = TempDir::new("batch-methods");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("batch-methods");
 
         let body = r#"[{"lon": -79.0, "lat": 43.0}, {"lon": 999, "lat": 0}]"#;
         let tagged = |method| {
@@ -5351,8 +4898,8 @@ pub(crate) mod router_tests {
                 .insert("x-request-id", header::HeaderValue::from_static("same"));
             request
         };
-        let query = send(router.clone(), tagged("QUERY")).await;
-        let post = send(router.clone(), tagged("POST")).await;
+        let query = send(&router, tagged("QUERY")).await;
+        let post = send(&router, tagged("POST")).await;
         assert_eq!(query.status, StatusCode::OK);
         assert_eq!(query.json()["results"][0]["status"], 200);
         assert_eq!(query.json()["results"][1]["status"], 400);
@@ -5363,41 +4910,35 @@ pub(crate) mod router_tests {
             "/places?ids=osm:node:1",
             "/reverse?lon=0&lat=0",
         ] {
-            let reply = send(router.clone(), request("GET", route)).await;
+            let reply = send(&router, request("GET", route)).await;
             assert_eq!(reply.status, StatusCode::OK, "{route}");
-            assert_eq!(header_value(&reply, "allow"), Some(batch::METHODS));
-            assert_eq!(
-                header_value(&reply, "accept-query"),
-                Some("application/json")
-            );
+            assert_eq!(reply.header("allow"), Some(batch::METHODS));
+            assert_eq!(reply.header("accept-query"), Some("application/json"));
         }
-        let reply = send(router.clone(), request("GET", "/geocode?address=")).await;
+        let reply = send(&router, request("GET", "/geocode?address=")).await;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            header_value(&reply, "accept-query"),
-            Some("application/json")
-        );
+        assert_eq!(reply.header("accept-query"), Some("application/json"));
         assert!(reply.json()["request_id"].is_string());
 
         for route in ["/geocode", "/places", "/reverse"] {
             for method in ["HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"] {
-                let reply = send(router.clone(), request(method, route)).await;
+                let reply = send(&router, request(method, route)).await;
                 assert_eq!(
                     reply.status,
                     StatusCode::METHOD_NOT_ALLOWED,
                     "{method} {route}"
                 );
                 assert_eq!(
-                    header_value(&reply, "allow"),
+                    reply.header("allow"),
                     Some(batch::METHODS),
                     "{method} {route}"
                 );
             }
         }
-        let reply = send(router.clone(), request("QUERY", "/autocomplete")).await;
+        let reply = send(&router, request("QUERY", "/autocomplete")).await;
         assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
-        assert_eq!(header_value(&reply, "allow"), Some("GET"));
-        assert!(header_value(&reply, "accept-query").is_none());
+        assert_eq!(reply.header("allow"), Some("GET"));
+        assert!(reply.header("accept-query").is_none());
     }
 
     #[derive(Debug, Deserialize)]
@@ -5445,16 +4986,10 @@ pub(crate) mod router_tests {
         tagged
             .headers_mut()
             .insert("cf-ray", header::HeaderValue::from_static("ray-batch"));
-        let reply = send(router, tagged).await;
+        let reply = send(&router, tagged).await;
         assert_eq!(reply.status, StatusCode::OK);
         let body = reply.json();
-        let statuses = body["results"]
-            .as_array()
-            .expect("results")
-            .iter()
-            .map(|result| result["status"].as_u64().expect("status"))
-            .collect::<Vec<_>>();
-        assert_eq!(statuses, [200, 500, 200]);
+        assert_eq!(result_statuses(&body), [200, 500, 200]);
         let error = &body["results"][1]["error"];
         assert_eq!(body["results"][1]["id"], "x");
         assert_eq!(error["error_code"], "internal_error");
@@ -5517,7 +5052,7 @@ pub(crate) mod router_tests {
             )
             .with_state(king_state(&jobs, limits));
 
-        let reply = send(router, request("GET", "/slow")).await;
+        let reply = send(&router, request("GET", "/slow")).await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.content_type(), "application/problem+json");
         assert_eq!(reply.json()["error_code"], "timeout");
@@ -5525,7 +5060,7 @@ pub(crate) mod router_tests {
             reply.json()["detail"],
             "the lookup took longer than the server allows, 1 ms"
         );
-        assert!(header_value(&reply, "retry-after").is_none());
+        assert!(reply.header("retry-after").is_none());
     }
 
     #[tokio::test]
@@ -5544,15 +5079,15 @@ pub(crate) mod router_tests {
             "/geocode?address=10%20King%20Street",
             "/reverse?lon=-79&lat=43",
         ] {
-            let reply = send(router.clone(), request("GET", route)).await;
+            let reply = send(&router, request("GET", route)).await;
             assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{route}");
             assert_eq!(reply.json()["error_code"], "busy", "{route}");
-            assert_eq!(header_value(&reply, "retry-after"), Some("1"), "{route}");
+            assert_eq!(reply.header("retry-after"), Some("1"), "{route}");
         }
 
         drop(taken);
         let reply = send(
-            router,
+            &router,
             request("GET", "/geocode?address=10%20King%20Street"),
         )
         .await;
@@ -5590,16 +5125,10 @@ pub(crate) mod router_tests {
             .with_state(king_state(&jobs, limits));
 
         let body = r#"[{"q": "fast"}, {"q": "slow"}, {"q": "fast"}]"#;
-        let reply = send(router, batch_request("POST", "/slow", body)).await;
+        let reply = send(&router, batch_request("POST", "/slow", body)).await;
         assert_eq!(reply.status, StatusCode::OK);
         let body = reply.json();
-        let statuses = body["results"]
-            .as_array()
-            .expect("results")
-            .iter()
-            .map(|result| result["status"].as_u64().expect("status"))
-            .collect::<Vec<_>>();
-        assert_eq!(statuses, [200, 503, 200]);
+        assert_eq!(result_statuses(&body), [200, 503, 200]);
         assert_eq!(body["results"][1]["error"]["error_code"], "timeout");
         assert_eq!(body["summary"]["failed"], 1);
     }
@@ -5611,13 +5140,11 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, limits), None, None);
 
         let rows = "street\n10 King Street\n12 King Street\n14 King Street\n";
-        let reply = send(router.clone(), upload("/jobs", "text/csv", rows)).await;
+        let reply = send(&router, upload("/jobs", "text/csv", rows)).await;
         assert_eq!(reply.status, StatusCode::CREATED);
         assert_eq!(csv_rows(&reply.body).len(), 2);
-        let location = header_value(&reply, "location")
-            .expect("location")
-            .to_string();
-        let status = send(router, request("GET", &location)).await.json();
+        let location = reply.header("location").expect("location").to_string();
+        let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "failed");
         assert_eq!(status["summary"]["total"], 2);
         assert_eq!(
@@ -5637,7 +5164,7 @@ pub(crate) mod router_tests {
             header::CONTENT_LENGTH,
             header::HeaderValue::from((1u64 << 20) + 1),
         );
-        let reply = send(router, declared).await;
+        let reply = send(&router, declared).await;
         assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(reply.json()["error_code"], "body_too_large");
     }
@@ -5659,6 +5186,8 @@ pub(crate) mod router_tests {
                 "output_format": "csv",
                 "summary": {"total": 0, "succeeded": 0, "failed": 0},
                 "created_at": 0,
+                "completed_at": 0,
+                "expires_at": crate::http::jobs::unix_now() + 3600,
                 "results_url": "/jobs/kept/results",
             })
             .to_string(),
@@ -5668,14 +5197,14 @@ pub(crate) mod router_tests {
         let router = build_router(king_state(&jobs, limits), None, None);
 
         let reply = send(
-            router.clone(),
+            &router,
             upload("/jobs", "text/csv", "street\n10 King Street\n"),
         )
         .await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(reply.json()["error_code"], "busy");
-        assert_eq!(header_value(&reply, "retry-after"), Some("60"));
-        let kept = send(router, request("GET", "/jobs/kept")).await;
+        assert_eq!(reply.header("retry-after"), Some("60"));
+        let kept = send(&router, request("GET", "/jobs/kept")).await;
         assert_eq!(kept.status, StatusCode::OK);
     }
 
@@ -5686,7 +5215,7 @@ pub(crate) mod router_tests {
             limits_with(|limits| limits.max_batch_items = NonZeroUsize::new(7).expect("7"));
         let router = build_router(king_state(&jobs, limits), None, None);
 
-        let spec = send(router, request("GET", "/openapi.json")).await.json();
+        let spec = send(&router, request("GET", "/openapi.json")).await.json();
         for path in ["/geocode", "/reverse"] {
             assert_eq!(
                 spec["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]
@@ -5737,24 +5266,34 @@ pub(crate) mod router_tests {
             .with_state(state)
     }
 
+    async fn serve_until_stopped(
+        app: Router,
+        state: AppState,
+        budget: Duration,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::oneshot::Sender<()>,
+        task::JoinHandle<Result<()>>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let stop_signal = async move {
+            stopped
+                .await
+                .expect("the test sends stop before it drops the sender");
+        };
+        let server = tokio::spawn(run(listener, app, state, stop_signal, budget));
+        (addr, stop, server)
+    }
+
     #[tokio::test]
     async fn shutdown_lets_an_in_flight_request_finish() {
         let jobs = TempDir::new("shutdown-drain");
         let state = king_state(&jobs, Limits::DEFAULT);
         let started = Arc::new(tokio::sync::Notify::new());
         let app = drain_app(state.clone(), Arc::clone(&started));
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("address");
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(run(
-            listener,
-            app,
-            state,
-            async move {
-                let _ = stopped.await;
-            },
-            Duration::from_secs(10),
-        ));
+        let (addr, stop, server) = serve_until_stopped(app, state, Duration::from_secs(10)).await;
 
         let client = task::spawn_blocking(move || raw_get(addr, "/slow"));
         started.notified().await;
@@ -5804,23 +5343,161 @@ pub(crate) mod router_tests {
         assert!(began.elapsed() >= Duration::from_millis(300));
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum JobEvent {
+        Row,
+        Cancel,
+        Break,
+        Stall,
+        End,
+    }
+
+    impl JobEvent {
+        fn ends_the_upload(self) -> bool {
+            matches!(self, Self::Break | Self::Stall | Self::End)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_any_order_of_job_events_a_restart_finds_no_job_running_and_no_cancel_failed() {
+        use JobEvent::{Break, Cancel, End, Row, Stall};
+        const EVENTS: [JobEvent; 5] = [Row, Cancel, Break, Stall, End];
+        let mut orders = vec![Vec::new()];
+        let mut last = vec![Vec::new()];
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|order: &Vec<JobEvent>| {
+                    EVENTS
+                        .into_iter()
+                        .filter(|event| {
+                            !event.ends_the_upload()
+                                || !order.iter().any(|seen| seen.ends_the_upload())
+                        })
+                        .map(|event| [order.as_slice(), &[event]].concat())
+                })
+                .collect();
+            orders.extend(last.iter().cloned());
+        }
+
+        let retention = Limits::DEFAULT.job_retention();
+        let unused = TempDir::new("job-orders-unused");
+        let opened = king_state(&unused, Limits::DEFAULT);
+        for order in orders {
+            let jobs = TempDir::new("job-orders");
+            let mut state = opened.clone();
+            state.jobs = Arc::new(JobStore::open(jobs.to_path_buf(), retention).expect("jobs"));
+            state.stopping = CancellationToken::new();
+            let (sender, mut received) =
+                tokio::sync::mpsc::unbounded_channel::<std::io::Result<axum::body::Bytes>>();
+            let (idle_at, mut idle) = tokio::sync::watch::channel(None);
+            let mut received_chunks = 0;
+            let body = Body::from_stream(futures_util::stream::poll_fn(move |cx| {
+                let next = received.poll_recv(cx);
+                match &next {
+                    std::task::Poll::Pending => {
+                        idle_at.send_replace(Some(received_chunks));
+                    }
+                    std::task::Poll::Ready(Some(_)) => received_chunks += 1,
+                    std::task::Poll::Ready(None) => {}
+                }
+                next
+            }));
+            let job = jobs::submit(
+                &state,
+                uuid::Uuid::new_v4(),
+                jobs::Endpoint::Geocode,
+                body,
+                None,
+            )
+            .await
+            .expect("submit");
+            let id = job.snapshot().id;
+            let mut upload = Some(sender);
+            let mut cancelled_while_open = false;
+            let mut sent_chunks = 0;
+            for event in &order {
+                match event {
+                    Row => {
+                        if let Some(upload) = &upload {
+                            let answered = job.snapshot().summary.total + jobs::WINDOW_ROWS;
+                            let rows = "{}\n".repeat(jobs::WINDOW_ROWS);
+                            if upload.send(Ok(rows.into())).is_ok() {
+                                sent_chunks += 1;
+                                job.answered_rows(answered).await;
+                            }
+                        }
+                    }
+                    Cancel => {
+                        cancelled_while_open |= upload.is_some();
+                        state.jobs().cancel(&id).expect("the job is held");
+                    }
+                    Break => {
+                        if let Some(upload) = upload.take() {
+                            let broken = std::io::Error::other("the client went away");
+                            drop(upload.send(Err(broken)));
+                        }
+                    }
+                    Stall => {
+                        let stalled = Duration::from_secs(bounds::UPLOAD_STALL_SECONDS + 1);
+                        let waiting = async {
+                            idle.wait_for(|chunks| {
+                                chunks.is_some_and(|chunks| chunks >= sent_chunks)
+                            })
+                            .await
+                            .is_ok()
+                        };
+                        tokio::select! {
+                            () = job.ended() => {}
+                            upload_idle = waiting => {
+                                if upload_idle {
+                                    tokio::time::advance(stalled).await;
+                                }
+                                job.ended().await;
+                            }
+                        }
+                        upload = None;
+                    }
+                    End => upload = None,
+                }
+            }
+            cancelled_while_open |= upload.is_some();
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            run(
+                listener,
+                Router::new(),
+                state,
+                async {},
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("clean stop");
+            drop(upload);
+
+            let restarted = JobStore::open(jobs.to_path_buf(), retention).expect("restart");
+            let status = restarted.status(&id).expect("the job outlives the restart");
+            assert_ne!(
+                status.lifecycle.error(),
+                Some("the server restarted while the job ran"),
+                "{order:?}"
+            );
+            if cancelled_while_open {
+                assert_eq!(
+                    status.lifecycle.status(),
+                    jobs::Status::Cancelled,
+                    "{order:?}: {status:?}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn shutdown_cancels_a_running_job_and_stops_at_once() {
         let jobs = TempDir::new("shutdown-job");
         let state = king_state(&jobs, Limits::DEFAULT);
         let router = build_router(state.clone(), None, None);
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("address");
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(run(
-            listener,
-            router.clone(),
-            state.clone(),
-            async move {
-                let _ = stopped.await;
-            },
-            Duration::from_secs(30),
-        ));
+        let (addr, stop, server) =
+            serve_until_stopped(router.clone(), state.clone(), Duration::from_secs(30)).await;
 
         let (upload, location) = task::spawn_blocking(move || {
             use std::io::{Read, Write};
@@ -5848,7 +5525,7 @@ pub(crate) mod router_tests {
         })
         .await
         .expect("upload");
-        let status = || async { send(router.clone(), request("GET", &location)).await.json() };
+        let status = || async { send(&router, request("GET", &location)).await.json() };
         let answered = 23 * 256;
         let mut running = status().await;
         for _ in 0..1000 {
@@ -6068,8 +5745,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn every_text_parameter_missing_empty_or_filled_answers_by_the_rules() {
-        let jobs = TempDir::new("param-matrix");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("param-matrix");
         for rules in rules() {
             let mut stated = rules
                 .fixed
@@ -6162,7 +5838,7 @@ pub(crate) mod router_tests {
                     rules.route,
                     serde_urlencoded::to_string(&pairs).expect("query")
                 );
-                let reply = send(router.clone(), request("GET", &uri)).await;
+                let reply = send(&router, request("GET", &uri)).await;
                 let body = reply.json();
                 if rules.batchable {
                     let item = pairs
@@ -6170,7 +5846,7 @@ pub(crate) mod router_tests {
                         .map(|(name, value)| ((*name).to_string(), serde_json::json!(value)))
                         .collect::<serde_json::Map<_, _>>();
                     let batch = serde_json::json!([item]).to_string();
-                    let batched = send(router.clone(), batch_request("QUERY", rules.route, batch))
+                    let batched = send(&router, batch_request("QUERY", rules.route, batch))
                         .await
                         .json();
                     let result = &batched["results"][0];
@@ -6223,19 +5899,11 @@ pub(crate) mod router_tests {
             limits_with(|limits| limits.max_batch_items = NonZeroUsize::new(7).expect("7"));
         let router = build_router(king_state(&jobs, limits), None, None);
         let at_limit = ["osm:node:1"; 7].join(",");
-        let reply = send(
-            router.clone(),
-            request("GET", &format!("/places?ids={at_limit}")),
-        )
-        .await;
+        let reply = send(&router, request("GET", &format!("/places?ids={at_limit}"))).await;
         assert_eq!(reply.status, StatusCode::OK);
         for count in [8, 5_000] {
             let many = ["osm:node:1"; 5_000][..count].join(",");
-            let reply = send(
-                router.clone(),
-                request("GET", &format!("/places?ids={many}")),
-            )
-            .await;
+            let reply = send(&router, request("GET", &format!("/places?ids={many}"))).await;
             assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{count} ids");
             assert_eq!(reply.json()["error_code"], "limit_too_large", "{count} ids");
             assert_eq!(
@@ -6246,7 +5914,7 @@ pub(crate) mod router_tests {
         }
         let one_past = ["osm:node:1"; 8].join(",");
         let items = serde_json::json!([{"ids": at_limit}, {"ids": one_past}]).to_string();
-        let reply = send(router.clone(), batch_request("QUERY", "/places", items)).await;
+        let reply = send(&router, batch_request("QUERY", "/places", items)).await;
         assert_eq!(reply.status, StatusCode::OK);
         let results = reply.json()["results"].clone();
         assert_eq!(results[0]["status"], 200);
@@ -6276,21 +5944,20 @@ pub(crate) mod router_tests {
     async fn responses_are_compressed_as_the_client_accepts() {
         use std::io::Read;
 
-        let jobs = TempDir::new("compress");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("compress");
         let uri = "/geocode?q=10%20King%20Street";
 
-        let plain = send(router.clone(), request("GET", uri)).await;
+        let plain = send(&router, request("GET", uri)).await;
         assert!(plain.headers.get(header::CONTENT_ENCODING).is_none());
 
         let gzip = send(
-            router.clone(),
+            &router,
             with_headers("GET", uri, &[("accept-encoding", "gzip")]),
         )
         .await;
-        assert_eq!(header_value(&gzip, "content-encoding"), Some("gzip"));
+        assert_eq!(gzip.header("content-encoding"), Some("gzip"));
         assert!(
-            header_value(&gzip, "vary")
+            gzip.header("vary")
                 .unwrap()
                 .to_ascii_lowercase()
                 .contains("accept-encoding")
@@ -6302,18 +5969,18 @@ pub(crate) mod router_tests {
         assert_eq!(decoded, plain.body);
 
         let zstd = send(
-            router.clone(),
+            &router,
             with_headers("GET", uri, &[("accept-encoding", "zstd")]),
         )
         .await;
-        assert_eq!(header_value(&zstd, "content-encoding"), Some("zstd"));
+        assert_eq!(zstd.header("content-encoding"), Some("zstd"));
         assert_eq!(
             zstd::stream::decode_all(&zstd.body[..]).expect("unzstd"),
             plain.body
         );
 
         let tiny = send(
-            router,
+            &router,
             with_headers("GET", "/healthz", &[("accept-encoding", "gzip")]),
         )
         .await;
@@ -6326,8 +5993,7 @@ pub(crate) mod router_tests {
         use std::convert::Infallible;
         use std::io::Read;
 
-        let jobs = TempDir::new("compress-stream");
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let (_jobs, router) = king_router("compress-stream");
 
         for encoding in ["gzip", "zstd"] {
             let (upload, rows) = tokio::sync::mpsc::channel::<String>(4);
@@ -6405,7 +6071,7 @@ pub(crate) mod router_tests {
         let read = tokio::spawn(to_bytes(response.into_body(), usize::MAX)).await;
         assert!(
             read.is_err_and(|error| error.is_panic()),
-            "tower-http#732 is fixed. Drop .fuse() in tail() in http/jobs.rs and in channel_body() in compat/precisely/mod.rs, and this test"
+            "tower-http#732 is fixed. Drop .fuse() in tail() in http/jobs.rs and in channel_body() in compat/mod.rs, and this test"
         );
     }
 }

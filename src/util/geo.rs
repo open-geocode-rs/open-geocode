@@ -1,6 +1,8 @@
 use geojson::{Geometry, GeometryValue, Position};
 
-use crate::record::Extent;
+use crate::error::{Error, Result};
+
+const COORDINATE_SCALE: f64 = 10_000_000.0;
 
 pub(crate) const METRES_PER_DEGREE: f64 = 111_320.0;
 
@@ -175,10 +177,59 @@ pub(crate) fn geohash(lat: f64, lon: f64, chars: usize) -> String {
     hash
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Extent {
+    pub west: i32,
+    pub south: i32,
+    pub east: i32,
+    pub north: i32,
+}
+
+impl Extent {
+    pub const fn from_sides([west, south, east, north]: [i32; 4]) -> Self {
+        Self {
+            west,
+            south,
+            east,
+            north,
+        }
+    }
+
+    pub const fn sides(self) -> [i32; 4] {
+        [self.west, self.south, self.east, self.north]
+    }
+}
+
+pub fn point_geometry(lon: f64, lat: f64) -> Geometry {
+    Geometry::new(GeometryValue::Point {
+        coordinates: vec![lon, lat].into(),
+    })
+}
+
+pub(crate) fn quantize(value: f64) -> Result<i32> {
+    if !value.is_finite() {
+        return Err(Error::CoordinateNotFinite);
+    }
+    let scaled = (value * COORDINATE_SCALE).round();
+    if scaled < f64::from(i32::MIN) || scaled > f64::from(i32::MAX) {
+        return Err(Error::CoordinateOutOfRange { value });
+    }
+    Ok(scaled as i32)
+}
+
+pub(crate) fn dequantize(value: i32) -> f64 {
+    f64::from(value) / COORDINATE_SCALE
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entrance {
+    pub at_e7: [i32; 2],
+    pub kind: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::point_geometry;
 
     #[test]
     fn the_nearest_longitude_in_a_box_across_the_antimeridian_wraps() {

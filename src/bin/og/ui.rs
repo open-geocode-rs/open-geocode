@@ -1,9 +1,7 @@
 use std::borrow::Cow;
 
-use open_geocode::{
-    builder::BuildPlan,
-    record::{Layer, OSM_DATASET},
-};
+use open_geocode::licences::OSM_DATASET;
+use open_geocode::{builder::BuildPlan, record::Layer};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -13,7 +11,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{self, App, Mode, RegionRow, Screen},
+    app::{self, App, BuildView, Live, Mode, RegionRow, Screen},
     batch,
     engine::{self, Hit, Measure},
     format,
@@ -49,6 +47,18 @@ fn plain(text: impl Into<Cow<'static, str>>) -> Span<'static> {
 
 fn bold(text: impl Into<Cow<'static, str>>) -> Span<'static> {
     Span::styled(text, Style::new().add_modifier(Modifier::BOLD))
+}
+
+fn marker(selected: bool) -> Span<'static> {
+    if selected {
+        span(" ❯ ", ACCENT)
+    } else {
+        plain("   ")
+    }
+}
+
+fn emphasis(text: impl Into<Cow<'static, str>>, selected: bool) -> Span<'static> {
+    if selected { bold(text) } else { plain(text) }
 }
 
 fn strong(text: impl Into<Cow<'static, str>>, color: Color) -> Span<'static> {
@@ -195,8 +205,8 @@ pub(crate) fn choices(app: &App) -> Vec<Line<'static>> {
         .collect()
 }
 
-pub(crate) fn content_width(terminal: u16) -> usize {
-    terminal.saturating_sub(2).min(96) as usize
+pub(crate) fn content_width(terminal: u16) -> u16 {
+    terminal.saturating_sub(2).min(96)
 }
 
 pub(crate) fn build_header(app: &App) -> Vec<Line<'static>> {
@@ -225,7 +235,7 @@ pub(crate) fn warning_line(warning: &str, inner: usize) -> Vec<Line<'static>> {
 }
 
 pub(crate) fn done_summary(app: &App) -> Vec<Line<'static>> {
-    let Some(built) = &app.built else {
+    let Some(built) = app.build.built() else {
         return Vec::new();
     };
     vec![
@@ -261,7 +271,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &App) {
     let full = frame.area();
     let area = Rect {
         x: full.x + 1,
-        width: full.width.saturating_sub(2).min(96),
+        width: content_width(full.width),
         height: full.height.saturating_sub(2),
         ..full
     };
@@ -297,7 +307,7 @@ fn footer(frame: &mut Frame, app: &App, hints: &[(&str, &str)]) {
     let hints = Rect {
         x: full.x + 1,
         y: full.y + full.height.saturating_sub(1),
-        width: full.width.saturating_sub(2).min(96),
+        width: content_width(full.width),
         height: 1.min(full.height),
     };
     let rule = Rect {
@@ -360,17 +370,9 @@ fn home(frame: &mut Frame, area: Rect, app: &App) {
     }
     list.push(Line::raw(""));
     list.push(Line::from(vec![
-        if on_build {
-            span(" ❯ ", ACCENT)
-        } else {
-            plain("   ")
-        },
+        marker(on_build),
         span("+ ", ACCENT),
-        if on_build {
-            bold("Build a Pack")
-        } else {
-            plain("Build a Pack")
-        },
+        emphasis("Build a Pack", on_build),
     ]));
     frame.render_widget(Paragraph::new(list), left);
 
@@ -416,17 +418,9 @@ fn pack_row(
     now: i64,
 ) -> Line<'static> {
     let shown = cut(&pack.name, name_width);
-    let name = if selected {
-        bold(pad(&shown, name_width))
-    } else {
-        plain(pad(&shown, name_width))
-    };
+    let name = emphasis(pad(&shown, name_width), selected);
     Line::from(vec![
-        if selected {
-            span(" ❯ ", ACCENT)
-        } else {
-            plain("   ")
-        },
+        marker(selected),
         name,
         span(format!("{:>8}", format::bytes(pack.bytes)), DIM),
         span(format!("  {:>7}", format::ago(pack.built_at, now)), DIM),
@@ -707,12 +701,7 @@ fn region_row(
     if let Some(trail) = row.trail.as_deref().filter(|trail| !trail.is_empty())
         && room >= 6
     {
-        let fitted: String = if width(trail) + 2 <= room {
-            trail.to_string()
-        } else {
-            let keep: String = trail.chars().take(room - 3).collect();
-            format!("{keep}…")
-        };
+        let fitted = cut(trail, room - 2);
         room -= width(&fitted) + 2;
         spans.push(span(format!("  {fitted}"), DIM));
     }
@@ -746,9 +735,9 @@ fn button(label: &str, selected: bool, enabled: bool) -> Span<'static> {
 }
 
 fn confirm(frame: &mut Frame, area: Rect, app: &App) {
-    let (newest, live_done, live_error) = {
-        let live = app.live.lock().expect("live lock");
-        (live.data_at, live.done, live.error.clone())
+    let (newest, live_done, live_error) = match &*app.live.lock().expect("live lock") {
+        Live::Checking => (None, false, None),
+        Live::Checked { remote, data_at } => (*data_at, true, remote.as_ref().err().cloned()),
     };
     let picked = app.build_regions();
     let inputs = app.build_inputs();
@@ -1150,7 +1139,7 @@ fn running_line(app: &App, step: &Step, done: u64, inner: usize) -> Line<'static
 
 fn build(frame: &mut Frame, area: Rect, app: &App) {
     let inner = area.width as usize;
-    if let Some(error) = &app.build_error {
+    if let BuildView::Failed(error) = &app.build {
         let mut lines = vec![
             Line::from(vec![plain("   "), strong("Build failed", ERR)]),
             Line::raw(""),
@@ -1168,7 +1157,7 @@ fn build(frame: &mut Frame, area: Rect, app: &App) {
         footer(frame, app, &[("esc", "back")]);
         return;
     }
-    let Some(job) = &app.job else {
+    let Some(job) = app.build.job() else {
         return;
     };
     let progress = &job.progress;
@@ -1243,7 +1232,7 @@ fn build(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn done(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(built) = &app.built else {
+    let Some(built) = app.build.built() else {
         return;
     };
     let pack = &built.pack;
@@ -1360,14 +1349,14 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
-    let records = app.engine.as_ref().map_or(0, |engine| engine.records());
+    let records = app.records();
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             badge(),
             span(
                 format!(
                     "  {} · {} records",
-                    app.active_name,
+                    app.active_name(),
                     format::thousands(records)
                 ),
                 DIM,
@@ -1460,7 +1449,7 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
     let millis = match app.mode {
         Mode::Batch if !app.batch_rows.is_empty() => Some(app.batch_millis),
         Mode::Batch => None,
-        _ => app.answer.as_ref().map(|answer| answer.millis),
+        _ => app.answer().map(|answer| answer.millis),
     };
     let took = if app.asking() {
         Some(span(format!("{} ", spinner(app)), ACCENT))
@@ -1476,7 +1465,7 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
         batch_card(app)
     } else if app.mode == Mode::Batch {
         batch_table(app, results)
-    } else if let Some(error) = &app.query_error {
+    } else if let Some(Err(error)) = &app.answer {
         vec![Line::from(span(format!("  {error}"), ERR))]
     } else if app.query.is_empty() {
         vec![
@@ -1602,17 +1591,9 @@ fn batch_table(app: &App, area: Rect) -> Vec<Line<'static>> {
         let selected = index == app.hit_cursor;
         let address = pad(&cut(&row.input, address_width), address_width);
         let mut spans = vec![
-            if selected {
-                span(" ❯ ", ACCENT)
-            } else {
-                plain("   ")
-            },
+            marker(selected),
             span(format!("{:>3}  ", index + 1), DIM),
-            if selected {
-                bold(address)
-            } else {
-                plain(address)
-            },
+            emphasis(address, selected),
             plain("  "),
         ];
         match row.hit() {
@@ -1641,19 +1622,11 @@ fn measure(measure: Measure) -> String {
 
 fn hit_row(hit: &Hit, selected: bool) -> Line<'static> {
     Line::from(vec![
-        if selected {
-            span(" ❯ ", ACCENT)
-        } else {
-            plain("   ")
-        },
+        marker(selected),
         span(measure(hit.measure), DIM),
         plain("  "),
         span(pad(&hit.layer, 13), layer_color(&hit.layer)),
-        if selected {
-            bold(hit.label.clone())
-        } else {
-            plain(hit.label.clone())
-        },
+        emphasis(hit.label.clone(), selected),
     ])
 }
 
@@ -1958,7 +1931,7 @@ fn batch_setup(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             plain("   "),
             bold("Batch geocode"),
-            span(format!("  ·  {}", app.active_name), DIM),
+            span(format!("  ·  {}", app.active_name()), DIM),
         ]),
         Line::raw(""),
         Line::from(vec![

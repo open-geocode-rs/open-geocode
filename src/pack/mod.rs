@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::{BufRead, BufReader},
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -12,33 +13,33 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::country::CountryCode;
+use crate::geo::Extent;
 use crate::{
-    container::Container,
+    container::{self, Container},
     context::TupleWriter,
     enclosing::AreaTags,
     extsort::Scratch,
-    labels,
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES},
-    parse::lattice::{
-        CountryCode,
-        dictionary::{Builder, RecordNames},
-    },
-    record::{Extent, InterpolationRecord, Layer, Record, RejectedRecord, StreetRecord},
+    parse::lattice::dictionary::{Builder, RecordNames},
+    record::labels,
+    record::{InterpolationRecord, Layer, Record, RejectedRecord, StreetRecord},
     records,
     text_index::PostcodeAreas,
 };
 
 pub use crate::{
-    context::{AdminContextTuple, RecordContext},
+    record::context::{AdminContextTuple, RecordContext},
     records::{ContextRecord, Point, PointPrecision, Source, Summary},
 };
 
-pub type RecordId = u64;
+pub use crate::record::RowIndex;
 
-pub mod container;
 pub mod context;
 pub mod context_postings;
 pub mod enclosing;
+#[cfg(test)]
+pub(crate) mod fixture;
 pub mod ids;
 mod publication;
 pub mod record_store;
@@ -132,15 +133,14 @@ impl PostcodeAddresses {
         }
         let mut counts = BTreeMap::new();
         for entry in bytes.as_chunks::<POSTCODE_ADDRESSES_ENTRY_BYTES>().0 {
-            let (country, addresses) = entry.split_at(2);
-            let country = match u16::from_le_bytes([country[0], country[1]]) {
+            let [low, high, addresses @ ..] = *entry;
+            let country = match u16::from_le_bytes([low, high]) {
                 0 => None,
                 code => Some(CountryCode::from_u16(code).ok_or(Error::Decode(
                     "postcode address country is not a country code",
                 ))?),
             };
-            let addresses = u64::from_le_bytes(addresses.try_into().expect("eight bytes"));
-            counts.insert(country, addresses);
+            counts.insert(country, u64::from_le_bytes(addresses));
         }
         Ok(Self(counts))
     }
@@ -148,7 +148,7 @@ impl PostcodeAddresses {
 
 const COUNTRY_CODES_ENTRY_BYTES: usize = 10;
 
-fn country_codes_to_bytes(codes: &HashMap<RecordId, CountryCode>) -> Vec<u8> {
+fn country_codes_to_bytes(codes: &HashMap<RowIndex, CountryCode>) -> Vec<u8> {
     let mut sorted = codes.iter().collect::<Vec<_>>();
     sorted.sort_unstable();
     let mut bytes = Vec::with_capacity(sorted.len() * COUNTRY_CODES_ENTRY_BYTES);
@@ -159,7 +159,7 @@ fn country_codes_to_bytes(codes: &HashMap<RecordId, CountryCode>) -> Vec<u8> {
     bytes
 }
 
-fn country_codes_from_bytes(bytes: &[u8]) -> Result<HashMap<RecordId, CountryCode>> {
+fn country_codes_from_bytes(bytes: &[u8]) -> Result<HashMap<RowIndex, CountryCode>> {
     if !bytes.len().is_multiple_of(COUNTRY_CODES_ENTRY_BYTES) {
         return Err(Error::Decode("country codes are truncated"));
     }
@@ -167,17 +167,16 @@ fn country_codes_from_bytes(bytes: &[u8]) -> Result<HashMap<RecordId, CountryCod
         .as_chunks::<COUNTRY_CODES_ENTRY_BYTES>()
         .0
         .iter()
-        .map(|entry| {
-            let (record_id, code) = entry.split_at(8);
-            let record_id = RecordId::from_le_bytes(record_id.try_into().expect("eight bytes"));
-            let code = CountryCode::from_u16(u16::from_le_bytes([code[0], code[1]]))
+        .map(|&entry| {
+            let [record_id @ .., low, high] = entry;
+            let code = CountryCode::from_u16(u16::from_le_bytes([low, high]))
                 .ok_or(Error::Decode("country record's code is not a country code"))?;
-            Ok((record_id, code))
+            Ok((RowIndex::from_le_bytes(record_id), code))
         })
         .collect()
 }
 
-fn area_codes_to_bytes(codes: &HashMap<RecordId, String>) -> Vec<u8> {
+fn area_codes_to_bytes(codes: &HashMap<RowIndex, String>) -> Vec<u8> {
     let mut sorted = codes
         .iter()
         .filter(|(_, code)| u8::try_from(code.len()).is_ok())
@@ -192,19 +191,18 @@ fn area_codes_to_bytes(codes: &HashMap<RecordId, String>) -> Vec<u8> {
     bytes
 }
 
-fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, String>> {
+fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RowIndex, String>> {
     let truncated = || Error::Decode("area codes are truncated");
     let mut codes = HashMap::new();
     while !bytes.is_empty() {
-        let (record_id, rest) = bytes.split_at_checked(8).ok_or_else(truncated)?;
+        let (record_id, rest) = bytes.split_first_chunk().ok_or_else(truncated)?;
         let (&length, rest) = rest.split_first().ok_or_else(truncated)?;
         let (code, rest) = rest
             .split_at_checked(usize::from(length))
             .ok_or_else(truncated)?;
-        let record_id = RecordId::from_le_bytes(record_id.try_into().expect("eight bytes"));
         let code =
             std::str::from_utf8(code).map_err(|_| Error::Decode("an area code is not text"))?;
-        codes.insert(record_id, code.to_string());
+        codes.insert(RowIndex::from_le_bytes(*record_id), code.to_string());
         bytes = rest;
     }
     Ok(codes)
@@ -212,7 +210,7 @@ fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, String>> 
 
 pub type LanguageNames = Vec<(String, String)>;
 
-fn language_names_to_bytes(names: &HashMap<RecordId, LanguageNames>) -> Vec<u8> {
+fn language_names_to_bytes(names: &HashMap<RowIndex, LanguageNames>) -> Vec<u8> {
     let fits = |(code, name): &&(String, String)| {
         u8::try_from(code.len()).is_ok() && u16::try_from(name.len()).is_ok()
     };
@@ -242,7 +240,7 @@ fn language_names_to_bytes(names: &HashMap<RecordId, LanguageNames>) -> Vec<u8> 
     bytes
 }
 
-fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, LanguageNames>> {
+fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RowIndex, LanguageNames>> {
     let truncated = || Error::Decode("language names are truncated");
     let text = |bytes: &[u8]| {
         std::str::from_utf8(bytes)
@@ -251,25 +249,24 @@ fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, Langu
     };
     let mut all = HashMap::new();
     while !bytes.is_empty() {
-        let (record_id, rest) = bytes.split_at_checked(8).ok_or_else(truncated)?;
-        let (count, mut rest) = rest.split_at_checked(2).ok_or_else(truncated)?;
-        let count = u16::from_le_bytes(count.try_into().expect("two bytes"));
+        let (record_id, rest) = bytes.split_first_chunk().ok_or_else(truncated)?;
+        let (count, mut rest) = rest.split_first_chunk().ok_or_else(truncated)?;
+        let count = u16::from_le_bytes(*count);
         let mut names = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let (&length, after) = rest.split_first().ok_or_else(truncated)?;
             let (code, after) = after
                 .split_at_checked(usize::from(length))
                 .ok_or_else(truncated)?;
-            let (length, after) = after.split_at_checked(2).ok_or_else(truncated)?;
-            let length = u16::from_le_bytes(length.try_into().expect("two bytes"));
+            let (length, after) = after.split_first_chunk().ok_or_else(truncated)?;
+            let length = u16::from_le_bytes(*length);
             let (name, after) = after
                 .split_at_checked(usize::from(length))
                 .ok_or_else(truncated)?;
             names.push((text(code)?, text(name)?));
             rest = after;
         }
-        let record_id = RecordId::from_le_bytes(record_id.try_into().expect("eight bytes"));
-        all.insert(record_id, names);
+        all.insert(RowIndex::from_le_bytes(*record_id), names);
         bytes = rest;
     }
     Ok(all)
@@ -277,7 +274,7 @@ fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, Langu
 
 const EXTENT_ENTRY_BYTES: usize = 24;
 
-fn extents_to_bytes(mut extents: Vec<(RecordId, Extent)>) -> Vec<u8> {
+fn extents_to_bytes(mut extents: Vec<(RowIndex, Extent)>) -> Vec<u8> {
     extents.sort_unstable();
     extents.dedup_by_key(|(record_id, _)| *record_id);
     let mut bytes = Vec::with_capacity(extents.len() * EXTENT_ENTRY_BYTES);
@@ -299,22 +296,15 @@ impl Extents {
         if !rest.is_empty() {
             return Err(Error::Decode("area extents are truncated"));
         }
-        let id = |entry: &[u8; EXTENT_ENTRY_BYTES]| {
-            RecordId::from_le_bytes(entry[..8].try_into().expect("eight bytes"))
-        };
-        if !entries.is_sorted_by(|left, right| id(left) < id(right)) {
+        if !entries.is_sorted_by(|left, right| leading_id(left) < leading_id(right)) {
             return Err(Error::Decode("area extents are out of order"));
         }
         Ok(Self(Some(bytes)))
     }
 
-    fn get(&self, record_id: RecordId) -> Option<Extent> {
+    fn get(&self, record_id: RowIndex) -> Option<Extent> {
         let entries = self.0.as_ref()?.as_chunks::<EXTENT_ENTRY_BYTES>().0;
-        let at = entries
-            .binary_search_by_key(&record_id, |entry| {
-                RecordId::from_le_bytes(entry[..8].try_into().expect("eight bytes"))
-            })
-            .ok()?;
+        let at = entries.binary_search_by_key(&record_id, leading_id).ok()?;
         let entry = &entries[at];
         Some(Extent::from_sides(std::array::from_fn(|index| {
             let from = 8 + 4 * index;
@@ -325,7 +315,7 @@ impl Extents {
 
 const AREA_ZONE_BYTES: usize = 10;
 
-fn timezones_to_bytes(names: &[String], mut areas: Vec<(RecordId, u16)>) -> Result<Vec<u8>> {
+fn timezones_to_bytes(names: &[String], mut areas: Vec<(RowIndex, u16)>) -> Result<Vec<u8>> {
     let count = u16::try_from(names.len())
         .map_err(|_| Error::Inconsistent("more timezones than the Pack names".into()))?;
     let mut bytes = count.to_le_bytes().to_vec();
@@ -359,8 +349,8 @@ struct Timezones {
 impl Timezones {
     fn open(bytes: container::Bytes) -> Result<Self> {
         let truncated = || Error::Decode("timezones are truncated");
-        let (count, mut rest) = bytes.split_at_checked(2).ok_or_else(truncated)?;
-        let count = u16::from_le_bytes([count[0], count[1]]);
+        let (count, mut rest) = bytes.split_first_chunk().ok_or_else(truncated)?;
+        let count = u16::from_le_bytes(*count);
         let mut names = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let (&length, after) = rest.split_first().ok_or_else(truncated)?;
@@ -376,7 +366,7 @@ impl Timezones {
         if !cut.is_empty() {
             return Err(truncated());
         }
-        if !entries.is_sorted_by(|left, right| area_of(left) < area_of(right)) {
+        if !entries.is_sorted_by(|left, right| leading_id(left) < leading_id(right)) {
             return Err(Error::Decode("area timezones are out of order"));
         }
         if entries.iter().any(|entry| zone_of(entry) >= count) {
@@ -391,16 +381,20 @@ impl Timezones {
         })
     }
 
-    fn of_area(&self, record_id: RecordId) -> Option<u16> {
+    fn of_area(&self, record_id: RowIndex) -> Option<u16> {
         let (bytes, at) = self.areas.as_ref()?;
         let entries = bytes[*at..].as_chunks::<AREA_ZONE_BYTES>().0;
-        let found = entries.binary_search_by_key(&record_id, area_of).ok()?;
+        let found = entries.binary_search_by_key(&record_id, leading_id).ok()?;
         Some(zone_of(&entries[found]))
     }
 }
 
-fn area_of(entry: &[u8; AREA_ZONE_BYTES]) -> RecordId {
-    RecordId::from_le_bytes(entry[..8].try_into().expect("eight bytes"))
+fn leading_id<const N: usize>(entry: &[u8; N]) -> RowIndex {
+    RowIndex::from_le_bytes(
+        *entry
+            .first_chunk()
+            .expect("an entry starts with its record id"),
+    )
 }
 
 fn zone_of(entry: &[u8; AREA_ZONE_BYTES]) -> u16 {
@@ -426,7 +420,7 @@ impl Default for WriterOptions {
 
 fn indexed_area_names<'a>(
     context: &RecordContext,
-    names: &'a HashMap<RecordId, Vec<String>>,
+    names: &'a HashMap<RowIndex, Vec<String>>,
 ) -> impl Iterator<Item = &'a str> {
     let tuple = &context.admin_context;
     let large = [tuple.country_record_id(), tuple.place_record_id()];
@@ -448,38 +442,37 @@ fn indexed_area_names<'a>(
 #[derive(Debug)]
 struct AreaZones {
     names: Vec<String>,
-    areas: Vec<(RecordId, u16)>,
+    areas: Vec<(RowIndex, u16)>,
 }
 
 #[derive(Debug)]
 pub struct Writer {
     scratch: Arc<Scratch>,
-    failed: bool,
-    memory: Arc<Budget>,
-    sorter_bytes: usize,
+    pub(crate) memory: Arc<Budget>,
+    pub(crate) sorter_bytes: usize,
     records: records::Writer,
     contexts: TupleWriter,
     text: text_index::Writer,
     spatial: spatial_index::Writer,
     layer_counts: BTreeMap<Layer, u64>,
-    context_names: Arc<HashMap<RecordId, Vec<String>>>,
-    country_codes: Arc<HashMap<RecordId, CountryCode>>,
-    subdivision_codes: HashMap<RecordId, String>,
-    plate_codes: HashMap<RecordId, String>,
-    census_codes: HashMap<RecordId, String>,
-    default_languages: HashMap<RecordId, String>,
-    language_names: HashMap<RecordId, LanguageNames>,
-    extents: Vec<(RecordId, Extent)>,
+    context_names: Arc<HashMap<RowIndex, Vec<String>>>,
+    country_codes: Arc<HashMap<RowIndex, CountryCode>>,
+    subdivision_codes: HashMap<RowIndex, String>,
+    plate_codes: HashMap<RowIndex, String>,
+    census_codes: HashMap<RowIndex, String>,
+    default_languages: HashMap<RowIndex, String>,
+    language_names: HashMap<RowIndex, LanguageNames>,
+    extents: Vec<(RowIndex, Extent)>,
     timezones: Option<AreaZones>,
     postcode_areas: Arc<PostcodeAreas>,
     postcode_addresses: PostcodeAddresses,
     dictionaries: Builder,
-    generation: Generation,
+    generation: PathBuf,
 }
 
 #[derive(Debug)]
 pub struct SealedPack {
-    generation: Generation,
+    generation: PathBuf,
     manifest: Manifest,
     bytes: u64,
     sections: container::State,
@@ -558,6 +551,98 @@ impl Drop for Generation {
     }
 }
 
+#[derive(Debug)]
+pub struct InGeneration<T> {
+    contents: T,
+    generation: Generation,
+}
+
+impl<T> InGeneration<T> {
+    pub fn new(generation: Generation, contents: T) -> Self {
+        Self {
+            contents,
+            generation,
+        }
+    }
+
+    pub fn split_mut(&mut self) -> (&mut T, &Generation) {
+        (&mut self.contents, &self.generation)
+    }
+
+    pub fn map<U>(self, change: impl FnOnce(T, &Path) -> Result<U>) -> Result<InGeneration<U>> {
+        let Self {
+            contents,
+            generation,
+        } = self;
+        let contents = change(contents, &generation.path)?;
+        Ok(InGeneration {
+            contents,
+            generation,
+        })
+    }
+
+    pub fn publish_as(self, manifest: &Manifest) -> Result<()> {
+        let Self {
+            contents,
+            mut generation,
+        } = self;
+        drop(contents);
+        publication::publish(
+            &generation.destination,
+            &generation.path,
+            manifest,
+            &mut generation.keep,
+        )
+    }
+}
+
+impl<T> Deref for InGeneration<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.contents
+    }
+}
+
+impl<T> DerefMut for InGeneration<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.contents
+    }
+}
+
+impl InGeneration<Writer> {
+    pub fn write(
+        self,
+        record: &Record,
+        context: Option<RecordContext>,
+    ) -> Result<(Self, RowIndex)> {
+        let first = self.record_count();
+        let batch = self.preparer().prepare(vec![(record.clone(), context)])?;
+        let writer = self.map(|writer, _| writer.commit(batch))?;
+        Ok((writer, first))
+    }
+
+    pub fn seal(self) -> Result<(InGeneration<SealedPack>, BuildStats)> {
+        let mut stats = BuildStats::default();
+        let sealed = self.map(|writer, _| {
+            let mut sealing = writer.into_sealing()?;
+            while sealing.seal_part()?.is_some() {}
+            let (sealed, sealed_stats) = sealing.finish()?;
+            stats = sealed_stats;
+            Ok(sealed)
+        })?;
+        Ok((sealed, stats))
+    }
+}
+
+impl InGeneration<SealedPack> {
+    pub fn publish(self) -> Result<Manifest> {
+        let manifest = self.manifest.clone();
+        self.publish_as(&manifest)?;
+        Ok(manifest)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BuildStats {
     pub bytes: u64,
@@ -566,18 +651,22 @@ pub struct BuildStats {
 }
 
 impl Writer {
-    pub fn create(destination: impl AsRef<Path>) -> Result<Self> {
+    pub fn create(destination: impl AsRef<Path>) -> Result<InGeneration<Self>> {
         Self::create_with(destination, &WriterOptions::default())
     }
 
-    pub fn create_with(destination: impl AsRef<Path>, options: &WriterOptions) -> Result<Self> {
+    pub fn create_with(
+        destination: impl AsRef<Path>,
+        options: &WriterOptions,
+    ) -> Result<InGeneration<Self>> {
         let mut generation = Generation::create(destination)?;
         let scratch = generation.create_scratch(None, None)?;
-        Self::create_in(generation, scratch, options)
+        let writer = Self::create_in(&generation.path, scratch, options)?;
+        Ok(InGeneration::new(generation, writer))
     }
 
     pub fn create_in(
-        generation: Generation,
+        generation: &Path,
         scratch: Arc<Scratch>,
         options: &WriterOptions,
     ) -> Result<Self> {
@@ -592,10 +681,9 @@ impl Writer {
             spatial: spatial_index::Writer::new(&scratch)?,
             dictionaries: Builder::new(&scratch, &options.memory, options.sorter_bytes),
             scratch,
-            failed: false,
             memory: Arc::clone(&options.memory),
             sorter_bytes: options.sorter_bytes,
-            generation,
+            generation: generation.to_path_buf(),
             layer_counts: BTreeMap::new(),
             context_names: Arc::default(),
             country_codes: Arc::default(),
@@ -616,22 +704,22 @@ impl Writer {
     }
 
     pub fn generation(&self) -> &Path {
-        &self.generation.path
+        &self.generation
     }
 
     pub fn record_count(&self) -> u64 {
         self.records.record_count()
     }
 
-    pub fn set_context_names(&mut self, names: HashMap<RecordId, Vec<String>>) {
+    pub fn set_context_names(&mut self, names: HashMap<RowIndex, Vec<String>>) {
         self.context_names = Arc::new(names);
     }
 
-    pub fn set_area_tags(&mut self, tags: BTreeMap<RecordId, AreaTags>) {
+    pub fn set_area_tags(&mut self, tags: BTreeMap<RowIndex, AreaTags>) {
         self.contexts.set_area_tags(tags);
     }
 
-    pub fn set_country_codes(&mut self, codes: HashMap<RecordId, CountryCode>) {
+    pub fn set_country_codes(&mut self, codes: HashMap<RowIndex, CountryCode>) {
         self.country_codes = Arc::new(codes.clone());
         self.dictionaries.set_country_codes(codes);
     }
@@ -640,51 +728,40 @@ impl Writer {
         self.records.set_dataset_meta(meta);
     }
 
-    pub fn set_subdivision_codes(&mut self, codes: HashMap<RecordId, String>) {
+    pub fn set_subdivision_codes(&mut self, codes: HashMap<RowIndex, String>) {
         self.subdivision_codes = codes;
     }
 
-    pub(crate) fn set_census_codes(&mut self, codes: HashMap<RecordId, String>) {
+    pub(crate) fn set_census_codes(&mut self, codes: HashMap<RowIndex, String>) {
         self.census_codes = codes;
     }
 
-    pub fn set_plate_codes(&mut self, codes: HashMap<RecordId, String>) {
+    pub fn set_plate_codes(&mut self, codes: HashMap<RowIndex, String>) {
         self.plate_codes = codes;
     }
 
-    pub fn set_default_languages(&mut self, languages: HashMap<RecordId, String>) {
+    pub fn set_default_languages(&mut self, languages: HashMap<RowIndex, String>) {
         self.default_languages = languages;
     }
 
-    pub fn set_language_names(&mut self, names: HashMap<RecordId, LanguageNames>) {
+    pub fn set_language_names(&mut self, names: HashMap<RowIndex, LanguageNames>) {
         self.language_names = names;
     }
 
-    pub fn set_extents(&mut self, extents: Vec<(RecordId, Extent)>) {
+    pub fn set_extents(&mut self, extents: Vec<(RowIndex, Extent)>) {
         self.extents = extents;
     }
 
-    pub fn set_timezones(&mut self, names: Vec<String>, areas: Vec<(RecordId, u16)>) {
+    pub fn set_timezones(&mut self, names: Vec<String>, areas: Vec<(RowIndex, u16)>) {
         self.timezones = Some(AreaZones { names, areas });
     }
 
-    pub fn set_region_groups(&mut self, groups: HashMap<RecordId, Vec<RecordId>>) {
+    pub fn set_region_groups(&mut self, groups: HashMap<RowIndex, Vec<RowIndex>>) {
         self.dictionaries.set_region_groups(groups);
     }
 
     pub fn set_postcode_areas(&mut self, areas: PostcodeAreas) {
         self.postcode_areas = Arc::new(areas);
-    }
-
-    pub fn write(&mut self, record: &Record, context: Option<RecordContext>) -> Result<RecordId> {
-        let first = self.records.record_count();
-        self.write_batch(std::slice::from_ref(&(record.clone(), context)))?;
-        Ok(first)
-    }
-
-    pub fn write_batch(&mut self, batch: &[(Record, Option<RecordContext>)]) -> Result<()> {
-        let prepared = self.preparer().prepare(batch.to_vec())?;
-        self.commit(prepared)
     }
 
     pub fn preparer(&self) -> BatchPreparer {
@@ -698,8 +775,7 @@ impl Writer {
         }
     }
 
-    pub fn commit(&mut self, batch: PreparedBatch) -> Result<()> {
-        self.check_usable()?;
+    pub fn commit(mut self, batch: PreparedBatch) -> Result<Self> {
         let first = self.records.record_count();
         if batch.first != first {
             return Err(Error::Inconsistent(format!(
@@ -707,18 +783,8 @@ impl Writer {
                 batch.first
             )));
         }
-        let result = self.commit_batch(batch, first);
-        self.failed = result.is_err();
-        result
-    }
-
-    fn check_usable(&self) -> Result<()> {
-        if self.failed {
-            return Err(Error::Inconsistent(
-                "a batch failed partway, so this writer holds a partial Pack; discard it and start a new writer".into(),
-            ));
-        }
-        Ok(())
+        self.commit_batch(batch, first)?;
+        Ok(self)
     }
 
     fn commit_batch(&mut self, batch: PreparedBatch, first: u64) -> Result<()> {
@@ -791,14 +857,7 @@ impl Writer {
         })
     }
 
-    pub fn seal(self) -> Result<(SealedPack, BuildStats)> {
-        let mut sealing = self.into_sealing()?;
-        while sealing.seal_part()?.is_some() {}
-        sealing.finish()
-    }
-
     pub fn into_sealing(self) -> Result<Sealing> {
-        self.check_usable()?;
         let Self {
             generation,
             scratch,
@@ -821,7 +880,7 @@ impl Writer {
             ..
         } = self;
         let text = Merging::start(text);
-        let mut pack = container::Writer::create(generation.path.join(PACK_FILE))?;
+        let mut pack = container::Writer::create(generation.join(PACK_FILE))?;
         let counts = SealCounts {
             record_count: records.record_count(),
             string_count: records.string_count(),
@@ -897,16 +956,6 @@ impl Writer {
             counts,
         })
     }
-
-    pub fn finish(self) -> Result<Manifest> {
-        let scratch = Arc::clone(&self.scratch);
-        let memory = Arc::clone(&self.memory);
-        let sorter_bytes = self.sorter_bytes;
-        let (mut sealed, _) = self.seal()?;
-        crate::structured::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        crate::ids::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        sealed.publish()
-    }
 }
 
 #[derive(Debug)]
@@ -917,7 +966,7 @@ pub struct Sealing {
     text: Option<Merging>,
     spatial: Option<spatial_index::Sealing>,
     counts: SealCounts,
-    generation: Generation,
+    generation: PathBuf,
 }
 
 #[derive(Debug)]
@@ -1053,12 +1102,12 @@ impl Sealing {
     }
 
     pub fn restore(
-        generation: Generation,
+        generation: &Path,
         scratch: Arc<Scratch>,
         options: &WriterOptions,
         state: &SealingState,
     ) -> Result<Self> {
-        let pack = container::Writer::resume(generation.path.join(PACK_FILE), &state.pack)?;
+        let pack = container::Writer::resume(generation.join(PACK_FILE), &state.pack)?;
         Ok(Self {
             records: state
                 .records
@@ -1083,7 +1132,7 @@ impl Sealing {
                 .as_ref()
                 .map(|spatial| spatial_index::Sealing::restore(&scratch, spatial))
                 .transpose()?,
-            generation,
+            generation: generation.to_path_buf(),
             scratch,
             pack,
             counts: state.counts.clone(),
@@ -1165,12 +1214,12 @@ impl SealedPack {
         }
     }
 
-    pub fn restore(generation: Generation, state: &SealedState) -> Result<(Self, BuildStats)> {
-        let pack = container::Writer::resume(generation.path.join(PACK_FILE), &state.sections)?;
+    pub fn restore(generation: &Path, state: &SealedState) -> Result<(Self, BuildStats)> {
+        let pack = container::Writer::resume(generation.join(PACK_FILE), &state.sections)?;
         let bytes = pack.finish()?;
         Ok((
             Self {
-                generation,
+                generation: generation.to_path_buf(),
                 manifest: state.manifest.clone(),
                 bytes,
                 sections: state.sections.clone(),
@@ -1180,7 +1229,7 @@ impl SealedPack {
     }
 
     pub fn generation(&self) -> &Path {
-        &self.generation.path
+        &self.generation
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -1192,7 +1241,7 @@ impl SealedPack {
     }
 
     pub fn path(&self) -> PathBuf {
-        self.generation.path.join(PACK_FILE)
+        self.generation.join(PACK_FILE)
     }
 
     pub fn add_section(&mut self, name: &str, version: u32, bytes: &[u8]) -> Result<()> {
@@ -1210,16 +1259,6 @@ impl SealedPack {
         self.bytes = pack.finish()?;
         Ok(())
     }
-
-    pub fn publish(mut self) -> Result<Manifest> {
-        publication::publish(
-            &self.generation.destination,
-            &self.generation.path,
-            &self.manifest,
-            &mut self.generation.keep,
-        )?;
-        Ok(self.manifest)
-    }
 }
 
 pub struct Reader {
@@ -1230,20 +1269,20 @@ pub struct Reader {
     context: context::Reader,
     enclosing: Option<enclosing::Reader>,
     postcode_addresses: PostcodeAddresses,
-    country_codes: HashMap<RecordId, CountryCode>,
-    subdivision_codes: HashMap<RecordId, String>,
-    plate_codes: HashMap<RecordId, String>,
-    census_codes: HashMap<RecordId, String>,
-    default_languages: HashMap<RecordId, String>,
-    language_names: HashMap<RecordId, LanguageNames>,
+    country_codes: HashMap<RowIndex, CountryCode>,
+    subdivision_codes: HashMap<RowIndex, String>,
+    plate_codes: HashMap<RowIndex, String>,
+    census_codes: HashMap<RowIndex, String>,
+    default_languages: HashMap<RowIndex, String>,
+    language_names: HashMap<RowIndex, LanguageNames>,
     extents: Extents,
     timezones: Timezones,
-    pub(crate) tiger_ranges: crate::tiger::Ranges,
-    pub(crate) tiger_blocks: crate::tiger::Blocks,
-    pub(crate) tiger_historical: crate::tiger::Blocks,
-    pub(crate) tiger_side_blocks: crate::tiger::Blocks,
-    pub(crate) tiger_side_zips: crate::tiger::Blocks,
-    pub(crate) tiger_zcta: crate::tiger::Blocks,
+    pub(crate) tiger_ranges: tiger::Ranges,
+    pub(crate) tiger_blocks: tiger::Blocks,
+    pub(crate) tiger_historical: tiger::Blocks,
+    pub(crate) tiger_side_blocks: tiger::Blocks,
+    pub(crate) tiger_side_zips: tiger::Blocks,
+    pub(crate) tiger_zcta: tiger::Blocks,
 }
 
 impl std::fmt::Debug for Reader {
@@ -1282,54 +1321,44 @@ impl Reader {
         let postcode_addresses = PostcodeAddresses::from_bytes(
             &container.section(POSTCODE_ADDRESSES_SECTION, POSTCODE_ADDRESSES_VERSION)?,
         )?;
-        let country_codes = if container.sections().contains_key(COUNTRY_CODES_SECTION) {
-            country_codes_from_bytes(
-                &container.section(COUNTRY_CODES_SECTION, COUNTRY_CODES_VERSION)?,
-            )?
-        } else {
-            HashMap::new()
+        let country_codes = container
+            .optional_section(COUNTRY_CODES_SECTION, COUNTRY_CODES_VERSION)?
+            .map(|bytes| country_codes_from_bytes(&bytes))
+            .transpose()?
+            .unwrap_or_default();
+        let codes = |section: &str, version: u32| -> Result<HashMap<RowIndex, String>> {
+            Ok(container
+                .optional_section(section, version)?
+                .map(|bytes| area_codes_from_bytes(&bytes))
+                .transpose()?
+                .unwrap_or_default())
         };
-        let subdivision_codes = if container.sections().contains_key(SUBDIVISION_CODES_SECTION) {
-            area_codes_from_bytes(
-                &container.section(SUBDIVISION_CODES_SECTION, SUBDIVISION_CODES_VERSION)?,
-            )?
-        } else {
-            HashMap::new()
-        };
-        let codes = |section: &str, version: u32| -> Result<HashMap<RecordId, String>> {
-            if container.sections().contains_key(section) {
-                area_codes_from_bytes(&container.section(section, version)?)
-            } else {
-                Ok(HashMap::new())
-            }
-        };
+        let subdivision_codes = codes(SUBDIVISION_CODES_SECTION, SUBDIVISION_CODES_VERSION)?;
         let plate_codes = codes(PLATE_CODES_SECTION, PLATE_CODES_VERSION)?;
         let census_codes = codes(CENSUS_CODES_SECTION, CENSUS_CODES_VERSION)?;
         let default_languages = codes(DEFAULT_LANGUAGES_SECTION, DEFAULT_LANGUAGES_VERSION)?;
-        let language_names = if container.sections().contains_key(LANGUAGE_NAMES_SECTION) {
-            language_names_from_bytes(
-                &container.section(LANGUAGE_NAMES_SECTION, LANGUAGE_NAMES_VERSION)?,
-            )?
-        } else {
-            HashMap::new()
-        };
-        let extents = if container.sections().contains_key(EXTENTS_SECTION) {
-            Extents::open(container.section(EXTENTS_SECTION, EXTENTS_VERSION)?)?
-        } else {
-            Extents::default()
-        };
-        let timezones = if container.sections().contains_key(TIMEZONES_SECTION) {
-            Timezones::open(container.section(TIMEZONES_SECTION, TIMEZONES_VERSION)?)?
-        } else {
-            Timezones::default()
-        };
-        let tiger_ranges = crate::tiger::Ranges::open(&container)?;
-        let points = |section| crate::tiger::Blocks::open(&container, section);
-        let tiger_blocks = points(crate::tiger::BLOCKS_SECTION)?;
-        let tiger_historical = points(crate::tiger::HISTORICAL_SECTION)?;
-        let tiger_side_blocks = points(crate::tiger::SIDE_BLOCKS_SECTION)?;
-        let tiger_side_zips = points(crate::tiger::SIDE_ZIPS_SECTION)?;
-        let tiger_zcta = points(crate::tiger::ZCTA_SECTION)?;
+        let language_names = container
+            .optional_section(LANGUAGE_NAMES_SECTION, LANGUAGE_NAMES_VERSION)?
+            .map(|bytes| language_names_from_bytes(&bytes))
+            .transpose()?
+            .unwrap_or_default();
+        let extents = container
+            .optional_section(EXTENTS_SECTION, EXTENTS_VERSION)?
+            .map(Extents::open)
+            .transpose()?
+            .unwrap_or_default();
+        let timezones = container
+            .optional_section(TIMEZONES_SECTION, TIMEZONES_VERSION)?
+            .map(Timezones::open)
+            .transpose()?
+            .unwrap_or_default();
+        let tiger_ranges = tiger::Ranges::open(&container)?;
+        let points = |section| tiger::Blocks::open(&container, section);
+        let tiger_blocks = points(tiger::BLOCKS_SECTION)?;
+        let tiger_historical = points(tiger::HISTORICAL_SECTION)?;
+        let tiger_side_blocks = points(tiger::SIDE_BLOCKS_SECTION)?;
+        let tiger_side_zips = points(tiger::SIDE_ZIPS_SECTION)?;
+        let tiger_zcta = points(tiger::ZCTA_SECTION)?;
         Ok(Self {
             path,
             container,
@@ -1371,11 +1400,11 @@ impl Reader {
         self.container.verify()
     }
 
-    pub fn country_code(&self, record_id: RecordId) -> Option<CountryCode> {
+    pub fn country_code(&self, record_id: RowIndex) -> Option<CountryCode> {
         self.country_codes.get(&record_id).copied()
     }
 
-    pub fn countries_of(&self, code: CountryCode) -> Vec<RecordId> {
+    pub fn countries_of(&self, code: CountryCode) -> Vec<RowIndex> {
         self.country_codes
             .iter()
             .filter(|(_, held)| **held == code)
@@ -1383,19 +1412,19 @@ impl Reader {
             .collect()
     }
 
-    pub fn subdivision_code(&self, record_id: RecordId) -> Option<&str> {
+    pub fn subdivision_code(&self, record_id: RowIndex) -> Option<&str> {
         self.subdivision_codes.get(&record_id).map(String::as_str)
     }
 
-    pub(crate) fn census_code(&self, record_id: RecordId) -> Option<&str> {
+    pub(crate) fn census_code(&self, record_id: RowIndex) -> Option<&str> {
         self.census_codes.get(&record_id).map(String::as_str)
     }
 
-    pub fn plate_code(&self, record_id: RecordId) -> Option<&str> {
+    pub fn plate_code(&self, record_id: RowIndex) -> Option<&str> {
         self.plate_codes.get(&record_id).map(String::as_str)
     }
 
-    pub fn default_languages(&self, record_id: RecordId) -> impl Iterator<Item = &str> {
+    pub fn default_languages(&self, record_id: RowIndex) -> impl Iterator<Item = &str> {
         self.default_languages
             .get(&record_id)
             .into_iter()
@@ -1404,18 +1433,18 @@ impl Reader {
             .filter(|code| !code.is_empty())
     }
 
-    pub fn language_name(&self, record_id: RecordId, language: &str) -> Option<&str> {
+    pub fn language_name(&self, record_id: RowIndex, language: &str) -> Option<&str> {
         self.language_name_as(record_id, language)
             .map(|(_, name)| name)
     }
 
-    pub fn names_by_language(&self, record_id: RecordId) -> &[(String, String)] {
+    pub fn names_by_language(&self, record_id: RowIndex) -> &[(String, String)] {
         self.language_names
             .get(&record_id)
             .map_or(&[][..], Vec::as_slice)
     }
 
-    pub fn language_names(&self, record_id: RecordId) -> impl Iterator<Item = &str> {
+    pub fn language_names(&self, record_id: RowIndex) -> impl Iterator<Item = &str> {
         self.language_names
             .get(&record_id)
             .into_iter()
@@ -1423,7 +1452,7 @@ impl Reader {
             .map(|(_, name)| name.as_str())
     }
 
-    pub fn language_name_as(&self, record_id: RecordId, language: &str) -> Option<(&str, &str)> {
+    pub fn language_name_as(&self, record_id: RowIndex, language: &str) -> Option<(&str, &str)> {
         let names = self.language_names.get(&record_id)?;
         let find = |wanted: &str| {
             names
@@ -1445,7 +1474,7 @@ impl Reader {
         })
     }
 
-    pub fn timezone(&self, record_id: RecordId) -> Result<Option<&str>> {
+    pub fn timezone(&self, record_id: RowIndex) -> Result<Option<&str>> {
         if self.timezones.names.is_empty() {
             return Ok(None);
         }
@@ -1480,14 +1509,12 @@ impl Reader {
     }
 
     pub fn overture_notices(&self) -> Result<Option<String>> {
-        if !self
+        let Some(bytes) = self
             .container
-            .sections()
-            .contains_key(OVERTURE_NOTICES_SECTION)
-        {
+            .optional_section(OVERTURE_NOTICES_SECTION, 1)?
+        else {
             return Ok(None);
-        }
-        let bytes = self.container.section(OVERTURE_NOTICES_SECTION, 1)?;
+        };
         String::from_utf8(bytes.as_slice().to_vec())
             .map(Some)
             .map_err(|_| Error::Decode("Overture notices are not UTF-8"))
@@ -1501,7 +1528,7 @@ impl Reader {
             .collect()
     }
 
-    pub fn record_summary(&self, record_id: RecordId) -> Result<Summary> {
+    pub fn record_summary(&self, record_id: RowIndex) -> Result<Summary> {
         let mut summary = self.records.summary(record_id)?;
         if summary.bbox.is_none() {
             summary.bbox = self.extents.get(record_id).map(records::bbox);
@@ -1520,7 +1547,7 @@ impl Reader {
         Ok(summary)
     }
 
-    pub fn locality(&self, record_id: RecordId) -> Result<Option<String>> {
+    pub fn locality(&self, record_id: RowIndex) -> Result<Option<String>> {
         let Some(area_id) = self.boundary_context(record_id)?.and_then(|context| {
             let tuple = &context.admin_context;
             tuple
@@ -1532,7 +1559,7 @@ impl Reader {
         Ok(self.context_record(area_id)?.map(|record| record.name))
     }
 
-    pub fn record_json(&self, record_id: RecordId) -> Result<Value> {
+    pub fn record_json(&self, record_id: RowIndex) -> Result<Value> {
         self.records.record_json(record_id)
     }
 
@@ -1552,7 +1579,7 @@ impl Reader {
     }
 
     #[cfg(test)]
-    pub(crate) fn find_by_source_id(&self, source_id: &str) -> Result<Option<RecordId>> {
+    pub(crate) fn find_by_source_id(&self, source_id: &str) -> Result<Option<RowIndex>> {
         for record_id in 0..self.records.record_count() {
             if self.record_summary(record_id)?.id == source_id {
                 return Ok(Some(record_id));
@@ -1561,7 +1588,7 @@ impl Reader {
         Ok(None)
     }
 
-    pub fn interpolation(&self, record_id: RecordId) -> Result<Option<InterpolationRecord>> {
+    pub fn interpolation(&self, record_id: RowIndex) -> Result<Option<InterpolationRecord>> {
         if self.records.header(record_id)?.layer != Layer::Interpolation {
             return Ok(None);
         }
@@ -1571,7 +1598,7 @@ impl Reader {
         })
     }
 
-    pub fn street(&self, record_id: RecordId) -> Result<Option<StreetRecord>> {
+    pub fn street(&self, record_id: RowIndex) -> Result<Option<StreetRecord>> {
         if self.records.header(record_id)?.layer != Layer::Street {
             return Ok(None);
         }
@@ -1581,11 +1608,11 @@ impl Reader {
         })
     }
 
-    pub fn context_record(&self, record_id: RecordId) -> Result<Option<ContextRecord>> {
+    pub fn context_record(&self, record_id: RowIndex) -> Result<Option<ContextRecord>> {
         self.records.context_record(record_id)
     }
 
-    pub fn boundary_context(&self, record_id: RecordId) -> Result<Option<RecordContext>> {
+    pub fn boundary_context(&self, record_id: RowIndex) -> Result<Option<RecordContext>> {
         let context = self
             .records
             .header(record_id)?
@@ -1595,14 +1622,14 @@ impl Reader {
         Ok(context.filter(|context| !context.admin_context.is_empty() || context.zone.is_some()))
     }
 
-    pub fn enclosing_areas(&self, record_id: RecordId) -> Result<Vec<RecordId>> {
+    pub fn enclosing_areas(&self, record_id: RowIndex) -> Result<Vec<RowIndex>> {
         match (&self.enclosing, self.records.header(record_id)?.context) {
             (Some(enclosing), Some(reference)) => enclosing.areas(reference.tuple_id),
             _ => Ok(Vec::new()),
         }
     }
 
-    pub fn area_tags(&self, area: RecordId) -> Result<Option<AreaTags>> {
+    pub fn area_tags(&self, area: RowIndex) -> Result<Option<AreaTags>> {
         self.enclosing
             .as_ref()
             .map_or(Ok(None), |enclosing| enclosing.tags(area))
@@ -1628,10 +1655,10 @@ impl Reader {
 
 #[derive(Debug)]
 pub struct BatchPreparer {
-    next: RecordId,
+    next: RowIndex,
     fields: text_index::Fields,
-    context_names: Arc<HashMap<RecordId, Vec<String>>>,
-    country_codes: Arc<HashMap<RecordId, CountryCode>>,
+    context_names: Arc<HashMap<RowIndex, Vec<String>>>,
+    country_codes: Arc<HashMap<RowIndex, CountryCode>>,
     postcode_areas: Arc<PostcodeAreas>,
     parcels: Arc<[String]>,
 }
@@ -1684,7 +1711,7 @@ impl BatchPreparer {
 
 #[derive(Debug)]
 pub struct PreparedBatch {
-    first: RecordId,
+    first: RowIndex,
     records: Vec<PreparedRecord>,
 }
 
@@ -1697,7 +1724,7 @@ impl PreparedBatch {
         self.records.is_empty()
     }
 
-    pub fn records(&self) -> impl Iterator<Item = (RecordId, &Record)> {
+    pub fn records(&self) -> impl Iterator<Item = (RowIndex, &Record)> {
         self.records
             .iter()
             .enumerate()
@@ -1740,14 +1767,23 @@ fn written_in(name: &str, code: &str) -> bool {
     letters.peek().is_some() && letters.all(|script| script == wanted)
 }
 
+impl crate::parse::lattice::LatticeTagger {
+    pub fn open(pack: &Path) -> Result<Self> {
+        let path = resolve_pack_path(pack)?;
+        Self::from_container(&Container::open(&path)?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::io::Write;
 
+    use crate::geo::point_geometry;
     use crate::{
         record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
-            point_geometry,
         },
         search::{TextSearchOptions, TextSearcher},
         test_support::TempDir,
@@ -1912,9 +1948,9 @@ mod tests {
     }
 
     fn write_pack(root: &Path, records: &[Record]) -> Manifest {
-        let mut writer = Writer::create(root).expect("writer");
+        let mut writer = PackFixture::create(root).expect("writer");
         for record in records {
-            writer.write(record, None).expect("write");
+            writer.add(record, None).expect("write");
         }
         writer.finish().expect("finish")
     }
@@ -1987,6 +2023,34 @@ mod tests {
     }
 
     #[test]
+    fn what_a_generation_holds_drops_before_the_generation_removes_its_folder() {
+        struct Holder {
+            folder: PathBuf,
+            found: Arc<std::sync::Mutex<Option<bool>>>,
+        }
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                *self.found.lock().expect("found") = Some(self.folder.exists());
+            }
+        }
+        let dir = TempDir::new("generation-drop");
+        let generation = Generation::create(dir.join("pack")).expect("generation");
+        let folder = generation.path().to_path_buf();
+        let found = Arc::default();
+        drop(InGeneration::new(
+            generation,
+            Holder {
+                folder: folder.clone(),
+                found: Arc::clone(&found),
+            },
+        ));
+        assert_eq!(
+            (*found.lock().expect("found"), folder.exists()),
+            (Some(true), false)
+        );
+    }
+
+    #[test]
     fn failed_osm_rebuild_preserves_published_pack() {
         let dir = TempDir::new("rebuild");
         let root = dir.join("pack");
@@ -2015,9 +2079,9 @@ mod tests {
         let original = Reader::open(&root).expect("original reader");
         let searcher = TextSearcher::open(&root).expect("original searcher");
 
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         assert_eq!(first_hit(&root, "king").as_deref(), Some("osm:node:1"));
         replacement.finish().expect("publish");
@@ -2047,9 +2111,9 @@ mod tests {
         write_pack(&root, &[address_record(1, "10", "King Street")]);
         let published = fs::read(root.join("CURRENT")).expect("pointer");
 
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         let (sealed, _) = replacement.seal().expect("seal");
         let generation = sealed.generation().to_path_buf();
@@ -2073,9 +2137,9 @@ mod tests {
         write_pack(&root, &[address_record(1, "10", "King Street")]);
         let published = fs::read(root.join("CURRENT")).expect("pointer");
 
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         let (sealed, _) = replacement.seal().expect("seal");
         let pack = sealed.generation().join(PACK_FILE);
@@ -2095,9 +2159,9 @@ mod tests {
         let dir = TempDir::new("switch-failure");
         let root = dir.join("pack");
         write_pack(&root, &[address_record(1, "10", "King Street")]);
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         let (sealed, _) = replacement.seal().expect("seal");
 
@@ -2113,7 +2177,7 @@ mod tests {
         let dir = TempDir::new("text-memory");
         let root = dir.join("pack");
         let memory = Budget::new(64 << 20);
-        let mut writer = Writer::create_with(
+        let writer = Writer::create_with(
             &root,
             &WriterOptions {
                 memory: Arc::clone(&memory),
@@ -2127,7 +2191,7 @@ mod tests {
             0,
             "nothing is reserved before records arrive"
         );
-        writer
+        let (writer, _) = writer
             .write(&address_record(1, "10", "King Street"), None)
             .expect("address");
         assert!(memory.used() > 0);
@@ -2139,36 +2203,6 @@ mod tests {
         );
         writer.finish().expect("finish");
         assert_eq!(first_hit(&root, "king").as_deref(), Some("osm:node:1"));
-    }
-
-    #[test]
-    fn a_writer_whose_batch_failed_partway_refuses_every_later_call() {
-        let dir = TempDir::new("failed-batch");
-        let mut writer = Writer::create_with(
-            dir.join("pack"),
-            &WriterOptions {
-                sorter_bytes: 1,
-                ..WriterOptions::default()
-            },
-        )
-        .expect("writer");
-        writer.scratch().set_budget(Some(1));
-        let batch: Vec<_> = (0..2000)
-            .map(|number| {
-                (
-                    address_record(number, "10", &format!("King {number} Street")),
-                    None,
-                )
-            })
-            .collect();
-        assert!(writer.write_batch(&batch).is_err());
-        writer.scratch().set_budget(None);
-        let message = writer
-            .write_batch(&batch)
-            .expect_err("a failed writer is refused")
-            .to_string();
-        assert!(message.contains("partial Pack"), "{message}");
-        assert!(writer.finish().is_err());
     }
 
     #[test]

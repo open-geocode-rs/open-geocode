@@ -201,7 +201,7 @@ pub fn of_request_with(
         ];
         for (words, rest) in splits {
             let words = words.join(" ");
-            if words.chars().count() < crate::search::MIN_TYPO_CHARS {
+            if words.chars().count() < crate::util::text::MIN_TYPO_CHARS {
                 continue;
             }
             let Some(categories) = kind(&words) else {

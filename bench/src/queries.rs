@@ -141,10 +141,7 @@ pub(crate) fn make(pbf: &Path, work: &Path, out: &Path) -> Result<Meta> {
             .to_string(),
         commands: vec![filter.join(" "), export.join(" ")],
     };
-    std::fs::write(
-        out.join("meta.json"),
-        serde_json::to_string_pretty(&meta)? + "\n",
-    )?;
+    crate::write_pretty_json(out.join("meta.json"), &meta)?;
     Ok(meta)
 }
 

@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::error::{IoPathExt, Result};
+use crate::util::random::SplitMix64;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -313,12 +314,8 @@ fn benchmark_search_cases(
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
         let (searcher, layer) = product(searcher, &places, case.layer.as_deref());
         searcher.search(&TextSearchOptions {
-            query: case.query.clone(),
-            limit,
             layer,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
+            ..TextSearchOptions::new(case.query.clone(), limit)
         })
     })
 }
@@ -344,12 +341,8 @@ fn benchmark_autocomplete_cases(
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
         let (searcher, layer) = product(searcher, &places, case.layer.as_deref());
         searcher.autocomplete(&TextAutocompleteOptions {
-            query: case.query.clone(),
-            limit,
             layer,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
+            ..TextAutocompleteOptions::new(case.query.clone(), limit)
         })
     })
 }
@@ -538,18 +531,6 @@ pub fn sample_poi_fixture(options: &PoiFixtureOptions) -> Result<BenchmarkFixtur
     })
 }
 
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-}
-
 fn measure_value<T>(measure: impl FnOnce() -> Result<T>) -> Result<(T, f64)> {
     let started = Instant::now();
     let value = measure()?;
@@ -606,14 +587,17 @@ fn nanos_to_ms(nanos: u128) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::sync::LazyLock;
 
+    use crate::geo::point_geometry;
     use crate::{
-        context::AdminContextTuple,
-        pack::{RecordContext, Writer},
+        pack::RecordContext,
+        record::context::AdminContextTuple,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
-            PlaceRecord, PoiRecord, SourceProvenance, point_geometry,
+            PlaceRecord, PoiRecord, SourceProvenance,
         },
         test_support::TempDir,
     };
@@ -622,17 +606,17 @@ mod tests {
 
     static BENCH_PACK: LazyLock<TempDir> = LazyLock::new(|| {
         let dir = TempDir::new("bench-pack");
-        let mut writer = Writer::create(&dir).expect("writer");
+        let mut writer = PackFixture::create(&dir).expect("writer");
         write_toronto_pois(&mut writer);
         write_wellington_address(&mut writer);
         writer.finish().expect("finish");
         dir
     });
 
-    fn write_toronto_pois(writer: &mut Writer) {
+    fn write_toronto_pois(writer: &mut PackFixture) {
         let mut area = |layer, name: &str, object_id| {
             writer
-                .write(
+                .add(
                     &Record::Place(
                         layer,
                         PlaceRecord {
@@ -661,8 +645,8 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let in_area = |locality: Option<crate::pack::RecordId>,
-                       district: Option<crate::pack::RecordId>| {
+        let in_area = |locality: Option<crate::pack::RowIndex>,
+                       district: Option<crate::pack::RowIndex>| {
             Some(RecordContext {
                 admin_context: AdminContextTuple::from_tiers(
                     [
@@ -701,7 +685,7 @@ mod tests {
                 gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             };
-            writer.write(&poi.into(), context).expect("POI");
+            writer.add(&poi.into(), context).expect("POI");
         }
     }
 
@@ -835,9 +819,9 @@ mod tests {
         assert!(report.queries.search.latency.is_some());
     }
 
-    fn write_wellington_address(writer: &mut Writer) {
+    fn write_wellington_address(writer: &mut PackFixture) {
         writer
-            .write(
+            .add(
                 &AddressRecord {
                     building: None,
                     access: Vec::new(),

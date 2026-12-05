@@ -4,8 +4,8 @@ use crate::error::Result;
 use serde::Serialize;
 
 use crate::{
-    labels,
-    pack::{self, ContextRecord, RecordId},
+    pack::{self, ContextRecord, RowIndex},
+    record::labels,
     record::{AddressComponents, AddressRecord, InterpolationAddressComponents, Layer, Record},
     spatial_index,
 };
@@ -54,7 +54,7 @@ pub struct GeocodeResult {
     pub match_kind: MatchKind,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub primary_record_id: Option<RecordId>,
+    pub primary_record_id: Option<RowIndex>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,13 +118,24 @@ pub struct Context {
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Evidence {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub explicit_address_record_id: Option<RecordId>,
+    pub explicit_address_record_id: Option<RowIndex>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub interpolation_record_id: Option<RecordId>,
+    pub interpolation_record_id: Option<RowIndex>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub street_record_id: Option<RecordId>,
+    pub street_record_id: Option<RowIndex>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub context_record_ids: Vec<RecordId>,
+    pub context_record_ids: Vec<RowIndex>,
+}
+
+impl GeocodeResponse {
+    fn listed(lon: f64, lat: f64, mut result: GeocodeResult) -> Self {
+        result.evidence.context_record_ids.clear();
+        Self {
+            lon,
+            lat,
+            result: Some(result),
+        }
+    }
 }
 
 impl PackReverseGeocoder {
@@ -145,7 +156,7 @@ impl PackReverseGeocoder {
         budget: u64,
         within: impl Fn(f64, f64) -> bool,
         accept: impl Fn(&str) -> bool,
-    ) -> Result<Option<Vec<RecordId>>> {
+    ) -> Result<Option<Vec<RowIndex>>> {
         let records = self.pack.records();
         Ok(self
             .spatial
@@ -208,7 +219,7 @@ impl PackReverseGeocoder {
             return Ok(Vec::new());
         }
         let (lon, lat) = (options.lon, options.lat);
-        let fresh = || (Context::default(), Vec::<RecordId>::new());
+        let fresh = || (Context::default(), Vec::<RowIndex>::new());
         let found = match layer {
             Layer::Address => self
                 .house_candidates(lon, lat, options.radius_m, limit)?
@@ -266,26 +277,15 @@ impl PackReverseGeocoder {
                 return Ok(self
                     .reverse(options)?
                     .result
-                    .map_or_else(Vec::new, |result| {
-                        vec![GeocodeResponse {
-                            lon,
-                            lat,
-                            result: Some(result),
-                        }]
-                    }));
+                    .map(|result| GeocodeResponse::listed(lon, lat, result))
+                    .into_iter()
+                    .collect());
             }
         };
         Ok(found
             .into_iter()
             .flatten()
-            .map(|mut result| {
-                result.evidence.context_record_ids.clear();
-                GeocodeResponse {
-                    lon,
-                    lat,
-                    result: Some(result),
-                }
-            })
+            .map(|result| GeocodeResponse::listed(lon, lat, result))
             .collect())
     }
 
@@ -293,7 +293,7 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         limit: usize,
-        accept: impl FnMut(RecordId) -> Result<bool>,
+        accept: impl FnMut(RowIndex) -> Result<bool>,
     ) -> Result<Vec<GeocodeResponse>> {
         let (lon, lat) = (options.lon, options.lat);
         self.spatial
@@ -303,16 +303,7 @@ impl PackReverseGeocoder {
                 self.address_at(options, point, &mut Context::default(), &mut Vec::new())
                     .transpose()
             })
-            .map(|found| {
-                found.map(|mut result| {
-                    result.evidence.context_record_ids.clear();
-                    GeocodeResponse {
-                        lon,
-                        lat,
-                        result: Some(result),
-                    }
-                })
-            })
+            .map(|found| found.map(|result| GeocodeResponse::listed(lon, lat, result)))
             .collect()
     }
 
@@ -321,7 +312,7 @@ impl PackReverseGeocoder {
         layer: Layer,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         match layer {
             Layer::Address => self.explicit_address(options, context, context_record_ids),
@@ -342,7 +333,7 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         let candidates = self.house_candidates(
             options.lon,
@@ -466,7 +457,7 @@ impl PackReverseGeocoder {
         options: GeocodeOptions,
         candidate: &spatial_index::PointCandidate,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         let record = self.pack.records().record(candidate.record_id)?;
         let Record::Address(AddressRecord { address, .. }) = &record else {
@@ -503,7 +494,7 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         for candidate in self.spatial.segment_candidates(
             options.lon,
@@ -526,7 +517,7 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         if self.pack.tiger_ranges.is_empty() {
             return Ok(None);
@@ -612,7 +603,7 @@ impl PackReverseGeocoder {
         options: GeocodeOptions,
         candidate: &spatial_index::SegmentCandidate,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         let Some(interpolation) = self.pack.interpolation(candidate.record_id)? else {
             return Ok(None);
@@ -650,7 +641,7 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         let Some(candidate) = self
             .spatial
@@ -668,7 +659,7 @@ impl PackReverseGeocoder {
         options: GeocodeOptions,
         candidate: &spatial_index::SegmentCandidate,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         let Some(street) = self.pack.street(candidate.record_id)? else {
             return Ok(None);
@@ -704,7 +695,7 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         let Some(candidate) = self
             .spatial
@@ -722,7 +713,7 @@ impl PackReverseGeocoder {
         options: GeocodeOptions,
         candidate: &spatial_index::PointCandidate,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         let record = self.pack.records().record(candidate.record_id)?;
         let Record::Poi(poi) = &record else {
@@ -761,7 +752,7 @@ impl PackReverseGeocoder {
         layer: Layer,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         self.enrich_context(options, context, context_record_ids)?;
         for &record_id in context_record_ids.iter() {
@@ -794,10 +785,10 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<Option<GeocodeResult>> {
         self.enrich_context(options, context, context_record_ids)?;
-        let mut primary: Option<(usize, RecordId, ContextRecord)> = None;
+        let mut primary: Option<(usize, RowIndex, ContextRecord)> = None;
         for &record_id in context_record_ids.iter() {
             let Some(record) = self.pack.context_record(record_id)? else {
                 continue;
@@ -835,7 +826,7 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<()> {
         let mut seen = context_record_ids.iter().copied().collect::<BTreeSet<_>>();
         for candidate in self.spatial.context_candidates(
@@ -859,9 +850,9 @@ impl PackReverseGeocoder {
 
     fn enrich_record_context(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         context: &mut Context,
-        context_record_ids: &mut Vec<RecordId>,
+        context_record_ids: &mut Vec<RowIndex>,
     ) -> Result<()> {
         let Some(boundary_context) = self.pack.boundary_context(record_id)? else {
             return Ok(());
@@ -912,9 +903,8 @@ fn apply_context_record(context: &mut Context, record: &ContextRecord) -> bool {
     }
 }
 
-fn compose_label(primary: &str, context: &Context) -> String {
-    let mut parts = vec![primary.to_string()];
-    for part in [
+fn label_parts(context: &Context) -> impl Iterator<Item = &str> {
+    [
         context.place.as_deref(),
         context.neighbourhood.as_deref(),
         context.locality.as_deref(),
@@ -925,7 +915,11 @@ fn compose_label(primary: &str, context: &Context) -> String {
     ]
     .into_iter()
     .flatten()
-    {
+}
+
+fn compose_label(primary: &str, context: &Context) -> String {
+    let mut parts = vec![primary.to_string()];
+    for part in label_parts(context) {
         if !parts.iter().any(|existing| same_text(existing, part)) {
             parts.push(part.to_string());
         }
@@ -944,19 +938,9 @@ const LABEL_TIERS: [&str; 7] = [
 ];
 
 fn context_only_label(context: &Context) -> Option<String> {
-    [
-        context.place.as_deref(),
-        context.neighbourhood.as_deref(),
-        context.locality.as_deref(),
-        context.district.as_deref(),
-        context.region.as_deref(),
-        context.postcode.as_deref(),
-        context.country.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .next()
-    .map(|primary| compose_label(primary, context))
+    label_parts(context)
+        .next()
+        .map(|primary| compose_label(primary, context))
 }
 
 fn context_point(point: crate::pack::Point) -> Point {
@@ -968,20 +952,15 @@ fn context_point(point: crate::pack::Point) -> Point {
 }
 
 fn set_option_if_missing(target: &mut Option<String>, value: Option<String>) -> bool {
-    if let Some(value) = value {
-        set_if_missing(target, value)
-    } else {
-        false
-    }
+    value.is_some_and(|value| set_if_missing(target, value))
 }
 
 fn set_if_missing(target: &mut Option<String>, value: String) -> bool {
-    if target.is_none() && !value.trim().is_empty() {
+    let fill = target.is_none() && !value.trim().is_empty();
+    if fill {
         *target = Some(value);
-        true
-    } else {
-        false
     }
+    fill
 }
 
 fn same_text(left: &str, right: &str) -> bool {
@@ -990,16 +969,19 @@ fn same_text(left: &str, right: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::sync::LazyLock;
 
     use geojson::{Geometry, GeometryValue};
 
+    use crate::geo::point_geometry;
     use crate::{
-        context::AdminContextTuple,
-        pack::{RecordContext, Writer},
+        pack::RecordContext,
+        record::context::AdminContextTuple,
         record::{
             InterpolationRange, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, PoiRecord,
-            SourceProvenance, StreetRecord, point_geometry,
+            SourceProvenance, StreetRecord,
         },
         test_support::TempDir,
     };
@@ -1008,10 +990,10 @@ pub(crate) mod tests {
 
     pub(crate) struct ReverseSpots {
         pub(crate) dir: TempDir,
-        interpolation: RecordId,
-        street: RecordId,
-        boundary_locality: RecordId,
-        layer_locality: RecordId,
+        interpolation: RowIndex,
+        street: RowIndex,
+        boundary_locality: RowIndex,
+        layer_locality: RowIndex,
     }
 
     const EXPLICIT: f64 = -79.0;
@@ -1024,13 +1006,13 @@ pub(crate) mod tests {
 
     pub(crate) static REVERSE_SPOTS: LazyLock<ReverseSpots> = LazyLock::new(|| {
         let dir = TempDir::new("reverse-spots");
-        let mut writer = Writer::create(&dir).expect("writer");
+        let mut writer = PackFixture::create(&dir).expect("writer");
 
         writer
-            .write(&street_record(EXPLICIT, 1030).into(), None)
+            .add(&street_record(EXPLICIT, 1030).into(), None)
             .expect("street");
         writer
-            .write(&address_record(EXPLICIT, 1010).into(), None)
+            .add(&address_record(EXPLICIT, 1010).into(), None)
             .expect("address");
 
         for (id, longitude, number, zip) in [
@@ -1046,19 +1028,19 @@ pub(crate) mod tests {
             record.address.country = Some("US".into());
             record.address.postcode = Some(zip.into());
             record.geometry = point_geometry(longitude, 38.9);
-            writer.write(&record.into(), None).expect("address");
+            writer.add(&record.into(), None).expect("address");
         }
 
         let interpolation = writer
-            .write(&interpolation_record(INTERPOLATION, 2020).into(), None)
+            .add(&interpolation_record(INTERPOLATION, 2020).into(), None)
             .expect("interpolation");
 
         let street = writer
-            .write(&street_record(STREET, 3030).into(), None)
+            .add(&street_record(STREET, 3030).into(), None)
             .expect("street");
 
         let boundary_locality = writer
-            .write(
+            .add(
                 &Record::Place(PlaceLayer::Locality, place_record(BOUNDARY, 4099)),
                 None,
             )
@@ -1066,7 +1048,7 @@ pub(crate) mod tests {
         let mut address = address_record(BOUNDARY, 4010);
         address.address.locality = Some("North York".to_string());
         writer
-            .write(
+            .add(
                 &address.into(),
                 Some(RecordContext {
                     admin_context: AdminContextTuple::from_tiers([(
@@ -1080,10 +1062,10 @@ pub(crate) mod tests {
             .expect("address");
 
         writer
-            .write(&street_record(POI, 5030).into(), None)
+            .add(&street_record(POI, 5030).into(), None)
             .expect("street");
         writer
-            .write(
+            .add(
                 &PoiRecord {
                     alt_names: Vec::new(),
                     name: "Corner Bench Park".to_string(),
@@ -1104,7 +1086,7 @@ pub(crate) mod tests {
             )
             .expect("park");
         writer
-            .write(
+            .add(
                 &PoiRecord {
                     alt_names: Vec::new(),
                     name: "Queen Bakery".to_string(),
@@ -1128,19 +1110,19 @@ pub(crate) mod tests {
         address.geometry = point_geometry(POI, 43.00005);
         address.location_precision = LocationPrecision::Centroid;
         address.source = SourceProvenance::osm(ObjectType::Way, 5041);
-        writer.write(&address.into(), None).expect("address");
+        writer.add(&address.into(), None).expect("address");
 
         let layer_locality = writer
-            .write(
+            .add(
                 &Record::Place(PlaceLayer::Locality, place_record(LAYER, 6099)),
                 None,
             )
             .expect("place");
         writer
-            .write(&street_record(LAYER, 6030).into(), None)
+            .add(&street_record(LAYER, 6030).into(), None)
             .expect("street");
         writer
-            .write(
+            .add(
                 &PoiRecord {
                     alt_names: Vec::new(),
                     name: "Queen Bakery".to_string(),
@@ -1162,7 +1144,7 @@ pub(crate) mod tests {
             .expect("bakery");
         let mut address = address_record(LAYER, 6010);
         address.geometry = point_geometry(LAYER, 43.00005);
-        writer.write(&address.into(), None).expect("address");
+        writer.add(&address.into(), None).expect("address");
 
         let [lon, lat] = BUENOS_AIRES;
         let mut imported = address_record(lon, 7);
@@ -1180,7 +1162,7 @@ pub(crate) mod tests {
         };
         imported.geometry = point_geometry(lon, lat);
         imported.source = SourceProvenance::imported("openaddresses:ar/c/city_of_buenos_aires", 7);
-        writer.write(&imported.into(), None).expect("address");
+        writer.add(&imported.into(), None).expect("address");
 
         writer.finish().expect("finish");
         ReverseSpots {

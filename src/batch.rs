@@ -20,6 +20,7 @@ use crate::{
     api::{self, Contexts, ForwardFeature},
     pack::Reader,
     search::{AddressGeocodeOptions, TextSearcher},
+    util::text::collapse_whitespace,
 };
 
 pub const AUDIT_COLUMNS_FILE: &str = "batch-audit-columns.txt";
@@ -103,17 +104,6 @@ pub trait Observer: Send + Sync {
     fn row(&self, row: &Row);
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cancelled;
-
-impl fmt::Display for Cancelled {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("batch run cancelled")
-    }
-}
-
-impl std::error::Error for Cancelled {}
-
 #[derive(Debug, Clone)]
 pub struct CoordinateJoinOptions {
     pub path: PathBuf,
@@ -137,6 +127,19 @@ struct AuditFields {
     lat: String,
     lon: String,
     result: Vec<String>,
+}
+
+impl AuditFields {
+    fn located(status: &str, query: String, reason: String, feature: &ForwardFeature) -> Self {
+        Self {
+            status: status.to_string(),
+            query,
+            reason,
+            lat: format_coordinate(feature.lat()),
+            lon: format_coordinate(feature.lon()),
+            result: column_values(Some(feature)),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -170,12 +173,7 @@ impl Fields {
         let lookup = header_lookup(headers);
         let place = |column: &Column| -> Result<usize> {
             match column {
-                Column::Named(name) => {
-                    find_header(&lookup, name).ok_or_else(|| Error::MissingColumn {
-                        input: options.input.clone(),
-                        column: name.clone(),
-                    })
-                }
+                Column::Named(name) => required_header(&lookup, &options.input, name),
                 Column::At(index) if *index < headers.len() => Ok(*index),
                 Column::At(index) => Err(Error::MissingColumn {
                     input: options.input.clone(),
@@ -266,11 +264,11 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
     let resolver = if let Some(join) = options.join.as_ref() {
         Resolver::Join {
             lookup: read_join_lookup(join)?,
-            key_index: find_header(&header_lookup(&original_headers), &join.key_column)
-                .ok_or_else(|| Error::MissingColumn {
-                    input: join.path.clone(),
-                    column: join.key_column.clone(),
-                })?,
+            key_index: required_header(
+                &header_lookup(&original_headers),
+                &join.path,
+                &join.key_column,
+            )?,
         }
     } else {
         let path = options.pack.as_ref().ok_or_else(|| {
@@ -302,7 +300,7 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
     };
     loop {
         if options.cancel.load(Ordering::Relaxed) {
-            return Err(Cancelled.into());
+            return Err(Error::Cancelled);
         }
         let chunk = records
             .by_ref()
@@ -336,7 +334,7 @@ pub fn run_batch_geocode(options: &GeocodeOptions) -> Result<GeocodeReport> {
 }
 
 const DELIMITERS: [u8; 4] = *b",;\t|";
-const SNIFF_BYTES: usize = 64 << 10;
+pub(crate) const SNIFF_BYTES: usize = 64 << 10;
 
 pub fn detect_delimiter(path: &Path) -> Result<u8> {
     let mut sample = Vec::with_capacity(SNIFF_BYTES);
@@ -385,7 +383,7 @@ pub fn open_delimited(path: &Path, delimiter: u8) -> Result<csv::Reader<File>> {
         .map_err(Error::from)
 }
 
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+pub(crate) const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 fn starts_with_byte_order_mark(path: &Path) -> Result<bool> {
     let mut start = Vec::with_capacity(BYTE_ORDER_MARK.len());
@@ -494,7 +492,7 @@ where
         .into_par_iter()
         .map(|index| {
             if cancel.load(Ordering::Relaxed) {
-                return Err(Cancelled.into());
+                return Err(Error::Cancelled);
             }
             Ok((index, work(index, &items[index])?))
         })
@@ -575,14 +573,8 @@ fn geocode_row(
             }
             Some(response) => {
                 let feature = api::forward_feature(&mut Contexts::new(pack), response.hit)?;
-                let audit = AuditFields {
-                    status: "resolved".to_string(),
-                    query: response.query,
-                    reason: String::new(),
-                    lat: format_coordinate(feature.lat()),
-                    lon: format_coordinate(feature.lon()),
-                    result: column_values(Some(&feature)),
-                };
+                let audit =
+                    AuditFields::located("resolved", response.query, String::new(), &feature);
                 return Ok((audit, Some(feature)));
             }
             None => {}
@@ -590,17 +582,11 @@ fn geocode_row(
     }
     if let Some(response) = fallback {
         let feature = api::forward_feature(&mut Contexts::new(pack), response.hit)?;
-        let audit = AuditFields {
-            status: "fallback".to_string(),
-            query: response.query,
-            reason: format!(
-                "no address matched; answered with the {} the row names",
-                feature.properties.common.layer.as_str()
-            ),
-            lat: format_coordinate(feature.lat()),
-            lon: format_coordinate(feature.lon()),
-            result: column_values(Some(&feature)),
-        };
+        let reason = format!(
+            "no address matched; answered with the {} the row names",
+            feature.properties.common.layer.as_str()
+        );
+        let audit = AuditFields::located("fallback", response.query, reason, &feature);
         return Ok((audit, Some(feature)));
     }
 
@@ -725,18 +711,9 @@ fn ensure_distinct_paths(input: &Path, output: &Path, audit: Option<&Path>) -> R
 fn read_join_lookup(join: &CoordinateJoinOptions) -> Result<HashMap<String, JoinedCoordinate>> {
     let table = read_csv(&join.path)?;
     let lookup = header_lookup(&table.headers);
-    let key_index = find_header(&lookup, &join.key_column).ok_or_else(|| Error::MissingColumn {
-        input: join.path.clone(),
-        column: join.key_column.clone(),
-    })?;
-    let lat_index = find_header(&lookup, &join.lat_column).ok_or_else(|| Error::MissingColumn {
-        input: join.path.clone(),
-        column: join.lat_column.clone(),
-    })?;
-    let lon_index = find_header(&lookup, &join.lon_column).ok_or_else(|| Error::MissingColumn {
-        input: join.path.clone(),
-        column: join.lon_column.clone(),
-    })?;
+    let key_index = required_header(&lookup, &join.path, &join.key_column)?;
+    let lat_index = required_header(&lookup, &join.path, &join.lat_column)?;
+    let lon_index = required_header(&lookup, &join.path, &join.lon_column)?;
     let mut coordinates = HashMap::new();
     for row in table.rows {
         let key = row.get(key_index).cloned().unwrap_or_default();
@@ -782,6 +759,13 @@ fn find_header(headers: &HashMap<String, usize>, name: &str) -> Option<usize> {
     headers.get(&name.to_ascii_lowercase()).copied()
 }
 
+fn required_header(headers: &HashMap<String, usize>, input: &Path, column: &str) -> Result<usize> {
+    find_header(headers, column).ok_or_else(|| Error::MissingColumn {
+        input: input.to_path_buf(),
+        column: column.to_string(),
+    })
+}
+
 fn ensure_coordinate_columns(
     headers: &mut Vec<String>,
     lat_column: &str,
@@ -792,19 +776,15 @@ fn ensure_coordinate_columns(
             "latitude and longitude columns must be different".into(),
         ));
     }
-    let mut lookup = header_lookup(headers);
-    let lat_index = find_header(&lookup, lat_column).unwrap_or_else(|| {
-        headers.push(lat_column.to_string());
-        headers.len() - 1
-    });
-    lookup = header_lookup(headers);
-    let lon_index = find_header(&lookup, lon_column).unwrap_or_else(|| {
-        headers.push(lon_column.to_string());
-        headers.len() - 1
-    });
+    let mut column = |name: &str| {
+        find_header(&header_lookup(headers), name).unwrap_or_else(|| {
+            headers.push(name.to_string());
+            headers.len() - 1
+        })
+    };
     Ok(CoordinateColumns {
-        lat_index,
-        lon_index,
+        lat_index: column(lat_column),
+        lon_index: column(lon_column),
     })
 }
 
@@ -831,16 +811,14 @@ fn field_value(row: &ByteRecord, index: Option<usize>) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-fn compose_query(row: &ByteRecord, columns: &[usize]) -> Option<String> {
+pub(crate) fn cell(row: &ByteRecord, index: usize) -> Option<String> {
+    collapse_whitespace(&text(row.get(index)?))
+}
+
+pub(crate) fn compose_query(row: &ByteRecord, columns: &[usize]) -> Option<String> {
     let parts = columns
         .iter()
-        .filter_map(|index| {
-            let value = text(row.get(*index)?)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            (!value.is_empty()).then_some(value)
-        })
+        .filter_map(|index| cell(row, *index))
         .collect::<Vec<_>>();
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -856,7 +834,7 @@ fn audit_record(width: usize, row: &ByteRecord, audit: &AuditFields) -> ByteReco
     record
 }
 
-fn column_values(feature: Option<&api::ForwardFeature>) -> Vec<String> {
+pub(crate) fn column_values(feature: Option<&api::ForwardFeature>) -> Vec<String> {
     api::flat_columns(feature)
         .into_iter()
         .map(|(_, value)| value)
@@ -991,7 +969,7 @@ mod tests {
             }
         }
         let root = crate::test_support::TempDir::new("batch-stream");
-        let pack = &*crate::runtime::router_tests::KING;
+        let pack = &*crate::http::server::router_tests::KING;
         let input = root.join("in.csv");
         std::fs::write(
             &input,

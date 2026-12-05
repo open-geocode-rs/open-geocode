@@ -17,18 +17,21 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builder::progress::{BuildStage, Progress},
     error::{Error, Result},
-    extsort::{Owner, RunState, Scratch, ScratchFile, Spill, Spool, SpoolFile},
+    extsort::{Owner, RunState, Scratch, ScratchFile, Spill, Spool, SpoolFile, flushed},
     memory::{Budget, Reservation},
-    util::codec::{Delta, get_delta, get_u64, put_delta, put_u64},
+    util::codec::{
+        Delta, get_delta, get_i64, get_string, get_u64, put_delta, put_i64, put_str, put_u64,
+    },
 };
 
 use super::{
     address::{collect_addr_tags_from_map, collect_clean_tags},
+    checkpoint::{get_tags, put_tags, tags_bytes},
     pbf::for_each_block,
 };
 
 const CHUNK_BITS: u32 = 16;
-const CHUNK_IDS: u64 = 1 << CHUNK_BITS;
+pub(crate) const CHUNK_IDS: u64 = 1 << CHUNK_BITS;
 const WORDS: usize = (CHUNK_IDS / 64) as usize;
 const BLOCK_WORDS: usize = 8;
 const BLOCKS: usize = WORDS / BLOCK_WORDS;
@@ -537,32 +540,16 @@ pub(crate) struct Tagged(i64, BTreeMap<String, String>);
 
 impl Spill for Tagged {
     fn encode(&self, out: &mut Vec<u8>) {
-        crate::util::codec::put_i64(out, self.0);
-        put_u64(out, self.1.len() as u64);
-        for (key, value) in &self.1 {
-            crate::util::codec::put_str(out, key);
-            crate::util::codec::put_str(out, value);
-        }
+        put_i64(out, self.0);
+        put_tags(out, &self.1);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        let id = crate::util::codec::get_i64(input)?;
-        let count = get_u64(input)?;
-        let mut tags = BTreeMap::new();
-        for _ in 0..count {
-            let key = crate::util::codec::get_string(input)?;
-            tags.insert(key, crate::util::codec::get_string(input)?);
-        }
-        Ok(Self(id, tags))
+        Ok(Self(get_i64(input)?, get_tags(input)?))
     }
 
     fn resident_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self
-                .1
-                .iter()
-                .map(|(key, value)| key.len() + value.len() + 48)
-                .sum::<usize>()
+        std::mem::size_of::<Self>() + tags_bytes(&self.1)
     }
 }
 
@@ -571,15 +558,12 @@ pub(crate) struct EntranceNode(i64, String);
 
 impl Spill for EntranceNode {
     fn encode(&self, out: &mut Vec<u8>) {
-        crate::util::codec::put_i64(out, self.0);
-        crate::util::codec::put_str(out, &self.1);
+        put_i64(out, self.0);
+        put_str(out, &self.1);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        Ok(Self(
-            crate::util::codec::get_i64(input)?,
-            crate::util::codec::get_string(input)?,
-        ))
+        Ok(Self(get_i64(input)?, get_string(input)?))
     }
 
     fn resident_bytes(&self) -> usize {
@@ -613,23 +597,15 @@ impl Locations {
             }
             let slots = match &self.slots {
                 Slots::Memory { locations, .. } => {
-                    let name = scratch.new_file(LOCATIONS_LABEL);
-                    let name = name
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
                     let mut file = std::io::BufWriter::with_capacity(
                         1 << 20,
-                        ScratchFile::create(scratch, LOCATIONS_LABEL, &name)?,
+                        ScratchFile::create_numbered(scratch, LOCATIONS_LABEL, LOCATIONS_LABEL)?,
                     );
                     for location in locations {
                         std::io::Write::write_all(&mut file, &location.lat_e7.to_le_bytes())?;
                         std::io::Write::write_all(&mut file, &location.lon_e7.to_le_bytes())?;
                     }
-                    Some(
-                        file.into_inner()
-                            .map_err(std::io::IntoInnerError::into_error)?,
-                    )
+                    Some(flushed(file)?)
                 }
                 Slots::Mapped(mapped) => {
                     if let Some(map) = &mapped.map {
@@ -648,11 +624,7 @@ impl Locations {
         let saved = self.saved.as_ref().expect("saved");
         let slots = match (&saved.slots, &self.slots) {
             (Some(file), _) => file.name(),
-            (None, Slots::Mapped(mapped)) => mapped
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            (None, Slots::Mapped(mapped)) => crate::extsort::file_name(&mapped.path),
             (None, Slots::Memory { .. }) => unreachable!("coordinates in memory are saved"),
         };
         Ok(LocationsState {

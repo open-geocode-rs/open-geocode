@@ -1,3 +1,5 @@
+pub(crate) const MIN_TYPO_CHARS: usize = 4;
+
 pub(crate) fn collapse_whitespace(value: &str) -> Option<String> {
     let mut cleaned = String::with_capacity(value.len());
     for word in value.split_whitespace() {

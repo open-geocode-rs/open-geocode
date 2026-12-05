@@ -12,6 +12,7 @@ use tantivy_fst::{Automaton, IntoStreamer, Map, MapBuilder, Streamer, raw::Fst};
 use crate::{
     container::{self, Bytes},
     error::{Error, Result},
+    util::codec::{put_u64, read_u32_le, read_u64_le},
 };
 
 pub const TERMS_SECTION: &str = "text_context/terms";
@@ -118,9 +119,9 @@ impl List {
     fn push(&mut self, doc: DocId, freq: u32) {
         if self.len == 0 {
             self.first = Some((doc, freq));
-            write_varint(&mut self.deltas, u64::from(doc));
+            put_u64(&mut self.deltas, u64::from(doc));
         } else if !self.deltas_full {
-            write_varint(&mut self.deltas, u64::from(doc.wrapping_sub(self.last)));
+            put_u64(&mut self.deltas, u64::from(doc.wrapping_sub(self.last)));
             if self.deltas.len() > DELTAS_CAP {
                 self.deltas_full = true;
                 self.deltas.clear();
@@ -148,18 +149,18 @@ impl List {
             ROARING
         };
         self.record.clear();
-        write_varint(&mut self.record, (self.len << 1) | kind);
-        write_varint(&mut self.record, u64::try_from(self.exceptions.len())?);
+        put_u64(&mut self.record, (self.len << 1) | kind);
+        put_u64(&mut self.record, u64::try_from(self.exceptions.len())?);
         let mut previous = 0;
         for &(doc, freq) in &self.exceptions {
-            write_varint(&mut self.record, u64::from(doc - previous));
-            write_varint(&mut self.record, u64::from(freq));
+            put_u64(&mut self.record, u64::from(doc - previous));
+            put_u64(&mut self.record, u64::from(freq));
             previous = doc;
         }
         if kind == DELTAS {
             self.record.extend_from_slice(&self.deltas);
         } else {
-            write_varint(&mut self.record, u64::try_from(self.roaring.len())?);
+            put_u64(&mut self.record, u64::try_from(self.roaring.len())?);
             self.record.extend_from_slice(&self.roaring);
         }
         Ok(None)
@@ -314,14 +315,6 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-fn write_varint(out: &mut Vec<u8>, mut value: u64) {
-    while value >= 0x80 {
-        out.push((value as u8) | 0x80);
-        value >>= 7;
-    }
-    out.push(value as u8);
-}
-
 fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
     let mut value = 0u64;
     let mut shift = 0u32;
@@ -385,9 +378,7 @@ struct CompositePart<'a> {
 fn composite_parts(body: &[u8]) -> Result<Vec<CompositePart<'_>>> {
     let malformed = || Error::Decode("a text index composite file is malformed");
     let end = body.len().checked_sub(4).ok_or_else(malformed)?;
-    let footer_len = usize::try_from(u32::from_le_bytes(
-        body[end..].try_into().map_err(|_| malformed())?,
-    ))?;
+    let footer_len = usize::try_from(read_u32_le(body, end).ok_or_else(malformed)?)?;
     let footer_start = end.checked_sub(footer_len).ok_or_else(malformed)?;
     let footer = &body[footer_start..end];
     let mut at = 0;
@@ -401,11 +392,7 @@ fn composite_parts(body: &[u8]) -> Result<Vec<CompositePart<'_>>> {
             )?)
             .ok_or_else(malformed)?;
         let address_start = at;
-        let field = footer
-            .get(at..at + 4)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u32::from_le_bytes)
-            .ok_or_else(malformed)?;
+        let field = read_u32_le(footer, at).ok_or_else(malformed)?;
         at += 4;
         read_vint(footer, &mut at).ok_or_else(malformed)?;
         if let Some(last) = parts.last_mut() {
@@ -503,16 +490,10 @@ impl ContextPostings {
             _ => return Err(Error::Decode("area word postings have an unknown flag")),
         };
         let at = 1 + SEGMENT_ID_BYTES;
-        let max_doc = u32::from_le_bytes(
-            header[at..at + 4]
-                .try_into()
-                .map_err(|_| Error::Decode("area word postings have no document count"))?,
-        );
-        let total_tokens = u64::from_le_bytes(
-            header[at + 4..at + 12]
-                .try_into()
-                .map_err(|_| Error::Decode("area word postings have no token count"))?,
-        );
+        let max_doc = read_u32_le(header, at)
+            .ok_or(Error::Decode("area word postings have no document count"))?;
+        let total_tokens = read_u64_le(header, at + 4)
+            .ok_or(Error::Decode("area word postings have no token count"))?;
         Ok(Self {
             terms,
             data: postings.slice(HEADER_BYTES..postings.len()),
@@ -835,20 +816,6 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
 }
 
-fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    bytes
-        .get(at..at.checked_add(4)?)
-        .and_then(|quad| quad.try_into().ok())
-        .map(u32::from_le_bytes)
-}
-
-fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
-    bytes
-        .get(at..at.checked_add(8)?)
-        .and_then(|eight| eight.try_into().ok())
-        .map(u64::from_le_bytes)
-}
-
 enum Offsets {
     Table(usize),
     Walked([usize; NO_OFFSET_THRESHOLD - 1]),
@@ -890,13 +857,13 @@ enum Container {
 impl Roaring {
     fn open(bytes: &[u8], start: usize, end: usize) -> Option<Self> {
         let bytes = bytes.get(..end)?;
-        let cookie = u32_at(bytes, start)?;
+        let cookie = read_u32_le(bytes, start)?;
         let (size, runs, descriptions) = if cookie & 0xffff == RUN_COOKIE {
             let size = usize::try_from(cookie >> 16).ok()? + 1;
             let runs = start + 4;
             (size, Some(runs), runs.checked_add(size.div_ceil(8))?)
         } else if cookie == NO_RUN_COOKIE {
-            let size = usize::try_from(u32_at(bytes, start + 4)?).ok()?;
+            let size = usize::try_from(read_u32_le(bytes, start + 4)?).ok()?;
             (size, None, start + 8)
         } else {
             return None;
@@ -953,7 +920,7 @@ impl Roaring {
         let at = match self.offsets {
             Offsets::Table(table) => self
                 .start
-                .checked_add(usize::try_from(u32_at(bytes, table + 4 * index)?).ok()?)?,
+                .checked_add(usize::try_from(read_u32_le(bytes, table + 4 * index)?).ok()?)?,
             Offsets::Walked(walked) => *walked.get(index)?,
         };
         let size = container_bytes(bytes, self.runs, self.descriptions, index, at)?;
@@ -975,7 +942,7 @@ impl Roaring {
             Container::Bitmap {
                 at,
                 word: 0,
-                bits: u64_at(bytes, at)?,
+                bits: read_u64_le(bytes, at)?,
             }
         } else {
             Container::Array {
@@ -1037,9 +1004,10 @@ impl Roaring {
                 Container::Bitmap { at, .. } => {
                     let first = (base / 64) as usize;
                     for word in 0..BITMAP_WORDS {
-                        if let (Some(target), Some(bits)) =
-                            (words.get_mut(first + word), u64_at(bytes, *at + 8 * word))
-                        {
+                        if let (Some(target), Some(bits)) = (
+                            words.get_mut(first + word),
+                            read_u64_le(bytes, *at + 8 * word),
+                        ) {
                             *target |= bits;
                         }
                     }
@@ -1150,7 +1118,7 @@ fn seek_container(bytes: &[u8], container: &mut Container, low: u32) -> Option<u
             let wanted = (low / 64) as usize;
             if wanted > *word {
                 *word = wanted;
-                *bits = u64_at(bytes, *at + 8 * wanted)?;
+                *bits = read_u64_le(bytes, *at + 8 * wanted)?;
             }
             if wanted == *word {
                 *bits &= u64::MAX << (low % 64);
@@ -1165,7 +1133,7 @@ fn seek_container(bytes: &[u8], container: &mut Container, low: u32) -> Option<u
                 if *word >= BITMAP_WORDS {
                     return None;
                 }
-                *bits = u64_at(bytes, *at + 8 * *word)?;
+                *bits = read_u64_le(bytes, *at + 8 * *word)?;
             }
         }
         Container::Run {

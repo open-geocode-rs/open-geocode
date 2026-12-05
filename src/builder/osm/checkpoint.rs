@@ -50,6 +50,7 @@ pub(super) enum Pass {
 pub(super) const SEALED_PARTS: u8 = 3;
 
 impl Step {
+    #[cfg(test)]
     pub(super) fn all(inputs: usize) -> Vec<Self> {
         let mut steps = Vec::new();
         for index in 0..inputs {
@@ -219,7 +220,7 @@ impl Spill for NamedPoint {
     fn encode(&self, out: &mut Vec<u8>) {
         put_str(out, &self.name);
         for value in self.point {
-            out.extend_from_slice(&value.to_bits().to_le_bytes());
+            put_f64(out, value);
         }
     }
 
@@ -363,7 +364,7 @@ impl Spill for GeometryItem {
     }
 }
 
-fn tags_bytes(tags: &BTreeMap<String, String>) -> usize {
+pub(super) fn tags_bytes(tags: &BTreeMap<String, String>) -> usize {
     tags.iter()
         .map(|(key, value)| key.len() + value.len() + 48)
         .sum()
@@ -421,7 +422,7 @@ pub(super) fn put_degrees(out: &mut Vec<u8>, last: &mut i64, value: f64) {
         *last = fixed;
     } else {
         put_u64(out, 1);
-        out.extend_from_slice(&value.to_bits().to_le_bytes());
+        put_f64(out, value);
     }
 }
 
@@ -436,19 +437,22 @@ pub(super) fn get_degrees(input: &mut &[u8], last: &mut i64) -> Result<f64> {
     get_f64(input)
 }
 
+pub(super) fn put_f64(out: &mut Vec<u8>, value: f64) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
 pub(super) fn get_f64(input: &mut &[u8]) -> Result<f64> {
-    let bytes = input
-        .get(..8)
+    let (bytes, rest) = input
+        .split_first_chunk()
         .ok_or(Error::Decode("saved number truncated"))?;
-    *input = &input[8..];
-    Ok(f64::from_bits(u64::from_le_bytes(
-        bytes.try_into().expect("8 bytes"),
-    )))
+    *input = rest;
+    Ok(f64::from_le_bytes(*bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     fn round_trip<T: Spill + PartialEq + std::fmt::Debug>(items: &[T]) {
         let mut out = Vec::new();
@@ -488,7 +492,7 @@ mod tests {
                     },
                 ],
                 label: Some(29_546_940),
-                tags: BTreeMap::from([("name".to_string(), "Toronto".to_string())]),
+                tags: tag_map(&[("name", "Toronto")]),
             }),
             GeometryItem::Relation(BoundaryRelationStub {
                 object_id: 901,

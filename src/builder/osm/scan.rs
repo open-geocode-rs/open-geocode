@@ -2,9 +2,10 @@ use std::{cell::OnceCell, collections::BTreeMap};
 
 use osmpbf::{Element, PrimitiveBlock, RelMemberType};
 
+use crate::geo::Entrance;
 use crate::{
     builder::report::CandidateIssue,
-    record::{Entrance, LocationPrecision, ObjectType},
+    record::{LocationPrecision, ObjectType},
 };
 
 use super::{
@@ -52,30 +53,16 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
     for element in block.elements() {
         match element {
             Element::DenseNode(node) => {
-                output.has_nodes = true;
                 output.emitted.report.scanned.dense_nodes += 1;
-                if may_matter(node.tags().map(|(key, _)| key)) {
-                    scan_node(
-                        &mut output,
-                        node.id(),
-                        node.lat(),
-                        node.lon(),
-                        &collect_clean_tags(node.tags()),
-                    );
-                }
+                scan_tagged_node(&mut output, node.id(), node.lat(), node.lon(), || {
+                    node.tags()
+                });
             }
             Element::Node(node) => {
-                output.has_nodes = true;
                 output.emitted.report.scanned.nodes += 1;
-                if may_matter(node.tags().map(|(key, _)| key)) {
-                    scan_node(
-                        &mut output,
-                        node.id(),
-                        node.lat(),
-                        node.lon(),
-                        &collect_clean_tags(node.tags()),
-                    );
-                }
+                scan_tagged_node(&mut output, node.id(), node.lat(), node.lon(), || {
+                    node.tags()
+                });
             }
             Element::Way(way) => {
                 output.has_ways = true;
@@ -134,6 +121,19 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
         }
     }
     output
+}
+
+fn scan_tagged_node<'a, I: Iterator<Item = (&'a str, &'a str)>>(
+    output: &mut ScanOutput,
+    object_id: i64,
+    lat: f64,
+    lon: f64,
+    tags: impl Fn() -> I,
+) {
+    output.has_nodes = true;
+    if may_matter(tags().map(|(key, _)| key)) {
+        scan_node(output, object_id, lat, lon, &collect_clean_tags(tags()));
+    }
 }
 
 fn scan_node(

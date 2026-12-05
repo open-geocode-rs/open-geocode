@@ -8,9 +8,9 @@ use geo::MultiPolygon;
 use memmap2::Mmap;
 
 use crate::{
-    error::{Error, IoPathExt, Result},
-    extsort::{Scratch, ScratchFile},
-    record::Extent,
+    error::{IoPathExt, Result},
+    extsort::{Scratch, ScratchFile, flushed},
+    geo::Extent,
     util::geo::{box_around, narrowest_box},
 };
 
@@ -404,7 +404,7 @@ pub(crate) fn ring_vertices(block: &[u8], ring: usize) -> impl Iterator<Item = [
         .map(move |index| block.vertex(index))
 }
 
-fn along(from: [f64; 2], to: [f64; 2], at: f64) -> [f64; 2] {
+pub(super) fn along(from: [f64; 2], to: [f64; 2], at: f64) -> [f64; 2] {
     [
         from[0] + (to[0] - from[0]) * at,
         from[1] + (to[1] - from[1]) * at,
@@ -528,13 +528,8 @@ pub(crate) struct ShapeWriter {
 
 impl ShapeWriter {
     pub(crate) fn create(scratch: &Arc<Scratch>, label: &str) -> Result<Self> {
-        let path = scratch.new_file(label);
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Error::Decode("scratch file name is not UTF-8"))?;
         Ok(Self {
-            file: BufWriter::new(ScratchFile::create(scratch, label, name)?),
+            file: BufWriter::new(ScratchFile::create_numbered(scratch, label, label)?),
             bytes: 0,
         })
     }
@@ -550,10 +545,7 @@ impl ShapeWriter {
     }
 
     pub(crate) fn finish(self) -> Result<Shapes> {
-        let file = self
-            .file
-            .into_inner()
-            .map_err(|error| Error::Io(error.into_error()))?;
+        let file = flushed(self.file)?;
         Shapes::map(file)
     }
 }

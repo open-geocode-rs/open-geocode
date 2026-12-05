@@ -363,6 +363,7 @@ fn parse_house_number(value: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     fn way_tags(kind: &str) -> BTreeMap<String, String> {
         BTreeMap::from([
@@ -417,7 +418,7 @@ mod tests {
             index,
             node_id,
             number,
-            tags: BTreeMap::from([("addr:street".to_string(), "King Street".to_string())]),
+            tags: tag_map(&[("addr:street", "King Street")]),
         };
 
         let record = interpolation_record_from_segment(
@@ -469,9 +470,9 @@ mod tests {
 
     #[test]
     fn rejects_anchor_street_mismatch() {
-        let way_tags = BTreeMap::from([("addr:street".to_string(), "Main Street".to_string())]);
-        let start_tags = BTreeMap::from([("addr:street".to_string(), "Main Street".to_string())]);
-        let end_tags = BTreeMap::from([("addr:street".to_string(), "Queen Street".to_string())]);
+        let way_tags = tag_map(&[("addr:street", "Main Street")]);
+        let start_tags = tag_map(&[("addr:street", "Main Street")]);
+        let end_tags = tag_map(&[("addr:street", "Queen Street")]);
 
         assert_eq!(
             segment_address(&way_tags, &start_tags, &end_tags),
@@ -482,8 +483,8 @@ mod tests {
     #[test]
     fn inherits_street_from_matching_anchors() {
         let way_tags = BTreeMap::new();
-        let start_tags = BTreeMap::from([("addr:street".to_string(), "Main Street".to_string())]);
-        let end_tags = BTreeMap::from([("addr:street".to_string(), " main   street ".to_string())]);
+        let start_tags = tag_map(&[("addr:street", "Main Street")]);
+        let end_tags = tag_map(&[("addr:street", " main   street ")]);
 
         let address = segment_address(&way_tags, &start_tags, &end_tags).expect("address");
 

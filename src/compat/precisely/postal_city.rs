@@ -1,16 +1,16 @@
 use axum::{
     Json,
     extract::{Request, State},
-    http::StatusCode,
 };
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Failure, Preferences, country_code, error, given, read_json,
+    BODY_NOT_VALID, Failure, INVALID_REQUEST, Preferences, country_code, found_status, given,
+    invalid_request, read_json,
     result::{AdminField, CountryField, Feature, Product, SimpleFeature},
 };
 use crate::compat::{Args, VendorError, native};
-use crate::runtime::AppState;
+use crate::http::server::AppState;
 
 #[derive(Debug, Deserialize)]
 struct PostalCityRequest {
@@ -39,9 +39,7 @@ impl Kind {
         match named.map(str::to_ascii_uppercase).as_deref() {
             Some("POSTAL") => Ok(Self::Postal),
             Some("CITY") => Ok(Self::City),
-            Some(_) => Err(error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
+            Some(_) => Err(invalid_request(
                 "Type should be either POSTAL or CITY only (DIS-LI-1025)",
             )),
             None if text.chars().any(|c| c.is_ascii_digit()) => Ok(Self::Postal),
@@ -147,23 +145,13 @@ pub(super) async fn postal_city(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Json<PostalCityResponse>, VendorError> {
-    let body = read_json::<PostalCityRequest>(&state, request, "INVALID_REQUEST").await?;
+    let body = read_json::<PostalCityRequest>(&state, request, INVALID_REQUEST).await?;
     let max = body.preferences.max_results()?;
     let address = body.address;
-    let country = given(address.country.as_deref()).ok_or_else(|| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
-            "Country is not provided in the request (DIS-LI-1015)",
-        )
-    })?;
-    let text = given(address.post_address.as_deref()).ok_or_else(|| {
-        error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
-            "Request Body is not valid (DIS-LI-1018)",
-        )
-    })?;
+    let country = given(address.country.as_deref())
+        .ok_or_else(|| invalid_request("Country is not provided in the request (DIS-LI-1015)"))?;
+    let text =
+        given(address.post_address.as_deref()).ok_or_else(|| invalid_request(BODY_NOT_VALID))?;
     let kind = Kind::of(given(address.kind.as_deref()), text)?;
     let args = Args::new()
         .set("q", text)
@@ -184,11 +172,7 @@ pub(super) async fn postal_city(
         .collect::<Vec<_>>();
     Ok(Json(PostalCityResponse {
         response: Predictions {
-            status: if predictions.is_empty() {
-                "ZERO_RESULTS"
-            } else {
-                "OK"
-            },
+            status: found_status(&predictions),
             predictions,
         },
     }))

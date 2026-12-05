@@ -1,6 +1,5 @@
 use std::{
     collections::BTreeMap,
-    fmt,
     io::IsTerminal,
     path::Path,
     sync::{
@@ -13,7 +12,7 @@ use std::{
 use crate::{
     alloc,
     builder::report::{Bound, BoundShares, InputRead, ResumeReport, StageReport},
-    error::Result,
+    error::{BuildCancelled, Result},
     extsort::{IoTimes, Scratch, Traffic},
     memory::Budget,
     resources,
@@ -82,6 +81,15 @@ impl BuildStage {
         }
     }
 
+    fn title(self) -> String {
+        format!(
+            "{}/{} {}",
+            self.number(),
+            Self::ALL.len(),
+            self.description()
+        )
+    }
+
     pub const fn description(self) -> &'static str {
         match self {
             Self::Scan => "scan OSM objects",
@@ -146,25 +154,15 @@ impl LiveStage {
                 self.scratch_bytes_per_sec / 1e6
             ));
         }
-        parts.push(format!(
-            "scratch {:.0} MiB",
-            self.live_scratch_bytes as f64 / f64::from(1 << 20)
-        ));
+        parts.push(format!("scratch {:.0} MiB", mib(self.live_scratch_bytes)));
         parts.push(format!("bound {}", self.bound.as_str()));
         parts.join(", ")
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BuildCancelled;
-
-impl fmt::Display for BuildCancelled {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("build cancelled")
-    }
+pub(crate) fn mib(bytes: u64) -> f64 {
+    bytes as f64 / f64::from(1 << 20)
 }
-
-impl std::error::Error for BuildCancelled {}
 
 #[derive(Clone)]
 pub(crate) struct Progress {
@@ -483,12 +481,7 @@ impl Default for TerminalObserver {
 
 impl BuildObserver for TerminalObserver {
     fn started(&self, stage: BuildStage, total: Option<u64>) {
-        let message = format!(
-            "{}/{} {}",
-            stage.number(),
-            BuildStage::ALL.len(),
-            stage.description()
-        );
+        let message = stage.title();
         if !std::io::stderr().is_terminal() {
             eprintln!("[{:>7.1}s] {message}", self.started.elapsed().as_secs_f64());
         }
@@ -525,12 +518,7 @@ impl BuildObserver for TerminalObserver {
 
     fn finished(&self, stage: BuildStage) {
         if let Some(bar) = self.bar.lock().expect("progress bar lock").take() {
-            bar.finish_with_message(format!(
-                "{}/{} {} complete",
-                stage.number(),
-                BuildStage::ALL.len(),
-                stage.description()
-            ));
+            bar.finish_with_message(format!("{} complete", stage.title()));
         }
     }
 
@@ -545,7 +533,7 @@ impl BuildObserver for TerminalObserver {
         eprintln!(
             "resuming after \"{}\": {:.0} MiB of scratch reused, {:.0} s of build not run again",
             resume.after,
-            resume.reused_bytes as f64 / f64::from(1 << 20),
+            mib(resume.reused_bytes),
             resume.saved_ms as f64 / 1000.0
         );
     }

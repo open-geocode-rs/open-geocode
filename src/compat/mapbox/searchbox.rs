@@ -1,21 +1,20 @@
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::StatusCode,
 };
 use serde::Serialize;
 
 use super::{
     Api, Context, Coordinates, Found, Geometry, LayerFields, Params, Translated, Types, admitted,
-    attribution, category, error,
+    attribution, category, not_found,
 };
 use crate::{
     api::{Common, ForwardCollection, ReverseCollection},
     categories,
     compat::{Args, VendorError, decode_id, native},
+    http::server::AppState,
     pack::Reader,
     record::Contact,
-    runtime::AppState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -258,22 +257,6 @@ pub(super) fn language(params: &Params) -> &str {
 
 const MAX_LIMIT: usize = 10;
 
-fn limit(params: &Params) -> Result<Option<usize>, VendorError> {
-    params
-        .get("limit")
-        .map(|value| {
-            value
-                .parse::<usize>()
-                .ok()
-                .filter(|limit| (1..=MAX_LIMIT).contains(limit))
-                .ok_or_else(|| {
-                    Api::SearchBox
-                        .invalid(format!("limit must be a number between 1 and {MAX_LIMIT}"))
-                })
-        })
-        .transpose()
-}
-
 struct Asked {
     limit: Option<usize>,
     categories: Option<Vec<&'static str>>,
@@ -307,7 +290,7 @@ impl Asked {
         {
             return Err(Api::SearchBox.invalid("open_now is not supported by this server"));
         }
-        let limit = limit(params)?;
+        let limit = params.limit(Api::SearchBox, MAX_LIMIT)?;
         let categories = |name: &str| {
             params
                 .get(name)
@@ -411,7 +394,6 @@ pub(super) async fn retrieve(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Result<Json<Collection>, VendorError> {
     let params = Params::from_query(Api::SearchBox, query)?;
-    let not_found = || error(StatusCode::NOT_FOUND, "Not Found");
     let named = decode_id(&id).ok_or_else(not_found)?;
     let lang = language(&params);
     let collection = native::lookup(&state, &named, Some(lang))
@@ -469,23 +451,9 @@ pub(super) async fn reverse(
     let types = params.types(Api::SearchBox)?;
     let countries = super::countries(Api::SearchBox, &params)?;
     let (lon, lat) = params.point(Api::SearchBox)?;
-    let limit = limit(&params)?;
+    let limit = params.limit(Api::SearchBox, MAX_LIMIT)?;
     let layer = types.as_ref().and_then(Types::reverse_layer);
-    let args = Args::new()
-        .set("lon", lon)
-        .set("lat", lat)
-        .maybe("layer", layer)
-        .maybe(
-            "limit",
-            limit
-                .filter(|_| layer.is_some())
-                .map(|limit| limit.to_string()),
-        )
-        .set(
-            "radius",
-            crate::compat::radius(crate::compat::NEAREST_HOUSE_RADIUS_M),
-        )
-        .set("lang", language(&params));
+    let args = super::reverse_args(lon, lat, layer, limit).set("lang", language(&params));
     let mut collection = native::reverse(&state, args).await.map_err(failed)?;
     super::keep_countries(&mut collection, &countries);
     if let Some(limit) = limit {

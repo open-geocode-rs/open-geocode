@@ -1,7 +1,7 @@
 use axum::{Json, extract::State};
 use serde::Serialize;
 
-use crate::runtime::AppState;
+use crate::http::server::AppState;
 
 /// The server build and the Pack it serves.
 #[derive(Debug, Serialize, utoipa::ToSchema)]

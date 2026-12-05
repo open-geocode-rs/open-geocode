@@ -1,0 +1,896 @@
+use super::*;
+
+pub(super) struct PlaceSearch<'a> {
+    pub(super) completion: completion::Autocomplete<'a>,
+    pub(super) judging: judging::Judging<'a>,
+}
+
+impl PlaceSearch<'_> {
+    pub(super) fn place_point(
+        &self,
+        words: &str,
+        focus: Option<[f64; 2]>,
+        prefix: bool,
+    ) -> Result<PlacePoint> {
+        let wide = [Layer::Country, Layer::Region, Layer::District].map(Layer::as_str);
+        let typed = search_key(words);
+        let records = self.completion.documents.pack.records();
+        let exact = |hit: &TextSearchHit| -> Result<bool> {
+            Ok(records
+                .names(hit.record_id)?
+                .iter()
+                .any(|name| search_key(name) == typed))
+        };
+        let fame = |hit: &TextSearchHit| -> Result<u8> {
+            Ok(records
+                .prominence(hit.record_id)?
+                .map_or(0, |prominence| prominence.importance))
+        };
+        let first = || -> Result<Option<(TextSearchHit, bool)>> {
+            let mut best: Option<((bool, u8, bool), TextSearchHit)> = None;
+            for hit in self.places_by_name_keeping(
+                words,
+                &Filters::default(),
+                None,
+                NAMED_PLACES_WINDOW,
+                true,
+            )? {
+                if wide.contains(&hit.record.layer.as_str()) || hit.record.point.is_none() {
+                    continue;
+                }
+                let own = search_key(&hit.record.name) == typed;
+                let key = (exact(&hit)?, fame(&hit)?, own);
+                if best.as_ref().is_none_or(|(held, _)| key > *held) {
+                    best = Some((key, hit));
+                }
+            }
+            let Some((_, hit)) = best else {
+                return Ok(None);
+            };
+            let exact = exact(&hit)?;
+            let abroad = records
+                .prominence(hit.record_id)?
+                .is_some_and(|prominence| known_abroad(prominence.rank()));
+            Ok(Some((hit, exact && abroad)))
+        };
+        let point = |hit: &TextSearchHit| hit.record.point.map(|point| [point.lon, point.lat]);
+        let tokens = autocomplete_query_tokens(typed.as_deref().unwrap_or_default());
+        let named = |hit: &TextSearchHit| -> Result<bool> {
+            Ok(if prefix {
+                name_starts_as(&hit.record.name, &tokens, false) || exact(hit)?
+            } else {
+                exact(hit)?
+            })
+        };
+        let mut near = None;
+        if let Some([lon, lat]) = focus {
+            let hits = self.places_by_name_keeping(
+                words,
+                &Filters::default(),
+                focus,
+                NAMED_PLACES_WINDOW,
+                true,
+            )?;
+            for hit in &hits {
+                if wide.contains(&hit.record.layer.as_str()) || !named(hit)? {
+                    continue;
+                }
+                if let Some(point) = point(hit)
+                    && haversine_m(lon, lat, point[0], point[1]) <= BIAS_RADIUS_M
+                {
+                    near = Some(point);
+                    break;
+                }
+            }
+        }
+        let known = match near {
+            Some(_) => None,
+            None => first()?,
+        };
+        Ok(PlacePoint {
+            near,
+            known_abroad: known
+                .as_ref()
+                .filter(|(_, abroad)| *abroad)
+                .and_then(|(hit, _)| point(hit)),
+            known: known.as_ref().and_then(|(hit, _)| point(hit)),
+        })
+    }
+
+    pub(super) fn places_by_name(
+        &self,
+        query_text: &str,
+        filters: &Filters<'_>,
+        focus: Option<[f64; 2]>,
+        limit: usize,
+    ) -> Result<Vec<TextSearchHit>> {
+        self.places_by_name_keeping(query_text, filters, focus, limit, false)
+    }
+
+    pub(super) fn places_by_name_keeping(
+        &self,
+        query_text: &str,
+        filters: &Filters<'_>,
+        focus: Option<[f64; 2]>,
+        limit: usize,
+        streets: bool,
+    ) -> Result<Vec<TextSearchHit>> {
+        let Some(key) = search_key(query_text) else {
+            return Ok(Vec::new());
+        };
+        let found = self.by_name(
+            &key,
+            query_text,
+            filters,
+            focus,
+            limit.max(NAMED_PLACES_WINDOW),
+            &[],
+            &[],
+        )?;
+        let mut hits = Vec::with_capacity(found.len());
+        for (mut hit, by_name) in found {
+            if !self.completion.documents.queries.places {
+                let street = streets && hit.record.layer == Layer::Street.as_str();
+                if !(by_name.exact && (by_name.known || street)) {
+                    continue;
+                }
+                let split = Tokens::new(query_text).breaks.contains(&true);
+                if let Some(slot) =
+                    named_part(&hit.record.layer).and_then(|part| part_of(&mut hit.matched, part))
+                {
+                    *slot = Some(if split {
+                        PartMatch::Partial
+                    } else {
+                        PartMatch::Matched
+                    });
+                }
+            }
+            hits.push(hit);
+        }
+        one_per_item(self.completion.documents.pack, &mut hits, limit)?;
+        Ok(hits)
+    }
+
+    pub(super) fn qualified_pois(
+        &self,
+        options: &TextAutocompleteOptions,
+    ) -> Result<Vec<TextSearchHit>> {
+        let query = options.query.trim();
+        let filters = Filters::new(Some("poi"), &options.countries, options.bbox);
+        let limit = effective_limit(options.limit);
+        let mut splits = Vec::new();
+        let lowercase = query.to_ascii_lowercase();
+        if let Some((at, connector)) = [" near ", " in "]
+            .into_iter()
+            .find_map(|connector| lowercase.find(connector).map(|at| (at, connector)))
+        {
+            splits.push((&query[..at], &query[at + connector.len()..]));
+        } else if let Some((name, suffix)) = query.split_once(',') {
+            splits.push((name, suffix));
+        } else {
+            let dictionaries = self.completion.documents.queries.tagger.dictionaries();
+            for (at, _) in query.rmatch_indices(char::is_whitespace).take(3) {
+                let suffix = query[at..].trim();
+                let Some(key) = dictionary_key(suffix) else {
+                    continue;
+                };
+                if dictionaries.contains(NameField::Locality, &key)
+                    || dictionaries.contains(NameField::Region, &key)
+                    || suffix.split_whitespace().any(|word| {
+                        search_key(word).is_some_and(|key| {
+                            self.completion
+                                .documents
+                                .queries
+                                .tagger
+                                .dictionaries()
+                                .describes_street(&key)
+                        })
+                    })
+                    || (options.focus.is_some() && area_initials(&key))
+                {
+                    splits.push((&query[..at], suffix));
+                }
+            }
+            splits.reverse();
+        }
+        for (name, suffix) in splits {
+            let Some(key) = search_key(name) else {
+                continue;
+            };
+            if key.chars().count() < 3 || crate::categories::of_query(&key).is_some() {
+                continue;
+            }
+            let qualifiers = suffix.split(',').filter_map(search_key).collect::<Vec<_>>();
+            if qualifiers.is_empty() {
+                continue;
+            }
+            let words = qualifiers
+                .iter()
+                .flat_map(|part| {
+                    expand_address_abbreviations(part)
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let allow_initials = qualifiers.len() == 1 && area_initials(&qualifiers[0]);
+            let nearby = options.focus.filter(|_| allow_initials);
+            let qualified_filters = Filters {
+                bbox: filters.bbox.or_else(|| nearby.map(bias_bounds)),
+                ..filters
+            };
+            let mut candidates = self.by_name(
+                &key,
+                name,
+                &filters,
+                options.focus,
+                limit.max(32),
+                &words,
+                &[],
+            )?;
+            if candidates.is_empty() && nearby.is_some() {
+                candidates = self.by_name(
+                    &key,
+                    name,
+                    &qualified_filters,
+                    options.focus,
+                    limit.max(32),
+                    &[],
+                    &[],
+                )?;
+            }
+            let mut hits = candidates
+                .into_iter()
+                .filter_map(|(hit, evidence)| evidence.exact.then_some(hit))
+                .collect::<Vec<_>>();
+            if hits.is_empty() {
+                let local = TextAutocompleteOptions {
+                    query: name.to_string(),
+                    limit: limit.max(32),
+                    layer: Some("poi".to_string()),
+                    ..options.clone()
+                };
+                hits = self.completion.autocomplete_as(&local, Completion::Typos)?;
+            }
+            let mut matched = Vec::new();
+            for mut hit in hits {
+                if !self.matches_poi_name(&hit, &key)? {
+                    continue;
+                }
+                let areas = self.judging.read_areas(hit.record_id)?;
+                let mut matches_initials = false;
+                if let Some(point) = nearby
+                    && within_bias(&hit, point)
+                {
+                    for id in &areas.chain {
+                        if let Some(area) = self.completion.documents.pack.context_record(*id)?
+                            && search_key(&area.name).is_some_and(|name| {
+                                name.split_whitespace()
+                                    .filter_map(|word| word.chars().next())
+                                    .eq(qualifiers[0].chars())
+                            })
+                        {
+                            matches_initials = true;
+                            break;
+                        }
+                    }
+                }
+                if matches_initials
+                    || qualifiers.iter().all(|part| {
+                        areas.localities.contains(part)
+                            || areas.regions.contains(part)
+                            || hit
+                                .record
+                                .address
+                                .street
+                                .as_deref()
+                                .is_some_and(|street| road::same_road(street, part))
+                    })
+                {
+                    hit.highlights = typed_highlights(query, &hit.record.label);
+                    matched.push(hit);
+                }
+            }
+            one_per_item(self.completion.documents.pack, &mut matched, limit)?;
+            if !matched.is_empty() {
+                return Ok(matched);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    pub(super) fn matches_poi_name(&self, hit: &TextSearchHit, query: &str) -> Result<bool> {
+        let sought = query.split_whitespace().collect::<Vec<_>>();
+        for name in self
+            .completion
+            .documents
+            .pack
+            .records()
+            .names(hit.record_id)?
+        {
+            let Some(name) = search_key(&name) else {
+                continue;
+            };
+            let words = name.split_whitespace().collect::<Vec<_>>();
+            let mut corrections = 0;
+            if sought.iter().all(|word| {
+                if words.iter().any(|held| types_word(word, held, false)) {
+                    return true;
+                }
+                corrections += 1;
+                corrections == 1 && words.iter().any(|held| typo_distance(word, held).is_some())
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
+    pub(super) fn by_name(
+        &self,
+        key: &str,
+        written: &str,
+        filters: &Filters<'_>,
+        focus: Option<[f64; 2]>,
+        window: usize,
+        context: &[String],
+        except: &[Layer],
+    ) -> Result<Vec<(TextSearchHit, ByName)>> {
+        let words = key.split_whitespace().collect::<Vec<_>>();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut clauses = words
+            .iter()
+            .map(|word| {
+                (
+                    Occur::Must,
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(
+                            self.completion.documents.queries.fields.name_text,
+                            word,
+                        ),
+                        IndexRecordOption::WithFreqs,
+                    )) as Box<dyn Query>,
+                )
+            })
+            .collect::<Vec<_>>();
+        clauses.extend(self.completion.documents.queries.scope_clauses(filters));
+        for layer in except {
+            clauses.push((
+                Occur::MustNot,
+                self.completion
+                    .documents
+                    .queries
+                    .layer_query(layer.as_str()),
+            ));
+        }
+        for word in context {
+            let either = [
+                self.completion.documents.queries.fields.context_text,
+                self.completion.documents.queries.fields.content_text,
+            ]
+            .map(|field| {
+                self.completion
+                    .documents
+                    .queries
+                    .term_query(Term::from_field_text(field, word), IndexRecordOption::Basic)
+            });
+            clauses.push((Occur::Must, Box::new(BooleanQuery::union(either.into()))));
+        }
+        clauses.push(self.completion.documents.queries.product_clause());
+        clauses.push(self.completion.documents.queries.parcel_clause());
+        let ranking = Ranking {
+            query_words: QueryWords::new(written),
+            focus,
+            ..Ranking::default()
+        };
+        let searcher = self.completion.documents.queries.reader.searcher();
+        let docs = self.completion.documents.queries.house_search(
+            &searcher,
+            &BooleanQuery::new(clauses),
+            &TopDocs::with_limit(window).tweak_score(FameKeys {
+                columns: self.completion.documents.columns,
+                focus,
+            }),
+        )?;
+        let mut grouped = HashMap::with_capacity(docs.len());
+        for (_, doc) in &docs {
+            let (first, count) =
+                document_records(self.completion.documents.columns, &searcher, *doc)?;
+            grouped.insert(first, count);
+        }
+        let top_docs = docs
+            .into_iter()
+            .map(|((_, _, text_score), doc)| (RankKey::text(text_score), doc))
+            .collect();
+        let hits = self
+            .completion
+            .documents
+            .rank_window(&searcher, &ranking)
+            .rank_documents(top_docs, window, &mut |hit| Ok(filters.admit(hit)))?;
+        let records = self.completion.documents.pack.records();
+        let mut found = Vec::with_capacity(hits.len());
+        for hit in hits {
+            let names = records.names(hit.record_id)?;
+            let named = |name: &String| search_key(name).as_deref() == Some(key);
+            let exact = names.iter().any(named);
+            let own = names.first().is_some_and(named);
+            let band = focus_band_of(focus, hit.record.point);
+            let known = records.prominence(hit.record_id)?;
+            let fame = known.unwrap_or_default();
+            let order = (
+                std::cmp::Reverse(exact),
+                band,
+                std::cmp::Reverse(fame.importance / FAME_TIER),
+                std::cmp::Reverse(own),
+                std::cmp::Reverse(fame),
+            );
+            let grouped = grouped.get(&hit.record_id).copied().unwrap_or(1);
+            found.push((
+                order,
+                hit,
+                ByName {
+                    exact,
+                    known: known.is_some(),
+                    grouped,
+                },
+            ));
+        }
+        found.sort_by_key(|(order, _, _)| *order);
+        Ok(found
+            .into_iter()
+            .map(|(_, hit, by_name)| (hit, by_name))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::test_corpus::*;
+
+    #[test]
+    fn pois_named_after_a_place_or_street_are_found_apart_from_it() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let top = |query: &str| top_ids(&searcher, query)[0].clone();
+
+        assert_eq!(top("Muskoka Lakes Township"), "osm:relation:101");
+        assert_eq!(top("Lowther Avenue"), "osm:node:103");
+        let places = searcher.places();
+        let place = |query: &str| top_ids(&places, query)[0].clone();
+        assert_eq!(place("Lowther Avenue Parkette"), "osm:node:104");
+        assert_eq!(
+            place("Fire Station, Muskoka Lakes Township"),
+            "osm:node:102"
+        );
+    }
+
+    #[test]
+    fn address_search_answers_no_poi_and_place_search_finds_them() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let places = searcher.places();
+        let layers_of = |searcher: &TextSearcher, query: &str| {
+            searcher
+                .search(&TextSearchOptions::new(query, 5))
+                .expect("search")
+                .into_iter()
+                .map(|hit| (hit.record.id, hit.record.layer))
+                .collect::<Vec<_>>()
+        };
+        let no_poi = |hits: &[(String, String)]| hits.iter().all(|(_, layer)| layer != "poi");
+
+        let street = layers_of(&searcher, "Walmer Road");
+        assert!(no_poi(&street), "{street:?}");
+        let numbered = layers_of(&searcher, "4 Walmer Road");
+        assert_eq!(numbered[0].0, "osm:node:204", "{numbered:?}");
+        assert!(no_poi(&numbered), "{numbered:?}");
+        assert!(no_poi(&layers_of(&searcher, "Walmer Road Bakery")));
+        let confirmed = layers_of(&places, "Corner Store 4 Walmer Road");
+        assert_eq!(confirmed[0].0, "osm:node:211", "{confirmed:?}");
+        assert_eq!(
+            layers_of(&places, "Walmer Road Bakery")[0].0,
+            "osm:node:212"
+        );
+        assert_eq!(
+            layers_of(&places, "Walmer Road Variety")[0].0,
+            "osm:node:210"
+        );
+    }
+
+    #[test]
+    fn the_best_known_of_more_same_named_pois_than_the_name_window_wins() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        assert_eq!(top_ids(&searcher.places(), "Paris")[0], "osm:node:19998");
+    }
+
+    #[test]
+    fn a_place_named_by_any_of_its_names_leads_by_fame() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+
+        assert_eq!(
+            top_ids(&searcher, "Rome")[..2],
+            ["osm:node:401", "osm:node:403"],
+            "Roma mapped twice answers once, ahead of the lesser Rome and the Rome street"
+        );
+        assert_eq!(top_ids_limited(&searcher, "Rome", 1), ["osm:node:401"]);
+        assert_eq!(
+            top_ids(&searcher, "Lagos"),
+            ["osm:node:405", "osm:node:406"],
+            "the city named Lagos before Laos, which only has it as another name"
+        );
+        let near = searcher
+            .search(&TextSearchOptions {
+                focus: Some([-85.16, 34.26]),
+                ..TextSearchOptions::new("Rome", 1)
+            })
+            .expect("search");
+        assert_eq!(
+            hit_ids(&near),
+            ["osm:node:403"],
+            "the Rome nearest the caller"
+        );
+    }
+
+    #[test]
+    fn a_poi_mapped_twice_answers_once() {
+        let places = TextSearcher::open(&*PLACES).expect("searcher").places();
+        assert_eq!(
+            top_ids(&places, "Colosseum"),
+            ["osm:node:501", "osm:node:503"]
+        );
+    }
+
+    #[test]
+    fn finds_the_nearest_pois_of_a_category() {
+        let places = TextSearcher::open(&*PLACES).expect("searcher").places();
+
+        let ids = |category: &str, bbox| {
+            places
+                .of_categories(
+                    &[category],
+                    Some(([4.89, 52.37], BIAS_RADIUS_M)),
+                    5,
+                    &[],
+                    bbox,
+                )
+                .expect("nearest")
+                .into_iter()
+                .map(|hit| hit.record.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids("amenity pharmacy", None),
+            ["osm:node:701", "osm:node:702"]
+        );
+        let amsterdam = BoundingBox {
+            min_lon: 4.8,
+            min_lat: 52.3,
+            max_lon: 5.0,
+            max_lat: 52.4,
+        };
+        assert_eq!(ids("amenity pharmacy", Some(amsterdam)), ["osm:node:701"]);
+        assert!(
+            places
+                .category_count(&["amenity fast_food"])
+                .expect("count")
+                > 0
+        );
+        assert_eq!(ids("amenity fast_food", None), ["osm:node:706"]);
+    }
+
+    #[test]
+    fn a_place_mapped_as_a_node_and_a_boundary_answers_the_boundary() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let hits = searcher
+            .search(&TextSearchOptions::new("Exeter", 5))
+            .expect("search");
+        let ids = hits
+            .iter()
+            .map(|hit| (hit.record.id.as_str(), hit.record.bbox.is_some()))
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [("osm:relation:807", true)]);
+    }
+
+    #[test]
+    fn a_poi_mapped_as_a_node_and_a_building_answers_the_node() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher").places();
+        assert_eq!(top_ids(&searcher, "Providence"), ["osm:node:909"]);
+    }
+
+    #[test]
+    fn a_named_place_is_near_else_best_known() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+
+        let from_seattle = searcher
+            .place_search()
+            .place_point("amsterdam", Some([-122.33, 47.61]), false)
+            .expect("place");
+        assert_eq!(from_seattle.near, None);
+        assert_eq!(from_seattle.known, Some([4.89, 52.37]));
+        let from_bozeman = searcher
+            .place_search()
+            .place_point("amsterdam", Some([-111.2, 45.7]), false)
+            .expect("place");
+        assert_eq!(from_bozeman.near, Some([-111.3, 45.8]));
+    }
+
+    #[test]
+    fn a_named_place_may_be_an_alternate_name_or_a_street() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+
+        let near = |words| {
+            searcher
+                .place_search()
+                .place_point(words, Some([-82.01, 42.0]), false)
+                .expect("place")
+                .near
+        };
+        assert_eq!(near("florence"), Some([-82.0, 42.0]));
+        assert!(near("queen street").is_some());
+    }
+
+    #[test]
+    fn a_postal_town_or_a_settlement_point_nearby_agrees_with_a_record_outside_it() {
+        let searcher = TextSearcher::open(&*AREAS).expect("searcher");
+
+        assert_eq!(
+            answer(
+                &searcher,
+                "hollyhock/street lane/street lorton/locality 22079/postcode"
+            ),
+            ["osm:way:9020"]
+        );
+        assert!(
+            answer(
+                &searcher,
+                "hollyhock/street lane/street peoria/locality 22079/postcode"
+            )
+            .is_empty()
+        );
+        assert!(answer(&searcher, "hollyhock/street lane/street lorton/locality").is_empty());
+        assert_eq!(
+            answer(&searcher, "knowsley/street road/street bootle/locality"),
+            ["osm:way:9021"]
+        );
+        assert!(answer(&searcher, "knowsley/street road/street peoria/locality").is_empty());
+    }
+
+    #[test]
+    fn a_place_search_answers_with_the_places_so_named_the_best_known_first() {
+        let places = TextSearcher::open(&*PLACES).expect("searcher").places();
+        assert_eq!(top_ids(&places, "Stedelijk Museum")[0], "osm:node:1302");
+        assert_eq!(top_ids(&places, "Van Gogh Museum")[0], "osm:node:1303");
+        assert_eq!(
+            top_ids(&places, "AMS")[0],
+            "osm:node:1305",
+            "an exact other name of the better known"
+        );
+    }
+
+    const SCOPE_LIMIT: usize = 5;
+
+    const SCOPE_WIDE_LIMIT: usize = 50;
+
+    #[test]
+    fn a_place_named_with_an_area_obeys_the_requested_country() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let mut options = TextSearchOptions::new("Lindon Belgium", SCOPE_LIMIT);
+        let completion = searcher.completion();
+        assert_eq!(
+            hit_ids(&completion.place_in_area(&options).expect("place in area")),
+            ["osm:node:9202"],
+        );
+        options.countries.push("FR".to_owned());
+        assert!(completion.place_in_area(&options).expect("area").is_empty());
+    }
+
+    fn in_scope_of(pack: &pack::Reader, options: &TextSearchOptions, hit: &TextSearchHit) -> bool {
+        let layer = options
+            .layer
+            .as_deref()
+            .is_none_or(|layer| layer == hit.record.layer);
+        let bbox = options.bbox.is_none_or(|bbox| {
+            hit.record
+                .point
+                .is_some_and(|point| bbox.contains(point.lon, point.lat))
+        });
+        let country = options.countries.is_empty()
+            || reach::country_of(pack, hit.record_id)
+                .expect("country")
+                .is_some_and(|code| {
+                    options
+                        .countries
+                        .iter()
+                        .any(|wanted| wanted == code.as_str())
+                });
+        layer && bbox && country
+    }
+
+    type EntryPoint<'a> = (
+        &'static str,
+        bool,
+        Box<dyn Fn(&TextSearchOptions) -> Vec<TextSearchHit> + Sync + 'a>,
+    );
+
+    fn entry_points<'a>(
+        searcher: &'a TextSearcher,
+        places: &'a TextSearcher,
+    ) -> Vec<EntryPoint<'a>> {
+        let geocode = |options: &TextSearchOptions| {
+            let fields = AddressGeocodeOptions {
+                countries: options.countries.clone(),
+                address: options.query.clone(),
+                locality: None,
+                region: None,
+                postcode: None,
+                limit: options.limit,
+                layer: options.layer.clone(),
+            };
+            searcher
+                .geocode_address_scoped(&fields, None, options.bbox)
+                .expect("geocode")
+                .map(|found| found.hit)
+                .into_iter()
+                .collect()
+        };
+        vec![
+            (
+                "search",
+                true,
+                Box::new(|options| searcher.search(options).expect("search")),
+            ),
+            (
+                "places",
+                true,
+                Box::new(|options| places.search(options).expect("places")),
+            ),
+            (
+                "autocomplete",
+                true,
+                Box::new(|options| searcher.autocomplete(options).expect("autocomplete")),
+            ),
+            (
+                "place autocomplete",
+                true,
+                Box::new(|options| places.autocomplete(options).expect("autocomplete")),
+            ),
+            (
+                "short name",
+                true,
+                Box::new(|options| {
+                    searcher
+                        .completion()
+                        .short_named(options)
+                        .expect("short name")
+                }),
+            ),
+            (
+                "suggest",
+                false,
+                Box::new(|options| suggest(searcher, places, options).expect("suggest")),
+            ),
+            (
+                "place in area",
+                false,
+                Box::new(|options| searcher.completion().place_in_area(options).expect("area")),
+            ),
+            (
+                "postcode",
+                false,
+                Box::new(|options| searcher.postcode_reading(options).expect("postcode")),
+            ),
+            ("geocode fields", true, Box::new(geocode)),
+        ]
+    }
+
+    #[test]
+    fn every_entry_point_answers_inside_its_scope_and_misses_no_hit_there() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let places = searcher.places();
+        let queries = [
+            "12 Maple Street",
+            "Maple Street",
+            "Lindon",
+            "Lind",
+            "Lindon Bakery",
+            "4410",
+        ];
+        let layers = [
+            None,
+            Some(Layer::Address),
+            Some(Layer::Street),
+            Some(Layer::Locality),
+            Some(Layer::Poi),
+            Some(Layer::Postcode),
+        ];
+        let country_sets: [&[&str]; 5] =
+            [&[], &["FR"], &["BE"], &["FR", "NL"], &["FR", "BE", "NL"]];
+        let boxes = [
+            None,
+            Some(BoundingBox {
+                min_lon: 1.5,
+                min_lat: 46.5,
+                max_lon: 2.5,
+                max_lat: 47.5,
+            }),
+            Some(BoundingBox {
+                min_lon: 3.5,
+                min_lat: 49.5,
+                max_lon: 5.5,
+                max_lat: 52.5,
+            }),
+        ];
+        let entries = entry_points(&searcher, &places);
+        let cells = entries
+            .iter()
+            .flat_map(|entry| queries.iter().map(move |query| (entry, *query)))
+            .collect::<Vec<_>>();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(&((entry, layered, answer), query)) =
+                        cells.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        let everything = answer(&TextSearchOptions::new(query, SCOPE_WIDE_LIMIT));
+                        for layer in layers.iter().filter(|layer| *layered || layer.is_none()) {
+                            for countries in country_sets {
+                                for bbox in boxes {
+                                    let scope = TextSearchOptions {
+                                        layer: layer.map(|layer| layer.as_str().to_owned()),
+                                        countries: countries
+                                            .iter()
+                                            .map(|code| (*code).to_owned())
+                                            .collect(),
+                                        bbox,
+                                        ..TextSearchOptions::new(query, SCOPE_LIMIT)
+                                    };
+                                    let hits = answer(&scope);
+                                    for hit in &hits {
+                                        assert!(
+                                            in_scope_of(&searcher.pack, &scope, hit),
+                                            "{entry} answered {} ({}) outside {scope:?}",
+                                            hit.record.id,
+                                            hit.record.layer,
+                                        );
+                                    }
+                                    let inside = everything
+                                        .iter()
+                                        .filter(|hit| {
+                                            !hit.fallback
+                                                && in_scope_of(&searcher.pack, &scope, hit)
+                                        })
+                                        .map(|hit| hit.record.id.as_str())
+                                        .collect::<HashSet<_>>();
+                                    assert!(
+                                        hits.len() >= inside.len().min(SCOPE_LIMIT),
+                                        "{entry} answered {} of the {} hits inside {scope:?}",
+                                        hits.len(),
+                                        inside.len(),
+                                    );
+                                    if inside.len() <= SCOPE_LIMIT {
+                                        let answered = hits
+                                            .iter()
+                                            .filter(|hit| !hit.fallback)
+                                            .map(|hit| hit.record.id.as_str())
+                                            .collect::<HashSet<_>>();
+                                        assert!(
+                                            inside.is_subset(&answered),
+                                            "{entry} answered {answered:?}, expected {inside:?} inside {scope:?}",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+}

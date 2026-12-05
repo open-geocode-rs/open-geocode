@@ -15,8 +15,8 @@ use open_geocode::{
         BuildObserver, BuildOsmOptions, BuildPlan, BuildStage, Leftover, LiveStage, StageUnit,
         build_planned_osm_pack, plan_osm_build,
     },
+    licences::OSM_DATASET,
     openaddresses::OpenAddresses,
-    record::OSM_DATASET,
 };
 
 use crate::{
@@ -100,9 +100,25 @@ pub(crate) struct BuildInput {
     pub download: bool,
 }
 
+impl BuildInput {
+    pub(crate) fn of(home: &Home, region: &'static Region, download: bool) -> Self {
+        let extract = home.extract_path(region);
+        Self {
+            region,
+            download: download || !extract.is_file(),
+            extract,
+        }
+    }
+}
+
 pub(crate) struct BuildRequest {
     pub inputs: Vec<BuildInput>,
     pub pack: PathBuf,
+    pub options: BuildOptions,
+}
+
+#[derive(Default)]
+pub(crate) struct BuildOptions {
     pub memory_budget_bytes: Option<usize>,
     pub scratch_budget_bytes: Option<u64>,
     pub force: bool,
@@ -404,6 +420,13 @@ impl BuildObserver for Observer {
     }
 }
 
+fn geofabrik_link<'a>(index: &'a mut Option<net::Index>, id: &str) -> Result<&'a str> {
+    if index.is_none() {
+        *index = Some(net::Index::fetch(net::GEOFABRIK_INDEX)?);
+    }
+    index.as_ref().context("the index was not read")?.link(id)
+}
+
 fn run(
     request: &BuildRequest,
     home: &Home,
@@ -413,23 +436,14 @@ fn run(
     use open_geocode::builder::addresses::{
         AddressSource, AddressSources, japan_chiban::JapanChiban,
     };
-    if request.overture {
+    if request.options.overture {
         open_geocode::builder::check_overture_duckdb()?;
     }
     let mut offset = 0;
     let mut index = None;
     for input in request.inputs.iter().filter(|input| input.download) {
         let url = match &input.region.osm.id {
-            Some(id) => {
-                if index.is_none() {
-                    index = Some(net::Index::fetch(net::GEOFABRIK_INDEX)?);
-                }
-                index
-                    .as_ref()
-                    .context("the index was not read")?
-                    .link(id)?
-                    .to_string()
-            }
+            Some(id) => geofabrik_link(&mut index, id)?.to_string(),
             None => input.region.osm.url.clone(),
         };
         let url = &url;
@@ -472,7 +486,7 @@ fn run(
     }
 
     let mut overture_boundaries = Vec::new();
-    if request.overture {
+    if request.options.overture {
         for input in &request.inputs {
             let Some(id) = &input.region.osm.id else {
                 overture_boundaries.push(None);
@@ -480,22 +494,19 @@ fn run(
             };
             let path = input.extract.with_extension("pbf.geojson");
             if input.download || !path.is_file() {
-                if index.is_none() {
-                    index = Some(net::Index::fetch(net::GEOFABRIK_INDEX)?);
-                }
-                let url = index.as_ref().context("the index was not read")?.link(id)?;
-                net::cache_cutline(url, &path)?;
+                net::cache_cutline(geofabrik_link(&mut index, id)?, &path)?;
             }
             overture_boundaries.push(Some(path));
         }
     }
 
-    let openaddresses = if request.openaddresses {
+    let openaddresses = if request.options.openaddresses {
         Some(Arc::new(OpenAddresses::from_env(home.openaddresses_dir())?) as Arc<dyn AddressSource>)
     } else {
         None
     };
     let chiban = request
+        .options
         .japan_chiban
         .then(|| Arc::new(JapanChiban::new(&request.pack)) as Arc<dyn AddressSource>);
     let addresses = match (openaddresses, chiban) {
@@ -511,10 +522,10 @@ fn run(
             .map(|input| input.extract.clone())
             .collect(),
         pack: request.pack.clone(),
-        memory_budget_bytes: request.memory_budget_bytes,
-        scratch_budget_bytes: request.scratch_budget_bytes,
-        force: request.force,
-        leftover: request.leftover,
+        memory_budget_bytes: request.options.memory_budget_bytes,
+        scratch_budget_bytes: request.options.scratch_budget_bytes,
+        force: request.options.force,
+        leftover: request.options.leftover,
         input_sources: request
             .inputs
             .iter()
@@ -526,7 +537,7 @@ fn run(
         }),
         cancel: Arc::clone(cancel),
         addresses,
-        imported_rows: if request.openaddresses {
+        imported_rows: if request.options.openaddresses {
             request
                 .inputs
                 .iter()
@@ -536,11 +547,11 @@ fn run(
         } else {
             0
         },
-        overture: request.overture,
-        overture_verified: request.overture_verified.clone(),
+        overture: request.options.overture,
+        overture_verified: request.options.overture_verified.clone(),
         overture_boundaries,
         overture_cache: Some(home.overture_cache_dir()),
-        tiger: request.tiger,
+        tiger: request.options.tiger,
         ..BuildOsmOptions::default()
     };
     let plan = plan_osm_build(&options)?;
@@ -569,8 +580,8 @@ fn run(
             threads: report.resources.threads,
             finished_at,
             pack_format: open_geocode::pack::PACK_SCHEMA_VERSION,
-            openaddresses: request.openaddresses,
-            overture: request.overture,
+            openaddresses: request.options.openaddresses,
+            overture: request.options.overture,
         })?;
     }
     Ok(Built {

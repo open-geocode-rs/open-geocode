@@ -6,11 +6,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::Accuracy,
-    error::{Error, Result},
+    country::CountryCode,
+    error::Result,
+    feature_properties::Accuracy,
     pack,
-    parse::lattice::CountryCode,
-    search::Pass,
+    search::{Pass, sidecar},
 };
 
 pub const MODEL_VERSION: u32 = 1;
@@ -190,27 +190,18 @@ impl Model {
 
     pub fn load(pack: &pack::Reader) -> Result<Option<Self>> {
         let path = Self::path(pack.path());
-        let text = match std::fs::read(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(Error::io_path("failed to read", path, source));
-            }
+        let Some(text) = sidecar::read(&path)? else {
+            return Ok(None);
         };
         let stored: Stored = serde_json::from_slice(&text)?;
-        let refit = |why: &str| {
-            Error::Inconsistent(format!(
-                "{} {why}; run `geocode calibrate` on the Pack again",
-                path.display()
-            ))
-        };
+        let refit = |why: &str| sidecar::refit(&path, why);
         if stored.version != MODEL_VERSION {
             return Err(refit("is of another format version"));
         }
         if stored.features != FEATURE_NAMES {
             return Err(refit("rates other features"));
         }
-        if stored.pack != fingerprint(pack) {
+        if stored.pack != sidecar::fingerprint(pack) {
             return Err(refit("was fit to another Pack"));
         }
         let weights = |values: Vec<f64>| -> Result<Weights> {
@@ -233,7 +224,7 @@ impl Model {
         let path = Self::path(pack.path());
         let stored = Stored {
             version: MODEL_VERSION,
-            pack: fingerprint(pack),
+            pack: sidecar::fingerprint(pack),
             features: FEATURE_NAMES.iter().map(ToString::to_string).collect(),
             pooled: self.pooled.to_vec(),
             countries: self
@@ -242,21 +233,13 @@ impl Model {
                 .map(|(country, weights)| (country.to_string(), weights.to_vec()))
                 .collect(),
         };
-        let mut text = serde_json::to_vec_pretty(&stored)?;
-        text.push(b'\n');
-        let pending = path.with_extension(format!("{SIDECAR_EXTENSION}.{}", uuid::Uuid::new_v4()));
-        let failed = |action, source| Error::io_path(action, &path, source);
-        std::fs::write(&pending, &text).map_err(|source| failed("failed to write", source))?;
-        std::fs::rename(&pending, &path).map_err(|source| {
-            let _ = std::fs::remove_file(&pending);
-            failed("failed to replace", source)
-        })?;
+        sidecar::write(
+            &path,
+            SIDECAR_EXTENSION,
+            serde_json::to_vec_pretty(&stored)?,
+        )?;
         Ok(path)
     }
-}
-
-fn fingerprint(pack: &pack::Reader) -> String {
-    format!("{:016x}", pack.container().fingerprint())
 }
 
 fn dot(weights: &Weights, inputs: &[f64; FEATURES]) -> f64 {
@@ -346,34 +329,24 @@ fn solve(mut matrix: [[f64; FEATURES]; FEATURES], mut vector: Weights) -> Weight
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Draws(u64);
-
-    impl Draws {
-        fn next(&mut self) -> f64 {
-            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut value = self.0;
-            value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (value ^ (value >> 31)) as f64 / u64::MAX as f64
-        }
-    }
+    use crate::util::random::SplitMix64;
 
     fn synthetic(count: usize, country: Option<CountryCode>, seed: u64) -> Vec<Example> {
-        let mut draws = Draws(seed);
+        let mut random = SplitMix64(seed);
+        let mut draw = || random.next() as f64 / u64::MAX as f64;
         (0..count)
             .map(|_| {
                 let features = Features {
                     country,
-                    margin: draws.next() as f32,
-                    edits: u8::from(draws.next() < 0.3),
+                    margin: draw() as f32,
+                    edits: u8::from(draw() < 0.3),
                     ..Features::default()
                 };
                 let chance = sigmoid(
                     -1.0 + 4.0 * f64::from(features.margin) - 2.0 * f64::from(features.edits),
                 );
                 Example {
-                    correct: draws.next() < chance,
+                    correct: draw() < chance,
                     features,
                 }
             })

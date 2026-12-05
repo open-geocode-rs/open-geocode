@@ -34,8 +34,8 @@ pub(super) enum PlacedBy {
 struct Part {
     key: String,
     label: Label,
-    areas: HashSet<RecordId>,
-    named: Vec<RecordId>,
+    areas: HashSet<RowIndex>,
+    named: Vec<RowIndex>,
     postcode: Option<QueryPostcode>,
     stating: Vec<StatingAddress>,
     stating_others: Vec<StatingAddress>,
@@ -75,7 +75,7 @@ impl Part {
 pub(super) struct NameOrder {
     parts: Vec<Part>,
     found: Vec<TextSearchHit>,
-    holding_found: HashSet<RecordId>,
+    holding_found: HashSet<RowIndex>,
     written: String,
 }
 
@@ -122,9 +122,7 @@ impl TextSearcher {
             {
                 fields.next();
                 for hit in hits {
-                    if !found.iter().any(|held| held.record_id == hit.record_id) {
-                        found.push(hit);
-                    }
+                    push_new_record(&mut found, hit);
                 }
                 parts.push(part);
                 continue;
@@ -138,10 +136,7 @@ impl TextSearcher {
                 naming_whole += usize::from(self.names_whole(run)?);
             }
             let whole = if runs.len() > 1 {
-                let words = field
-                    .iter()
-                    .flat_map(|(words, _)| words.iter().cloned())
-                    .collect::<Vec<_>>();
+                let words = field_words(&field);
                 let label = field
                     .iter()
                     .max_by_key(|(words, _)| words.len())
@@ -156,9 +151,7 @@ impl TextSearcher {
             };
             for (part, hits) in field_parts {
                 for hit in hits {
-                    if !found.iter().any(|held| held.record_id == hit.record_id) {
-                        found.push(hit);
-                    }
+                    push_new_record(&mut found, hit);
                 }
                 parts.push(part);
             }
@@ -221,10 +214,16 @@ impl TextSearcher {
                 .collect::<Vec<_>>();
             let mut gathered = HashSet::new();
             for asked in &street_keys {
-                for (hit, by_name) in
-                    self.by_name(asked, asked, &addresses, focus, NAMED_WINDOW, &within, &[])?
-                {
-                    if self.postcode_standing(&hit, postcode)? != Some(Standing::Own) {
+                for (hit, by_name) in self.place_search().by_name(
+                    asked,
+                    asked,
+                    &addresses,
+                    focus,
+                    NAMED_WINDOW,
+                    &within,
+                    &[],
+                )? {
+                    if self.postcodes().postcode_standing(&hit, postcode)? != Some(Standing::Own) {
                         continue;
                     }
                     let Some(street) = hit.record.address.street.as_deref().and_then(search_key)
@@ -247,7 +246,7 @@ impl TextSearcher {
             let mut seen = HashSet::new();
             for near in postcode.areas.iter().filter_map(|area| area.points.first()) {
                 for asked in &street_keys {
-                    for (hit, by_name) in self.by_name(
+                    for (hit, by_name) in self.place_search().by_name(
                         asked,
                         asked,
                         &addresses,
@@ -315,14 +314,8 @@ impl TextSearcher {
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
     ) -> Result<Option<(Part, Vec<TextSearchHit>)>> {
-        let words = |field: &[(Vec<String>, Label)]| {
-            field
-                .iter()
-                .flat_map(|(words, _)| words.iter().cloned())
-                .collect::<Vec<_>>()
-        };
-        let left = words(left);
-        let right = words(right);
+        let left = field_words(left);
+        let right = field_words(right);
         let joined = [&left[..], &right[..]].concat();
         let Some(key) = lattice::dictionary_key(&joined.join(" ")) else {
             return Ok(None);
@@ -439,7 +432,7 @@ impl TextSearcher {
                         .areas(&dictionary_key)
                         .into_iter()
                         .chain(dictionaries.regions(&dictionary_key))
-                        .map(RecordId::from),
+                        .map(RowIndex::from),
                 );
             }
             if let Some(code) = country_code(&spelling) {
@@ -450,11 +443,9 @@ impl TextSearcher {
         if key.chars().any(|c| c.is_ascii_digit())
             && let Some(code) = crate::text_index::compact_postcode(&key)
         {
-            for record in self.postcode_records(&[code], NAMED_WINDOW)? {
+            for record in self.postcodes().postcode_records(&[code], NAMED_WINDOW)? {
                 let summary = self.pack.record_summary(record)?;
-                if !hits.iter().any(|held| held.record_id == record) {
-                    hits.push(TextSearchHit::of_record(record, summary));
-                }
+                push_new_record(&mut hits, TextSearchHit::of_record(record, summary));
             }
         }
         let mut given = areas.iter().copied().collect::<Vec<_>>();
@@ -467,18 +458,17 @@ impl TextSearcher {
                 ));
             }
         }
-        let mut named = Vec::with_capacity(hits.len());
-        for hit in &hits {
-            if is_area(&hit.record.layer) {
-                areas.insert(hit.record_id);
-            }
-            named.push(hit.record_id);
-        }
+        areas.extend(
+            hits.iter()
+                .filter(|hit| is_area(&hit.record.layer))
+                .map(|hit| hit.record_id),
+        );
+        let named = hits.iter().map(|hit| hit.record_id).collect();
         let postcode = match label {
             Label::Postcode => {
                 let mut postcode = QueryPostcode::of(words);
                 if !postcode.forms.is_empty() {
-                    postcode.areas = self.postcode_areas(&postcode.exact)?;
+                    postcode.areas = self.postcodes().postcode_areas(&postcode.exact)?;
                 }
                 Some(postcode)
             }
@@ -508,7 +498,7 @@ impl TextSearcher {
     ) -> Result<Vec<TextSearchHit>> {
         let mut named = Vec::new();
         for asked in self.asked_keys(key) {
-            for (hit, _) in self.by_name(
+            for (hit, _) in self.place_search().by_name(
                 &asked,
                 &asked,
                 filters,
@@ -538,7 +528,7 @@ impl TextSearcher {
         keys
     }
 
-    fn naming(&self, key: &str, record: RecordId, layer: &str) -> Result<Naming> {
+    fn naming(&self, key: &str, record: RowIndex, layer: &str) -> Result<Naming> {
         let mut best = Naming::None;
         for spelling in spellings(key) {
             best = best.min(self.naming_as(&spelling, record, layer)?);
@@ -546,7 +536,7 @@ impl TextSearcher {
         Ok(best)
     }
 
-    fn is_code_of(&self, key: &str, record: RecordId, layer: &str) -> bool {
+    fn is_code_of(&self, key: &str, record: RowIndex, layer: &str) -> bool {
         if layer == Layer::Country.as_str() {
             return country_code(key)
                 .is_some_and(|code| self.pack.countries_of(code).contains(&record));
@@ -557,11 +547,11 @@ impl TextSearcher {
                     .dictionaries()
                     .regions(&key)
                     .into_iter()
-                    .any(|region| RecordId::from(region) == record)
+                    .any(|region| RowIndex::from(region) == record)
             })
     }
 
-    fn naming_as(&self, key: &str, record: RecordId, layer: &str) -> Result<Naming> {
+    fn naming_as(&self, key: &str, record: RowIndex, layer: &str) -> Result<Naming> {
         if self.is_code_of(key, record, layer) {
             return Ok(Naming::Whole);
         }
@@ -612,7 +602,7 @@ impl TextSearcher {
         Ok(best)
     }
 
-    fn areas_holding(&self, record: RecordId) -> Result<Vec<RecordId>> {
+    fn areas_holding(&self, record: RowIndex) -> Result<Vec<RowIndex>> {
         Ok(self
             .pack
             .boundary_context(record)?
@@ -631,7 +621,7 @@ impl TextSearcher {
         &self,
         order: &NameOrder,
         sought: usize,
-        record: RecordId,
+        record: RowIndex,
     ) -> Result<(Placing, Standing, PlacedBy)> {
         let holding = self.areas_holding(record)?;
         let mut placing = Placing::Placed;
@@ -664,7 +654,7 @@ impl TextSearcher {
                 placed_by = placed_by.max(PlacedBy::Unknown);
                 continue;
             }
-            let mut best = None::<(Naming, std::cmp::Reverse<usize>, RecordId)>;
+            let mut best = None::<(Naming, std::cmp::Reverse<usize>, RowIndex)>;
             for &area in holding.iter().filter(|area| part.areas.contains(area)) {
                 let layer = self.pack.record_summary(area)?.layer;
                 let named = (
@@ -699,7 +689,7 @@ impl TextSearcher {
         order: &NameOrder,
         part: &Part,
         naming: Naming,
-        held: RecordId,
+        held: RowIndex,
         own: usize,
     ) -> Result<bool> {
         let held_coarseness = coarseness(&self.pack.record_summary(held)?.layer);
@@ -716,7 +706,7 @@ impl TextSearcher {
         Ok(false)
     }
 
-    fn postcode_places(&self, part: &Part, record: RecordId) -> Result<PostcodeEvidence> {
+    fn postcode_places(&self, part: &Part, record: RowIndex) -> Result<PostcodeEvidence> {
         let summary = self.pack.record_summary(record)?;
         if summary.layer == Layer::Street.as_str() {
             let names = self
@@ -756,7 +746,7 @@ impl TextSearcher {
 
     fn numbers_on_line(
         &self,
-        record: RecordId,
+        record: RowIndex,
         names: &HashSet<String>,
         addresses: &[StatingAddress],
     ) -> Result<Vec<[f64; 2]>> {
@@ -780,7 +770,7 @@ impl TextSearcher {
         &self,
         order: &NameOrder,
         sought: usize,
-        record: RecordId,
+        record: RowIndex,
     ) -> Result<Option<[f64; 2]>> {
         for (at, part) in order.parts.iter().enumerate() {
             if at != sought
@@ -793,7 +783,7 @@ impl TextSearcher {
         Ok(None)
     }
 
-    fn postcode_standing_of(&self, part: &Part, record: RecordId) -> Result<Option<Standing>> {
+    fn postcode_standing_of(&self, part: &Part, record: RowIndex) -> Result<Option<Standing>> {
         let Some(postcode) = &part.postcode else {
             return Ok(None);
         };
@@ -815,16 +805,16 @@ impl TextSearcher {
                 (point.lon, point.lat) = (lon, lat);
             }
         }
-        self.postcode_standing(&hit, postcode)
+        self.postcodes().postcode_standing(&hit, postcode)
     }
 
-    fn postcode_holds(&self, part: &Part, record: RecordId) -> Result<bool> {
+    fn postcode_holds(&self, part: &Part, record: RowIndex) -> Result<bool> {
         Ok(part.postcode.is_some()
             && !is_area(&self.pack.record_summary(record)?.layer)
             && self.postcode_places(part, record)?.standing == Some(Standing::Own))
     }
 
-    fn placing_by_longer(&self, part: &Part, holding: &[RecordId]) -> Result<bool> {
+    fn placing_by_longer(&self, part: &Part, holding: &[RowIndex]) -> Result<bool> {
         let words = part.key.split_whitespace().collect::<Vec<_>>();
         for &area in holding {
             for name in self.pack.records().names(area)? {
@@ -860,7 +850,7 @@ impl TextSearcher {
         Ok(false)
     }
 
-    fn written_as(&self, order: &NameOrder, record: RecordId) -> Result<bool> {
+    fn written_as(&self, order: &NameOrder, record: RowIndex) -> Result<bool> {
         Ok(self.pack.records().names(record)?.iter().any(|name| {
             exact_key(name).is_some_and(|name| order.written.contains(&format!(" {name} ")))
         }))
@@ -870,7 +860,7 @@ impl TextSearcher {
         &self,
         order: &NameOrder,
         sought: usize,
-        record: RecordId,
+        record: RowIndex,
         placing: Placing,
         postcode: Standing,
     ) -> Result<bool> {
@@ -934,7 +924,9 @@ impl TextSearcher {
         let sought = self.sought(order, hits)?;
         let searched = hits.len();
         for hit in &order.found {
-            if !hits.iter().any(|held| held.record_id == hit.record_id) {
+            if !hits.iter().any(|held| held.record_id == hit.record_id)
+                && self.in_scope(options, hit)?
+            {
                 hits.push(hit.clone());
             }
         }
@@ -1132,17 +1124,7 @@ fn slot_label(layer: &str) -> Option<Label> {
 const NAMED_WINDOW: usize = 50;
 
 fn is_area(layer: &str) -> bool {
-    [
-        Layer::Country,
-        Layer::Region,
-        Layer::District,
-        Layer::Locality,
-        Layer::Neighbourhood,
-        Layer::Place,
-        Layer::Postcode,
-    ]
-    .iter()
-    .any(|area| area.as_str() == layer)
+    reach::is_place(layer) || layer == Layer::Postcode.as_str()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1191,6 +1173,13 @@ fn type_free(key: &str, kind: Kind, dictionaries: &Dictionaries) -> Vec<String> 
     free.sort();
     free.dedup();
     free
+}
+
+fn field_words(field: &[(Vec<String>, Label)]) -> Vec<String> {
+    field
+        .iter()
+        .flat_map(|(words, _)| words.iter().cloned())
+        .collect()
 }
 
 fn query_fields(query_text: &str, pieces: &[Tagged]) -> Vec<Vec<(Vec<String>, Label)>> {
@@ -1518,14 +1507,7 @@ mod tests {
 
     fn ask(searcher: &TextSearcher, query: &str) -> Vec<super::TextSearchHit> {
         searcher
-            .search(&TextSearchOptions {
-                query: query.to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new(query, 5))
             .expect("search")
     }
 
@@ -1534,17 +1516,6 @@ mod tests {
             .into_iter()
             .next()
             .map(|hit| hit.record.id)
-    }
-
-    fn record(searcher: &TextSearcher, id: &str) -> (String, String) {
-        let pack = &searcher.pack;
-        (0..pack.records().record_count())
-            .map(|record| pack.record_summary(record).expect("summary"))
-            .find(|summary| summary.id == id)
-            .map_or_else(
-                || panic!("no record {id}"),
-                |summary| (summary.layer, summary.name),
-            )
     }
 
     fn answers(query: &str, expected: &str) {
@@ -1747,7 +1718,7 @@ mod tests {
             .expect("the country");
         assert_eq!(
             country.matched.country,
-            Some(crate::api::PartMatch::Matched)
+            Some(crate::feature_properties::PartMatch::Matched)
         );
         answers("Exeter, R.I.", "osm:relation:11");
         answers("Exeter, R I", "osm:relation:11");
@@ -1780,14 +1751,7 @@ mod tests {
         answers("Ca' Baldino", "osm:node:903");
         answers("Cà Baldino, RI", "osm:node:902");
         let one = searcher()
-            .search(&TextSearchOptions {
-                query: "Cà Baldino".to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("Cà Baldino", 1))
             .expect("search");
         assert_eq!(one[0].record.id, "osm:node:902");
     }
@@ -1799,7 +1763,7 @@ mod tests {
 
     #[test]
     fn each_part_is_judged_by_what_it_names() {
-        use crate::api::PartMatch;
+        use crate::feature_properties::PartMatch;
         let matched = |query: &str| ask(searcher(), query).remove(0).matched;
         let usa = matched("Exeter, USA");
         assert_eq!(usa.locality, Some(PartMatch::Matched));
@@ -1942,7 +1906,12 @@ mod tests {
     }
 
     fn record_layer(searcher: &TextSearcher, id: &str) -> String {
-        record(searcher, id).0
+        let pack = &searcher.pack;
+        (0..pack.records().record_count())
+            .map(|record| pack.record_summary(record).expect("summary"))
+            .find(|summary| summary.id == id)
+            .unwrap_or_else(|| panic!("no record {id}"))
+            .layer
     }
 
     fn rows(dir: &Path) -> PathBuf {

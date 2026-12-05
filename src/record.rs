@@ -1,9 +1,18 @@
+use crate::licences::OSM_DATASET;
+pub mod context;
+pub mod labels;
+
+pub type RowIndex = u64;
+
 use std::collections::BTreeMap;
 
-use geojson::{Geometry, GeometryValue};
+use geojson::Geometry;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{labels, parse::lattice::CountryCode, util::geo::point_lon_lat};
+use crate::{
+    country::CountryCode,
+    util::geo::{Entrance, Extent, point_lon_lat},
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
@@ -246,12 +255,6 @@ pub struct Brand {
     pub wikidata: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entrance {
-    pub at_e7: [i32; 2],
-    pub kind: String,
-}
-
 impl Entrance {
     pub fn of_tag(kind: Option<&str>, lon: f64, lat: f64) -> Option<Self> {
         let kind = kind
@@ -259,8 +262,8 @@ impl Entrance {
             .filter(|kind| !kind.is_empty() && !kind.eq_ignore_ascii_case("no"))?;
         Some(Self {
             at_e7: [
-                crate::records::quantize(lon).ok()?,
-                crate::records::quantize(lat).ok()?,
+                crate::geo::quantize(lon).ok()?,
+                crate::geo::quantize(lat).ok()?,
             ],
             kind: kind.to_string(),
         })
@@ -283,35 +286,12 @@ pub struct AccessPoint {
 
 impl From<&Entrance> for AccessPoint {
     fn from(entrance: &Entrance) -> Self {
-        let [lon, lat] = entrance.at_e7.map(crate::records::dequantize);
+        let [lon, lat] = entrance.at_e7.map(crate::geo::dequantize);
         Self {
             lon,
             lat,
             kind: entrance.kind.clone(),
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Extent {
-    pub west: i32,
-    pub south: i32,
-    pub east: i32,
-    pub north: i32,
-}
-
-impl Extent {
-    pub const fn from_sides([west, south, east, north]: [i32; 4]) -> Self {
-        Self {
-            west,
-            south,
-            east,
-            north,
-        }
-    }
-
-    pub const fn sides(self) -> [i32; 4] {
-        [self.west, self.south, self.east, self.north]
     }
 }
 
@@ -562,9 +542,7 @@ impl PlaceLayer {
         PlaceLayer::SubNeighbourhood,
         PlaceLayer::Place,
     ];
-}
 
-impl PlaceLayer {
     pub const ADMIN: [PlaceLayer; 9] = [
         PlaceLayer::Country,
         PlaceLayer::Region,
@@ -583,18 +561,12 @@ impl PlaceLayer {
             PlaceLayer::SubDistrict => "subdistrict",
             PlaceLayer::SubLocality => "sublocality",
             PlaceLayer::SubNeighbourhood => "subneighbourhood",
-            other => Layer::from_place(other).as_str(),
+            other => other.record_layer().as_str(),
         }
     }
 
     pub const fn record_layer(self) -> Layer {
-        Layer::from_place(self)
-    }
-}
-
-impl Layer {
-    pub const fn from_place(layer: PlaceLayer) -> Self {
-        match layer {
+        match self {
             PlaceLayer::Country => Layer::Country,
             PlaceLayer::Region | PlaceLayer::SubRegion => Layer::Region,
             PlaceLayer::District | PlaceLayer::SubDistrict => Layer::District,
@@ -607,7 +579,7 @@ impl Layer {
 
 impl From<PlaceLayer> for Layer {
     fn from(layer: PlaceLayer) -> Self {
-        Layer::from_place(layer)
+        layer.record_layer()
     }
 }
 
@@ -701,12 +673,6 @@ pub enum LocationPrecision {
     Centroid,
 }
 
-pub fn point_geometry(lon: f64, lat: f64) -> Geometry {
-    Geometry::new(GeometryValue::Point {
-        coordinates: vec![lon, lat].into(),
-    })
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SourceProvenance {
     pub dataset: String,
@@ -759,7 +725,7 @@ impl Record {
             Record::Interpolation(_) => Layer::Interpolation,
             Record::Street(_) => Layer::Street,
             Record::Postcode(_) => Layer::Postcode,
-            Record::Place(layer, _) => Layer::from_place(*layer),
+            Record::Place(layer, _) => layer.record_layer(),
             Record::Poi(_) => Layer::Poi,
         }
     }
@@ -870,11 +836,7 @@ impl AddressRecord {
     }
 
     pub fn id(&self) -> String {
-        labels::record_id(
-            &self.source.dataset,
-            self.source.object_type,
-            self.source.object_id,
-        )
+        self.source.record_id()
     }
 
     pub fn name(&self) -> String {
@@ -896,11 +858,7 @@ impl Serialize for AddressRecord {
         state.serialize_field("geometry", &self.geometry)?;
         state.serialize_field("location_precision", &self.location_precision)?;
         state.serialize_field("source", &self.source)?;
-        if self.disputed {
-            state.serialize_field("disputed", &true)?;
-        } else {
-            state.skip_field("disputed")?;
-        }
+        serialize_present(&mut state, "disputed", self.disputed.then_some(&true))?;
         serialize_access(&mut state, &self.access)?;
         state.end()
     }
@@ -945,11 +903,7 @@ impl Serialize for InterpolationRecord {
 
 impl StreetRecord {
     pub fn id(&self) -> String {
-        labels::record_id(
-            &self.source.dataset,
-            self.source.object_type,
-            self.source.object_id,
-        )
+        self.source.record_id()
     }
 
     pub fn label(&self) -> String {
@@ -1065,15 +1019,7 @@ impl Serialize for PlaceRecord {
         state.serialize_field("place_type", &self.place_type)?;
         state.serialize_field("geometry", &self.geometry)?;
         state.serialize_field("source", &self.source)?;
-        if self.prominence == Prominence::default() {
-            state.skip_field("prominence")?;
-        } else {
-            state.serialize_field("prominence", &self.prominence)?;
-        }
-        match self.wikidata {
-            Some(item) => state.serialize_field("wikidata", &format!("Q{item}"))?,
-            None => state.skip_field("wikidata")?,
-        }
+        serialize_fame(&mut state, self.prominence, self.wikidata)?;
         state.end()
     }
 }
@@ -1083,11 +1029,7 @@ impl PoiRecord {
         if let Some(gers) = self.source.gers() {
             return format!("overture:places:{gers}");
         }
-        labels::record_id(
-            &self.source.dataset,
-            self.source.object_type,
-            self.source.object_id,
-        )
+        self.source.record_id()
     }
 
     pub fn label(&self) -> String {
@@ -1127,35 +1069,14 @@ impl Serialize for PoiRecord {
         state.serialize_field("name", &self.name)?;
         serialize_alt_names(&mut state, &self.alt_names)?;
         state.serialize_field("category", &self.category)?;
-        if let Some(address) = &self.address {
-            state.serialize_field("address", address)?;
-        } else {
-            state.skip_field("address")?;
-        }
+        serialize_present(&mut state, "address", self.address.as_ref())?;
         state.serialize_field("geometry", &self.geometry)?;
         state.serialize_field("location_precision", &self.location_precision)?;
         state.serialize_field("source", &self.source)?;
-        if self.prominence == Prominence::default() {
-            state.skip_field("prominence")?;
-        } else {
-            state.serialize_field("prominence", &self.prominence)?;
-        }
-        match self.wikidata {
-            Some(item) => state.serialize_field("wikidata", &format!("Q{item}"))?,
-            None => state.skip_field("wikidata")?,
-        }
-        match &self.brand {
-            Some(brand) => state.serialize_field("brand", brand)?,
-            None => state.skip_field("brand")?,
-        }
-        match self.contact() {
-            Some(contact) => state.serialize_field("contact", contact)?,
-            None => state.skip_field("contact")?,
-        }
-        match self.opening_hours() {
-            Some(hours) => state.serialize_field("opening_hours", hours)?,
-            None => state.skip_field("opening_hours")?,
-        }
+        serialize_fame(&mut state, self.prominence, self.wikidata)?;
+        serialize_present(&mut state, "brand", self.brand.as_ref())?;
+        serialize_present(&mut state, "contact", self.contact())?;
+        serialize_present(&mut state, "opening_hours", self.opening_hours())?;
         serialize_access(&mut state, self.access())?;
         if self.aliases.is_empty() && self.gers_aliases.is_empty() {
             state.skip_field("aliases")?;
@@ -1188,18 +1109,38 @@ fn serialize_access<S: SerializeStruct>(
     }
 }
 
+fn serialize_fame<S: SerializeStruct>(
+    state: &mut S,
+    prominence: Prominence,
+    wikidata: Option<u32>,
+) -> Result<(), S::Error> {
+    let known = prominence != Prominence::default();
+    serialize_present(state, "prominence", known.then_some(&prominence))?;
+    let item = wikidata.map(|item| format!("Q{item}"));
+    serialize_present(state, "wikidata", item.as_deref())
+}
+
 fn serialize_alt_names<S: SerializeStruct>(
     state: &mut S,
     alt_names: &[String],
 ) -> Result<(), S::Error> {
-    if alt_names.is_empty() {
-        state.skip_field("alt_names")
-    } else {
-        state.serialize_field("alt_names", alt_names)
-    }
+    serialize_present(
+        state,
+        "alt_names",
+        (!alt_names.is_empty()).then_some(alt_names),
+    )
 }
 
-pub const OSM_DATASET: &str = "osm";
+fn serialize_present<S: SerializeStruct, T: Serialize + ?Sized>(
+    state: &mut S,
+    key: &'static str,
+    value: Option<&T>,
+) -> Result<(), S::Error> {
+    match value {
+        Some(value) => state.serialize_field(key, value),
+        None => state.skip_field(key),
+    }
+}
 
 pub(crate) fn gers_object_id(id: &uuid::Uuid) -> i64 {
     (xxhash_rust::xxh3::xxh3_64(id.as_bytes()) & ((1 << 62) - 1)) as i64
@@ -1214,6 +1155,10 @@ pub struct DatasetMeta {
 }
 
 impl SourceProvenance {
+    fn record_id(&self) -> String {
+        labels::record_id(&self.dataset, self.object_type, self.object_id)
+    }
+
     pub(crate) fn gers(&self) -> Option<&str> {
         if self.object_type != ObjectType::Row {
             return None;

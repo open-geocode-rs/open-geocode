@@ -224,12 +224,7 @@ pub(super) fn admits(
                 .strip_suffix("-000")
                 .is_some_and(|base| id.split_once('-').is_some_and(|(own, _)| own == base))
     };
-    let any = |asked: &[String]| {
-        asked
-            .iter()
-            .any(|asked| of_place.iter().any(|food| names(asked, food.id)))
-    };
-    (listed.included.is_empty() || any(&listed.included)) && !any(&listed.excluded)
+    listed.admits(|asked| of_place.iter().any(|food| names(asked, food.id)))
 }
 
 fn named(value: &str) -> Option<(&'static str, &'static str)> {

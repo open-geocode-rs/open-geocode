@@ -1,6 +1,6 @@
 area:parse:
   - changed-files:
-      - any-glob-to-any-file: ["src/parse/**", "src/labels.rs"]
+      - any-glob-to-any-file: ["src/parse/**", "src/record/labels.rs"]
 area:search:
   - changed-files:
       - any-glob-to-any-file: ["src/search/**", "src/pack/text_index.rs", "src/pack/context.rs", "src/calibration.rs"]

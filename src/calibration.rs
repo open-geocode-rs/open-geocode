@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
+use crate::util::random::SplitMix64;
 use crate::{
     builder::addresses::{AddressFile, read_file},
     confidence::{Example, Model},
@@ -19,7 +20,7 @@ use crate::{
 
 mod variant;
 
-use variant::{Rng, abbreviation, typo};
+use variant::{abbreviation, typo};
 
 const ANSWERS_PER_QUERY: usize = 3;
 const NO_COUNTRY: &str = "--";
@@ -81,7 +82,7 @@ pub fn run(options: &Options) -> Result<Report> {
     let mut searcher =
         TextSearcher::from_pack(Arc::clone(&pack))?.with_budget(Duration::from_secs(3_600));
     searcher.set_ranker(None);
-    let mut rng = Rng::new(options.seed);
+    let mut rng = SplitMix64(options.seed);
     let names = business_names(&pack, &mut rng)?;
     let mut rows = Vec::new();
     for file in &options.files {
@@ -91,7 +92,7 @@ pub fn run(options: &Options) -> Result<Report> {
         .iter()
         .enumerate()
         .map(|(index, row)| {
-            let mut rng = Rng::new(xxh3_64_with_seed(&index.to_le_bytes(), options.seed));
+            let mut rng = SplitMix64(xxh3_64_with_seed(&index.to_le_bytes(), options.seed));
             row_queries(
                 row,
                 options,
@@ -109,14 +110,8 @@ pub fn run(options: &Options) -> Result<Report> {
             queries
                 .iter()
                 .map(|query| {
-                    let (chosen, pool) = searcher.search_pool(&TextSearchOptions {
-                        query: query.clone(),
-                        limit: POOL_LIMIT,
-                        layer: None,
-                        countries: Vec::new(),
-                        focus: None,
-                        bbox: None,
-                    })?;
+                    let (chosen, pool) =
+                        searcher.search_pool(&TextSearchOptions::new(query.clone(), POOL_LIMIT))?;
                     let first = chosen
                         .first()
                         .is_some_and(|hit| is_row(hit, row, options.radius_m));
@@ -230,7 +225,7 @@ pub fn run(options: &Options) -> Result<Report> {
 }
 
 fn draw_rows(file: &AddressFile, count: usize, seed: u64) -> Result<Vec<AddressRecord>> {
-    let mut rng = Rng::new(xxh3_64_with_seed(file.dataset.as_bytes(), seed));
+    let mut rng = SplitMix64(xxh3_64_with_seed(file.dataset.as_bytes(), seed));
     let mut drawn = Vec::with_capacity(count);
     let mut seen = 0usize;
     read_file(file, |record| {
@@ -248,7 +243,7 @@ fn draw_rows(file: &AddressFile, count: usize, seed: u64) -> Result<Vec<AddressR
     Ok(drawn)
 }
 
-fn business_names(pack: &pack::Reader, rng: &mut Rng) -> Result<Vec<String>> {
+fn business_names(pack: &pack::Reader, rng: &mut SplitMix64) -> Result<Vec<String>> {
     let records = pack.records();
     let total = usize::try_from(records.record_count())?;
     let mut names = Vec::new();
@@ -274,7 +269,7 @@ fn row_queries(
     options: &Options,
     names: &[String],
     describes_street: impl Fn(&str) -> bool + Copy,
-    rng: &mut Rng,
+    rng: &mut SplitMix64,
 ) -> (Vec<String>, Option<String>) {
     let queries = (0..options.variants)
         .map(|_| messy_query(row, names, describes_street, rng))
@@ -299,24 +294,10 @@ fn row_examples(
         }
     };
     for query in queries {
-        take(searcher.search(&TextSearchOptions {
-            query: query.clone(),
-            limit: ANSWERS_PER_QUERY,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        })?);
+        take(searcher.search(&TextSearchOptions::new(query.clone(), ANSWERS_PER_QUERY))?);
     }
     if let Some(prefix) = prefix {
-        take(searcher.autocomplete(&TextAutocompleteOptions {
-            query: prefix.to_string(),
-            limit: ANSWERS_PER_QUERY,
-            layer: None,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
-        })?);
+        take(searcher.autocomplete(&TextAutocompleteOptions::new(prefix, ANSWERS_PER_QUERY))?);
     }
     Ok((queries.len() + usize::from(prefix.is_some()), examples))
 }
@@ -341,7 +322,7 @@ fn messy_query(
     row: &AddressRecord,
     names: &[String],
     describes_street: impl Fn(&str) -> bool,
-    rng: &mut Rng,
+    rng: &mut SplitMix64,
 ) -> String {
     let address = &row.address;
     let mut street = address
@@ -395,7 +376,7 @@ fn messy_query(
     parts.join(", ")
 }
 
-fn typo_in_a_long_word(parts: &mut [String], rng: &mut Rng) {
+fn typo_in_a_long_word(parts: &mut [String], rng: &mut SplitMix64) {
     let long = |word: &str| {
         word.chars().count() >= MIN_TYPO_CHARS && word.chars().all(char::is_alphabetic)
     };
@@ -423,7 +404,7 @@ fn typo_in_a_long_word(parts: &mut [String], rng: &mut Rng) {
     parts[part] = words.join(" ");
 }
 
-fn typed_prefix(row: &AddressRecord, rng: &mut Rng) -> Option<String> {
+fn typed_prefix(row: &AddressRecord, rng: &mut SplitMix64) -> Option<String> {
     let street = row.address.street.as_deref()?;
     let typed = format!("{} {street}", row.address.number);
     let least = row.address.number.chars().count() + 1 + MIN_PREFIX_STREET_CHARS;
@@ -444,7 +425,8 @@ fn typed_prefix(row: &AddressRecord, rng: &mut Rng) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::record::{AddressComponents, LocationPrecision, SourceProvenance, point_geometry};
+    use crate::geo::point_geometry;
+    use crate::record::{AddressComponents, LocationPrecision, SourceProvenance};
 
     use super::*;
 
@@ -476,7 +458,7 @@ mod tests {
     fn messy_queries_keep_the_number_and_vary_the_rest() {
         let names = vec!["Queen Bakery".to_string()];
         let describes = |word: &str| matches!(word, "street" | "west");
-        let mut rng = Rng::new(3);
+        let mut rng = SplitMix64(3);
         let queries = (0..200)
             .map(|_| messy_query(&row(), &names, describes, &mut rng))
             .collect::<std::collections::BTreeSet<_>>();
@@ -498,7 +480,8 @@ mod tests {
     #[test]
     fn fits_a_model_the_pack_then_rates_answers_with() {
         let dir = crate::test_support::TempDir::new("calibration");
-        let mut writer = crate::pack::Writer::create(dir.join("pack")).expect("writer");
+        let mut writer =
+            crate::pack::fixture::PackFixture::create(dir.join("pack")).expect("writer");
         let mut lines = vec!["LON,LAT,NUMBER,STREET,CITY,POSTCODE".to_string()];
         for (index, street) in ["King Street West", "Queen Street East"].iter().enumerate() {
             for number in 1..=20 {
@@ -511,7 +494,7 @@ mod tests {
                     crate::record::ObjectType::Node,
                     i64::from(number) + 100 * index as i64,
                 );
-                writer.write(&record.into(), None).expect("address");
+                writer.add(&record.into(), None).expect("address");
                 if number % 2 == 0 {
                     lines.push(format!("{lon},43.0,{number},{street},Toronto,M5V 1A1"));
                 }
@@ -546,14 +529,7 @@ mod tests {
         let searcher = TextSearcher::open(dir.join("pack")).expect("searcher");
         assert!(searcher.confidence_model().is_some());
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "4 King Street West".into(),
-                limit: 3,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("4 King Street West", 3))
             .expect("search");
         assert!(hits.iter().all(|hit| {
             hit.confidence
@@ -563,7 +539,7 @@ mod tests {
 
     #[test]
     fn a_prefix_keeps_the_number_and_some_of_the_street() {
-        let mut rng = Rng::new(5);
+        let mut rng = SplitMix64(5);
         for _ in 0..50 {
             let prefix = typed_prefix(&row(), &mut rng).expect("prefix");
             assert!(prefix.starts_with("10 Kin"), "{prefix}");
