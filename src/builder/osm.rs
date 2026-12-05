@@ -90,7 +90,7 @@ use boundary::{
 };
 use checkpoint::{
     AddressState, AuditState, ContextState, GeometryItem, Id, InputState, KeptWays, NamedPoint,
-    Pass, ScanCounts, State, Step,
+    Pass, SEALED_PARTS, ScanCounts, State, Step,
 };
 use containment::Shapes;
 use emitted::{Emitted, Ready};
@@ -298,27 +298,31 @@ fn build_in_current_pool(options: &BuildOsmOptions, plan: BuildPlan) -> Result<B
     for warning in plan.shortfalls.iter().chain(&plan.warnings) {
         options.observer.warned(warning);
     }
-    let mut run = Run::start(options, plan)?;
+    let mut building = Run::start(options, plan)?;
     let mut checkpointed = Instant::now();
-    for step in Step::all(options.inputs.len()) {
-        let (run, generation) = run.split_mut();
-        if run.done.is_some_and(|done| step <= done) {
-            continue;
+    let (report, manifest) = loop {
+        let ((run, stage), _) = building.split_mut();
+        if let Stage::Sealed(sealed) = stage {
+            break run.finish(sealed)?;
         }
-        run.step(step, generation.path())?;
-        #[cfg(test)]
-        if FAIL_BEFORE_CHECKPOINT.get() == Some(step) {
-            return Err(Error::Inconsistent(format!(
-                "injected failure before the checkpoint of {step:?}"
-            )));
-        }
-        if checkpointed.elapsed() >= CHECKPOINT_EVERY {
-            run.checkpoint(step)?;
-            checkpointed = Instant::now();
-        }
-    }
-    let (report, manifest) = run.finish()?;
-    run.publish_as(&manifest)?;
+        building = building.map(|(mut run, stage), generation| {
+            let mut stage = run.advance(stage, generation)?;
+            #[cfg(test)]
+            if let Some(step) = stage.step()
+                && FAIL_BEFORE_CHECKPOINT.get() == Some(step)
+            {
+                return Err(Error::Inconsistent(format!(
+                    "injected failure before the checkpoint of {step:?}"
+                )));
+            }
+            if checkpointed.elapsed() >= CHECKPOINT_EVERY {
+                run.checkpoint(&mut stage)?;
+                checkpointed = Instant::now();
+            }
+            Ok((run, stage))
+        })?;
+    };
+    building.publish_as(&manifest)?;
     Ok(report)
 }
 
@@ -332,31 +336,219 @@ struct Run<'a> {
     fingerprint: Fingerprint,
     started: Instant,
     elapsed_before: Duration,
-    done: Option<Step>,
     stages_before: Vec<StageReport>,
     build: Build,
     sorted: BTreeMap<String, SorterReport>,
     scanned: Option<ScanCounts>,
-    geometry: Geometry,
-    geometry_saved: Vec<SpoolFile<GeometryItem>>,
-    input: Option<InputPasses>,
-    boundaries: Option<BoundarySet>,
-    boundaries_saved: Option<SpoolFile<SetItem>>,
-    boundary_shapes: Option<Arc<Shapes>>,
-    boundary_memory: Option<Reservation>,
-    imports: Option<Vec<AddressFile>>,
-    contexts: Option<Contexts>,
-    address_book: Option<BookFile<PendingAddress>>,
-    verdicts: Option<ExternalSorter<(u64, u64)>>,
-    books: Option<AddressBook>,
-    postcodes: Option<SpoolFile<NamedPoint>>,
-    sample: Option<Sampler>,
-    sample_saved: Option<ScratchFile>,
-    typed_queries: Option<TypedQueriesCorpus>,
-    sealing: Option<Sealing>,
-    sealed: Option<(SealedPack, BuildStats)>,
-    indexing: Option<Instant>,
+    typed_queries: TypedQueriesCorpus,
     checkpoints: CheckpointReport,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a build holds one stage at a time, never a collection of them"
+)]
+enum Stage {
+    Inputs { gathered: Gathered, next: usize },
+    Scanned(Box<OpenInput>),
+    Membered(Box<OpenInput>),
+    Located(Box<OpenInput>),
+    Bounded(Bounded),
+    WithAddresses(WithAddresses),
+    WithOverture(WithAddresses),
+    Placed(Placed),
+    Streets(Placed),
+    Book(Booked),
+    Houses(Judged),
+    Addresses(Addressed),
+    Sealing(Box<Indexing>),
+    Sealed(Box<Finished>),
+}
+
+#[derive(Default)]
+struct Gathered {
+    geometry: Geometry,
+    saved: Vec<SpoolFile<GeometryItem>>,
+}
+
+struct OpenInput {
+    gathered: Gathered,
+    input: InputPasses,
+}
+
+struct BoundaryFiles {
+    saved: SpoolFile<SetItem>,
+    shapes: Arc<Shapes>,
+    #[expect(
+        dead_code,
+        reason = "it holds the boundaries' share of the budget until the boundaries drop"
+    )]
+    memory: Reservation,
+}
+
+struct Bounded {
+    boundaries: BoundarySet,
+    files: BoundaryFiles,
+}
+
+struct WithAddresses {
+    bounded: Bounded,
+    imports: Vec<AddressFile>,
+}
+
+struct Placed {
+    contexts: Contexts,
+    files: BoundaryFiles,
+    imports: Vec<AddressFile>,
+}
+
+struct Booked {
+    placed: Placed,
+    book: Option<BookFile<PendingAddress>>,
+}
+
+struct Judged {
+    placed: Placed,
+    judged: Option<Judgement>,
+}
+
+struct Judgement {
+    book: BookFile<PendingAddress>,
+    verdicts: ExternalSorter<(u64, u64)>,
+}
+
+struct Addressed {
+    placed: Placed,
+    books: AddressBook,
+    postcodes: SpoolFile<NamedPoint>,
+}
+
+struct Sample {
+    sampler: Sampler,
+    saved: Option<ScratchFile>,
+}
+
+struct Indexing {
+    sealing: Sealing,
+    sample: Sample,
+    started: Option<Instant>,
+    parts: u8,
+}
+
+struct Finished {
+    sealed: SealedPack,
+    stats: BuildStats,
+    sample: Sample,
+}
+
+#[derive(Default)]
+struct Saved<'s> {
+    gathered: Option<&'s Gathered>,
+    input: Option<&'s mut InputPasses>,
+    boundaries: Option<&'s BoundaryFiles>,
+    imports: Option<&'s [AddressFile]>,
+    contexts: Option<&'s Contexts>,
+    book: Option<&'s mut BookFile<PendingAddress>>,
+    verdicts: Option<&'s mut ExternalSorter<(u64, u64)>>,
+    books: Option<&'s mut AddressBook>,
+    postcodes: Option<&'s SpoolFile<NamedPoint>>,
+    sample: Option<&'s mut Sample>,
+    sealing: Option<&'s mut Sealing>,
+    sealed: Option<(&'s SealedPack, &'s BuildStats)>,
+}
+
+impl<'s> Saved<'s> {
+    fn of(stage: &'s mut Stage) -> Self {
+        match stage {
+            Stage::Inputs { gathered, .. } => Self {
+                gathered: Some(gathered),
+                ..Self::default()
+            },
+            Stage::Scanned(open) | Stage::Membered(open) | Stage::Located(open) => Self {
+                gathered: Some(&open.gathered),
+                input: Some(&mut open.input),
+                ..Self::default()
+            },
+            Stage::Bounded(bounded) => Self {
+                boundaries: Some(&bounded.files),
+                ..Self::default()
+            },
+            Stage::WithAddresses(with) | Stage::WithOverture(with) => Self {
+                boundaries: Some(&with.bounded.files),
+                imports: Some(&with.imports),
+                ..Self::default()
+            },
+            Stage::Placed(placed) | Stage::Streets(placed) => Saved::placed(placed),
+            Stage::Book(booked) => Self {
+                book: booked.book.as_mut(),
+                ..Saved::placed(&booked.placed)
+            },
+            Stage::Houses(judged) => {
+                let (book, verdicts) = match &mut judged.judged {
+                    Some(Judgement { book, verdicts }) => (Some(book), Some(verdicts)),
+                    None => (None, None),
+                };
+                Self {
+                    book,
+                    verdicts,
+                    ..Saved::placed(&judged.placed)
+                }
+            }
+            Stage::Addresses(addressed) => Self {
+                books: Some(&mut addressed.books),
+                postcodes: Some(&addressed.postcodes),
+                ..Saved::placed(&addressed.placed)
+            },
+            Stage::Sealing(indexing) => Self {
+                sample: Some(&mut indexing.sample),
+                sealing: Some(&mut indexing.sealing),
+                ..Self::default()
+            },
+            Stage::Sealed(finished) => Self {
+                sample: Some(&mut finished.sample),
+                sealed: Some((&finished.sealed, &finished.stats)),
+                ..Self::default()
+            },
+        }
+    }
+
+    fn placed(placed: &'s Placed) -> Self {
+        Self {
+            boundaries: Some(&placed.files),
+            imports: Some(&placed.imports),
+            contexts: Some(&placed.contexts),
+            ..Self::default()
+        }
+    }
+}
+
+impl Stage {
+    fn step(&self) -> Option<Step> {
+        let input = |open: &OpenInput, pass| Step::Input {
+            index: open.input.index,
+            pass,
+        };
+        Some(match self {
+            Self::Inputs { next, .. } => Step::Input {
+                index: next.checked_sub(1)?,
+                pass: Pass::Ways,
+            },
+            Self::Scanned(open) => input(open, Pass::Scan),
+            Self::Membered(open) => input(open, Pass::Members),
+            Self::Located(open) => input(open, Pass::Nodes),
+            Self::Bounded(_) => Step::Boundaries,
+            Self::WithAddresses(_) => Step::ImportAddresses,
+            Self::WithOverture(_) => Step::ImportOverture,
+            Self::Placed(_) => Step::Contexts,
+            Self::Streets(_) => Step::Streets,
+            Self::Book(_) => Step::AddressBook,
+            Self::Houses(_) => Step::Houses,
+            Self::Addresses(_) => Step::Addresses,
+            Self::Sealing(indexing) if indexing.parts == 0 => Step::Records,
+            Self::Sealing(indexing) => Step::Seal(indexing.parts),
+            Self::Sealed(_) => Step::Sealed,
+        })
+    }
 }
 
 struct Contexts {
@@ -543,7 +735,7 @@ impl Contexts {
 }
 
 impl<'a> Run<'a> {
-    fn start(options: &'a BuildOsmOptions, plan: BuildPlan) -> Result<InGeneration<Self>> {
+    fn start(options: &'a BuildOsmOptions, plan: BuildPlan) -> Result<InGeneration<(Self, Stage)>> {
         let mut fingerprint = Fingerprint::of(
             &options.inputs,
             &options.input_sources,
@@ -580,8 +772,8 @@ impl<'a> Run<'a> {
             .as_deref()
             .map(crate::builder::resume::FileStamp::of)
             .transpose()?;
-        let mut run = if let Some(found) = leftover {
-            Self::resume(options, plan, fingerprint, &found)
+        if let Some(found) = leftover {
+            Self::resume(options, plan, fingerprint, typed_queries, &found)
         } else {
             if options.leftover == Leftover::Resume {
                 options.observer.warned(&format!(
@@ -589,16 +781,15 @@ impl<'a> Run<'a> {
                     options.pack.display()
                 ));
             }
-            Self::fresh(options, plan, fingerprint)
-        }?;
-        run.typed_queries = Some(typed_queries);
-        Ok(run)
+            Self::fresh(options, plan, fingerprint, typed_queries)
+        }
     }
 
     fn new(
         options: &'a BuildOsmOptions,
         plan: BuildPlan,
         fingerprint: Fingerprint,
+        typed_queries: TypedQueriesCorpus,
         scratch: Arc<Scratch>,
         build: Build,
     ) -> Self {
@@ -623,30 +814,11 @@ impl<'a> Run<'a> {
             fingerprint,
             started: Instant::now(),
             elapsed_before: Duration::ZERO,
-            done: None,
             stages_before: Vec::new(),
             build,
             sorted: BTreeMap::new(),
             scanned: None,
-            geometry: Geometry::default(),
-            geometry_saved: Vec::new(),
-            input: None,
-            boundaries: None,
-            boundaries_saved: None,
-            boundary_shapes: None,
-            boundary_memory: None,
-            imports: None,
-            contexts: None,
-            address_book: None,
-            verdicts: None,
-            books: None,
-            postcodes: None,
-            sample: None,
-            sample_saved: None,
-            typed_queries: None,
-            sealing: None,
-            sealed: None,
-            indexing: None,
+            typed_queries,
             checkpoints: CheckpointReport::default(),
         }
     }
@@ -655,7 +827,8 @@ impl<'a> Run<'a> {
         options: &'a BuildOsmOptions,
         plan: BuildPlan,
         fingerprint: Fingerprint,
-    ) -> Result<InGeneration<Self>> {
+        typed_queries: TypedQueriesCorpus,
+    ) -> Result<InGeneration<(Self, Stage)>> {
         let memory = budget_of(&plan);
         let report_inputs = options
             .inputs
@@ -711,18 +884,21 @@ impl<'a> Run<'a> {
         build.report.scratch.memory_budget_bytes = plan.memory_budget_bytes;
         build.report.resources.threads = rayon::current_num_threads();
         build.report.resources.plan = plan.clone();
-        Ok(InGeneration::new(
-            generation,
-            Self::new(options, plan, fingerprint, scratch, build),
-        ))
+        let run = Self::new(options, plan, fingerprint, typed_queries, scratch, build);
+        let stage = Stage::Inputs {
+            gathered: Gathered::default(),
+            next: 0,
+        };
+        Ok(InGeneration::new(generation, (run, stage)))
     }
 
     fn resume(
         options: &'a BuildOsmOptions,
         mut plan: BuildPlan,
         mut fingerprint: Fingerprint,
+        typed_queries: TypedQueriesCorpus,
         found: &Found,
-    ) -> Result<InGeneration<Self>> {
+    ) -> Result<InGeneration<(Self, Stage)>> {
         let checkpoint = found.manifest();
         let manifest =
             fs::read(&checkpoint).at("failed to read the build checkpoint", &checkpoint)?;
@@ -794,7 +970,6 @@ impl<'a> Run<'a> {
         report.resources.plan = plan.clone();
         report.scratch.memory_budget_bytes = plan.memory_budget_bytes;
         let sorters = &state.sorters;
-        let verdicts = sorter_of(sorters, "house-verdicts", &scratch, &memory, budget)?;
         let build = Build {
             audit: Audit::reopen(generation.path(), &state.audit)?,
             records: sorter_of(sorters, "records", &scratch, &memory, budget)?,
@@ -808,7 +983,7 @@ impl<'a> Run<'a> {
                 &memory,
                 context_share(budget),
             )?,
-            town_votes: if state.contexts.is_none() {
+            town_votes: if state.step < Step::Contexts {
                 Some(Spool::create(&scratch, TOWN_VOTES)?)
             } else {
                 None
@@ -823,89 +998,198 @@ impl<'a> Run<'a> {
             memory,
             report,
         };
-        let done = state.step;
+        let step = state.step;
         let stages_before = build.report.stages.clone();
-        let mut run = Self::new(options, plan, fingerprint, scratch, build);
+        let mut run = Self::new(options, plan, fingerprint, typed_queries, scratch, build);
         run.elapsed_before = Duration::from_millis(manifest.elapsed_ms);
-        run.done = Some(done);
         run.stages_before = stages_before;
         run.sorted = state.sorted;
         run.scanned = state.scanned;
-        run.imports = state.imports;
         run.checkpoints = run.build.report.checkpoints.clone();
-        run.verdicts = verdicts;
         let scratch = Arc::clone(&run.scratch);
-        if let Some(addresses) = &state.addresses {
-            if let Some(book) = &addresses.book {
-                run.address_book = Some(BookFile::restore(&scratch, book)?);
-            }
-            if let Some((book, lent)) = &addresses.placed {
-                run.books = Some(AddressBook {
-                    addresses: BookFile::restore(&scratch, book)?,
-                    lent: BookFile::restore(&scratch, lent)?,
-                    datasets: Datasets::from_names(state.datasets.clone()),
-                });
-            }
-        }
-        if done < Step::Boundaries {
+        let memory = Arc::clone(&run.memory);
+        let lacks = |what: &str| {
+            Error::BadOptions(
+                format!(
+                    "the checkpoint of the build that stopped in {} lacks {what}; pass --fresh to clear it and start over",
+                    found.scratch.display()
+                )
+                .into(),
+            )
+        };
+        let gathered = || -> Result<Gathered> {
+            let mut gathered = Gathered::default();
             for part in &state.geometry {
                 let part = SpoolFile::<GeometryItem>::restore(&scratch, part)?;
-                run.geometry.add(part.reader()?)?;
-                run.geometry_saved.push(part);
+                gathered.geometry.add(part.reader()?)?;
+                gathered.saved.push(part);
             }
-        }
-        if let Some(input) = &state.input {
-            run.input = Some(InputPasses::restore(&scratch, &run.memory, input)?);
-        }
-        if let Some(saved) = &state.boundaries {
-            let Some(shapes) = &state.boundary_shapes else {
-                return Err(Error::BadOptions(
-                    format!(
-                        "the build that stopped in {} saved its boundaries without their shape file, as an older og did; pass --fresh to clear it and start over",
-                        found.scratch.display()
-                    )
-                    .into(),
-                ));
-            };
+            Ok(gathered)
+        };
+        let bounded = || -> Result<Bounded> {
+            let saved = state
+                .boundaries
+                .as_ref()
+                .ok_or_else(|| lacks("its boundaries"))?;
+            let shapes = state
+                .boundary_shapes
+                .as_ref()
+                .ok_or_else(|| lacks("its boundary shapes"))?;
             let shapes = Arc::new(Shapes::restore(&scratch, shapes)?);
             let saved = SpoolFile::restore(&scratch, saved)?;
             let boundaries = BoundarySet::load(&saved, Arc::clone(&shapes))?;
-            run.boundary_memory = Some(Reservation::forced(&run.memory, boundaries.heap_bytes()));
-            run.boundary_shapes = Some(shapes);
-            match &state.contexts {
-                Some(contexts) => {
-                    run.contexts = Some(Contexts::derive(
-                        boundaries,
-                        SpoolFile::restore(&scratch, &contexts.ordered)?,
-                        contexts.boundary_ids.clone(),
-                        contexts.country_ids.clone().into_iter().collect(),
-                        contexts.settled.iter().copied().collect(),
-                        TownReach::Measured(contexts.town_reach.iter().copied().collect()),
-                    )?);
-                }
-                None => run.boundaries = Some(boundaries),
-            }
-            run.boundaries_saved = Some(saved);
-        }
-        if let Some(postcodes) = &state.postcodes {
-            run.postcodes = Some(SpoolFile::restore(&scratch, postcodes)?);
-        }
-        if let Some((name, bytes)) = &state.sample {
+            let memory = Reservation::forced(&memory, boundaries.heap_bytes());
+            Ok(Bounded {
+                boundaries,
+                files: BoundaryFiles {
+                    saved,
+                    shapes,
+                    memory,
+                },
+            })
+        };
+        let imports = || {
+            state
+                .imports
+                .clone()
+                .ok_or_else(|| lacks("its address files"))
+        };
+        let placed = || -> Result<Placed> {
+            let Bounded { boundaries, files } = bounded()?;
+            let saved = state
+                .contexts
+                .as_ref()
+                .ok_or_else(|| lacks("its contexts"))?;
+            let contexts = Contexts::derive(
+                boundaries,
+                SpoolFile::restore(&scratch, &saved.ordered)?,
+                saved.boundary_ids.clone(),
+                saved.country_ids.clone().into_iter().collect(),
+                saved.settled.iter().copied().collect(),
+                TownReach::Measured(saved.town_reach.iter().copied().collect()),
+            )?;
+            Ok(Placed {
+                contexts,
+                files,
+                imports: imports()?,
+            })
+        };
+        let addresses = state.addresses.clone().unwrap_or_default();
+        let book = || {
+            addresses
+                .book
+                .as_ref()
+                .map(|book| BookFile::restore(&scratch, book))
+                .transpose()
+        };
+        let sample = || -> Result<Sample> {
+            let (name, bytes) = state.sample.as_ref().ok_or_else(|| lacks("its sample"))?;
             let file = ScratchFile::reopen(&scratch, "sample", name, *bytes)?;
-            run.sample = Some(Sampler::from_bytes(&fs::read(file.path())?)?);
-            run.sample_saved = Some(file);
-        }
-        if let Some(sealing) = &state.sealing {
-            run.sealing = Some(Sealing::restore(
-                generation.path(),
-                Arc::clone(&scratch),
-                &run.writer_options(),
-                sealing,
-            )?);
-        }
-        if let Some(sealed) = &state.sealed {
-            run.sealed = Some(SealedPack::restore(generation.path(), sealed)?);
-        }
+            Ok(Sample {
+                sampler: Sampler::from_bytes(&fs::read(file.path())?)?,
+                saved: Some(file),
+            })
+        };
+        let stage = match step {
+            Step::Input { index, pass } => {
+                let gathered = gathered()?;
+                if pass == Pass::Ways {
+                    Stage::Inputs {
+                        gathered,
+                        next: index + 1,
+                    }
+                } else {
+                    let input = state.input.as_ref().ok_or_else(|| lacks("its input"))?;
+                    let open = Box::new(OpenInput {
+                        gathered,
+                        input: InputPasses::restore(&scratch, &memory, input)?,
+                    });
+                    match pass {
+                        Pass::Scan => Stage::Scanned(open),
+                        Pass::Members => Stage::Membered(open),
+                        Pass::Nodes | Pass::Ways => Stage::Located(open),
+                    }
+                }
+            }
+            Step::Boundaries => Stage::Bounded(bounded()?),
+            Step::ImportAddresses => Stage::WithAddresses(WithAddresses {
+                bounded: bounded()?,
+                imports: imports()?,
+            }),
+            Step::ImportOverture => Stage::WithOverture(WithAddresses {
+                bounded: bounded()?,
+                imports: imports()?,
+            }),
+            Step::Contexts => Stage::Placed(placed()?),
+            Step::Streets => Stage::Streets(placed()?),
+            Step::AddressBook => Stage::Book(Booked {
+                placed: placed()?,
+                book: book()?,
+            }),
+            Step::Houses => {
+                let judged = match book()? {
+                    Some(book) => {
+                        let verdicts =
+                            sorter_of(sorters, "house-verdicts", &scratch, &memory, budget)?
+                                .ok_or_else(|| lacks("its house verdicts"))?;
+                        Some(Judgement { book, verdicts })
+                    }
+                    None => None,
+                };
+                Stage::Houses(Judged {
+                    placed: placed()?,
+                    judged,
+                })
+            }
+            Step::Addresses => {
+                let (book, lent) = addresses
+                    .placed
+                    .as_ref()
+                    .ok_or_else(|| lacks("its placed address book"))?;
+                let postcodes = state
+                    .postcodes
+                    .as_ref()
+                    .ok_or_else(|| lacks("its postcode points"))?;
+                Stage::Addresses(Addressed {
+                    placed: placed()?,
+                    books: AddressBook {
+                        addresses: BookFile::restore(&scratch, book)?,
+                        lent: BookFile::restore(&scratch, lent)?,
+                        datasets: Datasets::from_names(state.datasets.clone()),
+                    },
+                    postcodes: SpoolFile::restore(&scratch, postcodes)?,
+                })
+            }
+            Step::Records | Step::Seal(_) => {
+                let sealing = state.sealing.as_ref().ok_or_else(|| lacks("its sealing"))?;
+                Stage::Sealing(Box::new(Indexing {
+                    sealing: Sealing::restore(
+                        generation.path(),
+                        Arc::clone(&scratch),
+                        &run.writer_options(),
+                        sealing,
+                    )?,
+                    sample: sample()?,
+                    started: None,
+                    parts: match step {
+                        Step::Seal(parts) => parts,
+                        _ => 0,
+                    },
+                }))
+            }
+            Step::Sealed => {
+                let sealed = state
+                    .sealed
+                    .as_ref()
+                    .ok_or_else(|| lacks("its sealed Pack"))?;
+                let (sealed, stats) = SealedPack::restore(generation.path(), sealed)?;
+                Stage::Sealed(Box::new(Finished {
+                    sealed,
+                    stats,
+                    sample: sample()?,
+                }))
+            }
+        };
         let resumed = ResumeReport {
             after: manifest.stage,
             reused: scratch
@@ -919,7 +1203,7 @@ impl<'a> Run<'a> {
         };
         run.options.observer.resumed(&resumed);
         run.build.report.resumes.push(resumed);
-        Ok(InGeneration::new(generation, run))
+        Ok(InGeneration::new(generation, (run, stage)))
     }
 
     fn writer_options(&self) -> WriterOptions {
@@ -930,32 +1214,54 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn step(&mut self, step: Step, generation: &Path) -> Result<()> {
-        match step {
-            Step::Input { index, pass } => match pass {
-                Pass::Scan => self.scan(index),
-                Pass::Members => self.members(index),
-                Pass::Nodes => self.nodes(index),
-                Pass::Ways => self.ways(index),
-            },
-            Step::Boundaries => self.boundaries(),
-            Step::ImportAddresses => self.import_addresses(),
-            Step::ImportOverture => self.import_overture(),
-            Step::Contexts => self.order_contexts(),
-            Step::Streets => {
-                self.join_streets()?;
-                self.resolve_places()
+    fn advance(&mut self, stage: Stage, generation: &Path) -> Result<Stage> {
+        Ok(match stage {
+            Stage::Inputs { gathered, next } if next < self.options.inputs.len() => {
+                Stage::Scanned(Box::new(self.scan(gathered, next)?))
             }
-            Step::AddressBook => self.write_address_book(),
-            Step::Houses => self.find_repeated_houses(),
-            Step::Addresses => self.place_addresses(),
-            Step::Records => self.write_records(generation),
-            Step::Seal(_) => self.seal_part(),
-            Step::Sealed => self.seal(),
-        }
+            Stage::Inputs { gathered, .. } => Stage::Bounded(self.boundaries(gathered)?),
+            Stage::Scanned(mut open) => {
+                self.members(&mut open)?;
+                Stage::Membered(open)
+            }
+            Stage::Membered(mut open) => {
+                self.nodes(&mut open)?;
+                Stage::Located(open)
+            }
+            Stage::Located(open) => {
+                let next = open.input.index + 1;
+                Stage::Inputs {
+                    gathered: self.ways(*open)?,
+                    next,
+                }
+            }
+            Stage::Bounded(bounded) => Stage::WithAddresses(self.import_addresses(bounded)?),
+            Stage::WithAddresses(with) => {
+                self.import_overture()?;
+                Stage::WithOverture(with)
+            }
+            Stage::WithOverture(with) => Stage::Placed(self.order_contexts(with)?),
+            Stage::Placed(placed) => {
+                self.join_streets(&placed.contexts)?;
+                self.resolve_places()?;
+                Stage::Streets(placed)
+            }
+            Stage::Streets(placed) => Stage::Book(self.write_address_book(placed)?),
+            Stage::Book(booked) => Stage::Houses(self.find_repeated_houses(booked)?),
+            Stage::Houses(judged) => Stage::Addresses(self.place_addresses(judged)?),
+            Stage::Addresses(addressed) => {
+                Stage::Sealing(Box::new(self.write_records(addressed, generation)?))
+            }
+            Stage::Sealing(mut indexing) if indexing.parts < SEALED_PARTS => {
+                self.seal_part(&mut indexing)?;
+                Stage::Sealing(indexing)
+            }
+            Stage::Sealing(indexing) => Stage::Sealed(Box::new(self.seal(*indexing)?)),
+            Stage::Sealed(finished) => Stage::Sealed(finished),
+        })
     }
 
-    fn scan(&mut self, index: usize) -> Result<()> {
+    fn scan(&mut self, mut gathered: Gathered, index: usize) -> Result<OpenInput> {
         let input = &self.options.inputs[index];
         let phase = Instant::now();
         let nodes = NodeSet::new(&self.memory);
@@ -966,7 +1272,7 @@ impl<'a> Run<'a> {
         let mut kept = KeptWays::default();
         let mut part = Vec::new();
         let build = &mut self.build;
-        let geometry = &mut self.geometry;
+        let geometry = &mut gathered.geometry;
         let read = for_each_block(
             input,
             &self.progress,
@@ -1024,8 +1330,12 @@ impl<'a> Run<'a> {
         )?;
         self.build.report.geometry_passes.scan_read_bytes += read;
         self.build.report.phases.scan_ms += phase.elapsed().as_millis();
-        self.save_geometry(&part)?;
-        self.input = Some(InputPasses {
+        let mut spool = Spool::create(&self.scratch, "geometry")?;
+        for item in &part {
+            spool.write(item)?;
+        }
+        gathered.saved.push(spool.finish()?);
+        let input = InputPasses {
             index,
             nodes: Some(nodes),
             tag_ids: interpolation_anchor_ids,
@@ -1037,21 +1347,22 @@ impl<'a> Run<'a> {
             locations: None,
             saved: InputSaved::default(),
             changed: true,
-        });
-        Ok(())
+        };
+        Ok(OpenInput { gathered, input })
     }
 
-    fn members(&mut self, index: usize) -> Result<()> {
+    fn members(&mut self, open: &mut OpenInput) -> Result<()> {
+        let OpenInput { gathered, input } = open;
+        let index = input.index;
         let input_path = &self.options.inputs[index];
         let phase = Instant::now();
-        let input = self.input.as_mut().ok_or_else(|| missing("the scan"))?;
         let nodes = input
             .nodes
             .as_ref()
             .ok_or_else(|| missing("the node set"))?;
-        let member_ids = boundary::required_boundary_way_ids(&self.geometry.relations)
+        let member_ids = boundary::required_boundary_way_ids(&gathered.geometry.relations)
             .into_iter()
-            .filter(|way_id| !self.geometry.boundary_feature_ids.contains(way_id))
+            .filter(|way_id| !gathered.geometry.boundary_feature_ids.contains(way_id))
             .collect::<HashSet<_>>();
         let build = &mut self.build;
         if member_ids.is_empty() {
@@ -1121,9 +1432,10 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn nodes(&mut self, index: usize) -> Result<()> {
+    fn nodes(&mut self, open: &mut OpenInput) -> Result<()> {
         let phase = Instant::now();
-        let input = self.input.as_mut().ok_or_else(|| missing("the scan"))?;
+        let input = &mut open.input;
+        let index = input.index;
         let nodes = input.nodes.take().ok_or_else(|| missing("the node set"))?;
         let mut tag_ids = std::mem::take(&mut input.tag_ids);
         tag_ids.sort_unstable();
@@ -1150,9 +1462,13 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn ways(&mut self, index: usize) -> Result<()> {
+    fn ways(&mut self, open: OpenInput) -> Result<Gathered> {
         let phase = Instant::now();
-        let mut input = self.input.take().ok_or_else(|| missing("the scan"))?;
+        let OpenInput {
+            mut gathered,
+            mut input,
+        } = open;
+        let index = input.index;
         let locations = input
             .locations
             .as_ref()
@@ -1193,20 +1509,11 @@ impl<'a> Run<'a> {
         self.build.report.geometry_passes.way_read_bytes += read;
         self.build.report.phases.feature_emission_ms += phase.elapsed().as_millis();
         drop(input);
-        self.geometry_saved.push(part.finish()?);
-        Ok(())
+        gathered.saved.push(part.finish()?);
+        Ok(gathered)
     }
 
-    fn save_geometry(&mut self, part: &[GeometryItem]) -> Result<()> {
-        let mut spool = Spool::create(&self.scratch, "geometry")?;
-        for item in part {
-            spool.write(item)?;
-        }
-        self.geometry_saved.push(spool.finish()?);
-        Ok(())
-    }
-
-    fn boundaries(&mut self) -> Result<()> {
+    fn boundaries(&mut self, gathered: Gathered) -> Result<Bounded> {
         struct BoundaryLine {
             way_id: i64,
             spool_index: u32,
@@ -1214,10 +1521,14 @@ impl<'a> Run<'a> {
         }
         let phase = Instant::now();
         self.progress.start(BuildStage::Boundaries, None)?;
-        let Geometry {
-            relations,
-            boundary_feature_ids,
-        } = std::mem::take(&mut self.geometry);
+        let Gathered {
+            geometry:
+                Geometry {
+                    relations,
+                    boundary_feature_ids,
+                },
+            saved: geometry_saved,
+        } = gathered;
         drop(boundary_feature_ids);
         let batch_bytes = self
             .memory
@@ -1242,7 +1553,7 @@ impl<'a> Run<'a> {
         let mut ways = Vec::new();
         let mut way_vertices = 0;
         let mut entrances = HashMap::new();
-        for part in &self.geometry_saved {
+        for part in &geometry_saved {
             for item in part.reader()? {
                 let (way_id, line) = match item? {
                     GeometryItem::Way(mut way) => {
@@ -1339,7 +1650,7 @@ impl<'a> Run<'a> {
         passes.boundary_shape_bytes = boundaries.shapes().bytes();
         passes.boundary_heap_bytes = boundaries.heap_bytes() as u64;
         drop(held);
-        self.boundary_memory = Some(Reservation::forced(&self.memory, boundaries.heap_bytes()));
+        let memory = Reservation::forced(&self.memory, boundaries.heap_bytes());
         self.build
             .report
             .unmatched_admin_level_ids
@@ -1347,13 +1658,15 @@ impl<'a> Run<'a> {
         for (origin, record) in boundaries.place_records(&mut self.build.report) {
             self.build.push(record, Some(origin))?;
         }
-        self.boundaries_saved = Some(boundaries.save(&self.scratch)?);
-        self.boundary_shapes = Some(Arc::clone(boundaries.shapes()));
-        self.boundaries = Some(boundaries);
-        self.geometry_saved.clear();
+        let files = BoundaryFiles {
+            saved: boundaries.save(&self.scratch)?,
+            shapes: Arc::clone(boundaries.shapes()),
+            memory,
+        };
+        drop(geometry_saved);
         self.progress.finish(BuildStage::Boundaries);
         self.build.report.phases.boundary_build_ms = phase.elapsed().as_millis();
-        Ok(())
+        Ok(Bounded { boundaries, files })
     }
 
     fn merge_place_points(&mut self, boundaries: &mut BoundarySet) -> Result<()> {
@@ -1396,12 +1709,9 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn import_addresses(&mut self) -> Result<()> {
+    fn import_addresses(&mut self, bounded: Bounded) -> Result<WithAddresses> {
         let phase = Instant::now();
-        let boundaries = self
-            .boundaries
-            .as_ref()
-            .ok_or_else(|| missing("the boundaries"))?;
+        let boundaries = &bounded.boundaries;
         let picked = match &self.options.addresses {
             Some(source) => source.pick(&boundaries.coverage())?,
             None => addresses::Picked::default(),
@@ -1491,16 +1801,19 @@ impl<'a> Run<'a> {
         }
         progress.finish(BuildStage::ImportAddresses);
         build.report.phases.address_import_ms = phase.elapsed().as_millis();
-        self.imports = Some(files);
-        Ok(())
+        drop(areas);
+        Ok(WithAddresses {
+            bounded,
+            imports: files,
+        })
     }
 
-    fn order_contexts(&mut self) -> Result<()> {
+    fn order_contexts(&mut self, with: WithAddresses) -> Result<Placed> {
         let phase = Instant::now();
-        let boundaries = self
-            .boundaries
-            .take()
-            .ok_or_else(|| missing("the boundaries"))?;
+        let WithAddresses {
+            bounded: Bounded { boundaries, files },
+            imports,
+        } = with;
         let context_records = take_sorted(
             &mut self.build.context_records,
             &mut self.sorted,
@@ -1543,24 +1856,24 @@ impl<'a> Run<'a> {
         if open.written() > 0 {
             votes.push(open.finish()?);
         }
-        self.contexts = Some(Contexts::derive(
+        let contexts = Contexts::derive(
             boundaries,
             ordered.finish()?,
             boundary_ids,
             country_ids,
             settled,
             TownReach::Votes(votes),
-        )?);
+        )?;
         self.build.report.phases.context_record_write_ms = phase.elapsed().as_millis();
-        Ok(())
+        Ok(Placed {
+            contexts,
+            files,
+            imports,
+        })
     }
 
-    fn join_streets(&mut self) -> Result<()> {
+    fn join_streets(&mut self, contexts: &Contexts) -> Result<()> {
         let phase = Instant::now();
-        let contexts = self
-            .contexts
-            .as_ref()
-            .ok_or_else(|| missing("the contexts"))?;
         let streets = take_sorted(&mut self.build.streets, &mut self.sorted, "streets")?;
         let records = open(&mut self.build.records, "records")?;
         self.build.report.accepted.streets = join_streets(
@@ -1685,20 +1998,15 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn imported(&self) -> bool {
-        self.imports.as_ref().is_some_and(|files| !files.is_empty())
-    }
-
-    fn write_address_book(&mut self) -> Result<()> {
-        if !self.imported() {
-            return Ok(());
+    fn write_address_book(&mut self, placed: Placed) -> Result<Booked> {
+        if placed.imports.is_empty() {
+            return Ok(Booked { placed, book: None });
         }
         let phase = Instant::now();
         let addresses = take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
-        let parcel_sources: HashSet<_> = self
+        let parcel_sources: HashSet<_> = placed
             .imports
             .iter()
-            .flatten()
             .filter(|file| file.meta.as_ref().is_some_and(|meta| meta.parcels))
             .map(|file| file.dataset.as_str())
             .collect();
@@ -1709,7 +2017,7 @@ impl<'a> Run<'a> {
             .iter()
             .map(|name| parcel_sources.contains(name.as_str()))
             .collect();
-        self.address_book = Some(write_address_book(
+        let book = write_address_book(
             addresses,
             &self.scratch,
             &mut self.build.report.slash_numbers,
@@ -1719,42 +2027,46 @@ impl<'a> Run<'a> {
                     .copied()
                     .unwrap_or(false)
             },
-        )?);
+        )?;
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
-        Ok(())
+        Ok(Booked {
+            placed,
+            book: Some(book),
+        })
     }
 
-    fn find_repeated_houses(&mut self) -> Result<()> {
-        if !self.imported() {
-            return Ok(());
-        }
+    fn find_repeated_houses(&mut self, booked: Booked) -> Result<Judged> {
+        let Booked { placed, book } = booked;
+        let Some(book) = book else {
+            return Ok(Judged {
+                placed,
+                judged: None,
+            });
+        };
         let phase = Instant::now();
-        let book = self
-            .address_book
-            .as_ref()
-            .ok_or_else(|| missing("the address book"))?;
-        self.verdicts = Some(find_repeated_houses(
-            book,
+        let verdicts = find_repeated_houses(
+            &book,
             &self.scratch,
             &self.memory,
             self.budget,
             &self.build.datasets,
             &mut self.build.report,
-        )?);
+        )?;
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
-        Ok(())
+        Ok(Judged {
+            placed,
+            judged: Some(Judgement { book, verdicts }),
+        })
     }
 
-    fn place_addresses(&mut self) -> Result<()> {
+    fn place_addresses(&mut self, judged: Judged) -> Result<Addressed> {
         let phase = Instant::now();
-        let contexts = self
-            .contexts
-            .as_ref()
-            .ok_or_else(|| missing("the contexts"))?;
+        let Judged { placed, judged } = judged;
+        let contexts = &placed.contexts;
         let lent = Book::create(&self.scratch, "street-lending")?;
         let records = open(&mut self.build.records, "records")?;
         let seq = &mut self.build.seq;
-        let (postcodes, book, lent) = match self.address_book.take() {
+        let (postcodes, book, lent) = match judged {
             None => {
                 let addresses =
                     take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
@@ -1782,11 +2094,7 @@ impl<'a> Run<'a> {
                 let book = book.expect("the addresses were written to the book");
                 (postcodes, book.finish()?, lent)
             }
-            Some(book) => {
-                let verdicts = self
-                    .verdicts
-                    .take()
-                    .ok_or_else(|| missing("the house verdicts"))?;
+            Some(Judgement { book, verdicts }) => {
                 let mut runs = AddressRuns::new(
                     records,
                     seq,
@@ -1800,11 +2108,11 @@ impl<'a> Run<'a> {
                 (postcodes, book, lent)
             }
         };
-        self.books = Some(AddressBook {
+        let books = AddressBook {
             addresses: book,
             lent: lent.finish()?,
             datasets: Datasets::from_names(self.build.datasets.names().to_vec()),
-        });
+        };
         let report = &mut self.build.report;
         let mut points = Spool::create(&self.scratch, "postcode-points")?;
         for record in postcodes.into_records() {
@@ -1824,13 +2132,27 @@ impl<'a> Run<'a> {
                 Record::Postcode(record).into(),
             )?)?;
         }
-        self.postcodes = Some(points.finish()?);
+        let postcodes = points.finish()?;
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
-        Ok(())
+        Ok(Addressed {
+            placed,
+            books,
+            postcodes,
+        })
     }
 
-    fn write_records(&mut self, generation: &Path) -> Result<()> {
+    fn write_records(&mut self, addressed: Addressed, generation: &Path) -> Result<Indexing> {
         let phase = Instant::now();
+        let Addressed {
+            placed:
+                Placed {
+                    contexts,
+                    files,
+                    imports,
+                },
+            books,
+            postcodes,
+        } = addressed;
         let Contexts {
             ordered,
             index,
@@ -1844,10 +2166,7 @@ impl<'a> Run<'a> {
             extents,
             region_groups,
             ..
-        } = self
-            .contexts
-            .take()
-            .ok_or_else(|| missing("the contexts"))?;
+        } = contexts;
         let mut writer = Writer::create_in(
             generation,
             Arc::clone(&self.scratch),
@@ -1855,7 +2174,7 @@ impl<'a> Run<'a> {
         )?;
         writer.set_area_tags(area_tags);
         writer.set_country_codes(country_codes);
-        writer.set_dataset_meta(dataset_metadata(self.imports.as_deref().unwrap_or(&[]))?);
+        writer.set_dataset_meta(dataset_metadata(&imports)?);
         if self.options.tiger
             && subdivision_codes
                 .values()
@@ -1909,10 +2228,6 @@ impl<'a> Run<'a> {
             &self.progress,
             BuildStage::ContextRecords,
         )?;
-        let postcodes = self
-            .postcodes
-            .take()
-            .ok_or_else(|| missing("the postcode points"))?;
         let points = postcodes
             .into_reader()
             .map(|point| point.map(|NamedPoint { name, point }| (name, point)))
@@ -1920,10 +2235,6 @@ impl<'a> Run<'a> {
         writer.set_postcode_areas(PostcodeAreas::new(points));
         let records = take_sorted(&mut self.build.records, &mut self.sorted, "records")?;
         let items = records.stats().items;
-        let books = self
-            .books
-            .take()
-            .ok_or_else(|| missing("the address book"))?;
         let (writer, ranked) = write_ordered(
             writer,
             &mut sample,
@@ -1968,46 +2279,57 @@ impl<'a> Run<'a> {
             });
         }
         drop(qrank);
-        drop((index, books));
-        self.boundaries_saved = None;
-        self.boundary_shapes = None;
+        drop((index, books, files));
         self.build.report.phases.record_write_ms = phase.elapsed().as_millis();
         self.build.report.scratch.peak_tracked_bytes = self.memory.peak() as u64;
         self.progress.start(BuildStage::Indexes, None)?;
-        self.indexing = Some(Instant::now());
-        self.sealing = Some(writer.into_sealing()?);
-        self.sample = Some(sample);
-        Ok(())
+        let started = Instant::now();
+        Ok(Indexing {
+            sealing: writer.into_sealing()?,
+            sample: Sample {
+                sampler: sample,
+                saved: None,
+            },
+            started: Some(started),
+            parts: 0,
+        })
     }
 
-    fn indexing(&mut self) -> Result<()> {
-        if self.indexing.is_none() {
-            self.progress.start(BuildStage::Indexes, None)?;
-            self.indexing = Some(Instant::now());
+    fn indexing_started(&self, indexing: &mut Indexing) -> Result<Instant> {
+        if let Some(started) = indexing.started {
+            return Ok(started);
         }
+        self.progress.start(BuildStage::Indexes, None)?;
+        Ok(*indexing.started.insert(Instant::now()))
+    }
+
+    fn seal_part(&self, indexing: &mut Indexing) -> Result<()> {
+        self.indexing_started(indexing)?;
+        indexing.sealing.seal_part()?;
+        indexing.parts += 1;
         Ok(())
     }
 
-    fn seal_part(&mut self) -> Result<()> {
-        self.indexing()?;
-        self.sealing
-            .as_mut()
-            .ok_or_else(|| missing("the sealing"))?
-            .seal_part()?;
-        Ok(())
-    }
-
-    fn seal(&mut self) -> Result<()> {
-        self.indexing()?;
-        let sealing = self.sealing.take().ok_or_else(|| missing("the sealing"))?;
-        self.sealed = Some(sealing.finish()?);
+    fn seal(&mut self, mut indexing: Indexing) -> Result<Finished> {
+        let started = self.indexing_started(&mut indexing)?;
+        let Indexing {
+            sealing, sample, ..
+        } = indexing;
+        let (sealed, stats) = sealing.finish()?;
         self.progress.finish(BuildStage::Indexes);
-        let started = self.indexing.take().expect("indexing started");
         self.build.report.phases.pack_seal_ms += started.elapsed().as_millis();
-        Ok(())
+        Ok(Finished {
+            sealed,
+            stats,
+            sample,
+        })
     }
 
-    fn checkpoint(&mut self, step: Step) -> Result<()> {
+    fn checkpoint(&mut self, stage: &mut Stage) -> Result<()> {
+        let Some(step) = stage.step() else {
+            return Ok(());
+        };
+        let saved = Saved::of(stage);
         let started = Instant::now();
         let scratch = Arc::clone(&self.scratch);
         let mut files = Vec::new();
@@ -2017,16 +2339,18 @@ impl<'a> Run<'a> {
         save_sorter(&mut self.build.streets, &mut sorters)?;
         save_sorter(&mut self.build.places, &mut sorters)?;
         save_sorter(&mut self.build.context_records, &mut sorters)?;
-        save_sorter(&mut self.verdicts, &mut sorters)?;
+        if let Some(verdicts) = saved.verdicts {
+            sorters.push(verdicts.checkpoint()?);
+        }
         for sorter in &sorters {
             files.extend(sorter.files(&scratch));
         }
         let mut addresses = AddressState::default();
-        if let Some(book) = &mut self.address_book {
+        if let Some(book) = saved.book {
             addresses.book = Some(book.state(&scratch)?);
             files.extend(book.files());
         }
-        if let Some(books) = &mut self.books {
+        if let Some(books) = saved.books {
             addresses.placed = Some((
                 books.addresses.state(&scratch)?,
                 books.lent.state(&scratch)?,
@@ -2034,11 +2358,16 @@ impl<'a> Run<'a> {
             files.extend(books.addresses.files());
             files.extend(books.lent.files());
         }
-        let geometry = self
-            .geometry_saved
-            .iter()
-            .map(SpoolFile::state)
-            .collect::<Vec<_>>();
+        let geometry = saved
+            .gathered
+            .map(|gathered| {
+                gathered
+                    .saved
+                    .iter()
+                    .map(SpoolFile::state)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         if let Some(open) = &mut self.build.town_votes
             && open.written() > 0
         {
@@ -2052,7 +2381,7 @@ impl<'a> Run<'a> {
             .iter()
             .map(SpoolFile::state)
             .collect::<Vec<_>>();
-        let input = match &mut self.input {
+        let input = match saved.input {
             Some(input) => {
                 let (state, input_files) = input.save(&scratch)?;
                 files.extend(input_files);
@@ -2060,7 +2389,7 @@ impl<'a> Run<'a> {
             }
             None => None,
         };
-        let contexts = self.contexts.as_ref().map(|contexts| ContextState {
+        let contexts = saved.contexts.map(|contexts| ContextState {
             ordered: contexts.ordered.state(),
             boundary_ids: contexts.boundary_ids.clone(),
             country_ids: contexts
@@ -2075,25 +2404,35 @@ impl<'a> Run<'a> {
             },
             town_reach: contexts.index.town_reach(),
         });
-        if let (Some(sample), None) = (&self.sample, &self.sample_saved) {
-            let mut file = ScratchFile::create(&scratch, "sample", "sample.bin")?;
-            file.write_all(&sample.to_bytes())?;
-            file.flush()?;
-            self.sample_saved = Some(file);
-        }
-        let sealing = self.sealing.as_mut().map(Sealing::state).transpose()?;
-        if let Some(sealing) = &self.sealing {
-            files.extend(sealing.files());
-        }
+        let sample = match saved.sample {
+            Some(sample) => {
+                if sample.saved.is_none() {
+                    let mut file = ScratchFile::create(&scratch, "sample", "sample.bin")?;
+                    file.write_all(&sample.sampler.to_bytes())?;
+                    file.flush()?;
+                    sample.saved = Some(file);
+                }
+                sample.saved.as_ref()
+            }
+            None => None,
+        };
+        let sealing = match saved.sealing {
+            Some(sealing) => {
+                let state = sealing.state()?;
+                files.extend(sealing.files());
+                Some(state)
+            }
+            None => None,
+        };
         for state in geometry.iter().chain(&town_votes) {
             files.extend(state.files(&scratch));
         }
-        let boundaries = self.boundaries_saved.as_ref().map(SpoolFile::state);
-        let boundary_shapes = self.boundary_shapes.as_ref().map(|shapes| {
-            files.push(shapes.path().to_path_buf());
-            shapes.state()
+        let boundaries = saved.boundaries.map(|files| files.saved.state());
+        let boundary_shapes = saved.boundaries.map(|boundaries| {
+            files.push(boundaries.shapes.path().to_path_buf());
+            boundaries.shapes.state()
         });
-        let postcodes = self.postcodes.as_ref().map(SpoolFile::state);
+        let postcodes = saved.postcodes.map(SpoolFile::state);
         for state in boundaries
             .iter()
             .chain(postcodes.iter())
@@ -2101,7 +2440,7 @@ impl<'a> Run<'a> {
         {
             files.extend(state.files(&scratch));
         }
-        if let Some(file) = &self.sample_saved {
+        if let Some(file) = sample {
             files.push(file.path().to_path_buf());
         }
         let stage = step.describe(self.options.inputs.len());
@@ -2124,19 +2463,13 @@ impl<'a> Run<'a> {
             input,
             boundaries,
             boundary_shapes,
-            imports: self.imports.clone(),
+            imports: saved.imports.map(<[AddressFile]>::to_vec),
             contexts,
             postcodes,
             town_votes,
-            sample: self
-                .sample_saved
-                .as_ref()
-                .map(|file| (file.name(), file.bytes())),
+            sample: sample.map(|file| (file.name(), file.bytes())),
             sealing,
-            sealed: self
-                .sealed
-                .as_ref()
-                .map(|(sealed, stats)| sealed.state(stats)),
+            sealed: saved.sealed.map(|(sealed, stats)| sealed.state(stats)),
             report,
         };
         let manifest = Manifest {
@@ -2179,10 +2512,17 @@ impl<'a> Run<'a> {
         self.checkpoints.voided = scratch.voided();
     }
 
-    fn finish(&mut self) -> Result<(BuilderReport, crate::pack::Manifest)> {
+    fn finish(
+        &mut self,
+        finished: &mut Finished,
+    ) -> Result<(BuilderReport, crate::pack::Manifest)> {
         let phase = Instant::now();
-        let (mut sealed, mut stats) = self.sealed.take().ok_or_else(|| missing("the Pack"))?;
-        let sample = self.sample.take().ok_or_else(|| missing("the sample"))?;
+        let Finished {
+            sealed,
+            stats,
+            sample,
+        } = finished;
+        let sampler = std::mem::take(&mut sample.sampler);
         #[cfg(test)]
         if FAIL_BEFORE_TRAINING.get() {
             return Err(Error::Inconsistent(
@@ -2193,46 +2533,36 @@ impl<'a> Run<'a> {
         let resources = Resources::probe();
         self.memory.sample(&resources);
         self.build.report.resources.at_training = resources;
-        let typed_queries = self
-            .typed_queries
-            .take()
-            .ok_or_else(|| missing("the typed queries"))?;
         let (weights, training) = train::train_with(
             &sealed.path(),
-            sample,
-            &typed_queries,
+            sampler,
+            &self.typed_queries,
             &self.scratch,
             &self.memory,
             self.budget,
         )?;
         if let Some(weights) = weights {
             let bytes = weights.to_bytes();
-            add_section(
-                &mut sealed,
-                &mut stats,
-                WEIGHTS_SECTION,
-                WEIGHTS_VERSION,
-                &bytes,
-            )?;
+            add_section(sealed, stats, WEIGHTS_SECTION, WEIGHTS_VERSION, &bytes)?;
             let typed = training.typed_queries.to_bytes();
             add_section(
-                &mut sealed,
-                &mut stats,
+                sealed,
+                stats,
                 TYPED_QUERIES_SECTION,
                 TYPED_QUERIES_VERSION,
                 &typed,
             )?;
         }
         let scratch = Arc::clone(&self.scratch);
-        self.sample_saved = None;
+        sample.saved = None;
         scratch.complete();
         self.record_scratch(&scratch);
         self.progress.finish(BuildStage::Parser);
         let parser_training_ms = phase.elapsed().as_millis();
         self.progress.start(BuildStage::StructuredIndex, None)?;
         let structured = Instant::now();
-        crate::structured::add_to(&mut sealed, &scratch, &self.memory, self.budget)?;
-        crate::ids::add_to(&mut sealed, &scratch, &self.memory, self.budget)?;
+        crate::structured::add_to(sealed, &scratch, &self.memory, self.budget)?;
+        crate::ids::add_to(sealed, &scratch, &self.memory, self.budget)?;
         if self
             .build
             .report
@@ -2241,8 +2571,8 @@ impl<'a> Run<'a> {
             .is_some_and(|report| report.kept + report.duplicates > 0)
         {
             add_section(
-                &mut sealed,
-                &mut stats,
+                sealed,
+                stats,
                 crate::pack::OVERTURE_NOTICES_SECTION,
                 1,
                 crate::licences::OVERTURE_NOTICES.as_bytes(),
@@ -2251,7 +2581,7 @@ impl<'a> Run<'a> {
         if self.options.tiger {
             let counties = tiger::counties_for_pack(&sealed.path(), &self.options.pack)?;
             let sections =
-                tiger::add_ranges(&mut sealed, &self.options.pack, &counties, &self.progress)?;
+                tiger::add_ranges(sealed, &self.options.pack, &counties, &self.progress)?;
             if !sections.is_empty() {
                 self.build
                     .report
@@ -2282,7 +2612,7 @@ impl<'a> Run<'a> {
                 ),
             ] {
                 let bytes = tiger::add_blocks(
-                    &mut sealed,
+                    sealed,
                     &self.options.pack,
                     &counties,
                     &self.progress,
@@ -2293,8 +2623,7 @@ impl<'a> Run<'a> {
                     stats.sections.insert(section.to_string(), bytes);
                 }
             }
-            let bytes =
-                tiger::add_zcta(&mut sealed, &self.options.pack, &counties, &self.progress)?;
+            let bytes = tiger::add_zcta(sealed, &self.options.pack, &counties, &self.progress)?;
             if bytes > 0 {
                 stats
                     .sections
@@ -2316,7 +2645,7 @@ impl<'a> Run<'a> {
         report.output.pack_bytes = stats.bytes;
         report.output.record_count = sealed.manifest().record_count;
         report.output.text_index_bytes = stats.text_index_bytes;
-        report.output.sections = stats.sections;
+        report.output.sections = std::mem::take(&mut stats.sections);
         report.output.rejection_count = self.build.audit.count;
         report.scratch.peak_heap_bytes = alloc::peak_bytes().unwrap_or_default() as u64;
         report.phases.total_ms = self.elapsed().as_millis();

@@ -50,6 +50,7 @@ pub(super) enum Pass {
 pub(super) const SEALED_PARTS: u8 = 3;
 
 impl Step {
+    #[cfg(test)]
     pub(super) fn all(inputs: usize) -> Vec<Self> {
         let mut steps = Vec::new();
         for index in 0..inputs {
