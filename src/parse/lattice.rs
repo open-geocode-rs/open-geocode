@@ -1,12 +1,13 @@
 use crate::country::CountryCode;
 
-pub(crate) mod abbreviations;
+mod abbreviations;
 mod cut;
-pub(crate) mod decode;
+mod decode;
 pub mod dictionary;
-pub(crate) mod features;
-pub(crate) mod forward_backward;
+mod features;
+mod forward_backward;
 pub mod postcode;
+pub(crate) mod training;
 pub mod weights;
 
 use std::{collections::HashMap, fmt, rc::Rc, sync::OnceLock};
@@ -42,7 +43,7 @@ const MAX_TWO_EDIT_CHARS: usize = 16;
 const MAX_FUZZY_CHARS: usize = 32;
 const MIN_FUZZY_POI_CHARS: usize = 6;
 const MIN_PREFIX_CHARS: usize = 2;
-pub(crate) const FIELD_BREAKS: [char; 4] = [',', ';', '\n', '|'];
+const FIELD_BREAKS: [char; 4] = [',', ';', '\n', '|'];
 pub const JOINERS: [char; 3] = ['.', '/', '-'];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -138,7 +139,7 @@ fn is_neutral(word: &str) -> bool {
         })
 }
 
-pub(crate) const NUMERALS: &str = include_str!("lattice/data/numerals.tsv");
+const NUMERALS: &str = include_str!("lattice/data/numerals.tsv");
 
 pub fn numeral_value(character: char) -> Option<u32> {
     static TABLE: OnceLock<HashMap<char, u32>> = OnceLock::new();
@@ -842,7 +843,7 @@ impl LatticeTagger {
         })
     }
 
-    pub(crate) fn lattice(&self, tokens: &Tokens, suppression: &Suppression) -> Lattice {
+    fn lattice(&self, tokens: &Tokens, suppression: &Suppression) -> Lattice {
         let units = Units::of(tokens);
         let suppression = suppression.in_units(&units);
         let tokens = &units.tokens;
@@ -1030,7 +1031,7 @@ impl LatticeTagger {
         }
         for span in &mut spans {
             features::ground(span);
-            if suppression.1 {
+            if suppression.is_address_line() {
                 span.features.push(features::address_line());
             }
         }
@@ -1376,36 +1377,55 @@ fn expand_key(key: &str) -> String {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Suppression(pub(crate) Vec<(Field, usize, usize)>, pub(crate) bool);
+pub(crate) struct Suppression {
+    hidden: Vec<(Field, usize, usize)>,
+    address_line: bool,
+}
 
 impl Suppression {
     pub(crate) fn hide(&mut self, field: Field, start: usize, end: usize) {
-        self.0.push((field, start, end));
+        self.hidden.push((field, start, end));
     }
 
     fn in_units(&self, units: &Units) -> Self {
-        Self(
-            self.0
+        Self {
+            hidden: self
+                .hidden
                 .iter()
                 .map(|&(field, start, end)| {
                     let (start, end) = units.of_tokens(start, end);
                     (field, start, end)
                 })
                 .collect(),
-            self.1,
-        )
+            address_line: self.address_line,
+        }
     }
 
     pub(crate) fn address_line() -> Self {
-        Self(Vec::new(), true)
+        Self {
+            address_line: true,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn is_address_line(&self) -> bool {
-        self.1
+        self.address_line
+    }
+
+    pub(crate) fn set_address_line(&mut self) {
+        self.address_line = true;
+    }
+
+    pub(crate) fn hidden(&self) -> &[(Field, usize, usize)] {
+        &self.hidden
+    }
+
+    pub(crate) fn resident_bytes(&self) -> usize {
+        self.hidden.capacity() * std::mem::size_of::<(Field, usize, usize)>()
     }
 
     fn hides(&self, field: Field, start: usize, end: usize) -> bool {
-        self.0
+        self.hidden
             .iter()
             .any(|&(hidden, from, to)| hidden == field && start < to && from < end)
     }

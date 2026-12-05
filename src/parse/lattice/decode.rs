@@ -6,13 +6,13 @@ use crate::{
     util::codec::{get_string, get_u8, get_u32, get_u64, put_str, put_u64},
 };
 
-pub(crate) const LABELS: usize = Label::ALL.len();
+pub(super) const LABELS: usize = Label::ALL.len();
 pub(super) const START: usize = LABELS;
-pub(crate) const END: usize = LABELS + 1;
-pub(crate) const STATES: usize = LABELS + 2;
+pub(super) const END: usize = LABELS + 1;
+pub(super) const STATES: usize = LABELS + 2;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Span {
+pub(super) struct Span {
     pub start: usize,
     pub end: usize,
     pub features: Vec<u32>,
@@ -20,7 +20,7 @@ pub(crate) struct Span {
 }
 
 impl Span {
-    pub(crate) fn features_in(
+    pub(super) fn features_in(
         &self,
         country: Option<CountryCode>,
     ) -> impl Iterator<Item = u32> + '_ {
@@ -35,12 +35,12 @@ impl Span {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Lattice {
-    pub len: usize,
-    pub units: Units,
-    pub spans: Vec<Span>,
-    pub candidates: Vec<CountryCode>,
-    pub places: Vec<(usize, usize, Vec<u32>)>,
-    pub corrections: Vec<(usize, usize, Label, String)>,
+    pub(super) len: usize,
+    pub(super) units: Units,
+    pub(super) spans: Vec<Span>,
+    pub(super) candidates: Vec<CountryCode>,
+    pub(super) places: Vec<(usize, usize, Vec<u32>)>,
+    pub(super) corrections: Vec<(usize, usize, Label, String)>,
     by_end: Vec<Vec<usize>>,
 }
 
@@ -236,7 +236,7 @@ pub(super) struct Segment {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Path {
+pub(super) struct Path {
     pub(super) segments: Vec<Segment>,
     pub country: Option<CountryCode>,
     pub score: f32,
@@ -253,7 +253,7 @@ impl Path {
             .collect()
     }
 
-    pub(crate) fn labels(&self, lattice: &Lattice) -> Vec<Label> {
+    pub(super) fn labels(&self, lattice: &Lattice) -> Vec<Label> {
         let mut labels = Vec::with_capacity(lattice.len);
         for segment in &self.segments {
             let span = &lattice.spans[segment.span];
@@ -263,7 +263,7 @@ impl Path {
     }
 }
 
-pub(crate) fn countries(lattice: &Lattice) -> Vec<Option<CountryCode>> {
+pub(super) fn countries(lattice: &Lattice) -> Vec<Option<CountryCode>> {
     if lattice.candidates.is_empty() {
         vec![None]
     } else {
@@ -271,7 +271,7 @@ pub(crate) fn countries(lattice: &Lattice) -> Vec<Option<CountryCode>> {
     }
 }
 
-pub(crate) fn best(
+pub(super) fn best(
     lattice: &Lattice,
     weights: &Weights,
     n: usize,
@@ -291,7 +291,7 @@ pub(crate) fn best(
     paths
 }
 
-pub(crate) fn previous_states(start: usize) -> std::ops::Range<usize> {
+pub(super) fn previous_states(start: usize) -> std::ops::Range<usize> {
     if start == 0 {
         START..START + 1
     } else {
@@ -338,7 +338,7 @@ fn every_country(
     paths
 }
 
-pub(crate) fn decode(
+pub(super) fn decode(
     lattice: &Lattice,
     weights: &Weights,
     country: Option<CountryCode>,

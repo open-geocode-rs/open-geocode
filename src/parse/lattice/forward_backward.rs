@@ -6,7 +6,7 @@ use super::{
     weights::Weights,
 };
 
-pub(crate) fn span_edges(
+pub(super) fn span_edges(
     lattice: &Lattice,
     weights: &Weights,
     country: Option<CountryCode>,
@@ -18,23 +18,23 @@ pub(crate) fn span_edges(
         .collect()
 }
 
-pub(crate) fn span_order(lattice: &Lattice) -> Vec<usize> {
+pub(super) fn span_order(lattice: &Lattice) -> Vec<usize> {
     let mut order = (0..lattice.spans.len()).collect::<Vec<_>>();
     order.sort_by_key(|index| lattice.spans[*index].end);
     order
 }
 
-pub(crate) struct ForwardBackward<'a> {
-    pub(crate) golds: Option<&'a [u8]>,
-    pub(crate) edges: Vec<[f64; LABELS]>,
-    pub(crate) transitions: [[f64; STATES]; STATES],
-    pub(crate) alpha: Vec<[f64; STATES]>,
-    pub(crate) beta: Vec<[f64; STATES]>,
-    pub(crate) log_z: f64,
+pub(super) struct ForwardBackward<'a> {
+    pub(super) golds: Option<&'a [u8]>,
+    pub(super) edges: Vec<[f64; LABELS]>,
+    pub(super) transitions: [[f64; STATES]; STATES],
+    pub(super) alpha: Vec<[f64; STATES]>,
+    pub(super) beta: Vec<[f64; STATES]>,
+    pub(super) log_z: f64,
 }
 
 impl<'a> ForwardBackward<'a> {
-    pub(crate) fn new(
+    pub(super) fn new(
         lattice: &Lattice,
         weights: &Weights,
         country: Option<CountryCode>,
@@ -99,7 +99,7 @@ impl<'a> ForwardBackward<'a> {
     }
 }
 
-pub(crate) fn allowed(golds: Option<&[u8]>, index: usize, label: Label) -> bool {
+pub(super) fn allowed(golds: Option<&[u8]>, index: usize, label: Label) -> bool {
     golds.is_none_or(|golds| golds[index] & (1 << label as u8) != 0)
 }
 
@@ -147,6 +147,6 @@ fn log_add(left: f64, right: f64) -> f64 {
     high + (1.0 + gap.exp()).ln()
 }
 
-pub(crate) fn log_sum(values: impl Iterator<Item = f64>) -> f64 {
+pub(super) fn log_sum(values: impl Iterator<Item = f64>) -> f64 {
     values.fold(f64::NEG_INFINITY, log_add)
 }

@@ -15,9 +15,9 @@ const MAGIC: &[u8; 8] = b"OGPARSEW";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Weights {
-    pub(crate) edge: Vec<f32>,
-    pub(crate) global: Vec<f32>,
-    pub(crate) countries: BTreeMap<CountryCode, Vec<f32>>,
+    pub(super) edge: Vec<f32>,
+    pub(super) global: Vec<f32>,
+    pub(super) countries: BTreeMap<CountryCode, Vec<f32>>,
 }
 
 #[derive(Debug, Clone, Copy)]

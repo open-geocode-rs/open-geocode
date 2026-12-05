@@ -12,13 +12,13 @@ const MAX_SPELLINGS: usize = 8;
 const MIN_GLUED_STEM_CHARS: usize = 3;
 
 #[derive(Debug, Default)]
-pub(crate) struct Abbreviations {
+pub(super) struct Abbreviations {
     full: FxHashMap<String, Vec<String>>,
     short: FxHashMap<String, Vec<String>>,
     glued: FxHashMap<String, Vec<String>>,
 }
 
-pub(crate) fn abbreviations() -> &'static Abbreviations {
+pub(super) fn abbreviations() -> &'static Abbreviations {
     static TABLE: OnceLock<Abbreviations> = OnceLock::new();
     TABLE.get_or_init(|| {
         let gluing = languages(CONCATENATED_SUFFIXES);
@@ -100,11 +100,11 @@ impl Abbreviations {
         self.full.get(word).map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn short_forms(&self, word: &str) -> &[String] {
+    pub(super) fn short_forms(&self, word: &str) -> &[String] {
         self.short.get(word).map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn unglued(&self, word: &str) -> Vec<String> {
+    pub(super) fn unglued(&self, word: &str) -> Vec<String> {
         let Some((stem, form)) = self.split_glued(word) else {
             return Vec::new();
         };
@@ -114,7 +114,7 @@ impl Abbreviations {
             .collect()
     }
 
-    pub(crate) fn split_glued<'w>(&self, word: &'w str) -> Option<(&'w str, &'w str)> {
+    pub(super) fn split_glued<'w>(&self, word: &'w str) -> Option<(&'w str, &'w str)> {
         word.char_indices()
             .skip(MIN_GLUED_STEM_CHARS)
             .map(|(at, _)| word.split_at(at))
