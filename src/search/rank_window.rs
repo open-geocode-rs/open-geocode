@@ -814,7 +814,7 @@ impl ScoreSegmentTweaker<RankKey> for SegmentRankKeys {
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct TieBreak {
+struct TieBreak {
     extra_street_words: usize,
     unit: u8,
     extra_name_words: usize,
@@ -921,10 +921,10 @@ impl TieBreak {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Prior {
-    pub(super) place_rank: Option<u8>,
-    pub(super) prominence: Option<Prominence>,
-    pub(super) disputed: bool,
+struct Prior {
+    place_rank: Option<u8>,
+    prominence: Option<Prominence>,
+    disputed: bool,
 }
 
 fn sure_abbreviations<'h>(
@@ -974,4 +974,218 @@ fn sure_abbreviations<'h>(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::{AddressGeocodeOptions, test_corpus::*};
+
+    #[test]
+    fn equal_scores_prefer_the_closest_label_then_points_then_lower_ids() {
+        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+        assert_eq!(
+            top_ids_limited(&searcher, "342 Albert Street", 3),
+            ["osm:node:5", "osm:node:7", "osm:way:9"]
+        );
+    }
+
+    #[test]
+    fn equal_hits_prefer_an_address_no_source_disputes() {
+        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+        assert_eq!(
+            top_ids(&searcher, "77 Dunmore Avenue"),
+            vec!["osm:node:17", "osm:node:15"]
+        );
+    }
+
+    #[test]
+    fn a_focus_breaks_ties_toward_the_caller_and_nothing_else() {
+        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+
+        assert_eq!(
+            search_near(&searcher, "Tamarack Road", 1, Some([-60.001, 45.0]), None),
+            ["osm:way:140"],
+            "the nearest of the tied makes the window and ranks first"
+        );
+        assert_eq!(
+            search_near(&searcher, "Tamarack Road", 2, Some([-98.999, 45.0]), None),
+            ["osm:way:101", "osm:way:102"]
+        );
+        assert_eq!(
+            search_near(&searcher, "342 Regent Street", 2, Some([-60.0, 45.0]), None)[0],
+            "osm:node:22",
+            "a focus never outranks a better match"
+        );
+    }
+
+    #[test]
+    fn of_equal_scores_the_window_keeps_the_closest_name_then_the_larger_place() {
+        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+
+        assert_eq!(
+            top_ids(&searcher, "Richmond")[..2],
+            ["osm:node:102", "osm:node:101"],
+            "the town, then the hamlet, before any road"
+        );
+        assert_eq!(top_ids(&searcher, "Kent Street")[0], "osm:way:202");
+    }
+
+    #[test]
+    fn a_place_behind_more_same_named_streets_than_the_tie_window_answers() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        assert_eq!(
+            top_ids(&searcher, "Paris")[..2],
+            ["osm:node:19999", "osm:node:10001"]
+        );
+    }
+
+    #[test]
+    fn equal_pois_prefer_the_better_known() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher").places();
+        assert_eq!(
+            top_ids(&searcher, "Blue Door"),
+            ["osm:node:603", "osm:node:602", "osm:node:601"]
+        );
+
+        let first = TieBreak::new(
+            &street_summary(),
+            Prior {
+                place_rank: None,
+                prominence: None,
+                disputed: false,
+            },
+            &HashSet::new(),
+            &Ranking::default(),
+        );
+        let known = TieBreak::new(
+            &Summary {
+                layer: Layer::Poi.as_str().to_string(),
+                ..street_summary()
+            },
+            Prior {
+                place_rank: None,
+                prominence: Some(Prominence {
+                    linked: true,
+                    languages: 40,
+                    importance: 0,
+                }),
+                disputed: false,
+            },
+            &HashSet::new(),
+            &Ranking::default(),
+        );
+        assert!(first < known);
+    }
+
+    #[test]
+    fn geocode_ranks_hits_by_distance_from_the_named_postcode() {
+        let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
+
+        let hit = searcher
+            .geocode_address(&AddressGeocodeOptions {
+                postcode: Some("3902".to_string()),
+                ..address_options("10 Church Street", 1)
+            })
+            .expect("geocode")
+            .map(|hit| hit.hit.record.id);
+        assert_eq!(hit.as_deref(), Some("osm:node:299"));
+    }
+
+    #[test]
+    fn a_postcode_ranks_records_by_how_much_of_it_they_share() {
+        let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
+
+        assert_eq!(
+            top_ids(&searcher, "5 Main Street, A1A 9Z9"),
+            vec!["osm:node:702", "osm:node:703", "osm:node:701"]
+        );
+        assert_eq!(
+            top_ids(&searcher, "5 Main Street, Toronto ON B2B 2B2")[0],
+            "osm:node:701",
+            "the postcode starts at its first word with a digit"
+        );
+        let mut ids = top_ids(&searcher, "5 Main Street, Z9Z 9Z9");
+        ids.sort();
+        assert_eq!(ids, vec!["osm:node:701", "osm:node:702", "osm:node:703"]);
+    }
+
+    #[test]
+    fn ranking_asks_level_then_postcode_then_source_then_text() {
+        let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
+
+        assert_eq!(
+            top_ids(&searcher, "23 Victoria St, S5C 2A1"),
+            vec!["osm:way:920:interp:1-99", "osm:node:901"],
+            "an estimate in the postcode before a stated number elsewhere"
+        );
+        assert_eq!(
+            top_ids(&searcher, "23 Victoria St, S8V 2A1"),
+            vec!["osm:node:901", "osm:way:920:interp:1-99"]
+        );
+        assert_eq!(
+            top_ids(&searcher, "23 Victoria St"),
+            vec!["osm:node:901", "osm:way:920:interp:1-99"],
+            "without a postcode the stated number first"
+        );
+        assert_eq!(
+            top_ids(&searcher, "7 Elm St, Atlantis, S5C 1A1"),
+            vec!["osm:node:904", "osm:way:930"]
+        );
+    }
+
+    #[test]
+    fn the_street_the_query_names_beats_one_with_more_words() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+
+        assert_eq!(top_ids(&searcher, "45 Lomond Crescent")[0], "osm:node:501");
+        assert_eq!(top_ids(&searcher, "47 Mill Road")[0], "osm:node:503");
+    }
+
+    #[test]
+    fn an_abbreviated_number_is_sure_only_across_its_whole_street() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let houses = |reading: &str| {
+            let mut ids = answer_plan(&searcher, &reading_plan(&searcher, reading))
+                .into_iter()
+                .filter(|hit| hit.signals.house_level)
+                .map(|hit| hit.record.id)
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids
+        };
+
+        assert_eq!(
+            houses(
+                "85/house_number сооружение/house_number 1/house_number улица/street пушкина/street казань/locality"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            houses(
+                "87/house_number корпус/house_number 1/house_number улица/street пушкина/street казань/locality"
+            ),
+            ["osm:node:1204"]
+        );
+        assert_eq!(
+            houses(
+                "88/house_number корпус/house_number 1/house_number улица/street пушкина/street казань/locality"
+            ),
+            ["osm:node:1205", "osm:node:1206"]
+        );
+    }
+
+    #[test]
+    fn a_flat_the_query_does_not_name_ranks_after_its_building() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+
+        assert_eq!(
+            top_ids(&searcher, "Unit 3 5 Albion Street")[0],
+            "osm:node:1402"
+        );
+        assert_eq!(
+            top_ids(&searcher, "Unit 2 5 Albion Street")[0],
+            "osm:node:1401"
+        );
+    }
 }
