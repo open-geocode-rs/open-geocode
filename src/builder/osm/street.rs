@@ -10,7 +10,7 @@ use crate::{
 use super::{
     emitted::Emitted,
     geometry::line_string_geometry,
-    tags::{OsmTags, alternate_names, name_tags},
+    tags::{OsmTags, add_alt_names, alternate_names, name_tags},
 };
 
 const STREET_TAG_KEYS: [&str; 2] = ["highway", "ref"];
@@ -227,14 +227,11 @@ fn join(mut members: Vec<(StreetRecord, &[[f64; 2]])>) -> StreetRecord {
                 .flatten()
                 .map(<[_]>::to_vec),
         );
-        for name in std::iter::once(way.name).chain(way.alt_names) {
-            let known = std::iter::once(&street.name)
-                .chain(&street.alt_names)
-                .any(|known| known.to_lowercase() == name.to_lowercase());
-            if !known {
-                street.alt_names.push(name);
-            }
-        }
+        add_alt_names(
+            &street.name,
+            &mut street.alt_names,
+            std::iter::once(way.name).chain(way.alt_names),
+        );
     }
     let own = street.source.object_id;
     other_ways.retain(|way| *way != own);
@@ -256,12 +253,13 @@ mod tests {
     use geojson::GeometryValue;
 
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     fn tags() -> BTreeMap<String, String> {
-        BTreeMap::from([
-            ("highway".to_string(), "residential".to_string()),
-            ("name".to_string(), " King   Street ".to_string()),
-            ("surface".to_string(), "asphalt".to_string()),
+        tag_map(&[
+            ("highway", "residential"),
+            ("name", " King   Street "),
+            ("surface", "asphalt"),
         ])
     }
 
@@ -330,11 +328,8 @@ mod tests {
     #[test]
     fn keeps_only_street_tags_and_distinguishes_ref_only_highways() {
         assert_eq!(street_tags(&tags()).len(), 2);
-        let ref_only = BTreeMap::from([
-            ("highway".to_string(), "primary".to_string()),
-            ("ref".to_string(), "401".to_string()),
-        ]);
-        let unnamed = BTreeMap::from([("highway".to_string(), "path".to_string())]);
+        let ref_only = tag_map(&[("highway", "primary"), ("ref", "401")]);
+        let unnamed = tag_map(&[("highway", "path")]);
         assert_eq!(
             missing_street_name_issue(&ref_only),
             CandidateIssue::StreetRefOnlyName

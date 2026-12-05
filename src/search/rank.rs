@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     confidence::Agreement,
-    error::{Error, Result},
+    error::Result,
     pack,
     record::Layer,
-    search::{Pass, TextSearchHit},
+    search::{Pass, TextSearchHit, sidecar},
 };
 
 pub const RANKER_VERSION: u32 = 1;
@@ -231,27 +231,18 @@ impl Ranker {
 
     pub fn load(pack: &pack::Reader) -> Result<Option<Self>> {
         let path = Self::path(pack.path());
-        let text = match std::fs::read(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(source) => {
-                return Err(Error::io_path("failed to read", path, source));
-            }
+        let Some(text) = sidecar::read(&path)? else {
+            return Ok(None);
         };
         let stored: Stored = serde_json::from_slice(&text)?;
-        let refit = |why: &str| {
-            Error::Inconsistent(format!(
-                "{} {why}; run `geocode calibrate` on the Pack again",
-                path.display()
-            ))
-        };
+        let refit = |why: &str| sidecar::refit(&path, why);
         if stored.version != RANKER_VERSION {
             return Err(refit("is of another format version"));
         }
         if stored.inputs != INPUT_NAMES {
             return Err(refit("ranks by other inputs"));
         }
-        if stored.pack != fingerprint(pack) {
+        if stored.pack != sidecar::fingerprint(pack) {
             return Err(refit("was fit to another Pack"));
         }
         Ok(Some(Self {
@@ -263,25 +254,13 @@ impl Ranker {
         let path = Self::path(pack.path());
         let stored = Stored {
             version: RANKER_VERSION,
-            pack: fingerprint(pack),
+            pack: sidecar::fingerprint(pack),
             inputs: INPUT_NAMES.iter().map(ToString::to_string).collect(),
             trees: self.trees.clone(),
         };
-        let mut text = serde_json::to_vec(&stored)?;
-        text.push(b'\n');
-        let pending = path.with_extension(format!("{SIDECAR_EXTENSION}.{}", uuid::Uuid::new_v4()));
-        let failed = |action, source| Error::io_path(action, &path, source);
-        std::fs::write(&pending, &text).map_err(|source| failed("failed to write", source))?;
-        std::fs::rename(&pending, &path).map_err(|source| {
-            let _ = std::fs::remove_file(&pending);
-            failed("failed to replace", source)
-        })?;
+        sidecar::write(&path, SIDECAR_EXTENSION, serde_json::to_vec(&stored)?)?;
         Ok(path)
     }
-}
-
-fn fingerprint(pack: &pack::Reader) -> String {
-    format!("{:016x}", pack.container().fingerprint())
 }
 
 fn thresholds(rows: &[[f32; INPUTS]]) -> Vec<Vec<f32>> {

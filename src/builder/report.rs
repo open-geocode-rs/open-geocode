@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    builder::{osm::LOCALITY_KEYS, plan::BuildPlan},
+    builder::training::Report,
+    builder::{osm::LOCALITY_KEYS, plan::BuildPlan, progress::mib},
     extsort::Traffic,
-    parse::lattice::train::Report,
+    record::labels::osm_record_id,
     record::{AddressRecord, LocationPrecision, ObjectType, PlaceLayer, PoiRecord},
     resources::Resources,
     util::geo::point_lon_lat,
@@ -351,7 +352,6 @@ impl StageReport {
 
 impl BuilderReport {
     pub fn stage_table(&self) -> String {
-        let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
         let mut table = format!(
             "{:<28} {:>8} {:>6} {:>9} {:>17} {:>17} {:>9} {:>8} {:>8} {:>8}  {}\n",
             "stage",
@@ -994,7 +994,7 @@ impl BuilderReport {
             layer: "address".to_string(),
             id: address.id(),
             label: address.label(),
-            source_id: source_id(address.source.object_type, address.source.object_id),
+            source_id: osm_record_id(address.source.object_type, address.source.object_id),
             object_type: address.source.object_type,
             object_id: address.source.object_id,
             missing_fields,
@@ -1089,7 +1089,7 @@ impl BuilderReport {
         *audit.by_shape.entry(shape.to_string()).or_default() += 1;
         *audit
             .by_object_type
-            .entry(crate::labels::object_type_name(object_type).to_string())
+            .entry(crate::record::labels::object_type_name(object_type).to_string())
             .or_default() += 1;
 
         for key in addr_tags.keys() {
@@ -1157,20 +1157,13 @@ impl BuilderReport {
                 note: triage.note.to_string(),
                 object_type,
                 object_id,
-                source_id: source_id(object_type, object_id),
+                source_id: osm_record_id(object_type, object_id),
                 layer_hint: layer_hint.map(str::to_string),
                 writes_rejection_record,
                 tags: all_tags.clone(),
             });
         }
     }
-}
-
-fn source_id(object_type: ObjectType, object_id: i64) -> String {
-    format!(
-        "osm:{}:{object_id}",
-        crate::labels::object_type_name(object_type)
-    )
 }
 
 fn count_option(value: Option<&str>, present: &mut u64, missing: &mut u64) {
@@ -1514,7 +1507,8 @@ const POI_CONTEXT_KEYS: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
-    use crate::record::{AddressComponents, SourceProvenance, point_geometry};
+    use crate::geo::point_geometry;
+    use crate::record::{AddressComponents, SourceProvenance};
 
     #[test]
     fn a_stage_is_bound_by_the_resource_it_kept_busiest() {
@@ -1563,7 +1557,7 @@ mod tests {
 
     #[test]
     fn merging_worker_reports_matches_one_sequential_report() {
-        let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+        let tags = tag_map(&[("highway", "residential")]);
         let mut sequential = BuilderReport::default();
         let mut first = BuilderReport::default();
         let mut second = BuilderReport::default();
@@ -1596,6 +1590,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     #[test]
     fn records_accepted_address_quality_and_samples_missing_context() {
@@ -1608,10 +1603,7 @@ mod tests {
             None,
             None,
         );
-        let tags = BTreeMap::from([
-            ("addr:housenumber".to_string(), "10".to_string()),
-            ("addr:street".to_string(), "King Street".to_string()),
-        ]);
+        let tags = tag_map(&[("addr:housenumber", "10"), ("addr:street", "King Street")]);
         let mut report = BuilderReport::default();
 
         report.accept_address_with_tags(&address, Some(&tags));
@@ -1662,13 +1654,13 @@ mod tests {
 
     #[test]
     fn audits_missing_housenumber_by_shape_and_feature_context() {
-        let all_tags = BTreeMap::from([
-            ("addr:street".to_string(), "King Street".to_string()),
-            ("amenity".to_string(), "school".to_string()),
-            ("building".to_string(), "yes".to_string()),
-            ("name".to_string(), "Example School".to_string()),
+        let all_tags = tag_map(&[
+            ("addr:street", "King Street"),
+            ("amenity", "school"),
+            ("building", "yes"),
+            ("name", "Example School"),
         ]);
-        let addr_tags = BTreeMap::from([("addr:street".to_string(), "King Street".to_string())]);
+        let addr_tags = tag_map(&[("addr:street", "King Street")]);
         let mut report = BuilderReport::default();
 
         report.reject_with_context(
@@ -1717,10 +1709,7 @@ mod tests {
 
     #[test]
     fn triages_unnamed_service_highway_as_not_useful_with_sample() {
-        let tags = BTreeMap::from([
-            ("highway".to_string(), "service".to_string()),
-            ("service".to_string(), "parking_aisle".to_string()),
-        ]);
+        let tags = tag_map(&[("highway", "service"), ("service", "parking_aisle")]);
         let mut report = BuilderReport::default();
 
         report.reject_with_context(
@@ -1767,7 +1756,7 @@ mod tests {
 
     #[test]
     fn triages_unnamed_residential_highway_as_recoverable_gap() {
-        let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+        let tags = tag_map(&[("highway", "residential")]);
         let mut report = BuilderReport::default();
 
         report.reject_with_context(
@@ -1808,7 +1797,7 @@ mod tests {
 
     #[test]
     fn caps_rejection_samples_per_reason_bucket() {
-        let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+        let tags = tag_map(&[("highway", "residential")]);
         let mut report = BuilderReport::default();
 
         for object_id in 0..10 {

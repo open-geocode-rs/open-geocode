@@ -8,12 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
+    BODY_NOT_VALID, INVALID_REQUEST,
     bulk::{iso8601, now},
-    error, given,
+    error, given, invalid_request,
     match_code::{self, OfficialDescription},
     read_json,
 };
-use crate::{compat::VendorError, runtime::AppState};
+use crate::{compat::VendorError, http::server::AppState};
 
 const MAX_CODES: usize = 25;
 
@@ -76,8 +77,6 @@ struct ExplainResult {
     official_description: Option<OfficialDescription>,
 }
 
-const INVALID: &str = "INVALID_REQUEST";
-
 fn explain(item: &Item, code_type: &'static str, official: bool) -> ItemResponse {
     let failed = |status, message: String| ItemResponse {
         id: item.id.clone(),
@@ -86,7 +85,10 @@ fn explain(item: &Item, code_type: &'static str, official: bool) -> ItemResponse
         error_message: Some(message),
     };
     let Some(code) = given(item.code.as_deref()) else {
-        return failed(INVALID, "Code is null or blank (DIS-LI-1039)".to_string());
+        return failed(
+            INVALID_REQUEST,
+            "Code is null or blank (DIS-LI-1039)".to_string(),
+        );
     };
     if code_type != GLOBAL_MATCH_CODE {
         return failed(
@@ -108,7 +110,7 @@ fn explain(item: &Item, code_type: &'static str, official: bool) -> ItemResponse
             error_message: None,
         },
         Err(detail) => failed(
-            INVALID,
+            INVALID_REQUEST,
             format!("Invalid code format for {code_type} in the request (DIS-LI-1040): {detail}"),
         ),
     }
@@ -118,18 +120,19 @@ pub(super) async fn explain_addresscode(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Response, VendorError> {
-    let body = read_json::<ExplainRequest>(&state, request, INVALID).await?;
-    let invalid = |message: &str| error(StatusCode::BAD_REQUEST, INVALID, message);
+    let body = read_json::<ExplainRequest>(&state, request, INVALID_REQUEST).await?;
     let named = given(body.code_type.as_deref())
-        .ok_or_else(|| invalid("CodeType is not provided in the request (DIS-LI-1037)"))?;
+        .ok_or_else(|| invalid_request("CodeType is not provided in the request (DIS-LI-1037)"))?;
     let code_type = CODE_TYPES
         .into_iter()
         .find(|known| *known == named)
-        .ok_or_else(|| invalid("Invalid CodeType, it must be a valid codeType (DIS-LI-1038)"))?;
+        .ok_or_else(|| {
+            invalid_request("Invalid CodeType, it must be a valid codeType (DIS-LI-1038)")
+        })?;
     let codes = body
         .codes
         .filter(|codes| !codes.is_empty())
-        .ok_or_else(|| invalid("Request Body is not valid (DIS-LI-1018)"))?;
+        .ok_or_else(|| invalid_request(BODY_NOT_VALID))?;
     if codes.len() > MAX_CODES {
         return Err(error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -145,10 +148,13 @@ pub(super) async fn explain_addresscode(
         .into_iter()
         .map(|item| explain(&item, code_type, official))
         .collect::<Vec<_>>();
-    if responses.iter().all(|response| response.status == INVALID) {
+    if responses
+        .iter()
+        .all(|response| response.status == INVALID_REQUEST)
+    {
         let errors = responses
             .iter()
-            .map(|response| json!({"status": INVALID, "errorMessage": response.error_message}))
+            .map(|response| json!({"status": INVALID_REQUEST, "errorMessage": response.error_message}))
             .collect::<Vec<_>>();
         return Err(VendorError::new(
             StatusCode::BAD_REQUEST,

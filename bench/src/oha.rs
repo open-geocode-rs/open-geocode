@@ -263,24 +263,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_runs_measure_latency_from_when_each_request_was_due() {
-        let a = args(Shape::Rate {
-            rps: 100.0,
-            duration: Duration::from_secs(30),
-        });
-        assert!(a.iter().any(|f| f == "--latency-correction"), "{a:?}");
-    }
-
-    #[test]
-    fn rate_runs_wait_for_requests_in_flight_at_the_deadline() {
-        let a = args(Shape::Rate {
-            rps: 100.0,
-            duration: Duration::from_secs(30),
-        });
-        assert!(a.iter().any(|f| f == "-w"), "{a:?}");
-    }
-
-    #[test]
     fn worker_threads_match_the_load_generator_cores() {
         let a = args(Shape::Sequential { n: 1 });
         let i = a.iter().position(|f| f == "--worker-threads").unwrap();

@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use super::{AddressFile, AddressSource, Coverage, Picked, address_file_meta};
 use crate::{
-    builder::pinned::{self, Asset},
     error::Result,
+    pinned::{self, Asset},
 };
 
 #[derive(Debug)]

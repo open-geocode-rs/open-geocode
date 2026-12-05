@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use open_geocode::record::OSM_DATASET;
+use open_geocode::licences::OSM_DATASET;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -111,16 +111,12 @@ impl Tree {
     }
 
     pub(crate) fn trail(&self, region: &Region) -> String {
-        let mut names = Vec::new();
-        let mut next = region.parent;
-        while let Some(index) = next {
-            let parent = &self.regions[index];
-            if !parent.is_world() {
-                names.push(parent.name.as_str());
-            }
-            next = parent.parent;
-        }
-        names.join(" · ")
+        self.ancestors(region)
+            .iter()
+            .rev()
+            .map(|index| self.regions[*index].name.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     pub(crate) fn ancestors(&self, region: &Region) -> Vec<usize> {

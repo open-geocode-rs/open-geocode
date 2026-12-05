@@ -1,6 +1,7 @@
+use crate::geo::Extent;
 use crate::{
     error::{Error, Result},
-    record::{Entrance, Extent},
+    geo::Entrance,
 };
 
 pub(crate) fn put_u64(out: &mut Vec<u8>, mut value: u64) {

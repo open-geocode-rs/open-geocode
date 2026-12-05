@@ -24,6 +24,18 @@ impl Resources {
         }
         resources
     }
+
+    fn cap_memory(&mut self, limit: u64, left: u64, name: &str) {
+        self.total_memory_bytes = self.total_memory_bytes.min(limit);
+        self.lower_available(left, name);
+    }
+
+    fn lower_available(&mut self, left: u64, name: &str) {
+        if left < self.available_memory_bytes {
+            self.available_memory_bytes = left;
+            self.memory_limit = name.to_string();
+        }
+    }
 }
 
 pub fn free_disk(path: &Path) -> Option<u64> {
@@ -126,18 +138,11 @@ mod platform {
             resources.total_memory_bytes = status.ullTotalPhys;
             resources.available_memory_bytes = status.ullAvailPhys;
             resources.memory_limit = "available physical memory".to_string();
-            if status.ullAvailPageFile < resources.available_memory_bytes {
-                resources.available_memory_bytes = status.ullAvailPageFile;
-                resources.memory_limit = "commit limit".to_string();
-            }
+            resources.lower_available(status.ullAvailPageFile, "commit limit");
         }
         if let Some(limit) = job_memory_limit() {
-            resources.total_memory_bytes = resources.total_memory_bytes.min(limit);
             let left = limit.saturating_sub(private_bytes());
-            if left < resources.available_memory_bytes {
-                resources.available_memory_bytes = left;
-                resources.memory_limit = "Job object memory limit".to_string();
-            }
+            resources.cap_memory(limit, left, "Job object memory limit");
         }
         resources
     }
@@ -378,12 +383,7 @@ mod platform {
             if unsafe { libc::getrlimit(resource, &raw mut limit) } == 0
                 && limit.rlim_cur != libc::RLIM_INFINITY
             {
-                let limit: u64 = limit.rlim_cur;
-                resources.total_memory_bytes = resources.total_memory_bytes.min(limit);
-                if limit < resources.available_memory_bytes {
-                    resources.available_memory_bytes = limit;
-                    resources.memory_limit = name.to_string();
-                }
+                resources.cap_memory(limit.rlim_cur, limit.rlim_cur, name);
             }
         }
         resources
@@ -406,11 +406,7 @@ mod platform {
         resources.available_memory_bytes = field("MemAvailable:").unwrap_or(0);
         resources.memory_limit = "MemAvailable".to_string();
         if let Some((limit, left)) = cgroup_memory() {
-            resources.total_memory_bytes = resources.total_memory_bytes.min(limit);
-            if left < resources.available_memory_bytes {
-                resources.available_memory_bytes = left;
-                resources.memory_limit = "cgroup memory limit".to_string();
-            }
+            resources.cap_memory(limit, left, "cgroup memory limit");
         }
     }
 

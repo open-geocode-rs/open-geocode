@@ -3,7 +3,9 @@ use std::{collections::HashMap, sync::OnceLock};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::{openaddresses::DATASET_PREFIX, record::OSM_DATASET};
+pub const OSM_DATASET: &str = "osm";
+
+pub(crate) const OPENADDRESSES_PREFIX: &str = "openaddresses:";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Licence {
@@ -197,7 +199,7 @@ pub fn of(dataset: &str) -> Option<Licence> {
     if dataset.starts_with(OVERTURE_PREFIX) {
         return overture(dataset);
     }
-    let path = dataset.strip_prefix(DATASET_PREFIX)?;
+    let path = dataset.strip_prefix(OPENADDRESSES_PREFIX)?;
     openaddresses().get(path).cloned()
 }
 

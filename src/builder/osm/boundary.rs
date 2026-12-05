@@ -5,22 +5,29 @@ use std::{
 };
 
 use geo::{
-    Area, BoundingRect, Centroid, Contains, InteriorPoint, LineString, MultiPolygon, Polygon, Rect,
+    Area, BoundingRect, Centroid, Contains, Coord, InteriorPoint, Intersects, LineString,
+    MultiPolygon, Polygon, Rect,
 };
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
 
+use crate::geo::Entrance;
+use crate::geo::Extent;
+use crate::geo::point_geometry;
 use crate::{
     builder::report::BuilderReport,
-    context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
+    country::CountryCode,
     enclosing::AreaTags,
-    pack::RecordId,
-    parse::lattice::CountryCode,
+    error::{Error, Result},
+    extsort::{Scratch, Spill, Spool, SpoolFile},
+    pack::RowIndex,
+    record::context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
     record::{
-        Entrance, Extent, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord,
-        Prominence, Record, SourceProvenance, place_rank, point_geometry,
+        AddressComponents, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord,
+        Prominence, Record, SourceProvenance, place_rank,
     },
     util::{
+        codec::read_u32_le,
         geo::{EARTH_RADIUS_M, point_lon_lat},
         text::normalize_for_compare,
     },
@@ -91,23 +98,23 @@ pub(crate) struct BoundaryIndex {
     tree: RTree<BoundaryBox>,
     shapes: Arc<Shapes>,
     dots: RTree<TownDot>,
-    by_record: HashMap<RecordId, usize>,
+    by_record: HashMap<RowIndex, usize>,
     by_source: HashMap<(ObjectType, i64), usize>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct TownDot {
-    pub(crate) record_id: RecordId,
+    pub(crate) record_id: RowIndex,
     pub(crate) point: [f64; 2],
     pub(crate) name: String,
     pub(crate) settlement: Settlement,
     pub(crate) reach_m: f64,
-    country: Option<RecordId>,
+    country: Option<RowIndex>,
 }
 
 impl TownDot {
     pub(crate) fn new(
-        record_id: RecordId,
+        record_id: RowIndex,
         point: [f64; 2],
         name: String,
         settlement: Settlement,
@@ -173,14 +180,27 @@ pub(crate) struct SourceContext<'a> {
     pub place: Option<&'a str>,
 }
 
+impl<'a> SourceContext<'a> {
+    fn of_address(address: &'a AddressComponents) -> Self {
+        Self {
+            country: address.country.as_deref(),
+            region: address.region.as_deref(),
+            locality: address.locality.as_deref(),
+            neighbourhood: address.areas.last().map(String::as_str),
+            place: address.place.as_deref(),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug)]
 struct AcceptedBoundary {
-    record_id: RecordId,
+    record_id: RowIndex,
     layer: PlaceLayer,
     tiers: TierSet,
     name: String,
     admin_level: Option<u8>,
-    inferred_country_record_id: Option<RecordId>,
+    inferred_country_record_id: Option<RowIndex>,
     source_object_type: ObjectType,
     source_object_id: i64,
     bounds: Rect<f64>,
@@ -259,7 +279,7 @@ pub(crate) struct BoundaryBuilder {
 }
 
 impl BoundaryBuilder {
-    pub(crate) fn new(scratch: &Arc<crate::extsort::Scratch>) -> crate::error::Result<Self> {
+    pub(crate) fn new(scratch: &Arc<Scratch>) -> Result<Self> {
         Ok(Self {
             candidates: Vec::new(),
             shapes: ShapeWriter::create(scratch, SHAPES_LABEL)?,
@@ -268,7 +288,7 @@ impl BoundaryBuilder {
         })
     }
 
-    pub(crate) fn add_ways(&mut self, ways: &[BoundaryWay]) -> crate::error::Result<()> {
+    pub(crate) fn add_ways(&mut self, ways: &[BoundaryWay]) -> Result<()> {
         let drafts = ways
             .par_iter()
             .filter_map(|way| {
@@ -290,8 +310,8 @@ impl BoundaryBuilder {
     pub(crate) fn add_relations(
         &mut self,
         relations: &[BoundaryRelationStub],
-        member_line: impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>> + Sync,
-    ) -> crate::error::Result<()> {
+        member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
+    ) -> Result<()> {
         let drafts = relations
             .par_iter()
             .map(|stub| {
@@ -307,11 +327,11 @@ impl BoundaryBuilder {
                     }),
                 )
             })
-            .collect::<crate::error::Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?;
         self.write(drafts.into_iter().flatten().collect())
     }
 
-    fn write(&mut self, drafts: Vec<Draft>) -> crate::error::Result<()> {
+    fn write(&mut self, drafts: Vec<Draft>) -> Result<()> {
         for Draft {
             mut candidate,
             block,
@@ -333,7 +353,7 @@ impl BoundaryBuilder {
         self.vertices
     }
 
-    pub(crate) fn finish(self) -> crate::error::Result<BoundarySet> {
+    pub(crate) fn finish(self) -> Result<BoundarySet> {
         let shapes = Arc::new(self.shapes.finish()?);
         let mut candidates = self.candidates;
         let unmatched_admin_ids = assign_layers_by_containment(&mut candidates, &shapes);
@@ -348,9 +368,7 @@ impl BoundaryBuilder {
 }
 
 fn shape_vertices(block: &[u8]) -> u32 {
-    block.get(..4).map_or(0, |count| {
-        u32::from_le_bytes(count.try_into().expect("4 bytes"))
-    })
+    read_u32_le(block, 0).unwrap_or(0)
 }
 
 impl BoundaryCandidate {
@@ -390,10 +408,7 @@ impl BoundaryCandidate {
 }
 
 fn covers_point(shapes: &Shapes, boundary: &BuiltBoundary, [lon, lat]: [f64; 2]) -> bool {
-    let (min, max) = (boundary.bounds.min(), boundary.bounds.max());
-    (min.x..=max.x).contains(&lon)
-        && (min.y..=max.y).contains(&lat)
-        && shapes.covers(boundary.shape, lon, lat)
+    boundary.bounds.intersects(&Coord { x: lon, y: lat }) && shapes.covers(boundary.shape, lon, lat)
 }
 
 impl BoundarySet {
@@ -591,9 +606,10 @@ impl BoundarySet {
     }
 
     fn holds(&self, index: usize, [lon, lat]: [f64; 2]) -> bool {
-        let bounds = self.candidates[index].boundary.bounds;
-        let (min, max) = (bounds.min(), bounds.max());
-        (min.x..=max.x).contains(&lon) && (min.y..=max.y).contains(&lat)
+        self.candidates[index]
+            .boundary
+            .bounds
+            .intersects(&Coord { x: lon, y: lat })
     }
 
     pub(crate) fn is_settled(&self, index: usize) -> bool {
@@ -602,9 +618,9 @@ impl BoundarySet {
 
     pub(crate) fn context_names(
         &self,
-        boundary_record_ids: &[RecordId],
-        country_record_ids: &HashMap<String, RecordId>,
-    ) -> HashMap<RecordId, Vec<String>> {
+        boundary_record_ids: &[RowIndex],
+        country_record_ids: &HashMap<String, RowIndex>,
+    ) -> HashMap<RowIndex, Vec<String>> {
         let names = |name: &String, alt_names: &[String]| {
             std::iter::once(name)
                 .chain(alt_names)
@@ -630,12 +646,22 @@ impl BoundarySet {
 
     pub(crate) fn area_tags(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> BTreeMap<RecordId, AreaTags> {
+        boundary_record_ids: &[RowIndex],
+    ) -> BTreeMap<RowIndex, AreaTags> {
+        self.per_boundary(boundary_record_ids, |boundary| {
+            Some(boundary.area_tags.clone())
+        })
+    }
+
+    fn per_boundary<T, C: FromIterator<(RowIndex, T)>>(
+        &self,
+        boundary_record_ids: &[RowIndex],
+        value: impl Fn(&BuiltBoundary) -> Option<T>,
+    ) -> C {
         self.candidates
             .iter()
             .zip(boundary_record_ids)
-            .map(|(candidate, record_id)| (*record_id, candidate.boundary.area_tags.clone()))
+            .filter_map(|(candidate, record_id)| Some((*record_id, value(&candidate.boundary)?)))
             .collect()
     }
 
@@ -693,9 +719,9 @@ impl BoundarySet {
 
     pub(crate) fn country_codes(
         &self,
-        boundary_record_ids: &[RecordId],
-        country_record_ids: &HashMap<String, RecordId>,
-    ) -> HashMap<RecordId, CountryCode> {
+        boundary_record_ids: &[RowIndex],
+        country_record_ids: &HashMap<String, RowIndex>,
+    ) -> HashMap<RowIndex, CountryCode> {
         let boundaries = self
             .candidates
             .iter()
@@ -713,68 +739,46 @@ impl BoundarySet {
 
     pub(crate) fn language_names(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, crate::pack::LanguageNames> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter(|(candidate, _)| !candidate.boundary.language_names.is_empty())
-            .map(|(candidate, record_id)| (*record_id, candidate.boundary.language_names.clone()))
-            .collect()
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, crate::pack::LanguageNames> {
+        self.per_boundary(boundary_record_ids, |boundary| {
+            (!boundary.language_names.is_empty()).then(|| boundary.language_names.clone())
+        })
     }
 
     pub(crate) fn subdivision_codes(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, String> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter_map(|(candidate, record_id)| {
-                let code = candidate.boundary.subdivision_code.clone()?;
-                Some((*record_id, code))
-            })
-            .collect()
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, String> {
+        self.per_boundary(boundary_record_ids, |boundary| {
+            boundary.subdivision_code.clone()
+        })
     }
 
     pub(crate) fn plate_codes(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, String> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter_map(|(candidate, record_id)| {
-                Some((*record_id, candidate.boundary.plate_code.clone()?))
-            })
-            .collect()
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, String> {
+        self.per_boundary(boundary_record_ids, |boundary| boundary.plate_code.clone())
     }
 
     pub(crate) fn default_languages(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, String> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .filter_map(|(candidate, record_id)| {
-                Some((*record_id, candidate.boundary.default_language.clone()?))
-            })
-            .collect()
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, String> {
+        self.per_boundary(boundary_record_ids, |boundary| {
+            boundary.default_language.clone()
+        })
     }
 
-    pub(crate) fn extents(&self, boundary_record_ids: &[RecordId]) -> Vec<(RecordId, Extent)> {
-        self.candidates
-            .iter()
-            .zip(boundary_record_ids)
-            .map(|(candidate, record_id)| (*record_id, candidate.boundary.extent))
-            .collect()
+    pub(crate) fn extents(&self, boundary_record_ids: &[RowIndex]) -> Vec<(RowIndex, Extent)> {
+        self.per_boundary(boundary_record_ids, |boundary| Some(boundary.extent))
     }
 
     pub(crate) fn region_groups(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, Vec<RecordId>> {
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, Vec<RowIndex>> {
         let regions = self
             .candidates
             .iter()
@@ -803,8 +807,8 @@ impl BoundarySet {
 
     pub(crate) fn into_index(
         self,
-        boundary_record_ids: &[RecordId],
-        country_record_ids: &HashMap<String, RecordId>,
+        boundary_record_ids: &[RowIndex],
+        country_record_ids: &HashMap<String, RowIndex>,
     ) -> BoundaryIndex {
         let accepted = self
             .candidates
@@ -854,14 +858,7 @@ pub(crate) fn record_context(
 ) -> Option<RecordContext> {
     let [lon, lat] = record.display_point()?;
     let source = match record {
-        Record::Address(record) => SourceContext {
-            country: record.address.country.as_deref(),
-            region: record.address.region.as_deref(),
-            locality: record.address.locality.as_deref(),
-            neighbourhood: record.address.areas.last().map(String::as_str),
-            place: record.address.place.as_deref(),
-            ..SourceContext::default()
-        },
+        Record::Address(record) => SourceContext::of_address(&record.address),
         Record::Interpolation(record) => SourceContext {
             country: record.address.country.as_deref(),
             region: record.address.region.as_deref(),
@@ -872,14 +869,7 @@ pub(crate) fn record_context(
         Record::Poi(record) => record
             .address
             .as_ref()
-            .map(|address| SourceContext {
-                country: address.country.as_deref(),
-                region: address.region.as_deref(),
-                locality: address.locality.as_deref(),
-                neighbourhood: address.areas.last().map(String::as_str),
-                place: address.place.as_deref(),
-                ..SourceContext::default()
-            })
+            .map(SourceContext::of_address)
             .unwrap_or_default(),
         Record::Place(_, record) => SourceContext {
             place: Some(&record.name),
@@ -909,10 +899,10 @@ impl RTreeObject for BoundaryBox {
 impl BoundaryIndex {
     pub(super) fn census_codes(
         &self,
-        subdivisions: &HashMap<RecordId, String>,
-        area_names: &HashMap<RecordId, Vec<String>>,
+        subdivisions: &HashMap<RowIndex, String>,
+        area_names: &HashMap<RowIndex, Vec<String>>,
         gazetteer: &super::tiger::Gazetteer,
-    ) -> HashMap<RecordId, String> {
+    ) -> HashMap<RowIndex, String> {
         let mut codes: HashMap<_, _> = subdivisions
             .iter()
             .filter_map(|(&id, iso)| Some((id, gazetteer.states.get(iso)?.clone())))
@@ -945,7 +935,7 @@ impl BoundaryIndex {
         codes
     }
 
-    pub(crate) fn timezones(&self, zones: &Timezones) -> (Vec<(RecordId, u16)>, u64) {
+    pub(crate) fn timezones(&self, zones: &Timezones) -> (Vec<(RowIndex, u16)>, u64) {
         let zoned = self
             .boundaries
             .par_iter()
@@ -988,7 +978,7 @@ impl BoundaryIndex {
 
     pub(crate) fn add_towns(
         &mut self,
-        named: impl IntoIterator<Item = (RecordId, Settlement)>,
+        named: impl IntoIterator<Item = (RowIndex, Settlement)>,
         dots: Vec<TownDot>,
     ) {
         let at = self
@@ -1018,7 +1008,7 @@ impl BoundaryIndex {
         self.dots = RTree::bulk_load(dots);
     }
 
-    pub(crate) fn town_reach(&self) -> Vec<(RecordId, u32)> {
+    pub(crate) fn town_reach(&self) -> Vec<(RowIndex, u32)> {
         let mut reach = self
             .dots
             .iter()
@@ -1028,7 +1018,7 @@ impl BoundaryIndex {
         reach
     }
 
-    pub(crate) fn settlement_areas(&self) -> impl Iterator<Item = (RecordId, u8, [f64; 2])> + '_ {
+    pub(crate) fn settlement_areas(&self) -> impl Iterator<Item = (RowIndex, u8, [f64; 2])> + '_ {
         self.boundaries.iter().filter_map(|boundary| {
             Some((
                 boundary.record_id,
@@ -1038,7 +1028,7 @@ impl BoundaryIndex {
         })
     }
 
-    pub(crate) fn areas_at(&self, lon: f64, lat: f64) -> impl Iterator<Item = RecordId> + '_ {
+    pub(crate) fn areas_at(&self, lon: f64, lat: f64) -> impl Iterator<Item = RowIndex> + '_ {
         self.covered(lon, lat)
             .into_iter()
             .filter(|boundary| boundary.layer > PlaceLayer::Country)
@@ -1049,8 +1039,8 @@ impl BoundaryIndex {
         &self,
         lon: f64,
         lat: f64,
-        holds: impl Fn(RecordId) -> bool,
-    ) -> Option<RecordId> {
+        holds: impl Fn(RowIndex) -> bool,
+    ) -> Option<RowIndex> {
         self.covered(lon, lat)
             .into_iter()
             .filter(|boundary| boundary.layer > PlaceLayer::Country && holds(boundary.record_id))
@@ -1087,9 +1077,9 @@ impl BoundaryIndex {
                 && self
                     .by_record
                     .get(&entry.record_id)
-                    .is_none_or(|&at| holds(self.boundaries[at].bounds, own))
+                    .is_none_or(|&at| self.boundaries[at].bounds.contains(&own))
         });
-        context.flags = crate::context::CONTEXT_FLAG_OUTER_ONLY;
+        context.flags = crate::record::context::CONTEXT_FLAG_OUTER_ONLY;
         Some(context)
     }
 
@@ -1422,7 +1412,7 @@ enum Town<'a> {
 }
 
 impl Town<'_> {
-    fn record_id(&self) -> RecordId {
+    fn record_id(&self) -> RowIndex {
         match self {
             Self::Area(area) => area.record_id,
             Self::Dot(dot) => dot.record_id,
@@ -1475,14 +1465,14 @@ struct Covering<'a> {
     covered: Vec<&'a AcceptedBoundary>,
     tuple: AdminContextTuple,
     flags: u16,
-    derived_country: Option<RecordId>,
+    derived_country: Option<RowIndex>,
 }
 
 fn enclosing(
     mut covered: Vec<&AcceptedBoundary>,
-    derived_country: Option<RecordId>,
+    derived_country: Option<RowIndex>,
     larger_than: Option<f64>,
-) -> Vec<RecordId> {
+) -> Vec<RowIndex> {
     let source = |boundary: &AcceptedBoundary| {
         let object_type = source_type_rank(boundary.source_object_type);
         (object_type, boundary.source_object_id)
@@ -1521,11 +1511,11 @@ pub(crate) fn required_boundary_way_ids(relations: &[BoundaryRelationStub]) -> H
         .collect()
 }
 
-fn inferred_country(best: &Best<'_>) -> Option<RecordId> {
+fn inferred_country(best: &Best<'_>) -> Option<RowIndex> {
     best[PlaceLayer::Region as usize].and_then(|region| region.inferred_country_record_id)
 }
 
-fn country_of(best: &Best<'_>) -> Option<RecordId> {
+fn country_of(best: &Best<'_>) -> Option<RowIndex> {
     best[PlaceLayer::Country as usize]
         .map(|country| country.record_id)
         .or_else(|| inferred_country(best))
@@ -1593,8 +1583,8 @@ fn boundary_from_way(way: &BoundaryWay) -> Option<(BuiltBoundary, Vec<u8>)> {
 
 fn boundary_from_relation(
     stub: &BoundaryRelationStub,
-    member_line: &impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>>,
-) -> crate::error::Result<Option<(BuiltBoundary, Vec<u8>)>> {
+    member_line: &impl Fn(i64) -> Result<Option<Vec<Vertex>>>,
+) -> Result<Option<(BuiltBoundary, Vec<u8>)>> {
     let Some(parts) = area_parts(&stub.tags) else {
         return Ok(None);
     };
@@ -1607,9 +1597,9 @@ fn boundary_from_relation(
 
 pub(crate) fn place_relations(
     relations: &[BoundaryRelationStub],
-    member_line: impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>> + Sync,
+    member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
     entrances: &HashMap<i64, String>,
-) -> crate::error::Result<Vec<PoiCandidate>> {
+) -> Result<Vec<PoiCandidate>> {
     relations
         .par_iter()
         .filter(|stub| area_parts(&stub.tags).is_none())
@@ -1654,7 +1644,7 @@ pub(crate) fn place_relations(
                 entrances,
             }))
         })
-        .filter_map(crate::error::Result::transpose)
+        .filter_map(Result::transpose)
         .collect()
 }
 
@@ -1665,8 +1655,8 @@ struct MemberLines {
 
 fn member_lines(
     stub: &BoundaryRelationStub,
-    member_line: &impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>>,
-) -> crate::error::Result<Option<MemberLines>> {
+    member_line: &impl Fn(i64) -> Result<Option<Vec<Vertex>>>,
+) -> Result<Option<MemberLines>> {
     let mut outer_segments = Vec::new();
     let mut inner_segments = Vec::new();
     for member in &stub.members {
@@ -2374,14 +2364,7 @@ fn source_value_for_layer<'a>(
     }
 }
 
-fn holds(outer: Rect<f64>, inner: Rect<f64>) -> bool {
-    outer.min().x <= inner.min().x
-        && outer.min().y <= inner.min().y
-        && outer.max().x >= inner.max().x
-        && outer.max().y >= inner.max().y
-}
-
-fn envelope_from_rect(rect: Rect<f64>) -> AABB<[f64; 2]> {
+pub(super) fn envelope_from_rect(rect: Rect<f64>) -> AABB<[f64; 2]> {
     AABB::from_corners([rect.min().x, rect.min().y], [rect.max().x, rect.max().y])
 }
 
@@ -2495,11 +2478,8 @@ pub(crate) enum SetItem {
 }
 
 impl BoundarySet {
-    pub(crate) fn save(
-        &self,
-        scratch: &std::sync::Arc<crate::extsort::Scratch>,
-    ) -> crate::error::Result<crate::extsort::SpoolFile<SetItem>> {
-        let mut spool = crate::extsort::Spool::create(scratch, "boundaries")?;
+    pub(crate) fn save(&self, scratch: &Arc<Scratch>) -> Result<SpoolFile<SetItem>> {
+        let mut spool = Spool::create(scratch, "boundaries")?;
         for candidate in &self.candidates {
             spool.write(&SetItem::Candidate(Box::new(candidate.clone())))?;
         }
@@ -2515,10 +2495,7 @@ impl BoundarySet {
         spool.finish()
     }
 
-    pub(crate) fn load(
-        saved: &crate::extsort::SpoolFile<SetItem>,
-        shapes: Arc<Shapes>,
-    ) -> crate::error::Result<Self> {
+    pub(crate) fn load(saved: &SpoolFile<SetItem>, shapes: Arc<Shapes>) -> Result<Self> {
         let mut set = Self {
             candidates: Vec::new(),
             derived_countries: Vec::new(),
@@ -2539,7 +2516,7 @@ impl BoundarySet {
             .iter()
             .map(|candidate| candidate.boundary.shape);
         if !set.shapes.holds(shapes) {
-            return Err(crate::error::Error::BadScratch {
+            return Err(Error::BadScratch {
                 path: set.shapes.path().to_path_buf(),
                 detail: "a saved boundary's shape lies past the end of the shape file",
             });
@@ -2548,8 +2525,9 @@ impl BoundarySet {
     }
 }
 
-impl crate::extsort::Spill for SetItem {
+impl Spill for SetItem {
     fn encode(&self, out: &mut Vec<u8>) {
+        use super::{checkpoint::put_f64, spill::put_strs};
         use crate::util::codec::{put_extent, put_i64, put_opt_str, put_str, put_u64};
         match self {
             Self::Candidate(candidate) => {
@@ -2565,10 +2543,7 @@ impl crate::extsort::Spill for SetItem {
                 );
                 put_opt_str(out, boundary.place_type.as_deref());
                 put_str(out, &boundary.name);
-                put_u64(out, boundary.alt_names.len() as u64);
-                for name in &boundary.alt_names {
-                    put_str(out, name);
-                }
+                put_strs(out, &boundary.alt_names);
                 put_u64(out, boundary.language_names.len() as u64);
                 for (code, name) in &boundary.language_names {
                     put_str(out, code);
@@ -2591,19 +2566,16 @@ impl crate::extsort::Spill for SetItem {
                     .into_iter()
                     .chain(boundary.representative_point)
                 {
-                    out.extend_from_slice(&value.to_bits().to_le_bytes());
+                    put_f64(out, value);
                 }
-                put_u64(out, boundary.point_names.len() as u64);
-                for name in &boundary.point_names {
-                    put_str(out, name);
-                }
+                put_strs(out, &boundary.point_names);
                 out.push(u8::from(boundary.settled));
                 out.push(boundary.town.map_or(0, |rank| rank.saturating_add(1)));
                 match boundary.interior_point {
                     Some(point) => {
                         out.push(1);
                         for value in point {
-                            out.extend_from_slice(&value.to_bits().to_le_bytes());
+                            put_f64(out, value);
                         }
                     }
                     None => out.push(0),
@@ -2626,10 +2598,9 @@ impl crate::extsort::Spill for SetItem {
         }
     }
 
-    fn decode(input: &mut &[u8]) -> crate::error::Result<Self> {
-        use crate::{
-            error::Error,
-            util::codec::{get_extent, get_i64, get_opt_string, get_string, get_u8, get_u64},
+    fn decode(input: &mut &[u8]) -> Result<Self> {
+        use crate::util::codec::{
+            get_extent, get_i64, get_opt_string, get_string, get_u8, get_u64,
         };
         let layer = |code: u8| {
             PlaceLayer::ALL
@@ -2647,10 +2618,10 @@ impl crate::extsort::Spill for SetItem {
                 let name = get_string(input)?;
                 let alt_names = (0..get_u64(input)?)
                     .map(|_| get_string(input))
-                    .collect::<crate::error::Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?;
                 let language_names = (0..get_u64(input)?)
                     .map(|_| Ok((get_string(input)?, get_string(input)?)))
-                    .collect::<crate::error::Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?;
                 let prominence = Prominence::from_byte(get_u8(input)?, get_u8(input)?);
                 let wikidata = match get_u64(input)? {
                     0 => None,
@@ -2680,7 +2651,7 @@ impl crate::extsort::Spill for SetItem {
                 let [min_x, min_y, max_x, max_y, area, lon, lat] = values;
                 let point_names = (0..get_u64(input)?)
                     .map(|_| get_string(input))
-                    .collect::<crate::error::Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?;
                 let flag = |input: &mut &[u8], what| match get_u8(input)? {
                     0 => Ok(false),
                     1 => Ok(true),
@@ -2765,19 +2736,20 @@ fn object_type_code(object_type: ObjectType) -> u8 {
     }
 }
 
-fn object_type_of(code: u8) -> crate::error::Result<ObjectType> {
+fn object_type_of(code: u8) -> Result<ObjectType> {
     Ok(match code {
         0 => ObjectType::Node,
         1 => ObjectType::Way,
         2 => ObjectType::Relation,
         3 => ObjectType::Row,
-        _ => return Err(crate::error::Error::Decode("unknown object type")),
+        _ => return Err(Error::Decode("unknown object type")),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
     use crate::test_support::TempDir;
 
     fn dot_with_reach(point: [f64; 2], reach_m: f64) -> TownDot {
@@ -2930,7 +2902,6 @@ mod tests {
 
     #[test]
     fn a_saved_boundary_keeps_whether_its_rings_closed() {
-        use crate::extsort::Spill;
         for rings_closed in [false, true] {
             let mut boundary = test_boundary(PlaceLayer::Region);
             boundary.rings_closed = rings_closed;
@@ -2972,10 +2943,7 @@ mod tests {
             SetItem::decode(&mut bytes.as_slice())
                 .err()
                 .map(|error| error.to_string()),
-            Some(
-                crate::error::Error::Decode("a saved boundary's ring flag is not 0 or 1")
-                    .to_string()
-            )
+            Some(Error::Decode("a saved boundary's ring flag is not 0 or 1").to_string())
         );
     }
 
@@ -3000,10 +2968,10 @@ mod tests {
                         role: BoundaryMemberRole::Outer,
                     }],
                     label: Some(10),
-                    tags: boundary_tags(&BTreeMap::from([
-                        ("boundary".to_string(), "administrative".to_string()),
-                        ("admin_level".to_string(), "8".to_string()),
-                        ("name".to_string(), "Seattle".to_string()),
+                    tags: boundary_tags(&tag_map(&[
+                        ("boundary", "administrative"),
+                        ("admin_level", "8"),
+                        ("name", "Seattle"),
                     ])),
                 }],
                 |_| Ok(Some(ring.clone())),
@@ -3099,14 +3067,11 @@ mod tests {
     #[test]
     fn a_union_of_countries_is_no_area() {
         let tags = |level: &str| {
-            [
+            tag_map(&[
                 ("boundary", "administrative"),
                 ("admin_level", level),
                 ("name", "European Union"),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect::<BTreeMap<_, _>>()
+            ])
         };
         assert!(area_parts(&tags("1")).is_none());
         assert!(area_parts(&tags("0")).is_none());
@@ -3261,7 +3226,7 @@ mod tests {
 
     #[test]
     fn keeps_the_subdivision_code_of_a_province_ranked_below_the_region_tier() {
-        let tags = BTreeMap::from([("ISO3166-2".to_string(), "ca-on".to_string())]);
+        let tags = tag_map(&[("ISO3166-2", "ca-on")]);
         assert_eq!(
             subdivision_code_from_tags(&tags, PlaceLayer::SubRegion).as_deref(),
             Some("CA-ON")
@@ -3560,7 +3525,7 @@ mod tests {
     }
 
     fn square_boundary(
-        record_id: RecordId,
+        record_id: RowIndex,
         name: &str,
         layer: PlaceLayer,
         min_x: f64,
@@ -3596,9 +3561,9 @@ mod tests {
         }
     }
 
-    fn test_scratch() -> (TempDir, Arc<crate::extsort::Scratch>) {
+    fn test_scratch() -> (TempDir, Arc<Scratch>) {
         let dir = TempDir::new("boundary");
-        let scratch = crate::extsort::Scratch::create(dir.join("scratch")).expect("scratch");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
         (dir, scratch)
     }
 

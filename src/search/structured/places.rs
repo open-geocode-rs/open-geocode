@@ -182,8 +182,8 @@ mod tests {
 
     #[test]
     fn a_place_table_reads_back_every_place() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("places");
+        let dir = crate::test_support::TempDir::new("structured-places");
+        let path = dir.join("places");
         let mut writer = PlaceTableWriter::new(fs::File::create(&path).expect("create"));
         let mut cells = Vec::new();
         let mut expected = Vec::new();

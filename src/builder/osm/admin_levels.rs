@@ -166,7 +166,7 @@ fn object(key: &str) -> Option<(ObjectType, i64)> {
 }
 
 pub(super) fn object_key((kind, id): (ObjectType, i64)) -> String {
-    format!("{}:{id}", crate::labels::object_type_name(kind))
+    format!("{}:{id}", crate::record::labels::object_type_name(kind))
 }
 
 #[cfg(test)]

@@ -2,26 +2,29 @@ use std::{collections::BTreeSet, path::Path, sync::LazyLock};
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode, header},
 };
 use geojson::{Geometry, GeometryValue};
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
+use crate::geo::point_geometry;
+use crate::http::test_records::{address, house, place, poi};
 use crate::{
     compat::{decode_id, encode_parts},
     confidence::{FEATURES, Model},
-    context::{AdminContextTuple, RecordContext},
+    http::server::AppState,
+    http::test_reply::{Reply, send},
     iso,
     limits::Limits,
-    pack::Writer,
+    pack::fixture::PackFixture,
+    record::context::{AdminContextTuple, RecordContext},
     record::{
-        AddressComponents, AddressRecord, DerivedSourceProvenance, InterpolationAddressComponents,
+        AddressComponents, DerivedSourceProvenance, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, Layer, LocationPrecision, ObjectType, PlaceLayer,
-        PlaceRecord, PoiRecord, PostcodeRecord, Record, SourceProvenance, point_geometry,
+        PoiRecord, PostcodeRecord, Record, SourceProvenance,
     },
-    runtime::{AppState, build_router},
+    runtime::build_router,
     test_support::TempDir,
 };
 
@@ -64,22 +67,11 @@ fn address_vendor_id(og_id: &str) -> String {
 }
 
 fn write_pack(dir: &Path) {
-    let mut writer = Writer::create(dir).expect("writer");
+    let mut writer = PackFixture::create(dir).expect("writer");
     let mut place = |layer, name: &str, id| {
         writer
-            .write(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-79.38, 43.65),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
-                ),
+            .add(
+                &Record::Place(layer, place(id, name, "admin_level:8", [-79.38, 43.65])),
                 None,
             )
             .expect("place")
@@ -93,7 +85,7 @@ fn write_pack(dir: &Path) {
     writer.set_country_codes(
         [(
             country,
-            crate::parse::lattice::CountryCode::parse("CA").expect("code"),
+            crate::country::CountryCode::parse("CA").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -108,58 +100,31 @@ fn write_pack(dir: &Path) {
             (PlaceLayer::SubLocality, sublocality),
             (PlaceLayer::Neighbourhood, neighbourhood),
         ]),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..Default::default()
     });
     let address = AddressComponents {
-        block_number_len: None,
-        areas: Vec::new(),
-        number: "100".to_string(),
-        street: Some("King Street West".to_string()),
-        place: None,
         unit: Some("5".to_string()),
-        locality: None,
         region: Some("ON".to_string()),
         postcode: Some("M5X 1A9".to_string()),
-        country: None,
+        ..address("100", "King Street West")
     };
     writer
-        .write(
-            &AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: address.clone(),
-                geometry: point_geometry(-79.3817, 43.6493),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, 10),
-            }
-            .into(),
+        .add(
+            &house(10, [-79.3817, 43.6493], address.clone()).into(),
             context.clone(),
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &PoiRecord {
-                alt_names: Vec::new(),
-                name: "Queen Bakery".to_string(),
-                category: "shop:bakery".to_string(),
                 address: Some(AddressComponents {
                     number: "120".to_string(),
                     unit: None,
                     ..address
                 }),
-                geometry: point_geometry(-79.3830, 43.6490),
                 location_precision: LocationPrecision::Centroid,
                 source: SourceProvenance::osm(ObjectType::Way, 11),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(11, "Queen Bakery", "shop:bakery", [-79.3830, 43.6490])
             }
             .into(),
             context.clone(),
@@ -167,7 +132,7 @@ fn write_pack(dir: &Path) {
         .expect("poi");
     let interpolation_context = context.clone();
     writer
-        .write(
+        .add(
             &InterpolationRecord {
                 address: InterpolationAddressComponents {
                     street: Some("King Street West".to_string()),
@@ -195,10 +160,10 @@ fn write_pack(dir: &Path) {
         )
         .expect("interpolation");
     writer
-        .write(
+        .add(
             &Record::Postcode(PostcodeRecord {
                 postcode: "M5X 1A9".to_string(),
-                country: Some(crate::parse::lattice::CountryCode::parse("CA").expect("code")),
+                country: Some(crate::country::CountryCode::parse("CA").expect("code")),
                 geometry: point_geometry(-79.3815, 43.6492),
                 source: DerivedSourceProvenance::osm_address_records(1),
             }),
@@ -210,43 +175,6 @@ fn write_pack(dir: &Path) {
     Model::new([0.1; FEATURES], Default::default())
         .save(&pack)
         .expect("confidence model");
-}
-
-struct Reply {
-    status: StatusCode,
-    headers: axum::http::HeaderMap,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|_| {
-            panic!(
-                "not JSON ({}): {}",
-                self.status,
-                String::from_utf8_lossy(&self.body)
-            )
-        })
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).expect("UTF-8")
-    }
-}
-
-async fn send(router: &Router, request: Request<Body>) -> Reply {
-    let response = router.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body")
-        .to_vec();
-    Reply {
-        status,
-        headers,
-        body,
-    }
 }
 
 async fn post(router: &Router, path: &str, body: &Value) -> Reply {
@@ -1631,6 +1559,8 @@ async fn precisely_answers_a_bulk_job_with_no_room_as_rate_limited() {
             "output_format": "csv",
             "summary": {"total": 0, "succeeded": 0, "failed": 0},
             "created_at": 0,
+            "completed_at": 0,
+            "expires_at": crate::http::jobs::unix_now() + 3600,
             "results_url": "/jobs/kept/results",
         })
         .to_string(),
@@ -1783,35 +1713,16 @@ fn a_country_is_read_as_any_iso_code() {
 }
 
 fn verified_result(score: &Value, stated: &[&str], codes: [&str; 2]) -> Value {
-    let description =
-        address_result(score, stated)["explanation"]["addressMatch"]["description"].clone();
-    json!({
-        "score": score,
-        "address": {
-            "formattedAddress": "100 King Street West, Unit 5, ON, M5X 1A9",
-            "formattedStreetAddress": "100 King Street West, Unit 5",
-            "formattedLocationAddress": "ON, M5X 1A9",
-            "addressNumber": "100",
-            "street": "King Street West",
-            "unit": "5",
-            "neighborhood": {"longName": "Financial District"},
-            "suburb": {"longName": "Old Toronto"},
-            "city": {"longName": "Toronto"},
-            "admin2": {"longName": "Toronto Division"},
-            "admin1": {"longName": "Ontario", "shortName": "ON"},
-            "postalCode": "M5X 1A9",
-            "country": {"name": "Canada", "isoAlpha2Code": "CA", "isoAlpha3Code": "CAN",
-                        "isoNumericCode": "124"},
-        },
-        "addressLines": ["Unit 5", "100 King Street West", "Toronto, ON M5X 1A9", "Canada"],
-        "explanation": {"addressMatch": {"type": "ADDRESS", "description": description}},
-        "customFields": restated(json!({
-            "PB_KEY": address_vendor_id("osm:node:10"),
-            "MATCH_TYPE": "ADDRESS",
-            "SIMPLE_MATCH_CODE": codes[0],
-            "EXTENDED_MATCH_CODE": codes[1],
-        })),
-    })
+    let mut result = address_result(score, stated);
+    let fields = result.as_object_mut().expect("a result object");
+    fields.remove("location");
+    let custom = fields["customFields"]
+        .as_object_mut()
+        .expect("custom fields");
+    custom.remove("GEOHASH");
+    custom.insert("SIMPLE_MATCH_CODE".into(), json!(codes[0]));
+    custom.insert("EXTENDED_MATCH_CODE".into(), json!(codes[1]));
+    result
 }
 
 #[tokio::test]

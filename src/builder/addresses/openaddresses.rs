@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::{
     builder::addresses::{AddressFile, AddressSource, Coverage, Picked},
     error::{Error, IoPathExt, Result},
-    licences::{self, Stated, Terms},
+    licences::{self, OPENADDRESSES_PREFIX, Stated, Terms},
 };
 
 pub const TOKEN_VARIABLE: &str = "OA_TOKEN";
@@ -20,7 +20,6 @@ const RETRY_WAITS: [Duration; 3] = [
     Duration::from_secs(8),
     Duration::from_secs(30),
 ];
-pub const DATASET_PREFIX: &str = "openaddresses:";
 
 #[derive(Clone)]
 pub struct OpenAddresses {
@@ -85,11 +84,14 @@ impl OpenAddresses {
         Ok(select(listed, coverage))
     }
 
-    fn download(&self, source: &Source) -> Result<PathBuf> {
-        let path = self
-            .cache
+    fn cached(&self, source: &Source, extension: &str) -> PathBuf {
+        self.cache
             .join(source.source.replace('/', "_"))
-            .join(format!("{}.geojson.gz", source.job));
+            .join(format!("{}.{extension}", source.job))
+    }
+
+    fn download(&self, source: &Source) -> Result<PathBuf> {
+        let path = self.cached(source, "geojson.gz");
         if path.is_file() {
             return Ok(path);
         }
@@ -149,10 +151,7 @@ impl OpenAddresses {
     }
 
     fn job_licence(&self, source: &Source) -> Result<Option<Stated>> {
-        let path = self
-            .cache
-            .join(source.source.replace('/', "_"))
-            .join(format!("{}.job.json", source.job));
+        let path = self.cached(source, "job.json");
         if let Some(job) = cached_job(&path) {
             return Ok(job_licence(job.license));
         }
@@ -290,9 +289,9 @@ fn dataset_of(source: &Source, sources: &[(Source, String)]) -> String {
         .count()
         > 1;
     if shared {
-        format!("{DATASET_PREFIX}{}/{}", source.source, source.name)
+        format!("{OPENADDRESSES_PREFIX}{}/{}", source.source, source.name)
     } else {
-        format!("{DATASET_PREFIX}{}", source.source)
+        format!("{OPENADDRESSES_PREFIX}{}", source.source)
     }
 }
 

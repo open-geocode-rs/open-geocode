@@ -12,12 +12,11 @@ use std::{
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::geo::point_geometry;
 use crate::{
     error::{Error, IoPathExt, Result},
-    record::{
-        AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, SourceProvenance,
-        point_geometry,
-    },
+    record::{AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, SourceProvenance},
+    util::text::collapse_whitespace,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -477,11 +476,7 @@ fn address(
     dataset: &str,
     row_number: i64,
 ) -> std::result::Result<AddressRecord, &'static str> {
-    let text = |value: Option<String>| {
-        value
-            .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|value| !value.is_empty())
-    };
+    let text = |value: Option<String>| value.as_deref().and_then(collapse_whitespace);
     let properties = row.properties;
     let number = text(properties.number).ok_or("missing_number")?;
     let street = text(properties.street).ok_or("missing_street")?;

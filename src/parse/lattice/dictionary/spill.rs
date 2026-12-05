@@ -12,10 +12,10 @@ use super::{
 };
 use crate::{
     container::Writer,
+    country::CountryCode,
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, Sorted, Spill, Spool, SpoolFile},
     memory::Budget,
-    parse::lattice::CountryCode,
     util::codec::{get_str, get_u64, put_str, put_u64},
 };
 

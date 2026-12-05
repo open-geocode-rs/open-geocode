@@ -2,22 +2,26 @@ use std::{path::Path, sync::LazyLock};
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     http::{Request, StatusCode},
 };
 use serde_json::{Value, json};
-use tower::ServiceExt;
 
+use crate::geo::Entrance;
+use crate::geo::point_geometry;
+use crate::http::test_records::{address, house, place, poi};
 use crate::{
     compat::encode_parts,
-    context::{AdminContextTuple, RecordContext},
+    http::server::AppState,
+    http::test_reply,
     limits::Limits,
-    pack::Writer,
+    pack::fixture::PackFixture,
+    record::context::{AdminContextTuple, RecordContext},
     record::{
-        AddressComponents, AddressRecord, Contact, Entrance, Layer, LocationPrecision, ObjectType,
-        PlaceLayer, PlaceRecord, PoiDetails, PoiRecord, Record, SourceProvenance, point_geometry,
+        AddressComponents, AddressRecord, Contact, Layer, LocationPrecision, ObjectType,
+        PlaceLayer, PoiDetails, PoiRecord, Record, SourceProvenance,
     },
-    runtime::{AppState, build_router},
+    runtime::build_router,
     test_support::TempDir,
 };
 
@@ -64,22 +68,11 @@ fn us_fixture() -> Fixture {
 }
 
 fn write_pack(dir: &Path) {
-    let mut writer = Writer::create(dir).expect("writer");
+    let mut writer = PackFixture::create(dir).expect("writer");
     let mut place = |layer, name: &str, id| {
         writer
-            .write(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-79.0, 43.0),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
-                ),
+            .add(
+                &Record::Place(layer, place(id, name, "admin_level:8", [-79.0, 43.0])),
                 None,
             )
             .expect("place")
@@ -108,7 +101,7 @@ fn write_pack(dir: &Path) {
     writer.set_country_codes(
         [(
             tiers[0].1,
-            crate::parse::lattice::CountryCode::parse("CA").expect("code"),
+            crate::country::CountryCode::parse("CA").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -121,24 +114,19 @@ fn write_pack(dir: &Path) {
     );
     let context = Some(RecordContext {
         admin_context: AdminContextTuple::from_tiers(tiers),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..Default::default()
     });
     let address = AddressComponents {
-        block_number_len: None,
-        areas: vec!["Old Town".to_string(), "Market".to_string()],
-        number: "10".to_string(),
-        street: Some("King Street".to_string()),
-        place: None,
         unit: Some("4B".to_string()),
         locality: Some("City of Toronto".to_string()),
+        areas: vec!["Old Town".to_string(), "Market".to_string()],
         region: Some("ON".to_string()),
         postcode: Some("M5V 1A1".to_string()),
         country: Some("Canada".to_string()),
+        ..address("10", "King Street")
     };
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: vec![
@@ -163,11 +151,8 @@ fn write_pack(dir: &Path) {
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &PoiRecord {
-                alt_names: Vec::new(),
-                name: "Queen Bakery".to_string(),
-                category: "shop:bakery".to_string(),
                 address: Some(AddressComponents {
                     number: "12".to_string(),
                     unit: None,
@@ -177,12 +162,7 @@ fn write_pack(dir: &Path) {
                     country: None,
                     ..address
                 }),
-                geometry: point_geometry(-79.005, 43.0),
                 location_precision: LocationPrecision::Centroid,
-                source: SourceProvenance::osm(ObjectType::Way, 11),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
                 details: Some(Box::new(PoiDetails {
                     contact: Some(Contact {
                         fax: None,
@@ -191,7 +171,7 @@ fn write_pack(dir: &Path) {
                         email: Some("hello@queenbakery.example".to_string()),
                     }),
                     opening_hours: Some("Mo-Fr 07:00-18:00; Sa 08:00-14:00".to_string()),
-                    extent: Some(crate::record::Extent::from_sides([
+                    extent: Some(crate::geo::Extent::from_sides([
                         -790_051_000,
                         429_995_000,
                         -790_049_000,
@@ -203,8 +183,8 @@ fn write_pack(dir: &Path) {
                     }],
                     cuisine: vec!["coffee_shop".to_string(), "french".to_string()],
                 })),
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                source: SourceProvenance::osm(ObjectType::Way, 11),
+                ..poi(11, "Queen Bakery", "shop:bakery", [-79.005, 43.0])
             }
             .into(),
             context,
@@ -219,22 +199,15 @@ struct Reply {
 }
 
 async fn send(router: &Router, request: Request<Body>) -> Reply {
-    let response = router.clone().oneshot(request).await.expect("response");
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    let body = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| panic!("not JSON: {}", String::from_utf8_lossy(&bytes)));
-    Reply { status, body }
+    let reply = test_reply::send(router, request).await;
+    Reply {
+        status: reply.status,
+        body: reply.json(),
+    }
 }
 
 async fn get(router: &Router, uri: &str) -> Reply {
-    send(
-        router,
-        Request::get(uri).body(Body::empty()).expect("request"),
-    )
-    .await
+    send(router, test_reply::get(uri)).await
 }
 
 async fn get_with(router: &Router, uri: &str, headers: &[(&str, &str)]) -> Reply {
@@ -263,6 +236,12 @@ async fn post_with(router: &Router, uri: &str, headers: &[(&str, &str)], body: V
 
 fn google_error(code: u16, status: &str, message: &str) -> Value {
     json!({"error": {"code": code, "message": message, "status": status}})
+}
+
+#[track_caller]
+fn assert_google(reply: &Reply, code: u16, status: &str, message: &str) {
+    assert_eq!(reply.status.as_u16(), code, "{}", reply.body);
+    assert_eq!(reply.body, google_error(code, status, message));
 }
 
 const SEARCH_TEXT: &str = "/compat/google/v1/places:searchText";
@@ -479,14 +458,11 @@ async fn search_text_maps_page_size_and_restriction() {
         json!({"textQuery": "Queen Bakery", "maxResultCount": -1}),
     )
     .await;
-    assert_eq!(negative.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        negative.body,
-        google_error(
-            400,
-            "INVALID_ARGUMENT",
-            "pageSize must not be negative, got -1"
-        )
+    assert_google(
+        &negative,
+        400,
+        "INVALID_ARGUMENT",
+        "pageSize must not be negative, got -1",
     );
 
     let inside = json!({"rectangle": {
@@ -535,13 +511,11 @@ async fn search_text_maps_page_size_and_restriction() {
         }}}),
     )
     .await;
-    assert_eq!(
-        crossing.body,
-        google_error(
-            400,
-            "INVALID_ARGUMENT",
-            "locationRestriction.rectangle crosses the antimeridian, which this server cannot restrict to"
-        )
+    assert_google(
+        &crossing,
+        400,
+        "INVALID_ARGUMENT",
+        "locationRestriction.rectangle crosses the antimeridian, which this server cannot restrict to",
     );
     let both = post(
         router,
@@ -549,13 +523,11 @@ async fn search_text_maps_page_size_and_restriction() {
         json!({"textQuery": "Queen Bakery", "locationRestriction": inside, "locationBias": inside}),
     )
     .await;
-    assert_eq!(
-        both.body,
-        google_error(
-            400,
-            "INVALID_ARGUMENT",
-            "locationBias and locationRestriction cannot both be set"
-        )
+    assert_google(
+        &both,
+        400,
+        "INVALID_ARGUMENT",
+        "locationBias and locationRestriction cannot both be set",
     );
 }
 
@@ -565,11 +537,7 @@ async fn search_text_refuses_a_missing_query_and_a_bad_body() {
     let router = &fixture.router;
     for body in [json!({}), json!({"textQuery": "  "})] {
         let reply = post(router, SEARCH_TEXT, body).await;
-        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-        assert_eq!(
-            reply.body,
-            google_error(400, "INVALID_ARGUMENT", "textQuery is required")
-        );
+        assert_google(&reply, 400, "INVALID_ARGUMENT", "textQuery is required");
     }
     let reply = send(
         router,
@@ -578,18 +546,18 @@ async fn search_text_refuses_a_missing_query_and_a_bad_body() {
             .expect("request"),
     )
     .await;
-    assert_eq!(
-        reply.body,
-        google_error(
-            400,
-            "INVALID_ARGUMENT",
-            "Invalid JSON payload received. EOF while parsing an object at line 1 column 1"
-        )
+    assert_google(
+        &reply,
+        400,
+        "INVALID_ARGUMENT",
+        "Invalid JSON payload received. EOF while parsing an object at line 1 column 1",
     );
     let long = post(router, SEARCH_TEXT, json!({"textQuery": "a".repeat(257)})).await;
-    assert_eq!(
-        long.body,
-        google_error(400, "INVALID_ARGUMENT", "q must be at most 256 characters")
+    assert_google(
+        &long,
+        400,
+        "INVALID_ARGUMENT",
+        "q must be at most 256 characters",
     );
 }
 
@@ -695,24 +663,18 @@ async fn autocomplete_maps_region_codes_restriction_and_cursor() {
         found
     );
     let missing = post(router, AUTOCOMPLETE, json!({"input": ""})).await;
-    assert_eq!(missing.status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        missing.body,
-        google_error(400, "INVALID_ARGUMENT", "input is required")
-    );
+    assert_google(&missing, 400, "INVALID_ARGUMENT", "input is required");
     let bad_code = post(
         router,
         AUTOCOMPLETE,
         json!({"input": "Queen", "includedRegionCodes": ["Canada"]}),
     )
     .await;
-    assert_eq!(
-        bad_code.body,
-        google_error(
-            400,
-            "INVALID_ARGUMENT",
-            "country \"Canada\" is not an ISO 3166-1 alpha-2 code, such as CA or NZ"
-        )
+    assert_google(
+        &bad_code,
+        400,
+        "INVALID_ARGUMENT",
+        "country \"Canada\" is not an ISO 3166-1 alpha-2 code, such as CA or NZ",
     );
 }
 
@@ -846,22 +808,18 @@ async fn geocode_address_in_the_path_and_as_fields() {
         "/compat/google/v4/geocode/address/10%20King?address.locality=Toronto",
     )
     .await;
-    assert_eq!(
-        both.body,
-        google_error(
-            400,
-            "INVALID_ARGUMENT",
-            "Give the address as addressQuery or as address fields, not both"
-        )
+    assert_google(
+        &both,
+        400,
+        "INVALID_ARGUMENT",
+        "Give the address as addressQuery or as address fields, not both",
     );
     let neither = get(router, "/compat/google/v4/geocode/address").await;
-    assert_eq!(
-        neither.body,
-        google_error(
-            400,
-            "INVALID_ARGUMENT",
-            "addressQuery or address is required"
-        )
+    assert_google(
+        &neither,
+        400,
+        "INVALID_ARGUMENT",
+        "addressQuery or address is required",
     );
 }
 
@@ -1970,23 +1928,12 @@ async fn filters_og_holds_no_data_for_keep_no_place_and_the_rest_apply() {
 }
 
 fn write_us_pack(pack: &Path) {
-    let mut writer = Writer::create(pack).expect("writer");
+    let mut writer = PackFixture::create(pack).expect("writer");
     let (lon, lat) = (-122.0846, 37.4218);
     let mut place = |layer, name: &str, id| {
         writer
-            .write(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(lon, lat),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
-                ),
+            .add(
+                &Record::Place(layer, place(id, name, "admin_level:8", [lon, lat])),
                 None,
             )
             .expect("place")
@@ -2012,7 +1959,7 @@ fn write_us_pack(pack: &Path) {
     writer.set_country_codes(
         [(
             tiers[0].1,
-            crate::parse::lattice::CountryCode::parse("US").expect("code"),
+            crate::country::CountryCode::parse("US").expect("code"),
         )]
         .into_iter()
         .collect(),
@@ -2020,40 +1967,22 @@ fn write_us_pack(pack: &Path) {
     writer.set_subdivision_codes([(tiers[1].1, "US-CA".to_string())].into_iter().collect());
     let context = Some(RecordContext {
         admin_context: AdminContextTuple::from_tiers(tiers),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..Default::default()
     });
     let address = AddressComponents {
-        block_number_len: None,
-        areas: Vec::new(),
-        number: "1600".to_string(),
-        street: Some("Amphitheatre Parkway".to_string()),
-        place: None,
-        unit: None,
         locality: Some("Santa Clara County".to_string()),
         region: Some("CA".to_string()),
         postcode: Some("94043".to_string()),
-        country: None,
+        ..address("1600", "Amphitheatre Parkway")
     };
     writer
-        .write(
-            &AddressRecord {
-                building: None,
-                access: Vec::new(),
-                disputed: false,
-                street_postcodes: Vec::new(),
-                address: address.clone(),
-                geometry: point_geometry(lon, lat),
-                location_precision: LocationPrecision::Point,
-                source: SourceProvenance::osm(ObjectType::Node, 10),
-            }
-            .into(),
+        .add(
+            &house(10, [lon, lat], address.clone()).into(),
             context.clone(),
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: Vec::new(),
@@ -2069,7 +1998,7 @@ fn write_us_pack(pack: &Path) {
         )
         .expect("outline of the same house");
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: Vec::new(),
@@ -2088,21 +2017,12 @@ fn write_us_pack(pack: &Path) {
         )
         .expect("outline address");
     writer
-        .write(
+        .add(
             &PoiRecord {
-                alt_names: Vec::new(),
-                name: "Googleplex".to_string(),
-                category: "office:company".to_string(),
                 address: Some(address),
-                geometry: point_geometry(lon, lat),
                 location_precision: LocationPrecision::Centroid,
                 source: SourceProvenance::osm(ObjectType::Way, 11),
-                prominence: Default::default(),
-                wikidata: None,
-                brand: None,
-                details: None,
-                gers_aliases: Vec::new(),
-                aliases: Vec::new(),
+                ..poi(11, "Googleplex", "office:company", [lon, lat])
             }
             .into(),
             context,
@@ -2296,24 +2216,15 @@ async fn a_house_mapped_as_an_outline_is_a_rooftop() {
     assert_eq!(result["granularity"], "ROOFTOP", "{result}");
 }
 
-fn write_landmarks(writer: &mut Writer) {
+fn write_landmarks(writer: &mut PackFixture) {
     let mut poi = |name: &str, category: &str, lon: f64, id, prominence| {
         writer
-            .write(
+            .add(
                 &PoiRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    category: category.to_string(),
-                    address: None,
-                    geometry: point_geometry(lon, 43.0),
                     location_precision: LocationPrecision::Centroid,
-                    source: SourceProvenance::osm(ObjectType::Way, id),
                     prominence,
-                    wikidata: None,
-                    brand: None,
-                    details: None,
-                    gers_aliases: Vec::new(),
-                    aliases: Vec::new(),
+                    source: SourceProvenance::osm(ObjectType::Way, id),
+                    ..poi(id, name, category, [lon, 43.0])
                 }
                 .into(),
                 None,
@@ -2349,7 +2260,7 @@ fn write_landmarks(writer: &mut Writer) {
     );
     writer.set_extents(vec![(
         mall,
-        crate::record::Extent::from_sides([-790_030_000, 429_990_000, -789_990_000, 430_010_000]),
+        crate::geo::Extent::from_sides([-790_030_000, 429_990_000, -789_990_000, 430_010_000]),
     )]);
 }
 

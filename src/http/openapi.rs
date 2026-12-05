@@ -14,9 +14,9 @@ use crate::{
         ReverseProperties, Source, Version,
     },
     http::batch,
+    http::server::AppState,
     limits::Limits,
     record::{AccessPoint, Brand, Contact, Layer, RoadClass},
-    runtime::AppState,
 };
 
 pub(crate) const PROBLEM_JSON: &str = "application/problem+json";
@@ -41,13 +41,13 @@ const REQUEST_ID_HEADER: &str = "X-Request-Id";
          description = "Local server on the default address."),
     ),
     paths(
-        crate::runtime::places,
-        crate::runtime::places_batch,
-        crate::runtime::autocomplete,
-        crate::runtime::geocode,
-        crate::runtime::geocode_batch,
-        crate::runtime::reverse,
-        crate::runtime::reverse_batch,
+        crate::http::server::places,
+        crate::http::server::places_batch,
+        crate::http::server::autocomplete,
+        crate::http::server::geocode,
+        crate::http::server::geocode_batch,
+        crate::http::server::reverse,
+        crate::http::server::reverse_batch,
         crate::http::jobs::create,
         crate::http::jobs::status,
         crate::http::jobs::results,
@@ -367,11 +367,24 @@ fn transform(value: &mut Value, limits: &Limits) {
     bound_batch_bodies(value, limits);
 }
 
+fn path_items(value: &mut Value) -> impl Iterator<Item = &mut Value> {
+    value
+        .get_mut("paths")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flat_map(Map::values_mut)
+}
+
+fn problem_content() -> Value {
+    serde_json::json!({
+        PROBLEM_JSON: {
+            "schema": { "$ref": "#/components/schemas/Problem" },
+        },
+    })
+}
+
 fn bound_batch_bodies(value: &mut Value, limits: &Limits) {
-    let Some(paths) = value.get_mut("paths").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for operations in paths.values_mut() {
+    for operations in path_items(value) {
         let Some(schema) = operations
             .pointer_mut("/post/requestBody/content/application~1json/schema")
             .and_then(Value::as_object_mut)
@@ -383,10 +396,7 @@ fn bound_batch_bodies(value: &mut Value, limits: &Limits) {
 }
 
 fn add_lookup_refusals(value: &mut Value) {
-    let Some(paths) = value.get_mut("paths").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for operations in paths.values_mut() {
+    for operations in path_items(value) {
         let Some(get) = operations.get_mut("get") else {
             continue;
         };
@@ -406,21 +416,14 @@ fn add_lookup_refusals(value: &mut Value) {
                     "`Retry-After` header's seconds), or the lookup ran past the server's ",
                     "lookup timeout (`timeout`)."
                 ),
-                "content": {
-                    PROBLEM_JSON: {
-                        "schema": { "$ref": "#/components/schemas/Problem" },
-                    },
-                },
+                "content": problem_content(),
             })
         });
     }
 }
 
 fn add_boundary_responses(value: &mut Value) {
-    let Some(paths) = value.get_mut("paths").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for operations in paths.values_mut() {
+    for operations in path_items(value) {
         let Some(operations) = operations.as_object_mut() else {
             continue;
         };
@@ -471,11 +474,7 @@ fn method_not_allowed_response(operations: &Map<String, Value>) -> Value {
         "headers": {
             "Allow": allow_header(&allow),
         },
-        "content": {
-            PROBLEM_JSON: {
-                "schema": { "$ref": "#/components/schemas/Problem" },
-            },
-        },
+        "content": problem_content(),
     })
 }
 
@@ -522,10 +521,7 @@ fn is_null_schema(value: &Value) -> bool {
 }
 
 fn add_response_headers(value: &mut Value) {
-    let Some(paths) = value.get_mut("paths").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for operations in paths.values_mut() {
+    for operations in path_items(value) {
         let Some(operations) = operations.as_object_mut() else {
             continue;
         };

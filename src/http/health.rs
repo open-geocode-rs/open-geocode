@@ -1,6 +1,6 @@
 use axum::{extract::State, http::StatusCode};
 
-use crate::runtime::AppState;
+use crate::http::server::AppState;
 
 /// Check liveness
 ///

@@ -11,12 +11,15 @@ use rayon::prelude::*;
 use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
-    extsort::{ExternalSorter, Scratch, ScratchFile, Spill},
+    extsort::{ExternalSorter, Scratch, ScratchFile, Spill, flushed},
     memory::Budget,
-    pack::{self, RecordId},
+    pack::{self, RowIndex},
     record::ObjectType,
     records,
-    util::codec::{get_u64, put_u64},
+    util::{
+        bits::width,
+        codec::{get_u64, put_u64},
+    },
 };
 
 pub const SECTION: &str = "places/ids";
@@ -35,7 +38,63 @@ fn key(object_type: ObjectType, object_id: i64) -> Option<[u8; 8]> {
     Some(((kind << 62) | number).to_le_bytes())
 }
 
-pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordId<'a> {
+    text: std::borrow::Cow<'a, str>,
+    object_type: ObjectType,
+    object_id: i64,
+    gers: Option<uuid::Uuid>,
+}
+
+impl RecordId<'_> {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn key(&self) -> (ObjectType, i64) {
+        (self.object_type, self.object_id)
+    }
+
+    pub(crate) fn into_owned(self) -> RecordId<'static> {
+        RecordId {
+            text: self.text.into_owned().into(),
+            object_type: self.object_type,
+            object_id: self.object_id,
+            gers: self.gers,
+        }
+    }
+
+    pub(crate) fn canonical(self) -> RecordId<'static> {
+        let text = if self.gers.is_some() {
+            self.text.to_ascii_lowercase()
+        } else {
+            crate::record::labels::osm_record_id(self.object_type, self.object_id)
+        };
+        RecordId {
+            text: text.into(),
+            object_type: self.object_type,
+            object_id: self.object_id,
+            gers: self.gers,
+        }
+    }
+}
+
+impl std::borrow::Borrow<str> for RecordId<'_> {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PackRow(RowIndex);
+
+impl PackRow {
+    pub fn index(self) -> RowIndex {
+        self.0
+    }
+}
+
+pub fn parse(id: &str) -> Result<Option<RecordId<'_>>> {
     let malformed =
         || Error::BadOptions(format!("{id:?} is no record id, such as osm:node:123").into());
     let mut parts = id.trim().splitn(3, ':');
@@ -44,11 +103,15 @@ pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
         return Err(malformed());
     };
     if dataset == "overture" && kind == "places" {
-        return uuid::Uuid::parse_str(number)
-            .map(|id| Some((ObjectType::Row, crate::record::gers_object_id(&id))))
-            .map_err(|_| malformed());
+        let gers = uuid::Uuid::parse_str(number).map_err(|_| malformed())?;
+        return Ok(Some(RecordId {
+            text: id.into(),
+            object_type: ObjectType::Row,
+            object_id: crate::record::gers_object_id(&gers),
+            gers: Some(gers),
+        }));
     }
-    if dataset != crate::record::OSM_DATASET {
+    if dataset != crate::licences::OSM_DATASET {
         return Ok(None);
     }
     let object_type = match kind {
@@ -57,12 +120,17 @@ pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
         "relation" => ObjectType::Relation,
         _ => return Err(malformed()),
     };
-    let number = number
+    let object_id = number
         .parse::<i64>()
         .ok()
         .filter(|number| *number > 0)
         .ok_or_else(malformed)?;
-    Ok(Some((object_type, number)))
+    Ok(Some(RecordId {
+        text: id.into(),
+        object_type,
+        object_id,
+        gers: None,
+    }))
 }
 
 pub fn add_to(
@@ -139,7 +207,7 @@ fn build(
             ids.push(catalogued)?;
         }
     }
-    let width = (u64::BITS - blocks.leading_zeros()).div_ceil(8).max(1) as usize;
+    let width = width(blocks).div_ceil(8).max(1) as usize;
     let mut keys = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.keys")?);
     let mut firsts = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.firsts")?);
     let mut more = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.more")?);
@@ -177,9 +245,9 @@ fn build(
     if let Some(first) = held {
         flush(first, &mut others)?;
     }
-    let keys = finished(keys)?;
-    let firsts = finished(firsts)?;
-    let more = finished(more)?;
+    let keys = flushed(keys)?;
+    let firsts = flushed(firsts)?;
+    let more = flushed(more)?;
     let mut values = ScratchFile::create(scratch, LABEL, "places-ids.values")?;
     io::copy(&mut io::repeat(0).take(places * width as u64), &mut values)?;
     let function = {
@@ -208,17 +276,11 @@ fn build(
     section.write_all(&more_count.to_le_bytes())?;
     io::copy(&mut File::open(more.path())?, &mut section)?;
     function.write(&mut section)?;
-    finished(section)
+    flushed(section)
 }
 
 fn perfect_hash(keys: &[[u8; 8]]) -> GOFunction {
     GOFunction::from_slice_with_conf(keys, GOBuildConf::with_ct(Default::default(), 0))
-}
-
-fn finished(writer: BufWriter<ScratchFile>) -> Result<ScratchFile> {
-    writer
-        .into_inner()
-        .map_err(|error| Error::Io(error.into_error()))
 }
 
 fn mapped(file: &ScratchFile) -> Result<Option<Mmap>> {
@@ -261,10 +323,9 @@ impl std::fmt::Debug for Catalogue {
 
 impl Catalogue {
     pub fn open(container: &Container) -> Result<Option<Arc<Self>>> {
-        if !container.sections().contains_key(SECTION) {
+        let Some(bytes) = container.optional_section(SECTION, VERSION)? else {
             return Ok(None);
-        }
-        let bytes = container.section(SECTION, VERSION)?;
+        };
         let truncated = || Error::Decode("the id catalogue is truncated");
         let width = usize::from(*bytes.first().ok_or_else(truncated)?);
         let count = crate::util::codec::read_u64_le(&bytes, 1).ok_or_else(truncated)?;
@@ -293,20 +354,15 @@ impl Catalogue {
         })))
     }
 
-    pub fn find_id(&self, records: &records::Reader, source_id: &str) -> Result<Vec<RecordId>> {
-        let Some((object_type, object_id)) = parse(source_id)? else {
-            return Ok(Vec::new());
-        };
+    pub fn find_id(&self, records: &records::Reader, id: &RecordId<'_>) -> Result<Vec<PackRow>> {
+        let (object_type, object_id) = id.key();
         let found = self.find(records, object_type, object_id)?;
-        if object_type != ObjectType::Row {
-            return Ok(found);
-        }
-        let Some(requested) = gers_uuid(source_id.trim()) else {
-            return Ok(Vec::new());
+        let Some(requested) = id.gers else {
+            return Ok(found.into_iter().map(PackRow).collect());
         };
         let mut exact = Vec::new();
-        for id in found {
-            if let crate::record::Record::Poi(poi) = records.record(id)?
+        for row in found {
+            if let crate::record::Record::Poi(poi) = records.record(row)?
                 && (poi
                     .source
                     .gers()
@@ -314,7 +370,7 @@ impl Catalogue {
                     == Some(requested)
                     || poi.gers_aliases.contains(&requested))
             {
-                exact.push(id);
+                exact.push(PackRow(row));
             }
         }
         exact.sort_unstable();
@@ -327,7 +383,7 @@ impl Catalogue {
         records: &records::Reader,
         object_type: ObjectType,
         object_id: i64,
-    ) -> Result<Vec<RecordId>> {
+    ) -> Result<Vec<RowIndex>> {
         let Some(key) = key(object_type, object_id) else {
             return Ok(Vec::new());
         };
@@ -388,19 +444,18 @@ impl Catalogue {
     }
 }
 
-fn gers_uuid(id: &str) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(id.strip_prefix(crate::licences::OVERTURE_PREFIX)?).ok()
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::sync::LazyLock;
 
+    use crate::geo::point_geometry;
     use crate::{
-        pack::{Reader, Writer},
+        pack::Reader,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, PlaceLayer, PlaceRecord,
-            PoiRecord, Record, RoadClass, SourceProvenance, StreetRecord, point_geometry,
+            PoiRecord, Record, RoadClass, SourceProvenance, StreetRecord,
         },
         test_support::TempDir,
         util::geo::line_geometry,
@@ -411,11 +466,14 @@ mod tests {
     #[test]
     fn an_id_is_parsed_only_as_a_record_id() {
         assert_eq!(
-            parse("osm:node:7").expect("id"),
+            parse("osm:node:7").expect("id").as_ref().map(RecordId::key),
             Some((ObjectType::Node, 7))
         );
         assert_eq!(
-            parse(" osm:relation:9 ").expect("id"),
+            parse(" osm:relation:9 ")
+                .expect("id")
+                .as_ref()
+                .map(RecordId::key),
             Some((ObjectType::Relation, 9))
         );
         assert_eq!(
@@ -440,13 +498,13 @@ mod tests {
 
     static IDS_PACK: LazyLock<TempDir> = LazyLock::new(|| {
         let dir = TempDir::new("ids");
-        let mut writer = Writer::create(&dir).expect("writer");
+        let mut writer = PackFixture::create(&dir).expect("writer");
         for record in two_blocks_records()
             .into_iter()
             .chain(every_place_records())
             .chain(street_records())
         {
-            writer.write(&record, None).expect("write");
+            writer.add(&record, None).expect("write");
         }
         writer.finish().expect("finish");
         dir
@@ -644,7 +702,7 @@ mod tests {
                 assert!(found.is_empty(), "an address is not catalogued");
                 continue;
             }
-            let id = crate::labels::osm_record_id(object_type, object_id);
+            let id = crate::record::labels::osm_record_id(object_type, object_id);
             assert_eq!(found, vec![by_source[&id]], "{id}");
             assert_eq!(pack.record_summary(found[0]).expect("summary").layer, layer);
         }

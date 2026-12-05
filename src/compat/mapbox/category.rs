@@ -1,19 +1,18 @@
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::StatusCode,
 };
 use serde::Serialize;
 
-use super::{Api, Params, error, searchbox};
+use super::{Api, Params, not_found, searchbox};
 use crate::{
     categories,
     compat::{Args, VendorError, native},
-    runtime::AppState,
+    http::server::AppState,
+    util::geo::METRES_PER_DEGREE,
 };
 
 const MAX_LIMIT: usize = 25;
-const METRES_PER_DEGREE: f64 = 111_320.0;
 
 struct Category {
     id: &'static str,
@@ -247,7 +246,7 @@ pub(super) async fn search(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Result<Json<searchbox::Collection>, VendorError> {
     let params = Params::from_query(Api::SearchBox, query)?;
-    let categories = og_categories(&id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Not Found"))?;
+    let categories = og_categories(&id).ok_or_else(not_found)?;
     if let Some(limit) = params.get("limit") {
         let within = limit
             .parse::<usize>()

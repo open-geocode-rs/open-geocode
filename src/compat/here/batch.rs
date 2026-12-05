@@ -22,13 +22,13 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    compat::{VendorError, retry_after},
+    compat::VendorError,
+    http::server::AppState,
     http::{
         bounds::{MAX_BATCH_ID_CHARS, UPLOAD_STALL_SECONDS},
         jobs::{self, Endpoint, Status},
         problem::{ErrorCode, Problem},
     },
-    runtime::AppState,
 };
 
 use super::{
@@ -45,7 +45,6 @@ const CARRIED_PREFIX_ROOM: usize = 28;
 const REC_ID_ROOM_IN_ITEM_ID: usize = MAX_BATCH_ID_CHARS - CARRIED_PREFIX_ROOM;
 const MAX_LINE_CHARS: usize = 4096;
 const MAX_LINE_BYTES: u64 = MAX_LINE_CHARS as u64 * 4;
-const CHUNK_BYTES: usize = 64 << 10;
 const UPLOAD_DEADLINE: Duration = Duration::from_secs(15 * 60);
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -270,14 +269,12 @@ impl BatchError {
             "action": self.action,
             "correlationId": request_id,
         });
-        let mut error = VendorError::new(self.status, body);
-        if let Some(problem) = self.problem {
-            if let Some((name, value)) = retry_after(&problem) {
-                error = error.with_header(name, value);
-            }
-            error = error.caused_by(problem);
+        let error = VendorError::new(self.status, body);
+        match self.problem {
+            Some(problem) => error.caused_by(problem),
+            None => error,
         }
-        error.into_response()
+        .into_response()
     }
 }
 
@@ -316,15 +313,7 @@ fn unix_now() -> u64 {
 }
 
 pub(super) fn date_time(seconds: u64) -> String {
-    let days = seconds / 86_400;
-    let rest = seconds % 86_400;
-    let (year, month, day) = super::super::civil_date_from_unix_days(days as i64);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest / 60 % 60,
-        rest % 60
-    )
+    format!("{}Z", crate::compat::utc_date_time(seconds))
 }
 
 pub(super) fn store_dir(state: &AppState) -> PathBuf {
@@ -336,14 +325,12 @@ fn file(state: &AppState, id: &str, extension: &str) -> PathBuf {
 }
 
 fn job_uuid(id: &str) -> Option<uuid::Uuid> {
-    let uuid = uuid::Uuid::parse_str(id.strip_prefix("JOB-")?).ok()?;
-    (format!("JOB-{uuid}") == id).then_some(uuid)
+    super::prefixed_uuid(id, "JOB-")
 }
 
 fn load(state: &AppState, id: &str) -> Option<Meta> {
     job_uuid(id)?;
-    let bytes = fs::read(file(state, id, "json")).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    crate::compat::read_record(&file(state, id, "json"))
 }
 
 fn save(state: &AppState, meta: &Meta) -> io::Result<()> {
@@ -363,10 +350,7 @@ fn save_capped(state: &AppState, meta: &Meta, remaining: u64) -> Result<(), Batc
 }
 
 fn write_meta(state: &AppState, meta: &Meta, json: &[u8]) -> io::Result<()> {
-    let path = file(state, &meta.id, "json");
-    let partial = path.with_extension("json.partial");
-    fs::write(&partial, json)?;
-    fs::rename(partial, path)
+    super::write_whole(&file(state, &meta.id, "json"), json)
 }
 
 fn remove_files(state: &AppState, id: &str, record_too: bool) {
@@ -470,7 +454,7 @@ fn view(state: &AppState, meta: Meta) -> Option<View> {
         return None;
     }
     let last = runs.last();
-    let status = here_status(&meta, last.map(|run| run.status));
+    let status = here_status(&meta, last.map(|run| run.lifecycle.status()));
     let mut records = Records {
         valid: meta.items + meta.rejected,
         invalid: meta.invalid,
@@ -485,9 +469,7 @@ fn view(state: &AppState, meta: Meta) -> Option<View> {
         records.failed += run.summary.failed;
     }
     records.pending = records.valid.saturating_sub(records.processed);
-    let mut ended = last
-        .filter(|run| run.status != Status::Running)
-        .and_then(|run| run.completed_at);
+    let mut ended = last.and_then(|run| run.lifecycle.stopped_at());
     if let Some(frozen) = meta.frozen {
         records = frozen.records;
         ended = frozen.ended;
@@ -1620,11 +1602,9 @@ async fn launch(
             .map_err(internal)?
     };
     let items = File::open(file(state, &meta.id, "items")).map_err(internal)?;
-    let (lines_tx, mut lines_rx) = mpsc::channel::<io::Result<Bytes>>(16);
+    let (lines_tx, lines_rx) = mpsc::channel::<io::Result<Bytes>>(16);
     task::spawn_blocking(move || feed(items, &answered, &lines_tx));
-    let body = Body::from_stream(futures_util::stream::poll_fn(move |context| {
-        lines_rx.poll_recv(context)
-    }));
+    let body = crate::compat::channel_body(lines_rx);
     let job = jobs::submit(
         state,
         uuid,
@@ -1683,7 +1663,7 @@ async fn announce_end(state: &AppState, id: &str, run: &str) {
 
 fn feed(items: File, answered: &[u64], lines: &mpsc::Sender<io::Result<Bytes>>) {
     let mut items = BufReader::new(items);
-    let mut chunk = Vec::with_capacity(CHUNK_BYTES);
+    let mut chunk = Vec::with_capacity(crate::http::jobs::STREAM_CHUNK_BYTES);
     let mut line = Vec::new();
     let mut ordinal = 0usize;
     loop {
@@ -1704,7 +1684,7 @@ fn feed(items: File, answered: &[u64], lines: &mpsc::Sender<io::Result<Bytes>>) 
             continue;
         }
         chunk.extend_from_slice(&line);
-        if chunk.len() >= CHUNK_BYTES
+        if chunk.len() >= crate::http::jobs::STREAM_CHUNK_BYTES
             && lines
                 .blocking_send(Ok(Bytes::from(std::mem::take(&mut chunk))))
                 .is_err()
@@ -1876,8 +1856,11 @@ fn answered(state: &AppState, meta: &Meta) -> io::Result<Vec<u64>> {
     Ok(answered)
 }
 
-fn links_for(state: &AppState, headers: &HeaderMap, uri: &axum::http::Uri) -> Links {
-    Links::of(state, headers, uri)
+fn job_answer(answer: Result<View, BatchError>, links: &Links, request_id: &str) -> Response {
+    match answer {
+        Ok(view) => axum::Json(job_response(&view, links)).into_response(),
+        Err(error) => error.into_response(request_id),
+    }
 }
 
 pub(super) async fn details(
@@ -1889,7 +1872,7 @@ pub(super) async fn details(
 ) -> Response {
     match read_view(&state, &id).await {
         Ok(view) => {
-            axum::Json(job_details(&view, &links_for(&state, &headers, &uri))).into_response()
+            axum::Json(job_details(&view, &Links::of(&state, &headers, &uri))).into_response()
         }
         Err(error) => error.into_response(&request_id),
     }
@@ -1918,12 +1901,11 @@ pub(super) async fn start(
         view.status = "queued";
         Ok::<_, BatchError>(view)
     };
-    match answer.await {
-        Ok(view) => {
-            axum::Json(job_response(&view, &links_for(&state, &headers, &uri))).into_response()
-        }
-        Err(error) => error.into_response(&request_id),
-    }
+    job_answer(
+        answer.await,
+        &Links::of(&state, &headers, &uri),
+        &request_id,
+    )
 }
 
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1950,12 +1932,11 @@ pub(super) async fn stop(
         }
         view(&state, meta).ok_or_else(BatchError::job_not_found)
     };
-    match answer.await {
-        Ok(view) => {
-            axum::Json(job_response(&view, &links_for(&state, &headers, &uri))).into_response()
-        }
-        Err(error) => error.into_response(&request_id),
-    }
+    job_answer(
+        answer.await,
+        &Links::of(&state, &headers, &uri),
+        &request_id,
+    )
 }
 
 fn delete_job(state: &AppState, view: View) -> io::Result<View> {
@@ -1993,12 +1974,11 @@ pub(super) async fn delete(
         }
         delete_job(&state, current).map_err(internal)
     };
-    match answer.await {
-        Ok(view) => {
-            axum::Json(job_response(&view, &links_for(&state, &headers, &uri))).into_response()
-        }
-        Err(error) => error.into_response(&request_id),
-    }
+    job_answer(
+        answer.await,
+        &Links::of(&state, &headers, &uri),
+        &request_id,
+    )
 }
 
 pub(super) const FILTERS: [&str; 8] = [
@@ -2050,7 +2030,7 @@ pub(super) async fn list(
         let status = status_filter(params.get("status"))?;
         let tag = params.get("tag");
         let _guard = LOCK.lock().await;
-        let links = links_for(&state, &headers, &uri);
+        let links = Links::of(&state, &headers, &uri);
         let items = all(&state)
             .iter()
             .filter(|view| selected(view, status, tag))
@@ -2446,11 +2426,11 @@ fn download(
     name: &str,
     write: fn(&AppState, &Meta, &mut ChunkWriter) -> io::Result<()>,
 ) -> Response {
-    let (chunks_tx, mut chunks_rx) = mpsc::channel::<io::Result<Bytes>>(16);
+    let (chunks_tx, chunks_rx) = mpsc::channel::<io::Result<Bytes>>(16);
     let state = state.clone();
     task::spawn_blocking(move || {
         let mut out = ChunkWriter {
-            chunk: Vec::with_capacity(CHUNK_BYTES),
+            chunk: Vec::with_capacity(crate::http::jobs::STREAM_CHUNK_BYTES),
             chunks: chunks_tx,
         };
         let written = write(&state, &meta, &mut out).and_then(|()| out.flush());
@@ -2458,9 +2438,7 @@ fn download(
             let _ = out.chunks.blocking_send(Err(error));
         }
     });
-    let body = Body::from_stream(futures_util::stream::poll_fn(move |context| {
-        chunks_rx.poll_recv(context)
-    }));
+    let body = crate::compat::channel_body(chunks_rx);
     let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
         .unwrap_or_else(|_| HeaderValue::from_static("attachment"));
     (
@@ -2482,7 +2460,7 @@ struct ChunkWriter {
 impl Write for ChunkWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.chunk.extend_from_slice(bytes);
-        if self.chunk.len() >= CHUNK_BYTES {
+        if self.chunk.len() >= crate::http::jobs::STREAM_CHUNK_BYTES {
             self.flush()?;
         }
         Ok(bytes.len())

@@ -1,7 +1,7 @@
 use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
-    pack::RecordId,
+    pack::RowIndex,
 };
 
 pub(crate) const SECTION: &str = "tiger/address_ranges";
@@ -14,7 +14,7 @@ const ZIP_MASK: u32 = (1 << 17) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Range {
-    pub street: RecordId,
+    pub street: RowIndex,
     pub from: u32,
     pub to: u32,
     pub start: f32,
@@ -100,7 +100,7 @@ impl Range {
         bytes.extend(self.line.to_le_bytes());
     }
 
-    fn read(street: RecordId, bytes: &[u8]) -> Self {
+    fn read(street: RowIndex, bytes: &[u8]) -> Self {
         let int = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("u32"));
         let fraction = |at| (int(at) & 0xff_ffff) as f32 / FRACTION_SCALE;
         let code = int(14);
@@ -168,14 +168,11 @@ impl Ranges {
     }
 
     pub(crate) fn open(container: &Container) -> Result<Self> {
-        if !container.sections().contains_key(SECTION) {
+        let Some(bytes) = container.optional_section(SECTION, VERSION)? else {
             return Ok(Self::default());
-        }
-        let bytes = container.section(SECTION, VERSION)?;
+        };
         let malformed = || Error::Decode("TIGER address ranges are truncated");
-        let end = crate::util::codec::read_u64_le(&bytes, 0)
-            .and_then(|end| usize::try_from(end).ok())
-            .filter(|&end| end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(INDEX_WIDTH))
+        let end = index_end(&bytes, INDEX_WIDTH)
             .filter(|&end| (bytes.len() - end).is_multiple_of(RANGE_WIDTH))
             .ok_or_else(malformed)?;
         Ok(Self {
@@ -184,7 +181,7 @@ impl Ranges {
         })
     }
 
-    pub(crate) fn for_street(&self, street: RecordId) -> impl Iterator<Item = Range> + '_ {
+    pub(crate) fn for_street(&self, street: RowIndex) -> impl Iterator<Item = Range> + '_ {
         self.street_bytes(street)
             .as_chunks::<RANGE_WIDTH>()
             .0
@@ -192,7 +189,7 @@ impl Ranges {
             .map(move |bytes| Range::read(street, bytes))
     }
 
-    fn street_bytes(&self, street: RecordId) -> &[u8] {
+    fn street_bytes(&self, street: RowIndex) -> &[u8] {
         let index = self.index.as_deref().unwrap_or_default();
         let rows = self.rows.as_deref().unwrap_or_default();
         let at = |row| &index[row * INDEX_WIDTH..][..INDEX_WIDTH];
@@ -250,6 +247,19 @@ mod tests {
         assert_eq!(decoded.fraction(153), None);
         assert!((decoded.fraction(125).unwrap() - 0.538).abs() < 0.000001);
     }
+
+    #[test]
+    fn a_block_code_is_found_for_its_record_in_any_index_row_and_for_no_other() {
+        let entries = (0..200)
+            .map(|at| (10 + 3 * at, 1_000 + at))
+            .collect::<Vec<_>>();
+        let blocks = Blocks::from_bytes(&Bytes::new(encode_blocks(entries.clone()))).unwrap();
+        for (record_id, code) in entries {
+            assert_eq!(blocks.value(record_id), Some(code as i64), "{record_id}");
+            assert_eq!(blocks.value(record_id + 1), None, "{}", record_id + 1);
+        }
+        assert_eq!(blocks.value(9), None);
+    }
 }
 
 pub(crate) const BLOCKS_SECTION: &str = "tiger/blocks2020";
@@ -261,7 +271,7 @@ pub(crate) const ZCTA_SECTION: &str = "tiger/zcta";
 const BLOCK_STRIDE: usize = 64;
 const BLOCK_INDEX_WIDTH: usize = 16;
 
-pub(crate) fn encode_unambiguous(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
+pub(crate) fn encode_unambiguous(mut entries: Vec<(RowIndex, u64)>) -> Vec<u8> {
     entries.sort_unstable();
     entries.dedup();
     let agreed = entries
@@ -277,7 +287,7 @@ pub(crate) fn encode_unambiguous(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
     encode_blocks(agreed)
 }
 
-pub(crate) fn encode_blocks(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
+pub(crate) fn encode_blocks(mut entries: Vec<(RowIndex, u64)>) -> Vec<u8> {
     if entries.is_empty() {
         return Vec::new();
     }
@@ -304,6 +314,12 @@ pub(crate) fn encode_blocks(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
     bytes
 }
 
+fn index_end(bytes: &[u8], row_width: usize) -> Option<usize> {
+    crate::util::codec::read_u64_le(bytes, 0)
+        .and_then(|end| usize::try_from(end).ok())
+        .filter(|&end| end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(row_width))
+}
+
 #[derive(Default)]
 pub(crate) struct Blocks {
     index: Option<Bytes>,
@@ -312,15 +328,13 @@ pub(crate) struct Blocks {
 
 impl Blocks {
     pub(crate) fn open(container: &Container, section: &str) -> Result<Self> {
-        if !container.sections().contains_key(section) {
-            return Ok(Self::default());
-        }
-        let bytes = container.section(section, VERSION)?;
-        let end = crate::util::codec::read_u64_le(&bytes, 0)
-            .and_then(|end| usize::try_from(end).ok())
-            .filter(|&end| {
-                end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(BLOCK_INDEX_WIDTH)
-            })
+        container
+            .optional_section(section, VERSION)?
+            .map_or_else(|| Ok(Self::default()), |bytes| Self::from_bytes(&bytes))
+    }
+
+    fn from_bytes(bytes: &Bytes) -> Result<Self> {
+        let end = index_end(bytes, BLOCK_INDEX_WIDTH)
             .ok_or(Error::Decode("TIGER block codes are truncated"))?;
         Ok(Self {
             index: Some(bytes.slice(8..end)),
@@ -328,29 +342,23 @@ impl Blocks {
         })
     }
 
-    pub(crate) fn code(&self, record_id: RecordId) -> Option<String> {
+    pub(crate) fn code(&self, record_id: RowIndex) -> Option<String> {
         self.value(record_id).map(|code| format!("{code:015}"))
     }
 
-    pub(crate) fn postcode(&self, record_id: RecordId) -> Option<String> {
+    pub(crate) fn postcode(&self, record_id: RowIndex) -> Option<String> {
         self.value(record_id).map(|code| format!("{code:05}"))
     }
 
-    pub(crate) fn value(&self, record_id: RecordId) -> Option<i64> {
+    pub(crate) fn value(&self, record_id: RowIndex) -> Option<i64> {
         use crate::util::codec::{get_i64, get_u64, read_u64_le};
         let index = self.index.as_deref()?;
         let body = self.body.as_deref()?;
-        let mut low = 0;
-        let mut high = index.len() / BLOCK_INDEX_WIDTH;
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if read_u64_le(index, mid * BLOCK_INDEX_WIDTH)? <= record_id {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        let row = low.checked_sub(1)? * BLOCK_INDEX_WIDTH;
+        let rows = index.as_chunks::<BLOCK_INDEX_WIDTH>().0;
+        let following = rows.partition_point(|row| {
+            read_u64_le(row, 0).expect("an index row starts with its record id") <= record_id
+        });
+        let row = following.checked_sub(1)? * BLOCK_INDEX_WIDTH;
         let mut id = read_u64_le(index, row)?;
         let start = usize::try_from(read_u64_le(index, row + 8)?).ok()?;
         let end = read_u64_le(index, row + BLOCK_INDEX_WIDTH + 8)

@@ -25,10 +25,10 @@ use unicode_script::{Script, UnicodeScript};
 use super::{CountryCode, dictionary_key, is_numeral, is_unspaced, mask_numerals};
 use crate::{
     container::{Bytes, Container, Writer},
-    context::AdminContextTuple,
     extsort::Scratch,
     memory::Budget,
-    pack::{RecordContext, RecordId},
+    record::RowIndex,
+    record::context::{AdminContextTuple, RecordContext},
     record::{AddressComponents, PlaceLayer, Record},
 };
 
@@ -70,7 +70,7 @@ const ADMIN_TYPES: &str = include_str!("data/admin_types.txt");
 const LIBPOSTAL_ADMIN_AFFIXES: &str = include_str!("data/admin_affixes.txt");
 const MIN_NUMBERED_NAMES: usize = 5;
 
-pub(super) mod level {
+pub(crate) mod level {
     pub(crate) const COUNTRY: u8 = 1;
     pub(crate) const REGION: u8 = 1 << 1;
     pub(crate) const DISTRICT: u8 = 1 << 2;
@@ -183,7 +183,7 @@ impl Field {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     pub count: u64,
     pub country: Option<CountryCode>,
@@ -191,6 +191,13 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub(crate) fn counted(count: u64) -> Self {
+        Self {
+            count,
+            ..Self::default()
+        }
+    }
+
     fn encode(self) -> u64 {
         self.count.min(COUNT_MASK)
             | self
@@ -240,45 +247,44 @@ impl fmt::Debug for Dictionaries {
 
 impl Dictionaries {
     pub fn open(container: &Container) -> Result<Self> {
+        let section = |name: &str, version| -> Result<Option<Bytes>> {
+            container
+                .sections()
+                .contains_key(name)
+                .then(|| container.section(name, version))
+                .transpose()
+        };
+        let packed_map = |bytes| {
+            Map::new(bytes).map_err(|_| Error::Decode("invalid dictionary map in the Pack"))
+        };
         let maps = Field::ALL
             .into_iter()
-            .map(|field| {
-                if !container.sections().contains_key(field.section()) {
-                    return Ok(empty_map());
-                }
-                let bytes = container.section(field.section(), DICTIONARY_VERSION)?;
-                Ok(Map::new(bytes)?)
-            })
+            .map(
+                |field| match section(field.section(), DICTIONARY_VERSION)? {
+                    Some(bytes) => Ok(Map::new(bytes)?),
+                    None => Ok(empty_map()),
+                },
+            )
             .collect::<Result<Vec<_>>>()?;
-        let section = |name: &str| -> Result<Option<Bytes>> {
-            if container.sections().contains_key(name) {
-                Ok(Some(container.section(name, DICTIONARY_VERSION)?))
-            } else {
-                Ok(None)
-            }
-        };
         let mut dictionaries = Self::from_maps(maps);
-        let nesting = if container.sections().contains_key(NESTING_SECTION) {
-            Some(container.section(NESTING_SECTION, NESTING_VERSION)?)
-        } else {
-            None
-        };
-        if let (Some(areas), Some(area_ids), Some(nesting)) =
-            (section(AREAS_SECTION)?, section(AREA_IDS_SECTION)?, nesting)
-        {
-            dictionaries.areas =
-                Map::new(areas).map_err(|_| Error::Decode("invalid dictionary map in the Pack"))?;
+        let nesting = section(NESTING_SECTION, NESTING_VERSION)?;
+        if let (Some(areas), Some(area_ids), Some(nesting)) = (
+            section(AREAS_SECTION, DICTIONARY_VERSION)?,
+            section(AREA_IDS_SECTION, DICTIONARY_VERSION)?,
+            nesting,
+        ) {
+            dictionaries.areas = packed_map(areas)?;
             dictionaries.area_ids = area_ids;
             dictionaries.nesting = Nesting::new(nesting)?;
         }
-        if let Some(region_groups) = section(REGION_GROUPS_SECTION)? {
+        if let Some(region_groups) = section(REGION_GROUPS_SECTION, DICTIONARY_VERSION)? {
             dictionaries.region_groups = region_groups;
         }
-        if let (Some(regions), Some(region_ids)) =
-            (section(REGIONS_SECTION)?, section(REGION_IDS_SECTION)?)
-        {
-            dictionaries.regions = Map::new(regions)
-                .map_err(|_| Error::Decode("invalid dictionary map in the Pack"))?;
+        if let (Some(regions), Some(region_ids)) = (
+            section(REGIONS_SECTION, DICTIONARY_VERSION)?,
+            section(REGION_IDS_SECTION, DICTIONARY_VERSION)?,
+        ) {
+            dictionaries.regions = packed_map(regions)?;
             dictionaries.region_ids = region_ids;
         }
         Ok(dictionaries)
@@ -315,11 +321,11 @@ impl Dictionaries {
         }
         Self {
             maps,
-            areas: empty_values(),
+            areas: empty_map(),
             area_ids: Bytes::empty(),
             nesting: Nesting::empty(),
             region_groups: Bytes::empty(),
-            regions: empty_values(),
+            regions: empty_map(),
             region_ids: Bytes::empty(),
             countries,
         }
@@ -555,11 +561,6 @@ fn listed(map: &Map<Bytes>, ids: &Bytes, key: &str) -> Vec<u32> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn empty_values() -> Map<Bytes> {
-    let bytes = MapBuilder::memory().into_inner().expect("empty FST");
-    Map::new(Bytes::new(bytes)).expect("valid empty FST")
 }
 
 fn area_sections(lists: BTreeMap<String, Vec<u32>>) -> (Vec<u8>, Vec<u8>) {
@@ -852,18 +853,18 @@ struct Alias {
 pub struct Builder {
     names: HashMap<(Field, String), NameStats>,
     streamed: spill::Streamed,
-    areas: HashMap<RecordId, Area>,
+    areas: HashMap<RowIndex, Area>,
     area_pairs: Vec<u64>,
     place_names: Vec<(String, u32, u8)>,
-    country_codes: HashMap<RecordId, CountryCode>,
-    region_groups: HashMap<RecordId, Vec<RecordId>>,
+    country_codes: HashMap<RowIndex, CountryCode>,
+    region_groups: HashMap<RowIndex, Vec<RowIndex>>,
     stated_regions: HashMap<String, StatedRegion>,
 }
 
 #[derive(Debug, Default)]
 struct StatedRegion {
     records: u64,
-    regions: HashMap<RecordId, u64>,
+    regions: HashMap<RowIndex, u64>,
 }
 
 impl Builder {
@@ -880,15 +881,15 @@ impl Builder {
         }
     }
 
-    pub fn set_country_codes(&mut self, codes: HashMap<RecordId, CountryCode>) {
+    pub fn set_country_codes(&mut self, codes: HashMap<RowIndex, CountryCode>) {
         self.country_codes = codes;
     }
 
-    pub fn set_region_groups(&mut self, groups: HashMap<RecordId, Vec<RecordId>>) {
+    pub fn set_region_groups(&mut self, groups: HashMap<RowIndex, Vec<RowIndex>>) {
         self.region_groups = groups;
     }
 
-    pub fn add_place(&mut self, place: RecordId, context: &RecordContext, names: &RecordNames) {
+    pub fn add_place(&mut self, place: RowIndex, context: &RecordContext, names: &RecordNames) {
         let Ok(place) = u32::try_from(place) else {
             return;
         };
@@ -980,7 +981,7 @@ impl Builder {
     pub fn finish(
         self,
         pack: &mut Writer,
-        area_names: &HashMap<RecordId, Vec<String>>,
+        area_names: &HashMap<RowIndex, Vec<String>>,
         contexts: &[AdminContextTuple],
     ) -> Result<()> {
         let Self {
@@ -1104,16 +1105,7 @@ impl Builder {
         let mut words = VOCABULARY
             .pre_override_list_word_counts
             .iter()
-            .map(|(word, count)| {
-                (
-                    word.clone(),
-                    Entry {
-                        count: *count,
-                        country: None,
-                        levels: 0,
-                    },
-                )
-            })
+            .map(|(word, count)| (word.clone(), Entry::counted(*count)))
             .collect::<BTreeMap<_, _>>();
         for (field, entries) in Field::ALL.into_iter().zip(&fields) {
             if field == Field::Poi {
@@ -1121,14 +1113,7 @@ impl Builder {
             }
             for name in entries.keys() {
                 for word in name.split_whitespace() {
-                    words
-                        .entry(word.to_string())
-                        .or_insert(Entry {
-                            count: 0,
-                            country: None,
-                            levels: 0,
-                        })
-                        .count += 1;
+                    words.entry(word.to_string()).or_default().count += 1;
                 }
             }
         }
@@ -1213,8 +1198,8 @@ impl Builder {
 }
 
 fn region_lists(
-    areas: &HashMap<RecordId, Area>,
-    area_names: &HashMap<RecordId, Vec<String>>,
+    areas: &HashMap<RowIndex, Area>,
+    area_names: &HashMap<RowIndex, Vec<String>>,
     stated_regions: HashMap<String, StatedRegion>,
 ) -> BTreeMap<String, Vec<u32>> {
     let mut lists = BTreeMap::<String, Vec<u32>>::new();
@@ -1309,7 +1294,7 @@ pub fn designates_unit(key: &str) -> bool {
     VOCABULARY.units.contains_key(key)
 }
 
-pub(super) fn is_admin_type(key: &str) -> bool {
+pub(crate) fn is_admin_type(key: &str) -> bool {
     admin_types().contains_key(key)
 }
 
@@ -1395,14 +1380,7 @@ fn street_types(ends: HashMap<String, u64>, names: u64) -> BTreeMap<String, Entr
     let mut types = VOCABULARY.street_types.clone();
     for (word, count) in ends {
         if count >= threshold && !word.chars().any(char::is_numeric) {
-            types
-                .entry(word)
-                .or_insert(Entry {
-                    count: 0,
-                    country: None,
-                    levels: 0,
-                })
-                .count += count;
+            types.entry(word).or_default().count += count;
         }
     }
     types
@@ -1532,16 +1510,7 @@ pub(super) fn vocabulary(list: &str) -> BTreeMap<String, Entry> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .flat_map(|line| line.split('|'))
         .filter_map(dictionary_key)
-        .map(|word| {
-            (
-                word,
-                Entry {
-                    count: 1,
-                    country: None,
-                    levels: 0,
-                },
-            )
-        })
+        .map(|word| (word, Entry::counted(1)))
         .collect()
 }
 
@@ -1809,11 +1778,7 @@ mod tests {
         let types = street_types(ends, 1000);
         assert_eq!(
             types.get("zorblax"),
-            Some(&Entry {
-                count: MIN_STREET_TYPE_NAMES,
-                country: None,
-                levels: 0,
-            })
+            Some(&Entry::counted(MIN_STREET_TYPE_NAMES))
         );
         assert!(!types.contains_key("quorlane"));
     }
@@ -1826,7 +1791,7 @@ mod tests {
                 name: "横浜市".into(),
                 alt_names: vec!["よこはま し".into(), "Yokohama-shi".into()],
                 place_type: "admin_level:7".into(),
-                geometry: crate::record::point_geometry(139.6, 35.4),
+                geometry: crate::geo::point_geometry(139.6, 35.4),
                 source: crate::record::SourceProvenance::osm(
                     crate::record::ObjectType::Relation,
                     1,
@@ -1852,7 +1817,7 @@ mod tests {
             alt_names: vec!["カフェ ウノ".into()],
             category: "amenity:cafe".into(),
             address: None,
-            geometry: crate::record::point_geometry(0.0, 0.0),
+            geometry: crate::geo::point_geometry(0.0, 0.0),
             location_precision: crate::record::LocationPrecision::Point,
             source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
             prominence: Default::default(),
@@ -1891,12 +1856,12 @@ mod tests {
                     postcode: None,
                     country: None,
                 },
-                geometry: crate::record::point_geometry(0.0, 0.0),
+                geometry: crate::geo::point_geometry(0.0, 0.0),
                 location_precision: crate::record::LocationPrecision::Point,
                 source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
             })
         };
-        let context = |tiers: &[(PlaceLayer, RecordId)]| RecordContext {
+        let context = |tiers: &[(PlaceLayer, RowIndex)]| RecordContext {
             admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
             flags: 0,
             ..Default::default()
@@ -2049,7 +2014,7 @@ mod tests {
                 postcode: Some("M5V 1M9".into()),
                 country: Some("CA".into()),
             },
-            geometry: crate::record::point_geometry(-79.4, 43.6),
+            geometry: crate::geo::point_geometry(-79.4, 43.6),
             location_precision: crate::record::LocationPrecision::Point,
             source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
         }));

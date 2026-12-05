@@ -29,7 +29,7 @@ pub enum Error {
     #[error("not an open-geocode Pack file")]
     NotAPack,
 
-    #[error("{}", format_mismatch("container", *found, crate::pack::container::CONTAINER_VERSION))]
+    #[error("{}", format_mismatch("container", *found, CONTAINER_VERSION))]
     UnsupportedVersion { found: u32 },
 
     #[error("{}", format_mismatch(part, *found, *expected))]
@@ -130,14 +130,19 @@ pub enum Error {
     Json(#[from] serde_json::Error),
 }
 
-impl From<crate::builder::progress::BuildCancelled> for Error {
-    fn from(_: crate::builder::progress::BuildCancelled) -> Self {
-        Self::Cancelled
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildCancelled;
+
+impl std::fmt::Display for BuildCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("build cancelled")
     }
 }
 
-impl From<crate::batch::Cancelled> for Error {
-    fn from(_: crate::batch::Cancelled) -> Self {
+impl std::error::Error for BuildCancelled {}
+
+impl From<BuildCancelled> for Error {
+    fn from(_: BuildCancelled) -> Self {
         Self::Cancelled
     }
 }
@@ -149,6 +154,8 @@ impl From<std::num::TryFromIntError> for Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+pub(crate) const CONTAINER_VERSION: u32 = 2;
 
 const INSTALL_URL: &str = "https://opengeocode.com/docs/installation/";
 const DOWNLOAD_URL: &str = "https://opengeocode.com/docs/guides/download-packs/";

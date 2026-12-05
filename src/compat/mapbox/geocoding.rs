@@ -7,7 +7,6 @@ use axum::{
     Json,
     body::Bytes,
     extract::{Query, State, rejection::BytesRejection, rejection::QueryRejection},
-    http::StatusCode,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -15,7 +14,7 @@ use tokio::task;
 
 use super::{
     Api, Context, Coordinates, Found, Geometry, LayerFields, Params, Translated, Types,
-    address_line, admitted, attribution, error,
+    address_line, admitted, attribution, error, not_found,
 };
 use crate::{
     api::{
@@ -24,12 +23,12 @@ use crate::{
     },
     batch::map_in_order,
     compat::{Args, decode_id, encode_area_id, encode_id, native},
+    http::server::{self, AppState, GeocodeRequest, Named, PlacesRequest},
     http::{
         batch::{self as og_batch, Prepared, RawItem},
         problem::Problem,
     },
     iso,
-    runtime::{self, AppState, GeocodeRequest, Named, PlacesRequest},
     stop::CancelOnDrop,
 };
 
@@ -341,21 +340,29 @@ impl Feature {
 }
 
 impl Collection {
-    fn forward(
-        collection: &ForwardCollection,
+    fn of<'a>(
+        found: impl Iterator<Item = Found<'a>>,
+        credits: &[crate::api::Attribution],
         types: Option<&Types>,
         naming: Naming,
     ) -> crate::Result<Self> {
         Ok(Self {
             kind: "FeatureCollection",
-            features: collection
-                .features
-                .iter()
-                .filter(|feature| admitted(types, &feature.properties.common))
-                .map(|feature| Feature::of(Found::forward(feature), naming))
+            features: found
+                .filter(|found| admitted(types, found.common))
+                .map(|found| Feature::of(found, naming))
                 .collect::<crate::Result<_>>()?,
-            attribution: attribution(&collection.geocoding.attribution),
+            attribution: attribution(credits),
         })
+    }
+
+    fn forward(
+        collection: &ForwardCollection,
+        types: Option<&Types>,
+        naming: Naming,
+    ) -> crate::Result<Self> {
+        let found = collection.features.iter().map(Found::forward);
+        Self::of(found, &collection.geocoding.attribution, types, naming)
     }
 
     fn reverse(
@@ -363,16 +370,8 @@ impl Collection {
         types: Option<&Types>,
         naming: Naming,
     ) -> crate::Result<Self> {
-        Ok(Self {
-            kind: "FeatureCollection",
-            features: collection
-                .features
-                .iter()
-                .filter(|feature| admitted(types, &feature.properties.common))
-                .map(|feature| Feature::of(Found::reverse(feature), naming))
-                .collect::<crate::Result<_>>()?,
-            attribution: attribution(&collection.geocoding.attribution),
-        })
+        let found = collection.features.iter().map(Found::reverse);
+        Self::of(found, &collection.geocoding.attribution, types, naming)
     }
 }
 
@@ -504,7 +503,7 @@ fn numbered_with_context(args: &Args) -> bool {
             !context.trim().is_empty()
                 && address
                     .split_whitespace()
-                    .any(crate::text_index::is_numeric_token)
+                    .any(crate::util::street_words::is_numeric_token)
         })
     })
 }
@@ -591,21 +590,6 @@ mod whole_tests {
 const MAX_FORWARD_LIMIT: usize = 10;
 const MAX_REVERSE_LIMIT: usize = 5;
 
-fn limit(params: &Params, max: usize) -> Result<Option<usize>, crate::compat::VendorError> {
-    params
-        .get("limit")
-        .map(|value| {
-            value
-                .parse::<usize>()
-                .ok()
-                .filter(|limit| (1..=max).contains(limit))
-                .ok_or_else(|| {
-                    Api::Geocoding.invalid(format!("limit must be a number between 1 and {max}"))
-                })
-        })
-        .transpose()
-}
-
 const STRUCTURED: [&str; 9] = [
     "address_line1",
     "address_number",
@@ -622,7 +606,7 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
     let types = params.types(Api::Geocoding)?;
     let languages = languages(params)?;
     let lang = (!languages.is_empty()).then(|| languages.join(","));
-    let wanted = limit(params, MAX_FORWARD_LIMIT)?;
+    let wanted = params.limit(Api::Geocoding, MAX_FORWARD_LIMIT)?;
     let (focus, bbox) = (params.focus(Api::Geocoding)?, params.bbox(Api::Geocoding)?);
     let limited = |q: &str, limit: usize| {
         Args::new()
@@ -656,7 +640,7 @@ fn forward_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
         });
     }
     if !STRUCTURED.iter().any(|name| params.get(name).is_some()) {
-        return Err(error(StatusCode::NOT_FOUND, "Not Found"));
+        return Err(not_found());
     }
     let country = params.get("country");
     let code = country.and_then(country_code);
@@ -723,7 +707,7 @@ fn country_code(value: &str) -> Option<String> {
 
 fn reverse_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
     let types = params.types(Api::Geocoding)?;
-    let limit = limit(params, MAX_REVERSE_LIMIT)?;
+    let limit = params.limit(Api::Geocoding, MAX_REVERSE_LIMIT)?;
     let single = types.as_ref().is_some_and(|types| types.0.len() == 1);
     if limit.is_some_and(|limit| limit > 1) && !single {
         return Err(Api::Geocoding.invalid(
@@ -733,20 +717,7 @@ fn reverse_plan(params: &Params) -> Result<Plan, crate::compat::VendorError> {
     let languages = languages(params)?;
     let layer = types.as_ref().and_then(Types::reverse_layer);
     let (lon, lat) = params.point(Api::Geocoding)?;
-    let args = Args::new()
-        .set("lon", lon)
-        .set("lat", lat)
-        .maybe("layer", layer)
-        .maybe(
-            "limit",
-            limit
-                .filter(|_| layer.is_some())
-                .map(|limit| limit.to_string()),
-        )
-        .set(
-            "radius",
-            crate::compat::radius(crate::compat::NEAREST_HOUSE_RADIUS_M),
-        )
+    let args = super::reverse_args(lon, lat, layer, limit)
         .maybe("lang", (!languages.is_empty()).then(|| languages.join(",")));
     Ok(Plan {
         lookup: Lookup::Reverse {
@@ -770,13 +741,13 @@ enum Checked {
     Geocode(Named<GeocodeRequest>),
     Typed(Box<BatchCompletion>),
     Labelled(Named<GeocodeRequest>, crate::compat::OgRef),
-    Reverse(Named<runtime::ReverseRequest>, Vec<String>),
+    Reverse(Named<server::ReverseRequest>, Vec<String>),
 }
 
 #[derive(Clone)]
 struct BatchCompletion {
     geocode: Named<GeocodeRequest>,
-    autocomplete: runtime::AutocompleteRequest,
+    autocomplete: server::AutocompleteRequest,
     numbered_with_context: bool,
     limit: usize,
 }
@@ -900,7 +871,7 @@ fn check(
     }
     let checked = match lookup {
         Lookup::Geocode(args) => {
-            prepared(og_batch::prepare(state, runtime::GEOCODE, &[], item(args)))
+            prepared(og_batch::prepare(state, server::GEOCODE, &[], item(args)))
                 .map(Checked::Geocode)
         }
         Lookup::Typed {
@@ -912,7 +883,7 @@ fn check(
                 let numbered_with_context = numbered_with_context(&geocode);
                 let geocode = prepared(og_batch::prepare(
                     state,
-                    runtime::GEOCODE,
+                    server::GEOCODE,
                     &[],
                     item(geocode),
                 ))?;
@@ -924,7 +895,7 @@ fn check(
                 );
                 let autocomplete = prepared(og_batch::prepare(
                     state,
-                    runtime::AUTOCOMPLETE,
+                    server::AUTOCOMPLETE,
                     &[],
                     item(complete),
                 ))?;
@@ -944,24 +915,24 @@ fn check(
                         .set("q", label.clone())
                         .set("limit", native::LABEL_CANDIDATES.to_string())
                         .maybe("lang", lang);
-                    return prepared(og_batch::prepare(state, runtime::GEOCODE, &[], item(args)))
+                    return prepared(og_batch::prepare(state, server::GEOCODE, &[], item(args)))
                         .map(|request| Checked::Labelled(request, named))
                         .map_err(|problem| Api::Geocoding.failed(problem));
                 }
                 crate::compat::OgRef::Catalogued { id, .. } => id.as_str().to_string(),
             };
             let ids = Args::new().set("ids", id).maybe("lang", lang);
-            match prepared(og_batch::prepare(state, runtime::PLACES, &[], item(ids))) {
+            match prepared(og_batch::prepare(state, server::PLACES, &[], item(ids))) {
                 Ok(request) => Ok(Checked::Places(request, named)),
                 Err(problem) if problem.status() == 400 => {
-                    prepared(og_batch::prepare(state, runtime::GEOCODE, &[], item(text)))
+                    prepared(og_batch::prepare(state, server::GEOCODE, &[], item(text)))
                         .map(Checked::Geocode)
                 }
                 Err(problem) => Err(problem),
             }
         }
         Lookup::Reverse { args, countries } => {
-            prepared(og_batch::prepare(state, runtime::REVERSE, &[], item(args)))
+            prepared(og_batch::prepare(state, server::REVERSE, &[], item(args)))
                 .map(|options| Checked::Reverse(options, countries))
         }
     };
@@ -979,12 +950,12 @@ fn item(args: Args) -> RawItem {
 
 fn place(query: &Checked) -> Place {
     match query {
-        Checked::Places(request, _) => Place::Places((runtime::PLACES.place)(request)),
+        Checked::Places(request, _) => Place::Places((server::PLACES.place)(request)),
         Checked::Geocode(request) | Checked::Labelled(request, _) => {
-            Place::Geocode((runtime::GEOCODE.place)(request))
+            Place::Geocode((server::GEOCODE.place)(request))
         }
-        Checked::Typed(query) => Place::Geocode((runtime::GEOCODE.place)(&query.geocode)),
-        Checked::Reverse(options, _) => Place::Reverse((runtime::REVERSE.place)(options)),
+        Checked::Typed(query) => Place::Geocode((server::GEOCODE.place)(&query.geocode)),
+        Checked::Reverse(options, _) => Place::Reverse((server::REVERSE.place)(options)),
     }
 }
 
@@ -992,7 +963,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
     match query {
         Checked::Places(request, named) => outcome(og_batch::look_up(
             state,
-            runtime::PLACES,
+            server::PLACES,
             None,
             request.clone(),
             cancel,
@@ -1003,7 +974,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         }),
         Checked::Geocode(request) => outcome(og_batch::look_up(
             state,
-            runtime::GEOCODE,
+            server::GEOCODE,
             None,
             request.clone(),
             cancel,
@@ -1012,7 +983,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         Checked::Typed(query) => {
             let found = outcome(og_batch::look_up(
                 state,
-                runtime::GEOCODE,
+                server::GEOCODE,
                 None,
                 query.geocode.clone(),
                 cancel,
@@ -1022,7 +993,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
             }
             let mut completed = outcome(og_batch::look_up(
                 state,
-                runtime::AUTOCOMPLETE,
+                server::AUTOCOMPLETE,
                 None,
                 query.autocomplete.clone(),
                 cancel,
@@ -1032,7 +1003,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         }
         Checked::Labelled(request, named) => outcome(og_batch::look_up(
             state,
-            runtime::GEOCODE,
+            server::GEOCODE,
             None,
             request.clone(),
             cancel,
@@ -1043,7 +1014,7 @@ fn look_up(state: &AppState, query: &Checked, cancel: &Arc<AtomicBool>) -> Resul
         }),
         Checked::Reverse(options, countries) => outcome(og_batch::look_up(
             state,
-            runtime::REVERSE,
+            server::REVERSE,
             None,
             options.clone(),
             cancel,

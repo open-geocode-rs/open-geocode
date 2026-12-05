@@ -14,14 +14,15 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::geo::point_geometry;
 use crate::{
     builder::osm::containment,
+    country::CountryCode,
     error::{Error, Result},
     licences,
-    parse::lattice::CountryCode,
     record::{
         AddressComponents, Brand, Contact, LocationPrecision, PoiDetails, PoiRecord,
-        SourceProvenance, point_geometry,
+        SourceProvenance,
     },
     util::{fold::search_key, geo::haversine_m},
 };
@@ -1033,12 +1034,14 @@ fn category(value: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use serde_json::{Value, json};
 
     use crate::{
         builder::osm::overture_matches,
         pack::{
-            Reader, Writer,
+            Reader,
             ids::{self, Catalogue},
         },
         record::{ObjectType, Record},
@@ -1538,7 +1541,7 @@ mod tests {
             json!({"freeform": "987 Unique End Lane", "country": "US", "locality": "Seattle"});
         let place = decode(feature, &mut Report::default()).unwrap();
         let record = Record::Poi(place.record.clone());
-        let mut sampler = crate::parse::lattice::train::Sampler::default();
+        let mut sampler = crate::builder::training::Sampler::default();
         let before = sampler.to_bytes();
         sampler.offer(0, None, &record);
         assert_eq!(sampler.to_bytes(), before);
@@ -1550,8 +1553,8 @@ mod tests {
         let id = format!("overture:places:{GERS}");
         let temp = TempDir::new("overture-poi");
         let root = temp.join("pack");
-        let mut writer = Writer::create(&root).unwrap();
-        writer.write(&record, None).unwrap();
+        let mut writer = PackFixture::create(&root).unwrap();
+        writer.add(&record, None).unwrap();
         writer.finish().unwrap();
         let pack = Reader::open(&root).unwrap();
         pack.verify().unwrap();
@@ -1572,7 +1575,7 @@ mod tests {
         assert_eq!(summary.category.as_deref(), Some("amenity:cafe"));
         assert_eq!(pack.records().record(0).unwrap(), Record::Poi(place.record));
         assert_eq!(
-            ids::parse(&id).unwrap(),
+            ids::parse(&id).unwrap().as_ref().map(ids::RecordId::key),
             Some((ObjectType::Row, summary.source.object_id.unwrap()))
         );
         assert_eq!(
@@ -1594,11 +1597,27 @@ mod tests {
             .unwrap();
         assert_eq!(hits[0].record.id, id);
         let catalogue = Catalogue::open(pack.container()).unwrap().unwrap();
-        assert_eq!(catalogue.find_id(pack.records(), &id).unwrap(), [0]);
+        assert_eq!(
+            catalogue
+                .find_id(pack.records(), &ids::parse(&id).unwrap().unwrap())
+                .unwrap()
+                .into_iter()
+                .map(ids::PackRow::index)
+                .collect::<Vec<_>>(),
+            [0]
+        );
         let compact = format!(
             "overture:places:{}",
             GERS.replace('-', "").to_ascii_uppercase()
         );
-        assert_eq!(catalogue.find_id(pack.records(), &compact).unwrap(), [0]);
+        assert_eq!(
+            catalogue
+                .find_id(pack.records(), &ids::parse(&compact).unwrap().unwrap())
+                .unwrap()
+                .into_iter()
+                .map(ids::PackRow::index)
+                .collect::<Vec<_>>(),
+            [0]
+        );
     }
 }

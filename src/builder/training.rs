@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     path::Path,
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -12,24 +12,28 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use super::{
-    CountryCode, FIELD_BREAKS, LatticeTagger, NUMERALS, Suppression, Tokens,
-    abbreviations::abbreviations,
-    decode::{self, END, LABELS, Lattice, START, STATES},
+use crate::country::CountryCode;
+use crate::parse::lattice::{
+    LatticeTagger, Suppression, Tokens,
     dictionary::{Dictionaries, Field, admin_aliases, is_admin_type, level},
-    dictionary_key, is_numeral, is_unspaced,
+    dictionary_key, glued_parts, is_numeral, is_unspaced,
+    training::{Model, TrainingLattice, has_field_break, in_numerals, street_forms},
     weights::Weights,
 };
+use crate::util::random::SplitMix64;
 use crate::{
     address_template::{self, Piece},
     extsort::{ExternalSorter, IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
     memory::{Budget, Reservation, Spillable},
-    pack::{Reader, RecordId},
+    pack::{Reader, RowIndex},
     parse::types::Label,
     record::{AddressComponents, Layer, PlaceLayer, Record},
     resources::Resources,
     util::{
-        codec::{Delta, get_delta, get_string, get_u8, get_u64, put_delta, put_str, put_u64},
+        codec::{
+            Delta, get_bytes, get_delta, get_string, get_u8, get_u64, put_bytes, put_delta,
+            put_str, put_u64,
+        },
         fold::search_key,
     },
 };
@@ -109,27 +113,27 @@ pub struct Accuracy {
 
 #[derive(Debug)]
 pub struct Sampler {
-    reservoirs: BTreeMap<(Option<RecordId>, Draw), Reservoir>,
-    random: Random,
+    reservoirs: BTreeMap<(Option<RowIndex>, Draw), Reservoir>,
+    random: SplitMix64,
 }
 
 #[derive(Debug, Default)]
 struct Reservoir {
     seen: u64,
-    ids: Vec<RecordId>,
+    ids: Vec<RowIndex>,
 }
 
 impl Default for Sampler {
     fn default() -> Self {
         Self {
             reservoirs: BTreeMap::new(),
-            random: Random::new(SEED),
+            random: SplitMix64(SEED),
         }
     }
 }
 
 impl Sampler {
-    pub fn offer(&mut self, id: RecordId, country: Option<RecordId>, record: &Record) {
+    pub fn offer(&mut self, id: RowIndex, country: Option<RowIndex>, record: &Record) {
         if matches!(record, Record::Poi(poi) if poi.source.gers().is_some()) {
             return;
         }
@@ -139,7 +143,7 @@ impl Sampler {
         }
     }
 
-    fn add(&mut self, country: Option<RecordId>, draw: Draw, id: RecordId) {
+    fn add(&mut self, country: Option<RowIndex>, draw: Draw, id: RowIndex) {
         let Some(quota) = quota(draw) else {
             return;
         };
@@ -149,7 +153,7 @@ impl Sampler {
         if reservoir.ids.len() < capacity {
             reservoir.ids.push(id);
         } else {
-            let at = self.random.below(reservoir.seen) as usize;
+            let at = self.random.below(reservoir.seen as usize);
             if at < capacity {
                 reservoir.ids[at] = id;
             }
@@ -177,7 +181,7 @@ impl Sampler {
 
     pub fn from_bytes(mut input: &[u8]) -> Result<Self> {
         let input = &mut input;
-        let random = Random(get_u64(input)?);
+        let random = SplitMix64(get_u64(input)?);
         let mut reservoirs = BTreeMap::new();
         for _ in 0..get_u64(input)? {
             let country = get_u64(input)?.checked_sub(1);
@@ -203,14 +207,14 @@ impl Sampler {
         self.reservoirs
             .values()
             .map(|reservoir| {
-                std::mem::size_of::<((Option<RecordId>, Draw), Reservoir)>()
-                    + reservoir.ids.capacity() * std::mem::size_of::<RecordId>()
+                std::mem::size_of::<((Option<RowIndex>, Draw), Reservoir)>()
+                    + reservoir.ids.capacity() * std::mem::size_of::<RowIndex>()
             })
             .sum()
     }
 
-    fn candidates(self, random: &mut Random) -> BTreeMap<Option<RecordId>, Vec<Candidate>> {
-        let mut countries = BTreeMap::<Option<RecordId>, Vec<Candidate>>::new();
+    fn candidates(self, random: &mut SplitMix64) -> BTreeMap<Option<RowIndex>, Vec<Candidate>> {
+        let mut countries = BTreeMap::<Option<RowIndex>, Vec<Candidate>>::new();
         for ((country, draw), reservoir) in self.reservoirs {
             let mut ids = reservoir.ids;
             random.shuffle(&mut ids);
@@ -234,7 +238,7 @@ impl Sampler {
 
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
-    id: RecordId,
+    id: RowIndex,
     draw: Draw,
     rank: usize,
 }
@@ -280,7 +284,7 @@ pub(crate) fn train_with(
     report.pack_prefaulted =
         dictionaries.prefault_sections("parse/", Resources::probe().available_memory_bytes) > 0;
     let tagger = LatticeTagger::new(Dictionaries::open(dictionaries)?, Weights::zero());
-    let mut random = Random::new(SEED);
+    let mut random = SplitMix64(SEED);
 
     let mut shuffled =
         ExternalSorter::<Shuffled>::new(scratch, "parse-rows", memory, sort_budget_bytes);
@@ -411,7 +415,7 @@ pub(crate) fn train_with(
             let built = batch
                 .into_par_iter()
                 .map(|row| Learned {
-                    lattice: tagger.lattice(&row.tokens, &row.suppression),
+                    lattice: TrainingLattice::for_training(&tagger, &row.tokens, &row.suppression),
                     gold: row.gold,
                     free: row.free,
                     country: row.country,
@@ -444,7 +448,7 @@ pub(crate) fn train_with(
         .par_iter()
         .enumerate()
         .map(|(shard, cache)| -> Result<_> {
-            let mut order = Random::new(SEED ^ shard as u64);
+            let mut order = SplitMix64(SEED ^ shard as u64);
             let mut model = Model::from_weights(Weights::zero());
             let at = Instant::now();
             for (seen, index) in shuffled_order(cache.len(), &mut order)
@@ -471,7 +475,7 @@ pub(crate) fn train_with(
     Ok((Some(weights), report))
 }
 
-fn shuffled_order(len: usize, random: &mut Random) -> Vec<u32> {
+fn shuffled_order(len: usize, random: &mut SplitMix64) -> Vec<u32> {
     let mut order = Vec::with_capacity(len);
     let mut window = Vec::with_capacity(SHUFFLE_WINDOW.min(len));
     for index in 0..len as u32 {
@@ -479,7 +483,7 @@ fn shuffled_order(len: usize, random: &mut Random) -> Vec<u32> {
             window.push(index);
             continue;
         }
-        let at = random.below(window.len() as u64) as usize;
+        let at = random.below(window.len());
         order.push(std::mem::replace(&mut window[at], index));
     }
     random.shuffle(&mut window);
@@ -492,52 +496,62 @@ struct Learned {
     gold: Vec<Label>,
     free: Vec<u8>,
     country: Option<CountryCode>,
-    lattice: Lattice,
+    lattice: TrainingLattice,
+}
+
+fn put_labels(out: &mut Vec<u8>, labels: &[Label]) {
+    put_u64(out, labels.len() as u64);
+    out.extend(labels.iter().map(|label| *label as u8));
+}
+
+fn get_labels(input: &mut &[u8], what: &str) -> Result<Vec<Label>> {
+    (0..get_u64(input)?)
+        .map(|_| {
+            Label::ALL
+                .get(usize::from(get_u8(input)?))
+                .copied()
+                .ok_or_else(|| Error::BadFixtureRow(format!("invalid label in a training {what}")))
+        })
+        .collect()
+}
+
+fn put_country(out: &mut Vec<u8>, country: Option<CountryCode>) {
+    put_u64(
+        out,
+        country.map_or(0, |country| u64::from(country.to_u16()) + 1),
+    );
+}
+
+fn get_country(input: &mut &[u8]) -> Result<Option<CountryCode>> {
+    Ok(get_u64(input)?
+        .checked_sub(1)
+        .and_then(|code| u16::try_from(code).ok())
+        .and_then(CountryCode::from_u16))
 }
 
 impl Spill for Learned {
     fn encode(&self, out: &mut Vec<u8>) {
-        put_u64(out, self.gold.len() as u64);
-        out.extend(self.gold.iter().map(|label| *label as u8));
-        put_u64(out, self.free.len() as u64);
-        out.extend(self.free.iter().copied());
-        put_u64(
-            out,
-            self.country
-                .map_or(0, |country| u64::from(country.to_u16()) + 1),
-        );
+        put_labels(out, &self.gold);
+        put_bytes(out, &self.free);
+        put_country(out, self.country);
         self.lattice.encode(out);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        let mut gold = Vec::new();
-        for _ in 0..get_u64(input)? {
-            let Some(label) = Label::ALL.get(usize::from(get_u8(input)?)) else {
-                return Err(Error::BadFixtureRow(
-                    "invalid label in a training lattice".into(),
-                ));
-            };
-            gold.push(*label);
-        }
-        let mut free = Vec::new();
-        for _ in 0..get_u64(input)? {
-            free.push(get_u8(input)?);
-        }
-        let country = get_u64(input)?
-            .checked_sub(1)
-            .and_then(|code| u16::try_from(code).ok())
-            .and_then(CountryCode::from_u16);
+        let gold = get_labels(input, "lattice")?;
+        let free = get_bytes(input)?.to_vec();
+        let country = get_country(input)?;
         Ok(Self {
             gold,
             free,
             country,
-            lattice: Lattice::decode(input)?,
+            lattice: TrainingLattice::decode(input)?,
         })
     }
 
     fn resident_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.gold.capacity() + self.lattice.resident_bytes()
-            - std::mem::size_of::<Lattice>()
+            - std::mem::size_of::<TrainingLattice>()
     }
 }
 
@@ -698,10 +712,9 @@ impl Spill for Row {
             out.push(u8::from(*break_before));
             put_u64(out, joiner.map_or(0, u64::from));
         }
-        put_u64(out, self.gold.len() as u64);
-        out.extend(self.gold.iter().map(|label| *label as u8));
-        put_u64(out, self.suppression.0.len() as u64);
-        for (field, start, end) in &self.suppression.0 {
+        put_labels(out, &self.gold);
+        put_u64(out, self.suppression.hidden().len() as u64);
+        for (field, start, end) in self.suppression.hidden() {
             let field = HIDDEN_FIELDS
                 .iter()
                 .position(|hidden| hidden == field)
@@ -711,14 +724,9 @@ impl Spill for Row {
             put_u64(out, *end as u64);
         }
         out.push(u8::from(self.block_address));
-        put_u64(out, self.free.len() as u64);
-        out.extend(self.free.iter().copied());
-        out.push(u8::from(self.suppression.1));
-        put_u64(
-            out,
-            self.country
-                .map_or(0, |country| u64::from(country.to_u16()) + 1),
-        );
+        put_bytes(out, &self.free);
+        out.push(u8::from(self.suppression.is_address_line()));
+        put_country(out, self.country);
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
@@ -741,15 +749,7 @@ impl Spill for Row {
             tokens.breaks.push(break_before);
             tokens.joiners.push(joiner);
         }
-        let mut gold = Vec::new();
-        for _ in 0..get_u64(input)? {
-            let Some(label) = Label::ALL.get(usize::from(get_u8(input)?)) else {
-                return Err(Error::BadFixtureRow(
-                    "invalid label in a training row".into(),
-                ));
-            };
-            gold.push(*label);
-        }
+        let gold = get_labels(input, "row")?;
         let mut suppression = Suppression::default();
         for _ in 0..get_u64(input)? {
             let Some(field) = HIDDEN_FIELDS.get(usize::from(get_u8(input)?)) else {
@@ -762,15 +762,11 @@ impl Spill for Row {
             suppression.hide(*field, start, end);
         }
         let block_address = get_u8(input)? != 0;
-        let mut free = Vec::new();
-        for _ in 0..get_u64(input)? {
-            free.push(get_u8(input)?);
+        let free = get_bytes(input)?.to_vec();
+        if get_u8(input)? != 0 {
+            suppression.set_address_line();
         }
-        suppression.1 = get_u8(input)? != 0;
-        let country = get_u64(input)?
-            .checked_sub(1)
-            .and_then(|code| u16::try_from(code).ok())
-            .and_then(CountryCode::from_u16);
+        let country = get_country(input)?;
         Ok(Self {
             tokens,
             gold,
@@ -792,421 +788,8 @@ impl Spill for Row {
             + self.tokens.breaks.capacity()
             + self.tokens.joiners.capacity() * std::mem::size_of::<Option<char>>()
             + self.gold.capacity()
-            + self.suppression.0.capacity() * std::mem::size_of::<(Field, usize, usize)>()
+            + self.suppression.resident_bytes()
     }
-}
-
-#[derive(Debug)]
-struct Model {
-    weights: Weights,
-    totals: Weights,
-    squares: Weights,
-    step: f32,
-}
-
-const LEARNING_RATE: f32 = 0.1;
-const MIN_GRADIENT: f64 = 1e-4;
-
-impl Model {
-    fn from_weights(weights: Weights) -> Self {
-        Self {
-            weights,
-            totals: Weights::zero(),
-            squares: Weights::zero(),
-            step: 1.0,
-        }
-    }
-
-    fn learn(
-        &mut self,
-        lattice: &Lattice,
-        gold: &[Label],
-        free: &[u8],
-        country: Option<CountryCode>,
-    ) {
-        let gold = lattice.units.expand(gold);
-        let free = lattice
-            .units
-            .token_of
-            .iter()
-            .map(|token| free.get(*token).copied().unwrap_or(0))
-            .collect::<Vec<_>>();
-        let gradient = Gradient::of(lattice, &self.weights, &gold, &free, country);
-        for (feature, (values, set)) in gradient.edge {
-            for (label, value) in values.into_iter().enumerate() {
-                if set & (1 << label) == 0 {
-                    continue;
-                }
-                let index = feature * LABELS + label;
-                let delta = adagrad(&mut self.squares.edge[index], value);
-                self.weights.edge[index] += delta;
-                self.totals.edge[index] += delta * self.step;
-            }
-        }
-        for (country, values) in gradient.transitions {
-            let kept = |value: f32| f64::from(value).abs() >= MIN_GRADIENT;
-            if !values.iter().any(|value| kept(*value)) {
-                continue;
-            }
-            let squares = table(&mut self.squares, country);
-            let weights = table(&mut self.weights, country);
-            let totals = table(&mut self.totals, country);
-            for (index, value) in values.into_iter().enumerate() {
-                if !kept(value) {
-                    continue;
-                }
-                let delta = adagrad(&mut squares[index], value);
-                weights[index] += delta;
-                totals[index] += delta * self.step;
-            }
-        }
-        self.step += 1.0;
-    }
-
-    fn averaged(&self) -> Weights {
-        let average = |weights: &[f32], totals: &[f32]| {
-            weights
-                .iter()
-                .zip(totals)
-                .map(|(weight, total)| weight - total / self.step)
-                .collect::<Vec<_>>()
-        };
-        Weights {
-            edge: average(&self.weights.edge, &self.totals.edge),
-            global: average(&self.weights.global, &self.totals.global),
-            countries: self
-                .weights
-                .countries
-                .iter()
-                .map(|(country, table)| {
-                    let totals = self.totals.countries.get(country);
-                    let average = match totals {
-                        Some(totals) => average(table, totals),
-                        None => table.clone(),
-                    };
-                    (*country, average)
-                })
-                .collect(),
-        }
-    }
-}
-
-fn adagrad(squares: &mut f32, gradient: f32) -> f32 {
-    *squares += gradient * gradient;
-    LEARNING_RATE * gradient / (squares.sqrt() + 1e-6)
-}
-
-fn table(weights: &mut Weights, country: Option<CountryCode>) -> &mut Vec<f32> {
-    match country {
-        None => &mut weights.global,
-        Some(country) => weights
-            .countries
-            .entry(country)
-            .or_insert_with(|| vec![0.0; STATES * STATES]),
-    }
-}
-
-#[derive(Debug, Default)]
-struct Gradient {
-    edge: FxHashMap<usize, ([f32; LABELS], u8)>,
-    transitions: HashMap<Option<CountryCode>, Vec<f32>>,
-}
-
-impl Gradient {
-    fn of(
-        lattice: &Lattice,
-        weights: &Weights,
-        gold: &[Label],
-        free: &[u8],
-        country: Option<CountryCode>,
-    ) -> Self {
-        let countries = decode::countries(lattice);
-        let known = country.filter(|country| countries.contains(&Some(*country)));
-        let wrong = |at: usize| known.is_some_and(|known| countries[at] != Some(known));
-        let order = span_order(lattice);
-        let golds = gold_labels(lattice, gold, free);
-        let readings = countries
-            .iter()
-            .map(|country| {
-                let edges = span_edges(lattice, weights, *country);
-                (
-                    Reading::new(lattice, weights, *country, None, &order, edges.clone()),
-                    Reading::new(lattice, weights, *country, Some(&golds), &order, edges),
-                )
-            })
-            .collect::<Vec<_>>();
-        let total = |gold: bool| {
-            log_sum(
-                readings
-                    .iter()
-                    .enumerate()
-                    .map(|(at, (all, constrained))| match gold {
-                        true if wrong(at) => f64::NEG_INFINITY,
-                        true => constrained.log_z,
-                        false => all.log_z,
-                    }),
-            )
-        };
-        let (all_z, gold_z) = (total(false), total(true));
-        let mut gradient = Self::default();
-        if !gold_z.is_finite() {
-            return gradient;
-        }
-        for (at, (country, (all, constrained))) in countries.iter().zip(&readings).enumerate() {
-            for (reading, sign, z) in [(constrained, 1.0, gold_z), (all, -1.0, all_z)] {
-                if sign > 0.0 && wrong(at) {
-                    continue;
-                }
-                let share = (reading.log_z - z).exp();
-                if share < MIN_GRADIENT {
-                    continue;
-                }
-                reading.add_expectations(lattice, *country, sign * share, &mut gradient);
-            }
-        }
-        gradient
-    }
-}
-
-fn span_edges(
-    lattice: &Lattice,
-    weights: &Weights,
-    country: Option<CountryCode>,
-) -> Vec<[f64; LABELS]> {
-    lattice
-        .spans
-        .iter()
-        .map(|span| weights.edges(span, country).map(f64::from))
-        .collect()
-}
-
-fn span_order(lattice: &Lattice) -> Vec<usize> {
-    let mut order = (0..lattice.spans.len()).collect::<Vec<_>>();
-    order.sort_by_key(|index| lattice.spans[*index].end);
-    order
-}
-
-fn gold_labels(lattice: &Lattice, gold: &[Label], free: &[u8]) -> Vec<u8> {
-    lattice
-        .spans
-        .iter()
-        .map(|span| {
-            (span.start..span.end).fold(u8::MAX, |allowed, unit| {
-                allowed
-                    & match free[unit] {
-                        0 => 1 << gold[unit] as u8,
-                        choices => choices,
-                    }
-            })
-        })
-        .collect()
-}
-
-struct Reading<'a> {
-    golds: Option<&'a [u8]>,
-    edges: Vec<[f64; LABELS]>,
-    transitions: [[f64; STATES]; STATES],
-    alpha: Vec<[f64; STATES]>,
-    beta: Vec<[f64; STATES]>,
-    log_z: f64,
-}
-
-impl<'a> Reading<'a> {
-    fn new(
-        lattice: &Lattice,
-        weights: &Weights,
-        country: Option<CountryCode>,
-        golds: Option<&'a [u8]>,
-        order: &[usize],
-        edges: Vec<[f64; LABELS]>,
-    ) -> Self {
-        let table = weights.transitions(country);
-        let mut transitions = [[0.0; STATES]; STATES];
-        for (previous, row) in transitions.iter_mut().enumerate() {
-            for (next, value) in row.iter_mut().enumerate() {
-                *value = f64::from(table.get(previous, next));
-            }
-        }
-        let len = lattice.len;
-        let mut alpha = vec![[f64::NEG_INFINITY; STATES]; len + 1];
-        alpha[0][START] = 0.0;
-        let mut sums = vec![[None; LABELS]; len + 1];
-        for &index in order {
-            let span = &lattice.spans[index];
-            for label in Label::ALL {
-                if !allowed(golds, index, label) {
-                    continue;
-                }
-                let next = label as usize;
-                let incoming =
-                    *sums[span.start][next].get_or_insert_with(|| {
-                        log_sum(previous_states(span.start).map(|previous| {
-                            alpha[span.start][previous] + transitions[previous][next]
-                        }))
-                    });
-                let value = incoming + edges[index][next];
-                alpha[span.end][next] = log_add(alpha[span.end][next], value);
-            }
-        }
-        let mut beta = vec![[f64::NEG_INFINITY; STATES]; len + 1];
-        for label in 0..LABELS {
-            beta[len][label] = transitions[label][END];
-        }
-        for &index in order.iter().rev() {
-            let span = &lattice.spans[index];
-            for label in Label::ALL {
-                if !allowed(golds, index, label) {
-                    continue;
-                }
-                let next = label as usize;
-                let onward = edges[index][next] + beta[span.end][next];
-                for previous in previous_states(span.start) {
-                    beta[span.start][previous] = log_add(
-                        beta[span.start][previous],
-                        transitions[previous][next] + onward,
-                    );
-                }
-            }
-        }
-        let log_z = log_sum((0..LABELS).map(|label| alpha[len][label] + beta[len][label]));
-        Self {
-            golds,
-            edges,
-            transitions,
-            alpha,
-            beta,
-            log_z,
-        }
-    }
-
-    fn add_expectations(
-        &self,
-        lattice: &Lattice,
-        country: Option<CountryCode>,
-        scale: f64,
-        gradient: &mut Gradient,
-    ) {
-        if !self.log_z.is_finite() {
-            return;
-        }
-        let mut transitions = vec![0.0f64; STATES * STATES];
-        for (index, span) in lattice.spans.iter().enumerate() {
-            let mut values = [0.0f32; LABELS];
-            let mut set = 0u8;
-            for label in Label::ALL {
-                let next = label as usize;
-                if !allowed(self.golds, index, label) {
-                    continue;
-                }
-                let onward = self.edges[index][next] + self.beta[span.end][next] - self.log_z;
-                let mut probability = 0.0;
-                for previous in previous_states(span.start) {
-                    let marginal = (self.alpha[span.start][previous]
-                        + self.transitions[previous][next]
-                        + onward)
-                        .exp();
-                    transitions[previous * STATES + next] += marginal;
-                    probability += marginal;
-                }
-                let value = scale * probability;
-                if value.abs() < MIN_GRADIENT {
-                    continue;
-                }
-                values[next] = value as f32;
-                set |= 1 << next;
-            }
-            if set == 0 {
-                continue;
-            }
-            for feature in span.features_in(country) {
-                let (sums, seen) = gradient.edge.entry(feature as usize).or_default();
-                for (label, value) in values.iter().enumerate() {
-                    if set & (1 << label) != 0 {
-                        sums[label] += value;
-                    }
-                }
-                *seen |= set;
-            }
-        }
-        let len = lattice.len;
-        for label in 0..LABELS {
-            transitions[label * STATES + END] +=
-                (self.alpha[len][label] + self.beta[len][label] - self.log_z).exp();
-        }
-        let mut tables = vec![None];
-        if country.is_some() {
-            tables.push(country);
-        }
-        for table in tables {
-            let target = gradient
-                .transitions
-                .entry(table)
-                .or_insert_with(|| vec![0.0; STATES * STATES]);
-            for (target, value) in target.iter_mut().zip(&transitions) {
-                *target += (scale * value) as f32;
-            }
-        }
-    }
-}
-
-fn allowed(golds: Option<&[u8]>, index: usize, label: Label) -> bool {
-    golds.is_none_or(|golds| golds[index] & (1 << label as u8) != 0)
-}
-
-pub(super) fn label_marginals(lattice: &Lattice, weights: &Weights) -> Vec<[f64; LABELS]> {
-    let order = span_order(lattice);
-    let readings = decode::countries(lattice)
-        .into_iter()
-        .map(|country| {
-            let edges = span_edges(lattice, weights, country);
-            Reading::new(lattice, weights, country, None, &order, edges)
-        })
-        .collect::<Vec<_>>();
-    let total = log_sum(readings.iter().map(|reading| reading.log_z));
-    let mut marginals = vec![[0.0; LABELS]; lattice.len];
-    if !total.is_finite() {
-        return marginals;
-    }
-    for reading in &readings {
-        for (index, span) in lattice.spans.iter().enumerate() {
-            for label in 0..LABELS {
-                let onward = reading.edges[index][label] + reading.beta[span.end][label] - total;
-                let probability = previous_states(span.start)
-                    .map(|previous| {
-                        (reading.alpha[span.start][previous]
-                            + reading.transitions[previous][label]
-                            + onward)
-                            .exp()
-                    })
-                    .sum::<f64>();
-                for unit in &mut marginals[span.start..span.end] {
-                    unit[label] += probability;
-                }
-            }
-        }
-    }
-    marginals
-}
-
-fn previous_states(start: usize) -> std::ops::Range<usize> {
-    if start == 0 {
-        START..START + 1
-    } else {
-        0..LABELS
-    }
-}
-
-fn log_add(left: f64, right: f64) -> f64 {
-    let high = left.max(right);
-    let gap = -(left - right).abs();
-    if high == f64::NEG_INFINITY || gap < -37.5 {
-        return high;
-    }
-    high + (1.0 + gap.exp()).ln()
-}
-
-fn log_sum(values: impl Iterator<Item = f64>) -> f64 {
-    values.fold(f64::NEG_INFINITY, log_add)
 }
 
 fn evaluate_file(
@@ -1248,12 +831,7 @@ impl Tally {
                 } else {
                     Suppression::default()
                 };
-                let lattice = tagger.lattice(&row.tokens, &shown);
-                decode::best(&lattice, weights, 1, None)
-                    .into_iter()
-                    .next()
-                    .map(|path| lattice.units.collapse(&path.labels(&lattice)))
-                    .unwrap_or_default()
+                TrainingLattice::for_training(tagger, &row.tokens, &shown).best_labels(weights)
             })
             .collect::<Vec<_>>();
         for (row, labels) in rows.iter().zip(&results) {
@@ -1393,13 +971,22 @@ struct Group {
     joiner: Option<char>,
 }
 
+impl Group {
+    fn is_area(&self) -> bool {
+        matches!(
+            self.label,
+            Label::Locality | Label::Region | Label::Postcode | Label::Country
+        )
+    }
+}
+
 fn render(nodes: &[Node], fields: &Fields, groups: &mut Vec<Group>, pending_break: &mut bool) {
     address_template::write(
         nodes,
         &|slot| slot.is_some_and(|slot| slot.value(fields).is_some()),
         &mut |piece| match piece {
             Piece::Text(text) => {
-                if text.contains(FIELD_BREAKS) && !groups.is_empty() {
+                if has_field_break(text) && !groups.is_empty() {
                     *pending_break = true;
                 }
             }
@@ -1468,8 +1055,8 @@ fn insert_area(groups: &mut Vec<Group>, label: Label, words: &Tokens) {
     );
 }
 
-const QUERY_WORDS: &str = include_str!("data/query_words.txt");
-const NUMBER_MARKERS: &str = include_str!("data/house_number_markers.txt");
+const QUERY_WORDS: &str = include_str!("../parse/lattice/data/query_words.txt");
+const NUMBER_MARKERS: &str = include_str!("../parse/lattice/data/house_number_markers.txt");
 const NUMBER_MARKER_SHARE: f64 = 0.2;
 
 fn number_markers() -> &'static [String] {
@@ -1511,8 +1098,8 @@ const HIDDEN_STREET_SHARE: f64 = 0.3;
 const HIDDEN_POI_SHARE: f64 = 0.15;
 const SPLIT_STREET_TYPE_SHARE: f64 = 0.15;
 const STANDALONE_UNIT_WORDS: [&str; 2] = [
-    include_str!("data/level_standalone.txt"),
-    include_str!("data/unit_standalone.txt"),
+    include_str!("../parse/lattice/data/level_standalone.txt"),
+    include_str!("../parse/lattice/data/unit_standalone.txt"),
 ];
 const GLUED_UNIT_SHARE: f64 = 0.3;
 const NEAR_SHARE: f64 = 0.04;
@@ -1539,14 +1126,14 @@ impl Seen {
         unit_words: &[Vec<String>; 3],
         fields: &Fields,
         groups: &mut Vec<Group>,
-        random: &mut Random,
+        random: &mut SplitMix64,
     ) {
-        let keep = |seen: &mut Vec<Tokens>, value: &Option<Tokens>, random: &mut Random| {
+        let keep = |seen: &mut Vec<Tokens>, value: &Option<Tokens>, random: &mut SplitMix64| {
             if let Some(value) = value {
                 if seen.len() < SEEN_NAMES {
                     seen.push(value.clone());
                 } else {
-                    let at = random.below(SEEN_NAMES as u64) as usize;
+                    let at = random.below(SEEN_NAMES);
                     seen[at] = value.clone();
                 }
             }
@@ -1576,8 +1163,7 @@ impl Seen {
         if groups.len() > 1 && random.chance(MIDDLE_UNIT_SHARE) {
             let vocabulary = &unit_words[if random.chance(0.5) { 0 } else { 2 }];
             if !vocabulary.is_empty()
-                && let Some(mut phrase) =
-                    words(&vocabulary[random.below(vocabulary.len() as u64) as usize])
+                && let Some(mut phrase) = words(&vocabulary[random.below(vocabulary.len())])
             {
                 let number = 1 + random.below(200);
                 let letter = (b'a' + random.below(6) as u8) as char;
@@ -1590,7 +1176,7 @@ impl Seen {
                     false,
                     None,
                 );
-                let at = 1 + random.below(groups.len() as u64 - 1) as usize;
+                let at = 1 + random.below(groups.len() - 1);
                 groups.insert(
                     at,
                     Group {
@@ -1603,7 +1189,7 @@ impl Seen {
             }
         }
         if !self.venues.is_empty() && fields.house.is_none() && random.chance(VENUE_BEFORE_SHARE) {
-            let venue = self.venues[random.below(self.venues.len() as u64) as usize].clone();
+            let venue = self.venues[random.below(self.venues.len())].clone();
             groups.insert(
                 0,
                 Group {
@@ -1618,7 +1204,7 @@ impl Seen {
             }
         }
         if !self.regions.is_empty() && random.chance(EXTRA_REGION_SHARE) {
-            let region = self.regions[random.below(self.regions.len() as u64) as usize].clone();
+            let region = self.regions[random.below(self.regions.len())].clone();
             let at = groups
                 .iter()
                 .position(|group| matches!(group.label, Label::Postcode | Label::Country))
@@ -1648,8 +1234,8 @@ impl Seen {
 struct Renderer<'a> {
     pack: &'a Reader,
     tagger: &'a LatticeTagger,
-    names: FxHashMap<RecordId, Rc<[String]>>,
-    country_codes: FxHashMap<RecordId, Option<CountryCode>>,
+    names: FxHashMap<RowIndex, Rc<[String]>>,
+    country_codes: FxHashMap<RowIndex, Option<CountryCode>>,
     localities: RefCell<FxHashMap<String, bool>>,
     unit_words: [Vec<String>; 3],
     near: Vec<String>,
@@ -1675,7 +1261,12 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn row(&mut self, id: RecordId, record: &Record, random: &mut Random) -> Result<Option<Row>> {
+    fn row(
+        &mut self,
+        id: RowIndex,
+        record: &Record,
+        random: &mut SplitMix64,
+    ) -> Result<Option<Row>> {
         let context = self.context(id, random)?;
         let mut fields = Fields::default();
         let mut stated = None;
@@ -1715,8 +1306,10 @@ impl<'a> Renderer<'a> {
                     }
                     _ => {
                         fields.locality = name;
-                        fields.island = Self::island(&context, random);
-                        fields.district = Self::district(&context, random);
+                        fields.island =
+                            words_by_chance(context.island.as_deref(), ISLAND_SHARE, random);
+                        fields.district =
+                            words_by_chance(context.district.as_deref(), DISTRICT_SHARE, random);
                         fields.region = context.region.as_deref().and_then(words);
                     }
                 }
@@ -1733,7 +1326,7 @@ impl<'a> Renderer<'a> {
         {
             return Ok(None);
         }
-        let pick = |stated: Option<&str>, area: Option<&str>, random: &mut Random| match (
+        let pick = |stated: Option<&str>, area: Option<&str>, random: &mut SplitMix64| match (
             stated.and_then(words),
             area.and_then(words),
         ) {
@@ -1746,8 +1339,8 @@ impl<'a> Renderer<'a> {
         if fields.suburb.is_none() && random.chance(0.3) {
             fields.suburb = context.suburb.as_deref().and_then(words);
         }
-        fields.island = Self::island(&context, random);
-        fields.district = Self::district(&context, random);
+        fields.island = words_by_chance(context.island.as_deref(), ISLAND_SHARE, random);
+        fields.district = words_by_chance(context.district.as_deref(), DISTRICT_SHARE, random);
         if let Some(chain) = stated
             .filter(|_| random.chance(CHAIN_SHARE))
             .and_then(|address| chained_areas(address, random))
@@ -1778,7 +1371,7 @@ impl<'a> Renderer<'a> {
         &mut self,
         mut fields: Fields,
         country: Option<CountryCode>,
-        random: &mut Random,
+        random: &mut SplitMix64,
     ) -> Option<Row> {
         let has_subject = fields.house.is_some() || fields.street.is_some();
         let address_line = fields.house_number.is_some()
@@ -1813,10 +1406,9 @@ impl<'a> Renderer<'a> {
         if let Some(street) = fields.street.as_mut()
             && random.chance(0.5)
         {
-            let table = abbreviations();
             let mut split = Tokens::default();
             for (word, joiner) in street.words.iter().zip(&street.joiners) {
-                match table.split_glued(word) {
+                match glued_parts(word) {
                     Some((stem, form)) if random.chance(SPLIT_STREET_TYPE_SHARE) => {
                         split.push(stem.to_string(), false, *joiner);
                         split.push(form.to_string(), false, None);
@@ -1829,14 +1421,9 @@ impl<'a> Renderer<'a> {
                 if !random.chance(0.7) {
                     continue;
                 }
-                let short = table.short_forms(word);
-                let other = if short.is_empty() {
-                    table.unglued(word)
-                } else {
-                    short.to_vec()
-                };
+                let other = street_forms(word);
                 if !other.is_empty() {
-                    word.clone_from(&other[random.below(other.len() as u64) as usize]);
+                    word.clone_from(&other[random.below(other.len())]);
                 }
             }
         }
@@ -1880,7 +1467,7 @@ impl<'a> Renderer<'a> {
                 })
                 .collect::<Vec<_>>();
             if script.is_some() && !markers.is_empty() {
-                let marker = markers[random.below(markers.len() as u64) as usize];
+                let marker = markers[random.below(markers.len())];
                 number.push(marker.clone(), false, None);
             }
         }
@@ -1900,9 +1487,7 @@ impl<'a> Renderer<'a> {
         }
         let template_country = match country {
             Some(code) if random.chance(0.7) => code.to_string(),
-            _ => self.template_countries
-                [random.below(self.template_countries.len() as u64) as usize]
-                .clone(),
+            _ => self.template_countries[random.below(self.template_countries.len())].clone(),
         };
         let template = templates()
             .get(&template_country)
@@ -1929,7 +1514,7 @@ impl<'a> Renderer<'a> {
         }
         if groups.len() > 1 && random.chance(0.1) {
             if random.chance(0.5) {
-                let index = random.below(groups.len() as u64 - 1) as usize;
+                let index = random.below(groups.len() - 1);
                 groups.swap(index, index + 1);
             } else {
                 let last = groups.pop().expect("groups");
@@ -1958,31 +1543,21 @@ impl<'a> Renderer<'a> {
         if (fields.house.is_some() || fields.subject.is_some())
             && !self.near.is_empty()
             && random.chance(NEAR_SHARE)
-            && let Some(phrase) = words(&self.near[random.below(self.near.len() as u64) as usize])
+            && let Some(phrase) = words(&self.near[random.below(self.near.len())])
         {
             Self::add_near(&mut groups, phrase);
         }
-        let areas = groups.iter().any(|group| {
-            matches!(
-                group.label,
-                Label::Locality | Label::Region | Label::Postcode | Label::Country
-            )
-        });
+        let areas = groups.iter().any(Group::is_area);
         if areas
             && !self.categories.is_empty()
             && !self.near.is_empty()
             && random.chance(CATEGORY_SHARE)
             && let (Some(category), Some(near)) = (
-                words(&self.categories[random.below(self.categories.len() as u64) as usize]),
-                words(&self.near[random.below(self.near.len() as u64) as usize]),
+                words(&self.categories[random.below(self.categories.len())]),
+                words(&self.near[random.below(self.near.len())]),
             )
         {
-            groups.retain(|group| {
-                matches!(
-                    group.label,
-                    Label::Locality | Label::Region | Label::Postcode | Label::Country
-                )
-            });
+            groups.retain(Group::is_area);
             Self::add_near(&mut groups, near);
             groups.insert(
                 0,
@@ -2014,7 +1589,7 @@ impl<'a> Renderer<'a> {
                 })
                 .collect::<Vec<_>>();
             if !written.is_empty()
-                && let (phrase, before) = written[random.below(written.len() as u64) as usize]
+                && let (phrase, before) = written[random.below(written.len())]
                 && let Some(words) = words(phrase)
             {
                 let group = Group {
@@ -2068,16 +1643,16 @@ impl<'a> Renderer<'a> {
             }
         }
         if address_line {
-            suppression = Suppression(std::mem::take(&mut suppression.0), true);
+            suppression.set_address_line();
         }
         if tokens.len() > 1
             && !address_line
             && random.chance(CUT_LAST_WORD_SHARE)
             && let Some(last) = tokens.words.last_mut()
         {
-            let chars = last.chars().count() as u64;
+            let chars = last.chars().count();
             if chars > 1 {
-                let kept = 1 + random.below(chars - 1) as usize;
+                let kept = 1 + random.below(chars - 1);
                 *last = last.chars().take(kept).collect();
             }
         }
@@ -2089,14 +1664,6 @@ impl<'a> Renderer<'a> {
             suppression,
             block_address: false,
         })
-    }
-
-    fn district(context: &Areas, random: &mut Random) -> Option<Tokens> {
-        context
-            .district
-            .as_deref()
-            .filter(|_| random.chance(DISTRICT_SHARE))
-            .and_then(words)
     }
 
     fn names_a_locality(&self, name: Option<&Tokens>) -> bool {
@@ -2114,23 +1681,10 @@ impl<'a> Renderer<'a> {
         known
     }
 
-    fn island(context: &Areas, random: &mut Random) -> Option<Tokens> {
-        context
-            .island
-            .as_deref()
-            .filter(|_| random.chance(ISLAND_SHARE))
-            .and_then(words)
-    }
-
     fn add_near(groups: &mut Vec<Group>, phrase: Tokens) {
         let at = groups
             .iter()
-            .position(|group| {
-                matches!(
-                    group.label,
-                    Label::Locality | Label::Region | Label::Postcode | Label::Country
-                )
-            })
+            .position(Group::is_area)
             .unwrap_or(groups.len());
         if let Some(next) = groups.get_mut(at) {
             next.break_before = false;
@@ -2147,7 +1701,7 @@ impl<'a> Renderer<'a> {
         );
     }
 
-    fn add_unit(&self, groups: &mut Vec<Group>, unit: Option<Tokens>, random: &mut Random) {
+    fn add_unit(&self, groups: &mut Vec<Group>, unit: Option<Tokens>, random: &mut SplitMix64) {
         let value = unit.unwrap_or_else(|| {
             let number = 1 + random.below(2_000);
             let letter = (b'a' + random.below(6) as u8) as char;
@@ -2192,7 +1746,7 @@ impl<'a> Renderer<'a> {
         };
         let vocabulary = &self.unit_words[kind];
         let phrase = (!vocabulary.is_empty())
-            .then(|| &vocabulary[random.below(vocabulary.len() as u64) as usize])
+            .then(|| &vocabulary[random.below(vocabulary.len())])
             .and_then(|phrase| words(phrase));
         let after = random.chance(UNIT_WORD_AFTER_SHARE);
         if let Some(phrase) = &phrase
@@ -2240,7 +1794,7 @@ impl<'a> Renderer<'a> {
         Self::insert_unit(groups, words, random);
     }
 
-    fn insert_unit(groups: &mut Vec<Group>, words: Tokens, random: &mut Random) {
+    fn insert_unit(groups: &mut Vec<Group>, words: Tokens, random: &mut SplitMix64) {
         let street_end = groups
             .iter()
             .rposition(|group| matches!(group.label, Label::Street | Label::HouseNumber))
@@ -2262,7 +1816,7 @@ impl<'a> Renderer<'a> {
         );
     }
 
-    fn context(&mut self, id: RecordId, random: &mut Random) -> Result<Areas> {
+    fn context(&mut self, id: RowIndex, random: &mut SplitMix64) -> Result<Areas> {
         let Some(context) = self.pack.boundary_context(id)? else {
             return Ok(Areas::default());
         };
@@ -2315,8 +1869,8 @@ impl<'a> Renderer<'a> {
 
     fn region_group(
         &mut self,
-        id: Option<RecordId>,
-        random: &mut Random,
+        id: Option<RowIndex>,
+        random: &mut SplitMix64,
     ) -> Result<Option<String>> {
         let Some(id) = id.and_then(|id| u32::try_from(id).ok()) else {
             return Ok(None);
@@ -2325,11 +1879,11 @@ impl<'a> Renderer<'a> {
         if groups.is_empty() || !random.chance(REGION_GROUP_SHARE) {
             return Ok(None);
         }
-        let group = groups[random.below(groups.len() as u64) as usize];
-        self.admin_name(Some(RecordId::from(group)), Field::Region, random)
+        let group = groups[random.below(groups.len())];
+        self.admin_name(Some(RowIndex::from(group)), Field::Region, random)
     }
 
-    fn country_code(&mut self, id: Option<RecordId>, names: &[String]) -> Option<CountryCode> {
+    fn country_code(&mut self, id: Option<RowIndex>, names: &[String]) -> Option<CountryCode> {
         let read = || {
             names
                 .first()
@@ -2348,16 +1902,16 @@ impl<'a> Renderer<'a> {
         code
     }
 
-    fn name(&mut self, id: Option<RecordId>, random: &mut Random) -> Result<Option<String>> {
+    fn name(&mut self, id: Option<RowIndex>, random: &mut SplitMix64) -> Result<Option<String>> {
         let names = self.names(id)?;
         Ok(pick_name(&names, random).map(str::to_string))
     }
 
     fn admin_name(
         &mut self,
-        id: Option<RecordId>,
+        id: Option<RowIndex>,
         field: Field,
-        random: &mut Random,
+        random: &mut SplitMix64,
     ) -> Result<Option<String>> {
         let Some(name) = self.name(id, random)? else {
             return Ok(None);
@@ -2370,14 +1924,14 @@ impl<'a> Renderer<'a> {
                 .filter(|alias| self.tagger.dictionaries().contains(field, alias))
                 .collect::<Vec<_>>();
             if !aliases.is_empty() {
-                let pick = random.below(aliases.len() as u64) as usize;
+                let pick = random.below(aliases.len());
                 return Ok(aliases.into_iter().nth(pick));
             }
         }
         Ok(Some(name))
     }
 
-    fn names(&mut self, id: Option<RecordId>) -> Result<Rc<[String]>> {
+    fn names(&mut self, id: Option<RowIndex>) -> Result<Rc<[String]>> {
         let Some(id) = id else {
             return Ok(Rc::default());
         };
@@ -2404,13 +1958,13 @@ fn standalone_unit_words() -> &'static std::collections::HashSet<String> {
     })
 }
 
-fn pick_name<'n, S: AsRef<str>>(names: &'n [S], random: &mut Random) -> Option<&'n str> {
+fn pick_name<'n, S: AsRef<str>>(names: &'n [S], random: &mut SplitMix64) -> Option<&'n str> {
     let name = match names {
         [] => return None,
         [only] => only,
         [first, others @ ..] => {
             if random.chance(ALT_NAME_SHARE) {
-                &others[random.below(others.len() as u64) as usize]
+                &others[random.below(others.len())]
             } else {
                 first
             }
@@ -2459,7 +2013,7 @@ fn address_fields(address: &AddressComponents, fields: &mut Fields) {
     fields.postcode = address.postcode.as_deref().and_then(words);
 }
 
-fn with_country_prefix(postcode: &Tokens, country: CountryCode, random: &mut Random) -> Tokens {
+fn with_country_prefix(postcode: &Tokens, country: CountryCode, random: &mut SplitMix64) -> Tokens {
     let code = country.as_str().to_ascii_lowercase();
     let prefix = if random.chance(0.5) {
         code
@@ -2488,7 +2042,7 @@ fn with_country_prefix(postcode: &Tokens, country: CountryCode, random: &mut Ran
     written
 }
 
-fn number_areas(fields: &mut Fields, random: &mut Random) {
+fn number_areas(fields: &mut Fields, random: &mut SplitMix64) {
     let Some(areas) = fields.suburb.as_mut() else {
         return;
     };
@@ -2507,7 +2061,7 @@ fn number_areas(fields: &mut Fields, random: &mut Random) {
     }
 }
 
-fn chained_areas(address: &AddressComponents, random: &mut Random) -> Option<Tokens> {
+fn chained_areas(address: &AddressComponents, random: &mut SplitMix64) -> Option<Tokens> {
     let region = address.region.as_deref().filter(|_| random.chance(0.5));
     let locality = address.locality.as_deref().or(address.place.as_deref());
     let parts = region
@@ -2530,31 +2084,8 @@ fn chained_areas(address: &AddressComponents, random: &mut Random) -> Option<Tok
     words(&chain)
 }
 
-fn in_numerals(word: &str) -> String {
-    static DIGITS: OnceLock<[Option<char>; 10]> = OnceLock::new();
-    let digits = DIGITS.get_or_init(|| {
-        let mut digits = [None; 10];
-        for line in NUMERALS.lines() {
-            if let Some((character, value)) = line.split_once('\t')
-                && let (Some(character), Ok(value)) =
-                    (character.chars().next(), value.trim().parse::<usize>())
-                && value < 10
-                && digits[value].is_none()
-            {
-                digits[value] = Some(character);
-            }
-        }
-        digits
-    });
-    word.chars()
-        .map(|character| {
-            character
-                .to_digit(10)
-                .filter(|_| character.is_ascii_digit())
-                .and_then(|digit| digits[digit as usize])
-                .unwrap_or(character)
-        })
-        .collect()
+fn words_by_chance(value: Option<&str>, share: f64, random: &mut SplitMix64) -> Option<Tokens> {
+    value.filter(|_| random.chance(share)).and_then(words)
 }
 
 fn words(value: &str) -> Option<Tokens> {
@@ -2562,7 +2093,7 @@ fn words(value: &str) -> Option<Tokens> {
     (!tokens.is_empty()).then_some(tokens)
 }
 
-fn typo(word: &str, random: &mut Random) -> String {
+fn typo(word: &str, random: &mut SplitMix64) -> String {
     let mut chars = word.chars().collect::<Vec<_>>();
     if chars.len() < 4
         || !chars.iter().all(|character| character.is_alphabetic())
@@ -2570,7 +2101,7 @@ fn typo(word: &str, random: &mut Random) -> String {
     {
         return word.to_string();
     }
-    let at = 1 + random.below(chars.len() as u64 - 2) as usize;
+    let at = 1 + random.below(chars.len() - 2);
     let swap = at.min(chars.len() - 3);
     match random.below(4) {
         0 => {
@@ -2583,40 +2114,10 @@ fn typo(word: &str, random: &mut Random) -> String {
     chars.into_iter().collect()
 }
 
-#[derive(Debug, Clone)]
-struct Random(u64);
-
-impl Random {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-
-    fn below(&mut self, bound: u64) -> u64 {
-        ((u128::from(self.next()) * u128::from(bound)) >> 64) as u64
-    }
-
-    fn chance(&mut self, probability: f64) -> bool {
-        ((self.next() >> 11) as f64 / (1u64 << 53) as f64) < probability
-    }
-
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for index in (1..items.len()).rev() {
-            items.swap(index, self.below(index as u64 + 1) as usize);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{super::dictionary::Dictionaries, super::dictionary::Entry, *};
+    use super::*;
+    use crate::parse::lattice::dictionary::Entry;
     use crate::test_support::TempDir;
 
     fn fields() -> Fields {
@@ -2671,7 +2172,7 @@ mod tests {
             Vec::new(),
             vec!["floor".to_string()],
         ];
-        let mut random = Random::new(7);
+        let mut random = SplitMix64(7);
         let rows = 4_000;
         let mut counts = [0; 5];
         for row in 0..rows {
@@ -2751,7 +2252,7 @@ mod tests {
                 postcode: None,
                 country: None,
             },
-            geometry: crate::record::point_geometry(0.0, 0.0),
+            geometry: crate::geo::point_geometry(0.0, 0.0),
             location_precision: crate::record::LocationPrecision::Point,
             source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
         })
@@ -2782,7 +2283,7 @@ mod tests {
         assert_eq!(held(Some(2), Draw::BlockAddress), 10);
         assert_eq!(held(None, Draw::Layer(Layer::Address)), 10);
 
-        let candidates = sampler.candidates(&mut Random::new(5));
+        let candidates = sampler.candidates(&mut SplitMix64(5));
         let large = &candidates[&Some(1)];
         assert!(large.windows(2).all(|pair| pair[0].id < pair[1].id));
         assert!(large.last().expect("drawn").id > 2 * addresses as u64);
@@ -2817,7 +2318,7 @@ mod tests {
         assert!(input.is_empty());
         assert_eq!(read.tokens, row.tokens);
         assert_eq!(read.gold, row.gold);
-        assert_eq!(read.suppression.0, row.suppression.0);
+        assert_eq!(read.suppression.hidden(), row.suppression.hidden());
         assert!(read.block_address);
     }
 
@@ -2843,7 +2344,7 @@ mod tests {
             country: None,
         };
         let mut chains = std::collections::BTreeSet::new();
-        let mut random = Random::new(3);
+        let mut random = SplitMix64(3);
         for _ in 0..40 {
             let chain = chained_areas(&address, &mut random).expect("chain");
             chains.insert(chain.words.join(" "));
@@ -2882,7 +2383,7 @@ mod tests {
 
     #[test]
     fn typos_are_one_edit_inside_long_words() {
-        let mut random = Random::new(7);
+        let mut random = SplitMix64(7);
         for _ in 0..50 {
             let typo = typo("toronto", &mut random);
             assert!(typo.starts_with('t') && typo.ends_with('o'), "{typo}");
@@ -2893,41 +2394,9 @@ mod tests {
     }
 
     #[test]
-    fn forward_backward_sums_every_labelling() {
-        let tagger = LatticeTagger::new(Dictionaries::empty(), Weights::built_in());
-        let lattice = tagger.lattice(&Tokens::new("kingsway 12"), &Suppression::default());
-        assert_eq!(lattice.spans.len(), 2);
-        let weights = Weights::built_in();
-        let paths = decode::decode(&lattice, &weights, None, LABELS * LABELS, None);
-        assert_eq!(paths.len(), LABELS * LABELS);
-        let brute = log_sum(paths.iter().map(|path| f64::from(path.score)));
-        let edges = span_edges(&lattice, &weights, None);
-        let order = span_order(&lattice);
-        let reading = Reading::new(&lattice, &weights, None, None, &order, edges);
-        assert!(
-            (reading.log_z - brute).abs() < 1e-3,
-            "{} {brute}",
-            reading.log_z
-        );
-        let mut gradient = Gradient::default();
-        reading.add_expectations(&lattice, None, 1.0, &mut gradient);
-        let bias = super::super::features::by_name("bias:bias") as usize;
-        let (values, set) = gradient.edge[&bias];
-        let total = (0..LABELS)
-            .filter(|label| set & (1 << label) != 0)
-            .map(|label| values[label])
-            .sum::<f32>();
-        assert!((total - 2.0).abs() < 1e-3, "{total}");
-    }
-
-    #[test]
     fn the_model_learns_a_toy_language() {
         use Label::*;
-        let entry = Entry {
-            count: 10,
-            country: None,
-            levels: 0,
-        };
+        let entry = Entry::counted(10);
         let dictionaries = Dictionaries::from_entries([
             (Field::Locality, "toronto", entry),
             (Field::Street, "king street", entry),
@@ -2956,7 +2425,7 @@ mod tests {
         for _ in 0..10 {
             for row in &rows {
                 model.learn(
-                    &tagger.lattice(&row.tokens, &row.suppression),
+                    &TrainingLattice::for_training(&tagger, &row.tokens, &row.suppression),
                     &row.gold,
                     &[],
                     None,
@@ -2972,7 +2441,7 @@ mod tests {
     #[test]
     fn the_shuffle_reads_every_row_exactly_once() {
         for len in [0, 1, 7, SHUFFLE_WINDOW, SHUFFLE_WINDOW + 4_321] {
-            let mut order = shuffled_order(len, &mut Random::new(len as u64));
+            let mut order = shuffled_order(len, &mut SplitMix64(len as u64));
             order.sort_unstable();
             assert!(order.into_iter().eq(0..len as u32), "every row once");
         }
@@ -3005,7 +2474,7 @@ mod tests {
                 gold: vec![Label::Other; tokens.len()],
                 free: Vec::new(),
                 country: None,
-                lattice: tagger.lattice(&tokens, &Suppression::default()),
+                lattice: TrainingLattice::for_training(&tagger, &tokens, &Suppression::default()),
             }
         })
         .collect::<Vec<_>>();

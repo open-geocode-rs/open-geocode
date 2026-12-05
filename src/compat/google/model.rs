@@ -1,18 +1,11 @@
 use serde::Serialize;
 
-use super::{hours, language::Language};
+use super::{LatLng, Viewport, hours, language::Language};
 use crate::{
     api::{Accuracy, Common, ContextArea},
     compat::{self, encode_id},
     record::{AccessPoint, Layer},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LatLng {
-    pub(super) latitude: f64,
-    pub(super) longitude: f64,
-}
 
 impl LatLng {
     fn of(coordinates: [f64; 2]) -> Self {
@@ -44,7 +37,7 @@ impl PlusCode {
             let town = context.locality.as_ref()?;
             let country = context.country.as_ref()?;
             let (town_lon, town_lat) = language.reference_point(town.record_id)?;
-            let lon_delta = (lon - town_lon + 180.0).rem_euclid(360.0) - 180.0;
+            let lon_delta = crate::compat::route::longitude_delta(town_lon, lon);
             if lon_delta.abs().max((lat - town_lat).abs()) >= SHORT_CODE_MAX_DEGREES_FROM_TOWN {
                 return None;
             }
@@ -87,12 +80,6 @@ fn global_plus_code(lon: f64, lat: f64) -> String {
         code.push(DIGITS[lon_cell / divisor % 20].into());
     }
     code
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub(super) struct Viewport {
-    pub(super) low: LatLng,
-    pub(super) high: LatLng,
 }
 
 impl Viewport {
@@ -171,6 +158,15 @@ pub(super) struct LocalizedText {
     pub(super) text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) language_code: Option<String>,
+}
+
+impl LocalizedText {
+    fn named(common: &Common, language: &Language) -> Self {
+        Self {
+            text: common.name.clone(),
+            language_code: language.of(common.record_id, &common.context),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -296,10 +292,7 @@ impl AddressDescriptor {
                 Landmark {
                     name: format!("places/{place_id}"),
                     place_id,
-                    display_name: LocalizedText {
-                        text: found.name.clone(),
-                        language_code: language.of(found.record_id, &found.context),
-                    },
+                    display_name: LocalizedText::named(found, language),
                     types: Kind::of(found).types(),
                     straight_line_distance_meters: crate::util::geo::haversine_m(
                         point[0], point[1], lon, lat,
@@ -349,10 +342,7 @@ impl Place {
         Self {
             name: format!("places/{id}"),
             id,
-            display_name: LocalizedText {
-                text: common.name.clone(),
-                language_code: language.of(common.record_id, &common.context),
-            },
+            display_name: LocalizedText::named(common, language),
             attributions: Vec::new(),
             types: kind.types(),
             primary_type: kind.primary(),
@@ -467,10 +457,7 @@ impl PlaceView {
         Self {
             place: format!("places/{place_id}"),
             place_id,
-            display_name: LocalizedText {
-                text: common.name.clone(),
-                language_code: language.of(common.record_id, &common.context),
-            },
+            display_name: LocalizedText::named(common, language),
             primary_type: kind.primary(),
             types: kind.types(),
             formatted_address,

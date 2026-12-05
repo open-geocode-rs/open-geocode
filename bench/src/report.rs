@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::engine::NAMES;
 use crate::host::{BoxSize, mib_label};
-use crate::run::{Direction, ErrorRecord, FloorRecord, Record, SCALE_CPUS};
+use crate::run::{Direction, ErrorRecord, FloorRecord, GIB, Record, SCALE_CPUS};
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Stat {
@@ -80,7 +80,7 @@ struct EngineSummary {
     scale: BTreeMap<Direction, BTreeMap<u32, Ceiling>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 struct Summary {
     run: String,
     repeats: u32,
@@ -123,13 +123,7 @@ fn summarize(run: &str, records: Vec<Record>) -> Summary {
     let mut s = Summary {
         run: run.to_string(),
         repeats,
-        load_generator_max_rps: None,
-        load_generator_limit_rps: None,
-        engines: BTreeMap::new(),
-        retried_steps: Vec::new(),
-        invalid_steps: Vec::new(),
-        errors: Vec::new(),
-        records: Vec::new(),
+        ..Summary::default()
     };
     let mut note = |label: String, valid: bool, retries: &[String]| {
         s.retried_steps.extend(retries.iter().cloned());
@@ -260,16 +254,12 @@ pub(crate) fn write(out: &Path) -> Result<()> {
         .file_name()
         .map_or_default(|n| n.to_string_lossy().to_string());
     let summary = summarize(&run, records);
-    std::fs::write(
-        out.join("summary.json"),
-        serde_json::to_string_pretty(&summary)? + "\n",
-    )?;
+    crate::write_pretty_json(out.join("summary.json"), &summary)?;
     std::fs::write(out.join("report.md"), render(&summary, &manifest))?;
     Ok(())
 }
 
 fn bytes(b: f64) -> String {
-    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
     if b >= GIB {
         format!("{:.2} GiB", b / GIB)
     } else {

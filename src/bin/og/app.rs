@@ -22,7 +22,7 @@ use crate::{
     engine::{self, Answer, Engine},
     format,
     home::{self, BuildRecord, Estimate, Home, PackInfo},
-    job::{self, BuildInput, BuildJob, BuildRequest, Built},
+    job::{self, BuildInput, BuildJob, BuildOptions, BuildRequest, Built},
     net,
     regions::{self, Region},
     ui,
@@ -78,11 +78,55 @@ pub(crate) struct RegionRow {
 }
 
 #[derive(Default)]
-pub(crate) struct Live {
-    pub remote: Option<net::Remote>,
-    pub data_at: Option<i64>,
-    pub error: Option<String>,
-    pub done: bool,
+pub(crate) enum Live {
+    #[default]
+    Checking,
+    Checked {
+        remote: Result<net::Remote, String>,
+        data_at: Option<i64>,
+    },
+}
+
+pub(crate) enum BuildView {
+    Idle,
+    Running {
+        job: BuildJob,
+        printed: usize,
+        warned: usize,
+    },
+    Built(Built),
+    Failed(String),
+}
+
+impl BuildView {
+    pub(crate) fn running(job: BuildJob) -> Self {
+        Self::Running {
+            job,
+            printed: 0,
+            warned: 0,
+        }
+    }
+
+    pub(crate) fn job(&self) -> Option<&BuildJob> {
+        match self {
+            Self::Running { job, .. } => Some(job),
+            Self::Idle | Self::Built(_) | Self::Failed(_) => None,
+        }
+    }
+
+    pub(crate) fn built(&self) -> Option<&Built> {
+        match self {
+            Self::Built(built) => Some(built),
+            Self::Idle | Self::Running { .. } | Self::Failed(_) => None,
+        }
+    }
+}
+
+struct Active {
+    name: String,
+    dir: PathBuf,
+    engine: Arc<Engine>,
+    asker: Asker,
 }
 
 pub(crate) struct OnDisk {
@@ -107,10 +151,7 @@ pub(crate) struct App {
     pub packs: Vec<PackInfo>,
     pub updates: Arc<Mutex<HashMap<PathBuf, i64>>>,
     pub history: Vec<BuildRecord>,
-    pub engine: Option<Arc<Engine>>,
-    asker: Option<Asker>,
-    pub active_name: String,
-    pub active_dir: PathBuf,
+    active: Option<Active>,
     pub region_query: String,
     pub region_cursor: usize,
     pub region_scroll: usize,
@@ -125,11 +166,7 @@ pub(crate) struct App {
     pub force: bool,
     pub openaddresses: bool,
     pub confirm_cursor: usize,
-    pub job: Option<BuildJob>,
-    pub printed: usize,
-    warned: usize,
-    pub built: Option<Built>,
-    pub build_error: Option<String>,
+    pub build: BuildView,
     pub show_logs: bool,
     pub heap: Option<u64>,
     pub free_disk: Option<u64>,
@@ -137,9 +174,8 @@ pub(crate) struct App {
     pub done_cursor: usize,
     pub query: String,
     pub mode: Mode,
-    pub answer: Option<Answer>,
+    pub answer: Option<Result<Answer, String>>,
     pub reading: Vec<(String, &'static str)>,
-    pub query_error: Option<String>,
     pub hit_cursor: usize,
     pub json_scroll: usize,
     pub json_all: bool,
@@ -184,10 +220,7 @@ impl App {
             packs,
             updates: Arc::new(Mutex::new(HashMap::new())),
             history,
-            engine: None,
-            asker: None,
-            active_name: String::new(),
-            active_dir: PathBuf::new(),
+            active: None,
             region_query: String::new(),
             region_cursor: 0,
             picked: Vec::new(),
@@ -202,11 +235,7 @@ impl App {
             force: false,
             openaddresses: false,
             confirm_cursor: 0,
-            job: None,
-            printed: 0,
-            warned: 0,
-            built: None,
-            build_error: None,
+            build: BuildView::Idle,
             show_logs: false,
             heap: None,
             free_disk: None,
@@ -216,7 +245,6 @@ impl App {
             mode: Mode::Search,
             answer: None,
             reading: Vec::new(),
-            query_error: None,
             hit_cursor: 0,
             json_scroll: 0,
             json_all: false,
@@ -287,11 +315,7 @@ impl App {
     pub(crate) fn build_inputs(&self) -> Vec<BuildInput> {
         self.build_regions()
             .into_iter()
-            .map(|region| BuildInput {
-                extract: self.home.extract_path(region),
-                download: self.force_download || self.home.extract(region).is_none(),
-                region,
-            })
+            .map(|region| BuildInput::of(&self.home, region, self.force_download))
             .collect()
     }
 
@@ -316,10 +340,13 @@ impl App {
     }
 
     pub(crate) fn download_bytes(&self) -> u64 {
-        let live = self.live.lock().expect("live lock");
-        live.remote
-            .and_then(|remote| remote.bytes)
-            .unwrap_or(self.region.osm.bytes)
+        match &*self.live.lock().expect("live lock") {
+            Live::Checked {
+                remote: Ok(remote), ..
+            } => remote.bytes,
+            Live::Checking | Live::Checked { remote: Err(_), .. } => None,
+        }
+        .unwrap_or(self.region.osm.bytes)
     }
 
     pub(crate) fn input_bytes(&self) -> u64 {
@@ -581,13 +608,10 @@ impl App {
             let data_at = region
                 .geofabrik_state_url()
                 .map(|url| net::state_timestamp(&url));
-            let mut live = live.lock().expect("live lock");
-            match remote {
-                Ok(remote) => live.remote = Some(remote),
-                Err(error) => live.error = Some(format!("{error:#}")),
-            }
-            live.data_at = data_at.and_then(Result::ok);
-            live.done = true;
+            *live.lock().expect("live lock") = Live::Checked {
+                remote: remote.map_err(|error| format!("{error:#}")),
+                data_at: data_at.and_then(Result::ok),
+            };
         });
         self.force = false;
         self.replan();
@@ -619,7 +643,7 @@ impl App {
     }
 
     pub(crate) fn tick(&mut self) {
-        if self.job.is_some() && self.sampled.elapsed() >= Duration::from_secs(1) {
+        if self.build.job().is_some() && self.sampled.elapsed() >= Duration::from_secs(1) {
             self.heap = alloc::live_bytes().map(|bytes| bytes as u64);
             self.free_disk = resources::free_disk(&self.pack_dir());
             self.sampled = Instant::now();
@@ -635,41 +659,46 @@ impl App {
     }
 
     fn tick_build(&mut self) {
-        let Some(job) = &self.job else {
+        let BuildView::Running {
+            job,
+            printed,
+            warned,
+        } = &mut self.build
+        else {
             return;
         };
-        let inner = ui::content_width(self.width);
+        let inner = usize::from(ui::content_width(self.width));
         let mut lines = Vec::new();
         {
             let warnings = job.progress.warnings.lock().expect("warnings lock");
-            for warning in &warnings[self.warned..] {
+            for warning in &warnings[*warned..] {
                 lines.extend(ui::warning_line(warning, inner));
             }
-            self.warned = warnings.len();
+            *warned = warnings.len();
         }
         {
             let steps = job.progress.steps.lock().expect("steps lock");
-            while let Some(step) = steps.get(self.printed).filter(|step| step.secs.is_some()) {
+            while let Some(step) = steps.get(*printed).filter(|step| step.secs.is_some()) {
                 lines.extend(ui::step_done(step, inner));
-                self.printed += 1;
+                *printed += 1;
             }
         }
+        let outcome = job.take();
         self.push_flow(lines);
-        let Some(outcome) = self.job.as_mut().and_then(BuildJob::take) else {
+        let Some(outcome) = outcome else {
             return;
         };
-        self.job = None;
         match outcome {
             Ok(built) => {
                 self.history = self.home.history();
                 self.packs = self.home.packs();
                 self.check_updates();
-                self.built = Some(built);
+                self.build = BuildView::Built(built);
                 self.done_cursor = 0;
                 self.screen = Screen::Done;
             }
-            Err(error) if job::cancelled(&error) => {}
-            Err(error) => self.build_error = Some(format!("{error:#}")),
+            Err(error) if job::cancelled(&error) => self.build = BuildView::Idle,
+            Err(error) => self.build = BuildView::Failed(format!("{error:#}")),
         }
     }
 
@@ -699,7 +728,7 @@ impl App {
     }
 
     fn take_reply(&mut self) {
-        let Some(reply) = self.asker.as_mut().and_then(Asker::take) else {
+        let Some(reply) = self.active.as_mut().and_then(|active| active.asker.take()) else {
             return;
         };
         match reply {
@@ -731,25 +760,34 @@ impl App {
 
     fn show_answer(&mut self, answer: Result<Answer, String>) {
         self.hit_cursor = 0;
-        match answer {
-            Ok(answer) => {
-                self.answer = Some(answer);
-                self.query_error = None;
-            }
-            Err(error) => {
-                self.answer = None;
-                self.query_error = Some(error);
-            }
-        }
+        self.answer = Some(answer);
+    }
+
+    pub(crate) fn answer(&self) -> Option<&Answer> {
+        self.answer.as_ref()?.as_ref().ok()
     }
 
     pub(crate) fn asking(&self) -> bool {
-        self.asker.as_ref().is_some_and(Asker::busy)
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.asker.busy())
+    }
+
+    pub(crate) fn active_name(&self) -> &str {
+        self.active
+            .as_ref()
+            .map_or("", |active| active.name.as_str())
+    }
+
+    pub(crate) fn records(&self) -> u64 {
+        self.active
+            .as_ref()
+            .map_or(0, |active| active.engine.records())
     }
 
     pub(crate) fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            if let Some(job) = &self.job {
+            if let Some(job) = self.build.job() {
                 job.cancel();
             }
             self.farewell.push("Cancelled.".to_string());
@@ -775,10 +813,10 @@ impl App {
         let on_build = self.home_cursor == self.packs.len();
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.home_cursor = (self.home_cursor + rows - 1) % rows;
+                self.home_cursor = wrap_back(self.home_cursor, rows);
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.home_cursor = (self.home_cursor + 1) % rows;
+                self.home_cursor = wrap_forward(self.home_cursor, rows);
             }
             KeyCode::Char('b') => self.screen = Screen::Region,
             KeyCode::Enter if on_build => self.screen = Screen::Region,
@@ -830,20 +868,22 @@ impl App {
     }
 
     fn activate(&mut self, dir: &Path) -> bool {
-        if self.engine.is_some() && self.active_dir == dir {
+        if self.active.as_ref().is_some_and(|active| active.dir == dir) {
             return true;
         }
         match Engine::open(dir) {
             Ok(engine) => {
-                self.active_name = self
-                    .packs
-                    .iter()
-                    .find(|pack| pack.dir == dir)
-                    .map_or_else(|| dir.display().to_string(), |pack| pack.name.clone());
-                self.active_dir = dir.to_path_buf();
                 let engine = Arc::new(engine);
-                self.asker = Some(Asker::new(Arc::clone(&engine)));
-                self.engine = Some(engine);
+                self.active = Some(Active {
+                    name: self
+                        .packs
+                        .iter()
+                        .find(|pack| pack.dir == dir)
+                        .map_or_else(|| dir.display().to_string(), |pack| pack.name.clone()),
+                    dir: dir.to_path_buf(),
+                    asker: Asker::new(Arc::clone(&engine)),
+                    engine,
+                });
                 self.batch_dirty = true;
                 true
             }
@@ -859,11 +899,11 @@ impl App {
         let count = rows.len().max(1);
         match key.code {
             KeyCode::Up => {
-                self.region_cursor = (self.region_cursor + count - 1) % count;
+                self.region_cursor = wrap_back(self.region_cursor, count);
                 self.region_follow();
             }
             KeyCode::Down => {
-                self.region_cursor = (self.region_cursor + 1) % count;
+                self.region_cursor = wrap_forward(self.region_cursor, count);
                 self.region_follow();
             }
             KeyCode::PageUp => {
@@ -974,25 +1014,18 @@ impl App {
         let mut lines = ui::choices(self);
         lines.extend(ui::build_header(self));
         self.push_flow(lines);
-        self.built = None;
-        self.build_error = None;
-        self.printed = 0;
-        self.warned = 0;
         self.heap = alloc::live_bytes().map(|bytes| bytes as u64);
         self.free_disk = resources::free_disk(&pack);
-        self.job = Some(BuildJob::start(
+        self.build = BuildView::running(BuildJob::start(
             BuildRequest {
                 inputs,
                 pack,
-                memory_budget_bytes: None,
-                scratch_budget_bytes: None,
-                force: self.force,
-                leftover: Leftover::Resume,
-                openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
-                overture: false,
-                overture_verified: None,
-                tiger: false,
-                japan_chiban: false,
+                options: BuildOptions {
+                    force: self.force,
+                    leftover: Leftover::Resume,
+                    openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
+                    ..BuildOptions::default()
+                },
             },
             Arc::clone(&self.home),
         ));
@@ -1004,11 +1037,12 @@ impl App {
         match key.code {
             KeyCode::Char('l') => self.show_logs ^= true,
             KeyCode::Esc => {
-                if let Some(job) = self.job.take() {
+                if let BuildView::Running { job, .. } =
+                    std::mem::replace(&mut self.build, BuildView::Idle)
+                {
                     job.cancel();
                     self.stopping_builds.push(job);
                 }
-                self.build_error = None;
                 self.erase_flow();
                 self.open_confirm();
             }
@@ -1019,18 +1053,17 @@ impl App {
     fn done_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Left => {
-                self.done_cursor = (self.done_cursor + DONE_ITEMS.len() - 1) % DONE_ITEMS.len();
+                self.done_cursor = wrap_back(self.done_cursor, DONE_ITEMS.len());
             }
             KeyCode::Right | KeyCode::Tab => {
-                self.done_cursor = (self.done_cursor + 1) % DONE_ITEMS.len();
+                self.done_cursor = wrap_forward(self.done_cursor, DONE_ITEMS.len());
             }
             KeyCode::Enter => match self.done_cursor {
                 0 => {
                     let dir = self.pack_dir();
                     self.erase_flow();
-                    if self.active_dir == dir {
-                        self.engine = None;
-                        self.asker = None;
+                    if self.active.as_ref().is_some_and(|active| active.dir == dir) {
+                        self.active = None;
                     }
                     if self.activate(&dir) {
                         self.open_query(Mode::Search);
@@ -1056,10 +1089,7 @@ impl App {
 
     fn open_query(&mut self, mode: Mode) {
         self.query.clear();
-        self.answer = None;
-        self.reading.clear();
-        self.query_error = None;
-        self.hit_cursor = 0;
+        self.clear_answer();
         self.set_mode(mode);
         self.screen = Screen::Query;
     }
@@ -1074,7 +1104,7 @@ impl App {
     }
 
     fn refresh_query(&mut self) {
-        let Some(asker) = &mut self.asker else {
+        let Some(Active { asker, .. }) = &mut self.active else {
             return;
         };
         let question = match self.mode {
@@ -1090,17 +1120,24 @@ impl App {
             asker.ask(question);
         } else {
             asker.forget();
-            self.answer = None;
-            self.reading.clear();
-            self.query_error = None;
-            self.hit_cursor = 0;
+            self.clear_answer();
         }
     }
 
+    fn clear_answer(&mut self) {
+        self.answer = None;
+        self.reading.clear();
+        self.hit_cursor = 0;
+    }
+
+    fn open_json(&mut self) {
+        self.json_scroll = 0;
+        self.json_all = false;
+        self.screen = Screen::Json;
+    }
+
     pub(crate) fn hits(&self) -> &[engine::Hit] {
-        self.answer
-            .as_ref()
-            .map_or(&[], |answer| answer.hits.as_slice())
+        self.answer().map_or(&[], |answer| answer.hits.as_slice())
     }
 
     fn query_key(&mut self, key: KeyEvent) {
@@ -1120,13 +1157,9 @@ impl App {
                 });
             }
             KeyCode::Tab => self.set_mode(self.mode.next()),
-            KeyCode::Up if hits > 0 => self.hit_cursor = (self.hit_cursor + hits - 1) % hits,
-            KeyCode::Down if hits > 0 => self.hit_cursor = (self.hit_cursor + 1) % hits,
-            KeyCode::Enter if hits > 0 => {
-                self.json_scroll = 0;
-                self.json_all = false;
-                self.screen = Screen::Json;
-            }
+            KeyCode::Up if hits > 0 => self.hit_cursor = wrap_back(self.hit_cursor, hits),
+            KeyCode::Down if hits > 0 => self.hit_cursor = wrap_forward(self.hit_cursor, hits),
+            KeyCode::Enter if hits > 0 => self.open_json(),
             KeyCode::Esc => {
                 if self.query.is_empty() {
                     self.screen = Screen::Home;
@@ -1182,17 +1215,15 @@ impl App {
                     .get(self.hit_cursor)
                     .is_some_and(|row| row.hit().is_some())
                 {
-                    self.json_scroll = 0;
-                    self.json_all = false;
-                    self.screen = Screen::Json;
+                    self.open_json();
                 } else {
                     self.flash("That row has no match to show.");
                 }
             }
             KeyCode::Char('j') if ctrl => self.edit_batch(|text| text.push('\n')),
             KeyCode::Enter => self.edit_batch(|text| text.push('\n')),
-            KeyCode::Up if rows > 0 => self.hit_cursor = (self.hit_cursor + rows - 1) % rows,
-            KeyCode::Down if rows > 0 => self.hit_cursor = (self.hit_cursor + 1) % rows,
+            KeyCode::Up if rows > 0 => self.hit_cursor = wrap_back(self.hit_cursor, rows),
+            KeyCode::Down if rows > 0 => self.hit_cursor = wrap_forward(self.hit_cursor, rows),
             KeyCode::Esc => {
                 if self.batch_text.is_empty() {
                     self.screen = Screen::Home;
@@ -1236,14 +1267,14 @@ impl App {
                 self.batch_choice = 0;
                 self.batch_rows.clear();
                 self.batch_note.clear();
-                if let Some(asker) = &mut self.asker {
-                    asker.forget();
+                if let Some(active) = &mut self.active {
+                    active.asker.forget();
                 }
                 return;
             }
         }
         self.batch_candidate = None;
-        let Some(asker) = &mut self.asker else {
+        let Some(Active { asker, .. }) = &mut self.active else {
             return;
         };
         if self.batch_text.trim().is_empty() {
@@ -1285,7 +1316,7 @@ impl App {
     }
 
     fn ask_preview(&mut self) {
-        let (Some(session), Some(asker)) = (&self.batch, &mut self.asker) else {
+        let (Some(session), Some(Active { asker, .. })) = (&self.batch, &mut self.active) else {
             return;
         };
         if session.previews.contains_key(&session.used) {
@@ -1308,8 +1339,8 @@ impl App {
         };
         let columns = session.used.len().max(1);
         match key.code {
-            KeyCode::Left => session.column = (session.column + columns - 1) % columns,
-            KeyCode::Right | KeyCode::Tab => session.column = (session.column + 1) % columns,
+            KeyCode::Left => session.column = wrap_back(session.column, columns),
+            KeyCode::Right | KeyCode::Tab => session.column = wrap_forward(session.column, columns),
             KeyCode::Char(' ') | KeyCode::Up | KeyCode::Down => {
                 if let Some(on) = session.used.get_mut(session.column) {
                     *on ^= true;
@@ -1330,11 +1361,11 @@ impl App {
     }
 
     fn start_batch_run(&mut self) {
-        let Some(session) = &mut self.batch else {
+        let (Some(session), Some(active)) = (&mut self.batch, &self.active) else {
             return;
         };
         self.batch_error = None;
-        session.start(&self.active_dir);
+        session.start(&active.dir);
         let lines = ui::batch_header(self);
         self.push_flow(lines);
         self.screen = Screen::BatchRun;
@@ -1357,8 +1388,10 @@ impl App {
     fn batch_done_key(&mut self, key: KeyEvent) {
         let buttons = 2;
         match key.code {
-            KeyCode::Left => self.batch_button = (self.batch_button + buttons - 1) % buttons,
-            KeyCode::Right | KeyCode::Tab => self.batch_button = (self.batch_button + 1) % buttons,
+            KeyCode::Left => self.batch_button = wrap_back(self.batch_button, buttons),
+            KeyCode::Right | KeyCode::Tab => {
+                self.batch_button = wrap_forward(self.batch_button, buttons);
+            }
             KeyCode::Enter => {
                 if self.batch_button == 0 {
                     self.erase_flow();
@@ -1386,8 +1419,7 @@ impl App {
                 .unwrap_or_default();
         }
         let only = (!self.json_all).then_some(self.hit_cursor);
-        self.answer
-            .as_ref()
+        self.answer()
             .map(|answer| answer.collection.json(only))
             .unwrap_or_default()
     }
@@ -1476,6 +1508,14 @@ fn locate(text: &[char], needle: &[char]) -> Option<(usize, bool)> {
                 .find(|&start| at(start))
                 .map(|start| (start, false))
         })
+}
+
+fn wrap_back(index: usize, count: usize) -> usize {
+    (index + count - 1) % count
+}
+
+fn wrap_forward(index: usize, count: usize) -> usize {
+    (index + 1) % count
 }
 
 #[cfg(test)]

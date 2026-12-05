@@ -20,20 +20,19 @@ use serde_json::Value;
 use tokio::{sync::mpsc, task};
 
 use super::{
-    Failure, INTERNAL_MESSAGE, Preferences, base_url, channel_body, error, given, read_json,
+    Failure, INTERNAL_MESSAGE, INVALID_REQUEST, Preferences, base_url, error, given,
+    invalid_request, read_json,
     realtime::InputAddress,
     result::{Feature, Product},
 };
 use crate::{
     compat::VendorError,
+    http::server::AppState,
     http::{
         bounds::UPLOAD_STALL_SECONDS,
         jobs::{self, Status},
     },
-    runtime::AppState,
 };
-
-const CHUNK_BYTES: usize = 64 << 10;
 
 const INVALID_FILE: &str = "Invalid File Id (DIS-LI-1052)";
 const INVALID_JOB: &str = "Invalid Job Id (DIS-LI-1051)";
@@ -93,10 +92,6 @@ fn vendor_job_id(job_id: &str) -> String {
         .map_or_else(|_| job_id.to_string(), |id| id.hyphenated().to_string())
 }
 
-fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
 fn write_record<T: Serialize>(path: &Path, record: &T) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -119,7 +114,8 @@ fn internal(cause: io::Error) -> VendorError {
 
 fn stored_file(state: &AppState, id: &str) -> Option<StoredFile> {
     let id = file_id(id)?;
-    let file = read_record::<StoredFile>(&files_dir(state).join(format!("{id}.json")))?;
+    let file =
+        crate::compat::read_record::<StoredFile>(&files_dir(state).join(format!("{id}.json")))?;
     let retention = state.limits().job_retention().as_secs();
     ((file.created_ns / 1_000_000_000).saturating_add(retention) > now().as_secs()).then_some(file)
 }
@@ -131,7 +127,7 @@ fn content_path(state: &AppState, id: &str) -> PathBuf {
 fn stored_job(state: &AppState, id: &str) -> Option<(StoredJob, jobs::JobStatus)> {
     let id = job_id(id)?;
     let path = jobs_dir(state).join(format!("{id}.json"));
-    let job = read_record::<StoredJob>(&path)?;
+    let job = crate::compat::read_record::<StoredJob>(&path)?;
     if let Some(status) = state.jobs().status(&id) {
         Some((job, status))
     } else {
@@ -155,7 +151,7 @@ pub(crate) fn sweep(state: &AppState) {
         for entry in entries.flatten() {
             let path = entry.path();
             let record = files.join(format!("{}.json", id_of(&path)));
-            let expired = read_record::<StoredFile>(&record).is_none_or(|file| {
+            let expired = crate::compat::read_record::<StoredFile>(&record).is_none_or(|file| {
                 (file.created_ns / 1_000_000_000).saturating_add(retention) <= now
             });
             if expired {
@@ -232,21 +228,17 @@ pub(super) async fn put_content(
     UrlPath(id): UrlPath<String>,
     request: Request,
 ) -> Result<StatusCode, VendorError> {
-    let invalid = || error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_FILE);
+    let invalid = || invalid_request(INVALID_FILE);
     let file = stored_file(&state, &id).ok_or_else(invalid)?;
     let max_bytes = state.limits().max_job_upload_bytes();
     let too_large = || {
         error(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "INVALID_REQUEST",
+            INVALID_REQUEST,
             format!("The file is over {max_bytes} bytes"),
         )
     };
-    let declared = request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let declared = crate::http::batch::declared_length(request.headers());
     if declared.is_some_and(|length| length > max_bytes) {
         return Err(too_large());
     }
@@ -286,11 +278,7 @@ pub(super) async fn put_content(
             }
             Ok(None) => break Ok(()),
             Ok(Some(Err(_))) => {
-                break Err(error(
-                    StatusCode::BAD_REQUEST,
-                    "INVALID_REQUEST",
-                    "The upload broke off",
-                ));
+                break Err(invalid_request("The upload broke off"));
             }
             Ok(Some(Ok(chunk))) => chunk,
         };
@@ -373,8 +361,7 @@ pub(super) async fn delete_file(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Deleted>, VendorError> {
-    let file = stored_file(&state, &id)
-        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_FILE))?;
+    let file = stored_file(&state, &id).ok_or_else(|| invalid_request(INVALID_FILE))?;
     if let Err(error) = fs::remove_file(content_path(&state, &file.file_id))
         && error.kind() != io::ErrorKind::NotFound
     {
@@ -413,9 +400,7 @@ fn delimiter(value: Option<&str>) -> Result<u8, VendorError> {
         ";" => Ok(b';'),
         "|" => Ok(b'|'),
         "\t" => Ok(b'\t'),
-        _ => Err(error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+        _ => Err(invalid_request(
             r"Delimiter must be one of the following: ',', ';', '\t', or '|'",
         )),
     }
@@ -425,15 +410,14 @@ fn check_emails(emails: Option<&[Option<String>]>) -> Result<(), VendorError> {
     let Some(emails) = emails else {
         return Ok(());
     };
-    let refuse = |message: &str| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message);
     if emails.len() > MAX_NOTIFY_EMAILS {
-        return Err(refuse(
+        return Err(invalid_request(
             "notifyEmails cannot contain more than 5 email addresses",
         ));
     }
     for email in emails {
         let Some(email) = given(email.as_deref()) else {
-            return Err(refuse(
+            return Err(invalid_request(
                 "notifyEmails cannot contain a null or empty email address",
             ));
         };
@@ -441,7 +425,9 @@ fn check_emails(emails: Option<&[Option<String>]>) -> Result<(), VendorError> {
             !local.is_empty() && domain.contains('.') && !domain.contains('@')
         });
         if !valid {
-            return Err(refuse("notifyEmails contains an invalid email address"));
+            return Err(invalid_request(
+                "notifyEmails contains an invalid email address",
+            ));
         }
     }
     Ok(())
@@ -461,9 +447,7 @@ const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 fn read_header(reader: &mut csv::Reader<File>) -> Result<Columns, VendorError> {
     let missing = || {
-        error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+        invalid_request(
             "Mandatory input headers are missing in input file or the file is not UTF-8 \
              encoded (DIS-LI-1053)",
         )
@@ -487,9 +471,7 @@ fn read_header(reader: &mut csv::Reader<File>) -> Result<Columns, VendorError> {
         .iter()
         .any(|name| !name.is_empty() && !seen.insert(name))
     {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+        return Err(invalid_request(
             "Duplicate input headers found (DIS-LI-1054)",
         ));
     }
@@ -510,7 +492,7 @@ fn translate(
     limit: usize,
     chunks: &mpsc::Sender<Result<Bytes, io::Error>>,
 ) {
-    let mut buffer = Vec::with_capacity(CHUNK_BYTES);
+    let mut buffer = Vec::with_capacity(crate::http::jobs::STREAM_CHUNK_BYTES);
     let mut record = ByteRecord::new();
     loop {
         match reader.read_byte_record(&mut record) {
@@ -542,7 +524,7 @@ fn translate(
                     return;
                 }
                 buffer.push(b'\n');
-                if buffer.len() >= CHUNK_BYTES {
+                if buffer.len() >= crate::http::jobs::STREAM_CHUNK_BYTES {
                     let chunk = Bytes::from(std::mem::take(&mut buffer));
                     if chunks.blocking_send(Ok(chunk)).is_err() {
                         return;
@@ -583,8 +565,8 @@ async fn submit(
     product: Product,
 ) -> Result<Response, VendorError> {
     let base = base_url(&state, request.headers());
-    let body = read_json::<SubmitRequest>(&state, request, "INVALID_REQUEST").await?;
-    let invalid_file = || error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_FILE);
+    let body = read_json::<SubmitRequest>(&state, request, INVALID_REQUEST).await?;
+    let invalid_file = || invalid_request(INVALID_FILE);
     let file = given(body.file_id.as_deref())
         .and_then(|id| stored_file(&state, id))
         .ok_or_else(invalid_file)?;
@@ -613,7 +595,7 @@ async fn submit(
         .uri("/jobs?endpoint=geocode")
         .header(header::CONTENT_TYPE, "application/jsonl")
         .header(header::ACCEPT, "application/jsonl")
-        .body(channel_body(chunks_rx))
+        .body(crate::compat::channel_body(chunks_rx))
         .map_err(|cause| internal(io::Error::other(cause)))?;
     let started = jobs::start(state.clone(), job).await.map_err(|problem| {
         let failure = if problem.status() == 503 {
@@ -680,14 +662,13 @@ pub(super) async fn job_status(
     UrlPath(id): UrlPath<String>,
     headers: HeaderMap,
 ) -> Result<Json<JobStatus>, VendorError> {
-    let (job, status) = stored_job(&state, &id)
-        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_JOB))?;
+    let (job, status) = stored_job(&state, &id).ok_or_else(|| invalid_request(INVALID_JOB))?;
     let base = base_url(&state, &headers);
     Ok(Json(JobStatus {
-        status: status_name(status.status),
-        download_url: (status.status == Status::Completed)
+        status: status_name(status.lifecycle.status()),
+        download_url: (status.lifecycle.status() == Status::Completed)
             .then(|| format!("{base}/v2/bulk/jobs/{}/output", vendor_job_id(&job.job_id))),
-        error: status.error,
+        error: status.lifecycle.error().map(str::to_string),
     }))
 }
 
@@ -704,13 +685,13 @@ pub(super) async fn cancel_job(
 ) -> Result<Json<Cancelled>, VendorError> {
     let (job, status) = stored_job(&state, &id)
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "BAD_REQUEST", INVALID_JOB))?;
-    if status.status != Status::Running || state.jobs().cancel(&job.job_id).is_none() {
+    if status.lifecycle.status() != Status::Running || state.jobs().cancel(&job.job_id).is_none() {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "BAD_REQUEST",
             format!(
                 "Job is {} and can no longer be canceled",
-                status_name(status.status)
+                status_name(status.lifecycle.status())
             ),
         ));
     }
@@ -765,7 +746,7 @@ pub(super) async fn list_jobs(
                 continue;
             };
             if let Some((job, status)) = stored_job(&state, id)
-                && status.status == Status::Running
+                && status.lifecycle.status() == Status::Running
             {
                 jobs.push(job);
             }
@@ -789,17 +770,8 @@ pub(super) async fn list_jobs(
 }
 
 pub(super) fn iso8601(millis: u64) -> String {
-    let seconds = millis / 1000;
-    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);
-    let of_day = seconds % 86_400;
-    let (year, month, day) = super::super::civil_date_from_unix_days(days);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        of_day / 3600,
-        of_day / 60 % 60,
-        of_day % 60,
-        millis % 1000
-    )
+    let date_time = crate::compat::utc_date_time(millis / 1000);
+    format!("{date_time}.{:03}Z", millis % 1000)
 }
 
 #[derive(Debug, Deserialize)]
@@ -880,7 +852,7 @@ fn convert(results: &Path, product: Product, chunks: &mpsc::Sender<Result<Bytes,
                 buffer.extend_from_slice(&rows);
                 next_row += 1;
             }
-            if buffer.len() >= CHUNK_BYTES
+            if buffer.len() >= crate::http::jobs::STREAM_CHUNK_BYTES
                 && chunks
                     .blocking_send(Ok(Bytes::from(std::mem::take(&mut buffer))))
                     .is_err()
@@ -903,26 +875,25 @@ pub(super) async fn output(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Response, VendorError> {
-    let (job, status) = stored_job(&state, &id)
-        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", INVALID_JOB))?;
+    let (job, status) = stored_job(&state, &id).ok_or_else(|| invalid_request(INVALID_JOB))?;
     let results = state
         .jobs()
         .results_path(&job.job_id)
-        .filter(|_| status.status == Status::Completed)
+        .filter(|_| status.lifecycle.status() == Status::Completed)
         .ok_or_else(|| {
             error(
                 StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
+                INVALID_REQUEST,
                 format!(
                     "Job is {}; only a completed job has output",
-                    status_name(status.status)
+                    status_name(status.lifecycle.status())
                 ),
             )
         })?;
     let (chunks_tx, chunks_rx) = mpsc::channel(16);
     let product = job.product;
     task::spawn_blocking(move || convert(&results, product, &chunks_tx));
-    let mut response = channel_body(chunks_rx).into_response();
+    let mut response = crate::compat::channel_body(chunks_rx).into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/csv; charset=utf-8"),

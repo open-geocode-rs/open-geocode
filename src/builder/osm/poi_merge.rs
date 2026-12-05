@@ -252,13 +252,16 @@ fn choose_match(
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use super::*;
+    use crate::geo::point_geometry;
     use crate::{
         builder::places::Identity,
-        pack::{Reader, Writer, ids},
+        pack::{Reader, ids},
         record::{
             AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, ObjectType, Record,
-            SourceProvenance, point_geometry,
+            SourceProvenance,
         },
     };
 
@@ -451,7 +454,7 @@ mod tests {
         assert_eq!(leader.aliases, [(ObjectType::Node, 18)]);
         assert_eq!(leader.address.as_ref().unwrap().postcode, None);
         let path = directory.path().join("pack");
-        let mut writer = Writer::create(&path).unwrap();
+        let mut writer = PackFixture::create(&path).unwrap();
         let parcel_source = "test:parcels";
         writer.set_dataset_meta(std::collections::BTreeMap::from([(
             parcel_source.into(),
@@ -462,7 +465,7 @@ mod tests {
         )]));
         let fixture = cafe(0, "Parcel fixture", 139.7, "31", None, "6475550110").record;
         writer
-            .write(
+            .add(
                 &Record::Address(AddressRecord {
                     address: fixture.address.unwrap(),
                     building: None,
@@ -477,7 +480,7 @@ mod tests {
             )
             .unwrap();
         for record in records {
-            writer.write(&record, None).unwrap();
+            writer.add(&record, None).unwrap();
         }
         writer.finish().unwrap();
         let reader = Reader::open(&path).unwrap();
@@ -496,9 +499,10 @@ mod tests {
             (108, None),
         ] {
             let gers = format!("overture:places:{}", uuid::Uuid::from_u128(id));
-            let rows = catalogue.find_id(reader.records(), &gers).unwrap();
+            let id = ids::parse(&gers).unwrap().unwrap();
+            let rows = catalogue.find_id(reader.records(), &id).unwrap();
             assert_eq!(rows.len(), 1, "{gers}");
-            let actual = reader.record_summary(rows[0]).unwrap().id;
+            let actual = reader.record_summary(rows[0].index()).unwrap().id;
             assert_eq!(
                 actual,
                 expected.map(|id| format!("osm:node:{id}")).unwrap_or(gers)

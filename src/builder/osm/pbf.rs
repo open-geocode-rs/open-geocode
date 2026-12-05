@@ -121,33 +121,29 @@ where
 }
 
 pub fn replication_timestamp(input: &Path) -> Result<Option<i64>> {
-    let file = File::open(input).at("failed to open", input)?;
-    let mut blobs = BlobReader::new(BufReader::new(file));
-    let Some(blob) = blobs.next() else {
-        return Ok(None);
-    };
-    let blob = blob?;
-    match blob.decode()? {
-        BlobDecode::OsmHeader(header) => Ok(header.osmosis_replication_timestamp()),
-        BlobDecode::OsmData(_) | BlobDecode::Unknown(_) => Ok(None),
-    }
+    Ok(header(input)?.and_then(|header| header.osmosis_replication_timestamp()))
 }
 
 pub(crate) fn header_bbox(input: &Path) -> Result<Option<[f64; 4]>> {
-    let file = File::open(input).at("failed to open", input)?;
-    let mut blobs = BlobReader::new(BufReader::new(file));
-    let Some(blob) = blobs.next() else {
-        return Ok(None);
-    };
-    match blob?.decode()? {
-        BlobDecode::OsmHeader(header) => Ok(header.bbox().map(|bbox| {
+    Ok(header(input)?.and_then(|header| {
+        header.bbox().map(|bbox| {
             [
                 bbox.left,
                 bbox.bottom.min(bbox.top),
                 bbox.right,
                 bbox.bottom.max(bbox.top),
             ]
-        })),
+        })
+    }))
+}
+
+fn header(input: &Path) -> Result<Option<Box<osmpbf::HeaderBlock>>> {
+    let file = File::open(input).at("failed to open", input)?;
+    let Some(blob) = BlobReader::new(BufReader::new(file)).next() else {
+        return Ok(None);
+    };
+    match blob?.decode()? {
+        BlobDecode::OsmHeader(header) => Ok(Some(header)),
         BlobDecode::OsmData(_) | BlobDecode::Unknown(_) => Ok(None),
     }
 }

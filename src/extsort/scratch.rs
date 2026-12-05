@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    builder::BuildCancelled,
+    error::BuildCancelled,
     error::{Error, IoPathExt, Result},
     resources,
 };
@@ -793,9 +793,28 @@ pub struct ScratchFile {
     bytes: u64,
 }
 
+pub(crate) fn flushed<W: Write>(writer: io::BufWriter<W>) -> Result<W> {
+    writer
+        .into_inner()
+        .map_err(|error| Error::Io(error.into_error()))
+}
+
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 impl ScratchFile {
     pub fn create(scratch: &Arc<Scratch>, label: &str, name: &str) -> Result<Self> {
-        let path = scratch.path().join(name);
+        Self::create_at(scratch, label, scratch.path().join(name))
+    }
+
+    pub fn create_numbered(scratch: &Arc<Scratch>, label: &str, name_label: &str) -> Result<Self> {
+        Self::create_at(scratch, label, scratch.new_file(name_label))
+    }
+
+    fn create_at(scratch: &Arc<Scratch>, label: &str, path: PathBuf) -> Result<Self> {
         let file = scratch
             .create_file(&path)
             .at("failed to create scratch file", &path)?;
@@ -844,10 +863,7 @@ impl ScratchFile {
     }
 
     pub fn name(&self) -> String {
-        self.path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+        file_name(&self.path)
     }
 
     pub fn bytes(&self) -> u64 {
