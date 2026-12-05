@@ -24,7 +24,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
 use open_geocode::{
     alloc::CountingAlloc,
     builder::Leftover,
@@ -73,7 +73,7 @@ enum Command {
     Build {
         /// The region's catalog id, for example `canada/ontario`. Repeat it
         /// to build one Pack covering several regions, served by one process.
-        #[arg(long = "region", required = true)]
+        #[arg(long = "region", required = true, value_parser = NonEmptyStringValueParser::new())]
         regions: Vec<String>,
 
         /// What to call a Pack of several regions. Defaults to their ids
@@ -135,6 +135,7 @@ enum Command {
     /// Serve a Pack's HTTP API.
     Serve {
         /// A Pack in the og home, by name (`canada-ontario`), or a path.
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
         pack: String,
 
         /// Address and port to listen on.
@@ -355,7 +356,8 @@ fn interactive(home: Home) -> Result<()> {
     for line in &app.farewell {
         println!("  {line}");
     }
-    if app.job.is_some() || !app.stopping_builds.is_empty() || !app.stopping_runs.is_empty() {
+    if app.build.job().is_some() || !app.stopping_builds.is_empty() || !app.stopping_runs.is_empty()
+    {
         println!("  Stopping, and removing what was not finished…");
     }
     result.and(left)?;
@@ -634,7 +636,7 @@ mod tests {
             }
             std::thread::yield_now();
         }
-        app.job = Some(job);
+        app.build = crate::app::BuildView::running(job);
         app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert!(app.quit);
         drop(build_held_at_first_stage);

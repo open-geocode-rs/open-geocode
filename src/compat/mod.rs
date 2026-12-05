@@ -2,7 +2,6 @@ pub(crate) mod fieldmask;
 pub(crate) mod google;
 pub(crate) mod here;
 pub(crate) mod hours;
-pub(crate) mod house;
 pub(crate) mod mapbox;
 pub(crate) mod position;
 pub(crate) mod precisely;
@@ -23,7 +22,7 @@ use serde_json::Value;
 
 use crate::{
     api::{ForwardCollection, ForwardFeature, PartMatch, QueryMatch, ReverseCollection},
-    http::{problem::Problem, request_id::Logged},
+    http::{house, problem::Problem, request_id::Logged},
     record::Layer,
     runtime::{self, AppState},
 };
@@ -433,8 +432,8 @@ fn with_street_postcode(address: &mut crate::api::Address, street_postcode: Opti
 }
 
 pub(crate) mod native {
-    pub(super) use super::house::ask_again;
     use super::*;
+    pub(super) use crate::http::house::ask_again;
 
     fn local_forward(
         state: &AppState,

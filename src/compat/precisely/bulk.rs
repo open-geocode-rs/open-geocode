@@ -665,10 +665,10 @@ pub(super) async fn job_status(
     let (job, status) = stored_job(&state, &id).ok_or_else(|| invalid_request(INVALID_JOB))?;
     let base = base_url(&state, &headers);
     Ok(Json(JobStatus {
-        status: status_name(status.status),
-        download_url: (status.status == Status::Completed)
+        status: status_name(status.lifecycle.status()),
+        download_url: (status.lifecycle.status() == Status::Completed)
             .then(|| format!("{base}/v2/bulk/jobs/{}/output", vendor_job_id(&job.job_id))),
-        error: status.error,
+        error: status.lifecycle.error().map(str::to_string),
     }))
 }
 
@@ -685,13 +685,13 @@ pub(super) async fn cancel_job(
 ) -> Result<Json<Cancelled>, VendorError> {
     let (job, status) = stored_job(&state, &id)
         .ok_or_else(|| error(StatusCode::BAD_REQUEST, "BAD_REQUEST", INVALID_JOB))?;
-    if status.status != Status::Running || state.jobs().cancel(&job.job_id).is_none() {
+    if status.lifecycle.status() != Status::Running || state.jobs().cancel(&job.job_id).is_none() {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "BAD_REQUEST",
             format!(
                 "Job is {} and can no longer be canceled",
-                status_name(status.status)
+                status_name(status.lifecycle.status())
             ),
         ));
     }
@@ -746,7 +746,7 @@ pub(super) async fn list_jobs(
                 continue;
             };
             if let Some((job, status)) = stored_job(&state, id)
-                && status.status == Status::Running
+                && status.lifecycle.status() == Status::Running
             {
                 jobs.push(job);
             }
@@ -879,14 +879,14 @@ pub(super) async fn output(
     let results = state
         .jobs()
         .results_path(&job.job_id)
-        .filter(|_| status.status == Status::Completed)
+        .filter(|_| status.lifecycle.status() == Status::Completed)
         .ok_or_else(|| {
             error(
                 StatusCode::BAD_REQUEST,
                 INVALID_REQUEST,
                 format!(
                     "Job is {}; only a completed job has output",
-                    status_name(status.status)
+                    status_name(status.lifecycle.status())
                 ),
             )
         })?;

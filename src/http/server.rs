@@ -29,10 +29,9 @@ use tower_http::{
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
     categories, compat,
-    compat::house,
     http::{
         batch::{self, Lookup},
-        bounds, health,
+        bounds, health, house,
         jobs::{self, JobStore},
         method, openapi,
         param::Param,
@@ -356,7 +355,7 @@ pub async fn serve_on(listener: TcpListener, options: ServeOptions) -> Result<()
     let state = AppState::open(&options.pack, &jobs_dir, options.limits)?
         .with_hook_hosts(options.hook_hosts.clone())
         .with_public_url(options.public_url.clone());
-    tokio::spawn(jobs::sweep_forever(state.clone()));
+    tokio::spawn(sweep_forever(state.clone()));
     let app = build_router(
         state.clone(),
         options.demo.as_deref(),
@@ -371,6 +370,16 @@ pub async fn serve_on(listener: TcpListener, options: ServeOptions) -> Result<()
         options.shutdown_timeout,
     )
     .await
+}
+
+async fn sweep_forever(state: AppState) {
+    let mut every = tokio::time::interval(Duration::from_secs(600));
+    loop {
+        every.tick().await;
+        state.jobs().sweep();
+        compat::here::sweep(&state).await;
+        compat::precisely::sweep(&state);
+    }
 }
 
 async fn run(
@@ -4681,6 +4690,119 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn a_job_file_an_earlier_version_wrote_reads_back_byte_for_byte() {
+        let jobs = TempDir::new("jobs-earlier-files");
+        let expires_at = crate::http::jobs::unix_now() + 3600;
+        let files = [
+            (
+                "done",
+                format!(
+                    r#"{{"id":"done","endpoint":"geocode","status":"completed","input_format":"csv","output_format":"csv","summary":{{"total":2,"succeeded":1,"failed":1}},"created_at":10,"completed_at":20,"expires_at":{expires_at},"results_url":"/jobs/done/results"}}"#
+                ),
+            ),
+            (
+                "stopped",
+                format!(
+                    r#"{{"id":"stopped","endpoint":"reverse","status":"cancelled","input_format":"jsonl","output_format":"jsonl","summary":{{"total":1,"succeeded":1,"failed":0}},"created_at":10,"completed_at":20,"expires_at":{expires_at},"results_url":"/jobs/stopped/results"}}"#
+                ),
+            ),
+            (
+                "broken",
+                format!(
+                    r#"{{"id":"broken","endpoint":"geocode","status":"failed","input_format":"csv","output_format":"jsonl","summary":{{"total":0,"succeeded":0,"failed":0}},"created_at":10,"completed_at":20,"expires_at":{expires_at},"results_url":"/jobs/broken/results","error":"the CSV could not be read: bad row"}}"#
+                ),
+            ),
+        ];
+        for (id, file) in &files {
+            std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
+        }
+
+        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        for (id, file) in &files {
+            let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
+            assert_eq!(reply.status, StatusCode::OK, "{id}");
+            assert_eq!(reply.text(), *file, "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_job_file_that_contradicts_itself_is_dropped() {
+        let jobs = TempDir::new("jobs-contradicting-files");
+        let files = [
+            (
+                "running-with-error",
+                r#"{"id":"running-with-error","endpoint":"geocode","status":"running","input_format":"csv","output_format":"csv","summary":{"total":0,"succeeded":0,"failed":0},"created_at":10,"results_url":"/jobs/running-with-error/results","error":"why"}"#,
+            ),
+            (
+                "failed-without-error",
+                r#"{"id":"failed-without-error","endpoint":"geocode","status":"failed","input_format":"csv","output_format":"csv","summary":{"total":0,"succeeded":0,"failed":0},"created_at":10,"completed_at":20,"expires_at":9999999999,"results_url":"/jobs/failed-without-error/results"}"#,
+            ),
+            (
+                "completed-without-expiry",
+                r#"{"id":"completed-without-expiry","endpoint":"geocode","status":"completed","input_format":"csv","output_format":"csv","summary":{"total":0,"succeeded":0,"failed":0},"created_at":10,"results_url":"/jobs/completed-without-expiry/results"}"#,
+            ),
+        ];
+        for (id, file) in files {
+            std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
+        }
+
+        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        for (id, _) in files {
+            let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
+            assert_eq!(reply.status, StatusCode::NOT_FOUND, "{id}");
+            assert!(!jobs.join(format!("{id}.json")).exists(), "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_batch_answers_no_results() {
+        let (_jobs, router) = king_router("empty-batch");
+        for route in ["/geocode", "/places", "/reverse"] {
+            let reply = send(&router, batch_request("POST", route, "[]")).await;
+            assert_eq!(reply.status, StatusCode::OK, "{route}");
+            assert_eq!(
+                reply.json(),
+                serde_json::json!({
+                    "results": [],
+                    "summary": {"total": 0, "succeeded": 0, "failed": 0},
+                }),
+                "{route}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reverse_with_an_empty_point_is_refused() {
+        let (_jobs, router) = king_router("empty-point");
+        let reply = send(&router, request("GET", "/reverse?lon=&lat=")).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.content_type(), openapi::PROBLEM_JSON);
+    }
+
+    #[tokio::test]
+    async fn an_empty_job_upload_has_no_header_row_or_no_rows() {
+        let (_jobs, router) = king_router("empty-job");
+        let reply = send(&router, upload("/jobs", "text/csv", "")).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.content_type(), openapi::PROBLEM_JSON);
+
+        let reply = send(
+            &router,
+            upload("/jobs?endpoint=geocode", "application/jsonl", ""),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        assert_eq!(reply.text(), "");
+        let location = reply.header("location").expect("location").to_string();
+        let status = send(&router, request("GET", &location)).await.json();
+        assert_eq!(status["status"], "completed");
+        assert_eq!(
+            status["summary"],
+            serde_json::json!({"total": 0, "succeeded": 0, "failed": 0})
+        );
+    }
+
+    #[tokio::test]
     async fn batch_answers_each_item_alone() {
         let (_jobs, router) = king_router("batch-items");
 
@@ -5190,6 +5312,8 @@ pub(crate) mod router_tests {
                 "output_format": "csv",
                 "summary": {"total": 0, "succeeded": 0, "failed": 0},
                 "created_at": 0,
+                "completed_at": 0,
+                "expires_at": crate::http::jobs::unix_now() + 3600,
                 "results_url": "/jobs/kept/results",
             })
             .to_string(),
@@ -5343,6 +5467,133 @@ pub(crate) mod router_tests {
             .expect("server")
             .expect("clean stop");
         assert!(began.elapsed() >= Duration::from_millis(300));
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum JobEvent {
+        Row,
+        Cancel,
+        Break,
+        Stall,
+        End,
+    }
+
+    impl JobEvent {
+        fn ends_the_upload(self) -> bool {
+            matches!(self, Self::Break | Self::Stall | Self::End)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_any_order_of_job_events_a_restart_finds_no_job_running_and_no_cancel_failed() {
+        use JobEvent::{Break, Cancel, End, Row, Stall};
+        const EVENTS: [JobEvent; 5] = [Row, Cancel, Break, Stall, End];
+        let mut orders = vec![Vec::new()];
+        let mut last = vec![Vec::new()];
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|order: &Vec<JobEvent>| {
+                    EVENTS
+                        .into_iter()
+                        .filter(|event| {
+                            !event.ends_the_upload()
+                                || !order.iter().any(|seen| seen.ends_the_upload())
+                        })
+                        .map(|event| [order.as_slice(), &[event]].concat())
+                })
+                .collect();
+            orders.extend(last.iter().cloned());
+        }
+
+        let retention = Limits::DEFAULT.job_retention();
+        let unused = TempDir::new("job-orders-unused");
+        let opened = king_state(&unused, Limits::DEFAULT);
+        for order in orders {
+            let jobs = TempDir::new("job-orders");
+            let mut state = opened.clone();
+            state.jobs = Arc::new(JobStore::open(jobs.to_path_buf(), retention).expect("jobs"));
+            state.stopping = CancellationToken::new();
+            let (sender, received) =
+                tokio::sync::mpsc::unbounded_channel::<std::io::Result<axum::body::Bytes>>();
+            let body = Body::from_stream(futures_util::stream::unfold(
+                received,
+                |mut received| async { received.recv().await.map(|chunk| (chunk, received)) },
+            ));
+            let job = jobs::submit(
+                &state,
+                uuid::Uuid::new_v4(),
+                jobs::Endpoint::Geocode,
+                body,
+                None,
+            )
+            .await
+            .expect("submit");
+            let id = job.snapshot().id;
+            let mut upload = Some(sender);
+            let mut cancelled_while_open = false;
+            for event in &order {
+                match event {
+                    Row => {
+                        if let Some(upload) = &upload {
+                            let answered = job.snapshot().summary.total + jobs::WINDOW_ROWS;
+                            let rows = "{}\n".repeat(jobs::WINDOW_ROWS);
+                            let sent = upload.send(Ok(rows.into())).is_ok();
+                            while sent
+                                && job.snapshot().lifecycle == jobs::Lifecycle::Running
+                                && job.snapshot().summary.total < answered
+                            {
+                                task::yield_now().await;
+                            }
+                        }
+                    }
+                    Cancel => {
+                        cancelled_while_open |= upload.is_some();
+                        state.jobs().cancel(&id).expect("the job is held");
+                    }
+                    Break => {
+                        if let Some(upload) = upload.take() {
+                            let broken = std::io::Error::other("the client went away");
+                            drop(upload.send(Err(broken)));
+                        }
+                    }
+                    Stall => {
+                        let stalled = Duration::from_secs(bounds::UPLOAD_STALL_SECONDS + 1);
+                        tokio::time::advance(stalled).await;
+                        job.ended().await;
+                        upload = None;
+                    }
+                    End => upload = None,
+                }
+            }
+            cancelled_while_open |= upload.is_some();
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            run(
+                listener,
+                Router::new(),
+                state,
+                async {},
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("clean stop");
+            drop(upload);
+
+            let restarted = JobStore::open(jobs.to_path_buf(), retention).expect("restart");
+            let status = restarted.status(&id).expect("the job outlives the restart");
+            assert_ne!(
+                status.lifecycle.error(),
+                Some("the server restarted while the job ran"),
+                "{order:?}"
+            );
+            if cancelled_while_open {
+                assert_eq!(
+                    status.lifecycle.status(),
+                    jobs::Status::Cancelled,
+                    "{order:?}: {status:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

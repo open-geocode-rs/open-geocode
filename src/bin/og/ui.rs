@@ -13,7 +13,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{self, App, Mode, RegionRow, Screen},
+    app::{self, App, BuildView, Live, Mode, RegionRow, Screen},
     batch,
     engine::{self, Hit, Measure},
     format,
@@ -237,7 +237,7 @@ pub(crate) fn warning_line(warning: &str, inner: usize) -> Vec<Line<'static>> {
 }
 
 pub(crate) fn done_summary(app: &App) -> Vec<Line<'static>> {
-    let Some(built) = &app.built else {
+    let Some(built) = app.build.built() else {
         return Vec::new();
     };
     vec![
@@ -737,9 +737,9 @@ fn button(label: &str, selected: bool, enabled: bool) -> Span<'static> {
 }
 
 fn confirm(frame: &mut Frame, area: Rect, app: &App) {
-    let (newest, live_done, live_error) = {
-        let live = app.live.lock().expect("live lock");
-        (live.data_at, live.done, live.error.clone())
+    let (newest, live_done, live_error) = match &*app.live.lock().expect("live lock") {
+        Live::Checking => (None, false, None),
+        Live::Checked { remote, data_at } => (*data_at, true, remote.as_ref().err().cloned()),
     };
     let picked = app.build_regions();
     let inputs = app.build_inputs();
@@ -1141,7 +1141,7 @@ fn running_line(app: &App, step: &Step, done: u64, inner: usize) -> Line<'static
 
 fn build(frame: &mut Frame, area: Rect, app: &App) {
     let inner = area.width as usize;
-    if let Some(error) = &app.build_error {
+    if let BuildView::Failed(error) = &app.build {
         let mut lines = vec![
             Line::from(vec![plain("   "), strong("Build failed", ERR)]),
             Line::raw(""),
@@ -1159,7 +1159,7 @@ fn build(frame: &mut Frame, area: Rect, app: &App) {
         footer(frame, app, &[("esc", "back")]);
         return;
     }
-    let Some(job) = &app.job else {
+    let Some(job) = app.build.job() else {
         return;
     };
     let progress = &job.progress;
@@ -1234,7 +1234,7 @@ fn build(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn done(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(built) = &app.built else {
+    let Some(built) = app.build.built() else {
         return;
     };
     let pack = &built.pack;
@@ -1351,14 +1351,14 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
     ])
     .areas(area);
 
-    let records = app.engine.as_ref().map_or(0, |engine| engine.records());
+    let records = app.records();
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             badge(),
             span(
                 format!(
                     "  {} · {} records",
-                    app.active_name,
+                    app.active_name(),
                     format::thousands(records)
                 ),
                 DIM,
@@ -1451,7 +1451,7 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
     let millis = match app.mode {
         Mode::Batch if !app.batch_rows.is_empty() => Some(app.batch_millis),
         Mode::Batch => None,
-        _ => app.answer.as_ref().map(|answer| answer.millis),
+        _ => app.answer().map(|answer| answer.millis),
     };
     let took = if app.asking() {
         Some(span(format!("{} ", spinner(app)), ACCENT))
@@ -1467,7 +1467,7 @@ fn query(frame: &mut Frame, area: Rect, app: &App) {
         batch_card(app)
     } else if app.mode == Mode::Batch {
         batch_table(app, results)
-    } else if let Some(error) = &app.query_error {
+    } else if let Some(Err(error)) = &app.answer {
         vec![Line::from(span(format!("  {error}"), ERR))]
     } else if app.query.is_empty() {
         vec![
@@ -1933,7 +1933,7 @@ fn batch_setup(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(vec![
             plain("   "),
             bold("Batch geocode"),
-            span(format!("  ·  {}", app.active_name), DIM),
+            span(format!("  ·  {}", app.active_name()), DIM),
         ]),
         Line::raw(""),
         Line::from(vec![

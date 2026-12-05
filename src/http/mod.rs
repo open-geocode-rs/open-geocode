@@ -1,6 +1,7 @@
 pub(crate) mod batch;
 pub(crate) mod bounds;
 pub(crate) mod health;
+pub(crate) mod house;
 pub(crate) mod jobs;
 pub mod limits;
 pub(crate) mod method;

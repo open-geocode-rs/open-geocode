@@ -214,10 +214,16 @@ impl TextSearcher {
                 .collect::<Vec<_>>();
             let mut gathered = HashSet::new();
             for asked in &street_keys {
-                for (hit, by_name) in
-                    self.by_name(asked, asked, &addresses, focus, NAMED_WINDOW, &within, &[])?
-                {
-                    if self.postcode_standing(&hit, postcode)? != Some(Standing::Own) {
+                for (hit, by_name) in self.place_search().by_name(
+                    asked,
+                    asked,
+                    &addresses,
+                    focus,
+                    NAMED_WINDOW,
+                    &within,
+                    &[],
+                )? {
+                    if self.postcodes().postcode_standing(&hit, postcode)? != Some(Standing::Own) {
                         continue;
                     }
                     let Some(street) = hit.record.address.street.as_deref().and_then(search_key)
@@ -240,7 +246,7 @@ impl TextSearcher {
             let mut seen = HashSet::new();
             for near in postcode.areas.iter().filter_map(|area| area.points.first()) {
                 for asked in &street_keys {
-                    for (hit, by_name) in self.by_name(
+                    for (hit, by_name) in self.place_search().by_name(
                         asked,
                         asked,
                         &addresses,
@@ -437,7 +443,7 @@ impl TextSearcher {
         if key.chars().any(|c| c.is_ascii_digit())
             && let Some(code) = crate::text_index::compact_postcode(&key)
         {
-            for record in self.postcode_records(&[code], NAMED_WINDOW)? {
+            for record in self.postcodes().postcode_records(&[code], NAMED_WINDOW)? {
                 let summary = self.pack.record_summary(record)?;
                 push_new_record(&mut hits, TextSearchHit::of_record(record, summary));
             }
@@ -462,7 +468,7 @@ impl TextSearcher {
             Label::Postcode => {
                 let mut postcode = QueryPostcode::of(words);
                 if !postcode.forms.is_empty() {
-                    postcode.areas = self.postcode_areas(&postcode.exact)?;
+                    postcode.areas = self.postcodes().postcode_areas(&postcode.exact)?;
                 }
                 Some(postcode)
             }
@@ -492,7 +498,7 @@ impl TextSearcher {
     ) -> Result<Vec<TextSearchHit>> {
         let mut named = Vec::new();
         for asked in self.asked_keys(key) {
-            for (hit, _) in self.by_name(
+            for (hit, _) in self.place_search().by_name(
                 &asked,
                 &asked,
                 filters,
@@ -799,7 +805,7 @@ impl TextSearcher {
                 (point.lon, point.lat) = (lon, lat);
             }
         }
-        self.postcode_standing(&hit, postcode)
+        self.postcodes().postcode_standing(&hit, postcode)
     }
 
     fn postcode_holds(&self, part: &Part, record: RecordId) -> Result<bool> {
@@ -918,7 +924,9 @@ impl TextSearcher {
         let sought = self.sought(order, hits)?;
         let searched = hits.len();
         for hit in &order.found {
-            if !hits.iter().any(|held| held.record_id == hit.record_id) {
+            if !hits.iter().any(|held| held.record_id == hit.record_id)
+                && self.in_scope(options, hit)?
+            {
                 hits.push(hit.clone());
             }
         }

@@ -1557,6 +1557,8 @@ async fn precisely_answers_a_bulk_job_with_no_room_as_rate_limited() {
             "output_format": "csv",
             "summary": {"total": 0, "succeeded": 0, "failed": 0},
             "created_at": 0,
+            "completed_at": 0,
+            "expires_at": crate::http::jobs::unix_now() + 3600,
             "results_url": "/jobs/kept/results",
         })
         .to_string(),
