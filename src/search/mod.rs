@@ -17911,6 +17911,9 @@ mod tests {
         assert!(b"ruf".as_slice() > end.as_slice());
     }
 
+    const SCOPE_LIMIT: usize = 5;
+    const SCOPE_WIDE_LIMIT: usize = 50;
+
     static SCOPES: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-scopes", |writer| {
             let towns = [
@@ -18002,5 +18005,178 @@ mod tests {
             })
             .expect("search");
         assert_eq!(hit_ids(&hits), ["osm:way:91021"]);
+    }
+
+    fn in_scope_of(pack: &pack::Reader, options: &TextSearchOptions, hit: &TextSearchHit) -> bool {
+        let layer = options
+            .layer
+            .as_deref()
+            .is_none_or(|layer| layer == hit.record.layer);
+        let bbox = options.bbox.is_none_or(|bbox| {
+            hit.record
+                .point
+                .is_some_and(|point| bbox.contains(point.lon, point.lat))
+        });
+        let country = options.countries.is_empty()
+            || reach::country_of(pack, hit.record_id)
+                .expect("country")
+                .is_some_and(|code| {
+                    options
+                        .countries
+                        .iter()
+                        .any(|wanted| wanted == code.as_str())
+                });
+        layer && bbox && country
+    }
+
+    type EntryPoint<'a> = (
+        &'static str,
+        bool,
+        Box<dyn Fn(&TextSearchOptions) -> Vec<TextSearchHit> + 'a>,
+    );
+
+    fn entry_points<'a>(
+        searcher: &'a TextSearcher,
+        places: &'a TextSearcher,
+    ) -> Vec<EntryPoint<'a>> {
+        let geocode = |options: &TextSearchOptions| {
+            let fields = AddressGeocodeOptions {
+                countries: options.countries.clone(),
+                address: options.query.clone(),
+                locality: None,
+                region: None,
+                postcode: None,
+                limit: options.limit,
+                layer: options.layer.clone(),
+            };
+            searcher
+                .geocode_address_scoped(&fields, None, options.bbox)
+                .expect("geocode")
+                .map(|found| found.hit)
+                .into_iter()
+                .collect()
+        };
+        vec![
+            (
+                "search",
+                true,
+                Box::new(|options| searcher.search(options).expect("search")),
+            ),
+            (
+                "places",
+                true,
+                Box::new(|options| places.search(options).expect("places")),
+            ),
+            (
+                "autocomplete",
+                true,
+                Box::new(|options| searcher.autocomplete(options).expect("autocomplete")),
+            ),
+            (
+                "place autocomplete",
+                true,
+                Box::new(|options| places.autocomplete(options).expect("autocomplete")),
+            ),
+            (
+                "short name",
+                true,
+                Box::new(|options| searcher.short_named(options).expect("short name")),
+            ),
+            (
+                "suggest",
+                false,
+                Box::new(|options| suggest(searcher, places, options).expect("suggest")),
+            ),
+            (
+                "place in area",
+                false,
+                Box::new(|options| searcher.place_in_area(options).expect("area")),
+            ),
+            (
+                "postcode",
+                false,
+                Box::new(|options| searcher.postcode_reading(options).expect("postcode")),
+            ),
+            ("geocode fields", true, Box::new(geocode)),
+        ]
+    }
+
+    #[test]
+    fn every_entry_point_answers_inside_its_scope_and_misses_no_hit_there() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let places = searcher.places();
+        let queries = [
+            "12 Maple Street",
+            "Maple Street",
+            "Lindon",
+            "Lind",
+            "Lindon Bakery",
+            "4410",
+        ];
+        let layers = [
+            None,
+            Some(Layer::Address),
+            Some(Layer::Street),
+            Some(Layer::Locality),
+            Some(Layer::Poi),
+            Some(Layer::Postcode),
+        ];
+        let country_sets: [&[&str]; 5] =
+            [&[], &["FR"], &["BE"], &["FR", "NL"], &["FR", "BE", "NL"]];
+        let boxes = [
+            None,
+            Some(BoundingBox {
+                min_lon: 1.5,
+                min_lat: 46.5,
+                max_lon: 2.5,
+                max_lat: 47.5,
+            }),
+            Some(BoundingBox {
+                min_lon: 3.5,
+                min_lat: 49.5,
+                max_lon: 5.5,
+                max_lat: 52.5,
+            }),
+        ];
+        for (entry, layered, answer) in entry_points(&searcher, &places) {
+            for query in queries {
+                let everything = answer(&TextSearchOptions::new(query, SCOPE_WIDE_LIMIT));
+                for layer in layers.iter().filter(|layer| layered || layer.is_none()) {
+                    for countries in country_sets {
+                        for bbox in boxes {
+                            let scope = TextSearchOptions {
+                                layer: layer.map(|layer| layer.as_str().to_owned()),
+                                countries: countries
+                                    .iter()
+                                    .map(|code| (*code).to_owned())
+                                    .collect(),
+                                bbox,
+                                ..TextSearchOptions::new(query, SCOPE_LIMIT)
+                            };
+                            let hits = answer(&scope);
+                            for hit in &hits {
+                                assert!(
+                                    in_scope_of(&searcher.pack, &scope, hit),
+                                    "{entry} answered {} ({}) outside {scope:?}",
+                                    hit.record.id,
+                                    hit.record.layer,
+                                );
+                            }
+                            let inside = everything
+                                .iter()
+                                .filter(|hit| {
+                                    !hit.fallback && in_scope_of(&searcher.pack, &scope, hit)
+                                })
+                                .count();
+                            assert!(
+                                hits.len() >= inside.min(SCOPE_LIMIT),
+                                "{entry} answered {} of the {inside} hits inside {scope:?}",
+                                hits.len(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
