@@ -364,7 +364,7 @@ pub(super) fn pool_named(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pack::Writer;
+    use crate::pack::fixture::PackFixture;
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
     use std::sync::LazyLock;
@@ -372,7 +372,7 @@ mod tests {
     static SHARED_CODE: LazyLock<TempDir> =
         LazyLock::new(|| corpus("search-shared-code", write_shared_code));
 
-    fn write_shared_code(writer: &mut Writer) {
+    fn write_shared_code(writer: &mut PackFixture) {
         use crate::record::PlaceLayer::{Country, Locality, Region};
 
         let (here, there) = ([-122.08, 37.42], [-113.6, 49.13]);
@@ -435,7 +435,7 @@ mod tests {
         );
         address.address.region = Some("CA".to_string());
         writer
-            .write(
+            .add(
                 &address.into(),
                 chain(&[
                     (Country, us),
@@ -450,7 +450,7 @@ mod tests {
         );
         elsewhere.address.region = Some("AB".to_string());
         writer
-            .write(
+            .add(
                 &elsewhere.into(),
                 chain(&[(Country, canada), (Region, alberta)]),
             )

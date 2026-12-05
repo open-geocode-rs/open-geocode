@@ -504,7 +504,7 @@ impl Postcodes<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pack::Writer;
+    use crate::pack::fixture::PackFixture;
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
 
@@ -571,7 +571,7 @@ mod tests {
         use crate::record::PlaceLayer::Country;
 
         let dir = TempDir::new("search-postcode-scope");
-        let mut writer = Writer::create(&dir).expect("writer");
+        let mut writer = PackFixture::create(&dir).expect("writer");
         let ids = countries(
             &mut writer,
             [
@@ -584,7 +584,7 @@ mod tests {
             (ids[1], "NZ", [174.944, -37.065]),
         ] {
             writer
-                .write(
+                .add(
                     &postcode_record("2110", Some(code), point),
                     chain(&[(Country, country)]),
                 )

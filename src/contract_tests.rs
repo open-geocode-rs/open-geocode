@@ -13,7 +13,7 @@ use crate::{
     batch,
     confidence::{FEATURES, Model},
     context::{AdminContextTuple, RecordContext},
-    pack::Writer,
+    pack::fixture::PackFixture,
     record::{
         AddressComponents, AddressRecord, Contact, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, LocationPrecision, ObjectType, PlaceLayer,
@@ -646,10 +646,10 @@ async fn get(router: &Router, uri: &str) -> Value {
 
 fn write_pack(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
-    let mut writer = Writer::create(dir).expect("writer");
-    let place = |writer: &mut Writer, layer, name: &str, id| {
+    let mut writer = PackFixture::create(dir).expect("writer");
+    let place = |writer: &mut PackFixture, layer, name: &str, id| {
         writer
-            .write(
+            .add(
                 &Record::Place(
                     layer,
                     PlaceRecord {
@@ -730,7 +730,7 @@ fn write_pack(dir: &Path) {
         country: None,
     };
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: Vec::new(),
@@ -746,7 +746,7 @@ fn write_pack(dir: &Path) {
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &PoiRecord {
                 alt_names: Vec::new(),
                 name: "Queen Bakery".to_string(),
@@ -789,7 +789,7 @@ fn write_pack(dir: &Path) {
         )
         .expect("poi");
     writer
-        .write(
+        .add(
             &StreetRecord {
                 other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
@@ -805,7 +805,7 @@ fn write_pack(dir: &Path) {
         )
         .expect("street");
     writer
-        .write(
+        .add(
             &InterpolationRecord {
                 address: InterpolationAddressComponents {
                     street: Some("Queen Street".to_string()),
@@ -850,10 +850,10 @@ fn line(from_lon: f64, from_lat: f64, to_lon: f64, to_lat: f64) -> Geometry {
 
 fn write_geneva_pack(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
-    let mut writer = Writer::create(dir).expect("writer");
+    let mut writer = PackFixture::create(dir).expect("writer");
     let mut place = |layer, name: &str, alt_names: &[&str], id, context| {
         writer
-            .write(
+            .add(
                 &Record::Place(
                     layer,
                     PlaceRecord {
@@ -927,7 +927,7 @@ fn write_geneva_pack(dir: &Path) {
         enclosing: Vec::new(),
     });
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: Vec::new(),

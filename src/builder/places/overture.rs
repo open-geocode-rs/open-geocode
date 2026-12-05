@@ -1033,12 +1033,14 @@ fn category(value: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use serde_json::{Value, json};
 
     use crate::{
         builder::osm::overture_matches,
         pack::{
-            Reader, Writer,
+            Reader,
             ids::{self, Catalogue},
         },
         record::{ObjectType, Record},
@@ -1550,8 +1552,8 @@ mod tests {
         let id = format!("overture:places:{GERS}");
         let temp = TempDir::new("overture-poi");
         let root = temp.join("pack");
-        let mut writer = Writer::create(&root).unwrap();
-        writer.write(&record, None).unwrap();
+        let mut writer = PackFixture::create(&root).unwrap();
+        writer.add(&record, None).unwrap();
         writer.finish().unwrap();
         let pack = Reader::open(&root).unwrap();
         pack.verify().unwrap();

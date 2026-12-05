@@ -15,7 +15,7 @@ use crate::{
     context::{AdminContextTuple, RecordContext},
     http::test_reply,
     limits::Limits,
-    pack::Writer,
+    pack::fixture::PackFixture,
     record::{
         AddressComponents, AddressRecord, Brand, Contact, DerivedSourceProvenance, Entrance,
         InterpolationAddressComponents, InterpolationRange, InterpolationRecord, Layer,
@@ -29,7 +29,7 @@ use crate::{
 static PACK: LazyLock<TempDir> = LazyLock::new(|| {
     let dir = TempDir::new("compat-mapbox");
     let pack = dir.join("pack");
-    let mut writer = Writer::create(&pack).expect("writer");
+    let mut writer = PackFixture::create(&pack).expect("writer");
     write_toronto(&mut writer);
     write_block_address(&mut writer);
     writer.finish().expect("finish");
@@ -50,24 +50,25 @@ fn address_vendor_id(og_id: &str) -> String {
     encode_parts(og_id, Some(Layer::Address), label)
 }
 
-fn write_toronto(writer: &mut Writer) {
-    let place = |writer: &mut Writer, layer, name: &str, id, lon, within: &[(PlaceLayer, u64)]| {
-        writer
-            .write(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        wikidata: (id == 1).then_some(16),
-                        ..place(id, name, "admin_level:8", [lon, 43.0])
-                    },
-                ),
-                (!within.is_empty()).then(|| RecordContext {
-                    admin_context: AdminContextTuple::from_tiers(within.iter().copied()),
-                    ..Default::default()
-                }),
-            )
-            .expect("place")
-    };
+fn write_toronto(writer: &mut PackFixture) {
+    let place =
+        |writer: &mut PackFixture, layer, name: &str, id, lon, within: &[(PlaceLayer, u64)]| {
+            writer
+                .add(
+                    &Record::Place(
+                        layer,
+                        PlaceRecord {
+                            wikidata: (id == 1).then_some(16),
+                            ..place(id, name, "admin_level:8", [lon, 43.0])
+                        },
+                    ),
+                    (!within.is_empty()).then(|| RecordContext {
+                        admin_context: AdminContextTuple::from_tiers(within.iter().copied()),
+                        ..Default::default()
+                    }),
+                )
+                .expect("place")
+        };
     let country = place(writer, PlaceLayer::Country, "Canada", 1, -80.0, &[]);
     let in_country = [(PlaceLayer::Country, country)];
     let region = place(writer, PlaceLayer::Region, "Ontario", 2, -79.5, &in_country);
@@ -125,7 +126,7 @@ fn write_toronto(writer: &mut Writer) {
         ..Default::default()
     });
     writer
-        .write(
+        .add(
             &PostcodeRecord {
                 postcode: "M5V 1A1".to_string(),
                 country: crate::parse::lattice::CountryCode::parse("CA"),
@@ -143,7 +144,7 @@ fn write_toronto(writer: &mut Writer) {
         ..address("10", "King Street")
     };
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: vec![Entrance {
@@ -162,7 +163,7 @@ fn write_toronto(writer: &mut Writer) {
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &PoiRecord {
                 address: Some(AddressComponents {
                     number: "12".to_string(),
@@ -201,7 +202,7 @@ fn write_toronto(writer: &mut Writer) {
         )
         .expect("poi");
     writer
-        .write(
+        .add(
             &InterpolationRecord {
                 address: InterpolationAddressComponents {
                     street: Some("Queen Street".to_string()),
@@ -1179,9 +1180,9 @@ async fn search_box_forward_keeps_places_with_one_lookup_slot() {
     assert_eq!(body["features"][0]["properties"]["name"], "Queen Cafe");
 }
 
-fn write_block_address(writer: &mut Writer) {
+fn write_block_address(writer: &mut PackFixture) {
     writer
-        .write(
+        .add(
             &AddressRecord {
                 address: AddressComponents {
                     number: "10-1".to_string(),

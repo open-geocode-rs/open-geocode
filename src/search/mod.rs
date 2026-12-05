@@ -4415,7 +4415,7 @@ mod test_corpus;
 mod tests {
     use super::test_corpus::*;
     use super::*;
-    use crate::pack::Writer;
+    use crate::pack::fixture::PackFixture;
     use crate::test_support::TempDir;
 
     #[test]
@@ -4423,15 +4423,15 @@ mod tests {
         use crate::confidence::{FEATURES, Model};
 
         let temp_dir = TempDir::new("search-confidence");
-        let mut writer = Writer::create(&temp_dir).expect("writer");
+        let mut writer = PackFixture::create(&temp_dir).expect("writer");
         for record in [
             address_record("osm:node:1", "10", "King Street", None, Some("M5V 1A1")),
             address_record("osm:node:2", "12", "King Street", None, Some("M5V 1A1")),
         ] {
-            writer.write(&record.into(), None).expect("write");
+            writer.add(&record.into(), None).expect("write");
         }
         writer
-            .write(&street_record("osm:way:9", "King Street").into(), None)
+            .add(&street_record("osm:way:9", "King Street").into(), None)
             .expect("street");
         writer.finish().expect("finish");
         let search = |searcher: &TextSearcher, query: &str| {
@@ -4473,9 +4473,9 @@ mod tests {
         assert!(suggestions.iter().all(|hit| hit.features.prefix));
 
         let other = TempDir::new("search-confidence-other");
-        let mut writer = Writer::create(&other).expect("writer");
+        let mut writer = PackFixture::create(&other).expect("writer");
         writer
-            .write(&street_record("osm:way:9", "Queen Street").into(), None)
+            .add(&street_record("osm:way:9", "Queen Street").into(), None)
             .expect("street");
         writer.finish().expect("finish");
         let other_pack = pack::Reader::open(&other).expect("pack");

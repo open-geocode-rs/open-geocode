@@ -40,6 +40,8 @@ pub mod container;
 pub mod context;
 pub mod context_postings;
 pub mod enclosing;
+#[cfg(test)]
+pub(crate) mod fixture;
 pub mod ids;
 mod publication;
 pub mod record_store;
@@ -611,6 +613,17 @@ impl<T> DerefMut for InGeneration<T> {
 }
 
 impl InGeneration<Writer> {
+    pub fn write(
+        self,
+        record: &Record,
+        context: Option<RecordContext>,
+    ) -> Result<(Self, RecordId)> {
+        let first = self.record_count();
+        let batch = self.preparer().prepare(vec![(record.clone(), context)])?;
+        let writer = self.map(|writer, _| writer.commit(batch))?;
+        Ok((writer, first))
+    }
+
     pub fn seal(self) -> Result<(InGeneration<SealedPack>, BuildStats)> {
         let mut stats = BuildStats::default();
         let sealed = self.map(|writer, _| {
@@ -761,13 +774,6 @@ impl Writer {
 
     pub fn set_postcode_areas(&mut self, areas: PostcodeAreas) {
         self.postcode_areas = Arc::new(areas);
-    }
-
-    pub fn write(&mut self, record: &Record, context: Option<RecordContext>) -> Result<RecordId> {
-        let first = self.records.record_count();
-        let batch = self.preparer().prepare(vec![(record.clone(), context)])?;
-        self.commit_batch(batch, first)?;
-        Ok(first)
     }
 
     pub fn preparer(&self) -> BatchPreparer {
@@ -1775,6 +1781,8 @@ fn written_in(name: &str, code: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::io::Write;
 
     use crate::{
@@ -1945,9 +1953,9 @@ mod tests {
     }
 
     fn write_pack(root: &Path, records: &[Record]) -> Manifest {
-        let mut writer = Writer::create(root).expect("writer");
+        let mut writer = PackFixture::create(root).expect("writer");
         for record in records {
-            writer.write(record, None).expect("write");
+            writer.add(record, None).expect("write");
         }
         writer.finish().expect("finish")
     }
@@ -2076,9 +2084,9 @@ mod tests {
         let original = Reader::open(&root).expect("original reader");
         let searcher = TextSearcher::open(&root).expect("original searcher");
 
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         assert_eq!(first_hit(&root, "king").as_deref(), Some("osm:node:1"));
         replacement.finish().expect("publish");
@@ -2108,9 +2116,9 @@ mod tests {
         write_pack(&root, &[address_record(1, "10", "King Street")]);
         let published = fs::read(root.join("CURRENT")).expect("pointer");
 
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         let (sealed, _) = replacement.seal().expect("seal");
         let generation = sealed.generation().to_path_buf();
@@ -2134,9 +2142,9 @@ mod tests {
         write_pack(&root, &[address_record(1, "10", "King Street")]);
         let published = fs::read(root.join("CURRENT")).expect("pointer");
 
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         let (sealed, _) = replacement.seal().expect("seal");
         let pack = sealed.generation().join(PACK_FILE);
@@ -2156,9 +2164,9 @@ mod tests {
         let dir = TempDir::new("switch-failure");
         let root = dir.join("pack");
         write_pack(&root, &[address_record(1, "10", "King Street")]);
-        let mut replacement = Writer::create(&root).expect("replacement");
+        let mut replacement = PackFixture::create(&root).expect("replacement");
         replacement
-            .write(&address_record(2, "20", "Queen Street"), None)
+            .add(&address_record(2, "20", "Queen Street"), None)
             .expect("address");
         let (sealed, _) = replacement.seal().expect("seal");
 
@@ -2174,7 +2182,7 @@ mod tests {
         let dir = TempDir::new("text-memory");
         let root = dir.join("pack");
         let memory = Budget::new(64 << 20);
-        let mut writer = Writer::create_with(
+        let writer = Writer::create_with(
             &root,
             &WriterOptions {
                 memory: Arc::clone(&memory),
@@ -2188,7 +2196,7 @@ mod tests {
             0,
             "nothing is reserved before records arrive"
         );
-        writer
+        let (writer, _) = writer
             .write(&address_record(1, "10", "King Street"), None)
             .expect("address");
         assert!(memory.used() > 0);

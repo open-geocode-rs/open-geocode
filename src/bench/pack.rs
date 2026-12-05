@@ -587,11 +587,13 @@ fn nanos_to_ms(nanos: u128) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::sync::LazyLock;
 
     use crate::{
         context::AdminContextTuple,
-        pack::{RecordContext, Writer},
+        pack::RecordContext,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
             PlaceRecord, PoiRecord, SourceProvenance, point_geometry,
@@ -603,17 +605,17 @@ mod tests {
 
     static BENCH_PACK: LazyLock<TempDir> = LazyLock::new(|| {
         let dir = TempDir::new("bench-pack");
-        let mut writer = Writer::create(&dir).expect("writer");
+        let mut writer = PackFixture::create(&dir).expect("writer");
         write_toronto_pois(&mut writer);
         write_wellington_address(&mut writer);
         writer.finish().expect("finish");
         dir
     });
 
-    fn write_toronto_pois(writer: &mut Writer) {
+    fn write_toronto_pois(writer: &mut PackFixture) {
         let mut area = |layer, name: &str, object_id| {
             writer
-                .write(
+                .add(
                     &Record::Place(
                         layer,
                         PlaceRecord {
@@ -682,7 +684,7 @@ mod tests {
                 gers_aliases: Vec::new(),
                 aliases: Vec::new(),
             };
-            writer.write(&poi.into(), context).expect("POI");
+            writer.add(&poi.into(), context).expect("POI");
         }
     }
 
@@ -816,9 +818,9 @@ mod tests {
         assert!(report.queries.search.latency.is_some());
     }
 
-    fn write_wellington_address(writer: &mut Writer) {
+    fn write_wellington_address(writer: &mut PackFixture) {
         writer
-            .write(
+            .add(
                 &AddressRecord {
                     building: None,
                     access: Vec::new(),

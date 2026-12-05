@@ -15,7 +15,7 @@ use crate::{
     http::test_reply::{self, Reply},
     iso,
     limits::Limits,
-    pack::Writer,
+    pack::fixture::PackFixture,
     record::{
         AddressComponents, AddressRecord, Contact, Entrance, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, Layer, LocationPrecision, ObjectType, PlaceLayer,
@@ -63,10 +63,10 @@ fn line(from: [f64; 2], to: [f64; 2]) -> geojson::Geometry {
 }
 
 fn write_pack(dir: &Path) {
-    let mut writer = Writer::create(dir).expect("writer");
+    let mut writer = PackFixture::create(dir).expect("writer");
     let mut place = |layer, name: &str, id| {
         writer
-            .write(
+            .add(
                 &Record::Place(layer, place(id, name, "admin_level:8", [-79.0, 43.0])),
                 None,
             )
@@ -129,7 +129,7 @@ fn write_pack(dir: &Path) {
         })
     };
     writer
-        .write(
+        .add(
             &address(
                 king.clone(),
                 -79.0,
@@ -152,10 +152,10 @@ fn write_pack(dir: &Path) {
         ..king.clone()
     };
     writer
-        .write(&address(queen, -79.002, 20, Vec::new()), None)
+        .add(&address(queen, -79.002, 20, Vec::new()), None)
         .expect("address");
     writer
-        .write(
+        .add(
             &PoiRecord {
                 address: Some(AddressComponents {
                     number: "12".to_string(),
@@ -191,7 +191,7 @@ fn write_pack(dir: &Path) {
         )
         .expect("poi");
     writer
-        .write(
+        .add(
             &StreetRecord {
                 other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
@@ -207,7 +207,7 @@ fn write_pack(dir: &Path) {
         )
         .expect("street");
     writer
-        .write(
+        .add(
             &InterpolationRecord {
                 address: InterpolationAddressComponents {
                     street: Some("Queen Street".to_string()),

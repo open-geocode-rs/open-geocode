@@ -2017,7 +2017,7 @@ pub(crate) mod router_tests {
     use super::*;
     use crate::http::test_records::{address, house, place, poi};
     use crate::http::test_reply::{Reply, get_ok, send};
-    use crate::pack::Writer;
+    use crate::pack::fixture::PackFixture;
     use crate::record::{
         AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
         point_geometry,
@@ -2069,7 +2069,7 @@ pub(crate) mod router_tests {
     }
 
     impl Areas {
-        fn replace_writer_maps(&self, writer: &mut Writer) {
+        fn replace_writer_maps(&self, writer: &mut PackFixture) {
             writer.set_country_codes(self.country_codes.clone());
             writer.set_subdivision_codes(self.subdivision_codes.clone());
             writer.set_language_names(self.language_names.clone());
@@ -2078,7 +2078,7 @@ pub(crate) mod router_tests {
     }
 
     fn write_features_pack(dir: &Path) {
-        let mut writer = Writer::create(dir).expect("writer");
+        let mut writer = PackFixture::create(dir).expect("writer");
         let mut areas = Areas::default();
         write_poi_cafes(&mut writer);
         let town = write_shaped(&mut writer);
@@ -2113,13 +2113,13 @@ pub(crate) mod router_tests {
 
     fn write_pack(dir: &Path) {
         let _ = std::fs::remove_dir_all(dir);
-        let mut writer = Writer::create(dir).expect("writer");
+        let mut writer = PackFixture::create(dir).expect("writer");
         for (object_id, number, street, postcode, lon) in [
             (1, "10", "King Street", Some("M5V 1A1"), -79.0),
             (2, "20", "Queen Street", None, -79.1),
         ] {
             writer
-                .write(
+                .add(
                     &AddressRecord {
                         building: None,
                         access: Vec::new(),
@@ -2172,7 +2172,7 @@ pub(crate) mod router_tests {
             .unwrap()
     }
 
-    fn write_named_pois(writer: &mut Writer) {
+    fn write_named_pois(writer: &mut PackFixture) {
         use crate::record::{PoiRecord, Prominence};
         for (id, name, alias, category, street, town, lon, importance) in [
             (
@@ -2217,7 +2217,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             writer
-                .write(
+                .add(
                     &PoiRecord {
                         alt_names: (!alias.is_empty())
                             .then(|| alias.to_string())
@@ -2642,7 +2642,7 @@ pub(crate) mod router_tests {
             .collect()
     }
 
-    fn write_poi_cafes(writer: &mut Writer) {
+    fn write_poi_cafes(writer: &mut PackFixture) {
         use crate::record::{Contact, PoiDetails, PoiRecord};
         let cafe = |id: i64, name: &str, lon: f64, details| PoiRecord {
             details,
@@ -2660,7 +2660,7 @@ pub(crate) mod router_tests {
             cafe(101, "Saffron Cafe", -79.0, stated),
             cafe(102, "Bramble Cafe", -79.1, None),
         ] {
-            writer.write(&record.into(), None).expect("write poi");
+            writer.add(&record.into(), None).expect("write poi");
         }
     }
 
@@ -2733,7 +2733,7 @@ pub(crate) mod router_tests {
         assert_eq!(details(&lines[1]["response"]), bare);
     }
 
-    fn write_shaped(writer: &mut Writer) -> crate::pack::RecordId {
+    fn write_shaped(writer: &mut PackFixture) -> crate::pack::RecordId {
         use crate::record::{PlaceLayer, PoiDetails, PoiRecord, StreetRecord};
         let poi = |id: i64, object_type, name: &str, lon: f64, details| PoiRecord {
             details,
@@ -2793,7 +2793,7 @@ pub(crate) mod router_tests {
         ];
         let ids = records
             .iter()
-            .map(|record| writer.write(record, None).expect("write"))
+            .map(|record| writer.add(record, None).expect("write"))
             .collect::<Vec<_>>();
         ids[0]
     }
@@ -2805,7 +2805,7 @@ pub(crate) mod router_tests {
 
         let dir = TempDir::new("autocomplete-namesakes");
         let pack = dir.join("pack");
-        let mut writer = Writer::create(&pack).expect("writer");
+        let mut writer = PackFixture::create(&pack).expect("writer");
         let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance, wikidata| {
             Record::Place(
                 layer,
@@ -2826,9 +2826,9 @@ pub(crate) mod router_tests {
         };
         let mut codes = std::collections::HashMap::new();
         let mut subdivisions = std::collections::HashMap::new();
-        let mut country = |writer: &mut Writer, name, id, code: &str, at| {
+        let mut country = |writer: &mut PackFixture, name, id, code: &str, at| {
             let record = writer
-                .write(&place(PlaceLayer::Country, name, id, at, 0, None), None)
+                .add(&place(PlaceLayer::Country, name, id, at, 0, None), None)
                 .expect("country");
             codes.insert(record, CountryCode::parse(code).expect("code"));
             record
@@ -2836,9 +2836,9 @@ pub(crate) mod router_tests {
         let us = country(&mut writer, "United States", 1, "US", [-98.0, 39.0]);
         let ca = country(&mut writer, "Canada", 2, "CA", [-100.0, 56.0]);
         let gb = country(&mut writer, "United Kingdom", 3, "GB", [-2.0, 54.0]);
-        let mut region = |writer: &mut Writer, name, id, code: &str, nation, at| {
+        let mut region = |writer: &mut PackFixture, name, id, code: &str, nation, at| {
             let record = writer
-                .write(
+                .add(
                     &place(PlaceLayer::Region, name, id, at, 0, None),
                     within(&[(PlaceLayer::Country, nation)]),
                 )
@@ -2884,7 +2884,7 @@ pub(crate) mod router_tests {
             ),
         ] {
             writer
-                .write(
+                .add(
                     &place(PlaceLayer::Locality, name, id, at, importance, wikidata),
                     within(&[(PlaceLayer::Country, nation), (PlaceLayer::Region, state)]),
                 )
@@ -2923,7 +2923,7 @@ pub(crate) mod router_tests {
 
         let dir = TempDir::new("autocomplete-state-forms");
         let pack = dir.join("pack");
-        let mut writer = Writer::create(&pack).expect("writer");
+        let mut writer = PackFixture::create(&pack).expect("writer");
         let place = |layer, name: &str, id, [lon, lat]: [f64; 2]| {
             Record::Place(
                 layer,
@@ -2951,18 +2951,18 @@ pub(crate) mod router_tests {
         ] {
             let id = (lon as i64 + 1000) * 10;
             let nation_record = writer
-                .write(&place(PlaceLayer::Country, country, id, [lon, 40.0]), None)
+                .add(&place(PlaceLayer::Country, country, id, [lon, 40.0]), None)
                 .expect("country");
             codes.insert(nation_record, CountryCode::parse(nation).expect("code"));
             let region = writer
-                .write(
+                .add(
                     &place(PlaceLayer::Region, state, id + 1, [lon, 41.0]),
                     within(&[(PlaceLayer::Country, nation_record)]),
                 )
                 .expect("region");
             subdivisions.insert(region, code.to_string());
             writer
-                .write(
+                .add(
                     &place(PlaceLayer::Locality, "Rivertown", id + 2, [lon, 42.0]),
                     within(&[
                         (PlaceLayer::Country, nation_record),
@@ -3096,7 +3096,7 @@ pub(crate) mod router_tests {
         assert_eq!(rows[1]["geocode_bbox"], "");
     }
 
-    fn write_zoned(writer: &mut Writer) -> Vec<(crate::pack::RecordId, u16)> {
+    fn write_zoned(writer: &mut PackFixture) -> Vec<(crate::pack::RecordId, u16)> {
         use crate::context::{AdminContextTuple, RecordContext};
         use crate::record::{PlaceLayer, Record};
         let area = |layer, name: &str, id: i64, lon: f64| {
@@ -3106,16 +3106,16 @@ pub(crate) mod router_tests {
             house(id, [lon, 47.0], address("10", street)).into()
         };
         let region = writer
-            .write(&area(PlaceLayer::Region, "Lakeland", 308, -79.6), None)
+            .add(&area(PlaceLayer::Region, "Lakeland", 308, -79.6), None)
             .expect("region");
         let town = writer
-            .write(&area(PlaceLayer::Locality, "Portside", 307, -79.5), None)
+            .add(&area(PlaceLayer::Locality, "Portside", 307, -79.5), None)
             .expect("town");
         writer
-            .write(&area(PlaceLayer::Locality, "Borderton", 309, -79.4), None)
+            .add(&area(PlaceLayer::Locality, "Borderton", 309, -79.4), None)
             .expect("an area in two zones");
         writer
-            .write(
+            .add(
                 &house(301, "Maple Street", -79.0),
                 Some(RecordContext {
                     admin_context: AdminContextTuple::from_tiers([
@@ -3127,7 +3127,7 @@ pub(crate) mod router_tests {
             )
             .expect("a house in the town");
         writer
-            .write(
+            .add(
                 &house(302, "Cedar Street", -79.1),
                 Some(RecordContext {
                     zone: Some(2),
@@ -3136,7 +3136,7 @@ pub(crate) mod router_tests {
             )
             .expect("a house zoned by its point");
         writer
-            .write(
+            .add(
                 &poi(303, "Thistle Cafe", "amenity:cafe", [-79.2, 47.0]).into(),
                 None,
             )
@@ -3308,7 +3308,7 @@ pub(crate) mod router_tests {
         );
     }
 
-    fn write_entered(writer: &mut Writer) {
+    fn write_entered(writer: &mut PackFixture) {
         use crate::record::{Entrance, PoiDetails, PoiRecord, Record};
         let entrance = |lon: i32, lat: i32, kind: &str| Entrance {
             at_e7: [lon, lat],
@@ -3358,7 +3358,7 @@ pub(crate) mod router_tests {
             ),
             poi(404, "Pebble Cafe", -79.3, None),
         ] {
-            writer.write(&record, None).expect("write");
+            writer.add(&record, None).expect("write");
         }
     }
 
@@ -3455,18 +3455,18 @@ pub(crate) mod router_tests {
 
     pub(crate) fn write_stated_names_pack(dir: &Path) {
         let _ = std::fs::remove_dir_all(dir);
-        let mut writer = Writer::create(dir).expect("writer");
+        let mut writer = PackFixture::create(dir).expect("writer");
         let mut areas = Areas::default();
         write_stated_names(&mut writer, &mut areas);
         writer.finish().expect("finish");
     }
 
-    fn write_stated_names(writer: &mut Writer, areas: &mut Areas) {
+    fn write_stated_names(writer: &mut PackFixture, areas: &mut Areas) {
         use crate::parse::lattice::CountryCode;
         use crate::record::{PlaceLayer, Record};
         let mut area = |layer, name: &str, id: i64| {
             let record = Record::Place(layer, place(id, name, "admin_level:4", [0.0, 0.0]));
-            writer.write(&record, None).expect("area")
+            writer.add(&record, None).expect("area")
         };
         let austria = area(PlaceLayer::Country, "Österreich", 1);
         let wien = area(PlaceLayer::Region, "Wien", 2);
@@ -3634,7 +3634,7 @@ pub(crate) mod router_tests {
                 ]),
             ),
         ] {
-            writer.write(&record, context).expect("write");
+            writer.add(&record, context).expect("write");
         }
     }
 
@@ -3793,12 +3793,12 @@ pub(crate) mod router_tests {
         })
     }
 
-    fn write_canada(writer: &mut Writer, areas: &mut Areas) -> Canada {
+    fn write_canada(writer: &mut PackFixture, areas: &mut Areas) -> Canada {
         use crate::parse::lattice::CountryCode;
         use crate::record::{PlaceLayer, Record};
         let mut place = |layer, name: &str, id, context| {
             let area = place(id, name, "admin_level:8", [-79.6, 52.5]);
-            let id = writer.write(&Record::Place(layer, area), context);
+            let id = writer.add(&Record::Place(layer, area), context);
             id.expect("area")
         };
         let canada = place(PlaceLayer::Country, "Canada", 511, None);
@@ -3829,7 +3829,7 @@ pub(crate) mod router_tests {
         }
     }
 
-    fn write_lined(writer: &mut Writer, areas: &Canada) {
+    fn write_lined(writer: &mut PackFixture, areas: &Canada) {
         use crate::record::{PlaceLayer, PoiRecord, Record};
         let stated = |number: &str, street: &str| address(number, street);
         let house = |id: i64, address: AddressComponents, lon: f64| -> Record {
@@ -3891,7 +3891,7 @@ pub(crate) mod router_tests {
             ),
             (poi(506, "Granary Hall", None, -79.5), in_toronto()),
         ] {
-            writer.write(&record, context).expect("write");
+            writer.add(&record, context).expect("write");
         }
     }
 
@@ -4043,7 +4043,7 @@ pub(crate) mod router_tests {
         );
     }
 
-    fn write_matched(writer: &mut Writer, areas: &Canada) {
+    fn write_matched(writer: &mut PackFixture, areas: &Canada) {
         use crate::record::PlaceLayer;
         let context = within(&[
             (PlaceLayer::Country, areas.canada),
@@ -4068,21 +4068,21 @@ pub(crate) mod router_tests {
             source: SourceProvenance::osm(ObjectType::Node, 602),
             ..house.clone()
         };
-        writer.write(&house.into(), context.clone()).expect("house");
+        writer.add(&house.into(), context.clone()).expect("house");
         writer
-            .write(&abbreviated.into(), context.clone())
+            .add(&abbreviated.into(), context.clone())
             .expect("abbreviated house");
-        writer.write(&cafe.into(), context).expect("cafe");
+        writer.add(&cafe.into(), context).expect("cafe");
     }
 
-    fn write_reverse_houses(writer: &mut Writer) {
+    fn write_reverse_houses(writer: &mut PackFixture) {
         for (id, number, lon) in [
             (801, "10", -79.0),
             (802, "12", -79.0001),
             (803, "14", -79.0002),
         ] {
             let house = house(id, [lon, 43.0], address(number, "Mill Lane"));
-            writer.write(&house.into(), None).expect("house");
+            writer.add(&house.into(), None).expect("house");
         }
     }
 
@@ -4124,7 +4124,7 @@ pub(crate) mod router_tests {
         assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     }
 
-    fn write_reverse_streets(writer: &mut Writer) {
+    fn write_reverse_streets(writer: &mut PackFixture) {
         let street = |id, name: &str, coordinates: Vec<[f64; 2]>| crate::record::StreetRecord {
             other_ways: Default::default(),
             road_class: crate::record::RoadClass::Residential,
@@ -4144,10 +4144,10 @@ pub(crate) mod router_tests {
             .map(|step| [-79.0 + f64::from(step) * 0.00002, 59.00005])
             .collect();
         writer
-            .write(&street(901, "Court Street", near).into(), None)
+            .add(&street(901, "Court Street", near).into(), None)
             .expect("near");
         writer
-            .write(
+            .add(
                 &street(
                     902,
                     "Park Place",
@@ -4185,7 +4185,7 @@ pub(crate) mod router_tests {
 
         let dir = TempDir::new("parcel-geocode");
         let pack = dir.join("pack");
-        let mut writer = Writer::create(&pack).expect("writer");
+        let mut writer = PackFixture::create(&pack).expect("writer");
         writer.set_dataset_meta(BTreeMap::from([(
             "registry".to_owned(),
             crate::record::DatasetMeta {
@@ -4194,7 +4194,7 @@ pub(crate) mod router_tests {
             },
         )]));
         let osaka = writer
-            .write(
+            .add(
                 &Record::Place(
                     PlaceLayer::SubRegion,
                     PlaceRecord {
@@ -4216,7 +4216,7 @@ pub(crate) mod router_tests {
             (3, "42-53", 135.62),
         ] {
             writer
-                .write(
+                .add(
                     &AddressRecord {
                         building: None,
                         access: Vec::new(),

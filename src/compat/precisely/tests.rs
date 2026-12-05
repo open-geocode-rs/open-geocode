@@ -16,7 +16,7 @@ use crate::{
     http::test_reply::{Reply, send},
     iso,
     limits::Limits,
-    pack::Writer,
+    pack::fixture::PackFixture,
     record::{
         AddressComponents, DerivedSourceProvenance, InterpolationAddressComponents,
         InterpolationRange, InterpolationRecord, Layer, LocationPrecision, ObjectType, PlaceLayer,
@@ -65,10 +65,10 @@ fn address_vendor_id(og_id: &str) -> String {
 }
 
 fn write_pack(dir: &Path) {
-    let mut writer = Writer::create(dir).expect("writer");
+    let mut writer = PackFixture::create(dir).expect("writer");
     let mut place = |layer, name: &str, id| {
         writer
-            .write(
+            .add(
                 &Record::Place(layer, place(id, name, "admin_level:8", [-79.38, 43.65])),
                 None,
             )
@@ -107,13 +107,13 @@ fn write_pack(dir: &Path) {
         ..address("100", "King Street West")
     };
     writer
-        .write(
+        .add(
             &house(10, [-79.3817, 43.6493], address.clone()).into(),
             context.clone(),
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &PoiRecord {
                 address: Some(AddressComponents {
                     number: "120".to_string(),
@@ -130,7 +130,7 @@ fn write_pack(dir: &Path) {
         .expect("poi");
     let interpolation_context = context.clone();
     writer
-        .write(
+        .add(
             &InterpolationRecord {
                 address: InterpolationAddressComponents {
                     street: Some("King Street West".to_string()),
@@ -158,7 +158,7 @@ fn write_pack(dir: &Path) {
         )
         .expect("interpolation");
     writer
-        .write(
+        .add(
             &Record::Postcode(PostcodeRecord {
                 postcode: "M5X 1A9".to_string(),
                 country: Some(crate::parse::lattice::CountryCode::parse("CA").expect("code")),

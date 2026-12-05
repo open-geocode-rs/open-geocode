@@ -252,10 +252,12 @@ fn choose_match(
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use super::*;
     use crate::{
         builder::places::Identity,
-        pack::{Reader, Writer, ids},
+        pack::{Reader, ids},
         record::{
             AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, ObjectType, Record,
             SourceProvenance, point_geometry,
@@ -451,7 +453,7 @@ mod tests {
         assert_eq!(leader.aliases, [(ObjectType::Node, 18)]);
         assert_eq!(leader.address.as_ref().unwrap().postcode, None);
         let path = directory.path().join("pack");
-        let mut writer = Writer::create(&path).unwrap();
+        let mut writer = PackFixture::create(&path).unwrap();
         let parcel_source = "test:parcels";
         writer.set_dataset_meta(std::collections::BTreeMap::from([(
             parcel_source.into(),
@@ -462,7 +464,7 @@ mod tests {
         )]));
         let fixture = cafe(0, "Parcel fixture", 139.7, "31", None, "6475550110").record;
         writer
-            .write(
+            .add(
                 &Record::Address(AddressRecord {
                     address: fixture.address.unwrap(),
                     building: None,
@@ -477,7 +479,7 @@ mod tests {
             )
             .unwrap();
         for record in records {
-            writer.write(&record, None).unwrap();
+            writer.add(&record, None).unwrap();
         }
         writer.finish().unwrap();
         let reader = Reader::open(&path).unwrap();

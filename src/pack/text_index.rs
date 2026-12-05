@@ -1663,7 +1663,7 @@ mod tests {
         let dir = TempDir::new("text-parts");
         let chunk = 64;
         let count = 2 * chunk + 5;
-        let mut writer = crate::pack::Writer::create(&dir).expect("writer");
+        let mut writer = crate::pack::fixture::PackFixture::create(&dir).expect("writer");
         writer.text.chunk_documents = chunk;
         for index in 0..count {
             let record = AddressRecord {
@@ -1687,7 +1687,7 @@ mod tests {
                 location_precision: LocationPrecision::Point,
                 source: SourceProvenance::osm(ObjectType::Node, index as i64 + 1),
             };
-            writer.write(&record.into(), None).expect("address");
+            writer.add(&record.into(), None).expect("address");
         }
         writer.finish().expect("finish");
         let pack = crate::pack::Reader::open(&dir).expect("pack");

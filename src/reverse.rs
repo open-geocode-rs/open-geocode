@@ -969,13 +969,15 @@ fn same_text(left: &str, right: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::sync::LazyLock;
 
     use geojson::{Geometry, GeometryValue};
 
     use crate::{
         context::AdminContextTuple,
-        pack::{RecordContext, Writer},
+        pack::RecordContext,
         record::{
             InterpolationRange, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, PoiRecord,
             SourceProvenance, StreetRecord, point_geometry,
@@ -1003,13 +1005,13 @@ pub(crate) mod tests {
 
     pub(crate) static REVERSE_SPOTS: LazyLock<ReverseSpots> = LazyLock::new(|| {
         let dir = TempDir::new("reverse-spots");
-        let mut writer = Writer::create(&dir).expect("writer");
+        let mut writer = PackFixture::create(&dir).expect("writer");
 
         writer
-            .write(&street_record(EXPLICIT, 1030).into(), None)
+            .add(&street_record(EXPLICIT, 1030).into(), None)
             .expect("street");
         writer
-            .write(&address_record(EXPLICIT, 1010).into(), None)
+            .add(&address_record(EXPLICIT, 1010).into(), None)
             .expect("address");
 
         for (id, longitude, number, zip) in [
@@ -1025,19 +1027,19 @@ pub(crate) mod tests {
             record.address.country = Some("US".into());
             record.address.postcode = Some(zip.into());
             record.geometry = point_geometry(longitude, 38.9);
-            writer.write(&record.into(), None).expect("address");
+            writer.add(&record.into(), None).expect("address");
         }
 
         let interpolation = writer
-            .write(&interpolation_record(INTERPOLATION, 2020).into(), None)
+            .add(&interpolation_record(INTERPOLATION, 2020).into(), None)
             .expect("interpolation");
 
         let street = writer
-            .write(&street_record(STREET, 3030).into(), None)
+            .add(&street_record(STREET, 3030).into(), None)
             .expect("street");
 
         let boundary_locality = writer
-            .write(
+            .add(
                 &Record::Place(PlaceLayer::Locality, place_record(BOUNDARY, 4099)),
                 None,
             )
@@ -1045,7 +1047,7 @@ pub(crate) mod tests {
         let mut address = address_record(BOUNDARY, 4010);
         address.address.locality = Some("North York".to_string());
         writer
-            .write(
+            .add(
                 &address.into(),
                 Some(RecordContext {
                     admin_context: AdminContextTuple::from_tiers([(
@@ -1059,10 +1061,10 @@ pub(crate) mod tests {
             .expect("address");
 
         writer
-            .write(&street_record(POI, 5030).into(), None)
+            .add(&street_record(POI, 5030).into(), None)
             .expect("street");
         writer
-            .write(
+            .add(
                 &PoiRecord {
                     alt_names: Vec::new(),
                     name: "Corner Bench Park".to_string(),
@@ -1083,7 +1085,7 @@ pub(crate) mod tests {
             )
             .expect("park");
         writer
-            .write(
+            .add(
                 &PoiRecord {
                     alt_names: Vec::new(),
                     name: "Queen Bakery".to_string(),
@@ -1107,19 +1109,19 @@ pub(crate) mod tests {
         address.geometry = point_geometry(POI, 43.00005);
         address.location_precision = LocationPrecision::Centroid;
         address.source = SourceProvenance::osm(ObjectType::Way, 5041);
-        writer.write(&address.into(), None).expect("address");
+        writer.add(&address.into(), None).expect("address");
 
         let layer_locality = writer
-            .write(
+            .add(
                 &Record::Place(PlaceLayer::Locality, place_record(LAYER, 6099)),
                 None,
             )
             .expect("place");
         writer
-            .write(&street_record(LAYER, 6030).into(), None)
+            .add(&street_record(LAYER, 6030).into(), None)
             .expect("street");
         writer
-            .write(
+            .add(
                 &PoiRecord {
                     alt_names: Vec::new(),
                     name: "Queen Bakery".to_string(),
@@ -1141,7 +1143,7 @@ pub(crate) mod tests {
             .expect("bakery");
         let mut address = address_record(LAYER, 6010);
         address.geometry = point_geometry(LAYER, 43.00005);
-        writer.write(&address.into(), None).expect("address");
+        writer.add(&address.into(), None).expect("address");
 
         let [lon, lat] = BUENOS_AIRES;
         let mut imported = address_record(lon, 7);
@@ -1159,7 +1161,7 @@ pub(crate) mod tests {
         };
         imported.geometry = point_geometry(lon, lat);
         imported.source = SourceProvenance::imported("openaddresses:ar/c/city_of_buenos_aires", 7);
-        writer.write(&imported.into(), None).expect("address");
+        writer.add(&imported.into(), None).expect("address");
 
         writer.finish().expect("finish");
         ReverseSpots {

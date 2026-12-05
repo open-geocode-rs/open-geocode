@@ -483,7 +483,7 @@ mod tests {
                 prominence: Default::default(),
                 wikidata: None,
             };
-            writer
+            (writer, _) = writer
                 .write(&Record::Place(PlaceLayer::Locality, town), None)
                 .unwrap();
         }
@@ -508,7 +508,7 @@ mod tests {
             location_precision: LocationPrecision::Point,
             source: SourceProvenance::osm(ObjectType::Node, 3),
         };
-        writer.write(&house.into(), None).unwrap();
+        let (writer, _) = writer.write(&house.into(), None).unwrap();
         writer.finish().unwrap();
     }
 

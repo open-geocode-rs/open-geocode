@@ -13,7 +13,7 @@ use crate::{
     context::{AdminContextTuple, RecordContext},
     http::test_reply,
     limits::Limits,
-    pack::Writer,
+    pack::fixture::PackFixture,
     record::{
         AddressComponents, AddressRecord, Contact, Entrance, Layer, LocationPrecision, ObjectType,
         PlaceLayer, PoiDetails, PoiRecord, Record, SourceProvenance, point_geometry,
@@ -65,10 +65,10 @@ fn us_fixture() -> Fixture {
 }
 
 fn write_pack(dir: &Path) {
-    let mut writer = Writer::create(dir).expect("writer");
+    let mut writer = PackFixture::create(dir).expect("writer");
     let mut place = |layer, name: &str, id| {
         writer
-            .write(
+            .add(
                 &Record::Place(layer, place(id, name, "admin_level:8", [-79.0, 43.0])),
                 None,
             )
@@ -123,7 +123,7 @@ fn write_pack(dir: &Path) {
         ..address("10", "King Street")
     };
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: vec![
@@ -148,7 +148,7 @@ fn write_pack(dir: &Path) {
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &PoiRecord {
                 address: Some(AddressComponents {
                     number: "12".to_string(),
@@ -1925,11 +1925,11 @@ async fn filters_og_holds_no_data_for_keep_no_place_and_the_rest_apply() {
 }
 
 fn write_us_pack(pack: &Path) {
-    let mut writer = Writer::create(pack).expect("writer");
+    let mut writer = PackFixture::create(pack).expect("writer");
     let (lon, lat) = (-122.0846, 37.4218);
     let mut place = |layer, name: &str, id| {
         writer
-            .write(
+            .add(
                 &Record::Place(layer, place(id, name, "admin_level:8", [lon, lat])),
                 None,
             )
@@ -1973,13 +1973,13 @@ fn write_us_pack(pack: &Path) {
         ..address("1600", "Amphitheatre Parkway")
     };
     writer
-        .write(
+        .add(
             &house(10, [lon, lat], address.clone()).into(),
             context.clone(),
         )
         .expect("address");
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: Vec::new(),
@@ -1995,7 +1995,7 @@ fn write_us_pack(pack: &Path) {
         )
         .expect("outline of the same house");
     writer
-        .write(
+        .add(
             &AddressRecord {
                 building: None,
                 access: Vec::new(),
@@ -2014,7 +2014,7 @@ fn write_us_pack(pack: &Path) {
         )
         .expect("outline address");
     writer
-        .write(
+        .add(
             &PoiRecord {
                 address: Some(address),
                 location_precision: LocationPrecision::Centroid,
@@ -2213,10 +2213,10 @@ async fn a_house_mapped_as_an_outline_is_a_rooftop() {
     assert_eq!(result["granularity"], "ROOFTOP", "{result}");
 }
 
-fn write_landmarks(writer: &mut Writer) {
+fn write_landmarks(writer: &mut PackFixture) {
     let mut poi = |name: &str, category: &str, lon: f64, id, prominence| {
         writer
-            .write(
+            .add(
                 &PoiRecord {
                     location_precision: LocationPrecision::Centroid,
                     prominence,

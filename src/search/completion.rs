@@ -792,7 +792,7 @@ impl Autocomplete<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pack::Writer;
+    use crate::pack::fixture::PackFixture;
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
 
@@ -957,13 +957,13 @@ mod tests {
     #[test]
     fn autocompletes_a_common_word_past_the_expansion_cap() {
         let temp_dir = TempDir::new("autocomplete-common-completion");
-        let mut writer = Writer::create(&temp_dir).expect("writer");
+        let mut writer = PackFixture::create(&temp_dir).expect("writer");
         let store =
             |object_id, name: &str| poi(object_id, name, "shop:convenience", [-122.34, 47.61]);
         let cap = i64::from(AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS);
         for at in 0..cap + 76 {
             writer
-                .write(&store(at + 10, &format!("Mara{at:04}")).into(), None)
+                .add(&store(at + 10, &format!("Mara{at:04}")).into(), None)
                 .expect("filler");
         }
         for (at, name) in ["Pike Place Market", "Fish Market", "Flower Market"]
@@ -971,7 +971,7 @@ mod tests {
             .enumerate()
         {
             writer
-                .write(&store(at as i64 + 1, name).into(), None)
+                .add(&store(at as i64 + 1, name).into(), None)
                 .expect("market");
         }
         writer.finish().expect("finish");

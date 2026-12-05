@@ -326,7 +326,7 @@ impl Listing<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pack::Writer;
+    use crate::pack::fixture::PackFixture;
     use crate::record::SourceProvenance;
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
@@ -361,7 +361,7 @@ mod tests {
         );
     }
 
-    fn parcel_dataset(writer: &mut Writer, dataset: &str) {
+    fn parcel_dataset(writer: &mut PackFixture, dataset: &str) {
         writer.set_dataset_meta(
             [(
                 dataset.to_owned(),

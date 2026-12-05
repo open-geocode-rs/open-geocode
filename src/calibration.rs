@@ -479,7 +479,8 @@ mod tests {
     #[test]
     fn fits_a_model_the_pack_then_rates_answers_with() {
         let dir = crate::test_support::TempDir::new("calibration");
-        let mut writer = crate::pack::Writer::create(dir.join("pack")).expect("writer");
+        let mut writer =
+            crate::pack::fixture::PackFixture::create(dir.join("pack")).expect("writer");
         let mut lines = vec!["LON,LAT,NUMBER,STREET,CITY,POSTCODE".to_string()];
         for (index, street) in ["King Street West", "Queen Street East"].iter().enumerate() {
             for number in 1..=20 {
@@ -492,7 +493,7 @@ mod tests {
                     crate::record::ObjectType::Node,
                     i64::from(number) + 100 * index as i64,
                 );
-                writer.write(&record.into(), None).expect("address");
+                writer.add(&record.into(), None).expect("address");
                 if number % 2 == 0 {
                     lines.push(format!("{lon},43.0,{number},{street},Toronto,M5V 1A1"));
                 }

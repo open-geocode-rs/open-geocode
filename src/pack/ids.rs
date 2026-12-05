@@ -390,10 +390,12 @@ fn gers_uuid(id: &str) -> Option<uuid::Uuid> {
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::sync::LazyLock;
 
     use crate::{
-        pack::{Reader, Writer},
+        pack::Reader,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, PlaceLayer, PlaceRecord,
             PoiRecord, Record, RoadClass, SourceProvenance, StreetRecord, point_geometry,
@@ -436,13 +438,13 @@ mod tests {
 
     static IDS_PACK: LazyLock<TempDir> = LazyLock::new(|| {
         let dir = TempDir::new("ids");
-        let mut writer = Writer::create(&dir).expect("writer");
+        let mut writer = PackFixture::create(&dir).expect("writer");
         for record in two_blocks_records()
             .into_iter()
             .chain(every_place_records())
             .chain(street_records())
         {
-            writer.write(&record, None).expect("write");
+            writer.add(&record, None).expect("write");
         }
         writer.finish().expect("finish");
         dir

@@ -939,6 +939,8 @@ pub(crate) fn postal_lines(
 
 #[cfg(test)]
 mod tests {
+    use crate::pack::fixture::PackFixture;
+
     use std::sync::LazyLock;
 
     use axum::body::Body;
@@ -1157,16 +1159,16 @@ mod tests {
     fn write_defaults_pack(dir: &std::path::Path) {
         use crate::{
             http::test_records::{address, place},
-            pack::{RecordContext, Writer},
+            pack::RecordContext,
             record::{
                 AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
                 Record, SourceProvenance, point_geometry,
             },
         };
-        let mut writer = Writer::create(dir).expect("writer");
+        let mut writer = PackFixture::create(dir).expect("writer");
         let mut area = |layer, name: &str, id: i64| {
             let record = Record::Place(layer, place(id, name, "admin_level:4", [-122.08, 37.42]));
-            writer.write(&record, None).expect("area")
+            writer.add(&record, None).expect("area")
         };
         let country = area(PlaceLayer::Country, "United States", 1);
         let state = area(PlaceLayer::Region, "California", 2);
@@ -1239,7 +1241,7 @@ mod tests {
             source: SourceProvenance::osm(ObjectType::Node, 10),
         };
         writer
-            .write(&house.clone().into(), context.clone())
+            .add(&house.clone().into(), context.clone())
             .expect("house");
         let door = crate::record::Entrance::of_tag(Some("main"), -122.09, 37.43)
             .into_iter()
@@ -1277,13 +1279,13 @@ mod tests {
             )]),
             ..Default::default()
         });
-        writer.write(&rivoli.into(), in_paris).expect("paris house");
-        writer.write(&front.into(), context).expect("front door");
+        writer.add(&rivoli.into(), in_paris).expect("paris house");
+        writer.add(&front.into(), context).expect("front door");
         write_nested_areas(&mut writer);
         writer.finish().expect("finish");
     }
 
-    fn write_nested_areas(writer: &mut crate::pack::Writer) {
+    fn write_nested_areas(writer: &mut crate::pack::fixture::PackFixture) {
         use crate::{
             http::test_records::place,
             pack::RecordContext,
@@ -1308,7 +1310,7 @@ mod tests {
                 ),
                 ..Default::default()
             });
-            writer.write(&record, context).expect("area")
+            writer.add(&record, context).expect("area")
         };
         let county = area(
             PlaceLayer::District,
