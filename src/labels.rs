@@ -30,22 +30,26 @@ pub(crate) fn unit_label(unit: &str) -> String {
     }
 }
 
+fn comma_joined<'a>(parts: impl IntoIterator<Item = Option<&'a str>>) -> String {
+    parts
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn address_label(components: &AddressComponents) -> String {
     let primary = address_name(components);
     let unit = components.unit.as_deref().map(unit_label);
-    [
+    comma_joined([
         Some(primary.as_str()),
         unit.as_deref(),
         components.locality.as_deref(),
         components.region.as_deref(),
         components.postcode.as_deref(),
         components.country.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(", ")
+    ])
 }
 
 pub fn poi_label(
@@ -58,7 +62,7 @@ pub fn poi_label(
         address.and_then(|address| field(address).as_deref())
     };
     let unit = field(|address| &address.unit).map(unit_label);
-    [
+    comma_joined([
         Some(name),
         primary.as_deref(),
         unit.as_deref(),
@@ -66,12 +70,7 @@ pub fn poi_label(
         field(|address| &address.region),
         field(|address| &address.postcode),
         field(|address| &address.country),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(", ")
+    ])
 }
 
 pub fn street_label(name: &str, locality: Option<&str>) -> String {
@@ -106,20 +105,13 @@ pub fn estimated_address_label(
     components: &InterpolationAddressComponents,
 ) -> Option<String> {
     let primary = estimated_address_name(number, components)?;
-    Some(
-        [
-            Some(primary.as_str()),
-            components.locality.as_deref(),
-            components.region.as_deref(),
-            components.postcode.as_deref(),
-            components.country.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(", "),
-    )
+    Some(comma_joined([
+        Some(primary.as_str()),
+        components.locality.as_deref(),
+        components.region.as_deref(),
+        components.postcode.as_deref(),
+        components.country.as_deref(),
+    ]))
 }
 
 pub fn interpolation_label(

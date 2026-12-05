@@ -393,16 +393,12 @@ impl Weights {
         let schema = reader.u64()?;
         let (features, labels, states) = (reader.u32()?, reader.u32()?, reader.u32()?);
         let (old_schema, field_at, field_rows) = features::schema_before_field();
+        let same_states = labels as usize == LABELS && states as usize == STATES;
         let before_field = schema == old_schema
             && features as usize + field_rows == features::COUNT
-            && labels as usize == LABELS
-            && states as usize == STATES;
-        if !before_field
-            && (schema != features::schema()
-                || features as usize != features::COUNT
-                || labels as usize != LABELS
-                || states as usize != STATES)
-        {
+            && same_states;
+        let current = schema == features::schema() && features as usize == features::COUNT;
+        if !(before_field || current && same_states) {
             return Err(Error::Decode(
                 "parser weights were trained for another feature layout; retrain them",
             ));
@@ -428,25 +424,6 @@ impl Weights {
             global,
             countries,
         })
-    }
-
-    pub fn strongest(&self, limit: usize) -> Vec<(String, Label, f32)> {
-        let mut all = self
-            .edge
-            .iter()
-            .enumerate()
-            .filter(|(_, weight)| **weight != 0.0)
-            .map(|(index, weight)| {
-                (
-                    features::name((index / LABELS) as u32),
-                    Label::ALL[index % LABELS],
-                    *weight,
-                )
-            })
-            .collect::<Vec<_>>();
-        all.sort_by(|left, right| right.2.abs().total_cmp(&left.2.abs()));
-        all.truncate(limit);
-        all
     }
 }
 

@@ -127,6 +127,17 @@ pub struct Evidence {
     pub context_record_ids: Vec<RecordId>,
 }
 
+impl GeocodeResponse {
+    fn listed(lon: f64, lat: f64, mut result: GeocodeResult) -> Self {
+        result.evidence.context_record_ids.clear();
+        Self {
+            lon,
+            lat,
+            result: Some(result),
+        }
+    }
+}
+
 impl PackReverseGeocoder {
     pub fn open(pack_path: impl AsRef<Path>) -> Result<Self> {
         Self::from_pack(Arc::new(pack::Reader::open(pack_path)?))
@@ -266,26 +277,15 @@ impl PackReverseGeocoder {
                 return Ok(self
                     .reverse(options)?
                     .result
-                    .map_or_else(Vec::new, |result| {
-                        vec![GeocodeResponse {
-                            lon,
-                            lat,
-                            result: Some(result),
-                        }]
-                    }));
+                    .map(|result| GeocodeResponse::listed(lon, lat, result))
+                    .into_iter()
+                    .collect());
             }
         };
         Ok(found
             .into_iter()
             .flatten()
-            .map(|mut result| {
-                result.evidence.context_record_ids.clear();
-                GeocodeResponse {
-                    lon,
-                    lat,
-                    result: Some(result),
-                }
-            })
+            .map(|result| GeocodeResponse::listed(lon, lat, result))
             .collect())
     }
 
@@ -303,16 +303,7 @@ impl PackReverseGeocoder {
                 self.address_at(options, point, &mut Context::default(), &mut Vec::new())
                     .transpose()
             })
-            .map(|found| {
-                found.map(|mut result| {
-                    result.evidence.context_record_ids.clear();
-                    GeocodeResponse {
-                        lon,
-                        lat,
-                        result: Some(result),
-                    }
-                })
-            })
+            .map(|found| found.map(|result| GeocodeResponse::listed(lon, lat, result)))
             .collect()
     }
 
@@ -912,9 +903,8 @@ fn apply_context_record(context: &mut Context, record: &ContextRecord) -> bool {
     }
 }
 
-fn compose_label(primary: &str, context: &Context) -> String {
-    let mut parts = vec![primary.to_string()];
-    for part in [
+fn label_parts(context: &Context) -> impl Iterator<Item = &str> {
+    [
         context.place.as_deref(),
         context.neighbourhood.as_deref(),
         context.locality.as_deref(),
@@ -925,7 +915,11 @@ fn compose_label(primary: &str, context: &Context) -> String {
     ]
     .into_iter()
     .flatten()
-    {
+}
+
+fn compose_label(primary: &str, context: &Context) -> String {
+    let mut parts = vec![primary.to_string()];
+    for part in label_parts(context) {
         if !parts.iter().any(|existing| same_text(existing, part)) {
             parts.push(part.to_string());
         }
@@ -944,19 +938,9 @@ const LABEL_TIERS: [&str; 7] = [
 ];
 
 fn context_only_label(context: &Context) -> Option<String> {
-    [
-        context.place.as_deref(),
-        context.neighbourhood.as_deref(),
-        context.locality.as_deref(),
-        context.district.as_deref(),
-        context.region.as_deref(),
-        context.postcode.as_deref(),
-        context.country.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .next()
-    .map(|primary| compose_label(primary, context))
+    label_parts(context)
+        .next()
+        .map(|primary| compose_label(primary, context))
 }
 
 fn context_point(point: crate::pack::Point) -> Point {
@@ -968,20 +952,15 @@ fn context_point(point: crate::pack::Point) -> Point {
 }
 
 fn set_option_if_missing(target: &mut Option<String>, value: Option<String>) -> bool {
-    if let Some(value) = value {
-        set_if_missing(target, value)
-    } else {
-        false
-    }
+    value.is_some_and(|value| set_if_missing(target, value))
 }
 
 fn set_if_missing(target: &mut Option<String>, value: String) -> bool {
-    if target.is_none() && !value.trim().is_empty() {
+    let fill = target.is_none() && !value.trim().is_empty();
+    if fill {
         *target = Some(value);
-        true
-    } else {
-        false
     }
+    fill
 }
 
 fn same_text(left: &str, right: &str) -> bool {

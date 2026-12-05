@@ -9,6 +9,8 @@ use tantivy::{
     schema::IndexRecordOption,
 };
 
+use super::context::does_not_match;
+
 #[derive(Clone, Debug)]
 pub(super) struct PhrasePrefix {
     head: Vec<Term>,
@@ -124,13 +126,11 @@ impl Weight for PhrasePrefixWeight {
     }
 
     fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {
-        let does_not_match =
-            || TantivyError::InvalidArgument(format!("Document #({doc}) does not match"));
         let mut scorer = self
             .phrase_scorer(reader, 1.0)?
-            .ok_or_else(does_not_match)?;
+            .ok_or_else(|| does_not_match(doc))?;
         if scorer.seek(doc) != doc {
-            return Err(does_not_match());
+            return Err(does_not_match(doc));
         }
         Ok(Explanation::new("Phrase Prefix Scorer", scorer.score()))
     }

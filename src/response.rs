@@ -554,6 +554,18 @@ pub struct StreetParts {
 }
 
 impl Address {
+    fn area_names_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        [
+            &mut self.locality,
+            &mut self.region,
+            &mut self.country,
+            &mut self.place,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&mut self.areas)
+    }
+
     pub(crate) fn block_parts(&self) -> Option<(&str, Option<&str>)> {
         let number = self.housenumber.as_deref()?;
         let (block, house) = number.split_at_checked(usize::from(self.block_number_len?.get()))?;
@@ -702,6 +714,22 @@ impl Context {
             &self.region,
             &self.country,
             &self.place,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn areas_mut(&mut self) -> impl Iterator<Item = &mut ContextArea> {
+        [
+            &mut self.neighbourhood,
+            &mut self.sublocality,
+            &mut self.locality,
+            &mut self.subdistrict,
+            &mut self.district,
+            &mut self.subregion,
+            &mut self.region,
+            &mut self.country,
+            &mut self.place,
         ]
         .into_iter()
         .flatten()
@@ -1034,20 +1062,7 @@ fn localize_common(
         }
     }
     let context = &mut common.context;
-    for area in [
-        &mut context.neighbourhood,
-        &mut context.sublocality,
-        &mut context.locality,
-        &mut context.subdistrict,
-        &mut context.district,
-        &mut context.subregion,
-        &mut context.region,
-        &mut context.country,
-        &mut context.place,
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for area in context.areas_mut() {
         localize_names(
             pack,
             area.record_id,
@@ -1057,17 +1072,7 @@ fn localize_common(
             &mut area.translations,
         );
     }
-    let address = &mut common.address;
-    for part in [
-        &mut address.locality,
-        &mut address.region,
-        &mut address.country,
-        &mut address.place,
-    ]
-    .into_iter()
-    .flatten()
-    .chain(&mut address.areas)
-    {
+    for part in common.address.area_names_mut() {
         if let Some(area) = context
             .areas()
             .find(|area| area.local_name.as_deref() == Some(part.as_str()))
@@ -1081,20 +1086,9 @@ fn localize_common(
     let renamed = std::iter::once((common.local_name.as_deref(), common.name.as_str()))
         .filter(|_| !keep_name)
         .chain(
-            [
-                &context.neighbourhood,
-                &context.sublocality,
-                &context.locality,
-                &context.subdistrict,
-                &context.district,
-                &context.subregion,
-                &context.region,
-                &context.country,
-                &context.place,
-            ]
-            .into_iter()
-            .flatten()
-            .map(|area| (area.local_name.as_deref(), area.name.as_str())),
+            context
+                .areas()
+                .map(|area| (area.local_name.as_deref(), area.name.as_str())),
         )
         .filter_map(|(local, named)| Some((local?.to_string(), named.to_string())))
         .collect::<Vec<_>>();
@@ -1193,9 +1187,11 @@ pub fn localize_to_query(pack: &Reader, collection: &mut ForwardCollection, quer
         let typed_as = |name: &str| {
             crate::util::fold::search_key(name).is_some_and(|name| name.starts_with(&first))
         };
-        let holds = crate::util::fold::search_key(&common.name)
-            .is_some_and(|name| name.split_whitespace().any(|word| word.starts_with(&first)));
-        if holds {
+        let holds_typed = |name: &str| {
+            crate::util::fold::search_key(name)
+                .is_some_and(|name| name.split_whitespace().any(|word| word.starts_with(&first)))
+        };
+        if holds_typed(&common.name) {
             if !scripts(&common.label).is_subset(&typed) {
                 let areas = common
                     .context
@@ -1224,10 +1220,6 @@ pub fn localize_to_query(pack: &Reader, collection: &mut ForwardCollection, quer
             continue;
         }
         let foreign = !scripts(&common.label).is_subset(&typed);
-        let holds_typed = |name: &str| {
-            crate::util::fold::search_key(name)
-                .is_some_and(|name| name.split_whitespace().any(|word| word.starts_with(&first)))
-        };
         let fits = |name: &str| scripts(name).is_subset(&typed) && (foreign || holds_typed(name));
         let code = pack
             .names_by_language(record_id)
@@ -1758,17 +1750,7 @@ fn name_stated_parts(contexts: &mut Contexts, common: &mut Common) -> Result<Vec
         .map(|area| (area.record_id, area.name.clone()))
         .collect::<Vec<_>>();
     let mut renamed = Vec::new();
-    let address = &mut common.address;
-    let parts = [
-        &mut address.locality,
-        &mut address.region,
-        &mut address.country,
-        &mut address.place,
-    ]
-    .into_iter()
-    .flatten()
-    .chain(&mut address.areas);
-    for part in parts {
+    for part in common.address.area_names_mut() {
         for (record_id, name) in &areas {
             if part == name || contexts.is_code(*record_id, part) {
                 break;

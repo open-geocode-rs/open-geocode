@@ -71,14 +71,12 @@ impl Profile {
     pub(crate) fn quick() -> Profile {
         Profile {
             name: "quick".into(),
-            queries: 10_000,
             step: Duration::from_secs(30),
             lead_in: Duration::from_secs(5),
             confirm_runs: 0,
-            start_timeout: Duration::from_secs(1800),
-            smoke: false,
             ceiling_tolerance: 0.10,
             memory_ladder: Some(vec![16384, 8192, 4096, 2048, 1024, 512, 256]),
+            ..Profile::full()
         }
     }
 
@@ -91,8 +89,7 @@ impl Profile {
             confirm_runs: 0,
             start_timeout: Duration::from_secs(600),
             smoke: true,
-            ceiling_tolerance: search::CEILING_TOLERANCE,
-            memory_ladder: None,
+            ..Profile::full()
         }
     }
 }
@@ -151,25 +148,20 @@ pub(crate) fn timed<T>(
         let value = run()?;
         let after = host::sample()?;
         let noise = host::noise(&before, &after, sut);
-        if noise.steal_frac <= STEAL_LIMIT {
-            return Ok(Timed {
-                value,
-                noise,
-                valid: true,
-                retries,
-            });
+        let valid = noise.steal_frac <= STEAL_LIMIT;
+        if !valid {
+            let reason = format!(
+                "{label}: steal was {:.2}% of SUT core time",
+                noise.steal_frac * 100.0
+            );
+            log(&format!("invalid step, {reason}"));
+            retries.push(reason);
         }
-        let reason = format!(
-            "{label}: steal was {:.2}% of SUT core time",
-            noise.steal_frac * 100.0
-        );
-        log(&format!("invalid step, {reason}"));
-        retries.push(reason);
-        if retries.len() > MAX_RETRIES {
+        if valid || retries.len() > MAX_RETRIES {
             return Ok(Timed {
                 value,
                 noise,
-                valid: false,
+                valid,
                 retries,
             });
         }
@@ -463,7 +455,7 @@ impl Drop for Session<'_> {
     }
 }
 
-const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+pub(crate) const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 fn warm_limit(queries: usize) -> Duration {
     Duration::from_secs_f64(3.0 * queries as f64 / JOB_RPS)

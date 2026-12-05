@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::error::{IoPathExt, Result};
+use crate::util::random::SplitMix64;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -313,12 +314,8 @@ fn benchmark_search_cases(
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
         let (searcher, layer) = product(searcher, &places, case.layer.as_deref());
         searcher.search(&TextSearchOptions {
-            query: case.query.clone(),
-            limit,
             layer,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
+            ..TextSearchOptions::new(case.query.clone(), limit)
         })
     })
 }
@@ -344,12 +341,8 @@ fn benchmark_autocomplete_cases(
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
         let (searcher, layer) = product(searcher, &places, case.layer.as_deref());
         searcher.autocomplete(&TextAutocompleteOptions {
-            query: case.query.clone(),
-            limit,
             layer,
-            countries: Vec::new(),
-            focus: None,
-            bbox: None,
+            ..TextAutocompleteOptions::new(case.query.clone(), limit)
         })
     })
 }
@@ -536,18 +529,6 @@ pub fn sample_poi_fixture(options: &PoiFixtureOptions) -> Result<BenchmarkFixtur
         search,
         ..BenchmarkFixture::default()
     })
-}
-
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
 }
 
 fn measure_value<T>(measure: impl FnOnce() -> Result<T>) -> Result<(T, f64)> {

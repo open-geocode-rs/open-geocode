@@ -67,23 +67,23 @@ struct Cleanup {
     children: Vec<u32>,
 }
 
-static CLEANUP: Mutex<Cleanup> = Mutex::new(Cleanup {
+const IDLE: Cleanup = Cleanup {
     pinned: false,
     engines: Vec::new(),
     children: Vec::new(),
-});
+};
+
+static CLEANUP: Mutex<Cleanup> = Mutex::new(IDLE);
 
 pub(crate) fn cleanup() {
-    let (pinned, engines, children) = {
-        let mut c = CLEANUP.lock().unwrap_or_else(PoisonError::into_inner);
-        let out = (
-            c.pinned,
-            std::mem::take(&mut c.engines),
-            std::mem::take(&mut c.children),
-        );
-        c.pinned = false;
-        out
-    };
+    let Cleanup {
+        pinned,
+        engines,
+        children,
+    } = std::mem::replace(
+        &mut *CLEANUP.lock().unwrap_or_else(PoisonError::into_inner),
+        IDLE,
+    );
     for pid in children {
         // SAFETY: kill(2) reads only its two integer arguments, so any pid is sound.
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };

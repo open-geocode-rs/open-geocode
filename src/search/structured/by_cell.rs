@@ -354,8 +354,8 @@ mod tests {
             key(left).cmp(&key(right))
         });
         names.dedup();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("cells");
+        let dir = crate::test_support::TempDir::new("structured-cells");
+        let path = dir.join("cells");
         let mut writer = CellStreetsWriter::new(fs::File::create(&path).expect("create"));
         let mut ordinals = BTreeMap::new();
         for (country, street) in &names {

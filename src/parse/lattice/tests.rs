@@ -54,6 +54,19 @@ fn tagger() -> LatticeTagger {
     LatticeTagger::new(dictionaries(), Weights::built_in())
 }
 
+fn lattice_of(tagger: &LatticeTagger, text: &str) -> Lattice {
+    tagger.lattice(&Tokens::new(text), &Suppression::default())
+}
+
+fn span_features(lattice: &Lattice, start: usize, end: usize) -> &[u32] {
+    &lattice
+        .spans
+        .iter()
+        .find(|span| (span.start, span.end) == (start, end))
+        .expect("span")
+        .features
+}
+
 fn labels(tagged: &[Tagged]) -> Vec<Label> {
     tagged.iter().map(|tagged| tagged.label).collect()
 }
@@ -104,16 +117,8 @@ fn the_lattice_has_every_token_and_the_spans_the_dictionaries_know() {
 #[test]
 fn spans_the_pack_does_not_explain_as_places_or_postcodes_say_so() {
     let tagger = tagger();
-    let tokens = Tokens::new("670 nowhere toronto m5v 1m9");
-    let lattice = tagger.lattice(&tokens, &Suppression::default());
-    let features = |start, end| {
-        &lattice
-            .spans
-            .iter()
-            .find(|span| (span.start, span.end) == (start, end))
-            .expect("span")
-            .features
-    };
+    let lattice = lattice_of(&tagger, "670 nowhere toronto m5v 1m9");
+    let features = |start, end| span_features(&lattice, start, end);
     let [no_locality, no_region, no_country, no_postcode] =
         ["no_locality", "no_region", "no_country", "no_postcode"]
             .map(|name| by_name(&format!("grounding:{name}")));
@@ -150,13 +155,8 @@ fn a_run_of_glued_characters_is_an_edge_whatever_its_length() {
         .collect::<Vec<_>>();
     assert!(spans.contains(&(0, 6)), "{spans:?}");
     assert!(spans.contains(&(6, 21)), "{spans:?}");
-    let run = lattice
-        .spans
-        .iter()
-        .find(|span| (span.start, span.end) == (6, 21))
-        .expect("run");
     assert!(
-        run.features
+        span_features(&lattice, 6, 21)
             .iter()
             .any(|id| features::name(*id).starts_with("affix:suffix4:")),
         "the run carries its affixes"
@@ -234,8 +234,7 @@ fn n_best_paths_are_distinct_labellings_best_first() {
         assert!(pair[0].score >= pair[1].score);
         assert_ne!(labels(&pair[0].tokens), labels(&pair[1].tokens));
     }
-    let tokens = Tokens::new("670 king st w toronto");
-    let lattice = tagger.lattice(&tokens, &Suppression::default());
+    let lattice = lattice_of(&tagger, "670 king st w toronto");
     let gold = labels(&parses[1].tokens);
     let forced = decode::decode_gold(&lattice, tagger.weights(), parses[1].country, 1, &gold);
     assert_eq!(forced[0].labels(&lattice), gold);
@@ -302,10 +301,7 @@ fn labellings_whose_places_cannot_be_one_address_are_dropped() {
         !parses.contains(&city_and_region("京都市", "愛知県")),
         "{parses:?}"
     );
-    let lattice = tagger.lattice(
-        &Tokens::new("愛知県, 名古屋市, 京都府"),
-        &Suppression::default(),
-    );
+    let lattice = lattice_of(&tagger, "愛知県, 名古屋市, 京都府");
     let one_address = |gold: &[Label]| {
         let gold = lattice.units.expand(gold);
         let path = decode::decode_gold(&lattice, tagger.weights(), Some(code("JP")), 1, &gold);
@@ -505,7 +501,7 @@ fn unit_shape(text: &str) -> (Vec<String>, Vec<bool>, Vec<bool>, Vec<Option<char
 }
 
 fn unit_labels(tagger: &LatticeTagger, text: &str) -> Vec<Vec<Label>> {
-    let lattice = tagger.lattice(&Tokens::new(text), &Suppression::default());
+    let lattice = lattice_of(tagger, text);
     decode::best(&lattice, tagger.weights(), N_BEST, None)
         .iter()
         .map(|path| path.labels(&lattice))
@@ -700,18 +696,8 @@ fn a_span_known_only_as_a_street_alias_is_evidence_of_a_street() {
         (Field::Street, "lokietka street", entry(1, "PL")),
     ]);
     let tagger = LatticeTagger::new(dictionaries, Weights::zero());
-    let lattice = tagger.lattice(
-        &Tokens::new("pintor ribera 5 lokietka"),
-        &Suppression::default(),
-    );
-    let features = |start, end| {
-        &lattice
-            .spans
-            .iter()
-            .find(|span| (span.start, span.end) == (start, end))
-            .expect("span")
-            .features
-    };
+    let lattice = lattice_of(&tagger, "pintor ribera 5 lokietka");
+    let features = |start, end| span_features(&lattice, start, end);
     let [bare, tail] = ["bare", "tail"].map(|name| by_name(&format!("street_alias:{name}")));
     assert!(features(0, 2).contains(&bare));
     assert!(!features(0, 2).contains(&tail));
@@ -731,18 +717,14 @@ fn vocabulary_phrases_are_spans_and_tell_their_neighbours() {
             .map(|(key, entry)| (Field::PoBox, key.as_str(), *entry)),
     );
     let tagger = LatticeTagger::new(dictionaries, Weights::zero());
-    let has = |lattice: &Lattice, start: usize, end: usize, feature: &str| {
-        lattice
-            .spans
-            .iter()
-            .find(|span| span.start == start && span.end == end)
-            .is_some_and(|span| span.features.contains(&by_name(feature)))
+    let has = |lattice: &Lattice, start, end, feature: &str| {
+        span_features(lattice, start, end).contains(&by_name(feature))
     };
-    let lattice = tagger.lattice(&Tokens::new("p o box 29"), &Suppression::default());
+    let lattice = lattice_of(&tagger, "p o box 29");
     assert!(has(&lattice, 0, 3, "phrase:po_box"));
     assert!(has(&lattice, 3, 4, "phrase_before:po_box"));
     assert!(!has(&lattice, 2, 3, "phrase:po_box"));
-    let lattice = tagger.lattice(&Tokens::new("私書箱 819"), &Suppression::default());
+    let lattice = lattice_of(&tagger, "私書箱 819");
     assert!(has(&lattice, 0, 3, "phrase:po_box"));
     assert!(has(&lattice, 3, 4, "phrase_before:po_box"));
 }
@@ -755,20 +737,13 @@ fn glued_area_names_are_a_chain() {
         (Field::Locality, "西区", entry(10, "JP")),
     ]);
     let tagger = LatticeTagger::new(dictionaries, Weights::zero());
-    let lattice = tagger.lattice(&Tokens::new("神奈川県横浜市西区"), &Suppression::default());
-    let features = |start: usize, end: usize| {
-        lattice
-            .spans
-            .iter()
-            .find(|span| span.start == start && span.end == end)
-            .map(|span| span.features.clone())
-            .unwrap_or_default()
-    };
+    let lattice = lattice_of(&tagger, "神奈川県横浜市西区");
+    let features = |start, end| span_features(&lattice, start, end);
     assert!(features(0, 9).contains(&by_name("chain:3")));
     assert!(features(0, 9).contains(&by_name("chain:with_region")));
     assert!(features(4, 9).contains(&by_name("chain:2")));
     assert!(!features(4, 9).contains(&by_name("chain:with_region")));
-    let lattice = tagger.lattice(&Tokens::new("横浜市, 西区"), &Suppression::default());
+    let lattice = lattice_of(&tagger, "横浜市, 西区");
     assert!(
         lattice
             .spans

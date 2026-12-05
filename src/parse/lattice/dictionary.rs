@@ -183,7 +183,7 @@ impl Field {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     pub count: u64,
     pub country: Option<CountryCode>,
@@ -191,6 +191,13 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub(crate) fn counted(count: u64) -> Self {
+        Self {
+            count,
+            ..Self::default()
+        }
+    }
+
     fn encode(self) -> u64 {
         self.count.min(COUNT_MASK)
             | self
@@ -240,45 +247,44 @@ impl fmt::Debug for Dictionaries {
 
 impl Dictionaries {
     pub fn open(container: &Container) -> Result<Self> {
+        let section = |name: &str, version| -> Result<Option<Bytes>> {
+            container
+                .sections()
+                .contains_key(name)
+                .then(|| container.section(name, version))
+                .transpose()
+        };
+        let packed_map = |bytes| {
+            Map::new(bytes).map_err(|_| Error::Decode("invalid dictionary map in the Pack"))
+        };
         let maps = Field::ALL
             .into_iter()
-            .map(|field| {
-                if !container.sections().contains_key(field.section()) {
-                    return Ok(empty_map());
-                }
-                let bytes = container.section(field.section(), DICTIONARY_VERSION)?;
-                Ok(Map::new(bytes)?)
-            })
+            .map(
+                |field| match section(field.section(), DICTIONARY_VERSION)? {
+                    Some(bytes) => Ok(Map::new(bytes)?),
+                    None => Ok(empty_map()),
+                },
+            )
             .collect::<Result<Vec<_>>>()?;
-        let section = |name: &str| -> Result<Option<Bytes>> {
-            if container.sections().contains_key(name) {
-                Ok(Some(container.section(name, DICTIONARY_VERSION)?))
-            } else {
-                Ok(None)
-            }
-        };
         let mut dictionaries = Self::from_maps(maps);
-        let nesting = if container.sections().contains_key(NESTING_SECTION) {
-            Some(container.section(NESTING_SECTION, NESTING_VERSION)?)
-        } else {
-            None
-        };
-        if let (Some(areas), Some(area_ids), Some(nesting)) =
-            (section(AREAS_SECTION)?, section(AREA_IDS_SECTION)?, nesting)
-        {
-            dictionaries.areas =
-                Map::new(areas).map_err(|_| Error::Decode("invalid dictionary map in the Pack"))?;
+        let nesting = section(NESTING_SECTION, NESTING_VERSION)?;
+        if let (Some(areas), Some(area_ids), Some(nesting)) = (
+            section(AREAS_SECTION, DICTIONARY_VERSION)?,
+            section(AREA_IDS_SECTION, DICTIONARY_VERSION)?,
+            nesting,
+        ) {
+            dictionaries.areas = packed_map(areas)?;
             dictionaries.area_ids = area_ids;
             dictionaries.nesting = Nesting::new(nesting)?;
         }
-        if let Some(region_groups) = section(REGION_GROUPS_SECTION)? {
+        if let Some(region_groups) = section(REGION_GROUPS_SECTION, DICTIONARY_VERSION)? {
             dictionaries.region_groups = region_groups;
         }
-        if let (Some(regions), Some(region_ids)) =
-            (section(REGIONS_SECTION)?, section(REGION_IDS_SECTION)?)
-        {
-            dictionaries.regions = Map::new(regions)
-                .map_err(|_| Error::Decode("invalid dictionary map in the Pack"))?;
+        if let (Some(regions), Some(region_ids)) = (
+            section(REGIONS_SECTION, DICTIONARY_VERSION)?,
+            section(REGION_IDS_SECTION, DICTIONARY_VERSION)?,
+        ) {
+            dictionaries.regions = packed_map(regions)?;
             dictionaries.region_ids = region_ids;
         }
         Ok(dictionaries)
@@ -315,11 +321,11 @@ impl Dictionaries {
         }
         Self {
             maps,
-            areas: empty_values(),
+            areas: empty_map(),
             area_ids: Bytes::empty(),
             nesting: Nesting::empty(),
             region_groups: Bytes::empty(),
-            regions: empty_values(),
+            regions: empty_map(),
             region_ids: Bytes::empty(),
             countries,
         }
@@ -555,11 +561,6 @@ fn listed(map: &Map<Bytes>, ids: &Bytes, key: &str) -> Vec<u32> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn empty_values() -> Map<Bytes> {
-    let bytes = MapBuilder::memory().into_inner().expect("empty FST");
-    Map::new(Bytes::new(bytes)).expect("valid empty FST")
 }
 
 fn area_sections(lists: BTreeMap<String, Vec<u32>>) -> (Vec<u8>, Vec<u8>) {
@@ -1104,16 +1105,7 @@ impl Builder {
         let mut words = VOCABULARY
             .pre_override_list_word_counts
             .iter()
-            .map(|(word, count)| {
-                (
-                    word.clone(),
-                    Entry {
-                        count: *count,
-                        country: None,
-                        levels: 0,
-                    },
-                )
-            })
+            .map(|(word, count)| (word.clone(), Entry::counted(*count)))
             .collect::<BTreeMap<_, _>>();
         for (field, entries) in Field::ALL.into_iter().zip(&fields) {
             if field == Field::Poi {
@@ -1121,14 +1113,7 @@ impl Builder {
             }
             for name in entries.keys() {
                 for word in name.split_whitespace() {
-                    words
-                        .entry(word.to_string())
-                        .or_insert(Entry {
-                            count: 0,
-                            country: None,
-                            levels: 0,
-                        })
-                        .count += 1;
+                    words.entry(word.to_string()).or_default().count += 1;
                 }
             }
         }
@@ -1395,14 +1380,7 @@ fn street_types(ends: HashMap<String, u64>, names: u64) -> BTreeMap<String, Entr
     let mut types = VOCABULARY.street_types.clone();
     for (word, count) in ends {
         if count >= threshold && !word.chars().any(char::is_numeric) {
-            types
-                .entry(word)
-                .or_insert(Entry {
-                    count: 0,
-                    country: None,
-                    levels: 0,
-                })
-                .count += count;
+            types.entry(word).or_default().count += count;
         }
     }
     types
@@ -1532,16 +1510,7 @@ pub(super) fn vocabulary(list: &str) -> BTreeMap<String, Entry> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .flat_map(|line| line.split('|'))
         .filter_map(dictionary_key)
-        .map(|word| {
-            (
-                word,
-                Entry {
-                    count: 1,
-                    country: None,
-                    levels: 0,
-                },
-            )
-        })
+        .map(|word| (word, Entry::counted(1)))
         .collect()
 }
 
@@ -1809,11 +1778,7 @@ mod tests {
         let types = street_types(ends, 1000);
         assert_eq!(
             types.get("zorblax"),
-            Some(&Entry {
-                count: MIN_STREET_TYPE_NAMES,
-                country: None,
-                levels: 0,
-            })
+            Some(&Entry::counted(MIN_STREET_TYPE_NAMES))
         );
         assert!(!types.contains_key("quorlane"));
     }

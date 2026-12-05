@@ -77,10 +77,7 @@ pub(crate) fn write(ctx: &Ctx, engines: &[Engine]) -> Result<()> {
         "oha_version": ctx.oha.version()?,
         "fio": fio(ctx)?,
     });
-    std::fs::write(
-        ctx.out.join("manifest.json"),
-        serde_json::to_string_pretty(&manifest)? + "\n",
-    )?;
+    crate::write_pretty_json(ctx.out.join("manifest.json"), &manifest)?;
     Ok(())
 }
 
@@ -151,6 +148,6 @@ fn fio(ctx: &Ctx) -> Result<Value> {
     }
     let _ = std::fs::remove_file(&file);
     let v = json!({ "device": device, "measured_utc": crate::utc_stamp(), "results": results });
-    std::fs::write(&cache, serde_json::to_string_pretty(&v)? + "\n")?;
+    crate::write_pretty_json(&cache, &v)?;
     Ok(v)
 }

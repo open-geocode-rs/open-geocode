@@ -77,7 +77,7 @@ pub(super) fn is_famed(layer: &str) -> bool {
     is_place(layer) || layer == Layer::Poi.as_str()
 }
 
-fn is_place(layer: &str) -> bool {
+pub(super) fn is_place(layer: &str) -> bool {
     [
         Layer::Country,
         Layer::Region,
@@ -164,11 +164,7 @@ pub(crate) fn rank(
         let distance = distance_of(&hit);
         let is_poi = hit.record.layer == Layer::Poi.as_str();
         let alt_names = if is_poi || is_place(&hit.record.layer) {
-            match records.record(hit.record_id)? {
-                crate::record::Record::Poi(record) => record.alt_names,
-                crate::record::Record::Place(_, record) => record.alt_names,
-                _ => Vec::new(),
-            }
+            alt_names(pack, hit.record_id)?
         } else {
             Vec::new()
         };
@@ -196,12 +192,7 @@ pub(crate) fn rank(
             }
         }
         let chain = is_poi
-            && (hit.record.brand.is_some()
-                || hit
-                    .record
-                    .category
-                    .as_deref()
-                    .is_some_and(is_branch_category)
+            && (is_branch(&hit)
                 || distance.is_some_and(|distance| distance > REACH_BANDS_M[0])
                     && names
                         .iter()
@@ -461,15 +452,11 @@ fn twin(pack: &Reader, held: &TextSearchHit, entry: &TextSearchHit) -> Result<Op
     let records = pack.records();
     let (held_place, entry_place) = (is_place(&held.record.layer), is_place(&entry.record.layer));
     let poi = |hit: &TextSearchHit| hit.record.layer == Layer::Poi.as_str();
-    let branch = |hit: &TextSearchHit| {
-        hit.record.brand.is_some()
-            || hit
-                .record
-                .category
-                .as_deref()
-                .is_some_and(is_branch_category)
-    };
-    if !(held_place || poi(held)) || !(entry_place || poi(entry)) || branch(held) || branch(entry) {
+    if !(held_place || poi(held))
+        || !(entry_place || poi(entry))
+        || is_branch(held)
+        || is_branch(entry)
+    {
         return Ok(None);
     }
     let item = |hit: &TextSearchHit| records.wikidata(hit.record_id);
@@ -524,12 +511,25 @@ fn twin(pack: &Reader, held: &TextSearchHit, entry: &TextSearchHit) -> Result<Op
 }
 
 fn names_count(pack: &Reader, hit: &TextSearchHit) -> Result<usize> {
-    let alt_names = match pack.records().record(hit.record_id)? {
-        crate::record::Record::Poi(record) => record.alt_names.len(),
-        crate::record::Record::Place(_, record) => record.alt_names.len(),
-        _ => 0,
-    };
+    let alt_names = alt_names(pack, hit.record_id)?.len();
     Ok(pack.language_names(hit.record_id).count() + alt_names)
+}
+
+pub(super) fn alt_names(pack: &Reader, record_id: RecordId) -> Result<Vec<String>> {
+    Ok(match pack.records().record(record_id)? {
+        crate::record::Record::Poi(record) => record.alt_names,
+        crate::record::Record::Place(_, record) => record.alt_names,
+        _ => Vec::new(),
+    })
+}
+
+fn is_branch(hit: &TextSearchHit) -> bool {
+    hit.record.brand.is_some()
+        || hit
+            .record
+            .category
+            .as_deref()
+            .is_some_and(is_branch_category)
 }
 
 fn fineness(layer: &str) -> usize {

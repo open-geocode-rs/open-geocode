@@ -122,9 +122,7 @@ impl TextSearcher {
             {
                 fields.next();
                 for hit in hits {
-                    if !found.iter().any(|held| held.record_id == hit.record_id) {
-                        found.push(hit);
-                    }
+                    push_new_record(&mut found, hit);
                 }
                 parts.push(part);
                 continue;
@@ -138,10 +136,7 @@ impl TextSearcher {
                 naming_whole += usize::from(self.names_whole(run)?);
             }
             let whole = if runs.len() > 1 {
-                let words = field
-                    .iter()
-                    .flat_map(|(words, _)| words.iter().cloned())
-                    .collect::<Vec<_>>();
+                let words = field_words(&field);
                 let label = field
                     .iter()
                     .max_by_key(|(words, _)| words.len())
@@ -156,9 +151,7 @@ impl TextSearcher {
             };
             for (part, hits) in field_parts {
                 for hit in hits {
-                    if !found.iter().any(|held| held.record_id == hit.record_id) {
-                        found.push(hit);
-                    }
+                    push_new_record(&mut found, hit);
                 }
                 parts.push(part);
             }
@@ -315,14 +308,8 @@ impl TextSearcher {
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
     ) -> Result<Option<(Part, Vec<TextSearchHit>)>> {
-        let words = |field: &[(Vec<String>, Label)]| {
-            field
-                .iter()
-                .flat_map(|(words, _)| words.iter().cloned())
-                .collect::<Vec<_>>()
-        };
-        let left = words(left);
-        let right = words(right);
+        let left = field_words(left);
+        let right = field_words(right);
         let joined = [&left[..], &right[..]].concat();
         let Some(key) = lattice::dictionary_key(&joined.join(" ")) else {
             return Ok(None);
@@ -452,9 +439,7 @@ impl TextSearcher {
         {
             for record in self.postcode_records(&[code], NAMED_WINDOW)? {
                 let summary = self.pack.record_summary(record)?;
-                if !hits.iter().any(|held| held.record_id == record) {
-                    hits.push(TextSearchHit::of_record(record, summary));
-                }
+                push_new_record(&mut hits, TextSearchHit::of_record(record, summary));
             }
         }
         let mut given = areas.iter().copied().collect::<Vec<_>>();
@@ -467,13 +452,12 @@ impl TextSearcher {
                 ));
             }
         }
-        let mut named = Vec::with_capacity(hits.len());
-        for hit in &hits {
-            if is_area(&hit.record.layer) {
-                areas.insert(hit.record_id);
-            }
-            named.push(hit.record_id);
-        }
+        areas.extend(
+            hits.iter()
+                .filter(|hit| is_area(&hit.record.layer))
+                .map(|hit| hit.record_id),
+        );
+        let named = hits.iter().map(|hit| hit.record_id).collect();
         let postcode = match label {
             Label::Postcode => {
                 let mut postcode = QueryPostcode::of(words);
@@ -1132,17 +1116,7 @@ fn slot_label(layer: &str) -> Option<Label> {
 const NAMED_WINDOW: usize = 50;
 
 fn is_area(layer: &str) -> bool {
-    [
-        Layer::Country,
-        Layer::Region,
-        Layer::District,
-        Layer::Locality,
-        Layer::Neighbourhood,
-        Layer::Place,
-        Layer::Postcode,
-    ]
-    .iter()
-    .any(|area| area.as_str() == layer)
+    reach::is_place(layer) || layer == Layer::Postcode.as_str()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1191,6 +1165,13 @@ fn type_free(key: &str, kind: Kind, dictionaries: &Dictionaries) -> Vec<String> 
     free.sort();
     free.dedup();
     free
+}
+
+fn field_words(field: &[(Vec<String>, Label)]) -> Vec<String> {
+    field
+        .iter()
+        .flat_map(|(words, _)| words.iter().cloned())
+        .collect()
 }
 
 fn query_fields(query_text: &str, pieces: &[Tagged]) -> Vec<Vec<(Vec<String>, Label)>> {
@@ -1518,14 +1499,7 @@ mod tests {
 
     fn ask(searcher: &TextSearcher, query: &str) -> Vec<super::TextSearchHit> {
         searcher
-            .search(&TextSearchOptions {
-                query: query.to_string(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new(query, 5))
             .expect("search")
     }
 
@@ -1534,17 +1508,6 @@ mod tests {
             .into_iter()
             .next()
             .map(|hit| hit.record.id)
-    }
-
-    fn record(searcher: &TextSearcher, id: &str) -> (String, String) {
-        let pack = &searcher.pack;
-        (0..pack.records().record_count())
-            .map(|record| pack.record_summary(record).expect("summary"))
-            .find(|summary| summary.id == id)
-            .map_or_else(
-                || panic!("no record {id}"),
-                |summary| (summary.layer, summary.name),
-            )
     }
 
     fn answers(query: &str, expected: &str) {
@@ -1780,14 +1743,7 @@ mod tests {
         answers("Ca' Baldino", "osm:node:903");
         answers("Cà Baldino, RI", "osm:node:902");
         let one = searcher()
-            .search(&TextSearchOptions {
-                query: "Cà Baldino".to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&TextSearchOptions::new("Cà Baldino", 1))
             .expect("search");
         assert_eq!(one[0].record.id, "osm:node:902");
     }
@@ -1942,7 +1898,12 @@ mod tests {
     }
 
     fn record_layer(searcher: &TextSearcher, id: &str) -> String {
-        record(searcher, id).0
+        let pack = &searcher.pack;
+        (0..pack.records().record_count())
+            .map(|record| pack.record_summary(record).expect("summary"))
+            .find(|summary| summary.id == id)
+            .unwrap_or_else(|| panic!("no record {id}"))
+            .layer
     }
 
     fn rows(dir: &Path) -> PathBuf {
