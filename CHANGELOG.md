@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.2](https://github.com/open-geocode-rs/open-geocode/compare/v1.1.1...v1.1.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **bench:** reading the CPU counters no longer allocates gigabytes ([#256](https://github.com/open-geocode-rs/open-geocode/issues/256)) ([9715052](https://github.com/open-geocode-rs/open-geocode/commit/9715052877bf64dab05d0c779dfeb0916ac2c0bf)), closes [#253](https://github.com/open-geocode-rs/open-geocode/issues/253)
+* **search:** a street's postcode and town place it in any order ([#266](https://github.com/open-geocode-rs/open-geocode/issues/266)) ([92d45f6](https://github.com/open-geocode-rs/open-geocode/commit/92d45f6da3615279f724f1bd2776ad6ddf013892))
+
 ## [1.1.1](https://github.com/open-geocode-rs/open-geocode/compare/v1.1.0...v1.1.1) (2026-12-03)
 
 
