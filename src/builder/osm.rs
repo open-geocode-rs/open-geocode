@@ -67,8 +67,8 @@ use crate::{
     },
     memory::{Budget, Reservation},
     pack::{
-        AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Generation, REJECTIONS_FILE, RecordContext,
-        RecordId, SCRATCH_POINTER_FILE, SealedPack, Sealing, Writer, WriterOptions,
+        AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Generation, InGeneration, REJECTIONS_FILE,
+        RecordContext, RecordId, SCRATCH_POINTER_FILE, SealedPack, Sealing, Writer, WriterOptions,
     },
     parse::lattice::{
         CountryCode, dictionary_key,
@@ -301,10 +301,11 @@ fn build_in_current_pool(options: &BuildOsmOptions, plan: BuildPlan) -> Result<B
     let mut run = Run::start(options, plan)?;
     let mut checkpointed = Instant::now();
     for step in Step::all(options.inputs.len()) {
+        let (run, generation) = run.split_mut();
         if run.done.is_some_and(|done| step <= done) {
             continue;
         }
-        run.step(step)?;
+        run.step(step, generation.path())?;
         #[cfg(test)]
         if FAIL_BEFORE_CHECKPOINT.get() == Some(step) {
             return Err(Error::Inconsistent(format!(
@@ -316,7 +317,9 @@ fn build_in_current_pool(options: &BuildOsmOptions, plan: BuildPlan) -> Result<B
             checkpointed = Instant::now();
         }
     }
-    run.finish()
+    let (report, manifest) = run.finish()?;
+    run.publish_as(&manifest)?;
+    Ok(report)
 }
 
 struct Run<'a> {
@@ -354,7 +357,6 @@ struct Run<'a> {
     sealed: Option<(SealedPack, BuildStats)>,
     indexing: Option<Instant>,
     checkpoints: CheckpointReport,
-    generation: Option<Generation>,
 }
 
 struct Contexts {
@@ -541,7 +543,7 @@ impl Contexts {
 }
 
 impl<'a> Run<'a> {
-    fn start(options: &'a BuildOsmOptions, plan: BuildPlan) -> Result<Self> {
+    fn start(options: &'a BuildOsmOptions, plan: BuildPlan) -> Result<InGeneration<Self>> {
         let mut fingerprint = Fingerprint::of(
             &options.inputs,
             &options.input_sources,
@@ -597,7 +599,6 @@ impl<'a> Run<'a> {
         options: &'a BuildOsmOptions,
         plan: BuildPlan,
         fingerprint: Fingerprint,
-        generation: Generation,
         scratch: Arc<Scratch>,
         build: Build,
     ) -> Self {
@@ -624,7 +625,6 @@ impl<'a> Run<'a> {
             elapsed_before: Duration::ZERO,
             done: None,
             stages_before: Vec::new(),
-            generation: Some(generation),
             build,
             sorted: BTreeMap::new(),
             scanned: None,
@@ -655,7 +655,7 @@ impl<'a> Run<'a> {
         options: &'a BuildOsmOptions,
         plan: BuildPlan,
         fingerprint: Fingerprint,
-    ) -> Result<Self> {
+    ) -> Result<InGeneration<Self>> {
         let memory = budget_of(&plan);
         let report_inputs = options
             .inputs
@@ -711,13 +711,9 @@ impl<'a> Run<'a> {
         build.report.scratch.memory_budget_bytes = plan.memory_budget_bytes;
         build.report.resources.threads = rayon::current_num_threads();
         build.report.resources.plan = plan.clone();
-        Ok(Self::new(
-            options,
-            plan,
-            fingerprint,
+        Ok(InGeneration::new(
             generation,
-            scratch,
-            build,
+            Self::new(options, plan, fingerprint, scratch, build),
         ))
     }
 
@@ -726,7 +722,7 @@ impl<'a> Run<'a> {
         mut plan: BuildPlan,
         mut fingerprint: Fingerprint,
         found: &Found,
-    ) -> Result<Self> {
+    ) -> Result<InGeneration<Self>> {
         let checkpoint = found.manifest();
         let manifest =
             fs::read(&checkpoint).at("failed to read the build checkpoint", &checkpoint)?;
@@ -829,7 +825,7 @@ impl<'a> Run<'a> {
         };
         let done = state.step;
         let stages_before = build.report.stages.clone();
-        let mut run = Self::new(options, plan, fingerprint, generation, scratch, build);
+        let mut run = Self::new(options, plan, fingerprint, scratch, build);
         run.elapsed_before = Duration::from_millis(manifest.elapsed_ms);
         run.done = Some(done);
         run.stages_before = stages_before;
@@ -900,17 +896,15 @@ impl<'a> Run<'a> {
             run.sample_saved = Some(file);
         }
         if let Some(sealing) = &state.sealing {
-            let generation = run.generation.take().expect("a generation until the write");
             run.sealing = Some(Sealing::restore(
-                generation,
+                generation.path(),
                 Arc::clone(&scratch),
                 &run.writer_options(),
                 sealing,
             )?);
         }
         if let Some(sealed) = &state.sealed {
-            let generation = run.generation.take().expect("a generation until the write");
-            run.sealed = Some(SealedPack::restore(generation, sealed)?);
+            run.sealed = Some(SealedPack::restore(generation.path(), sealed)?);
         }
         let resumed = ResumeReport {
             after: manifest.stage,
@@ -925,7 +919,7 @@ impl<'a> Run<'a> {
         };
         run.options.observer.resumed(&resumed);
         run.build.report.resumes.push(resumed);
-        Ok(run)
+        Ok(InGeneration::new(generation, run))
     }
 
     fn writer_options(&self) -> WriterOptions {
@@ -936,7 +930,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn step(&mut self, step: Step) -> Result<()> {
+    fn step(&mut self, step: Step, generation: &Path) -> Result<()> {
         match step {
             Step::Input { index, pass } => match pass {
                 Pass::Scan => self.scan(index),
@@ -955,7 +949,7 @@ impl<'a> Run<'a> {
             Step::AddressBook => self.write_address_book(),
             Step::Houses => self.find_repeated_houses(),
             Step::Addresses => self.place_addresses(),
-            Step::Records => self.write_records(),
+            Step::Records => self.write_records(generation),
             Step::Seal(_) => self.seal_part(),
             Step::Sealed => self.seal(),
         }
@@ -1835,7 +1829,7 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn write_records(&mut self) -> Result<()> {
+    fn write_records(&mut self, generation: &Path) -> Result<()> {
         let phase = Instant::now();
         let Contexts {
             ordered,
@@ -1854,10 +1848,6 @@ impl<'a> Run<'a> {
             .contexts
             .take()
             .ok_or_else(|| missing("the contexts"))?;
-        let generation = self
-            .generation
-            .take()
-            .ok_or_else(|| missing("the Pack generation"))?;
         let mut writer = Writer::create_in(
             generation,
             Arc::clone(&self.scratch),
@@ -2189,7 +2179,7 @@ impl<'a> Run<'a> {
         self.checkpoints.voided = scratch.voided();
     }
 
-    fn finish(mut self) -> Result<BuilderReport> {
+    fn finish(&mut self) -> Result<(BuilderReport, crate::pack::Manifest)> {
         let phase = Instant::now();
         let (mut sealed, mut stats) = self.sealed.take().ok_or_else(|| missing("the Pack"))?;
         let sample = self.sample.take().ok_or_else(|| missing("the sample"))?;
@@ -2331,16 +2321,10 @@ impl<'a> Run<'a> {
         report.scratch.peak_heap_bytes = alloc::peak_bytes().unwrap_or_default() as u64;
         report.phases.total_ms = self.elapsed().as_millis();
         report.finalize_throughput();
-        let Self {
-            build: Build { audit, .. },
-            ..
-        } = self;
-        audit.finish(&report)?;
+        self.build.audit.finish(&report)?;
         let pointer = sealed.generation().join(SCRATCH_POINTER_FILE);
         fs::remove_file(&pointer).at("failed to remove", &pointer)?;
-        drop(scratch);
-        sealed.publish()?;
-        Ok(report)
+        Ok((report, sealed.manifest().clone()))
     }
 }
 
@@ -3547,7 +3531,7 @@ impl Audit {
         Ok(())
     }
 
-    fn finish(mut self, report: &BuilderReport) -> Result<()> {
+    fn finish(&mut self, report: &BuilderReport) -> Result<()> {
         self.rejections.flush()?;
         let path = self.dir.join(BUILD_REPORT_FILE);
         let file = File::create(&path).at("failed to create", &path)?;

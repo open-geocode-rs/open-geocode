@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::{BufRead, BufReader},
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -466,12 +467,12 @@ pub struct Writer {
     postcode_areas: Arc<PostcodeAreas>,
     postcode_addresses: PostcodeAddresses,
     dictionaries: Builder,
-    generation: Generation,
+    generation: PathBuf,
 }
 
 #[derive(Debug)]
 pub struct SealedPack {
-    generation: Generation,
+    generation: PathBuf,
     manifest: Manifest,
     bytes: u64,
     sections: container::State,
@@ -550,6 +551,97 @@ impl Drop for Generation {
     }
 }
 
+#[derive(Debug)]
+pub struct InGeneration<T> {
+    contents: T,
+    generation: Generation,
+}
+
+impl<T> InGeneration<T> {
+    pub fn new(generation: Generation, contents: T) -> Self {
+        Self {
+            contents,
+            generation,
+        }
+    }
+
+    pub fn split_mut(&mut self) -> (&mut T, &Generation) {
+        (&mut self.contents, &self.generation)
+    }
+
+    pub fn map<U>(self, change: impl FnOnce(T, &Path) -> Result<U>) -> Result<InGeneration<U>> {
+        let Self {
+            contents,
+            generation,
+        } = self;
+        let contents = change(contents, &generation.path)?;
+        Ok(InGeneration {
+            contents,
+            generation,
+        })
+    }
+
+    pub fn publish_as(self, manifest: &Manifest) -> Result<()> {
+        let Self {
+            contents,
+            mut generation,
+        } = self;
+        drop(contents);
+        publication::publish(
+            &generation.destination,
+            &generation.path,
+            manifest,
+            &mut generation.keep,
+        )
+    }
+}
+
+impl<T> Deref for InGeneration<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.contents
+    }
+}
+
+impl<T> DerefMut for InGeneration<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.contents
+    }
+}
+
+impl InGeneration<Writer> {
+    pub fn seal(self) -> Result<(InGeneration<SealedPack>, BuildStats)> {
+        let mut stats = BuildStats::default();
+        let sealed = self.map(|writer, _| {
+            let mut sealing = writer.into_sealing()?;
+            while sealing.seal_part()?.is_some() {}
+            let (sealed, sealed_stats) = sealing.finish()?;
+            stats = sealed_stats;
+            Ok(sealed)
+        })?;
+        Ok((sealed, stats))
+    }
+
+    pub fn finish(self) -> Result<Manifest> {
+        let scratch = Arc::clone(&self.scratch);
+        let memory = Arc::clone(&self.memory);
+        let sorter_bytes = self.sorter_bytes;
+        let (mut sealed, _) = self.seal()?;
+        crate::structured::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
+        crate::ids::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
+        sealed.publish()
+    }
+}
+
+impl InGeneration<SealedPack> {
+    pub fn publish(self) -> Result<Manifest> {
+        let manifest = self.manifest.clone();
+        self.publish_as(&manifest)?;
+        Ok(manifest)
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BuildStats {
     pub bytes: u64,
@@ -558,18 +650,22 @@ pub struct BuildStats {
 }
 
 impl Writer {
-    pub fn create(destination: impl AsRef<Path>) -> Result<Self> {
+    pub fn create(destination: impl AsRef<Path>) -> Result<InGeneration<Self>> {
         Self::create_with(destination, &WriterOptions::default())
     }
 
-    pub fn create_with(destination: impl AsRef<Path>, options: &WriterOptions) -> Result<Self> {
+    pub fn create_with(
+        destination: impl AsRef<Path>,
+        options: &WriterOptions,
+    ) -> Result<InGeneration<Self>> {
         let mut generation = Generation::create(destination)?;
         let scratch = generation.create_scratch(None, None)?;
-        Self::create_in(generation, scratch, options)
+        let writer = Self::create_in(&generation.path, scratch, options)?;
+        Ok(InGeneration::new(generation, writer))
     }
 
     pub fn create_in(
-        generation: Generation,
+        generation: &Path,
         scratch: Arc<Scratch>,
         options: &WriterOptions,
     ) -> Result<Self> {
@@ -586,7 +682,7 @@ impl Writer {
             scratch,
             memory: Arc::clone(&options.memory),
             sorter_bytes: options.sorter_bytes,
-            generation,
+            generation: generation.to_path_buf(),
             layer_counts: BTreeMap::new(),
             context_names: Arc::default(),
             country_codes: Arc::default(),
@@ -607,7 +703,7 @@ impl Writer {
     }
 
     pub fn generation(&self) -> &Path {
-        &self.generation.path
+        &self.generation
     }
 
     pub fn record_count(&self) -> u64 {
@@ -767,12 +863,6 @@ impl Writer {
         })
     }
 
-    pub fn seal(self) -> Result<(SealedPack, BuildStats)> {
-        let mut sealing = self.into_sealing()?;
-        while sealing.seal_part()?.is_some() {}
-        sealing.finish()
-    }
-
     pub fn into_sealing(self) -> Result<Sealing> {
         let Self {
             generation,
@@ -796,7 +886,7 @@ impl Writer {
             ..
         } = self;
         let text = Merging::start(text);
-        let mut pack = container::Writer::create(generation.path.join(PACK_FILE))?;
+        let mut pack = container::Writer::create(generation.join(PACK_FILE))?;
         let counts = SealCounts {
             record_count: records.record_count(),
             string_count: records.string_count(),
@@ -872,16 +962,6 @@ impl Writer {
             counts,
         })
     }
-
-    pub fn finish(self) -> Result<Manifest> {
-        let scratch = Arc::clone(&self.scratch);
-        let memory = Arc::clone(&self.memory);
-        let sorter_bytes = self.sorter_bytes;
-        let (mut sealed, _) = self.seal()?;
-        crate::structured::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        crate::ids::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        sealed.publish()
-    }
 }
 
 #[derive(Debug)]
@@ -892,7 +972,7 @@ pub struct Sealing {
     text: Option<Merging>,
     spatial: Option<spatial_index::Sealing>,
     counts: SealCounts,
-    generation: Generation,
+    generation: PathBuf,
 }
 
 #[derive(Debug)]
@@ -1028,12 +1108,12 @@ impl Sealing {
     }
 
     pub fn restore(
-        generation: Generation,
+        generation: &Path,
         scratch: Arc<Scratch>,
         options: &WriterOptions,
         state: &SealingState,
     ) -> Result<Self> {
-        let pack = container::Writer::resume(generation.path.join(PACK_FILE), &state.pack)?;
+        let pack = container::Writer::resume(generation.join(PACK_FILE), &state.pack)?;
         Ok(Self {
             records: state
                 .records
@@ -1058,7 +1138,7 @@ impl Sealing {
                 .as_ref()
                 .map(|spatial| spatial_index::Sealing::restore(&scratch, spatial))
                 .transpose()?,
-            generation,
+            generation: generation.to_path_buf(),
             scratch,
             pack,
             counts: state.counts.clone(),
@@ -1140,12 +1220,12 @@ impl SealedPack {
         }
     }
 
-    pub fn restore(generation: Generation, state: &SealedState) -> Result<(Self, BuildStats)> {
-        let pack = container::Writer::resume(generation.path.join(PACK_FILE), &state.sections)?;
+    pub fn restore(generation: &Path, state: &SealedState) -> Result<(Self, BuildStats)> {
+        let pack = container::Writer::resume(generation.join(PACK_FILE), &state.sections)?;
         let bytes = pack.finish()?;
         Ok((
             Self {
-                generation,
+                generation: generation.to_path_buf(),
                 manifest: state.manifest.clone(),
                 bytes,
                 sections: state.sections.clone(),
@@ -1155,7 +1235,7 @@ impl SealedPack {
     }
 
     pub fn generation(&self) -> &Path {
-        &self.generation.path
+        &self.generation
     }
 
     pub fn manifest(&self) -> &Manifest {
@@ -1167,7 +1247,7 @@ impl SealedPack {
     }
 
     pub fn path(&self) -> PathBuf {
-        self.generation.path.join(PACK_FILE)
+        self.generation.join(PACK_FILE)
     }
 
     pub fn add_section(&mut self, name: &str, version: u32, bytes: &[u8]) -> Result<()> {
@@ -1184,16 +1264,6 @@ impl SealedPack {
         }
         self.bytes = pack.finish()?;
         Ok(())
-    }
-
-    pub fn publish(mut self) -> Result<Manifest> {
-        publication::publish(
-            &self.generation.destination,
-            &self.generation.path,
-            &self.manifest,
-            &mut self.generation.keep,
-        )?;
-        Ok(self.manifest)
     }
 }
 
@@ -1947,6 +2017,34 @@ mod tests {
         fs::copy(reader.path(), &copy).expect("copy");
         assert_eq!(first_hit(&copy, "king").as_deref(), Some("osm:node:1"));
         assert!(!reader.path().parent().unwrap().join(SCRATCH_DIR).exists());
+    }
+
+    #[test]
+    fn what_a_generation_holds_drops_before_the_generation_removes_its_folder() {
+        struct Holder {
+            folder: PathBuf,
+            found: Arc<std::sync::Mutex<Option<bool>>>,
+        }
+        impl Drop for Holder {
+            fn drop(&mut self) {
+                *self.found.lock().expect("found") = Some(self.folder.exists());
+            }
+        }
+        let dir = TempDir::new("generation-drop");
+        let generation = Generation::create(dir.join("pack")).expect("generation");
+        let folder = generation.path().to_path_buf();
+        let found = Arc::default();
+        drop(InGeneration::new(
+            generation,
+            Holder {
+                folder: folder.clone(),
+                found: Arc::clone(&found),
+            },
+        ));
+        assert_eq!(
+            (*found.lock().expect("found"), folder.exists()),
+            (Some(true), false)
+        );
     }
 
     #[test]
