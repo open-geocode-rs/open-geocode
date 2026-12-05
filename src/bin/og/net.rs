@@ -1,5 +1,4 @@
 use std::{
-    fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -431,13 +430,7 @@ pub(crate) fn check_md5(
         done += read as u64;
         progress(done);
     }
-    let sum = hasher
-        .finalize()
-        .iter()
-        .fold(String::new(), |mut sum, byte| {
-            let _ = write!(sum, "{byte:02x}");
-            sum
-        });
+    let sum = hex(&hasher.finalize());
     if sum != expected {
         bail!(
             "{} does not match its published checksum ({sum}, expected {expected})",
@@ -445,6 +438,20 @@ pub(crate) fn check_md5(
         );
     }
     Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|byte| {
+            [
+                DIGITS[usize::from(byte >> 4)],
+                DIGITS[usize::from(byte & 0xf)],
+            ]
+        })
+        .map(char::from)
+        .collect()
 }
 
 #[cfg(test)]
@@ -577,12 +584,12 @@ mod tests {
     }
 
     fn md5_hex(bytes: &[u8]) -> String {
-        Md5::digest(bytes)
-            .iter()
-            .fold(String::new(), |mut sum, byte| {
-                let _ = write!(sum, "{byte:02x}");
-                sum
-            })
+        hex(&Md5::digest(bytes))
+    }
+
+    #[test]
+    fn an_md5_sum_is_written_as_md5sum_writes_it() {
+        assert_eq!(md5_hex(b"kosovo"), "9eb4c22bacc6d9e92741b95750710b4f");
     }
 
     fn md5_file(sum: &str, name: &str) -> Answer {

@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::compat::hours::{DAY_MINUTES, Week, Weekday};
+use crate::compat::hours::{Clock, Week, Weekday};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct OpenHours {
@@ -21,15 +21,10 @@ struct Moment {
 
 impl Moment {
     fn at(day: Weekday, minutes: u16) -> Self {
-        let day = if minutes >= DAY_MINUTES {
-            day.next()
-        } else {
-            day
-        };
-        let minutes = minutes % DAY_MINUTES;
+        let clock = Clock::at(day, minutes);
         Self {
-            day: day.sunday_number(),
-            time: format!("{:02}{:02}", minutes / 60, minutes % 60),
+            day: clock.sunday_number,
+            time: format!("{:02}{:02}", clock.hour, clock.minute),
         }
     }
 }

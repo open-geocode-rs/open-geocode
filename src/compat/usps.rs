@@ -1,4 +1,4 @@
-use crate::search::road::direction_of;
+use crate::{search::road::direction_of, util::text::collapse_whitespace};
 
 pub(crate) fn zip_plus_four(postcode: &str) -> Option<(&str, &str)> {
     let (zip, plus_four) = postcode.split_once('-')?;
@@ -51,7 +51,7 @@ pub(crate) struct Parts<'a> {
 
 impl UsAddress {
     pub(crate) fn of(parts: &Parts<'_>) -> Self {
-        let text = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = |value: &str| collapse_whitespace(value).unwrap_or_default();
         let (prefix, name, kind, suffix_word) =
             if parts.prefix.is_none() && parts.kind.is_none() && parts.suffix.is_none() {
                 split(parts.name)
@@ -81,9 +81,7 @@ impl UsAddress {
             Some(self.number.clone()),
             self.prefix.map(str::to_string),
             Some(style.name(&self.name)),
-            self.suffix_type
-                .as_deref()
-                .map(|kind| style.abbreviation(kind)),
+            self.street_type(style),
             self.suffix.map(str::to_string),
             unit.and_then(|unit| unit.designator.as_deref())
                 .map(|designator| style.abbreviation(designator)),
@@ -97,9 +95,7 @@ impl UsAddress {
             Style::Display => join([
                 self.prefix.map(str::to_string),
                 Some(style.name(&self.name)),
-                self.suffix_type
-                    .as_deref()
-                    .map(|kind| style.abbreviation(kind)),
+                self.street_type(style),
                 self.suffix.map(str::to_string),
             ]),
         }
@@ -226,11 +222,19 @@ fn split(street: &str) -> (Option<&str>, String, Option<&str>, Option<&str>) {
     (prefix, words[first..last].join(" "), kind, suffix)
 }
 
-fn is_suffix(word: &str) -> bool {
-    let key = word.trim_end_matches('.').to_uppercase();
-    SUFFIXES
+fn table_key(word: &str) -> String {
+    word.trim_end_matches('.').to_uppercase()
+}
+
+fn short_form(table: &[(&str, &'static str)], key: &str) -> Option<&'static str> {
+    table
         .iter()
-        .any(|(full, short)| *full == key || *short == key)
+        .find(|(full, short)| *full == key || *short == key)
+        .map(|(_, short)| *short)
+}
+
+fn is_suffix(word: &str) -> bool {
+    short_form(SUFFIXES, &table_key(word)).is_some()
 }
 
 pub(crate) fn display_street(
@@ -266,28 +270,19 @@ fn direction(word: &str) -> Option<&'static str> {
 }
 
 fn suffix(word: &str) -> String {
-    let key = word.trim_end_matches('.').to_uppercase();
-    let listed = |key: &str| {
-        SUFFIXES
-            .iter()
-            .find(|(full, short)| *full == key || *short == key)
-            .map(|(_, short)| (*short).to_string())
-    };
-    listed(&key)
+    let key = table_key(word);
+    short_form(SUFFIXES, &key)
         .or_else(|| {
             crate::parse::lattice::other_forms(&key.to_lowercase())
                 .iter()
-                .find_map(|form| listed(&form.to_uppercase()))
+                .find_map(|form| short_form(SUFFIXES, &form.to_uppercase()))
         })
-        .unwrap_or(key)
+        .map_or(key, str::to_string)
 }
 
 pub(crate) fn designator(word: &str) -> String {
-    let key = word.trim_end_matches('.').to_uppercase();
-    DESIGNATORS
-        .iter()
-        .find(|(full, short)| *full == key || *short == key)
-        .map_or_else(|| key.clone(), |(_, short)| (*short).to_string())
+    let key = table_key(word);
+    short_form(DESIGNATORS, &key).map_or(key, str::to_string)
 }
 
 const SUFFIXES: &[(&str, &str)] = &[

@@ -1,8 +1,4 @@
-use std::{
-    fs, io,
-    path::PathBuf,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{fs, io, path::PathBuf, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -14,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task;
 
-use crate::runtime::AppState;
+use crate::{http::jobs::unix_now, runtime::AppState};
 
 use super::{
     Rid,
@@ -28,6 +24,11 @@ const WEB_HOOK_ALIAS: &str = "WEB_HOOK";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn locked() -> std::sync::MutexGuard<'static, ()> {
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Stored {
@@ -128,33 +129,24 @@ fn encode(value: &str) -> String {
     encoded
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
-}
-
 fn dir(state: &AppState) -> PathBuf {
     store_dir(state).join("notifications")
 }
 
 fn file(state: &AppState, id: &str) -> Option<PathBuf> {
-    let uuid = uuid::Uuid::parse_str(id.strip_prefix(PREFIX)?).ok()?;
-    (format!("{PREFIX}{uuid}") == id).then(|| dir(state).join(format!("{id}.json")))
+    super::prefixed_uuid(id, PREFIX)?;
+    Some(dir(state).join(format!("{id}.json")))
 }
 
 fn load(state: &AppState, id: &str) -> Option<Stored> {
-    let bytes = fs::read(file(state, id)?).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    crate::compat::read_record(&file(state, id)?)
 }
 
 fn save(state: &AppState, stored: &Stored) -> io::Result<()> {
     let path = file(state, &stored.id).ok_or_else(|| io::Error::other("bad id"))?;
     fs::create_dir_all(dir(state))?;
     let json = serde_json::to_vec(stored).map_err(io::Error::other)?;
-    let partial = path.with_extension("json.partial");
-    fs::write(&partial, json)?;
-    fs::rename(partial, path)
+    super::write_whole(&path, &json)
 }
 
 pub(super) fn exists(state: &AppState, id: &str) -> bool {
@@ -306,9 +298,7 @@ pub(super) async fn replace(
     body: Bytes,
 ) -> Response {
     let answer = || {
-        let _guard = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = locked();
         let mut stored = load(&state, &id).ok_or_else(not_found)?;
         stored.url = on_allowed_host(&state, read(&body)?)?;
         save(&state, &stored).map_err(|error| internal(&error))?;
@@ -325,9 +315,7 @@ pub(super) async fn delete(
     Rid(request_id): Rid,
     UrlPath(id): UrlPath<String>,
 ) -> Response {
-    let _guard = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = locked();
     let removed = file(&state, &id).is_some_and(|path| fs::remove_file(path).is_ok());
     if removed {
         StatusCode::NO_CONTENT.into_response()
@@ -376,9 +364,7 @@ pub(super) fn deliver(state: &AppState, ids: &[String], facts: &Facts) {
 
 fn call(state: &AppState, id: &str, facts: &Facts) -> Result<(), String> {
     let url = {
-        let _guard = LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = locked();
         let Some(mut stored) = load(state, id) else {
             let cause = "the notification was deleted".to_string();
             log(state, id, facts, None, Some(&cause));

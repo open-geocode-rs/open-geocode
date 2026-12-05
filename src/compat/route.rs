@@ -86,14 +86,7 @@ fn read_varint(
 fn read_zigzag_varint(
     values: &mut impl Iterator<Item = Result<u64, Malformed>>,
 ) -> Result<Option<i64>, Malformed> {
-    Ok(read_varint(values)?.map(|value| {
-        let magnitude = i64::try_from(value >> 1).unwrap_or(i64::MAX);
-        if value & 1 == 1 {
-            !magnitude
-        } else {
-            magnitude
-        }
-    }))
+    Ok(read_varint(values)?.map(crate::util::codec::unzigzag))
 }
 
 #[derive(Debug, Clone)]
@@ -164,7 +157,7 @@ impl Corridor {
     }
 }
 
-fn longitude_delta(from: f64, to: f64) -> f64 {
+pub(crate) fn longitude_delta(from: f64, to: f64) -> f64 {
     (to - from + 180.0).rem_euclid(360.0) - 180.0
 }
 

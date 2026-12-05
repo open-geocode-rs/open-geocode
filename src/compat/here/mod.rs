@@ -6,20 +6,31 @@ mod hours;
 mod item;
 mod notify;
 mod search;
+fn prefixed_uuid(id: &str, prefix: &str) -> Option<uuid::Uuid> {
+    let uuid = uuid::Uuid::parse_str(id.strip_prefix(prefix)?).ok()?;
+    (format!("{prefix}{uuid}") == id).then_some(uuid)
+}
+
+fn write_whole(path: &std::path::Path, json: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, json)?;
+    std::fs::rename(partial, path)
+}
+
 #[cfg(test)]
 mod tests;
 
 use axum::{
     Router,
     extract::{FromRequestParts, OriginalUri},
-    http::{StatusCode, header, request::Parts},
+    http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post, put},
 };
 use serde_json::{Value, json};
 
 use crate::{
-    compat::{VendorError, retry_after},
+    compat::VendorError,
     http::{problem::Problem, request_id::RequestId},
     iso,
     runtime::AppState,
@@ -230,14 +241,11 @@ impl Gs7Error {
     }
 
     fn into_vendor(self, request_id: &str) -> VendorError {
-        let mut error = VendorError::new(self.status, self.body(request_id));
-        if let Some(problem) = self.problem {
-            if let Some((name, value)) = retry_after(&problem) {
-                error = error.with_header(name, value);
-            }
-            error = error.caused_by(problem);
+        let error = VendorError::new(self.status, self.body(request_id));
+        match self.problem {
+            Some(problem) => error.caused_by(problem),
+            None => error,
         }
-        error
     }
 }
 
@@ -303,6 +311,20 @@ impl Params {
             .iter()
             .find(|(given, _)| given == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    fn required(&self, name: &str) -> Result<&str, Gs7Error> {
+        self.get(name).ok_or_else(|| {
+            Gs7Error::new(
+                StatusCode::BAD_REQUEST,
+                format!("Missing parameter '{name}'"),
+            )
+            .action(format!("Provide '{name}'"))
+        })
+    }
+
+    fn lang(&self) -> Option<String> {
+        self.get("lang").and_then(search::first_language)
     }
 
     fn limit(&self, default: usize, max: usize) -> Result<usize, Gs7Error> {
@@ -487,14 +509,4 @@ impl Area {
             "Provide countryCode:{codes}, circle:{latitude},{longitude};r={radius} or bbox:{west},{south},{east},{north}",
         ))
     }
-}
-
-fn media_type(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers
-        .get(header::CONTENT_TYPE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .next()
-        .map(|media_type| media_type.trim().to_ascii_lowercase())
 }

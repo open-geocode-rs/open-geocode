@@ -10,17 +10,14 @@ mod tests;
 
 use axum::{
     Router,
-    body::{Body, Bytes},
     extract::Request,
     http::{HeaderMap, StatusCode},
     routing::{delete, get, post, put},
 };
-use futures_util::StreamExt;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use tokio::sync::mpsc;
 
-use super::{VendorError, retry_after};
+use super::VendorError;
 use crate::{http::problem::Problem, runtime::AppState};
 
 pub(crate) use bulk::sweep;
@@ -87,6 +84,22 @@ pub(crate) fn router() -> Router<AppState> {
         .fallback(not_found)
 }
 
+pub(super) const INVALID_REQUEST: &str = "INVALID_REQUEST";
+
+pub(super) const BODY_NOT_VALID: &str = "Request Body is not valid (DIS-LI-1018)";
+
+pub(super) fn found_status<T>(found: &[T]) -> &'static str {
+    if found.is_empty() {
+        "ZERO_RESULTS"
+    } else {
+        "OK"
+    }
+}
+
+pub(super) fn invalid_request(message: impl Into<String>) -> VendorError {
+    error(StatusCode::BAD_REQUEST, INVALID_REQUEST, message)
+}
+
 pub(super) fn error(status: StatusCode, code: &str, message: impl Into<String>) -> VendorError {
     VendorError::new(
         status,
@@ -104,7 +117,7 @@ async fn not_found() -> VendorError {
 
 pub(super) const INTERNAL_MESSAGE: &str =
     "Issue with internal services. Please try again after sometime (DIS-1003)";
-const MAX_RESULTS_MESSAGE: &str = "Invalid value for maxResults (DIS-LI-1036)";
+pub(super) const MAX_RESULTS_MESSAGE: &str = "Invalid value for maxResults (DIS-LI-1036)";
 const UNAVAILABLE_MESSAGE: &str =
     "Issue with internal services. Please try again after sometime (DIS-LI-1011)";
 
@@ -140,7 +153,7 @@ impl Failure {
         if code == "limit_too_large" {
             return Self {
                 http: StatusCode::BAD_REQUEST,
-                status: "INVALID_REQUEST",
+                status: INVALID_REQUEST,
                 message: MAX_RESULTS_MESSAGE.to_string(),
                 of_request: true,
             };
@@ -148,7 +161,7 @@ impl Failure {
         let (http, status, message) = match (status, code) {
             (400, _) if params.contains(&"country") => (
                 StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
+                INVALID_REQUEST,
                 match country {
                     Some(country) => {
                         format!("Not able to identify {country} country (DIS-LI-1016)")
@@ -168,8 +181,8 @@ impl Failure {
             ),
             (400..500, _) => (
                 StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
-                "Request Body is not valid (DIS-LI-1018)".to_string(),
+                INVALID_REQUEST,
+                BODY_NOT_VALID.to_string(),
             ),
             _ => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -188,19 +201,14 @@ impl Failure {
     pub(super) fn invalid(message: impl Into<String>) -> Self {
         Self {
             http: StatusCode::BAD_REQUEST,
-            status: "INVALID_REQUEST",
+            status: INVALID_REQUEST,
             message: message.into(),
             of_request: false,
         }
     }
 
     pub(super) fn into_error(self, problem: Problem) -> VendorError {
-        let retry = retry_after(&problem);
-        let mut error = error(self.http, self.status, self.message).caused_by(problem);
-        if let Some((name, value)) = retry {
-            error = error.with_header(name, value);
-        }
-        error
+        error(self.http, self.status, self.message).caused_by(problem)
     }
 }
 
@@ -263,8 +271,7 @@ struct BiasValue {
 
 impl FilterBias {
     pub(super) fn check(&self) -> Result<(), VendorError> {
-        let invalid =
-            |message: String| Err(error(StatusCode::BAD_REQUEST, "INVALID_REQUEST", &message));
+        let invalid = |message: String| Err(invalid_request(message));
         if self.kind == BiasKind::Bias && !self.fields.exclude.is_empty() {
             return invalid("filterBias of type bias takes no exclude".to_string());
         }
@@ -387,11 +394,7 @@ impl Preferences {
             return Ok(None);
         };
         if !(distance.value.is_finite() && distance.value > 0.0) {
-            return Err(error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
-                "Invalid value for distance (DIS-LI-1018)",
-            ));
+            return Err(invalid_request("Invalid value for distance (DIS-LI-1018)"));
         }
         let unit = distance.distance_unit.unwrap_or(DistanceUnit::Meter);
         Ok(Some(distance.value * unit.metres()))
@@ -403,11 +406,7 @@ impl Preferences {
             [lon, lat] if (-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat) => {
                 Ok(Some([lon, lat]))
             }
-            _ => Err(error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_REQUEST",
-                "Invalid value for originXY (DIS-LI-1018)",
-            )),
+            _ => Err(invalid_request("Invalid value for originXY (DIS-LI-1018)")),
         }
     }
 
@@ -416,13 +415,7 @@ impl Preferences {
         usize::try_from(max)
             .ok()
             .filter(|max| *max > 0)
-            .ok_or_else(|| {
-                error(
-                    StatusCode::BAD_REQUEST,
-                    "INVALID_REQUEST",
-                    MAX_RESULTS_MESSAGE,
-                )
-            })
+            .ok_or_else(|| invalid_request(MAX_RESULTS_MESSAGE))
     }
 }
 
@@ -437,7 +430,7 @@ async fn read_json<T: DeserializeOwned>(
         .map_err(|_| {
             error(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "INVALID_REQUEST",
+                INVALID_REQUEST,
                 format!("Request body is over {limit} bytes (DIS-LI-1018)"),
             )
         })?;
@@ -448,22 +441,10 @@ async fn read_json<T: DeserializeOwned>(
             "Request body is not specified in the request (DIS-LI-1019)",
         ));
     }
-    serde_json::from_slice(&bytes).map_err(|_| {
-        error(
-            StatusCode::BAD_REQUEST,
-            invalid_status,
-            "Request Body is not valid (DIS-LI-1018)",
-        )
-    })
+    serde_json::from_slice(&bytes)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, invalid_status, BODY_NOT_VALID))
 }
 
 fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     format!("{}/compat/precisely", state.origin(headers))
-}
-
-fn channel_body(chunks: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Body {
-    let stream = futures_util::stream::unfold(chunks, |mut chunks| async move {
-        chunks.recv().await.map(|chunk| (chunk, chunks))
-    });
-    Body::from_stream(stream.fuse())
 }

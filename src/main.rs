@@ -678,7 +678,7 @@ async fn main() -> Result<()> {
             iterations,
             warmup,
             output,
-        }) => bench_pack(pack, queries, iterations, warmup, output),
+        }) => bench_pack(pack, queries, iterations, warmup, output.as_deref()),
         Commands::Geocode(GeocodeCommand::Bench {
             pack,
             queries,
@@ -691,12 +691,7 @@ async fn main() -> Result<()> {
                 limit,
                 output: None,
             })?;
-            let value = serde_json::to_value(report)?;
-            if let Some(output) = output {
-                write_json_to_path(&value, &output)
-            } else {
-                write_json(&value)
-            }
+            write_json_to(&serde_json::to_value(report)?, output.as_deref())
         }
         Commands::Geocode(GeocodeCommand::Calibrate {
             pack,
@@ -987,10 +982,12 @@ fn create_output_dir(output: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_json_to_path(value: &impl serde::Serialize, output: &PathBuf) -> Result<()> {
+fn write_json_to(value: &Value, output: Option<&Path>) -> Result<()> {
+    let Some(output) = output else {
+        return write_json(value);
+    };
     create_output_dir(output)?;
-    let file = File::create(output)?;
-    serde_json::to_writer_pretty(file, value)?;
+    serde_json::to_writer_pretty(File::create(output)?, value)?;
     Ok(())
 }
 
@@ -1059,7 +1056,7 @@ fn bench_pack(
     queries: Option<PathBuf>,
     iterations: usize,
     warmup: usize,
-    output: Option<PathBuf>,
+    output: Option<&Path>,
 ) -> Result<()> {
     let report = benchmark_pack(&PackBenchmarkOptions {
         pack,
@@ -1067,12 +1064,7 @@ fn bench_pack(
         iterations,
         warmup,
     })?;
-    let value = serde_json::to_value(report)?;
-    if let Some(output) = output {
-        write_json_to_path(&value, &output)
-    } else {
-        write_json(&value)
-    }
+    write_json_to(&serde_json::to_value(report)?, output)
 }
 
 fn batch_geocode(args: BatchGeocodeArgs) -> Result<()> {

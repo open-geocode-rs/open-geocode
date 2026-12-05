@@ -12,19 +12,33 @@ pub(crate) mod usps;
 
 use axum::{
     Router,
+    body::{Body, Bytes},
     extract::{Query, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::StreamExt;
 use serde_json::Value;
 
 use crate::{
-    api::{ForwardCollection, ForwardFeature, ReverseCollection},
+    api::{ForwardCollection, ForwardFeature, PartMatch, QueryMatch, ReverseCollection},
     http::{problem::Problem, request_id::Logged},
     record::Layer,
     runtime::{self, AppState},
 };
+
+pub(crate) fn utc_date_time(seconds: u64) -> String {
+    let (year, month, day) =
+        civil_date_from_unix_days(i64::try_from(seconds / 86_400).unwrap_or(i64::MAX));
+    let of_day = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        of_day / 3600,
+        of_day / 60 % 60,
+        of_day % 60
+    )
+}
 
 fn civil_date_from_unix_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
@@ -175,9 +189,22 @@ pub(crate) fn decode_id(vendor_id: &str) -> Option<OgRef> {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Args(Vec<(&'static str, String)>);
 
+impl From<Vec<(&'static str, String)>> for Args {
+    fn from(pairs: Vec<(&'static str, String)>) -> Self {
+        Self(pairs)
+    }
+}
+
 impl Args {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn nearest_house(lon: impl Into<String>, lat: impl Into<String>) -> Self {
+        Self::new()
+            .set("lon", lon)
+            .set("lat", lat)
+            .set("radius", radius(NEAREST_HOUSE_RADIUS_M))
     }
 
     pub(crate) fn set(mut self, name: &'static str, value: impl Into<String>) -> Self {
@@ -348,19 +375,19 @@ pub(crate) fn without_kind(name: &str) -> String {
     best.unwrap_or_else(|| name.to_string())
 }
 
+pub(crate) fn match_parts(found: QueryMatch) -> [Option<PartMatch>; 7] {
+    [
+        found.housenumber,
+        found.street,
+        found.unit,
+        found.locality,
+        found.region,
+        found.postcode,
+        found.country,
+    ]
+}
+
 pub(crate) fn best_matches(features: &mut Vec<crate::api::ForwardFeature>) {
-    use crate::api::{PartMatch, QueryMatch};
-    fn parts(found: QueryMatch) -> [Option<PartMatch>; 7] {
-        [
-            found.housenumber,
-            found.street,
-            found.unit,
-            found.locality,
-            found.region,
-            found.postcode,
-            found.country,
-        ]
-    }
     fn rank(part: Option<PartMatch>) -> u8 {
         match part {
             Some(PartMatch::Matched) => 0,
@@ -372,7 +399,7 @@ pub(crate) fn best_matches(features: &mut Vec<crate::api::ForwardFeature>) {
         .first()
         .and_then(|feature| feature.properties.matched)
         .filter(|found| !found.is_empty())
-        .map(parts)
+        .map(match_parts)
     else {
         return;
     };
@@ -381,7 +408,7 @@ pub(crate) fn best_matches(features: &mut Vec<crate::api::ForwardFeature>) {
     }
     features.retain(|feature| {
         feature.properties.matched.is_some_and(|found| {
-            parts(found)
+            match_parts(found)
                 .iter()
                 .zip(&first)
                 .all(|(part, best)| best.is_none() || rank(*part) <= rank(*best))
@@ -592,8 +619,6 @@ pub(crate) mod native {
     }
 
     fn names_answer(feature: &ForwardFeature) -> bool {
-        use crate::api::PartMatch;
-        use crate::record::Layer;
         feature.properties.matched.as_ref().is_some_and(|found| {
             let own = match feature.properties.common.layer {
                 Layer::Locality | Layer::Neighbourhood | Layer::District | Layer::Place => {
@@ -605,17 +630,9 @@ pub(crate) mod native {
                 _ => found.street,
             };
             own == Some(PartMatch::Matched)
-                && [
-                    found.housenumber,
-                    found.street,
-                    found.unit,
-                    found.locality,
-                    found.region,
-                    found.postcode,
-                    found.country,
-                ]
-                .iter()
-                .all(|part| *part != Some(PartMatch::Unmatched))
+                && match_parts(*found)
+                    .iter()
+                    .all(|part| *part != Some(PartMatch::Unmatched))
         })
     }
 
@@ -793,7 +810,6 @@ pub(crate) mod native {
 pub(crate) struct VendorError {
     pub(crate) status: StatusCode,
     pub(crate) body: Value,
-    pub(crate) headers: Vec<(HeaderName, HeaderValue)>,
     pub(crate) cause: Option<Problem>,
 }
 
@@ -802,7 +818,6 @@ impl VendorError {
         Self {
             status,
             body,
-            headers: Vec::new(),
             cause: None,
         }
     }
@@ -811,30 +826,32 @@ impl VendorError {
         self.cause = Some(problem);
         self
     }
-
-    pub(crate) fn with_header(mut self, name: HeaderName, value: HeaderValue) -> Self {
-        self.headers.push((name, value));
-        self
-    }
 }
 
 impl IntoResponse for VendorError {
     fn into_response(self) -> Response {
         let mut response = (self.status, axum::Json(self.body)).into_response();
-        for (name, value) in self.headers {
-            response.headers_mut().insert(name, value);
-        }
         if let Some(problem) = self.cause {
+            if let Some(seconds) = problem.retry_after() {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(seconds));
+            }
             response.extensions_mut().insert(Logged(problem));
         }
         response
     }
 }
 
-pub(crate) fn retry_after(problem: &Problem) -> Option<(HeaderName, HeaderValue)> {
-    problem
-        .retry_after()
-        .map(|seconds| (axum::http::header::RETRY_AFTER, HeaderValue::from(seconds)))
+pub(crate) fn channel_body(chunks: tokio::sync::mpsc::Receiver<std::io::Result<Bytes>>) -> Body {
+    let stream = futures_util::stream::unfold(chunks, |mut chunks| async move {
+        chunks.recv().await.map(|chunk| (chunk, chunks))
+    });
+    Body::from_stream(stream.fuse())
+}
+
+pub(crate) fn read_record<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 pub(crate) fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -925,8 +942,13 @@ pub(crate) fn postal_lines(
 mod tests {
     use std::sync::LazyLock;
 
+    use axum::body::Body;
+
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::{
+        http::test_reply::{get, get_json, send},
+        test_support::TempDir,
+    };
 
     static STATED_NAMES: LazyLock<TempDir> = LazyLock::new(|| {
         let dir = TempDir::new("compat-stated-names");
@@ -1055,35 +1077,24 @@ mod tests {
     #[tokio::test]
     async fn a_country_named_in_several_languages_takes_the_places_own() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = STATED_NAMES.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let get = |uri: &str| {
-            let router = router.clone();
-            let request = axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request");
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
         let q = "q=67%20Route%20de%20la%20T%C3%A9l%C3%A9cabine";
-        let here = get(&format!("/compat/here/v1/geocode?{q}")).await;
+        let here = get_json(&router, &format!("/compat/here/v1/geocode?{q}")).await;
         assert_eq!(
             here["items"][0]["address"]["countryName"], "Suisse",
             "{here}"
         );
-        let mapbox = get(&format!("/compat/mapbox/search/geocode/v6/forward?{q}")).await;
+        let mapbox = get_json(
+            &router,
+            &format!("/compat/mapbox/search/geocode/v6/forward?{q}"),
+        )
+        .await;
         assert_eq!(
             mapbox["features"][0]["properties"]["context"]["country"]["name"], "Suisse",
             "{mapbox}"
         );
-        let german = get(&format!("/compat/here/v1/geocode?{q}&lang=de")).await;
+        let german = get_json(&router, &format!("/compat/here/v1/geocode?{q}&lang=de")).await;
         assert_eq!(
             german["items"][0]["address"]["countryName"], "Schweiz",
             "{german}"
@@ -1093,23 +1104,9 @@ mod tests {
     #[tokio::test]
     async fn a_local_name_is_in_the_language_its_place_speaks() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = STATED_NAMES.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let get = |uri: String| {
-            let router = router.clone();
-            let request = axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request");
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
+        let get = |uri: String| get_json(&router, uri);
         let q = "addressQuery=1%20Marienplatz";
         let languages = |answer: &Value| {
             let result = &answer["results"][0];
@@ -1160,26 +1157,16 @@ mod tests {
 
     fn write_defaults_pack(dir: &std::path::Path) {
         use crate::{
+            http::test_records::{address, place},
             pack::{RecordContext, Writer},
             record::{
                 AddressComponents, AddressRecord, LocationPrecision, ObjectType, PlaceLayer,
-                PlaceRecord, Record, SourceProvenance, point_geometry,
+                Record, SourceProvenance, point_geometry,
             },
         };
         let mut writer = Writer::create(dir).expect("writer");
         let mut area = |layer, name: &str, id: i64| {
-            let record = Record::Place(
-                layer,
-                PlaceRecord {
-                    alt_names: Vec::new(),
-                    name: name.to_string(),
-                    place_type: "admin_level:4".to_string(),
-                    geometry: point_geometry(-122.08, 37.42),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
-                },
-            );
+            let record = Record::Place(layer, place(id, name, "admin_level:4", [-122.08, 37.42]));
             writer.write(&record, None).expect("area")
         };
         let country = area(PlaceLayer::Country, "United States", 1);
@@ -1235,9 +1222,7 @@ mod tests {
                 (PlaceLayer::District, county),
                 (PlaceLayer::Locality, town),
             ]),
-            flags: 0,
-            zone: None,
-            enclosing: Vec::new(),
+            ..Default::default()
         });
         let house = AddressRecord {
             building: Some(crate::record::Building {
@@ -1247,16 +1232,8 @@ mod tests {
             disputed: false,
             street_postcodes: Vec::new(),
             address: AddressComponents {
-                block_number_len: None,
-                areas: Vec::new(),
-                number: "1600".to_string(),
-                street: Some("Amphitheatre Parkway".to_string()),
-                place: None,
-                unit: None,
-                locality: None,
-                region: None,
                 postcode: Some("94043".to_string()),
-                country: None,
+                ..address("1600", "Amphitheatre Parkway")
             },
             geometry: point_geometry(-122.084, 37.422),
             location_precision: LocationPrecision::Point,
@@ -1299,9 +1276,7 @@ mod tests {
                 PlaceLayer::District,
                 paris,
             )]),
-            flags: 0,
-            zone: None,
-            enclosing: Vec::new(),
+            ..Default::default()
         });
         writer.write(&rivoli.into(), in_paris).expect("paris house");
         writer.write(&front.into(), context).expect("front door");
@@ -1311,10 +1286,9 @@ mod tests {
 
     fn write_nested_areas(writer: &mut crate::pack::Writer) {
         use crate::{
+            http::test_records::place,
             pack::RecordContext,
-            record::{
-                ObjectType, PlaceLayer, PlaceRecord, Record, SourceProvenance, point_geometry,
-            },
+            record::{PlaceLayer, PlaceRecord, Record},
         };
         let mut area = |layer,
                         name: &str,
@@ -1326,21 +1300,14 @@ mod tests {
                 layer,
                 PlaceRecord {
                     alt_names: alt.iter().map(ToString::to_string).collect(),
-                    name: name.to_string(),
-                    place_type: "admin_level:8".to_string(),
-                    geometry: point_geometry(at[0], at[1]),
-                    source: SourceProvenance::osm(ObjectType::Relation, id),
-                    prominence: Default::default(),
-                    wikidata: None,
+                    ..place(id, name, "admin_level:8", at)
                 },
             );
             let context = (!within.is_empty()).then(|| RecordContext {
                 admin_context: crate::context::AdminContextTuple::from_tiers(
                     within.iter().copied(),
                 ),
-                flags: 0,
-                zone: None,
-                enclosing: Vec::new(),
+                ..Default::default()
             });
             writer.write(&record, context).expect("area")
         };
@@ -1374,26 +1341,13 @@ mod tests {
     #[tokio::test]
     async fn a_default_language_picks_among_alike_names_and_a_plate_code_is_the_county_code() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = DEFAULTS.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let get = |uri: &str| {
-            let router = router.clone();
-            let request = axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request");
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
-        let google =
-            get("/compat/google/v4/geocode/address?addressQuery=1600%20Amphitheatre%20Parkway")
-                .await;
+        let google = get_json(
+            &router,
+            "/compat/google/v4/geocode/address?addressQuery=1600%20Amphitheatre%20Parkway",
+        )
+        .await;
         let route = google["results"][0]["addressComponents"]
             .as_array()
             .expect("components")
@@ -1402,9 +1356,13 @@ mod tests {
             .cloned()
             .expect("a route");
         assert_eq!(route["languageCode"], "en", "{google}");
-        let here = get("/compat/here/v1/geocode?q=1600%20Amphitheatre%20Parkway").await;
+        let here = get_json(
+            &router,
+            "/compat/here/v1/geocode?q=1600%20Amphitheatre%20Parkway",
+        )
+        .await;
         assert_eq!(here["items"][0]["address"]["countyCode"], "SIM", "{here}");
-        let paris = get("/compat/here/v1/geocode?q=5%20Rue%20Daunou").await;
+        let paris = get_json(&router, "/compat/here/v1/geocode?q=5%20Rue%20Daunou").await;
         assert_eq!(paris["items"][0]["address"]["county"], "Paris", "{paris}");
         assert_eq!(
             paris["items"][0]["address"].get("countyCode"),
@@ -1416,25 +1374,10 @@ mod tests {
     #[tokio::test]
     async fn a_building_is_the_premise_and_a_door_is_a_door() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = DEFAULTS.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let call = |request: axum::http::Request<Body>| {
-            let router = router.clone();
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
-        let get = |uri: &str| {
-            axum::http::Request::get(uri)
-                .body(Body::empty())
-                .expect("request")
-        };
+        let router = &router;
+        let call = |request| async move { send(router, request).await.json() };
         let google = call(get(
             "/compat/google/v4/geocode/address?addressQuery=1600%20Amphitheatre%20Parkway",
         ))
@@ -1482,21 +1425,12 @@ mod tests {
     #[tokio::test]
     async fn the_narrowest_of_nested_areas_answers_and_unrelated_ones_stay() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = DEFAULTS.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
         let titles = |q: &str| {
-            let router = router.clone();
-            let request = axum::http::Request::get(format!("/compat/here/v1/geocode?q={q}"))
-                .body(Body::empty())
-                .expect("request");
+            let answer = get_json(&router, format!("/compat/here/v1/geocode?q={q}"));
             async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                let body = serde_json::from_slice::<Value>(&bytes).expect("json");
+                let body = answer.await;
                 let mut titles = body["items"]
                     .as_array()
                     .expect("items")
@@ -1514,27 +1448,11 @@ mod tests {
     #[tokio::test]
     async fn every_vendor_names_a_stated_town_in_the_language_asked() {
         use crate::runtime::router_tests::state_for;
-        use axum::body::Body;
-        use tower::ServiceExt;
         let pack = STATED_NAMES.join("pack");
         let router = runtime::build_router(state_for(&pack, true), None, None);
-        let call = |request: axum::http::Request<Body>| {
-            let router = router.clone();
-            async move {
-                let reply = router.oneshot(request).await.expect("reply");
-                let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
-                    .await
-                    .expect("body");
-                serde_json::from_slice::<Value>(&bytes).expect("json")
-            }
-        };
-        let get = |uri: String| {
-            call(
-                axum::http::Request::get(uri)
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-        };
+        let router = &router;
+        let call = |request| async move { send(router, request).await.json() };
+        let get = |uri: String| get_json(router, uri);
         for (lang, town, country) in [
             ("fr", "Vienne", "Autriche"),
             ("ru", "Вена", "Австрия"),

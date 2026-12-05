@@ -29,7 +29,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
-    batch::{audit_columns, delimiter_of, text},
+    batch::{
+        BYTE_ORDER_MARK, SNIFF_BYTES, audit_columns, cell, column_values, compose_query,
+        delimiter_of, text,
+    },
     http::{
         batch::{self, Item, Lookup, Prepared, RawItem},
         bounds::UPLOAD_STALL_SECONDS,
@@ -52,11 +55,7 @@ const REPEAT_CACHE_ENTRIES: usize = 100_000;
 
 const STORE_FULL_RETRY_AFTER_SECONDS: u32 = 60;
 
-const STREAM_CHUNK_BYTES: usize = 64 << 10;
-
-const SNIFF_BYTES: usize = 64 << 10;
-
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+pub(crate) const STREAM_CHUNK_BYTES: usize = 64 << 10;
 
 /// The lookup every row of a job runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -162,6 +161,13 @@ pub(crate) struct JobStatus {
     pub(crate) error: Option<String>,
 }
 
+impl JobStatus {
+    fn settle(&mut self, now: u64, retention: Duration) {
+        self.completed_at = Some(now);
+        self.expires_at = Some(now + retention.as_secs());
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Progress {
     bytes: u64,
@@ -184,6 +190,10 @@ impl Job {
 
     pub(crate) fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    fn expired(&self, now: u64) -> bool {
+        self.snapshot().expires_at.is_some_and(|at| at <= now)
     }
 
     pub(crate) async fn ended(&self) {
@@ -241,11 +251,10 @@ impl JobStore {
             if status.status == Status::Running {
                 status.status = Status::Failed;
                 status.error = Some("the server restarted while the job ran".to_string());
-                status.completed_at = Some(now);
-                status.expires_at = Some(now + retention.as_secs());
+                status.settle(now, retention);
             }
             let job = store.job(status);
-            if job.snapshot().expires_at.is_some_and(|at| at <= now) {
+            if job.expired(now) {
                 job.remove_files();
                 continue;
             }
@@ -315,7 +324,7 @@ impl JobStore {
 
     pub(crate) fn get(&self, id: &str) -> Option<Arc<Job>> {
         let job = self.jobs.lock().expect("jobs").get(id).cloned()?;
-        if job.snapshot().expires_at.is_some_and(|at| at <= unix_now()) {
+        if job.expired(unix_now()) {
             self.remove(id);
             return None;
         }
@@ -356,7 +365,7 @@ impl JobStore {
             .lock()
             .expect("jobs")
             .iter()
-            .filter(|(_, job)| job.snapshot().expires_at.is_some_and(|at| at <= now))
+            .filter(|(_, job)| job.expired(now))
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in expired {
@@ -366,17 +375,13 @@ impl JobStore {
 
     pub(crate) fn cancel_running(&self) {
         for job in self.running() {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.cancel();
         }
     }
 
     pub(crate) async fn stopped(&self) {
         for job in self.running() {
-            let _ = job
-                .progress
-                .subscribe()
-                .wait_for(|progress| progress.done)
-                .await;
+            job.ended().await;
         }
     }
 
@@ -403,10 +408,7 @@ impl Answer for ForwardCollection {
             Some(_) => "resolved",
             None => "unresolved",
         };
-        let values = api::flat_columns(feature)
-            .into_iter()
-            .map(|(_, value)| value)
-            .collect();
+        let values = column_values(feature);
         (status, self.geocoding.query.clone(), values)
     }
 }
@@ -543,11 +545,7 @@ impl Columns {
     }
 
     fn item(&self, endpoint: Endpoint, row: &ByteRecord) -> RawItem {
-        let cell = |index: Option<usize>| -> Option<String> {
-            let value = text(row.get(index?)?);
-            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!value.is_empty()).then_some(value)
-        };
+        let cell = |index: Option<usize>| cell(row, index?);
         let mut fields = Vec::new();
         let mut push = |name: &str, value: Option<String>| {
             if let Some(value) = value {
@@ -556,12 +554,7 @@ impl Columns {
         };
         match endpoint {
             Endpoint::Geocode => {
-                let address = self
-                    .address
-                    .iter()
-                    .filter_map(|index| cell(Some(*index)))
-                    .collect::<Vec<_>>();
-                push("address", (!address.is_empty()).then(|| address.join(", ")));
+                push("address", compose_query(row, &self.address));
                 push("locality", cell(self.locality));
                 push("region", cell(self.region));
                 push("postcode", cell(self.postcode));
@@ -769,10 +762,7 @@ pub(crate) struct JobQuery {
     ),
 )]
 pub(crate) async fn create(State(state): State<AppState>, request: Request) -> Response {
-    match start(state, request).await {
-        Ok(response) => response,
-        Err(problem) => problem.into_response(),
-    }
+    start(state, request).await.into_response()
 }
 
 pub(crate) async fn start(state: AppState, request: Request) -> Result<Response, Problem> {
@@ -782,11 +772,7 @@ pub(crate) async fn start(state: AppState, request: Request) -> Result<Response,
         .ok_or_else(|| Problem::unsupported_media_type("text/csv or application/jsonl"))?;
     let output = Format::accepted(request.headers()).unwrap_or(input);
     let respond_async = prefers_async(request.headers());
-    let declared = request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let declared = batch::declared_length(request.headers());
     let max_upload = state.limits().max_job_upload_bytes();
     if declared.is_some_and(|length| length > max_upload) {
         return Err(Problem::body_too_large(
@@ -794,10 +780,7 @@ pub(crate) async fn start(state: AppState, request: Request) -> Result<Response,
         ));
     }
     let plan = Plan::read(request.uri().query(), input)?;
-    let request_id = request
-        .extensions()
-        .get::<RequestId>()
-        .map(|id| id.0.clone());
+    let request_id = RequestId::of(&request);
     let id = uuid::Uuid::new_v4();
     let (job, uploaded_rx) = launch(
         &state,
@@ -1231,8 +1214,7 @@ impl Run {
         };
         status.status = state;
         status.error = error;
-        status.completed_at = Some(now);
-        status.expires_at = Some(now + self.state.limits().job_retention().as_secs());
+        status.settle(now, self.state.limits().job_retention());
         if self.job.deleted.load(Ordering::Relaxed) {
             self.job.remove_files();
         } else {
@@ -1329,17 +1311,11 @@ fn write_results<A: Answer>(
     let width = headers.as_ref().map_or(0, ByteRecord::len);
     let mut csv = match output {
         Format::Csv => {
-            let mut writer = WriterBuilder::new().flexible(true).from_writer(Vec::new());
             let mut header = headers.unwrap_or_else(|| ByteRecord::from(vec!["row", "id"]));
             for column in audit_columns() {
                 header.push_field(column.as_bytes());
             }
-            writer.write_byte_record(&header)?;
-            sink.write(
-                &writer
-                    .into_inner()
-                    .map_err(csv::IntoInnerError::into_error)?,
-            )?;
+            sink.write(&csv_line(&header)?)?;
             Some(BTreeMap::<usize, Vec<u8>>::new())
         }
         Format::Jsonl => None,
@@ -1406,19 +1382,9 @@ fn count<A>(
     };
     status.summary.failed += 1;
     drop(status);
-    if error.status() == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
-        state.error_log().internal_error(
-            request_id.unwrap_or("-"),
-            "/jobs",
-            Some(index),
-            started,
-            error.cause().map(|cause| format!("{cause:#}")).as_deref(),
-        );
-    }
-    item.error = Some(match request_id {
-        Some(id) => error.with_request_id(id),
-        None => error,
-    });
+    item.error = Some(batch::failed_item(
+        state, "/jobs", index, request_id, started, error,
+    ));
 }
 
 #[derive(Serialize)]
@@ -1456,10 +1422,7 @@ fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<V
                     None => code.to_string(),
                 }
             });
-            let values = api::flat_columns(None)
-                .into_iter()
-                .map(|(_, value)| value)
-                .collect();
+            let values = column_values(None);
             ("error", String::new(), values, reason)
         }
     };
@@ -1469,8 +1432,12 @@ fn csv_row<A: Answer>(row: &RowIn, width: usize, item: &Item<A>) -> io::Result<V
         record.push_field(value.as_bytes());
     }
     record.push_field(reason.as_bytes());
+    csv_line(&record)
+}
+
+fn csv_line(record: &ByteRecord) -> io::Result<Vec<u8>> {
     let mut writer = WriterBuilder::new().flexible(true).from_writer(Vec::new());
-    writer.write_byte_record(&record)?;
+    writer.write_byte_record(record)?;
     writer.into_inner().map_err(csv::IntoInnerError::into_error)
 }
 
@@ -1540,7 +1507,7 @@ fn tail(job: Arc<Job>) -> Body {
     Body::from_stream(stream.fuse())
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

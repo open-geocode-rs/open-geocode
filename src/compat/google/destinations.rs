@@ -257,14 +257,8 @@ async fn by_location(
     let around = |layer: &'static str| {
         native::reverse(
             state,
-            Args::new()
-                .set("lon", lon.to_string())
-                .set("lat", lat.to_string())
+            Args::nearest_house(lon.to_string(), lat.to_string())
                 .set("layer", layer)
-                .set(
-                    "radius",
-                    crate::compat::radius(crate::compat::NEAREST_HOUSE_RADIUS_M),
-                )
                 .maybe("lang", language.code()),
         )
     };

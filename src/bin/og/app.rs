@@ -22,7 +22,7 @@ use crate::{
     engine::{self, Answer, Engine},
     format,
     home::{self, BuildRecord, Estimate, Home, PackInfo},
-    job::{self, BuildInput, BuildJob, BuildRequest, Built},
+    job::{self, BuildInput, BuildJob, BuildOptions, BuildRequest, Built},
     net,
     regions::{self, Region},
     ui,
@@ -287,11 +287,7 @@ impl App {
     pub(crate) fn build_inputs(&self) -> Vec<BuildInput> {
         self.build_regions()
             .into_iter()
-            .map(|region| BuildInput {
-                extract: self.home.extract_path(region),
-                download: self.force_download || self.home.extract(region).is_none(),
-                region,
-            })
+            .map(|region| BuildInput::of(&self.home, region, self.force_download))
             .collect()
     }
 
@@ -638,7 +634,7 @@ impl App {
         let Some(job) = &self.job else {
             return;
         };
-        let inner = ui::content_width(self.width);
+        let inner = usize::from(ui::content_width(self.width));
         let mut lines = Vec::new();
         {
             let warnings = job.progress.warnings.lock().expect("warnings lock");
@@ -775,10 +771,10 @@ impl App {
         let on_build = self.home_cursor == self.packs.len();
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => {
-                self.home_cursor = (self.home_cursor + rows - 1) % rows;
+                self.home_cursor = wrap_back(self.home_cursor, rows);
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.home_cursor = (self.home_cursor + 1) % rows;
+                self.home_cursor = wrap_forward(self.home_cursor, rows);
             }
             KeyCode::Char('b') => self.screen = Screen::Region,
             KeyCode::Enter if on_build => self.screen = Screen::Region,
@@ -859,11 +855,11 @@ impl App {
         let count = rows.len().max(1);
         match key.code {
             KeyCode::Up => {
-                self.region_cursor = (self.region_cursor + count - 1) % count;
+                self.region_cursor = wrap_back(self.region_cursor, count);
                 self.region_follow();
             }
             KeyCode::Down => {
-                self.region_cursor = (self.region_cursor + 1) % count;
+                self.region_cursor = wrap_forward(self.region_cursor, count);
                 self.region_follow();
             }
             KeyCode::PageUp => {
@@ -984,15 +980,12 @@ impl App {
             BuildRequest {
                 inputs,
                 pack,
-                memory_budget_bytes: None,
-                scratch_budget_bytes: None,
-                force: self.force,
-                leftover: Leftover::Resume,
-                openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
-                overture: false,
-                overture_verified: None,
-                tiger: false,
-                japan_chiban: false,
+                options: BuildOptions {
+                    force: self.force,
+                    leftover: Leftover::Resume,
+                    openaddresses: self.openaddresses && self.openaddresses_data().is_some(),
+                    ..BuildOptions::default()
+                },
             },
             Arc::clone(&self.home),
         ));
@@ -1019,10 +1012,10 @@ impl App {
     fn done_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Left => {
-                self.done_cursor = (self.done_cursor + DONE_ITEMS.len() - 1) % DONE_ITEMS.len();
+                self.done_cursor = wrap_back(self.done_cursor, DONE_ITEMS.len());
             }
             KeyCode::Right | KeyCode::Tab => {
-                self.done_cursor = (self.done_cursor + 1) % DONE_ITEMS.len();
+                self.done_cursor = wrap_forward(self.done_cursor, DONE_ITEMS.len());
             }
             KeyCode::Enter => match self.done_cursor {
                 0 => {
@@ -1056,10 +1049,7 @@ impl App {
 
     fn open_query(&mut self, mode: Mode) {
         self.query.clear();
-        self.answer = None;
-        self.reading.clear();
-        self.query_error = None;
-        self.hit_cursor = 0;
+        self.clear_answer();
         self.set_mode(mode);
         self.screen = Screen::Query;
     }
@@ -1090,11 +1080,21 @@ impl App {
             asker.ask(question);
         } else {
             asker.forget();
-            self.answer = None;
-            self.reading.clear();
-            self.query_error = None;
-            self.hit_cursor = 0;
+            self.clear_answer();
         }
+    }
+
+    fn clear_answer(&mut self) {
+        self.answer = None;
+        self.reading.clear();
+        self.query_error = None;
+        self.hit_cursor = 0;
+    }
+
+    fn open_json(&mut self) {
+        self.json_scroll = 0;
+        self.json_all = false;
+        self.screen = Screen::Json;
     }
 
     pub(crate) fn hits(&self) -> &[engine::Hit] {
@@ -1120,13 +1120,9 @@ impl App {
                 });
             }
             KeyCode::Tab => self.set_mode(self.mode.next()),
-            KeyCode::Up if hits > 0 => self.hit_cursor = (self.hit_cursor + hits - 1) % hits,
-            KeyCode::Down if hits > 0 => self.hit_cursor = (self.hit_cursor + 1) % hits,
-            KeyCode::Enter if hits > 0 => {
-                self.json_scroll = 0;
-                self.json_all = false;
-                self.screen = Screen::Json;
-            }
+            KeyCode::Up if hits > 0 => self.hit_cursor = wrap_back(self.hit_cursor, hits),
+            KeyCode::Down if hits > 0 => self.hit_cursor = wrap_forward(self.hit_cursor, hits),
+            KeyCode::Enter if hits > 0 => self.open_json(),
             KeyCode::Esc => {
                 if self.query.is_empty() {
                     self.screen = Screen::Home;
@@ -1182,17 +1178,15 @@ impl App {
                     .get(self.hit_cursor)
                     .is_some_and(|row| row.hit().is_some())
                 {
-                    self.json_scroll = 0;
-                    self.json_all = false;
-                    self.screen = Screen::Json;
+                    self.open_json();
                 } else {
                     self.flash("That row has no match to show.");
                 }
             }
             KeyCode::Char('j') if ctrl => self.edit_batch(|text| text.push('\n')),
             KeyCode::Enter => self.edit_batch(|text| text.push('\n')),
-            KeyCode::Up if rows > 0 => self.hit_cursor = (self.hit_cursor + rows - 1) % rows,
-            KeyCode::Down if rows > 0 => self.hit_cursor = (self.hit_cursor + 1) % rows,
+            KeyCode::Up if rows > 0 => self.hit_cursor = wrap_back(self.hit_cursor, rows),
+            KeyCode::Down if rows > 0 => self.hit_cursor = wrap_forward(self.hit_cursor, rows),
             KeyCode::Esc => {
                 if self.batch_text.is_empty() {
                     self.screen = Screen::Home;
@@ -1308,8 +1302,8 @@ impl App {
         };
         let columns = session.used.len().max(1);
         match key.code {
-            KeyCode::Left => session.column = (session.column + columns - 1) % columns,
-            KeyCode::Right | KeyCode::Tab => session.column = (session.column + 1) % columns,
+            KeyCode::Left => session.column = wrap_back(session.column, columns),
+            KeyCode::Right | KeyCode::Tab => session.column = wrap_forward(session.column, columns),
             KeyCode::Char(' ') | KeyCode::Up | KeyCode::Down => {
                 if let Some(on) = session.used.get_mut(session.column) {
                     *on ^= true;
@@ -1357,8 +1351,10 @@ impl App {
     fn batch_done_key(&mut self, key: KeyEvent) {
         let buttons = 2;
         match key.code {
-            KeyCode::Left => self.batch_button = (self.batch_button + buttons - 1) % buttons,
-            KeyCode::Right | KeyCode::Tab => self.batch_button = (self.batch_button + 1) % buttons,
+            KeyCode::Left => self.batch_button = wrap_back(self.batch_button, buttons),
+            KeyCode::Right | KeyCode::Tab => {
+                self.batch_button = wrap_forward(self.batch_button, buttons);
+            }
             KeyCode::Enter => {
                 if self.batch_button == 0 {
                     self.erase_flow();
@@ -1476,6 +1472,14 @@ fn locate(text: &[char], needle: &[char]) -> Option<(usize, bool)> {
                 .find(|&start| at(start))
                 .map(|start| (start, false))
         })
+}
+
+fn wrap_back(index: usize, count: usize) -> usize {
+    (index + count - 1) % count
+}
+
+fn wrap_forward(index: usize, count: usize) -> usize {
+    (index + 1) % count
 }
 
 #[cfg(test)]

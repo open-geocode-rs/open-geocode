@@ -19,7 +19,7 @@ use crate::{
         Accuracy, Attribution, Common, ForwardCollection, ForwardFeature, PartMatch, QueryMatch,
         ReverseCollection, ReverseFeature,
     },
-    compat::{Args, VendorError, encode_area_id, encode_id, native, retry_after},
+    compat::{Args, VendorError, encode_area_id, encode_id, native},
     http::problem::Problem,
     iso,
     record::Layer,
@@ -92,15 +92,9 @@ fn matches_address(feature: &ForwardFeature) -> bool {
                 matched.housenumber,
                 Some(PartMatch::Matched | PartMatch::Partial)
             )
-            && [
-                matched.unit,
-                matched.locality,
-                matched.region,
-                matched.postcode,
-                matched.country,
-            ]
-            .into_iter()
-            .all(|part| part != Some(PartMatch::Unmatched))
+            && crate::compat::match_parts(*matched)
+                .into_iter()
+                .all(|part| part != Some(PartMatch::Unmatched))
     })
 }
 
@@ -118,12 +112,12 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/search/searchbox/v1/reverse", get(searchbox::reverse))
         .route("/search/searchbox/v1/category/{id}", get(category::search))
         .route("/search/searchbox/v1/list/category", get(category::list))
-        .route("/", any(not_found))
-        .method_not_allowed_fallback(not_found)
-        .fallback(not_found)
+        .route("/", any(|| async { not_found() }))
+        .method_not_allowed_fallback(|| async { not_found() })
+        .fallback(|| async { not_found() })
 }
 
-async fn not_found() -> VendorError {
+fn not_found() -> VendorError {
     error(StatusCode::NOT_FOUND, "Not Found")
 }
 
@@ -150,15 +144,9 @@ impl Api {
         let detail = problem.detail().unwrap_or_default().to_string();
         let vendor = match problem.status() {
             400 | 413 => self.invalid(detail),
-            404 => error(StatusCode::NOT_FOUND, "Not Found"),
+            404 => not_found(),
             501 => error(StatusCode::NOT_IMPLEMENTED, detail),
-            503 => {
-                let vendor = error(StatusCode::SERVICE_UNAVAILABLE, detail);
-                match retry_after(&problem) {
-                    Some((name, value)) => vendor.with_header(name, value),
-                    None => vendor,
-                }
-            }
+            503 => error(StatusCode::SERVICE_UNAVAILABLE, detail),
             _ => error(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error"),
         };
         vendor.caused_by(problem)
@@ -185,6 +173,20 @@ impl Params {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.trim())
             .filter(|value| !value.is_empty())
+    }
+
+    fn limit(&self, api: Api, max: usize) -> Result<Option<usize>, VendorError> {
+        self.get("limit")
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|limit| (1..=max).contains(limit))
+                    .ok_or_else(|| {
+                        api.invalid(format!("limit must be a number between 1 and {max}"))
+                    })
+            })
+            .transpose()
     }
 
     fn focus(&self, api: Api) -> Result<Option<String>, VendorError> {
@@ -379,14 +381,19 @@ fn accuracy(api: Api, common: &Common) -> Option<&'static str> {
     }
 }
 
+fn reverse_args(lon: String, lat: String, layer: Option<&str>, limit: Option<usize>) -> Args {
+    Args::nearest_house(lon, lat).maybe("layer", layer).maybe(
+        "limit",
+        limit
+            .filter(|_| layer.is_some())
+            .map(|limit| limit.to_string()),
+    )
+}
+
 fn point_country(collection: &ReverseCollection) -> Option<&str> {
     collection.features.iter().find_map(|feature| {
         let common = &feature.properties.common;
-        common
-            .context
-            .country
-            .as_ref()
-            .and_then(|country| country.code.as_deref())
+        crate::compat::country_code(&common.context)
             .or_else(|| common.id.strip_prefix("derived:country:"))
     })
 }

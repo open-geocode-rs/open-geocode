@@ -46,7 +46,7 @@ use ratatui::{
 
 use app::App;
 use home::Home;
-use job::{BuildInput, BuildJob, BuildRequest};
+use job::{BuildInput, BuildJob, BuildOptions, BuildRequest};
 use regions::Region;
 
 #[global_allocator]
@@ -172,7 +172,8 @@ fn main() -> Result<()> {
                 home,
                 &regions,
                 name.as_deref(),
-                Flags {
+                download,
+                BuildOptions {
                     memory_budget_bytes,
                     scratch_budget_bytes: scratch_budget_mb.map(|mb| mb << 20),
                     force,
@@ -181,7 +182,6 @@ fn main() -> Result<()> {
                         (_, true) => Leftover::Clear,
                         _ => Leftover::Refuse,
                     },
-                    download,
                     openaddresses,
                     overture,
                     overture_verified,
@@ -225,32 +225,13 @@ fn serve_options(pack: PathBuf, bind: SocketAddr) -> ServeOptions {
     }
 }
 
-struct Flags {
-    memory_budget_bytes: Option<usize>,
-    scratch_budget_bytes: Option<u64>,
-    force: bool,
-    leftover: Leftover,
+fn build(
+    home: Home,
+    ids: &[String],
+    name: Option<&str>,
     download: bool,
-    openaddresses: bool,
-    overture: bool,
-    overture_verified: Option<PathBuf>,
-    tiger: bool,
-    japan_chiban: bool,
-}
-
-fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result<()> {
-    let Flags {
-        memory_budget_bytes,
-        scratch_budget_bytes,
-        force,
-        leftover,
-        download,
-        openaddresses,
-        overture,
-        overture_verified,
-        tiger,
-        japan_chiban,
-    } = flags;
+    options: BuildOptions,
+) -> Result<()> {
     let tree = regions::tree();
     let mut picked: Vec<&'static Region> = Vec::new();
     for id in ids {
@@ -274,14 +255,7 @@ fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result
     }
     let inputs: Vec<BuildInput> = picked
         .iter()
-        .map(|region| {
-            let extract = home.extract_path(region);
-            BuildInput {
-                region,
-                download: download || !extract.is_file(),
-                extract,
-            }
-        })
+        .map(|region| BuildInput::of(&home, region, download))
         .collect();
     let pack = match (picked.as_slice(), name) {
         ([region], None) => home.pack_dir(region),
@@ -297,15 +271,7 @@ fn build(home: Home, ids: &[String], name: Option<&str>, flags: Flags) -> Result
     let request = BuildRequest {
         inputs,
         pack,
-        memory_budget_bytes,
-        scratch_budget_bytes,
-        force,
-        leftover,
-        openaddresses,
-        overture,
-        overture_verified,
-        tiger,
-        japan_chiban,
+        options,
     };
     let pack = request.pack.clone();
     let mut job = BuildJob::start(request, Arc::new(home));
@@ -652,15 +618,7 @@ mod tests {
                 download: false,
             }],
             pack: pack.clone(),
-            memory_budget_bytes: None,
-            scratch_budget_bytes: None,
-            force: false,
-            leftover: open_geocode::builder::Leftover::Refuse,
-            openaddresses: false,
-            overture: false,
-            overture_verified: None,
-            tiger: false,
-            japan_chiban: false,
+            options: crate::job::BuildOptions::default(),
         };
         let progress = crate::job::Progress::of(&request);
         let build_held_at_first_stage = progress.steps.lock().unwrap();

@@ -177,10 +177,7 @@ where
     A: Serialize + Send + 'static,
     K: Ord + 'static,
 {
-    match answer(state, lookup, request).await {
-        Ok(response) => response,
-        Err(problem) => problem.into_response(),
-    }
+    answer(state, lookup, request).await.into_response()
 }
 
 async fn answer<P, Q, A, K>(
@@ -195,10 +192,7 @@ where
     K: Ord + 'static,
 {
     let started = Instant::now();
-    let request_id = request
-        .extensions()
-        .get::<RequestId>()
-        .map(|id| id.0.clone());
+    let request_id = RequestId::of(&request);
     let shared = shared_parameters(request.uri().query())?;
     let items = read_items(request, state.limits()).await?;
     let Ok(permit) = Arc::clone(state.batch_slots()).try_acquire_owned() else {
@@ -276,28 +270,39 @@ fn finish<A>(
         .into_iter()
         .enumerate()
         .map(|(index, mut item)| {
-            let Some(mut error) = item.error.take() else {
+            let Some(error) = item.error.take() else {
                 summary.succeeded += 1;
                 return item;
             };
             summary.failed += 1;
-            if error.status() == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
-                state.error_log().internal_error(
-                    request_id.unwrap_or("-"),
-                    route,
-                    Some(index),
-                    started,
-                    error.cause().map(|cause| format!("{cause:#}")).as_deref(),
-                );
-            }
-            if let Some(id) = request_id {
-                error = error.with_request_id(id);
-            }
-            item.error = Some(error);
+            item.error = Some(failed_item(state, route, index, request_id, started, error));
             item
         })
         .collect();
     Batch { results, summary }
+}
+
+pub(crate) fn failed_item(
+    state: &AppState,
+    route: &str,
+    index: usize,
+    request_id: Option<&str>,
+    started: Instant,
+    error: Problem,
+) -> Problem {
+    if error.status() == StatusCode::INTERNAL_SERVER_ERROR.as_u16() {
+        state.error_log().internal_error(
+            request_id.unwrap_or("-"),
+            route,
+            Some(index),
+            started,
+            error.cause().map(|cause| format!("{cause:#}")).as_deref(),
+        );
+    }
+    match request_id {
+        Some(id) => error.with_request_id(id),
+        None => error,
+    }
 }
 
 pub(crate) fn prepare<P, Q, A, K>(
@@ -422,11 +427,7 @@ async fn read_items(request: Request, limits: &Limits) -> Result<Vec<RawItem>, P
     if !is_json(request.headers()) {
         return Err(Problem::unsupported_media_type(MEDIA_TYPE));
     }
-    let declared = request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
+    let declared = declared_length(request.headers());
     if declared.is_some_and(|length| length > max_bytes as u64) {
         return Err(Problem::body_too_large(max_bytes));
     }
@@ -457,6 +458,13 @@ async fn read_items(request: Request, limits: &Limits) -> Result<Vec<RawItem>, P
 
 fn is_json(headers: &HeaderMap) -> bool {
     media_type(headers).is_some_and(|media_type| media_type.eq_ignore_ascii_case(MEDIA_TYPE))
+}
+
+pub(crate) fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
 }
 
 pub(crate) fn media_type(headers: &HeaderMap) -> Option<&str> {

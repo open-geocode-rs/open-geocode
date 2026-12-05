@@ -146,12 +146,7 @@ pub(super) fn from_problem(problem: Problem) -> VendorError {
         (Code::Internal, _) | (_, None) => "Internal error encountered.".to_string(),
         (_, Some(detail)) => detail.to_string(),
     };
-    let retry = compat::retry_after(&problem);
-    let mut error = error(code, message);
-    if let Some((name, value)) = retry {
-        error = error.with_header(name, value);
-    }
-    error.caused_by(problem)
+    error(code, message).caused_by(problem)
 }
 
 pub(super) async fn run(handler: impl Future<Output = Result<Response, VendorError>>) -> Response {
@@ -218,15 +213,16 @@ pub(super) fn respond<T: Serialize>(answer: &T, mask: Option<&FieldMask>) -> Res
 }
 
 pub(super) fn body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, VendorError> {
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return serde_json::from_slice(b"{}")
-            .map_err(|error| invalid(format!("Invalid JSON payload received. {error}")));
-    }
+    let bytes = if bytes.iter().all(u8::is_ascii_whitespace) {
+        b"{}"
+    } else {
+        bytes
+    };
     serde_json::from_slice(bytes)
         .map_err(|error| invalid(format!("Invalid JSON payload received. {error}")))
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct LatLng {
     #[serde(deserialize_with = "proto_double")]
@@ -253,7 +249,7 @@ impl LatLng {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Viewport {
     pub(super) low: LatLng,

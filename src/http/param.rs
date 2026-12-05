@@ -14,6 +14,13 @@ impl Param {
             Self::Empty | Self::Value(_) => true,
         }
     }
+
+    pub(crate) fn value(&self) -> Option<&str> {
+        match self {
+            Self::Missing | Self::Empty => None,
+            Self::Value(value) => Some(value),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Param {
