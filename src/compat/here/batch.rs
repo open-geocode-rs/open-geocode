@@ -454,7 +454,7 @@ fn view(state: &AppState, meta: Meta) -> Option<View> {
         return None;
     }
     let last = runs.last();
-    let status = here_status(&meta, last.map(|run| run.status));
+    let status = here_status(&meta, last.map(|run| run.lifecycle.status()));
     let mut records = Records {
         valid: meta.items + meta.rejected,
         invalid: meta.invalid,
@@ -469,9 +469,7 @@ fn view(state: &AppState, meta: Meta) -> Option<View> {
         records.failed += run.summary.failed;
     }
     records.pending = records.valid.saturating_sub(records.processed);
-    let mut ended = last
-        .filter(|run| run.status != Status::Running)
-        .and_then(|run| run.completed_at);
+    let mut ended = last.and_then(|run| run.lifecycle.stopped_at());
     if let Some(frozen) = meta.frozen {
         records = frozen.records;
         ended = frozen.ended;

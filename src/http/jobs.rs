@@ -139,32 +139,167 @@ pub(crate) struct Summary {
 
 /// A job as `GET /jobs/{id}` shows it, and as it is kept on disk.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = JobStatus)]
+pub(crate) struct JobStatusJson {
+    id: String,
+    endpoint: Endpoint,
+    status: Status,
+    input_format: Format,
+    output_format: Format,
+    /// Rows answered so far.
+    summary: Summary,
+    /// Unix seconds.
+    created_at: u64,
+    /// Unix seconds, once the job stops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    completed_at: Option<u64>,
+    /// When the results are deleted. Set once the job stops.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<u64>,
+    results_url: String,
+    /// Why a failed job stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(into = "JobStatusJson", try_from = "JobStatusJson")]
 pub(crate) struct JobStatus {
     pub(crate) id: String,
     pub(crate) endpoint: Endpoint,
-    pub(crate) status: Status,
     pub(crate) input_format: Format,
     pub(crate) output_format: Format,
-    /// Rows answered so far.
     pub(crate) summary: Summary,
-    /// Unix seconds.
     pub(crate) created_at: u64,
-    /// Unix seconds, once the job stops.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) completed_at: Option<u64>,
-    /// When the results are deleted. Set once the job stops.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) expires_at: Option<u64>,
     pub(crate) results_url: String,
-    /// Why a failed job stopped.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) error: Option<String>,
+    pub(crate) lifecycle: Lifecycle,
 }
 
-impl JobStatus {
-    fn settle(&mut self, now: u64, retention: Duration) {
-        self.completed_at = Some(now);
-        self.expires_at = Some(now + retention.as_secs());
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Lifecycle {
+    Running,
+    Stopped {
+        at: u64,
+        expires_at: u64,
+        outcome: Outcome,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Completed,
+    Cancelled,
+    Failed { error: String },
+}
+
+impl Lifecycle {
+    fn stopped(now: u64, retention: Duration, outcome: Outcome) -> Self {
+        Self::Stopped {
+            at: now,
+            expires_at: now + retention.as_secs(),
+            outcome,
+        }
+    }
+
+    pub(crate) fn status(&self) -> Status {
+        match self {
+            Self::Running => Status::Running,
+            Self::Stopped { outcome, .. } => match outcome {
+                Outcome::Completed => Status::Completed,
+                Outcome::Cancelled => Status::Cancelled,
+                Outcome::Failed { .. } => Status::Failed,
+            },
+        }
+    }
+
+    pub(crate) fn stopped_at(&self) -> Option<u64> {
+        match self {
+            Self::Running => None,
+            Self::Stopped { at, .. } => Some(*at),
+        }
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        match self {
+            Self::Stopped {
+                outcome: Outcome::Failed { error },
+                ..
+            } => Some(error),
+            _ => None,
+        }
+    }
+
+    fn expired(&self, now: u64) -> bool {
+        matches!(self, Self::Stopped { expires_at, .. } if *expires_at <= now)
+    }
+}
+
+impl From<JobStatus> for JobStatusJson {
+    fn from(job: JobStatus) -> Self {
+        let status = job.lifecycle.status();
+        let (completed_at, expires_at, error) = match job.lifecycle {
+            Lifecycle::Running => (None, None, None),
+            Lifecycle::Stopped {
+                at,
+                expires_at,
+                outcome,
+            } => {
+                let error = match outcome {
+                    Outcome::Failed { error } => Some(error),
+                    Outcome::Completed | Outcome::Cancelled => None,
+                };
+                (Some(at), Some(expires_at), error)
+            }
+        };
+        Self {
+            id: job.id,
+            endpoint: job.endpoint,
+            status,
+            input_format: job.input_format,
+            output_format: job.output_format,
+            summary: job.summary,
+            created_at: job.created_at,
+            completed_at,
+            expires_at,
+            results_url: job.results_url,
+            error,
+        }
+    }
+}
+
+impl TryFrom<JobStatusJson> for JobStatus {
+    type Error = &'static str;
+
+    fn try_from(json: JobStatusJson) -> Result<Self, Self::Error> {
+        let outcome = match (json.status, json.error) {
+            (Status::Running, None) => None,
+            (Status::Completed, None) => Some(Outcome::Completed),
+            (Status::Cancelled, None) => Some(Outcome::Cancelled),
+            (Status::Failed, Some(error)) => Some(Outcome::Failed { error }),
+            (Status::Failed, None) => return Err("a failed job states its error"),
+            (Status::Running | Status::Completed | Status::Cancelled, Some(_)) => {
+                return Err("only a failed job states an error");
+            }
+        };
+        let lifecycle = match (outcome, json.completed_at, json.expires_at) {
+            (None, None, None) => Lifecycle::Running,
+            (Some(outcome), Some(at), Some(expires_at)) => Lifecycle::Stopped {
+                at,
+                expires_at,
+                outcome,
+            },
+            _ => return Err("a job states its stop time and expiry once it stops, and not before"),
+        };
+        Ok(Self {
+            id: json.id,
+            endpoint: json.endpoint,
+            input_format: json.input_format,
+            output_format: json.output_format,
+            summary: json.summary,
+            created_at: json.created_at,
+            results_url: json.results_url,
+            lifecycle,
+        })
     }
 }
 
@@ -193,7 +328,11 @@ impl Job {
     }
 
     fn expired(&self, now: u64) -> bool {
-        self.snapshot().expires_at.is_some_and(|at| at <= now)
+        self.status
+            .lock()
+            .expect("job status")
+            .lifecycle
+            .expired(now)
     }
 
     pub(crate) async fn ended(&self) {
@@ -248,10 +387,14 @@ impl JobStore {
                 let _ = fs::remove_file(&path);
                 continue;
             };
-            if status.status == Status::Running {
-                status.status = Status::Failed;
-                status.error = Some("the server restarted while the job ran".to_string());
-                status.settle(now, retention);
+            if status.lifecycle == Lifecycle::Running {
+                status.lifecycle = Lifecycle::stopped(
+                    now,
+                    retention,
+                    Outcome::Failed {
+                        error: "the server restarted while the job ran".to_string(),
+                    },
+                );
             }
             let job = store.job(status);
             if job.expired(now) {
@@ -619,12 +762,6 @@ struct Answered<A> {
     item: Item<A>,
 }
 
-enum Ending {
-    Read,
-    Cancelled,
-    Failed(String),
-}
-
 enum Layout {
     Csv {
         headers: ByteRecord,
@@ -746,7 +883,7 @@ pub(crate) struct JobQuery {
          )),
         (status = 202, description = "With `Prefer: respond-async`: the upload is in \
                                       and the job runs.",
-         body = JobStatus,
+         body = JobStatusJson,
          headers(("Location" = String, description = "The job."))),
         (status = 400, description = "The CSV has no header row or no column to look \
                                       up, or a parameter is malformed.",
@@ -863,15 +1000,12 @@ async fn launch(
     let job = store.job(JobStatus {
         id: id.clone(),
         endpoint,
-        status: Status::Running,
         input_format: input,
         output_format: output,
         summary: Summary::default(),
         created_at: unix_now(),
-        completed_at: None,
-        expires_at: None,
         results_url: format!("/jobs/{id}/results"),
-        error: None,
+        lifecycle: Lifecycle::Running,
     });
     let file = File::create(&job.results).map_err(|error| Problem::internal(error.into()))?;
     job.save(&job.snapshot());
@@ -1070,17 +1204,19 @@ impl Run {
             Ok(writer) => writer,
             Err(error) => {
                 drop(permit);
-                let ending = Ending::Failed(format!("could not start the writer: {error}"));
-                return self.finish(ending, Ok(()));
+                let outcome = Outcome::Failed {
+                    error: format!("could not start the writer: {error}"),
+                };
+                return self.finish(outcome, Ok(()));
             }
         };
-        let ending = self.read(lookup, upload, layout, &answers_tx);
+        let outcome = self.read(lookup, upload, layout, &answers_tx);
         drop(answers_tx);
         let written = writer
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
         drop(permit);
-        self.finish(ending, written);
+        self.finish(outcome, written);
     }
 
     fn read<P, Q, A, K>(
@@ -1089,7 +1225,7 @@ impl Run {
         upload: Upload,
         layout: Layout,
         answers: &mpsc::Sender<Answered<A>>,
-    ) -> Ending
+    ) -> Outcome
     where
         P: DeserializeOwned + 'static,
         Q: Send + 'static,
@@ -1107,25 +1243,27 @@ impl Run {
         let mut index = 0;
         loop {
             if self.job.cancel.load(Ordering::Relaxed) {
-                return Ending::Cancelled;
+                return Outcome::Cancelled;
             }
             let mut window = Vec::with_capacity(WINDOW_ROWS);
-            let ending = loop {
+            let outcome = loop {
                 if window.len() == WINDOW_ROWS {
                     break None;
                 }
                 if index == max_rows {
-                    break Some(Ending::Failed(format!(
-                        "a job holds at most {max_rows} rows; the rest were not read"
-                    )));
+                    break Some(Outcome::Failed {
+                        error: format!(
+                            "a job holds at most {max_rows} rows; the rest were not read"
+                        ),
+                    });
                 }
                 match rows.next() {
                     Ok(Some((cells, item))) => {
                         window.push((index, cells, item));
                         index += 1;
                     }
-                    Ok(None) => break Some(Ending::Read),
-                    Err(error) => break Some(Ending::Failed(error)),
+                    Ok(None) => break Some(Outcome::Completed),
+                    Err(error) => break Some(Outcome::Failed { error }),
                 }
             };
 
@@ -1190,31 +1328,25 @@ impl Run {
                     let _ = tokens.send(());
                 });
             }
-            if let Some(ending) = ending {
-                return ending;
+            if let Some(outcome) = outcome {
+                return outcome;
             }
         }
     }
 
-    fn finish(self, ending: Ending, written: io::Result<()>) {
+    fn finish(self, outcome: Outcome, written: io::Result<()>) {
         let now = unix_now();
         let mut status = self.job.status.lock().expect("job status");
-        let ending = match ending {
-            Ending::Read if self.job.cancel.load(Ordering::Relaxed) => Ending::Cancelled,
-            other => other,
+        let outcome = match (outcome, written) {
+            (_, Err(error)) => Outcome::Failed {
+                error: format!("writing results failed: {error}"),
+            },
+            (Outcome::Completed, Ok(())) if self.job.cancel.load(Ordering::Relaxed) => {
+                Outcome::Cancelled
+            }
+            (outcome, Ok(())) => outcome,
         };
-        let (state, error) = match (ending, written) {
-            (_, Err(error)) => (
-                Status::Failed,
-                Some(format!("writing results failed: {error}")),
-            ),
-            (Ending::Read, Ok(())) => (Status::Completed, None),
-            (Ending::Cancelled, Ok(())) => (Status::Cancelled, None),
-            (Ending::Failed(error), Ok(())) => (Status::Failed, Some(error)),
-        };
-        status.status = state;
-        status.error = error;
-        status.settle(now, self.state.limits().job_retention());
+        status.lifecycle = Lifecycle::stopped(now, self.state.limits().job_retention(), outcome);
         if self.job.deleted.load(Ordering::Relaxed) {
             self.job.remove_files();
         } else {
@@ -1526,7 +1658,7 @@ fn no_such_job() -> Problem {
     tag = "Jobs",
     params(("id" = String, Path, description = "The job's id.")),
     responses(
-        (status = 200, description = "The job.", body = JobStatus),
+        (status = 200, description = "The job.", body = JobStatusJson),
         (status = 404, description = "No job has this id, or it expired.",
          body = openapi::Problem, content_type = PROBLEM_JSON),
     ),
@@ -1583,7 +1715,7 @@ pub(crate) async fn results(
     tag = "Jobs",
     params(("id" = String, Path, description = "The job's id.")),
     responses(
-        (status = 200, description = "The job, stopping.", body = JobStatus),
+        (status = 200, description = "The job, stopping.", body = JobStatusJson),
         (status = 404, description = "No job has this id, or it expired.",
          body = openapi::Problem, content_type = PROBLEM_JSON),
     ),
