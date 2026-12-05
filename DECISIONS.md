@@ -664,20 +664,39 @@ A test records that a stated number in the wrong postcode used to win the strict
 
 ### Name-only answers use ordered keys, partial names never place
 
-Where. `order_by_names`, `order_key` and `PlacedBy` in `src/search/names.rs`.
+Where. `order_by_names`, `Keys`, `finer_namesake_within`, `postcode_places`, `records_named` and `PlacedBy` in `src/search/names.rs`.
 
 A query with no house number is split into parts at commas (except where the comma is part of a recorded locality name).
 Each part names a record (whole, or whole bar a type word, then misspelt, then in part) or places it (by an area that holds it, or a longer area name).
 A part is where when a record it names holds a record another part names, and the first part left is sought.
+A stated postcode is where too when another part names a street whose own numbers place it in the postcode.
+A record that no other part places, and that a stated postcode or a stated country puts elsewhere, is not named at all, so a part naming only such records is never sought.
 A name written only in part says nothing of where.
-Answers are ordered by keys compared in turn and never summed, and how the sought part names a record counts before how the other parts place it.
+Answers are ordered by keys compared in turn and never summed.
+How the other parts place a record counts first, then whether a stated postcode contradicts it, then whether only another road type names it, then what the postcode says of it, then how the sought part names it.
 A record the sought part does not name comes after every one it does.
+A record held only by a coarser area of a stated name comes after one held by a finer area of that name, when the finer area lies inside the coarser one and holds a record the query found.
+A street's own numbered addresses that state the postcode, within 100 m of its line, place it in the postcode.
+When none of them do and some state another postcode, the postcode contradicts the street.
+A street with no numbers keeps whatever its point says.
+The street answers at the densest of them only when its own point lies more than three reaches from them, so a street already inside its numbers keeps its point.
+Streets of the part's name inside a stated postcode or locality are looked up there as well, with any road type, so a namesake elsewhere cannot crowd them out.
+A record a stated postcode area finds joins only when the postcode gives evidence for it.
+Looking a part up by name skips houses and interpolations, which a part never names, so a street's own numbers cannot fill the lookup and hide the street.
 A part that cannot tell whether an area holds the record (a village past an extract border, a record whose country no boundary gives) neither places it nor leaves it out.
 
 Rejected.
 
 - **Sum the keys into one score.** Each key is compared in turn and none is summed with another, so a strong placing cannot outvote a weak naming.
 - **Let a partial name say where.** Washington would make Kirkland where for holding Lake Washington Boulevard.
+- **Compare with the finest area of the name anywhere.** A neighbourhood named Lille elsewhere on the planet put every street in Lille behind the namesakes in the arrondissement of Lille, and the place node of Cambridge, which holds no street, put Station Road behind a street in Cambridge, Massachusetts.
+- **Credit a postcode to every street of the name in the town.** A second street of that name elsewhere in the town took the credit of numbers it does not carry.
+- **Let any street the postcode does not contradict make the postcode where.** A street named Tx Drive, with no evidence either way, made 76234 where in a Decatur, TX query and the town came first.
+- **Leave out every record no other part places.** Hope Street, Exeter names the street though no area of Exeter holds it, so only a contradicting postcode or country leaves a record out.
+- **Move a street to its numbers whenever its point is outside the postcode.** A postcode's own point is often far from its streets, and Kalfarveien in Bergen moved off its right point.
+- **Let a street named as written always come before another road type.** Rue Victor Hugo in Lille carries numbers stating 59160 and 59260, so for rue Victor Hugo 59000 Lille it would beat Boulevard Victor Hugo, whose numbers state 59000.
+- **Let numbers stating the postcode always win over the road type.** Rue de la Cadoule in Vendargues states 34740 and would beat Chemin de la Cadoule, which has no numbers to say anything.
+- **Read the street, town and postcode again from the text, beside the parser.** It read the house number of 1600 Pennsylvania Avenue Washington as a postcode and lost the address to the street.
 
 Evidence.
 
@@ -686,6 +705,11 @@ Cranston Street, Cranston asks for the street, which Cranston holds.
 Cranston, Providence asks for the town Providence County holds, not Cranston Street in the city, while Cranston Street, Providence asks for the street in the city over the one in the county.
 Town of Bristol names Bristol and Mooresfield names Mooresfield Road.
 Providence places East Providence by a longer name.
+rue Victor Hugo 33000 Bordeaux asks for Cours Victor Hugo, whose numbers state 33000.
+Yonge Street Toronto M5B 2H1 answers at the numbers of Yonge Street that state M5B 2H1, not at the street's point 8 km away.
+Yonge Street M5B 2H1 asks for the street, where its numbers once filled the lookup and the answer fell to 189 Yonge Street.
+La Piève VICO 20160 FR answers the postcode, not La Pieve in Italy.
+Chemin de la Cadoule Vendargues 34740 answers Chemin de la Cadoule, not Rue de la Cadoule.
 
 ### Place name lookup collects by fame, not text score
 

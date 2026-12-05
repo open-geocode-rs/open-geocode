@@ -7371,8 +7371,10 @@ impl TextSearcher {
         &self,
         by_country: HashMap<Option<CountryCode>, Vec<(RecordId, [f64; 2])>>,
     ) -> Result<Vec<PostcodeArea>> {
-        by_country
-            .into_values()
+        let mut areas = by_country.into_values().collect::<Vec<_>>();
+        areas.sort_by_key(|members| members.iter().map(|(record, _)| *record).min());
+        areas
+            .into_iter()
             .map(|members| {
                 let neighbour_m = self.nearest_other_postcode_m(&members)?;
                 Ok(PostcodeArea::new(
@@ -7961,6 +7963,7 @@ impl TextSearcher {
             focus,
             limit.max(NAMED_PLACES_WINDOW),
             &[],
+            &[],
         )?;
         let mut hits = Vec::with_capacity(found.len());
         for (mut hit, by_name) in found {
@@ -8047,8 +8050,15 @@ impl TextSearcher {
                 bbox: filters.bbox.or_else(|| nearby.map(bias_bounds)),
                 ..filters
             };
-            let mut candidates =
-                self.by_name(&key, name, &filters, options.focus, limit.max(32), &words)?;
+            let mut candidates = self.by_name(
+                &key,
+                name,
+                &filters,
+                options.focus,
+                limit.max(32),
+                &words,
+                &[],
+            )?;
             if candidates.is_empty() && nearby.is_some() {
                 candidates = self.by_name(
                     &key,
@@ -8056,6 +8066,7 @@ impl TextSearcher {
                     &qualified_filters,
                     options.focus,
                     limit.max(32),
+                    &[],
                     &[],
                 )?;
             }
@@ -8140,6 +8151,10 @@ impl TextSearcher {
         Ok(false)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn by_name(
         &self,
         key: &str,
@@ -8148,6 +8163,7 @@ impl TextSearcher {
         focus: Option<[f64; 2]>,
         window: usize,
         context: &[String],
+        except: &[Layer],
     ) -> Result<Vec<(TextSearchHit, ByName)>> {
         let words = key.split_whitespace().collect::<Vec<_>>();
         if words.is_empty() {
@@ -8167,6 +8183,9 @@ impl TextSearcher {
             .collect::<Vec<_>>();
         if let Some(layer) = filters.layer {
             clauses.push((Occur::Must, self.layer_query(layer)));
+        }
+        for layer in except {
+            clauses.push((Occur::MustNot, self.layer_query(layer.as_str())));
         }
         for word in context {
             let either = [self.fields.context_text, self.fields.content_text].map(|field| {
@@ -8196,6 +8215,11 @@ impl TextSearcher {
                 focus,
             }),
         )?;
+        let mut grouped = HashMap::with_capacity(docs.len());
+        for (_, doc) in &docs {
+            let (first, count) = self.document_records(&searcher, *doc)?;
+            grouped.insert(first, count);
+        }
         let top_docs = docs
             .into_iter()
             .map(|((_, _, text_score), doc)| (RankKey::text(text_score), doc))
@@ -8224,12 +8248,14 @@ impl TextSearcher {
                 std::cmp::Reverse(own),
                 std::cmp::Reverse(fame),
             );
+            let grouped = grouped.get(&hit.record_id).copied().unwrap_or(1);
             found.push((
                 order,
                 hit,
                 ByName {
                     exact,
                     known: known.is_some(),
+                    grouped,
                 },
             ));
         }
@@ -9899,6 +9925,7 @@ struct Variants {
 struct ByName {
     exact: bool,
     known: bool,
+    grouped: u64,
 }
 
 fn named_part(layer: &str) -> Option<Label> {

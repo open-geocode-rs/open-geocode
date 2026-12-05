@@ -17,6 +17,26 @@ pub(crate) fn haversine_m(a_lon: f64, a_lat: f64, b_lon: f64, b_lat: f64) -> f64
     2.0 * EARTH_RADIUS_M * h.sqrt().asin()
 }
 
+pub(crate) fn nearest_lon_within(lon: f64, west: f64, east: f64) -> f64 {
+    let inside = if west <= east {
+        (west..=east).contains(&lon)
+    } else {
+        lon >= west || lon <= east
+    };
+    if inside {
+        return lon;
+    }
+    let around = |edge: f64| {
+        let apart = (lon - edge).abs() % 360.0;
+        apart.min(360.0 - apart)
+    };
+    if around(east) <= around(west) {
+        east
+    } else {
+        west
+    }
+}
+
 pub(crate) fn point_lon_lat(geometry: &Geometry) -> Option<[f64; 2]> {
     let GeometryValue::Point { coordinates } = &geometry.value else {
         return None;
@@ -159,6 +179,18 @@ pub(crate) fn geohash(lat: f64, lon: f64, chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::record::point_geometry;
+
+    #[test]
+    fn the_nearest_longitude_in_a_box_across_the_antimeridian_wraps() {
+        assert_eq!(nearest_lon_within(5.0, 1.0, 3.0), 3.0);
+        assert_eq!(nearest_lon_within(2.0, 1.0, 3.0), 2.0);
+        assert_eq!(nearest_lon_within(179.0, 157.98, 77.85), 179.0);
+        assert_eq!(nearest_lon_within(-170.0, 157.98, 77.85), -170.0);
+        assert_eq!(nearest_lon_within(100.0, 157.98, 77.85), 77.85);
+        assert_eq!(nearest_lon_within(150.0, 157.98, 77.85), 157.98);
+        assert_eq!(nearest_lon_within(179.999, -179.999, -179.9), -179.999);
+        assert_eq!(nearest_lon_within(-179.999, 179.9, 179.999), 179.999);
+    }
 
     #[test]
     fn the_narrowest_box_crosses_the_antimeridian_only_when_that_is_narrower() {
