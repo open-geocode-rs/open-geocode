@@ -13,7 +13,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{self, App, Mode, RegionRow, Screen},
+    app::{self, App, BuildView, Mode, RegionRow, Screen},
     batch,
     engine::{self, Hit, Measure},
     format,
@@ -237,7 +237,7 @@ pub(crate) fn warning_line(warning: &str, inner: usize) -> Vec<Line<'static>> {
 }
 
 pub(crate) fn done_summary(app: &App) -> Vec<Line<'static>> {
-    let Some(built) = &app.built else {
+    let Some(built) = app.build.built() else {
         return Vec::new();
     };
     vec![
@@ -1141,7 +1141,7 @@ fn running_line(app: &App, step: &Step, done: u64, inner: usize) -> Line<'static
 
 fn build(frame: &mut Frame, area: Rect, app: &App) {
     let inner = area.width as usize;
-    if let Some(error) = &app.build_error {
+    if let BuildView::Failed(error) = &app.build {
         let mut lines = vec![
             Line::from(vec![plain("   "), strong("Build failed", ERR)]),
             Line::raw(""),
@@ -1159,7 +1159,7 @@ fn build(frame: &mut Frame, area: Rect, app: &App) {
         footer(frame, app, &[("esc", "back")]);
         return;
     }
-    let Some(job) = &app.job else {
+    let Some(job) = app.build.job() else {
         return;
     };
     let progress = &job.progress;
@@ -1234,7 +1234,7 @@ fn build(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn done(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(built) = &app.built else {
+    let Some(built) = app.build.built() else {
         return;
     };
     let pack = &built.pack;

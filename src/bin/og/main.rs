@@ -355,7 +355,8 @@ fn interactive(home: Home) -> Result<()> {
     for line in &app.farewell {
         println!("  {line}");
     }
-    if app.job.is_some() || !app.stopping_builds.is_empty() || !app.stopping_runs.is_empty() {
+    if app.build.job().is_some() || !app.stopping_builds.is_empty() || !app.stopping_runs.is_empty()
+    {
         println!("  Stopping, and removing what was not finished…");
     }
     result.and(left)?;
@@ -634,7 +635,7 @@ mod tests {
             }
             std::thread::yield_now();
         }
-        app.job = Some(job);
+        app.build = crate::app::BuildView::running(job);
         app.on_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         assert!(app.quit);
         drop(build_held_at_first_stage);

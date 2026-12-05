@@ -85,6 +85,41 @@ pub(crate) struct Live {
     pub done: bool,
 }
 
+pub(crate) enum BuildView {
+    Idle,
+    Running {
+        job: BuildJob,
+        printed: usize,
+        warned: usize,
+    },
+    Built(Built),
+    Failed(String),
+}
+
+impl BuildView {
+    pub(crate) fn running(job: BuildJob) -> Self {
+        Self::Running {
+            job,
+            printed: 0,
+            warned: 0,
+        }
+    }
+
+    pub(crate) fn job(&self) -> Option<&BuildJob> {
+        match self {
+            Self::Running { job, .. } => Some(job),
+            Self::Idle | Self::Built(_) | Self::Failed(_) => None,
+        }
+    }
+
+    pub(crate) fn built(&self) -> Option<&Built> {
+        match self {
+            Self::Built(built) => Some(built),
+            Self::Idle | Self::Running { .. } | Self::Failed(_) => None,
+        }
+    }
+}
+
 pub(crate) struct OnDisk {
     pub path: PathBuf,
     pub bytes: u64,
@@ -125,11 +160,7 @@ pub(crate) struct App {
     pub force: bool,
     pub openaddresses: bool,
     pub confirm_cursor: usize,
-    pub job: Option<BuildJob>,
-    pub printed: usize,
-    warned: usize,
-    pub built: Option<Built>,
-    pub build_error: Option<String>,
+    pub build: BuildView,
     pub show_logs: bool,
     pub heap: Option<u64>,
     pub free_disk: Option<u64>,
@@ -202,11 +233,7 @@ impl App {
             force: false,
             openaddresses: false,
             confirm_cursor: 0,
-            job: None,
-            printed: 0,
-            warned: 0,
-            built: None,
-            build_error: None,
+            build: BuildView::Idle,
             show_logs: false,
             heap: None,
             free_disk: None,
@@ -615,7 +642,7 @@ impl App {
     }
 
     pub(crate) fn tick(&mut self) {
-        if self.job.is_some() && self.sampled.elapsed() >= Duration::from_secs(1) {
+        if self.build.job().is_some() && self.sampled.elapsed() >= Duration::from_secs(1) {
             self.heap = alloc::live_bytes().map(|bytes| bytes as u64);
             self.free_disk = resources::free_disk(&self.pack_dir());
             self.sampled = Instant::now();
@@ -631,41 +658,46 @@ impl App {
     }
 
     fn tick_build(&mut self) {
-        let Some(job) = &self.job else {
+        let BuildView::Running {
+            job,
+            printed,
+            warned,
+        } = &mut self.build
+        else {
             return;
         };
         let inner = usize::from(ui::content_width(self.width));
         let mut lines = Vec::new();
         {
             let warnings = job.progress.warnings.lock().expect("warnings lock");
-            for warning in &warnings[self.warned..] {
+            for warning in &warnings[*warned..] {
                 lines.extend(ui::warning_line(warning, inner));
             }
-            self.warned = warnings.len();
+            *warned = warnings.len();
         }
         {
             let steps = job.progress.steps.lock().expect("steps lock");
-            while let Some(step) = steps.get(self.printed).filter(|step| step.secs.is_some()) {
+            while let Some(step) = steps.get(*printed).filter(|step| step.secs.is_some()) {
                 lines.extend(ui::step_done(step, inner));
-                self.printed += 1;
+                *printed += 1;
             }
         }
+        let outcome = job.take();
         self.push_flow(lines);
-        let Some(outcome) = self.job.as_mut().and_then(BuildJob::take) else {
+        let Some(outcome) = outcome else {
             return;
         };
-        self.job = None;
         match outcome {
             Ok(built) => {
                 self.history = self.home.history();
                 self.packs = self.home.packs();
                 self.check_updates();
-                self.built = Some(built);
+                self.build = BuildView::Built(built);
                 self.done_cursor = 0;
                 self.screen = Screen::Done;
             }
-            Err(error) if job::cancelled(&error) => {}
-            Err(error) => self.build_error = Some(format!("{error:#}")),
+            Err(error) if job::cancelled(&error) => self.build = BuildView::Idle,
+            Err(error) => self.build = BuildView::Failed(format!("{error:#}")),
         }
     }
 
@@ -745,7 +777,7 @@ impl App {
 
     pub(crate) fn on_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            if let Some(job) = &self.job {
+            if let Some(job) = self.build.job() {
                 job.cancel();
             }
             self.farewell.push("Cancelled.".to_string());
@@ -970,13 +1002,9 @@ impl App {
         let mut lines = ui::choices(self);
         lines.extend(ui::build_header(self));
         self.push_flow(lines);
-        self.built = None;
-        self.build_error = None;
-        self.printed = 0;
-        self.warned = 0;
         self.heap = alloc::live_bytes().map(|bytes| bytes as u64);
         self.free_disk = resources::free_disk(&pack);
-        self.job = Some(BuildJob::start(
+        self.build = BuildView::running(BuildJob::start(
             BuildRequest {
                 inputs,
                 pack,
@@ -997,11 +1025,12 @@ impl App {
         match key.code {
             KeyCode::Char('l') => self.show_logs ^= true,
             KeyCode::Esc => {
-                if let Some(job) = self.job.take() {
+                if let BuildView::Running { job, .. } =
+                    std::mem::replace(&mut self.build, BuildView::Idle)
+                {
                     job.cancel();
                     self.stopping_builds.push(job);
                 }
-                self.build_error = None;
                 self.erase_flow();
                 self.open_confirm();
             }
