@@ -29,10 +29,9 @@ use tower_http::{
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
     categories, compat,
-    compat::house,
     http::{
         batch::{self, Lookup},
-        bounds, health,
+        bounds, health, house,
         jobs::{self, JobStore},
         method, openapi,
         param::Param,
