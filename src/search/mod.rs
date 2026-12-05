@@ -745,13 +745,13 @@ impl TextSearcher {
         if depth == Depth::Query && !self.places && variants.numbered == Numbered::Yes {
             let recovered = if let Some(hit) = self.address_with_numeric_street(options, &hits)? {
                 Some(hit)
-            } else if let Some(hit) = self.address_with_abbreviated_street(options, &hits)? {
-                Some(hit)
             } else {
-                self.address_with_unconfirmed_neighbourhood(options, &hits)?
+                self.address_with_abbreviated_street(options, &hits)?
             };
             if let Some(hit) = recovered {
                 hits.insert(0, hit);
+            } else if let Some(hit) = self.address_with_unconfirmed_neighbourhood(options, &hits)? {
+                promote_neighbourhood(&mut hits, hit);
             } else if options.layer.is_none() {
                 self.prefer_exact_street(options, &mut hits)?;
             }
@@ -1164,16 +1164,12 @@ impl TextSearcher {
             layer: Some(Layer::Address.as_str().to_string()),
             ..options.clone()
         };
-        let retry_hits = self.search_at(&retry, Depth::Retry)?;
-        let mut exact = retry_hits.into_iter().filter(exact);
+        let hits = self.search_at(&retry, Depth::Retry)?;
+        let mut exact = hits.into_iter().filter(exact);
         let Some(mut hit) = exact.next() else {
             return Ok(None);
         };
-        if hits.iter().any(|held| {
-            held.record_id == hit.record_id
-                && held.record.id == hit.record.id
-                && held.record.layer == hit.record.layer
-        }) || exact.any(|other| other.record.point != hit.record.point)
+        if exact.any(|other| other.record.point != hit.record.point)
             || hit
                 .record
                 .address
@@ -2765,6 +2761,18 @@ fn lead_with(
     hits.insert(0, hit);
     hits.truncate(effective_limit(limit));
     hits
+}
+
+fn promote_neighbourhood(hits: &mut Vec<TextSearchHit>, recovered: TextSearchHit) {
+    if let Some(index) = hits.iter().position(|held| {
+        held.record_id == recovered.record_id
+            && held.record.id == recovered.record.id
+            && held.record.layer == recovered.record.layer
+    }) {
+        hits[..=index].rotate_right(1);
+    } else {
+        hits.insert(0, recovered);
+    }
 }
 
 fn coarse(hit: &TextSearchHit) -> bool {
@@ -4671,20 +4679,21 @@ mod tests {
     }
 
     #[test]
-    fn neighbourhood_recovery_does_not_repeat_an_address_already_found() {
+    fn neighbourhood_recovery_promotes_the_scored_address_once() {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
         let options = TextSearchOptions::new("182 Pedro Street, Old Market, Maridale", 5);
-        let hit = searcher
+        let recovered = searcher
             .address_with_unconfirmed_neighbourhood(&options, &[])
             .expect("recover address")
             .expect("address");
-        assert_eq!(hit.record.id, "osm:node:2041");
-        assert!(
-            searcher
-                .address_with_unconfirmed_neighbourhood(&options, &[hit])
-                .expect("recover address")
-                .is_none()
-        );
+        let mut scored = recovered.clone();
+        scored.matched.unit = Some(PartMatch::Unmatched);
+        let mut other = recovered.clone();
+        other.record.id = "osm:node:2042".to_owned();
+        let mut hits = vec![other, scored];
+        promote_neighbourhood(&mut hits, recovered);
+        assert_eq!(hit_ids(&hits), ["osm:node:2041", "osm:node:2042"]);
+        assert_eq!(hits[0].matched.unit, Some(PartMatch::Unmatched));
     }
 
     #[test]
