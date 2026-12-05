@@ -532,10 +532,12 @@ mod tests {
                 .collect(),
         };
         named::pool_named(&searcher.tagger, structured, &readings, &mut pool);
-        assert!(
+        assert_eq!(
             pool.candidates
                 .iter()
-                .all(|candidate| candidate.hit.record.id == "osm:node:8110")
+                .map(|candidate| candidate.hit.record.id.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["osm:node:8110"]),
         );
     }
 }

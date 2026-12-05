@@ -676,6 +676,19 @@ mod tests {
 
     const SCOPE_WIDE_LIMIT: usize = 50;
 
+    #[test]
+    fn a_place_named_with_an_area_obeys_the_requested_country() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let mut options = TextSearchOptions::new("Lindon Belgium", SCOPE_LIMIT);
+        let completion = searcher.completion();
+        assert_eq!(
+            hit_ids(&completion.place_in_area(&options).expect("place in area")),
+            ["osm:node:9202"],
+        );
+        options.countries.push("FR".to_owned());
+        assert!(completion.place_in_area(&options).expect("area").is_empty());
+    }
+
     fn in_scope_of(pack: &pack::Reader, options: &TextSearchOptions, hit: &TextSearchHit) -> bool {
         let layer = options
             .layer
@@ -853,12 +866,25 @@ mod tests {
                                             !hit.fallback
                                                 && in_scope_of(&searcher.pack, &scope, hit)
                                         })
-                                        .count();
+                                        .map(|hit| hit.record.id.as_str())
+                                        .collect::<HashSet<_>>();
                                     assert!(
-                                        hits.len() >= inside.min(SCOPE_LIMIT),
-                                        "{entry} answered {} of the {inside} hits inside {scope:?}",
+                                        hits.len() >= inside.len().min(SCOPE_LIMIT),
+                                        "{entry} answered {} of the {} hits inside {scope:?}",
                                         hits.len(),
+                                        inside.len(),
                                     );
+                                    if inside.len() <= SCOPE_LIMIT {
+                                        let answered = hits
+                                            .iter()
+                                            .filter(|hit| !hit.fallback)
+                                            .map(|hit| hit.record.id.as_str())
+                                            .collect::<HashSet<_>>();
+                                        assert!(
+                                            inside.is_subset(&answered),
+                                            "{entry} answered {answered:?}, expected {inside:?} inside {scope:?}",
+                                        );
+                                    }
                                 }
                             }
                         }

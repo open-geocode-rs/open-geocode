@@ -536,9 +536,10 @@ impl StructuredSearch<'_> {
         let descriptors = self
             .judging
             .descriptors(plan.subject.iter().map(|word| word.text.as_str()));
-        let mut keep = |hit: &TextSearchHit| -> Result<bool> {
+        let filters = &cx.search.filters;
+        let mut keep = |filters: &Filters<'_>, hit: &TextSearchHit| -> Result<bool> {
             crate::stop::check()?;
-            if !cx.search.filters.admit(hit) || self.judging.street_contradicts(&descriptors, hit) {
+            if !filters.admit(hit) || self.judging.street_contradicts(&descriptors, hit) {
                 return Ok(false);
             }
             accept(cx.session, plan, &ranking.postcode, hit)
@@ -649,7 +650,7 @@ impl StructuredSearch<'_> {
                 let mut found = Vec::new();
                 for spot in &spots {
                     if let Some(hit) = self.structured_side(plan, &ranking, &spot.docs)?
-                        && keep(&hit)?
+                        && keep(filters, &hit)?
                         && let Some(point) = hit.record.point
                     {
                         found.push(StructuredFound {
@@ -667,15 +668,23 @@ impl StructuredSearch<'_> {
                     && !self.documents.pack.tiger_ranges.is_empty()
                     && plan.unit.is_none()
                 {
+                    let street_filters = Filters {
+                        layer: filters
+                            .named_layer()
+                            .filter(|layer| *layer != Layer::Interpolation.as_str()),
+                        ..*filters
+                    };
                     let mut estimates = Vec::new();
                     for spot in &spots {
                         if let Some(street) =
-                            self.street_answer(&searcher, spot, &street_ranking, &mut keep)?
+                            self.street_answer(&searcher, spot, &street_ranking, &mut |hit| {
+                                keep(&street_filters, hit)
+                            })?
                             && let Some(hit) = self
                                 .documents
                                 .estimator()
                                 .tiger_estimate(&street, &ranking)?
-                            && keep(&hit)?
+                            && keep(filters, &hit)?
                         {
                             estimates.push(hit);
                         }
@@ -696,7 +705,7 @@ impl StructuredSearch<'_> {
                 }
                 if found.is_empty()
                     && let Some(hit) = self.structured_neighbour(plan, &ranking, &best_docs)?
-                    && keep(&hit)?
+                    && keep(filters, &hit)?
                     && let Some(point) = hit.record.point
                 {
                     found.push(StructuredFound {
@@ -713,7 +722,9 @@ impl StructuredSearch<'_> {
                     let mut pieces = Vec::new();
                     for spot in &spots {
                         if let Some(street) =
-                            self.street_answer(&searcher, spot, &street_ranking, &mut keep)?
+                            self.street_answer(&searcher, spot, &street_ranking, &mut |hit| {
+                                keep(filters, hit)
+                            })?
                         {
                             let found = StructuredFound {
                                 point: [
@@ -778,7 +789,9 @@ impl StructuredSearch<'_> {
         for spot in &spots {
             let (support, form, _, agreement) = spot.head.order;
             let hit = if form == FORM_STREET {
-                self.street_answer(&searcher, spot, &street_ranking, &mut keep)?
+                self.street_answer(&searcher, spot, &street_ranking, &mut |hit| {
+                    keep(filters, hit)
+                })?
             } else {
                 let ranking = if spot.head.base {
                     base_ranking
@@ -796,7 +809,7 @@ impl StructuredSearch<'_> {
                 key.postcode_agreement = agreement;
                 self.documents
                     .rank_window(&searcher, ranking)
-                    .rank_documents(vec![(key, address)], 1, &mut keep)?
+                    .rank_documents(vec![(key, address)], 1, &mut |hit| keep(filters, hit))?
                     .into_iter()
                     .next()
             };
@@ -1586,6 +1599,18 @@ mod tests {
                 (vec![record.to_owned()], true),
             );
         }
+    }
+
+    #[test]
+    fn a_tiger_range_answers_when_search_is_scoped_to_interpolations() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let hits = searcher
+            .search(&TextSearchOptions {
+                layer: Some(Layer::Interpolation.as_str().to_string()),
+                ..TextSearchOptions::new("50 Queen Street West, Fairview", 1)
+            })
+            .expect("search");
+        assert_eq!(hit_ids(&hits), ["derived:tiger:820:L:50"]);
     }
 
     #[test]
