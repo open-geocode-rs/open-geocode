@@ -485,10 +485,7 @@ fn twin(pack: &Reader, held: &TextSearchHit, entry: &TextSearchHit) -> Result<Op
         return Ok(None);
     }
     let names = |hit: &TextSearchHit| -> Result<HashSet<String>> {
-        let alt_names = match records.record(hit.record_id)? {
-            crate::record::Record::Place(_, record) => record.alt_names,
-            _ => Vec::new(),
-        };
+        let alt_names = alt_names(pack, hit.record_id)?;
         Ok(std::iter::once(hit.record.name.as_str())
             .chain(pack.language_names(hit.record_id))
             .chain(alt_names.iter().map(String::as_str))
