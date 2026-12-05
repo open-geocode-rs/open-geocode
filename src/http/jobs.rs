@@ -1341,7 +1341,9 @@ impl Run {
             (_, Err(error)) => Outcome::Failed {
                 error: format!("writing results failed: {error}"),
             },
-            (Outcome::Completed, Ok(())) if self.job.cancel.load(Ordering::Relaxed) => {
+            (Outcome::Completed | Outcome::Failed { .. }, Ok(()))
+                if self.job.cancel.load(Ordering::Relaxed) =>
+            {
                 Outcome::Cancelled
             }
             (outcome, Ok(())) => outcome,
