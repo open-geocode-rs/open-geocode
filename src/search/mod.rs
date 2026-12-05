@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet, hash_map::Entry},
+    collections::{HashMap, HashSet},
     fmt, io,
     ops::{Bound, Range},
     path::Path,
@@ -15,10 +15,9 @@ use serde::Serialize;
 use structured::{Place, StructuredIndex};
 use tantivy::{
     DocAddress, DocId, DocSet, IndexReader, Score, Searcher, SegmentReader, Term,
-    collector::{ScoreSegmentTweaker, ScoreTweaker, TopDocs},
+    collector::TopDocs,
     columnar::{Column, StrColumn},
     index::SegmentId,
-    postings::SegmentPostings,
     query::{
         BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, Occur, PhrasePrefixQuery,
         PhraseQuery, Query, RangeQuery, TermQuery,
@@ -41,10 +40,7 @@ use crate::{
         types::{Label, Tagged},
     },
     rank::{Ranker, Signals},
-    record::{
-        AddressComponents, AddressRecord, Layer, ObjectType, PlaceLayer, PoiRecord, Prominence,
-        Record, place_rank,
-    },
+    record::{AddressComponents, AddressRecord, Layer, ObjectType, PlaceLayer, PoiRecord, Record},
     records::{dequantize, quantize},
     spatial_index,
     text_index::{
@@ -52,9 +48,9 @@ use crate::{
         INTERPOLATION_END_FIELD, INTERPOLATION_START_FIELD, MAX_LAT_FIELD, MAX_LON_FIELD,
         MIN_LAT_FIELD, MIN_LON_FIELD, NAME_WORDS_FIELD, PARCEL_LAYER, PLACE_RANK_FIELD,
         POSTCODE_AREA_RADIUS_M, PROMINENCE_FIELD, RANK_POSTCODE_FIELD, RECORD_COUNT_FIELD,
-        STREET_TYPE_ABBREVIATIONS, address_number_terms, base_house_number, compact_postcode,
-        direction_word, expand_address_abbreviations, expand_final_direction, flat_number_term,
-        is_numeric_token, is_street_type, open_text_index, street_search_text,
+        STREET_TYPE_ABBREVIATIONS, base_house_number, compact_postcode, direction_word,
+        expand_address_abbreviations, expand_final_direction, is_numeric_token, is_street_type,
+        open_text_index, street_search_text,
     },
     util::fold::{exact_key, replaced_characters, search_key},
     util::geo::haversine_m,
@@ -284,9 +280,6 @@ const POSTCODE_NEARNESS_BANDS_M: [f64; 8] = [
     1_000.0, 2_000.0, 5_000.0, 10_000.0, 20_000.0, 50_000.0, 100_000.0, 200_000.0,
 ];
 const POSTCODE_RECORD_LIMIT: usize = 16;
-const RANK_WINDOW_FACTOR: usize = 3;
-const MAX_RANK_WINDOW: usize = 256;
-const TIE_WINDOW: usize = 1_024;
 const STREET_DOCUMENTS: usize = 64;
 const STREET_HOUSES: usize = 512;
 pub(super) const NEAR_NUMBERS: u64 = 5;
@@ -310,7 +303,6 @@ const NAMED_PLACES_WINDOW: usize = 200;
 const FAME_TIER: u8 = 15;
 const NEIGHBOUR_DOCUMENTS: usize = 256;
 const ROAD_SETBACK_M: f64 = 200.0;
-const AT_ADDRESS_RADIUS_M: f64 = NEIGHBOUR_STREET_RADIUS_M;
 const NEAR_SETTLEMENTS: usize = 5;
 const NEAR_SETTLEMENT_RADIUS_M: f64 = 15_000.0;
 
@@ -771,7 +763,7 @@ impl TextSearcher {
         let mut exact = Vec::new();
         for (_, doc) in list(BooleanQuery::new(numbered))? {
             let (first, count) = document_records(&self.columns, &searcher, doc)?;
-            let country = self.document_country(&searcher, doc)?;
+            let country = document_country(&self.columns, &searcher, doc)?;
             if !reading.on_written_street(&self.listed_hit(first, country)?) {
                 continue;
             }
@@ -794,7 +786,7 @@ impl TextSearcher {
         let mut found = !exact.is_empty();
         for (_, doc) in list(BooleanQuery::new(on_street()))? {
             let (first, count) = document_records(&self.columns, &searcher, doc)?;
-            let country = self.document_country(&searcher, doc)?;
+            let country = document_country(&self.columns, &searcher, doc)?;
             let probe = self.listed_hit(first, country)?;
             if !reading.on_written_street(&probe) {
                 continue;
@@ -4463,13 +4455,10 @@ impl TextSearcher {
                 self.query_postcode_unplaced(plan)?,
             );
             let hit = self
-                .rank_documents(
-                    &searcher,
-                    vec![(RankKey::text(0.0), address)],
-                    &ranking,
-                    1,
-                    &mut |hit| Ok(cx.search.filters.admit(hit)),
-                )?
+                .rank_window(&searcher, &ranking)
+                .rank_documents(vec![(RankKey::text(0.0), address)], 1, &mut |hit| {
+                    Ok(cx.search.filters.admit(hit))
+                })?
                 .into_iter()
                 .next();
             if let Some(mut hit) = hit
@@ -4904,7 +4893,8 @@ impl TextSearcher {
                 let mut key = RankKey::text(0.0);
                 key.stated = form >= FORM_RANGE_START;
                 key.postcode_agreement = agreement;
-                self.rank_documents(&searcher, vec![(key, address)], ranking, 1, &mut keep)?
+                self.rank_window(&searcher, ranking)
+                    .rank_documents(vec![(key, address)], 1, &mut keep)?
                     .into_iter()
                     .next()
             };
@@ -4948,7 +4938,8 @@ impl TextSearcher {
         let mut key = RankKey::text(0.0);
         key.postcode_agreement = spot.head.order.3;
         let Some(mut hit) = self
-            .rank_documents(searcher, vec![(key, address)], ranking, 1, keep)?
+            .rank_window(searcher, ranking)
+            .rank_documents(vec![(key, address)], 1, keep)?
             .into_iter()
             .next()
         else {
@@ -5571,7 +5562,10 @@ impl TextSearcher {
             let (record_id, count) = document_records(&self.columns, searcher, address)?;
             let mut unit = false;
             if ranking.unit.is_some() {
-                for (record, _) in self.hit_records(record_id, count, ranking)? {
+                for (record, _) in self
+                    .rank_window(searcher, ranking)
+                    .hit_records(record_id, count)?
+                {
                     let record = self.pack.record_summary(record)?;
                     if unit_match(&record, ranking) == Some(PartMatch::Matched) {
                         unit = true;
@@ -7870,9 +7864,9 @@ impl TextSearcher {
             .into_iter()
             .map(|((_, _, text_score), doc)| (RankKey::text(text_score), doc))
             .collect();
-        let hits = self.rank_documents(&searcher, top_docs, &ranking, window, &mut |hit| {
-            Ok(filters.admit(hit))
-        })?;
+        let hits =
+            self.rank_window(&searcher, &ranking)
+                .rank_documents(top_docs, window, &mut |hit| Ok(filters.admit(hit)))?;
         let records = self.pack.records();
         let mut found = Vec::with_capacity(hits.len());
         for hit in hits {
@@ -7907,384 +7901,6 @@ impl TextSearcher {
             .map(|(_, hit, by_name)| (hit, by_name))
             .collect())
     }
-
-    fn ranked_hits(
-        &self,
-        query: &dyn Query,
-        ranking: &Ranking,
-        limit: usize,
-        accept: &mut impl FnMut(&TextSearchHit) -> Result<bool>,
-    ) -> Result<Vec<TextSearchHit>> {
-        let searcher = self.reader.searcher();
-        let window = limit
-            .saturating_mul(RANK_WINDOW_FACTOR)
-            .min(MAX_RANK_WINDOW)
-            .max(limit);
-        let mut scored = if ranking.near_first || ranking.fame_first {
-            Vec::new()
-        } else {
-            self.house_search(&searcher, query, &TopDocs::with_limit(window))?
-        };
-        let tie = |scored: &[(Score, DocAddress)], window: usize| {
-            scored.len() == window && window > 1 && scored[window - 1].0 == scored[window - 2].0
-        };
-        if tie(&scored, window) && window < TIE_WINDOW {
-            scored = self.house_search(&searcher, query, &TopDocs::with_limit(TIE_WINDOW))?;
-        }
-        let top_docs = if ranking.near_first || ranking.fame_first || tie(&scored, TIE_WINDOW) {
-            let keys = RankKeys {
-                ranking,
-                columns: &self.columns,
-                pack: &self.pack,
-            };
-            self.house_search(
-                &searcher,
-                query,
-                &TopDocs::with_limit(window).tweak_score(keys),
-            )?
-        } else {
-            let mut top_docs = self.keyed_documents(&searcher, scored, ranking)?;
-            top_docs.truncate(window);
-            top_docs
-        };
-        self.rank_documents(&searcher, top_docs, ranking, limit, accept)
-    }
-
-    fn keyed_documents(
-        &self,
-        searcher: &Searcher,
-        scored: Vec<(Score, DocAddress)>,
-        ranking: &Ranking,
-    ) -> Result<Vec<(RankKey, DocAddress)>> {
-        let keys = RankKeys {
-            ranking,
-            columns: &self.columns,
-            pack: &self.pack,
-        };
-        let mut tweakers = HashMap::<u32, SegmentRankKeys>::new();
-        let mut top_docs = Vec::with_capacity(scored.len());
-        for (text_score, doc) in scored {
-            let tweaker = match tweakers.entry(doc.segment_ord) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => {
-                    entry.insert(keys.segment_tweaker(searcher.segment_reader(doc.segment_ord))?)
-                }
-            };
-            top_docs.push((tweaker.score(doc.doc_id, text_score), doc));
-        }
-        top_docs.sort_by(|(left, left_doc), (right, right_doc)| {
-            right
-                .partial_cmp(left)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| left_doc.cmp(right_doc))
-        });
-        Ok(top_docs)
-    }
-
-    fn rank_documents(
-        &self,
-        searcher: &Searcher,
-        top_docs: Vec<(RankKey, DocAddress)>,
-        ranking: &Ranking,
-        limit: usize,
-        accept: &mut impl FnMut(&TextSearchHit) -> Result<bool>,
-    ) -> Result<Vec<TextSearchHit>> {
-        let query_words = ranking
-            .query_words
-            .search
-            .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>();
-        let mut cutoff = None;
-        let mut hits = Vec::new();
-        let mut abbreviations = Vec::new();
-        let mut placed = 0;
-        for (key, doc) in top_docs {
-            crate::stop::check()?;
-            if cutoff
-                .as_ref()
-                .is_some_and(|cutoff| key.cmp_evidence(cutoff).is_lt())
-            {
-                break;
-            }
-            let (first, count) = document_records(&self.columns, searcher, doc)?;
-            let country = self.document_country(searcher, doc)?;
-            for (record_id, abbreviated) in self.hit_records(first, count, ranking)? {
-                let mut record = self.pack.record_summary(record_id)?;
-                if let Some(number) = ranking.house_number
-                    && record.layer == Layer::Interpolation.as_str()
-                    && !self
-                        .estimator()
-                        .estimate_house(record_id, number, &mut record)?
-                {
-                    continue;
-                }
-                if ranking.numbered && record.layer == Layer::Street.as_str() {
-                    self.estimator()
-                        .place_on_street_line(record_id, &mut record)?;
-                }
-                let records = self.pack.records();
-                let disputed = records.header(record_id)?.disputed;
-                let hit = TextSearchHit {
-                    score: key.text_score,
-                    features: Features {
-                        country,
-                        disputed,
-                        ..Features::default()
-                    },
-                    ..TextSearchHit::of_record(record_id, record)
-                };
-                if !accept(&hit)? {
-                    continue;
-                }
-                let rank = records
-                    .place_type(record_id)?
-                    .as_deref()
-                    .and_then(place_rank);
-                let prominence = records.prominence(record_id)?;
-                if hit.record.layer != Layer::Poi.as_str() || ranking.sought.is_empty() {
-                    placed += 1;
-                }
-                hits.push((
-                    key.clone(),
-                    TieBreak::new(
-                        &hit.record,
-                        Prior {
-                            place_rank: rank,
-                            prominence,
-                            disputed,
-                        },
-                        &query_words,
-                        ranking,
-                    ),
-                    hit,
-                ));
-                abbreviations.push(abbreviated);
-            }
-            if !ranking.numbered && cutoff.is_none() && placed >= limit {
-                cutoff = Some(key);
-            }
-        }
-        let sure = sure_abbreviations(hits.iter().map(|(_, _, hit)| hit), &abbreviations, ranking);
-        let mut sure = sure.into_iter();
-        hits.retain(|_| sure.next().unwrap_or(true));
-        let demoted = self.demoted(hits.iter().map(|(_, _, hit)| hit), ranking)?;
-        let mut hits = hits.into_iter().zip(demoted).collect::<Vec<_>>();
-        hits.sort_by(
-            |((left_key, left_tie, _), left_demoted),
-             ((right_key, right_tie, _), right_demoted)| {
-                left_demoted
-                    .cmp(right_demoted)
-                    .then_with(|| right_key.cmp_evidence(left_key))
-                    .then_with(|| left_tie.cmp(right_tie))
-            },
-        );
-        hits.truncate(limit);
-        let small = |value: usize| value.min(usize::from(u8::MAX)) as u8;
-        Ok(hits
-            .into_iter()
-            .enumerate()
-            .map(|(rank, ((key, tie, mut hit), demoted))| {
-                hit.signals = Signals {
-                    house_level: key.house_level,
-                    stated: key.stated,
-                    postcode_agreement: key.postcode_agreement,
-                    name_words: key.name_words,
-                    place_rank: key.place_rank,
-                    extra_street_words: small(tie.extra_street_words),
-                    unit: tie.unit,
-                    extra_name_words: small(tie.extra_name_words),
-                    missing_query_words: small(tie.missing_query_words),
-                    inexact_query_words: small(tie.inexact_query_words),
-                    focus_band: tie.focus_band,
-                    precision: tie.precision,
-                    poi: hit.record.layer == Layer::Poi.as_str(),
-                    demoted,
-                    window_rank: rank.min(usize::from(u16::MAX)) as u16,
-                    ..Signals::default()
-                };
-                hit.named_place = key.named_place;
-                hit
-            })
-            .collect())
-    }
-
-    fn demoted<'a>(
-        &self,
-        hits: impl Iterator<Item = &'a TextSearchHit> + Clone,
-        ranking: &Ranking,
-    ) -> Result<Vec<bool>> {
-        let anchors = hits
-            .clone()
-            .filter(|hit| {
-                [Layer::Address, Layer::Interpolation, Layer::Street]
-                    .iter()
-                    .any(|layer| hit.record.layer == layer.as_str())
-            })
-            .map(|hit| (hit, Self::unaccounted(hit, ranking)))
-            .filter(|(_, unaccounted)| ranking.numbered || unaccounted.is_empty())
-            .collect::<Vec<_>>();
-        let mut demoted = Vec::new();
-        for hit in hits {
-            if anchors.is_empty() || hit.record.layer != Layer::Poi.as_str() {
-                demoted.push(false);
-                continue;
-            }
-            let names = self
-                .pack
-                .records()
-                .names(hit.record_id)?
-                .iter()
-                .filter_map(|name| search_key(name))
-                .flat_map(|name| {
-                    name.split_whitespace()
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                })
-                .collect::<HashSet<_>>();
-            let mut confirms = false;
-            for (anchor, unaccounted) in &anchors {
-                if !unaccounted.is_empty()
-                    && unaccounted.iter().all(|word| names.contains(*word))
-                    && self.stands_at(hit, anchor)?
-                {
-                    confirms = true;
-                    break;
-                }
-            }
-            demoted.push(!confirms);
-        }
-        Ok(demoted)
-    }
-
-    fn unaccounted<'a>(hit: &TextSearchHit, ranking: &'a Ranking) -> Vec<&'a String> {
-        let street = street_or_place(&hit.record);
-        let words = street
-            .and_then(search_key)
-            .iter()
-            .flat_map(|street| street.split_whitespace())
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        ranking
-            .sought
-            .iter()
-            .filter(|word| {
-                !words.iter().any(|street| {
-                    *street == word.text
-                        || word.corrected.as_ref() == Some(street)
-                        || lattice::other_forms(&word.text).contains(street)
-                        || typo_distance(&word.text, street).is_some()
-                })
-            })
-            .map(|word| &word.text)
-            .collect()
-    }
-
-    fn stands_at(&self, poi: &TextSearchHit, anchor: &TextSearchHit) -> Result<bool> {
-        let street =
-            |hit: &TextSearchHit| street_or_place(&hit.record).and_then(street_search_text);
-        let number = |hit: &TextSearchHit| {
-            hit.record
-                .address
-                .housenumber
-                .as_deref()
-                .and_then(search_key)
-        };
-        let anchor_street = street(anchor);
-        if anchor_street.is_some()
-            && street(poi) == anchor_street
-            && (number(anchor).is_none() || number(poi) == number(anchor))
-        {
-            return Ok(true);
-        }
-        let (Some(at), Some(from)) = (poi.record.point, anchor.record.point) else {
-            return Ok(false);
-        };
-        match anchor_street {
-            Some(name) if anchor.record.layer == Layer::Street.as_str() => {
-                self.estimator().on_named_street([at.lon, at.lat], &name)
-            }
-            _ => Ok(haversine_m(at.lon, at.lat, from.lon, from.lat) <= AT_ADDRESS_RADIUS_M),
-        }
-    }
-
-    fn document_country(
-        &self,
-        searcher: &Searcher,
-        doc: DocAddress,
-    ) -> Result<Option<CountryCode>> {
-        let columns = segment_columns(&self.columns, searcher, doc.segment_ord)?;
-        let Some(column) = &columns.country_code else {
-            return Ok(None);
-        };
-        let mut code = String::new();
-        for ord in column.term_ords(doc.doc_id) {
-            if column.ord_to_str(ord, &mut code)? {
-                return Ok(CountryCode::parse(&code));
-            }
-        }
-        Ok(None)
-    }
-
-    fn hit_records(
-        &self,
-        first: RecordId,
-        count: u64,
-        ranking: &Ranking,
-    ) -> Result<Vec<(RecordId, Option<String>)>> {
-        if ranking.number_texts.is_empty()
-            || self.pack.records().header(first)?.layer != Layer::Address
-        {
-            return Ok(vec![(first, None)]);
-        }
-        let mut matched = Vec::new();
-        self.pack
-            .records()
-            .address_numbers(first, count, |record_id, stated, unit| {
-                let sought = |term: &String| {
-                    ranking.number_texts.contains(term)
-                        || ranking.flat_text.as_ref().is_some_and(|flat| term == flat)
-                };
-                if address_number_terms(stated).any(|term| sought(&term))
-                    || flat_number_term(stated, unit).is_some_and(|term| sought(&term))
-                {
-                    matched.push((record_id, None));
-                } else if let Some(term) = address_number_terms(stated)
-                    .find(|term| ranking.abbreviated_numbers.contains(term))
-                {
-                    matched.push((record_id, Some(term)));
-                }
-                Ok(())
-            })?;
-        Ok(matched)
-    }
-}
-
-fn segment_columns<'a>(
-    columns: &'a HashMap<SegmentId, SegmentColumns>,
-    searcher: &Searcher,
-    segment_ord: u32,
-) -> Result<&'a SegmentColumns> {
-    columns
-        .get(&searcher.segment_reader(segment_ord).segment_id())
-        .ok_or_else(|| Error::Inconsistent("text index segment has no fast fields".into()))
-}
-
-fn document_records(
-    columns: &HashMap<SegmentId, SegmentColumns>,
-    searcher: &Searcher,
-    doc: DocAddress,
-) -> Result<(RecordId, u64)> {
-    let columns = segment_columns(columns, searcher, doc.segment_ord)?;
-    let record_id = columns
-        .record_id
-        .values_for_doc(doc.doc_id)
-        .next()
-        .ok_or_else(|| {
-            Error::Inconsistent("text index hit is missing structured record_id".into())
-        })?;
-    let count = columns.record_count.first(doc.doc_id).unwrap_or(1);
-    Ok((record_id, count))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -8378,98 +7994,6 @@ impl Parts {
         labels
     }
 }
-
-#[derive(Debug, Clone, PartialEq)]
-struct RankKey {
-    fame: u64,
-    house_level: bool,
-    postcode_agreement: u8,
-    stated: bool,
-    named_place: bool,
-    near: u8,
-    text_score: Score,
-    name_words: u8,
-    prominence: u64,
-    place_rank: u8,
-    nearness: u8,
-    poi_prominence: u64,
-}
-
-impl RankKey {
-    fn text(text_score: Score) -> Self {
-        Self {
-            fame: 0,
-            house_level: true,
-            postcode_agreement: 0,
-            stated: true,
-            named_place: false,
-            near: 0,
-            text_score,
-            name_words: u8::MAX,
-            prominence: 0,
-            place_rank: u8::MAX,
-            nearness: 0,
-            poi_prominence: 0,
-        }
-    }
-
-    fn cmp_evidence(&self, other: &Self) -> std::cmp::Ordering {
-        (
-            self.fame,
-            self.house_level,
-            self.postcode_agreement,
-            self.stated,
-            self.named_place,
-            self.near,
-            self.text_score,
-        )
-            .partial_cmp(&(
-                other.fame,
-                other.house_level,
-                other.postcode_agreement,
-                other.stated,
-                other.named_place,
-                other.near,
-                other.text_score,
-            ))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    }
-}
-
-impl PartialOrd for RankKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp_evidence(other).then_with(|| {
-            (
-                other.name_words,
-                self.prominence,
-                other.place_rank,
-                self.nearness,
-                self.poi_prominence,
-            )
-                .cmp(&(
-                    self.name_words,
-                    other.prominence,
-                    self.place_rank,
-                    other.nearness,
-                    other.poi_prominence,
-                ))
-        }))
-    }
-}
-
-const FOCUS_BANDS_M: [f64; 11] = [
-    1_000.0,
-    2_000.0,
-    5_000.0,
-    10_000.0,
-    20_000.0,
-    50_000.0,
-    100_000.0,
-    200_000.0,
-    500_000.0,
-    1_000_000.0,
-    2_000_000.0,
-];
 
 const BIAS_BANDS: usize = 6;
 pub(crate) const BIAS_RADIUS_M: f64 = FOCUS_BANDS_M[BIAS_BANDS - 1];
@@ -8566,390 +8090,6 @@ fn street_or_place(record: &Summary) -> Option<&str> {
             .as_deref()
             .or(record.address.place.as_deref())
     }
-}
-
-fn focus_band(distance_m: f64) -> u8 {
-    FOCUS_BANDS_M
-        .iter()
-        .position(|band| distance_m <= *band)
-        .unwrap_or(FOCUS_BANDS_M.len()) as u8
-}
-
-fn focus_band_of(focus: Option<[f64; 2]>, point: Option<Point>) -> u8 {
-    focus.zip(point).map_or(0, |([lon, lat], point)| {
-        focus_band(haversine_m(lon, lat, point.lon, point.lat))
-    })
-}
-
-struct SegmentFocus {
-    focus: [f64; 2],
-    extent: ExtentColumns,
-}
-
-impl SegmentFocus {
-    fn of(focus: Option<[f64; 2]>, columns: &SegmentColumns) -> Option<Self> {
-        focus.map(|focus| Self {
-            focus,
-            extent: columns.extent.clone(),
-        })
-    }
-
-    fn nearness(&self, doc: DocId) -> u8 {
-        let Some([min_lon, min_lat, max_lon, max_lat]) = self.extent.extent(doc) else {
-            return 0;
-        };
-        let [lon, lat] = self.focus;
-        let lon = lon.clamp(dequantize(min_lon), dequantize(max_lon));
-        let lat = lat.clamp(dequantize(min_lat), dequantize(max_lat));
-        FOCUS_BANDS_M.len() as u8 - focus_band(haversine_m(self.focus[0], self.focus[1], lon, lat))
-    }
-}
-
-struct RankKeys<'a> {
-    ranking: &'a Ranking,
-    columns: &'a HashMap<SegmentId, SegmentColumns>,
-    pack: &'a Arc<pack::Reader>,
-}
-
-struct SegmentRankKeys {
-    numbered: bool,
-    near_first: bool,
-    fame_first: bool,
-    typed_words: u8,
-    whole_last: Option<SegmentPostings>,
-    house_number: Column<u64>,
-    interpolation_start: Column<u64>,
-    name_words: Column<u64>,
-    prominence: Column<u64>,
-    place_rank: Column<u64>,
-    postcode: Option<SegmentPostcodes>,
-    focus: Option<SegmentFocus>,
-}
-
-struct SegmentPostcodes {
-    own: Option<PostcodeColumn>,
-    area: Option<PostcodeColumn>,
-    nearness: Option<PostcodeNearness>,
-}
-
-impl SegmentPostcodes {
-    fn rank(&self, doc: DocId) -> u8 {
-        let own = self
-            .own
-            .as_ref()
-            .and_then(|own| own.read(own.column.term_ords(doc)));
-        let area = self
-            .area
-            .as_ref()
-            .and_then(|area| area.read(area.column.term_ords(doc).take(1)));
-        QueryPostcode::rank(own, area, || {
-            self.nearness
-                .as_ref()
-                .and_then(|nearness| nearness.band(doc))
-        })
-    }
-}
-
-struct PostcodeColumn {
-    column: StrColumn,
-    prefixes: Vec<Vec<Range<u64>>>,
-    held: Vec<Range<u64>>,
-}
-
-impl PostcodeColumn {
-    fn new(column: &StrColumn, postcode: &QueryPostcode) -> io::Result<Self> {
-        let prefixes = postcode.ord_ranges(column)?;
-        let mut held = prefixes
-            .iter()
-            .filter_map(|form| form.last().cloned())
-            .collect::<Vec<_>>();
-        let dictionary = column.dictionary();
-        for form in &postcode.forms {
-            for (index, character) in form.char_indices() {
-                let end = index + character.len_utf8();
-                if end < form.len()
-                    && let Some(ord) = dictionary.term_ord(&form.as_bytes()[..end])?
-                {
-                    held.push(ord..ord + 1);
-                }
-            }
-        }
-        Ok(Self {
-            column: column.clone(),
-            prefixes,
-            held,
-        })
-    }
-
-    fn read(&self, ords: impl Iterator<Item = u64>) -> Option<(bool, u8)> {
-        ords.map(|ord| {
-            (
-                self.held.iter().any(|held| held.contains(&ord)),
-                QueryPostcode::agreement_of_ord(&self.prefixes, ord),
-            )
-        })
-        .reduce(|(left_held, left), (right_held, right)| (left_held || right_held, left.max(right)))
-    }
-}
-
-struct PostcodeNearness {
-    record_id: Column<u64>,
-    pack: Arc<pack::Reader>,
-    postcode: QueryPostcode,
-}
-
-impl PostcodeNearness {
-    fn band(&self, doc: DocId) -> Option<u8> {
-        let distance = self
-            .record_id
-            .first(doc)
-            .and_then(|record_id| self.pack.records().point(record_id).ok())
-            .and_then(|(_, lon, lat)| self.postcode.distance_m(lon, lat))?;
-        POSTCODE_NEARNESS_BANDS_M
-            .iter()
-            .position(|band| distance <= *band)
-            .map(|band| band as u8)
-    }
-}
-
-fn tweaker_columns<'a>(
-    columns: &'a HashMap<SegmentId, SegmentColumns>,
-    segment: &SegmentReader,
-) -> tantivy::Result<&'a SegmentColumns> {
-    columns.get(&segment.segment_id()).ok_or_else(|| {
-        tantivy::TantivyError::InternalError("text index segment has no fast fields".into())
-    })
-}
-
-struct FameKeys<'a> {
-    columns: &'a HashMap<SegmentId, SegmentColumns>,
-    focus: Option<[f64; 2]>,
-}
-
-struct SegmentFameKeys {
-    prominence: Column<u64>,
-    focus: Option<SegmentFocus>,
-}
-
-impl ScoreTweaker<(u8, u64, Score)> for FameKeys<'_> {
-    type Child = SegmentFameKeys;
-
-    fn segment_tweaker(&self, segment: &SegmentReader) -> tantivy::Result<SegmentFameKeys> {
-        let columns = tweaker_columns(self.columns, segment)?;
-        Ok(SegmentFameKeys {
-            prominence: columns.prominence.clone(),
-            focus: SegmentFocus::of(self.focus, columns),
-        })
-    }
-}
-
-impl ScoreSegmentTweaker<(u8, u64, Score)> for SegmentFameKeys {
-    fn score(&mut self, doc: DocId, text_score: Score) -> (u8, u64, Score) {
-        (
-            self.focus.as_ref().map_or(0, |focus| focus.nearness(doc)),
-            self.prominence.first(doc).unwrap_or_default(),
-            text_score,
-        )
-    }
-}
-
-impl ScoreTweaker<RankKey> for RankKeys<'_> {
-    type Child = SegmentRankKeys;
-
-    fn segment_tweaker(&self, segment: &SegmentReader) -> tantivy::Result<SegmentRankKeys> {
-        let columns = tweaker_columns(self.columns, segment)?;
-        let named = &self.ranking.postcode;
-        let column = |column: &Option<StrColumn>| {
-            column
-                .as_ref()
-                .map(|column| PostcodeColumn::new(column, named))
-                .transpose()
-        };
-        let postcode = if named.forms.is_empty() {
-            None
-        } else {
-            Some(SegmentPostcodes {
-                own: column(&columns.rank_postcode)?,
-                area: column(&columns.area_postcode)?,
-                nearness: (!named.areas.is_empty()).then(|| PostcodeNearness {
-                    record_id: columns.record_id.clone(),
-                    pack: Arc::clone(self.pack),
-                    postcode: named.clone(),
-                }),
-            })
-        };
-        Ok(SegmentRankKeys {
-            numbered: self.ranking.numbered,
-            near_first: self.ranking.near_first,
-            fame_first: self.ranking.fame_first,
-            typed_words: self.ranking.typed_words,
-            whole_last: match &self.ranking.whole_last {
-                Some(term) => segment
-                    .inverted_index(term.field())?
-                    .read_postings(term, IndexRecordOption::Basic)?,
-                None => None,
-            },
-            house_number: columns.house_number.clone(),
-            interpolation_start: columns.interpolation_start.clone(),
-            name_words: columns.name_words.clone(),
-            prominence: columns.prominence.clone(),
-            place_rank: columns.place_rank.clone(),
-            postcode,
-            focus: SegmentFocus::of(self.ranking.focus, columns),
-        })
-    }
-}
-
-impl ScoreSegmentTweaker<RankKey> for SegmentRankKeys {
-    fn score(&mut self, doc: DocId, text_score: Score) -> RankKey {
-        let mut key = RankKey::text(text_score);
-        let small =
-            |value: Option<u64>| value.map_or(u8::MAX, |value| value.min(u64::from(u8::MAX)) as u8);
-        key.name_words = small(self.name_words.first(doc));
-        let prominence = self.prominence.first(doc).unwrap_or_default();
-        if let Some(rank) = self.place_rank.first(doc) {
-            key.prominence = prominence;
-            key.place_rank = small(Some(rank));
-        } else {
-            key.poi_prominence = prominence;
-        }
-        if self.fame_first {
-            key.fame = prominence >> 8;
-        }
-        if self.numbered && self.house_number.first(doc).is_none() {
-            key.house_level = self.interpolation_start.first(doc).is_some();
-            key.stated = false;
-        }
-        if let Some(postcode) = &self.postcode {
-            key.postcode_agreement = postcode.rank(doc);
-        }
-        if let Some(focus) = &self.focus {
-            key.nearness = focus.nearness(doc);
-            if self.near_first && usize::from(key.nearness) > FOCUS_BANDS_M.len() - BIAS_BANDS {
-                key.near = key.nearness;
-            }
-        }
-        if self.near_first {
-            let mut whole = || {
-                self.whole_last
-                    .as_mut()
-                    .is_some_and(|postings| postings.doc() <= doc && postings.seek(doc) == doc)
-            };
-            key.named_place = key.place_rank != u8::MAX
-                && key.name_words <= self.typed_words
-                && (key.near > 0 || (known_abroad(key.prominence) && whole()));
-        }
-        key
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct TieBreak {
-    extra_street_words: usize,
-    unit: u8,
-    extra_name_words: usize,
-    missing_query_words: usize,
-    inexact_query_words: usize,
-    fame: std::cmp::Reverse<Prominence>,
-    place_rank: u8,
-    focus_band: u8,
-    disputed: bool,
-    poi: Option<std::cmp::Reverse<Prominence>>,
-    precision: u8,
-    source: (u8, i64),
-    id: String,
-}
-
-impl TieBreak {
-    fn new(record: &Summary, prior: Prior, query_words: &HashSet<&str>, ranking: &Ranking) -> Self {
-        let label = search_key(&record.label).unwrap_or_default();
-        let label_words = label.split_whitespace().collect::<HashSet<_>>();
-        let extra_name_words = search_key(&record.name)
-            .unwrap_or_default()
-            .split_whitespace()
-            .filter(|word| !query_words.contains(word))
-            .count();
-        let missing_query_words = query_words
-            .iter()
-            .filter(|word| !label_words.contains(*word))
-            .count();
-        let exact_label = exact_key(&record.label).unwrap_or_default();
-        let exact_label_words = exact_label.split_whitespace().collect::<HashSet<_>>();
-        let inexact_query_words = ranking
-            .query_words
-            .exact
-            .iter()
-            .filter(|word| !exact_label_words.contains(word.as_str()))
-            .count();
-        let precision = match record.point.map(|point| point.precision) {
-            Some(PointPrecision::Point) => 0,
-            Some(PointPrecision::Centroid) => 1,
-            Some(PointPrecision::Estimated) => 2,
-            Some(PointPrecision::RepresentativePoint) => 3,
-            None => 4,
-        };
-        let source = match record.source.object_type {
-            Some(ObjectType::Node) => 0,
-            Some(ObjectType::Way) => 1,
-            Some(ObjectType::Relation) => 2,
-            Some(ObjectType::Row) => 3,
-            None => 4,
-        };
-        let focus_band = focus_band_of(ranking.focus, record.point);
-        let street = if ranking.numbered {
-            street_or_place(record)
-        } else {
-            None
-        };
-        let extra_street_words = street
-            .and_then(search_key)
-            .unwrap_or_default()
-            .split_whitespace()
-            .filter(|word| {
-                !query_words.contains(word)
-                    && !query_words.iter().any(|query_word| {
-                        typo_distance(query_word, word).is_some()
-                            || lattice::other_forms(query_word)
-                                .iter()
-                                .any(|form| form == word)
-                    })
-                    && !ranking
-                        .sought
-                        .iter()
-                        .any(|sought| sought.corrected.as_deref() == Some(*word))
-            })
-            .count();
-        Self {
-            extra_street_words,
-            unit: unit_rank(record, ranking),
-            extra_name_words,
-            missing_query_words,
-            inexact_query_words,
-            fame: std::cmp::Reverse(
-                prior
-                    .prominence
-                    .filter(|_| record.layer != Layer::Poi.as_str())
-                    .unwrap_or_default(),
-            ),
-            place_rank: prior.place_rank.unwrap_or(u8::MAX),
-            focus_band,
-            disputed: prior.disputed,
-            poi: prior
-                .prominence
-                .filter(|_| record.layer == Layer::Poi.as_str())
-                .map(std::cmp::Reverse),
-            precision,
-            source: (source, record.source.object_id.unwrap_or_default()),
-            id: record.id.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Prior {
-    place_rank: Option<u8>,
-    prominence: Option<Prominence>,
-    disputed: bool,
 }
 
 fn unit_rank(record: &Summary, ranking: &Ranking) -> u8 {
@@ -9177,55 +8317,6 @@ fn part_of(matched: &mut QueryMatch, label: Label) -> Option<&mut Option<PartMat
         Label::Country => Some(&mut matched.country),
         Label::Other => None,
     }
-}
-
-fn sure_abbreviations<'h>(
-    hits: impl Iterator<Item = &'h TextSearchHit>,
-    abbreviations: &[Option<String>],
-    ranking: &Ranking,
-) -> Vec<bool> {
-    let street = |hit: &TextSearchHit| {
-        let key = |value: &Option<String>| value.as_deref().and_then(search_key);
-        (
-            key(&hit.record.address.street),
-            key(&hit.record.address.locality),
-        )
-    };
-    let hits = hits.collect::<Vec<_>>();
-    let mut full = HashSet::new();
-    let mut named = HashMap::<_, Vec<Vec<&str>>>::new();
-    for (hit, abbreviated) in hits.iter().zip(abbreviations) {
-        match abbreviated {
-            Some(term) => {
-                let runs = number_runs(term);
-                let numbers = named.entry(street(hit)).or_default();
-                if !numbers.contains(&runs) {
-                    numbers.push(runs);
-                }
-            }
-            None if hit
-                .record
-                .address
-                .housenumber
-                .as_deref()
-                .and_then(search_key)
-                .is_some_and(|stated| ranking.number_texts.contains(&stated)) =>
-            {
-                full.insert(street(hit));
-            }
-            None => {}
-        }
-    }
-    hits.iter()
-        .zip(abbreviations)
-        .map(|(hit, abbreviated)| {
-            abbreviated.is_none() || {
-                let street = street(hit);
-                !full.contains(&street)
-                    && named.get(&street).is_some_and(|numbers| numbers.len() == 1)
-            }
-        })
-        .collect()
 }
 
 fn label_words(record: &Summary) -> Vec<String> {
@@ -11649,12 +10740,18 @@ mod numbered_area;
 
 mod phrase_prefix;
 
+mod rank_window;
+
 mod reach;
 pub(crate) use reach::FAME_GROUP;
 
 use estimate::{NEIGHBOUR_STREET_RADIUS_M, Neighbour};
 use number_reading::{NumberMatch, WrittenMatch};
 use phrase_prefix::PhrasePrefix;
+use rank_window::{
+    FOCUS_BANDS_M, FameKeys, RankKey, document_country, document_records, focus_band,
+    focus_band_of, segment_columns,
+};
 
 struct HouseStatistics<'a> {
     searcher: &'a Searcher,
@@ -11749,12 +10846,13 @@ mod tests {
         pack::{Source, Writer},
         record::{
             AddressComponents, AddressRecord, DerivedSourceProvenance, LocationPrecision,
-            ObjectType, PostcodeRecord, SourceProvenance, StreetRecord, point_geometry,
+            ObjectType, PostcodeRecord, Prominence, SourceProvenance, StreetRecord, point_geometry,
         },
         test_support::TempDir,
         text_index::PostcodeAreas,
     };
 
+    use super::rank_window::{MAX_RANK_WINDOW, Prior, TIE_WINDOW, TieBreak};
     use super::*;
 
     #[test]

@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    sync::Arc,
+};
 
 use tantivy::{
     DocAddress, Searcher, collector::TopDocs, columnar::StrColumn, index::SegmentId,
@@ -7,7 +10,9 @@ use tantivy::{
 
 use super::{
     AreaWords, Filters, NEIGHBOUR_DOCUMENTS, Pass, QueryPlan, Ranking, SegmentColumns,
-    TextSearchHit, TextSearcher, document_records, road, segment_columns,
+    TextSearchHit, TextSearcher,
+    rank_window::{document_records, segment_columns},
+    road,
 };
 use crate::{
     api::Address,
@@ -24,9 +29,9 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(super) struct Estimator<'a> {
-    pack: &'a pack::Reader,
+    pub(super) pack: &'a Arc<pack::Reader>,
     spatial: &'a spatial_index::Reader,
-    columns: &'a HashMap<SegmentId, SegmentColumns>,
+    pub(super) columns: &'a HashMap<SegmentId, SegmentColumns>,
 }
 
 impl TextSearcher {
