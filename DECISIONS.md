@@ -19,7 +19,7 @@ Rejected.
 
 ### A district that is also a city is written as a locality in training rows
 
-Where. `context` in `src/parse/lattice/train.rs`.
+Where. `context` in `src/builder/training.rs`.
 
 A district between a record's locality and region goes on the region side only when its name names no locality.
 Gütersloh is a city as well as its Kreis, and a query naming it means the city.
@@ -136,7 +136,7 @@ Rejected.
 
 ### Parser training uses an 85,000-row basis and one epoch
 
-Where. `ROWS_PER_COUNTRY` and `EPOCHS` in `src/parse/lattice/train.rs`.
+Where. `ROWS_PER_COUNTRY` and `EPOCHS` in `src/builder/training.rs`.
 
 The basis scales the sampling quotas for each record type in a country. Smaller samples use the rows available. The Pack trains once and embeds the resulting weights.
 
@@ -144,7 +144,7 @@ On the saved planet sample, the 85,000 basis with the smaller typed-query mix pr
 
 ### Rows with no country are skipped when the Pack has countries
 
-Where. `train` in `src/parse/lattice/train.rs`.
+Where. `train` in `src/builder/training.rs`.
 
 Records that lie in no country stand for a country only in a Pack that has none, such as a city extract cut inside its country's boundary.
 In a Pack that has countries they are only the strip an extract takes past a border, so their drawn rows are skipped.
@@ -159,7 +159,7 @@ The skip is the in_countries check, which continues past the None country.
 
 ### Every Pack trains on the typed queries of its own countries
 
-Where. `rows` and `Corpus` in `src/parse/lattice/train/typed.rs`, `train` in `src/parse/lattice/train.rs`, the release asset `typed-queries-2026-11.tsv.zst`.
+Where. `rows` and `Corpus` in `src/builder/training/typed.rs`, `train` in `src/builder/training.rs`, the release asset `typed-queries-2026-11.tsv.zst`.
 
 Besides the rows the writer renders from the Pack's records, every build trains on queries written the way people type them, with the label of each word.
 A line is taken when it was written in one of the countries the Pack's sample draws from, matched by the country's code or by the name of its country record.
@@ -195,7 +195,7 @@ Estonia, Latvia and Luxembourg in one Pack without OpenAddresses, A1 +1.5, A2 +0
 
 ### Street type abbreviations expand but St before a number or at the start is left as Saint
 
-Where. `expand_address_abbreviations` in `src/pack/text_index.rs`.
+Where. `expand_address_abbreviations` in `src/util/street_words.rs`.
 
 Indexed text and queries expand street type abbreviations and directions that follow a street type alike, so either spelling finds the other ("king st w" becomes "king street west").
 An initial or post-number "st" is left alone because there it is usually Saint ("St Clair Avenue", "12 St George Street").
@@ -209,7 +209,7 @@ Rejected.
 
 ### Training shard count is fixed at 4, not taken from the cores
 
-Where. `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/parse/lattice/train.rs`.
+Where. `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/builder/training.rs`.
 
 Training runs four shards in parallel and averages their weights after the single epoch.
 More shards leave fewer rows for each model to learn from before averaging.
@@ -261,7 +261,7 @@ Evidence.
 
 ### A flat or unit scores nothing and only breaks ties
 
-Where. `TextSearcher::house_number_query`, `QueryPlan::from_tagged` and `TieBreak` in `src/search/mod.rs`.
+Where. `TextSearcher::house_number_query` in `src/search/queries.rs`, `QueryPlan::from_tagged` in `src/search/plan.rs` and `TieBreak` in `src/search/rank_window.rs`.
 
 A named unit finds its flat as written ("29/181") and scores what the house number does, never more.
 As a plan field it scores nothing and chooses among the addresses of one street in the tie-break.
@@ -274,7 +274,7 @@ Rejected.
 
 ### A geocoded row refuses what search merely ranks down
 
-Where. `TextSearcher::geocode` and `TextSearcher::address_with_unconfirmed_neighbourhood` in `src/search/mod.rs`.
+Where. `TextSearcher::geocode_address` and `TextSearcher::address_with_unconfirmed_neighbourhood` in `src/search/mod.rs`.
 
 Geocoding a structured row is stricter than search.
 A hit outside the row's stated postcode is no answer, where in search it only ranks down.
@@ -289,7 +289,7 @@ Rejected.
 
 ### A street standing in for a number is placed on its line, not its centroid
 
-Where. `TextSearcher::place_on_street_line` and `TextSearcher::place_between_neighbours` in `src/search/mod.rs`.
+Where. `TextSearcher::place_on_street_line` and `TextSearcher::place_between_neighbours` in `src/search/estimate.rs`.
 
 A street answering for a missing house number is moved to the point halfway along its line by distance.
 The centroid is a fine label anchor but can sit off the street.
@@ -305,7 +305,7 @@ Rejected.
 
 ### Areas may stand in for some required words, never all
 
-Where. `TextSearcher::subject_clauses` and `TextSearcher::build_query` in `src/search/mod.rs`.
+Where. `TextSearcher::subject_clauses` and `TextSearcher::build_query` in `src/search/queries.rs`.
 
 Words of an area the query states are searched there already, so the subject does not let that area absorb its own copy of a word.
 Areas may answer for some required subject words but never all of them.
@@ -319,7 +319,7 @@ Rejected.
 
 ### Common-word completion scan is capped
 
-Where. `MAX_COMPLETION_SCAN` and `TextSearcher::common_completions` in `src/search/mod.rs`.
+Where. `MAX_COMPLETION_SCAN` in `src/search/mod.rs` and `TextSearcher::common_completions` in `src/search/queries.rs`.
 
 Completing a typed prefix by the most common words reads the prefix terms only up to MAX_COMPLETION_SCAN and gives up past that.
 A one letter prefix such as "s" then stands only for "south".
@@ -355,7 +355,7 @@ The Pack match is checked by Container::fingerprint.
 
 ### House numbers and short words are never typos
 
-Where. `allowed_edits` and `MIN_TYPO_CHARS` in `src/search/mod.rs`.
+Where. `allowed_edits` in `src/search/mod.rs` and `MIN_TYPO_CHARS` in `src/util/text.rs`.
 
 Words shorter than MIN_TYPO_CHARS and any word holding a digit are matched only as written.
 A house number, postcode, unit or route number is never a typo.
@@ -385,7 +385,7 @@ Rejected.
 
 ### Neighbour search radii fit lots and divided roads
 
-Where. `NEIGHBOUR_STREET_RADIUS_M`, `ROAD_SETBACK_M` and `STREET_DISK_M` in `src/search/mod.rs`.
+Where. `NEIGHBOUR_STREET_RADIUS_M` in `src/search/estimate.rs`, `ROAD_SETBACK_M` and `STREET_DISK_M` in `src/search/mod.rs`.
 
 An address point may lie 100 m from its street, which covers the depth of nearly every lot including large buildings behind parking, while a point between addresses on two streets of one name lies far from both.
 A neighbour on a divided road may lie 200 m from the road line, since the line runs down the median and lots along either carriageway sit further.
@@ -398,7 +398,7 @@ Lots sit 100 to 200 m from the line on the widest divided roads.
 
 ### One Pack over several countries, filter narrows without ranking
 
-Where. `build` in `src/builder/osm.rs`; `parse_countries` in `src/http/server.rs`; `TextSearcher::countries_query` and `Filters` in `src/search/mod.rs`.
+Where. `build` in `src/builder/osm.rs`, `parse_countries` in `src/http/server.rs`, `TextSearcher::countries_query` in `src/search/queries.rs` and `Filters` in `src/search/mod.rs`.
 
 One Pack covers several extracts.
 The four PBF passes run once per input because the node pass stores coordinates in id order, which only holds within one sorted PBF.
@@ -511,7 +511,7 @@ lodz, strasse, orsted, Taupō versus Taupo, Châteauneuf with a replacement char
 
 ### Stated places and names are read by whole names and nesting
 
-Where. `TextSearcher::stated_names`, `TextSearcher::area_agreement`, `TextSearcher::near_settlements`, `TextSearcher::postal_town` and `TextSearcher::areas_of` in `src/search/mod.rs`.
+Where. `TextSearcher::stated_names` and `TextSearcher::postal_town` in `src/search/queries.rs`, and `TextSearcher::area_agreement`, `TextSearcher::near_settlements` and `TextSearcher::areas_of` in `src/search/judging.rs`.
 
 A locality part is read as the names in it, longest first.
 Names that lie one in another ("Mount Eden Auckland") must all agree.
@@ -533,7 +533,7 @@ Seaforth in Huron East and Grey Lynn in Auckland have no boundary but an address
 
 ### Street type and direction mismatches rank down, never out
 
-Where. `TextSearcher::street_contradicts`, `TextSearcher::descriptors`, `TextSearcher::street_keys` and `SubjectWord` in `src/search/mod.rs`.
+Where. `TextSearcher::street_contradicts` and `TextSearcher::descriptors` in `src/search/judging.rs`, `TextSearcher::street_keys` in `src/search/mod.rs` and `SubjectWord` in `src/search/plan.rs`.
 
 A street with every word of the stated name but a different type or direction ranks after the streets that agree ("South US Highway 281" for "North US Highway 281", "16th Avenue North" for "16th St N").
 It is never rejected, because a query may write a type wrong.
@@ -551,7 +551,7 @@ Rejected.
 
 ### Structured stage answers only when hand-off models agree
 
-Where. `TextSearcher::structured_stage`, `TextSearcher::verified`, `TextSearcher::in_stated_towns`, `STRUCTURED_W`, `STRUCTURED_DELTA` and `STRUCTURED_MIN_FORM` in `src/search/mod.rs`.
+Where. `TextSearcher::structured_stage`, `TextSearcher::verified` and `TextSearcher::in_stated_towns` in `src/search/structured_search.rs`, and `STRUCTURED_W`, `STRUCTURED_DELTA` and `STRUCTURED_MIN_FORM` in `src/search/mod.rs`.
 
 The structured index answers an address or street before any text search only when two fitted models say it is likelier within 100 m than the text search's answer by STRUCTURED_DELTA.
 STRUCTURED_W, STRUCTURED_DELTA and STRUCTURED_MIN_FORM were chosen together so the stage answers as often as it can while its answers are as often within 100 m and 600 m as the text search's and seldom in a town the query does not name.
@@ -598,7 +598,7 @@ On 16 CPUs under load the server ran out of memory and refused nearly every requ
 
 ### Typo handling scores a corrected word between written and neighbour
 
-Where. `CORRECTED_BOOST`, `TextSearcher::near_terms` and `TYPO_PREFIX_CHARS` in `src/search/mod.rs`.
+Where. `CORRECTED_BOOST` and `TYPO_PREFIX_CHARS` in `src/search/mod.rs`, and `TextSearcher::near_terms` in `src/search/queries.rs`.
 
 The word the parser read a typo as counts for less than a word as written and for more than the other terms near the typo, which count nothing.
 Typos are folded into the one search of a query so no search runs again to allow one.
@@ -628,7 +628,7 @@ Rejected.
 
 ### Caller focus ranks in widening bands within 50 km
 
-Where. `FOCUS_BANDS_M`, `BIAS_BANDS`, `RankKey` and `TieBreak` in `src/search/mod.rs`.
+Where. `FOCUS_BANDS_M`, `BIAS_BANDS`, `RankKey` and `TieBreak` in `src/search/rank_window.rs`.
 
 Nearness is a band that widens with distance, because a town 30 km away is about as near as one 40 km away while 1 km and 10 km are not.
 Bands within 50 km, the reach of a map view's bias, rank before text score, so "starbucks ballard" in Seattle is not the one on Ballard Road in Oklahoma, and "tacoma" from Seattle is the city, not Tacoma Screw down the road.
@@ -713,7 +713,7 @@ Chemin de la Cadoule Vendargues 34740 answers Chemin de la Cadoule, not Rue de l
 
 ### Place name lookup collects by fame, not text score
 
-Where. `TextSearcher::places_by_name_keeping`, `TextSearcher::by_name` and `FameKeys` in `src/search/mod.rs`.
+Where. `TextSearcher::places_by_name_keeping` and `TextSearcher::by_name` in `src/search/place_search.rs`, and `FameKeys` in `src/search/rank_window.rs`.
 
 The candidate window for a place name is collected nearest the caller first, then best known, whatever the text score.
 Exact name, own or alternate, comes before a name that only holds the words.
@@ -726,7 +726,7 @@ Rejected.
 
 ### Postcode agreement weights are counted per country
 
-Where. `PostcodeWeights`, `MATCH_AGREEMENT` and `TextSearcher::postcode_weights` in `src/search/mod.rs`.
+Where. `PostcodeWeights` and `MATCH_AGREEMENT` in `src/search/mod.rs`, and `TextSearcher::postcode_weights` in `src/search/postcodes.rs`.
 
 Agreeing on a postcode weighs ln(m / u).
 Here u is the share of a country's addresses stating that postcode, counted per country from the Pack's own counts. m is one shared constant, 0.95, since no answer key exists to measure it per part, so the order rests on u alone.
@@ -742,7 +742,7 @@ Rejected.
 
 ### Rank window collects by text score and widens on ties
 
-Where. `TextSearcher::ranked_hits`, `TIE_WINDOW` and `RankKey` in `src/search/mod.rs`.
+Where. `TextSearcher::ranked_hits`, `TIE_WINDOW` and `RankKey` in `src/search/rank_window.rs`.
 
 Documents are collected by text score alone so the index can skip those that cannot make the window, and only the window is keyed.
 A house number, range and postcode are scored in the query so what the key ranks first scores first.
@@ -755,7 +755,7 @@ Rejected.
 
 ### Words standing in for an area score a share of idf, not their own area BM25
 
-Where. `TextSearcher::stand_in_weights` and `AREA_STANDS_IN_BOOST` in `src/search/mod.rs`.
+Where. `TextSearcher::stand_in_weights` in `src/search/queries.rs` and `AREA_STANDS_IN_BOOST` in `src/search/mod.rs`.
 
 A word that may name an area, where the query names none, scores AREA_STANDS_IN_BOOST (half) of its idf in the field a street is searched in, or in where records are when that is lower.
 Half of the idf ranks the stand-in below a word asked for where it belongs.
@@ -821,7 +821,7 @@ The ACT has a district at 7 and suburbs at 9, and two spare levels in one countr
 
 ### An area can hold more than one tier, but only when its tag contradicts its level
 
-Where. `TierSet` in `src/pack/context.rs`; `boundary_tiers` in `src/builder/osm/boundary.rs`.
+Where. `TierSet` in `src/record/context.rs` and `boundary_tiers` in `src/builder/osm/boundary.rs`.
 
 Each area in a chain stores a set of tiers, one bit per layer, and sorts at its outermost tier.
 An admin boundary gains a second tier only when its place tag disagrees with what its admin level means.
@@ -998,7 +998,7 @@ The spill thread uses a channel of size 0, and the in-place write is taken when 
 
 ### Floor on the fair share of a spillable buffer
 
-Where. `MIN_FAIR_SHARE_BYTES` and `Budget::fair_share` in `src/builder/memory.rs`.
+Where. `MIN_FAIR_SHARE_BYTES` and `Budget::fair_share` in `src/memory.rs`.
 
 While buffers that cannot spill hold the pool (such as the node store while ways are assembled), each spillable buffer still gets at least 16 MiB.
 The floor is capped at half a fair share of the whole pool, so all floors together go at most half the limit over it.
@@ -1126,7 +1126,7 @@ A Canada Pack with every level 2 to 11 has ten levels for nine tiers.
 
 ### One sorter is capped in size because huge buffers are slower
 
-Where. `BuildPlan::sorter_bytes` and `MAX_DERIVED_BUDGET_BYTES` in `src/builder/plan.rs`; `MAX_DERIVED_BUDGET_BYTES` and `derived_budget` in `src/builder/memory.rs`.
+Where. `BuildPlan.sorter_bytes` and `derived_budget` in `src/builder/plan.rs`, and `MAX_DERIVED_BUDGET_BYTES` in `src/memory.rs`.
 
 The most one sorter may hold is capped at the derived budget ceiling, and the rest of the budget serves the node store.
 Sorting and indexing in buffers far larger than the CPU caches cost more than the spill they save.
@@ -1278,7 +1278,7 @@ Datasets look like openaddresses:nz/countrywide.
 
 ### Only admin levels 2 to 11 are areas of a Pack
 
-Where. `RANKED_ADMIN_LEVELS` and `admin_level_layer` in `src/builder/osm/boundary.rs`.
+Where. `RANKED_ADMIN_LEVELS` and `provisional_admin_layer` in `src/builder/osm/boundary.rs`.
 
 An admin boundary at level 1, a supranational union, or at level 12 and up, past anything OSM ranks, is no area of the Pack.
 
@@ -1395,7 +1395,7 @@ Germany's levels 5, 6, 7 and 8, London, Berlin level 10, the UAE emirates and �
 
 ### Admin tiers are deeper than the conventional five and search as their parent tier
 
-Where. `PlaceLayer` and `Layer::from_place` in `src/record.rs`.
+Where. `PlaceLayer` and `PlaceLayer::record_layer` in `src/record.rs`.
 
 The place tiers include SubRegion, SubDistrict and SubLocality between the conventional ones.
 Germany maps nine admin levels, three of them state_district and two city_district.
@@ -1510,7 +1510,7 @@ A test pins that `BufReader` reads its buffer again after an absolute seek to a 
 
 ### Admin context is a variable-length chain, not a fixed tuple of slots
 
-Where. `AdminContextTuple` and `MAX_CHAIN` in `src/pack/context.rs`.
+Where. `AdminContextTuple` in `src/record/context.rs` and `MAX_CHAIN` in `src/pack/context.rs`.
 
 A record's context is the chain of areas it lies in, outermost first, with a length that follows the country's hierarchy.
 The build keeps every boundary, and the lossy step moves to the response, where it is recomputed per request and costs nothing permanent.
@@ -1653,7 +1653,7 @@ Rejected.
 
 ### Text index layout choices for ranking and compression
 
-Where. `CHUNK_DOCUMENTS`, `Fields::place_name_text`, `unique_words`, `Document::from_record`, `PostcodeAreas` and `TextIndexWriter::add` in `src/pack/text_index.rs`.
+Where. `CHUNK_DOCUMENTS`, `Fields::place_name_text`, `unique_words`, `Document::from_record`, `PostcodeAreas` and `Writer::add_document` in `src/pack/text_index.rs`.
 
 Documents arrive in Hilbert order and each part takes 8,192 in a row before the next part takes the next ones, so every posting list runs in long stretches of the map, which pack into far fewer bits than the one-by-one spread of a many-thread writer.
 Place-name text is its own field apart from address fields so a word common in shop names stays rare among street names, while context stays shared because one list of a town's neighbours compresses far better than two.
@@ -1693,7 +1693,7 @@ On the Denmark OSM extract of 2026-11-28, built with `RAYON_NUM_THREADS=16`, `.i
 
 ### A Pack is read in whole when it fits, and read without readahead when it does not
 
-Where. `Container::advise_random_reads`, `Container::prefault_sections` and `advise` in `src/pack/container.rs`.
+Where. `Container::advise_random_reads`, `Container::prefault_sections` and `advise` in `src/container.rs`.
 
 A reader that looks things up all over the Pack, such as the server or parser training, tells the OS how it will touch the mapping.
 A Pack that fits in half the available memory is read in at once in large reads, so no lookup waits on a fault of its own.
@@ -1710,7 +1710,7 @@ Rejected.
 
 ### A Pack's checksums are checked on publish and on request, never on open
 
-Where. `Container::verify` in `src/pack/container.rs`; `publish` in `src/pack/publication.rs`; the `pack verify` command in `src/main.rs`.
+Where. `Container::verify` in `src/container.rs`; `publish` in `src/pack/publication.rs`; the `pack verify` command in `src/main.rs`.
 
 Checking every section against its checksum reads the whole file.
 It runs when a Pack is published and when `pack verify` is asked for, as after a copy.
@@ -1736,7 +1736,7 @@ On a planet Pack that store came to 471 MB.
 
 ### Land parcel numbers live in their own fields and layer
 
-Where. `PARCEL_LAYER`, `Fields::parcel_street`, `Fields::parcel_number` and `Prepared::mark_parcel` in `src/pack/text_index.rs`; `TextSearcher::parcel_clause` and `TextSearcher::parcel_answer` in `src/search/mod.rs`.
+Where. `PARCEL_LAYER`, `Fields::parcel_street`, `Fields::parcel_number` and `Prepared::mark_parcel` in `src/pack/text_index.rs`, `TextSearcher::parcel_clause` in `src/search/queries.rs` and `TextSearcher::parcel_answer` in `src/search/listing.rs`.
 
 An address from a data set of land parcel numbers (地番) is indexed under the layer `parcel` beside `address`, with its street and number in parcel fields of their own.
 Address search leaves the parcel layer out, and a parcel lookup of its own searches the parcel fields.
@@ -1807,7 +1807,7 @@ Vienna tagged in Wien.
 
 ### Basemap is served raw with no guard and shutdown stops jobs first
 
-Where. `build_router` in `src/http/server.rs`.
+Where. `build_router` in `src/runtime.rs`.
 
 The basemap PMTiles is served raw with native range support and no full-file guard, as a local-dev convenience.
 Abuse protection belongs to the deployment layer, where it is served from R2 with free egress.
@@ -2038,7 +2038,7 @@ The radius never bounds areas, since they hold the point.
 
 ### A bare unit number is labelled "Unit N"
 
-Where. `unit_label` in `src/labels.rs`.
+Where. `unit_label` in `src/record/labels.rs`.
 
 A unit stated as a bare number, or a number with a letter, is labelled "Unit 1" or "Unit 4B", so it never reads as a place.
 A unit stated with its own word, such as "Flat 2" or "Apt 4B", is shown as stated.
@@ -2177,7 +2177,7 @@ Provid
 
 ### One house, many copies, merged within 1000 metres
 
-Where. `House::is_same` and `one_per_house` in `src/compat/house.rs`; `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
+Where. `House::is_same` and `one_per_house` in `src/http/house.rs`; `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
 
 Sources place one house at its door, its parcel or its building's middle, which on a large building or lot is a few hundred metres apart.
 Two copies with the same street, number and unit within DISPUTED_HOUSE_RADIUS_M (1000 m) are one house.
@@ -2242,11 +2242,11 @@ Rejected.
 
 ### Vendor ids carry the layer and label because og's id alone is ambiguous
 
-Where. `OgRef`, `CatalogueId` and `keep_named` in `src/compat/mod.rs`.
+Where. `OgRef` and `keep_named` in `src/compat/mod.rs`, and `RecordId` in `src/pack/ids.rs`.
 
 A vendor id travels with the layer, and a record the catalogue cannot look up also carries its label, which finds it again.
 An OSM node is both a POI and the address it states, and the catalogue holds no address, estimate or derived postcode, so og's id alone does not name one record.
-Only a CatalogueId reaches /places?ids. keep_named keeps the record with id and label, else id, else label.
+Only a RecordId reaches /places?ids. keep_named keeps the record with id and label, else id, else label.
 An id alone can be read otherwise, because a range the label names whole is also the house its last number names.
 A label alone covers an imported row whose id a newer release renumbered.
 A forged address id without its label is rejected because the catalogue never holds it.
@@ -2284,7 +2284,7 @@ Rejected.
 
 ### HERE's lang reaches og as sent
 
-Where. `og_lang` and `first_language` in `src/compat/here/search.rs`.
+Where. `Params::lang` in `src/compat/here/mod.rs` and `first_language` in `src/compat/here/search.rs`.
 
 HERE renders in one language picked from its list, so og names in the first language listed.
 The code goes to og whole, because og already reads a region or script it holds no name in as its base language (de of de-CH).
@@ -2484,7 +2484,7 @@ FLUSH_BYTES is 256 << 10.
 
 ### Pack generations drop after every file writer inside them
 
-Where. `Generation` in `src/pack/mod.rs`; `BuildState.generation` in `src/builder/osm.rs`.
+Where. `Generation` and `InGeneration.generation` in `src/pack/mod.rs`.
 
 A generation that no build keeps is removed when dropped.
 Windows keeps a directory while a file in it is open, so every struct holding a generation declares it as its last field and whatever holds a file in it drops first.
