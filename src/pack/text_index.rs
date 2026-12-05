@@ -60,6 +60,11 @@ fn part_count(memory_bytes: usize) -> usize {
         .max(1)
 }
 
+fn open_directory(path: &Path) -> Result<MmapDirectory> {
+    MmapDirectory::open(path)
+        .map_err(|error| Error::Inconsistent(format!("text index directory: {error}")))
+}
+
 fn create_dir(path: &Path) -> Result<PathBuf> {
     fs::create_dir_all(path).at("failed to create", path)?;
     Ok(path.to_path_buf())
@@ -246,7 +251,7 @@ pub struct Commit {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
     pub record_id: RecordId,
     pub record_count: u64,
@@ -288,7 +293,7 @@ impl Writer {
     ) -> Result<Self> {
         let (schema, fields) = build_schema();
         let path = scratch.path().join(DIRECTORY);
-        fs::create_dir_all(&path).at("failed to create", &path)?;
+        let path = create_dir(&path)?;
         scratch.watch(LABEL, &path);
         let memory_bytes = memory_bytes.clamp(MIN_INDEX_MEMORY_BYTES, MAX_INDEX_MEMORY_BYTES);
         let parts = (0..part_count(memory_bytes))
@@ -374,9 +379,7 @@ impl Writer {
     fn writers(&mut self) -> Result<&mut Vec<IndexWriter>> {
         if self.writers.is_none() {
             let mut memory = Reservation::empty(&self.budget);
-            if !memory.try_grow(self.memory_bytes) {
-                memory.force_grow(self.memory_bytes);
-            }
+            memory.force_grow(self.memory_bytes);
             let share = self.memory_bytes / self.parts.len();
             let writers = self
                 .parts
@@ -507,12 +510,8 @@ impl Writer {
         }
         let built = context_postings::build(segments.first(), self.fields.context_text)?;
         if let Some(segment) = index.searchable_segments()?.first() {
-            let open = |path: &Path| {
-                MmapDirectory::open(path)
-                    .map_err(|error| Error::Inconsistent(format!("text index directory: {error}")))
-            };
-            let source = open(merged)?;
-            let target = ManagedDirectory::wrap(Box::new(open(compact)?))?;
+            let source = open_directory(merged)?;
+            let target = ManagedDirectory::wrap(Box::new(open_directory(compact)?))?;
             for component in [
                 SegmentComponent::Postings,
                 SegmentComponent::Terms,
@@ -556,8 +555,7 @@ impl Writer {
             self.scratch.remove_dir(&merged)?;
         }
         let merged = create_dir(&merged)?;
-        let directory = MmapDirectory::open(&merged)
-            .map_err(|error| Error::Inconsistent(format!("text index directory: {error}")))?;
+        let directory = open_directory(&merged)?;
         let index = merge_indices(&self.parts, directory)?;
         drop(index);
         self.merged = true;
@@ -566,6 +564,13 @@ impl Writer {
 }
 
 impl Fields {
+    fn add_extent(&self, document: &mut TantivyDocument, extent: Extent) {
+        document.add_i64(self.min_lon, extent.min_lon.into());
+        document.add_i64(self.min_lat, extent.min_lat.into());
+        document.add_i64(self.max_lon, extent.max_lon.into());
+        document.add_i64(self.max_lat, extent.max_lat.into());
+    }
+
     pub fn from_schema(schema: &Schema) -> Result<Self> {
         Ok(Self {
             record_id: schema.get_field("record_id")?,
@@ -669,10 +674,7 @@ impl Fields {
                 document.add_text(number, &term);
             }
             if let Some(extent) = projected.extent {
-                document.add_i64(self.min_lon, extent.min_lon.into());
-                document.add_i64(self.min_lat, extent.min_lat.into());
-                document.add_i64(self.max_lon, extent.max_lon.into());
-                document.add_i64(self.max_lat, extent.max_lat.into());
+                self.add_extent(&mut document, extent);
             }
             return document;
         }
@@ -725,10 +727,7 @@ impl Fields {
             document.add_text(self.area_postcode, postcode);
         }
         if let Some(extent) = projected.extent {
-            document.add_i64(self.min_lon, extent.min_lon.into());
-            document.add_i64(self.min_lat, extent.min_lat.into());
-            document.add_i64(self.max_lon, extent.max_lon.into());
-            document.add_i64(self.max_lat, extent.max_lat.into());
+            self.add_extent(&mut document, extent);
         }
         if let Some(words) = projected.name_words {
             document.add_u64(self.name_words, words);
@@ -807,7 +806,7 @@ impl Document {
     }
 
     fn project_address(record_id: RecordId, address: &AddressRecord) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "address");
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Address.as_str());
         if let Some(subject) = address.address.subject() {
             builder.name_for_search(subject);
             if let Some(words) = &mut builder.projected.name_words {
@@ -850,7 +849,7 @@ impl Document {
         record_id: RecordId,
         interpolation: &InterpolationRecord,
     ) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "interpolation");
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Interpolation.as_str());
         builder.name_for_search(&interpolation.name());
         let address = &interpolation.address;
         builder.street(address.street.as_deref().or(address.place.as_deref()));
@@ -861,7 +860,7 @@ impl Document {
     }
 
     fn project_street(record_id: RecordId, street: &StreetRecord) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "street");
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Street.as_str());
         for name in std::iter::once(&street.name).chain(&street.alt_names) {
             builder.name(name);
             builder.street(Some(name));
@@ -870,7 +869,7 @@ impl Document {
     }
 
     fn project_postcode(record_id: RecordId, postcode: &PostcodeRecord) -> ProjectionBuilder {
-        let mut builder = ProjectionBuilder::new(record_id, "postcode");
+        let mut builder = ProjectionBuilder::new(record_id, Layer::Postcode.as_str());
         builder.name_for_search(&postcode.name());
         builder.postcode(&postcode.postcode);
         builder
@@ -1104,7 +1103,7 @@ fn exact_string_options() -> TextOptions {
     )
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct ProjectionBuilder {
     projected: Document,
     name_parts: Vec<String>,
@@ -1120,28 +1119,9 @@ impl ProjectionBuilder {
                 record_id,
                 record_count: 1,
                 layers: vec![layer.to_string()],
-                content_text: String::new(),
-                context_text: String::new(),
-                name: None,
-                streets: Vec::new(),
-                address_numbers: Vec::new(),
-                flat_numbers: Vec::new(),
-                units: Vec::new(),
-                postcode: None,
-                autocomplete_subject_text: String::new(),
-                interpolation_range: None,
-                rank_postcodes: Vec::new(),
-                area_postcode: None,
-                country_code: None,
-                extent: None,
-                name_words: None,
-                place_rank: None,
-                prominence: None,
+                ..Document::default()
             },
-            name_parts: Vec::new(),
-            content_parts: Vec::new(),
-            context_parts: Vec::new(),
-            autocomplete_subject_parts: Vec::new(),
+            ..Self::default()
         }
     }
 

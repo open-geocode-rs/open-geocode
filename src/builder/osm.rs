@@ -79,10 +79,9 @@ use crate::{
         Extent, OSM_DATASET, ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord,
         StreetRecord,
     },
-    records::quantize,
     resources::Resources,
     text_index::PostcodeAreas,
-    util::{geo::point_lon_lat, hilbert::hilbert_key},
+    util::geo::point_lon_lat,
 };
 use book::{Book, BookFile};
 use boundary::{
@@ -96,8 +95,8 @@ use checkpoint::{
 use containment::Shapes;
 use emitted::{Emitted, Ready};
 pub(crate) use locations::{
-    CHUNK_BYTES as NODE_SET_CHUNK_BYTES, LOCATION_BYTES as NODE_SLOT_BYTES, LoadStats,
-    TABLE_BYTES as NODE_SET_TABLE_BYTES,
+    CHUNK_BYTES as NODE_SET_CHUNK_BYTES, CHUNK_IDS as NODE_SET_CHUNK_IDS,
+    LOCATION_BYTES as NODE_SLOT_BYTES, LoadStats, TABLE_BYTES as NODE_SET_TABLE_BYTES,
 };
 use locations::{ChunkBits, Locations, NodeSet, Slots};
 use pbf::for_each_block;
@@ -105,7 +104,7 @@ pub use pbf::replication_timestamp;
 use scan::scan_block;
 use spill::{
     Body, Datasets, House, Lent, PendingAddress, PendingNamed, PendingRecord, PlacedAddress,
-    WayKind,
+    WayKind, point_key,
 };
 use timezone::Timezones;
 
@@ -375,6 +374,12 @@ struct Contexts {
     region_groups: HashMap<RecordId, Vec<RecordId>>,
 }
 
+fn dictionary_keys(place: &PlaceRecord) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(&place.name)
+        .chain(&place.alt_names)
+        .filter_map(|name| dictionary_key(name))
+}
+
 fn town_points_by_own_name(
     points: &[(RecordId, PlaceRecord, [f64; 2])],
     index: &BoundaryIndex,
@@ -383,10 +388,7 @@ fn town_points_by_own_name(
     points
         .par_iter()
         .map(|(_, place, [lon, lat])| {
-            let names = std::iter::once(&place.name)
-                .chain(&place.alt_names)
-                .filter_map(|name| dictionary_key(name))
-                .collect::<HashSet<_>>();
+            let names = dictionary_keys(place).collect::<HashSet<_>>();
             index.smallest_area_at(*lon, *lat, |area| {
                 area_names
                     .get(&area)
@@ -500,12 +502,7 @@ impl Contexts {
                     named.extend(settlement.map(|settlement| (holder, settlement)));
                 }
                 (None, Some(settlement)) => {
-                    dot_names.push(
-                        std::iter::once(&place.name)
-                            .chain(&place.alt_names)
-                            .filter_map(|name| dictionary_key(name))
-                            .collect::<Vec<_>>(),
-                    );
+                    dot_names.push(dictionary_keys(&place).collect::<Vec<_>>());
                     dots.push(TownDot::new(record_id, point, place.name, settlement));
                 }
                 (None, None) => {}
@@ -1498,15 +1495,11 @@ impl<'a> Run<'a> {
             .boundaries
             .take()
             .ok_or_else(|| missing("the boundaries"))?;
-        let context_records = self
-            .build
-            .context_records
-            .take()
-            .ok_or_else(|| missing("the context records"))?;
-        self.sorted.insert(
-            "context_records".to_string(),
-            sorter_report(&context_records),
-        );
+        let context_records = take_sorted(
+            &mut self.build.context_records,
+            &mut self.sorted,
+            "context_records",
+        )?;
         let mut ordered = Spool::<PendingRecord>::create(&self.scratch, "context-ordered")?;
         let mut boundary_ids = vec![0; boundaries.len()];
         let mut country_ids = HashMap::new();
@@ -1562,13 +1555,7 @@ impl<'a> Run<'a> {
             .contexts
             .as_ref()
             .ok_or_else(|| missing("the contexts"))?;
-        let streets = self
-            .build
-            .streets
-            .take()
-            .ok_or_else(|| missing("the streets"))?;
-        self.sorted
-            .insert("streets".to_string(), sorter_report(&streets));
+        let streets = take_sorted(&mut self.build.streets, &mut self.sorted, "streets")?;
         let records = open(&mut self.build.records, "records")?;
         self.build.report.accepted.streets = join_streets(
             streets,
@@ -1655,13 +1642,7 @@ impl<'a> Run<'a> {
 
     fn resolve_places(&mut self) -> Result<()> {
         let phase = Instant::now();
-        let places = self
-            .build
-            .places
-            .take()
-            .ok_or_else(|| missing("the places"))?;
-        self.sorted
-            .insert("places".to_string(), sorter_report(&places));
+        let places = take_sorted(&mut self.build.places, &mut self.sorted, "places")?;
         let records = open(&mut self.build.records, "records")?;
         let mut overture = self.build.report.overture.take();
         let report = &mut self.build.report;
@@ -1707,13 +1688,7 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let phase = Instant::now();
-        let addresses = self
-            .build
-            .addresses
-            .take()
-            .ok_or_else(|| missing("the addresses"))?;
-        self.sorted
-            .insert("addresses".to_string(), sorter_report(&addresses));
+        let addresses = take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
         let parcel_sources: HashSet<_> = self
             .imports
             .iter()
@@ -1775,13 +1750,8 @@ impl<'a> Run<'a> {
         let seq = &mut self.build.seq;
         let (postcodes, book, lent) = match self.address_book.take() {
             None => {
-                let addresses = self
-                    .build
-                    .addresses
-                    .take()
-                    .ok_or_else(|| missing("the addresses"))?;
-                self.sorted
-                    .insert("addresses".to_string(), sorter_report(&addresses));
+                let addresses =
+                    take_sorted(&mut self.build.addresses, &mut self.sorted, "addresses")?;
                 let mut runs = AddressRuns::new(
                     records,
                     seq,
@@ -1833,21 +1803,20 @@ impl<'a> Run<'a> {
         let mut points = Spool::create(&self.scratch, "postcode-points")?;
         for record in postcodes.into_records() {
             report.accept_postcode();
-            let [lon, lat] = point_lon_lat(&record.geometry).ok_or_else(|| {
+            let point = point_lon_lat(&record.geometry).ok_or_else(|| {
                 Error::BadGeometry(format!("postcode {} has no point", record.postcode))
             })?;
             points.write(&NamedPoint {
                 name: record.postcode.clone(),
-                point: [lon, lat],
+                point,
             })?;
             let records = open(&mut self.build.records, "records")?;
-            records.push(PendingRecord {
-                key: hilbert_key(quantize(lon)?, quantize(lat)?),
-                seq: self.build.seq,
-                origin: None,
-                body: Record::Postcode(record).into(),
-            })?;
-            self.build.seq += 1;
+            records.push(PendingRecord::next(
+                point,
+                &mut self.build.seq,
+                None,
+                Record::Postcode(record).into(),
+            )?)?;
         }
         self.postcodes = Some(points.finish()?);
         self.build.report.phases.address_order_ms += phase.elapsed().as_millis();
@@ -1947,14 +1916,8 @@ impl<'a> Run<'a> {
             .map(|point| point.map(|NamedPoint { name, point }| (name, point)))
             .collect::<Result<Vec<_>>>()?;
         writer.set_postcode_areas(PostcodeAreas::new(points));
-        let records = self
-            .build
-            .records
-            .take()
-            .ok_or_else(|| missing("the records"))?;
-        let record_stats = sorter_report(&records);
-        self.sorted
-            .insert("records".to_string(), record_stats.clone());
+        let records = take_sorted(&mut self.build.records, &mut self.sorted, "records")?;
+        let items = records.stats().items;
         let books = self
             .books
             .take()
@@ -1963,7 +1926,7 @@ impl<'a> Run<'a> {
             &mut writer,
             &mut sample,
             records.finish()?,
-            record_stats.items,
+            items,
             &index,
             Some(&books),
             qrank.as_ref(),
@@ -2242,17 +2205,21 @@ impl<'a> Run<'a> {
         )?;
         if let Some(weights) = weights {
             let bytes = weights.to_bytes();
-            sealed.add_section(WEIGHTS_SECTION, WEIGHTS_VERSION, &bytes)?;
-            stats.bytes = sealed.bytes();
-            stats
-                .sections
-                .insert(WEIGHTS_SECTION.to_string(), bytes.len() as u64);
+            add_section(
+                &mut sealed,
+                &mut stats,
+                WEIGHTS_SECTION,
+                WEIGHTS_VERSION,
+                &bytes,
+            )?;
             let typed = training.typed_queries.to_bytes();
-            sealed.add_section(TYPED_QUERIES_SECTION, TYPED_QUERIES_VERSION, &typed)?;
-            stats.bytes = sealed.bytes();
-            stats
-                .sections
-                .insert(TYPED_QUERIES_SECTION.to_string(), typed.len() as u64);
+            add_section(
+                &mut sealed,
+                &mut stats,
+                TYPED_QUERIES_SECTION,
+                TYPED_QUERIES_VERSION,
+                &typed,
+            )?;
         }
         let scratch = Arc::clone(&self.scratch);
         self.sample_saved = None;
@@ -2271,10 +2238,13 @@ impl<'a> Run<'a> {
             .as_ref()
             .is_some_and(|report| report.kept + report.duplicates > 0)
         {
-            let notices = crate::licences::OVERTURE_NOTICES.as_bytes();
-            let section = crate::pack::OVERTURE_NOTICES_SECTION;
-            sealed.add_section(section, 1, notices)?;
-            stats.sections.insert(section.into(), notices.len() as u64);
+            add_section(
+                &mut sealed,
+                &mut stats,
+                crate::pack::OVERTURE_NOTICES_SECTION,
+                1,
+                crate::licences::OVERTURE_NOTICES.as_bytes(),
+            )?;
         }
         if self.options.tiger {
             let counties = tiger::counties_for_pack(&sealed.path(), &self.options.pack)?;
@@ -2401,6 +2371,30 @@ fn sorter_report<T: Spill + Ord + Send + Sync + 'static>(
         items: stats.items,
         runs: stats.runs,
     }
+}
+
+fn add_section(
+    sealed: &mut SealedPack,
+    stats: &mut BuildStats,
+    name: &str,
+    version: u32,
+    bytes: &[u8],
+) -> Result<()> {
+    sealed.add_section(name, version, bytes)?;
+    stats.sections.insert(name.to_string(), bytes.len() as u64);
+    Ok(())
+}
+
+fn take_sorted<T: Spill + Ord + Send + Sync + 'static>(
+    sorter: &mut Option<ExternalSorter<T>>,
+    sorted: &mut BTreeMap<String, SorterReport>,
+    name: &str,
+) -> Result<ExternalSorter<T>> {
+    let sorter = sorter
+        .take()
+        .ok_or_else(|| missing(&format!("the {}", name.replace('_', " "))))?;
+    sorted.insert(name.to_string(), sorter_report(&sorter));
+    Ok(sorter)
 }
 
 fn open<'s, T>(
@@ -2532,17 +2526,11 @@ impl Build {
                 identity: Identity::default(),
             });
         }
-        let [lon, lat] = record.display_point().ok_or_else(|| {
+        let point = record.display_point().ok_or_else(|| {
             Error::BadGeometry(format!("record {} has no display point", record.id()))
         })?;
         let context = record.layer().is_context();
-        let pending = PendingRecord {
-            key: hilbert_key(quantize(lon)?, quantize(lat)?),
-            seq: self.seq,
-            origin,
-            body: record.into(),
-        };
-        self.seq += 1;
+        let pending = PendingRecord::next(point, &mut self.seq, origin, record.into())?;
         if context {
             open(&mut self.context_records, "context records")?.push(pending)
         } else {
@@ -2642,10 +2630,9 @@ impl<'a> AddressRuns<'a> {
             .collect::<Vec<_>>();
         for (((address, shelved), start), country) in batch.into_iter().zip(starts).zip(countries) {
             if start {
-                let [lon, lat] = address.point;
                 self.group = Some((
                     address.group_key().to_vec(),
-                    hilbert_key(quantize(lon)?, quantize(lat)?),
+                    point_key(address.point)?,
                     country,
                 ));
             }
@@ -2836,17 +2823,15 @@ fn emit_resolved_place(
     seq: &mut u64,
     place: crate::record::PoiRecord,
 ) -> Result<()> {
-    let [lon, lat] = Record::Poi(place.clone())
+    let point = Record::Poi(place.clone())
         .display_point()
         .ok_or_else(|| Error::BadGeometry(format!("place {} has no point", place.id())))?;
-    records.push(PendingRecord {
-        key: hilbert_key(quantize(lon)?, quantize(lat)?),
-        seq: *seq,
-        origin: None,
-        body: Record::Poi(place).into(),
-    })?;
-    *seq += 1;
-    Ok(())
+    records.push(PendingRecord::next(
+        point,
+        seq,
+        None,
+        Record::Poi(place).into(),
+    )?)
 }
 
 fn join_streets(
@@ -2890,14 +2875,12 @@ fn join_streets(
             })
             .collect::<Vec<_>>();
         for street in joined {
-            let [lon, lat] = street.representative_point;
-            records.push(PendingRecord {
-                key: hilbert_key(quantize(lon)?, quantize(lat)?),
-                seq: *seq,
-                origin: None,
-                body: Record::Street(street).into(),
-            })?;
-            *seq += 1;
+            records.push(PendingRecord::next(
+                street.representative_point,
+                seq,
+                None,
+                Record::Street(street).into(),
+            )?)?;
             count += 1;
         }
         Ok(())
@@ -3751,35 +3734,15 @@ mod tests {
                     &[20, 9999],
                     &[("highway", "residential"), ("name", "Ghost Road")],
                 ),
-                way(
-                    605,
-                    &[30, 31, 32, 33, 30],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "10"),
-                        ("name", "Bay Ward"),
-                    ],
-                ),
+                way(605, &[30, 31, 32, 33, 30], &admin("10", "Bay Ward")),
             ],
             vec![
                 relation(
                     900,
                     &[(500, "outer"), (501, "outer")],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "8"),
-                        ("name", "Toronto"),
-                    ],
+                    &admin("8", "Toronto"),
                 ),
-                relation(
-                    902,
-                    &[(605, "outer")],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "10"),
-                        ("name", "Bay Ward Relation"),
-                    ],
-                ),
+                relation(902, &[(605, "outer")], &admin("10", "Bay Ward Relation")),
                 relation(
                     901,
                     &[(502, "outer")],
@@ -3845,12 +3808,8 @@ mod tests {
         let search = |countries: Vec<String>| {
             searcher
                 .search(&TextSearchOptions {
-                    query: "King Street".to_string(),
-                    limit: 20,
-                    layer: None,
                     countries,
-                    focus: None,
-                    bbox: None,
+                    ..search_options("King Street", 20, None)
                 })
                 .expect("search")
         };
@@ -3886,6 +3845,28 @@ mod tests {
                     hit.record_id
                 );
             }
+        }
+    }
+
+    fn record_of(reader: &Reader, id: &str) -> RecordId {
+        reader
+            .find_by_source_id(id)
+            .expect("lookup")
+            .unwrap_or_else(|| panic!("{id} is in the Pack"))
+    }
+
+    fn search_options(
+        query: impl Into<String>,
+        limit: usize,
+        layer: Option<&str>,
+    ) -> TextSearchOptions {
+        TextSearchOptions {
+            query: query.into(),
+            limit,
+            layer: layer.map(str::to_string),
+            countries: Vec::new(),
+            focus: None,
+            bbox: None,
         }
     }
 
@@ -4063,14 +4044,11 @@ mod tests {
         let searcher = TextSearcher::open(&pack).expect("searcher");
         for (area, id) in [("字広畑", "parcels:row:1"), ("字田中", "parcels:row:2")] {
             let hits = searcher
-                .search(&TextSearchOptions {
-                    query: format!("福島県いわき市平幕ノ内{area}2-2"),
-                    limit: 1,
-                    layer: Some("address".to_owned()),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(
+                    format!("福島県いわき市平幕ノ内{area}2-2"),
+                    1,
+                    Some("address"),
+                ))
                 .expect("geocode parcel");
             let [hit] = hits.as_slice() else {
                 panic!("expected one parcel for {area}: {hits:?}");
@@ -4341,14 +4319,7 @@ mod tests {
         let searcher = TextSearcher::open(TOWN_IMPORTS.built.pack()).expect("searcher");
         let top = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 1,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(query, 1, None))
                 .expect("search")
                 .into_iter()
                 .map(|hit| hit.record.id)
@@ -4609,14 +4580,7 @@ mod tests {
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let top = |query: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.to_string(),
-                    limit: 1,
-                    layer: None,
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(query, 1, None))
                 .expect("search")
                 .into_iter()
                 .map(|hit| hit.record.id)
@@ -4721,7 +4685,7 @@ mod tests {
                     .flatten();
                 let key = match keys.last() {
                     Some(&previous) if this_street.is_some() && this_street == street => previous,
-                    _ => hilbert_key(header.lon_e7, header.lat_e7),
+                    _ => crate::util::hilbert::hilbert_key(header.lon_e7, header.lat_e7),
                 };
                 street = this_street;
                 keys.push(key);
@@ -4750,14 +4714,7 @@ mod tests {
 
         let searcher = TextSearcher::open(TOWN.pack()).expect("searcher");
         let hits = searcher
-            .search(&TextSearchOptions {
-                query: "10 King Street".into(),
-                limit: 1,
-                layer: Some("address".into()),
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&search_options("10 King Street", 1, Some("address")))
             .expect("search");
         assert_eq!(hits[0].record.id, "osm:node:1");
         assert_eq!(hits[0].record.label, "10 King Street, Toronto, M5V 1A1");
@@ -4895,14 +4852,7 @@ mod tests {
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let first = |query: &str, layer: &str| {
             searcher
-                .search(&TextSearchOptions {
-                    query: query.into(),
-                    limit: 1,
-                    layer: Some(layer.into()),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(query, 1, Some(layer)))
                 .expect("search")
                 .first()
                 .map(|hit| hit.record.id.clone())
@@ -5174,14 +5124,11 @@ mod tests {
                 Some(_) => &addresses,
             };
             searcher
-                .search(&TextSearchOptions {
-                    query: query.into(),
-                    limit: 5,
-                    layer: layer.filter(|layer| *layer != "poi").map(str::to_string),
-                    countries: Vec::new(),
-                    focus: None,
-                    bbox: None,
-                })
+                .search(&search_options(
+                    query,
+                    5,
+                    layer.filter(|layer| *layer != "poi"),
+                ))
                 .expect("search")
         };
         let ids = |hits: &[TextSearchHit]| {
@@ -5275,14 +5222,7 @@ mod tests {
         TextSearcher::open(NL_PLACES.pack())
             .expect("searcher")
             .places()
-            .search(&TextSearchOptions {
-                query: query.into(),
-                limit: 5,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&search_options(query, 5, None))
             .expect("search")
     }
 
@@ -5578,15 +5518,7 @@ mod tests {
                 way(104, &[44, 45, 46, 47, 44], &[]),
             ],
             vec![
-                relation(
-                    900,
-                    &[(100, "outer")],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "8"),
-                        ("name", "Kadestad"),
-                    ],
-                ),
+                relation(900, &[(100, "outer")], &admin("8", "Kadestad")),
                 relation(
                     901,
                     &[(103, "outer"), (104, "outer")],
@@ -5604,10 +5536,7 @@ mod tests {
     fn a_built_area_street_and_outlined_place_answer_with_their_bbox() {
         let reader = Reader::open(NL_PLACES.pack()).expect("reader");
         let bbox = |id: &str| {
-            let record = reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"));
+            let record = record_of(&reader, id);
             reader.record_summary(record).expect("summary").bbox
         };
         assert_eq!(bbox("osm:relation:5900"), Some([4.0, 54.0, 4.2, 54.1]));
@@ -5681,27 +5610,14 @@ mod tests {
                     &[("place", "suburb"), ("name", "Westwijk")],
                 ),
             ],
-            vec![relation(
-                900,
-                &[(100, "outer")],
-                &[
-                    ("boundary", "administrative"),
-                    ("admin_level", "8"),
-                    ("name", "Havenstad"),
-                ],
-            )],
+            vec![relation(900, &[(100, "outer")], &admin("8", "Havenstad"))],
         ]
     }
 
     #[test]
     fn a_built_area_lies_in_the_areas_broader_than_it() {
         let reader = Reader::open(ZONELESS.pack()).expect("reader");
-        let record = |id: &str| {
-            reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"))
-        };
+        let record = |id: &str| record_of(&reader, id);
         let chain = |id: &str| {
             reader
                 .boundary_context(record(id))
@@ -5796,15 +5712,7 @@ mod tests {
                     &[("place", "island"), ("name", "Groot Eiland")],
                 ),
             ],
-            vec![relation(
-                900,
-                &[(100, "outer")],
-                &[
-                    ("boundary", "administrative"),
-                    ("admin_level", "8"),
-                    ("name", "Eilandstad"),
-                ],
-            )],
+            vec![relation(900, &[(100, "outer")], &admin("8", "Eilandstad"))],
         ]
     }
 
@@ -5844,12 +5752,7 @@ mod tests {
         );
 
         let reader = Reader::open(NL_PLACES.pack()).expect("reader");
-        let record = |id: &str| {
-            reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"))
-        };
+        let record = |id: &str| record_of(&reader, id);
         let timezone = |id: &str| {
             let record = record(id);
             let zone = reader
@@ -6049,10 +5952,7 @@ mod tests {
         use crate::record::AccessPoint;
         let reader = Reader::open(NL_PLACES.pack()).expect("reader");
         let access = |id: &str| {
-            let record = reader
-                .find_by_source_id(id)
-                .expect("lookup")
-                .unwrap_or_else(|| panic!("{id} is in the Pack"));
+            let record = record_of(&reader, id);
             reader.record_summary(record).expect("summary").access
         };
         let point = |lon: f64, lat: f64, kind: &str| AccessPoint {
@@ -6132,11 +6032,7 @@ mod tests {
                     relation(
                         relation_id,
                         &[(ways, "outer"), (ways + 1, "outer")],
-                        &[
-                            ("boundary", "administrative"),
-                            ("admin_level", level),
-                            ("name", name),
-                        ],
+                        &admin(level, name),
                     ),
                 )
             };
@@ -6312,14 +6208,7 @@ mod tests {
         );
         let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
         let found = searcher
-            .search(&TextSearchOptions {
-                query: "Grande Rue, Poitiers".to_string(),
-                limit: 1,
-                layer: None,
-                countries: Vec::new(),
-                focus: None,
-                bbox: None,
-            })
+            .search(&search_options("Grande Rue, Poitiers", 1, None))
             .expect("search")
             .into_iter()
             .map(|hit| hit.record.id)
@@ -6880,11 +6769,7 @@ mod tests {
                     .zip(ring)
                     .map(|(id, (lat, lon))| node(*id, *lat, *lon, &[])),
             );
-            let tags = [
-                ("boundary", "administrative"),
-                ("admin_level", level),
-                ("name", name),
-            ];
+            let tags = admin(level, name);
             blocks[2].push(way(way_id, &[&ids[..], &ids[..1]].concat(), &tags));
         }
         write_pbf(&input, &blocks);
@@ -8196,26 +8081,10 @@ mod tests {
                 node(203, 6.0, -1.0, &[]),
             ],
             vec![
-                way(
-                    100,
-                    &[100, 101, 102, 103, 100],
-                    &[
-                        ("boundary", "administrative"),
-                        ("admin_level", "10"),
-                        ("name", "Ballard"),
-                    ],
-                ),
+                way(100, &[100, 101, 102, 103, 100], &admin("10", "Ballard")),
                 way(200, &[200, 201, 202, 203, 200], &[]),
             ],
-            vec![relation(
-                900,
-                &[(200, "outer")],
-                &[
-                    ("boundary", "administrative"),
-                    ("admin_level", "8"),
-                    ("name", "Lake City"),
-                ],
-            )],
+            vec![relation(900, &[(200, "outer")], &admin("8", "Lake City"))],
         ]
     }
 

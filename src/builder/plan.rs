@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     builder::osm::{
-        MIN_BOUNDARY_BATCH_BYTES, NODE_SET_CHUNK_BYTES, NODE_SET_TABLE_BYTES, NODE_SLOT_BYTES,
+        MIN_BOUNDARY_BATCH_BYTES, NODE_SET_CHUNK_BYTES, NODE_SET_CHUNK_IDS, NODE_SET_TABLE_BYTES,
+        NODE_SLOT_BYTES,
     },
     error::{Error, Result},
     memory::{MAX_DERIVED_BUDGET_BYTES, MIN_BUDGET_BYTES},
@@ -93,7 +94,7 @@ impl ItemCounts {
 }
 
 fn node_set_bytes(needed: u64) -> u64 {
-    let chunks = needed.min(NODE_ID_SPACE.div_ceil(65_536));
+    let chunks = needed.min(NODE_ID_SPACE.div_ceil(NODE_SET_CHUNK_IDS));
     NODE_SET_TABLE_BYTES + chunks * NODE_SET_CHUNK_BYTES
 }
 

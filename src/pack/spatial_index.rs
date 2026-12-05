@@ -65,6 +65,23 @@ pub struct Commit {
     pub context_point_count: u64,
 }
 
+fn bbox_bytes(bbox: BoundingBox) -> [u8; BOX_BYTES] {
+    let mut bytes = [0; BOX_BYTES];
+    for (chunk, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(bbox) {
+        *chunk = value.to_le_bytes();
+    }
+    bytes
+}
+
+fn bbox_of(bytes: &[u8; BOX_BYTES]) -> BoundingBox {
+    let (values, _) = bytes.as_chunks::<4>();
+    std::array::from_fn(|at| i32::from_le_bytes(values[at]))
+}
+
+fn overlaps(left: BoundingBox, right: BoundingBox) -> bool {
+    left[0] <= right[2] && right[0] <= left[2] && left[1] <= right[3] && right[1] <= left[3]
+}
+
 fn union(left: BoundingBox, right: BoundingBox) -> BoundingBox {
     [
         left[0].min(right[0]),
@@ -124,14 +141,9 @@ impl TreeWriter {
                 &format!("spatial-{}-parents.bin", self.name),
             )?);
             for bbox in &self.parents {
-                for value in bbox {
-                    file.write_all(&value.to_le_bytes())?;
-                }
+                file.write_all(&bbox_bytes(*bbox))?;
             }
-            self.saved = Some(
-                file.into_inner()
-                    .map_err(std::io::IntoInnerError::into_error)?,
-            );
+            self.saved = Some(crate::extsort::flushed(file)?);
         }
         let saved = self.saved.as_ref().expect("parents saved");
         Ok(TreeState {
@@ -164,11 +176,7 @@ impl TreeWriter {
             .as_chunks::<BOX_BYTES>()
             .0
             .iter()
-            .map(|bbox| {
-                std::array::from_fn(|at| {
-                    i32::from_le_bytes(bbox[at * 4..at * 4 + 4].try_into().expect("4 bytes"))
-                })
-            })
+            .map(bbox_of)
             .collect();
         Ok(Self {
             name: name.to_string(),
@@ -182,9 +190,7 @@ impl TreeWriter {
     }
 
     fn push(&mut self, bbox: BoundingBox, id: u64) -> Result<()> {
-        for value in bbox {
-            self.leaves.write_all(&value.to_le_bytes())?;
-        }
+        self.leaves.write_all(&bbox_bytes(bbox))?;
         if let Some(ids) = &mut self.ids {
             ids.write_all(&id.to_le_bytes())?;
         }
@@ -238,9 +244,7 @@ impl TreeWriter {
         pack.write_all(&[u8::from(self.ids.is_some()), offset_width])?;
         for level in &levels {
             for bbox in level {
-                for value in bbox {
-                    pack.write_all(&value.to_le_bytes())?;
-                }
+                pack.write_all(&bbox_bytes(*bbox))?;
             }
         }
         for offset in offsets {
@@ -281,8 +285,7 @@ impl TreeWriter {
             while node.len() < NODE_SIZE && item < self.count {
                 let mut bytes = [0; BOX_BYTES];
                 leaves.read_exact(&mut bytes)?;
-                let (values, _) = bytes.as_chunks::<4>();
-                let bbox = std::array::from_fn(|at| i32::from_le_bytes(values[at]));
+                let bbox = bbox_of(&bytes);
                 let id = match &mut ids {
                     Some(ids) => {
                         let mut id = [0; 8];
@@ -595,13 +598,12 @@ impl Tree {
             .and_then(|offset| offset.checked_add(HEADER_BYTES))
             .filter(|at| at + BOX_BYTES <= self.directory_start)
             .ok_or_else(|| self.inconsistent())?;
-        let mut bbox = [0; 4];
-        for (index, value) in bbox.iter_mut().enumerate() {
-            let bytes =
-                read_u32_le(&self.bytes, at + index * 4).ok_or_else(|| self.inconsistent())?;
-            *value = i32::from_le_bytes(bytes.to_le_bytes());
-        }
-        Ok(bbox)
+        let bytes = self
+            .bytes
+            .get(at..)
+            .and_then(|bytes| bytes.first_chunk())
+            .ok_or_else(|| self.inconsistent())?;
+        Ok(bbox_of(bytes))
     }
 
     fn leaves(&self, node: usize) -> Result<LeafNode> {
@@ -684,21 +686,15 @@ impl Tree {
         let Some(root) = self.levels.len().checked_sub(1) else {
             return Ok(false);
         };
-        let overlaps = |bbox: BoundingBox| {
-            bbox[0] <= bounds[2]
-                && bounds[0] <= bbox[2]
-                && bbox[1] <= bounds[3]
-                && bounds[1] <= bbox[3]
-        };
         let mut pending = vec![(root, 0)];
         while let Some((level, node)) = pending.pop() {
             let (start, _) = self.levels[level];
-            if !overlaps(self.bbox(start + node)?) {
+            if !overlaps(self.bbox(start + node)?, bounds) {
                 continue;
             }
             if level == 1 {
                 for (_, (bbox, id)) in self.leaves(node)?.iter().rev() {
-                    if overlaps(*bbox) && matches(*id)? {
+                    if overlaps(*bbox, bounds) && matches(*id)? {
                         return Ok(true);
                     }
                 }
@@ -995,22 +991,19 @@ impl Reader {
             return Ok(());
         };
         let mut pending = vec![(root, 0)];
-        let overlaps = |box_: BoundingBox| {
-            box_[0] <= bbox[2] && bbox[0] <= box_[2] && box_[1] <= bbox[3] && bbox[1] <= box_[3]
-        };
         while let Some((level, node)) = pending.pop() {
             let (start, _) = self.blocks.levels[level];
-            if !overlaps(self.blocks.bbox(start + node)?) {
+            if !overlaps(self.blocks.bbox(start + node)?, bbox) {
                 continue;
             }
             if level == 1 {
                 for (_, (block_box, block)) in self.blocks.leaves(node)?.iter() {
-                    if !overlaps(*block_box) {
+                    if !overlaps(*block_box, bbox) {
                         continue;
                     }
                     self.records
                         .block_points(*block, |id, layer, lon, lat, _| {
-                            if layer == Layer::Address && overlaps([lon, lat, lon, lat]) {
+                            if layer == Layer::Address && overlaps([lon, lat, lon, lat], bbox) {
                                 visit(id, [dequantize(lon), dequantize(lat)])?;
                             }
                             Ok(())
@@ -1144,27 +1137,7 @@ impl Reader {
         radius_m: f64,
         limit: usize,
     ) -> Result<Vec<PointCandidate>> {
-        let mut candidates = Vec::new();
-        let mut closest = Closest::new(limit);
-        for found in self.context.nearest(lon, lat, radius_m)? {
-            let (record_id, bound) = found?;
-            if closest.settled(bound) {
-                break;
-            }
-            let (layer, point_lon, point_lat) = self.records.point(record_id)?;
-            let distance_m = haversine_m(lon, lat, point_lon, point_lat);
-            if distance_m <= radius_m && layer.is_context() {
-                closest.add(distance_m);
-                candidates.push(PointCandidate {
-                    record_id,
-                    layer,
-                    lon: point_lon,
-                    lat: point_lat,
-                    distance_m,
-                });
-            }
-        }
-        Ok(closest_candidates(candidates, limit))
+        self.nearest_context_points(lon, lat, radius_m, limit, |layer, _| Ok(layer.is_context()))
     }
 
     pub fn nearest_context_points(

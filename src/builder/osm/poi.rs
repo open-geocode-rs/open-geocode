@@ -23,7 +23,7 @@ use super::{
     address::address_components,
     containment,
     emitted::Emitted,
-    tags::{OsmTags, alternate_names, item, name_tags, prominence},
+    tags::{OsmTags, add_alt_names, alternate_names, item, name_tags, prominence},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -595,14 +595,11 @@ fn merge(leader: &mut PoiRecord, member: PoiRecord) {
     }
     .kept();
     leader.prominence = leader.prominence.max(member.prominence);
-    for name in std::iter::once(member.name).chain(member.alt_names) {
-        let known = std::iter::once(&leader.name)
-            .chain(&leader.alt_names)
-            .any(|known| known.to_lowercase() == name.to_lowercase());
-        if !known {
-            leader.alt_names.push(name);
-        }
-    }
+    add_alt_names(
+        &leader.name,
+        &mut leader.alt_names,
+        std::iter::once(member.name).chain(member.alt_names),
+    );
 }
 
 fn first_stated(
@@ -794,13 +791,7 @@ fn poi_name(tags: &BTreeMap<String, String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-            .collect()
-    }
+    use crate::builder::osm::test_pbf::tag_map;
 
     fn emit(pairs: &[(&str, &str)]) -> Emitted {
         let mut out = Emitted::default();
@@ -812,7 +803,7 @@ mod tests {
                 lat: 43.65,
                 lon: -79.38,
                 location_precision: LocationPrecision::Point,
-                tags: poi_tags(&tags(pairs), None),
+                tags: poi_tags(&tag_map(pairs), None),
                 outline: None,
                 nodes: vec![7],
             },
@@ -853,7 +844,7 @@ mod tests {
 
     fn outlined(mut place: Place, half: f64) -> Place {
         let [lon, lat] = point_of(&place.record).expect("a point");
-        let (dx, dy) = (half / 66_660.0, half / 111_320.0);
+        let (dx, dy) = (half / 66_660.0, half / crate::util::geo::METRES_PER_DEGREE);
         let ring = vec![
             (lon - dx, lat - dy),
             (lon + dx, lat - dy),
@@ -1121,8 +1112,8 @@ mod tests {
 
     #[test]
     fn categorizes_by_the_preset_its_tags_match_best() {
-        let point = |pairs: &[(&str, &str)]| poi_category(&tags(pairs), Drawn::Point);
-        let area = |pairs: &[(&str, &str)]| poi_category(&tags(pairs), Drawn::Area);
+        let point = |pairs: &[(&str, &str)]| poi_category(&tag_map(pairs), Drawn::Point);
+        let area = |pairs: &[(&str, &str)]| poi_category(&tag_map(pairs), Drawn::Area);
         assert_eq!(
             area(&[("building", "school"), ("amenity", "school")]).as_deref(),
             Some("amenity:school")
@@ -1149,7 +1140,7 @@ mod tests {
     #[test]
     fn excludes_noise_unnamed_and_unlisted_objects() {
         let drawn_named = |pairs: &[(&str, &str)], drawn| {
-            let mut tags = tags(pairs);
+            let mut tags = tag_map(pairs);
             tags.insert("name".to_string(), "Example".to_string());
             is_poi(&tags, drawn)
         };
@@ -1181,34 +1172,34 @@ mod tests {
         ));
 
         assert!(
-            !is_poi(&tags(&[("amenity", "cafe")]), Drawn::Point),
+            !is_poi(&tag_map(&[("amenity", "cafe")]), Drawn::Point),
             "unnamed"
         );
         assert!(!is_poi(
-            &tags(&[("amenity", "cafe"), ("name", "  ")]),
+            &tag_map(&[("amenity", "cafe"), ("name", "  ")]),
             Drawn::Point
         ));
         assert!(!is_poi(
-            &tags(&[("amenity", "cafe"), ("name", "12")]),
+            &tag_map(&[("amenity", "cafe"), ("name", "12")]),
             Drawn::Point
         ));
     }
 
     #[test]
     fn keeps_only_poi_and_valid_address_tags() {
-        let source = tags(&[
+        let source = tag_map(&[
             ("name", "Tim Hortons"),
             ("amenity", "cafe"),
             ("cuisine", "coffee_shop"),
             ("addr:housenumber", "123"),
         ]);
-        let address = tags(&[
+        let address = tag_map(&[
             ("addr:housenumber", "123"),
             ("addr:street", "King Street West"),
         ]);
         assert_eq!(
             poi_tags(&source, None),
-            tags(&[
+            tag_map(&[
                 ("name", "Tim Hortons"),
                 ("amenity", "cafe"),
                 ("cuisine", "coffee_shop")
@@ -1220,8 +1211,8 @@ mod tests {
     #[test]
     fn emits_its_address_as_an_address_and_itself_as_a_poi() {
         let mut out = Emitted::default();
-        let source = tags(&[("name", " Tim  Hortons "), ("amenity", "cafe")]);
-        let address = tags(&[
+        let source = tag_map(&[("name", " Tim  Hortons "), ("amenity", "cafe")]);
+        let address = tag_map(&[
             ("addr:housenumber", "123"),
             ("addr:street", "King Street West"),
             ("addr:postcode", "M5V 1A1"),
@@ -1437,7 +1428,7 @@ mod tests {
     #[test]
     fn an_object_closed_for_good_is_no_poi() {
         for prefix in ["disused", "abandoned", "was", "demolished", "razed"] {
-            let closed = tags(&[("name", "De Pindol"), (&format!("{prefix}:amenity"), "pub")]);
+            let closed = tag_map(&[("name", "De Pindol"), (&format!("{prefix}:amenity"), "pub")]);
             assert!(!is_poi(&closed, Drawn::Point), "{prefix}");
             assert!(!is_poi(&closed, Drawn::Area), "{prefix}");
         }
@@ -1506,7 +1497,7 @@ mod tests {
 
     #[test]
     fn a_key_any_preset_takes_every_value_but_no() {
-        let point = |pairs: &[(&str, &str)]| poi_category(&tags(pairs), Drawn::Point);
+        let point = |pairs: &[(&str, &str)]| poi_category(&tag_map(pairs), Drawn::Point);
         assert_eq!(point(&[("craft", "yes")]).as_deref(), Some("craft:yes"));
         assert_eq!(point(&[("craft", "no")]), None);
     }

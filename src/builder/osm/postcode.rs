@@ -6,7 +6,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::{
     parse::lattice::CountryCode,
     record::{DerivedSourceProvenance, PostcodeRecord, point_geometry},
-    util::geo::haversine_m,
+    util::{geo::haversine_m, text::collapse_whitespace},
 };
 
 use super::spill::Fields;
@@ -162,20 +162,9 @@ fn hash_point(lon: f64, lat: f64) -> u64 {
 }
 
 fn clean_postcode(value: &str) -> Option<String> {
-    let cleaned = value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_uppercase();
-    if cleaned.is_empty()
-        || !cleaned
-            .chars()
-            .any(|character| character.is_ascii_alphanumeric())
-    {
-        None
-    } else {
-        Some(cleaned)
-    }
+    collapse_whitespace(value)
+        .map(|cleaned| cleaned.to_ascii_uppercase())
+        .filter(|cleaned| cleaned.bytes().any(|byte| byte.is_ascii_alphanumeric()))
 }
 
 #[cfg(test)]

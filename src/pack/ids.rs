@@ -11,12 +11,15 @@ use rayon::prelude::*;
 use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
-    extsort::{ExternalSorter, Scratch, ScratchFile, Spill},
+    extsort::{ExternalSorter, Scratch, ScratchFile, Spill, flushed},
     memory::Budget,
     pack::{self, RecordId},
     record::ObjectType,
     records,
-    util::codec::{get_u64, put_u64},
+    util::{
+        bits::width,
+        codec::{get_u64, put_u64},
+    },
 };
 
 pub const SECTION: &str = "places/ids";
@@ -139,7 +142,7 @@ fn build(
             ids.push(catalogued)?;
         }
     }
-    let width = (u64::BITS - blocks.leading_zeros()).div_ceil(8).max(1) as usize;
+    let width = width(blocks).div_ceil(8).max(1) as usize;
     let mut keys = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.keys")?);
     let mut firsts = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.firsts")?);
     let mut more = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.more")?);
@@ -177,9 +180,9 @@ fn build(
     if let Some(first) = held {
         flush(first, &mut others)?;
     }
-    let keys = finished(keys)?;
-    let firsts = finished(firsts)?;
-    let more = finished(more)?;
+    let keys = flushed(keys)?;
+    let firsts = flushed(firsts)?;
+    let more = flushed(more)?;
     let mut values = ScratchFile::create(scratch, LABEL, "places-ids.values")?;
     io::copy(&mut io::repeat(0).take(places * width as u64), &mut values)?;
     let function = {
@@ -208,17 +211,11 @@ fn build(
     section.write_all(&more_count.to_le_bytes())?;
     io::copy(&mut File::open(more.path())?, &mut section)?;
     function.write(&mut section)?;
-    finished(section)
+    flushed(section)
 }
 
 fn perfect_hash(keys: &[[u8; 8]]) -> GOFunction {
     GOFunction::from_slice_with_conf(keys, GOBuildConf::with_ct(Default::default(), 0))
-}
-
-fn finished(writer: BufWriter<ScratchFile>) -> Result<ScratchFile> {
-    writer
-        .into_inner()
-        .map_err(|error| Error::Io(error.into_error()))
 }
 
 fn mapped(file: &ScratchFile) -> Result<Option<Mmap>> {
@@ -261,10 +258,9 @@ impl std::fmt::Debug for Catalogue {
 
 impl Catalogue {
     pub fn open(container: &Container) -> Result<Option<Arc<Self>>> {
-        if !container.sections().contains_key(SECTION) {
+        let Some(bytes) = container.optional_section(SECTION, VERSION)? else {
             return Ok(None);
-        }
-        let bytes = container.section(SECTION, VERSION)?;
+        };
         let truncated = || Error::Decode("the id catalogue is truncated");
         let width = usize::from(*bytes.first().ok_or_else(truncated)?);
         let count = crate::util::codec::read_u64_le(&bytes, 1).ok_or_else(truncated)?;

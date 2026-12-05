@@ -331,6 +331,13 @@ impl Container {
         Ok(self.bytes_of(info))
     }
 
+    pub fn optional_section(&self, name: &str, version: u32) -> Result<Option<Bytes>> {
+        if !self.sections.contains_key(name) {
+            return Ok(None);
+        }
+        self.section(name, version).map(Some)
+    }
+
     pub fn raw_section(&self, name: &str) -> Result<Bytes> {
         Ok(self.bytes_of(self.info(name)?))
     }

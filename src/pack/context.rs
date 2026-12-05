@@ -341,9 +341,8 @@ pub struct Reader {
 impl Reader {
     pub fn open(container: &Container) -> Result<Self> {
         let tuples = container.section(SECTION_TUPLES, CONTEXT_VERSION)?;
-        let count = read_u64_le(&tuples, 0)
-            .ok_or_else(|| Error::Inconsistent("context table is truncated".into()))?;
         let truncated = || Error::Inconsistent("context table is truncated".into());
+        let count = read_u64_le(&tuples, 0).ok_or_else(truncated)?;
         let mut offsets = Vec::with_capacity(count as usize);
         let mut offset = 8usize;
         for _ in 0..count {

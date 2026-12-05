@@ -151,14 +151,7 @@ mod tests {
 
     #[test]
     fn an_addressed_building_says_it_is_one_and_its_name() {
-        let kept = |pairs: &[(&str, &str)]| {
-            collect_addr_tags_from_map(
-                &pairs
-                    .iter()
-                    .map(|(key, value)| (key.to_string(), value.to_string()))
-                    .collect(),
-            )
-        };
+        let kept = |pairs: &[(&str, &str)]| collect_addr_tags_from_map(&tag_map(pairs));
         let building = |pairs: &[(&str, &str)]| building_of(&kept(pairs));
         let address = [
             ("addr:housenumber", "1600"),
@@ -192,6 +185,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::builder::osm::test_pbf::tag_map;
 
     fn candidate(tags: &[(&str, &str)]) -> AddressCandidate {
         AddressCandidate {
@@ -201,10 +195,7 @@ mod tests {
             lat: 43.6532,
             lon: -79.3832,
             location_precision: LocationPrecision::Point,
-            tags: tags
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string()))
-                .collect(),
+            tags: tag_map(tags),
         }
     }
 
@@ -344,19 +335,13 @@ mod tests {
         );
         assert_eq!(
             collect_addr_tags_from_map(&tags),
-            BTreeMap::from([
-                ("addr:housenumber".to_string(), "10".to_string()),
-                ("addr:street".to_string(), "King Street".to_string())
-            ])
+            tag_map(&[("addr:housenumber", "10"), ("addr:street", "King Street")])
         );
     }
 
     #[test]
     fn audited_rejections_keep_source_tags() {
-        let tags = BTreeMap::from([
-            ("addr:street".to_string(), "King Street".to_string()),
-            ("building".to_string(), "yes".to_string()),
-        ]);
+        let tags = tag_map(&[("addr:street", "King Street"), ("building", "yes")]);
         let mut out = Emitted::default();
         out.reject(
             CandidateIssue::MissingHouseNumber,

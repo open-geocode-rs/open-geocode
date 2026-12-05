@@ -82,10 +82,9 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn open(container: &Container, tuples: u64, records: u64) -> Result<Option<Self>> {
-        if !container.sections().contains_key(SECTION) {
+        let Some(bytes) = container.optional_section(SECTION, VERSION)? else {
             return Ok(None);
-        }
-        let bytes = container.section(SECTION, VERSION)?;
+        };
         let corrupt = |detail: String| Error::Inconsistent(format!("{SECTION} {detail}"));
         let mut input: &[u8] = &bytes;
         let offset = |input: &[u8]| bytes.len() - input.len();
