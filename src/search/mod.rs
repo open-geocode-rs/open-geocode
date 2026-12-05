@@ -1164,12 +1164,16 @@ impl TextSearcher {
             layer: Some(Layer::Address.as_str().to_string()),
             ..options.clone()
         };
-        let hits = self.search_at(&retry, Depth::Retry)?;
-        let mut exact = hits.into_iter().filter(exact);
+        let retry_hits = self.search_at(&retry, Depth::Retry)?;
+        let mut exact = retry_hits.into_iter().filter(exact);
         let Some(mut hit) = exact.next() else {
             return Ok(None);
         };
-        if exact.any(|other| other.record.point != hit.record.point)
+        if hits.iter().any(|held| {
+            held.record_id == hit.record_id
+                && held.record.id == hit.record.id
+                && held.record.layer == hit.record.layer
+        }) || exact.any(|other| other.record.point != hit.record.point)
             || hit
                 .record
                 .address
@@ -4664,6 +4668,23 @@ mod tests {
         assert_eq!(found[0].matched.locality, Some(PartMatch::Partial));
         let found = ask("184 Pedro Street, Old Market, Maridale");
         assert!(found.iter().all(|hit| hit.record.id != "osm:node:2042"));
+    }
+
+    #[test]
+    fn neighbourhood_recovery_does_not_repeat_an_address_already_found() {
+        let searcher = TextSearcher::open(&*AREAS).expect("searcher");
+        let options = TextSearchOptions::new("182 Pedro Street, Old Market, Maridale", 5);
+        let hit = searcher
+            .address_with_unconfirmed_neighbourhood(&options, &[])
+            .expect("recover address")
+            .expect("address");
+        assert_eq!(hit.record.id, "osm:node:2041");
+        assert!(
+            searcher
+                .address_with_unconfirmed_neighbourhood(&options, &[hit])
+                .expect("recover address")
+                .is_none()
+        );
     }
 
     #[test]
