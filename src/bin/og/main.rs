@@ -24,7 +24,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
 use open_geocode::{
     alloc::CountingAlloc,
     builder::Leftover,
@@ -73,7 +73,7 @@ enum Command {
     Build {
         /// The region's catalog id, for example `canada/ontario`. Repeat it
         /// to build one Pack covering several regions, served by one process.
-        #[arg(long = "region", required = true)]
+        #[arg(long = "region", required = true, value_parser = NonEmptyStringValueParser::new())]
         regions: Vec<String>,
 
         /// What to call a Pack of several regions. Defaults to their ids
@@ -135,6 +135,7 @@ enum Command {
     /// Serve a Pack's HTTP API.
     Serve {
         /// A Pack in the og home, by name (`canada-ontario`), or a path.
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
         pack: String,
 
         /// Address and port to listen on.

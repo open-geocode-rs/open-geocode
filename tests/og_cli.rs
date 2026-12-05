@@ -24,17 +24,27 @@ fn written(home: &TempDir) -> Vec<std::path::PathBuf> {
 }
 
 #[test]
-fn og_build_with_an_empty_region_fails_and_builds_nothing() {
+fn og_build_refuses_an_empty_region_and_builds_nothing() {
     let home = TempDir::new("og-cli-empty-region");
     let ran = og(&home, &["build", "--region", ""]);
-    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stderr),
+        "error: a value is required for '--region <REGIONS>' but none was supplied\n\n\
+         For more information, try '--help'.\n"
+    );
     assert_eq!(written(&home), Vec::<std::path::PathBuf>::new());
 }
 
 #[test]
-fn og_serve_with_an_empty_pack_fails() {
+fn og_serve_refuses_an_empty_pack() {
     let home = TempDir::new("og-cli-empty-pack");
     let ran = og(&home, &["serve", "", "--bind", "127.0.0.1:0"]);
-    assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+    assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stderr),
+        "error: a value is required for '<PACK>' but none was supplied\n\n\
+         For more information, try '--help'.\n"
+    );
     assert_eq!(written(&home), Vec::<std::path::PathBuf>::new());
 }
