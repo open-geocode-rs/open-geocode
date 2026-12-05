@@ -1234,7 +1234,14 @@ impl<'a> Run<'a> {
         if !batch_memory.try_grow(batch_bytes) {
             batch_memory.force_grow(MIN_BOUNDARY_BATCH_BYTES);
         }
-        let batch_vertices = batch_memory.bytes() / BOUNDARY_BUILD_BYTES_PER_VERTEX;
+        let batch_vertices = |memory: &mut Reservation, held: usize| {
+            let room = memory.bytes().saturating_sub(held);
+            if room < MIN_BOUNDARY_BATCH_BYTES {
+                memory.force_grow(MIN_BOUNDARY_BATCH_BYTES - room);
+            }
+            room.max(MIN_BOUNDARY_BATCH_BYTES) / BOUNDARY_BUILD_BYTES_PER_VERTEX
+        };
+        let mut way_batch = batch_vertices(&mut batch_memory, 0);
         let mut builder = BoundaryBuilder::new(&self.scratch)?;
         let mut lines = IndexedSpool::<GeometryItem>::create(&self.scratch, "boundary-lines")?;
         let mut line_at = Vec::<BoundaryLine>::new();
@@ -1254,10 +1261,15 @@ impl<'a> Run<'a> {
                         } else {
                             std::mem::take(&mut way.vertices)
                         };
-                        if way_vertices >= batch_vertices {
+                        if way_vertices >= way_batch {
                             self.progress.check()?;
                             builder.add_ways(&std::mem::take(&mut ways))?;
                             way_vertices = 0;
+                            way_batch = batch_vertices(
+                                &mut batch_memory,
+                                builder.heap_bytes()
+                                    + line_at.capacity() * std::mem::size_of::<BoundaryLine>(),
+                            );
                         }
                         (way_id, Some(vertices))
                     }
@@ -1282,10 +1294,7 @@ impl<'a> Run<'a> {
         drop(ways);
         let lines = lines.finish()?;
         line_at.sort_unstable_by_key(|line| line.way_id);
-        let line_memory = Reservation::forced(
-            &self.memory,
-            line_at.capacity() * std::mem::size_of::<BoundaryLine>(),
-        );
+        let line_bytes = line_at.capacity() * std::mem::size_of::<BoundaryLine>();
         let find = |way_id: i64| {
             line_at
                 .binary_search_by_key(&way_id, |line| line.way_id)
@@ -1301,7 +1310,8 @@ impl<'a> Run<'a> {
                 _ => Err(Error::Decode("a boundary line file holds only lines")),
             }
         };
-        let mut held = Reservation::empty(&self.memory);
+        let mut relation_batch =
+            batch_vertices(&mut batch_memory, line_bytes + builder.heap_bytes());
         let mut start = 0;
         let mut vertices = 0;
         for (at, stub) in relations.iter().enumerate() {
@@ -1311,10 +1321,11 @@ impl<'a> Run<'a> {
                 .filter_map(|member| find(member.way_id))
                 .map(|line| line.vertex_count as usize)
                 .sum::<usize>();
-            if vertices >= batch_vertices || at + 1 == relations.len() {
+            if vertices >= relation_batch || at + 1 == relations.len() {
                 self.progress.check()?;
                 builder.add_relations(&relations[start..=at], member_line)?;
-                held.force_grow(builder.heap_bytes().saturating_sub(held.bytes()));
+                relation_batch =
+                    batch_vertices(&mut batch_memory, line_bytes + builder.heap_bytes());
                 start = at + 1;
                 vertices = 0;
             }
@@ -1324,8 +1335,9 @@ impl<'a> Run<'a> {
         for candidate in boundary::place_relations(&relations, member_line, &entrances)? {
             poi::emit_poi(&candidate, &mut places);
         }
+        drop((line_at, lines, relations, batch_memory));
+        let held = Reservation::forced(&self.memory, builder.heap_bytes());
         self.build.absorb(places)?;
-        drop((line_memory, line_at, lines, relations, batch_memory));
         self.build.report.geometry_passes.boundary_shape_vertices = builder.vertices();
         let mut boundaries = builder.finish()?;
         self.merge_place_points(&mut boundaries)?;
@@ -7742,6 +7754,37 @@ mod tests {
                 "a completed build leaves nothing to resume"
             );
         }
+    }
+
+    #[test]
+    fn every_stage_of_a_build_holds_its_memory_within_the_budget() {
+        let dir = temp_dir("stage-memory");
+        let budget = 512 << 20;
+        let report = build_osm_pack(&BuildOsmOptions {
+            pack: dir.join("pack"),
+            memory_budget_bytes: Some(budget),
+            ..resumable_inputs(&dir)
+        })
+        .expect("build");
+        let over = report
+            .stages
+            .iter()
+            .filter(|stage| stage.peak_budget_bytes > budget as u64)
+            .map(|stage| format!("{} held {} bytes", stage.stage, stage.peak_budget_bytes))
+            .collect::<Vec<_>>();
+        let stages = report
+            .stages
+            .iter()
+            .map(|stage| stage.stage.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            (stages, over),
+            (
+                BuildStage::ALL.map(BuildStage::description).into(),
+                Vec::new()
+            ),
+            "every stage ran and none held more than its {budget} byte budget"
+        );
     }
 
     #[test]
