@@ -3,6 +3,7 @@ pub(crate) use address::LOCALITY_KEYS;
 mod admin_levels;
 mod book;
 mod boundary;
+mod boundary_repair;
 mod checkpoint;
 pub(crate) mod containment;
 mod emit;
@@ -131,6 +132,7 @@ pub struct BuildOsmOptions {
     pub imported_rows: u64,
     pub qrank: Option<PathBuf>,
     pub timezones: Option<PathBuf>,
+    pub boundary_overpass: Option<String>,
     pub overture: bool,
     pub overture_verified: Option<PathBuf>,
     pub overture_boundaries: Vec<Option<PathBuf>>,
@@ -155,6 +157,7 @@ impl Default for BuildOsmOptions {
             imported_rows: 0,
             qrank: None,
             timezones: None,
+            boundary_overpass: None,
             overture: false,
             overture_verified: None,
             overture_boundaries: Vec::new(),
@@ -576,6 +579,10 @@ impl<'a> Run<'a> {
             }
             fingerprint.overture = Some(overture::latest_release()?);
         }
+        fingerprint.boundary_overpass = options
+            .boundary_overpass
+            .as_deref()
+            .map(boundary_repair::endpoint_key);
         fingerprint.timezones = options
             .timezones
             .as_deref()
@@ -1062,6 +1069,16 @@ impl<'a> Run<'a> {
             .into_iter()
             .filter(|way_id| !self.geometry.boundary_feature_ids.contains(way_id))
             .collect::<HashSet<_>>();
+        if self.options.boundary_overpass.is_some() {
+            for label in self
+                .geometry
+                .relations
+                .iter()
+                .filter_map(boundary::repair_label)
+            {
+                nodes.mark(&[label])?;
+            }
+        }
         let build = &mut self.build;
         if member_ids.is_empty() {
             self.progress.start(BuildStage::BoundaryMembers, Some(0))?;
@@ -1170,6 +1187,17 @@ impl<'a> Run<'a> {
         input.kept_blobs.dedup();
         let mut input_members = HashSet::new();
         let mut part = Spool::create(&self.scratch, "geometry")?;
+        if self.options.boundary_overpass.is_some() {
+            for label in self
+                .geometry
+                .relations
+                .iter()
+                .filter_map(boundary::repair_label)
+                .filter(|&label| locations.get(label).is_some())
+            {
+                part.write(&GeometryItem::RepairLabel(label))?;
+            }
+        }
         let build = &mut self.build;
         let read = for_each_block(
             &self.options.inputs[index],
@@ -1244,6 +1272,7 @@ impl<'a> Run<'a> {
         let mut ways = Vec::new();
         let mut way_vertices = 0;
         let mut entrances = HashMap::new();
+        let mut repair_labels = HashSet::new();
         for part in &self.geometry_saved {
             for item in part.reader()? {
                 let (way_id, line) = match item? {
@@ -1267,6 +1296,10 @@ impl<'a> Run<'a> {
                     GeometryItem::Member(way_id, line) => (way_id, line),
                     GeometryItem::Entrance(node, kind) => {
                         entrances.insert(node, kind);
+                        continue;
+                    }
+                    GeometryItem::RepairLabel(label) => {
+                        repair_labels.insert(label);
                         continue;
                     }
                     GeometryItem::Relation(_) | GeometryItem::Feature(_) => continue,
@@ -1304,6 +1337,32 @@ impl<'a> Run<'a> {
                 _ => Err(Error::Decode("a boundary line file holds only lines")),
             }
         };
+        let repairable = |stub: &BoundaryRelationStub| {
+            boundary::repair_label(stub).is_some_and(|label| repair_labels.contains(&label))
+        };
+        let repaired = if let Some(endpoint) = &self.options.boundary_overpass {
+            let missing = relations
+                .iter()
+                .filter(|stub| repairable(stub))
+                .flat_map(|stub| &stub.members)
+                .map(|member| member.way_id)
+                .filter(|way_id| find(*way_id).is_none_or(|line| line.vertex_count == 0))
+                .collect::<BTreeSet<_>>();
+            boundary_repair::fetch(
+                endpoint,
+                &self.options.pack,
+                &self.build.report.inputs,
+                &missing,
+            )?
+        } else {
+            HashMap::new()
+        };
+        let relation_line = |stub: &BoundaryRelationStub, way_id: i64| {
+            if let Some(vertices) = repaired.get(&way_id).filter(|_| repairable(stub)) {
+                return Ok(Some(vertices.clone()));
+            }
+            member_line(way_id)
+        };
         let mut held = Reservation::empty(&self.memory);
         let mut start = 0;
         let mut vertices = 0;
@@ -1311,12 +1370,19 @@ impl<'a> Run<'a> {
             vertices += stub
                 .members
                 .iter()
-                .filter_map(|member| find(member.way_id))
-                .map(|line| line.vertex_count as usize)
+                .map(|member| {
+                    repaired
+                        .get(&member.way_id)
+                        .filter(|_| repairable(stub))
+                        .map_or_else(
+                            || find(member.way_id).map_or(0, |line| line.vertex_count as usize),
+                            Vec::len,
+                        )
+                })
                 .sum::<usize>();
             if vertices >= batch_vertices || at + 1 == relations.len() {
                 self.progress.check()?;
-                builder.add_relations(&relations[start..=at], member_line)?;
+                builder.add_relations(&relations[start..=at], relation_line)?;
                 held.force_grow(builder.heap_bytes().saturating_sub(held.bytes()));
                 start = at + 1;
                 vertices = 0;
@@ -3138,7 +3204,10 @@ impl Geometry {
                 GeometryItem::Feature(way_id) => {
                     self.boundary_feature_ids.insert(way_id);
                 }
-                GeometryItem::Way(_) | GeometryItem::Member(..) | GeometryItem::Entrance(..) => {}
+                GeometryItem::Way(_)
+                | GeometryItem::Member(..)
+                | GeometryItem::Entrance(..)
+                | GeometryItem::RepairLabel(_) => {}
             }
         }
         Ok(())
@@ -3577,6 +3646,134 @@ mod tests {
         test_pbf::{TestElement, moved, node, relation, renumbered, way, write_pbf},
         *,
     };
+
+    #[test]
+    fn missing_boundary_ways_restore_the_osm_region_and_address_coverage() {
+        use std::{
+            io::{BufRead, BufReader, Read},
+            net::TcpListener,
+            thread,
+        };
+
+        #[derive(Debug, Default)]
+        struct AddressCoverage(std::sync::Mutex<addresses::Coverage>);
+        impl AddressSource for AddressCoverage {
+            fn pick(&self, coverage: &addresses::Coverage) -> Result<addresses::Picked> {
+                *self.0.lock().expect("coverage lock") = coverage.clone();
+                Ok(addresses::Picked::default())
+            }
+        }
+
+        let dir = temp_dir("repair-boundaries");
+        let pbf = dir.join("state.osm.pbf");
+        let state = |id, label, name, code, missing_way| TestElement::Relation {
+            id,
+            members: vec![(51, "outer"), (missing_way, "outer")],
+            nodes: vec![(label, "label")],
+            tags: vec![
+                ("boundary", "administrative"),
+                ("type", "boundary"),
+                ("admin_level", "4"),
+                ("ISO3166-2", code),
+                ("name", name),
+            ],
+        };
+        test_pbf::write_pbf_at(
+            &pbf,
+            &[vec![
+                node(1, 39.0, -90.0, &[]),
+                node(2, 39.0, -89.0, &[]),
+                node(3, 40.0, -89.0, &[]),
+                node(4, 40.0, -90.0, &[]),
+                node(
+                    8,
+                    39.5,
+                    -89.5,
+                    &[("addr:housenumber", "12"), ("addr:street", "Market Street")],
+                ),
+                node(10, 39.6, -89.6, &[]),
+                way(51, &[1, 2, 3, 4], &[]),
+                state(101, 10, "Illinois", "US-IL", 52),
+                state(102, 11, "Indiana", "US-IN", 53),
+            ]],
+            Some(1_700_000_000),
+        );
+        let server = TcpListener::bind("127.0.0.1:0").expect("local Overpass");
+        let endpoint = format!(
+            "http://{}/api/interpreter",
+            server.local_addr().expect("address")
+        );
+        let reply = r#"{"elements":[{"type":"way","id":52,"nodes":[4,1],"geometry":[{"lat":40,"lon":-90},{"lat":39,"lon":-90}]}]}"#;
+        let provider = thread::spawn(move || {
+            let (mut socket, _) = server.accept().expect("configured provider request");
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("timeout");
+            let mut reader = BufReader::new(&mut socket);
+            let mut request = String::new();
+            reader.read_line(&mut request).expect("request");
+            assert_eq!(request, "POST /api/interpreter HTTP/1.1\r\n");
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).expect("header");
+                if header == "\r\n" || header.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().expect("content length");
+                }
+            }
+            let mut form = vec![0; length];
+            reader.read_exact(&mut form).expect("query");
+            let query = String::from_utf8(form).expect("form");
+            assert_eq!(
+                query,
+                "data=%5Bout%3Ajson%5D%5Btimeout%3A20%5D%5Bmaxsize%3A33554432%5D%5Bdate%3A%222023-11-14T22%3A13%3A20Z%22%5D%3Bway(id%3A52)%3Bout+skel+geom%3B"
+            );
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).expect("reply");
+        });
+        let coverage = Arc::new(AddressCoverage::default());
+        let options = BuildOsmOptions {
+            inputs: vec![pbf],
+            pack: dir.join("pack"),
+            boundary_overpass: Some(endpoint),
+            addresses: Some(Arc::clone(&coverage) as Arc<dyn AddressSource>),
+            ..BuildOsmOptions::default()
+        };
+        build_osm_pack(&options).expect("build with recovered geometry");
+        assert!(options.pack.join("boundary-ways.json").is_file());
+        provider.join().expect("one provider request");
+        let pack = Reader::open(&options.pack).expect("pack");
+        let address = pack
+            .find_by_source_id("osm:node:8")
+            .expect("address lookup")
+            .expect("original address");
+        let context = pack
+            .boundary_context(address)
+            .expect("context lookup")
+            .expect("assigned context");
+        let region = context
+            .admin_context
+            .get(PlaceLayer::Region)
+            .expect("region");
+        assert_eq!(
+            pack.record_summary(region).expect("region record").id,
+            "osm:relation:101"
+        );
+        assert_eq!(
+            pack.find_by_source_id("osm:relation:102")
+                .expect("neighbour lookup"),
+            None
+        );
+        assert_eq!(
+            coverage.0.lock().expect("coverage").subdivisions,
+            BTreeSet::from(["US-IL".into()])
+        );
+        build_osm_pack(&options).expect("rebuild from snapshot cache after provider stops");
+    }
 
     fn temp_dir(name: &str) -> TempDir {
         TempDir::new(&format!("build-{name}"))

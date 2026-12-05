@@ -108,6 +108,7 @@ pub(crate) struct BuildRequest {
     pub force: bool,
     pub leftover: Leftover,
     pub openaddresses: bool,
+    pub boundary_overpass: Option<String>,
     pub overture: bool,
     pub overture_verified: Option<PathBuf>,
     pub tiger: bool,
@@ -536,6 +537,7 @@ fn run(
         } else {
             0
         },
+        boundary_overpass: request.boundary_overpass.clone(),
         overture: request.overture,
         overture_verified: request.overture_verified.clone(),
         overture_boundaries,

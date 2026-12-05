@@ -48,6 +48,9 @@ Options:
       --openaddresses
           Add the OpenAddresses points of the countries the Pack covers, leaving out the ones OSM already has. Needs an OpenAddresses API token in OA_TOKEN
 
+      --boundary-overpass <URL>
+          Fetch missing administrative boundary ways from this read-only Overpass interpreter URL at the extract's replication timestamp
+
       --overture
           Add openly licensed Overture Maps places. Needs duckdb on PATH
 

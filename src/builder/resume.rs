@@ -15,7 +15,7 @@ use crate::{
     pack::{self, SCRATCH_POINTER_FILE},
 };
 
-pub const FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 13;
 const STAMP_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -89,6 +89,8 @@ pub struct Fingerprint {
     pub inputs: Vec<FileStamp>,
     pub input_sources: Vec<String>,
     pub addresses: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary_overpass: Option<String>,
     #[serde(default)]
     pub tiger: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +121,7 @@ impl Fingerprint {
                 .collect::<Result<_>>()?,
             input_sources: input_sources.to_vec(),
             addresses,
+            boundary_overpass: None,
             tiger: false,
             overture: None,
             overture_policy: None,
@@ -182,6 +185,9 @@ impl Fingerprint {
             (Some(was), Some(is)) => was.differences(is, "Overture verification file", &mut out),
             (None, None) => {}
             _ => out.push("the --overture-verified option changed".into()),
+        }
+        if self.boundary_overpass != now.boundary_overpass {
+            out.push("the --boundary-overpass option changed".into());
         }
         if self.tiger != now.tiger {
             out.push("the --tiger option changed".into());

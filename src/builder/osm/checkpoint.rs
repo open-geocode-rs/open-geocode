@@ -243,6 +243,7 @@ pub(super) enum GeometryItem {
     Way(BoundaryWay),
     Member(i64, Option<Vec<Vertex>>),
     Entrance(i64, String),
+    RepairLabel(i64),
 }
 
 impl Spill for GeometryItem {
@@ -288,6 +289,10 @@ impl Spill for GeometryItem {
                     }
                     None => out.push(0),
                 }
+            }
+            Self::RepairLabel(node_id) => {
+                out.push(5);
+                put_i64(out, *node_id);
             }
             Self::Entrance(node_id, kind) => {
                 out.push(4);
@@ -343,6 +348,7 @@ impl Spill for GeometryItem {
                 Self::Member(way_id, vertices)
             }
             4 => Self::Entrance(get_i64(input)?, get_string(input)?),
+            5 => Self::RepairLabel(get_i64(input)?),
             _ => return Err(Error::Decode("unknown boundary geometry item")),
         })
     }
@@ -355,7 +361,7 @@ impl Spill for GeometryItem {
                     relation.members.len() * std::mem::size_of::<BoundaryRelationMember>()
                         + tags_bytes(&relation.tags)
                 }
-                Self::Feature(_) => 0,
+                Self::Feature(_) | Self::RepairLabel(_) => 0,
                 Self::Way(way) => tags_bytes(&way.tags) + vertices(&way.vertices),
                 Self::Member(_, line) => line.as_deref().map_or(0, vertices),
                 Self::Entrance(_, kind) => kind.len(),

@@ -290,21 +290,24 @@ impl BoundaryBuilder {
     pub(crate) fn add_relations(
         &mut self,
         relations: &[BoundaryRelationStub],
-        member_line: impl Fn(i64) -> crate::error::Result<Option<Vec<Vertex>>> + Sync,
+        member_line: impl Fn(&BoundaryRelationStub, i64) -> crate::error::Result<Option<Vec<Vertex>>>
+        + Sync,
     ) -> crate::error::Result<()> {
         let drafts = relations
             .par_iter()
             .map(|stub| {
                 Ok(
-                    boundary_from_relation(stub, &member_line)?.map(|(boundary, block)| Draft {
-                        candidate: BoundaryCandidate {
-                            source_object_type: ObjectType::Relation,
-                            source_object_id: stub.object_id,
-                            label: stub.label,
-                            boundary,
+                    boundary_from_relation(stub, &|way_id| member_line(stub, way_id))?.map(
+                        |(boundary, block)| Draft {
+                            candidate: BoundaryCandidate {
+                                source_object_type: ObjectType::Relation,
+                                source_object_id: stub.object_id,
+                                label: stub.label,
+                                boundary,
+                            },
+                            block,
                         },
-                        block,
-                    }),
+                    ),
                 )
             })
             .collect::<crate::error::Result<Vec<_>>>()?;
@@ -1508,6 +1511,15 @@ pub(crate) fn relation_member_role(value: &str) -> Option<BoundaryMemberRole> {
         "inner" => Some(BoundaryMemberRole::Inner),
         _ => None,
     }
+}
+
+pub(super) fn repair_label(relation: &BoundaryRelationStub) -> Option<i64> {
+    relation.label.filter(|_| {
+        relation
+            .tags
+            .get("boundary")
+            .is_some_and(|value| value == "administrative")
+    })
 }
 
 pub(crate) fn is_label_role(value: &str) -> bool {
@@ -3006,7 +3018,7 @@ mod tests {
                         ("name".to_string(), "Seattle".to_string()),
                     ])),
                 }],
-                |_| Ok(Some(ring.clone())),
+                |_, _| Ok(Some(ring.clone())),
             )
             .expect("relations");
         let mut set = builder.finish().expect("boundaries");
@@ -3524,7 +3536,7 @@ mod tests {
         let (_dir, scratch) = test_scratch();
         let mut builder = BoundaryBuilder::new(&scratch).expect("builder");
         builder
-            .add_relations(&relations, member_line)
+            .add_relations(&relations, |_, way_id| member_line(way_id))
             .expect("relations");
         let set = builder.finish().expect("boundaries");
         assert_eq!(
