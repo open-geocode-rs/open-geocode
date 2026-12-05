@@ -1219,10 +1219,7 @@ impl Run {
             Ok(writer) => writer,
             Err(error) => {
                 drop(permit);
-                let outcome = Outcome::Failed {
-                    error: format!("could not start the writer: {error}"),
-                };
-                return self.finish(outcome, Ok(()));
+                return self.finish(Err(format!("could not start the writer: {error}")));
             }
         };
         let outcome = self.read(lookup, upload, layout, &answers_tx);
@@ -1231,7 +1228,11 @@ impl Run {
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the writer panicked")));
         drop(permit);
-        self.finish(outcome, written);
+        self.finish(
+            written
+                .map(|()| outcome)
+                .map_err(|error| format!("writing results failed: {error}")),
+        );
     }
 
     fn read<P, Q, A, K>(
@@ -1349,19 +1350,13 @@ impl Run {
         }
     }
 
-    fn finish(self, outcome: Outcome, written: io::Result<()>) {
+    fn finish(self, results: Result<Outcome, String>) {
         let now = unix_now();
         let mut status = self.job.status.lock().expect("job status");
-        let outcome = match (outcome, written) {
-            (_, Err(error)) => Outcome::Failed {
-                error: format!("writing results failed: {error}"),
-            },
-            (Outcome::Completed | Outcome::Failed { .. }, Ok(()))
-                if self.job.cancel.load(Ordering::Relaxed) =>
-            {
-                Outcome::Cancelled
-            }
-            (outcome, Ok(())) => outcome,
+        let outcome = match results {
+            Err(error) => Outcome::Failed { error },
+            Ok(_) if self.job.cancel.load(Ordering::Relaxed) => Outcome::Cancelled,
+            Ok(outcome) => outcome,
         };
         status.lifecycle = Lifecycle::stopped(now, self.state.limits().job_retention(), outcome);
         if self.job.deleted.load(Ordering::Relaxed) {
