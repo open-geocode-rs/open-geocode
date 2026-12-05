@@ -670,8 +670,9 @@ impl TextSearcher {
                         && hit.record.layer == Layer::Locality.as_str()
                         && number_reading::ends_in_town(prefix, &hit.record.name)
                 });
-            if found.is_some() {
-                return Ok(found);
+            if let Some(mut hit) = found {
+                hit.matched.locality.get_or_insert(PartMatch::Matched);
+                return Ok(Some(hit));
             }
         }
         Ok(None)
