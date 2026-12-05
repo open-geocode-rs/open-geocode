@@ -355,7 +355,7 @@ pub async fn serve_on(listener: TcpListener, options: ServeOptions) -> Result<()
     let state = AppState::open(&options.pack, &jobs_dir, options.limits)?
         .with_hook_hosts(options.hook_hosts.clone())
         .with_public_url(options.public_url.clone());
-    tokio::spawn(jobs::sweep_forever(state.clone()));
+    tokio::spawn(sweep_forever(state.clone()));
     let app = build_router(
         state.clone(),
         options.demo.as_deref(),
@@ -370,6 +370,16 @@ pub async fn serve_on(listener: TcpListener, options: ServeOptions) -> Result<()
         options.shutdown_timeout,
     )
     .await
+}
+
+async fn sweep_forever(state: AppState) {
+    let mut every = tokio::time::interval(Duration::from_secs(600));
+    loop {
+        every.tick().await;
+        state.jobs().sweep();
+        compat::here::sweep(&state).await;
+        compat::precisely::sweep(&state);
+    }
 }
 
 async fn run(

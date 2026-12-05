@@ -1753,13 +1753,3 @@ pub(crate) async fn delete(
 pub(crate) fn default_dir(port: u16) -> PathBuf {
     std::env::temp_dir().join(format!("open-geocode-jobs-{port}"))
 }
-
-pub(crate) async fn sweep_forever(state: AppState) {
-    let mut every = tokio::time::interval(Duration::from_secs(600));
-    loop {
-        every.tick().await;
-        state.jobs().sweep();
-        crate::compat::here::sweep(&state).await;
-        crate::compat::precisely::sweep(&state);
-    }
-}
