@@ -24,7 +24,7 @@ pub(super) fn corpus(name: &str, write: impl FnOnce(&mut Writer)) -> TempDir {
 pub(super) static RANKING: LazyLock<TempDir> =
     LazyLock::new(|| corpus("search-ranking", write_ranking));
 
-pub(super) fn write_ranking(writer: &mut Writer) {
+fn write_ranking(writer: &mut Writer) {
     let mut prince = address_record("osm:node:1", "342", "Prince Albert Street", None, None);
     prince.geometry = point_geometry(-75.6, 45.4);
     let mut way = address_record("osm:node:9", "342", "Albert Street", None, None);
@@ -147,7 +147,7 @@ pub(super) static NUMBERS: LazyLock<TempDir> = LazyLock::new(|| {
     dir
 });
 
-pub(super) fn write_numbers(writer: &mut Writer) -> RecordId {
+fn write_numbers(writer: &mut Writer) -> RecordId {
     for (id, locality, point) in [
         ("osm:node:101", "Portside", [-90.0, 35.0]),
         ("osm:node:102", "Queensport", [-89.0, 35.0]),
@@ -386,7 +386,7 @@ pub(super) fn write_numbers(writer: &mut Writer) -> RecordId {
     tiger
 }
 
-pub(super) fn write_tiger_street(writer: &mut Writer) -> RecordId {
+fn write_tiger_street(writer: &mut Writer) -> RecordId {
     let at = [-71.4, 41.8];
     let region = boundary(writer, PlaceLayer::Region, "Rhode Island", 802, at, None);
     writer.set_subdivision_codes([(region, "US-RI".to_string())].into_iter().collect());
@@ -439,7 +439,7 @@ pub(super) fn postcode_record(
     .into()
 }
 
-pub(super) fn write_postcodes(writer: &mut Writer) {
+fn write_postcodes(writer: &mut Writer) {
     writer
         .write(
             &address_record("osm:node:1", "10", "Gerrard Street", None, Some("M5V 1A1")).into(),
@@ -608,7 +608,7 @@ pub(super) fn write_postcodes(writer: &mut Writer) {
 pub(super) static PLACES: LazyLock<TempDir> =
     LazyLock::new(|| corpus("search-places", write_places));
 
-pub(super) fn write_places(writer: &mut Writer) {
+fn write_places(writer: &mut Writer) {
     use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Record};
 
     let township = writer
@@ -1019,7 +1019,7 @@ pub(super) fn write_places(writer: &mut Writer) {
 pub(super) static AUTOCOMPLETE: LazyLock<TempDir> =
     LazyLock::new(|| corpus("search-autocomplete", write_autocomplete));
 
-pub(super) fn write_autocomplete(writer: &mut Writer) {
+fn write_autocomplete(writer: &mut Writer) {
     fn town(object_id: i64, name: &str, [lon, lat]: [f64; 2], prominence: Prominence) -> Record {
         Record::Place(
             PlaceLayer::Locality,
@@ -1478,7 +1478,7 @@ pub(super) fn place_record(
     }
 }
 
-pub(super) fn queen_street_line() -> geojson::Geometry {
+fn queen_street_line() -> geojson::Geometry {
     geojson::Geometry::new(geojson::GeometryValue::LineString {
         coordinates: vec![vec![-79.0, 43.0].into(), vec![-79.0, 43.001].into()],
     })
