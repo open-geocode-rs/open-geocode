@@ -13,7 +13,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{self, App, BuildView, Mode, RegionRow, Screen},
+    app::{self, App, BuildView, Live, Mode, RegionRow, Screen},
     batch,
     engine::{self, Hit, Measure},
     format,
@@ -737,9 +737,9 @@ fn button(label: &str, selected: bool, enabled: bool) -> Span<'static> {
 }
 
 fn confirm(frame: &mut Frame, area: Rect, app: &App) {
-    let (newest, live_done, live_error) = {
-        let live = app.live.lock().expect("live lock");
-        (live.data_at, live.done, live.error.clone())
+    let (newest, live_done, live_error) = match &*app.live.lock().expect("live lock") {
+        Live::Checking => (None, false, None),
+        Live::Checked { remote, data_at } => (*data_at, true, remote.as_ref().err().cloned()),
     };
     let picked = app.build_regions();
     let inputs = app.build_inputs();

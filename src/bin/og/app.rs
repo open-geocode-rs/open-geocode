@@ -78,11 +78,13 @@ pub(crate) struct RegionRow {
 }
 
 #[derive(Default)]
-pub(crate) struct Live {
-    pub remote: Option<net::Remote>,
-    pub data_at: Option<i64>,
-    pub error: Option<String>,
-    pub done: bool,
+pub(crate) enum Live {
+    #[default]
+    Checking,
+    Checked {
+        remote: Result<net::Remote, String>,
+        data_at: Option<i64>,
+    },
 }
 
 pub(crate) enum BuildView {
@@ -338,10 +340,13 @@ impl App {
     }
 
     pub(crate) fn download_bytes(&self) -> u64 {
-        let live = self.live.lock().expect("live lock");
-        live.remote
-            .and_then(|remote| remote.bytes)
-            .unwrap_or(self.region.osm.bytes)
+        match &*self.live.lock().expect("live lock") {
+            Live::Checked {
+                remote: Ok(remote), ..
+            } => remote.bytes,
+            Live::Checking | Live::Checked { remote: Err(_), .. } => None,
+        }
+        .unwrap_or(self.region.osm.bytes)
     }
 
     pub(crate) fn input_bytes(&self) -> u64 {
@@ -603,13 +608,10 @@ impl App {
             let data_at = region
                 .geofabrik_state_url()
                 .map(|url| net::state_timestamp(&url));
-            let mut live = live.lock().expect("live lock");
-            match remote {
-                Ok(remote) => live.remote = Some(remote),
-                Err(error) => live.error = Some(format!("{error:#}")),
-            }
-            live.data_at = data_at.and_then(Result::ok);
-            live.done = true;
+            *live.lock().expect("live lock") = Live::Checked {
+                remote: remote.map_err(|error| format!("{error:#}")),
+                data_at: data_at.and_then(Result::ok),
+            };
         });
         self.force = false;
         self.replan();
