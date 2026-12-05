@@ -27,22 +27,23 @@ use crate::{
     text_index::{base_house_number, street_search_text},
 };
 
-#[derive(Clone, Copy)]
 pub(super) struct Estimator<'a> {
     pub(super) pack: &'a Arc<pack::Reader>,
     spatial: &'a spatial_index::Reader,
     pub(super) columns: &'a HashMap<SegmentId, SegmentColumns>,
 }
 
-impl TextSearcher {
-    pub(super) fn estimator(&self) -> Estimator<'_> {
+impl<'a> super::documents::Documents<'a> {
+    pub(super) fn estimator(&self) -> Estimator<'a> {
         Estimator {
-            pack: &self.pack,
-            spatial: &self.spatial,
-            columns: &self.columns,
+            pack: self.pack,
+            spatial: self.spatial,
+            columns: self.columns,
         }
     }
+}
 
+impl TextSearcher {
     pub(super) fn place_between_neighbours(
         &self,
         plan: &QueryPlan,
@@ -55,8 +56,12 @@ impl TextSearcher {
             return Ok(None);
         };
         let (lower, higher) = self.neighbours(plan, pass, ranking, areas, filters, number)?;
-        self.estimator()
-            .place_between(number, &lower, &higher, NEIGHBOUR_STREET_RADIUS_M)
+        self.documents().estimator().place_between(
+            number,
+            &lower,
+            &higher,
+            NEIGHBOUR_STREET_RADIUS_M,
+        )
     }
 
     fn neighbours(
@@ -69,18 +74,18 @@ impl TextSearcher {
         number: u32,
     ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
         let searcher = self.reader.searcher();
-        let mut clauses = self.subject_clauses(plan, pass, areas);
-        clauses.extend(self.scope_clauses(&Filters::new(
+        let mut clauses = self.queries().subject_clauses(plan, pass, areas);
+        clauses.extend(self.queries().scope_clauses(&Filters::new(
             Some(Layer::Address.as_str()),
             filters.countries,
             None,
         )));
-        let docs = self.house_search(
+        let docs = self.queries().house_search(
             &searcher,
             &BooleanQuery::new(clauses),
             &TopDocs::with_limit(NEIGHBOUR_DOCUMENTS),
         )?;
-        self.estimator().neighbours_of(
+        self.documents().estimator().neighbours_of(
             &searcher,
             docs.into_iter().map(|(_, doc)| doc).collect(),
             ranking,

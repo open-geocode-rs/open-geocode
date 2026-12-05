@@ -1330,7 +1330,10 @@ pub(super) fn reading_plan(searcher: &TextSearcher, reading: &str) -> QueryPlan 
         searcher.describes_street(word)
     })
     .expect("plan");
-    searcher.with_number_forms(plan).expect("number forms")
+    searcher
+        .queries()
+        .with_number_forms(plan)
+        .expect("number forms")
 }
 
 pub(super) fn street_summary() -> Summary {
@@ -1593,3 +1596,964 @@ pub(super) fn street_at(id: &str, name: &str, [lon, lat]: [f64; 2]) -> StreetRec
     street.representative_point = [lon, lat];
     street
 }
+
+pub(super) static AREAS: LazyLock<TempDir> = LazyLock::new(|| corpus("search-areas", write_areas));
+
+pub(super) fn write_areas(writer: &mut Writer) {
+    let mut names = HashMap::new();
+    write_variants(writer, &mut names);
+    write_unconfirmed_neighbourhood(writer);
+    write_named_localities(writer, &mut names);
+    write_community(writer, &mut names);
+    write_partial_town(writer);
+    write_county(writer, &mut names);
+    write_any_area(writer, &mut names);
+    write_countries(writer, &mut names);
+    write_postal_towns(writer, &mut names);
+    write_locality_runs(writer, &mut names);
+    write_known_towns(writer, &mut names);
+    write_matched(writer, &mut names);
+}
+
+pub(super) fn extend_context_names<'a>(
+    writer: &mut Writer,
+    names: &mut HashMap<RecordId, Vec<String>>,
+    more: impl IntoIterator<Item = (RecordId, &'a str)>,
+) {
+    names.extend(
+        more.into_iter()
+            .map(|(id, name)| (id, vec![name.to_string()])),
+    );
+    writer.set_context_names(names.clone());
+}
+
+pub(super) fn write_variants(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::{PlaceLayer, Record};
+
+    let at = [-100.0, 20.0];
+    let mut locality = |name: &str, object_id: i64| {
+        writer
+            .write(
+                &Record::Place(
+                    PlaceLayer::Locality,
+                    place_record(
+                        name,
+                        "city",
+                        at,
+                        SourceProvenance::osm(ObjectType::Node, object_id),
+                    ),
+                ),
+                None,
+            )
+            .expect("locality")
+    };
+    let guelph = locality("Guelph", 1100);
+    let brampton = locality("Brampton", 1101);
+    extend_context_names(writer, names, [(guelph, "Guelph"), (brampton, "Brampton")]);
+    let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
+    write_located(
+        writer,
+        address_record("osm:node:1001", "10", "King St W", None, None),
+        at,
+        in_locality(guelph),
+    );
+    write_located(
+        writer,
+        address_record("osm:node:1002", "10", "King Street West", None, None),
+        at,
+        in_locality(brampton),
+    );
+}
+
+pub(super) static BASICS: LazyLock<TempDir> =
+    LazyLock::new(|| corpus("search-basics", write_basics));
+
+pub(super) fn write_basics(writer: &mut Writer) {
+    for record in [
+        address_record(
+            "osm:node:1",
+            "10",
+            "King Street",
+            Some("Toronto"),
+            Some("M5V 1A1"),
+        ),
+        address_record("osm:node:2", "20", "Queen Street", Some("Toronto"), None),
+        address_record(
+            "osm:node:11",
+            "10",
+            "Dufferin Street",
+            Some("Toronto"),
+            None,
+        ),
+        address_record("osm:node:21", "10", "Spadina Avenue", Some("Toronto"), None),
+        address_record(
+            "osm:node:31",
+            "221",
+            "Baker Street",
+            Some("London"),
+            Some("NW1 6XE"),
+        ),
+        address_record("osm:node:41", "10", "Bloor Street", None, None),
+    ] {
+        writer.write(&record.into(), None).expect("address");
+    }
+    for (id, name) in [
+        ("osm:way:19", "Dufferin Street"),
+        ("osm:way:29", "Spadina Avenue"),
+        ("osm:way:49", "Bloor Street"),
+    ] {
+        writer
+            .write(&street_record(id, name).into(), None)
+            .expect("street");
+    }
+    writer
+        .write(
+            &PostcodeRecord {
+                postcode: "V6B".to_string(),
+                country: None,
+                geometry: point_geometry(-123.1, 49.28),
+                source: DerivedSourceProvenance::osm_address_records(2),
+            }
+            .into(),
+            None,
+        )
+        .expect("write postcode");
+}
+
+pub(super) fn write_unconfirmed_neighbourhood(writer: &mut Writer) {
+    for (id, number, city, neighbourhood) in [
+        ("osm:node:2041", "182", "Maridale", None),
+        ("osm:node:2042", "184", "Maridale", Some("Riverbend")),
+        ("osm:node:2043", "182", "Old Market", None),
+    ] {
+        let mut address = located(
+            address_record(id, number, "Pedro Street", Some(city), None),
+            [-105.0, 20.0],
+        );
+        if let Some(neighbourhood) = neighbourhood {
+            address.address.areas.push(neighbourhood.to_string());
+        }
+        writer.write(&address.into(), None).expect("address");
+    }
+}
+
+pub(super) fn write_named_localities(
+    writer: &mut Writer,
+    names: &mut HashMap<RecordId, Vec<String>>,
+) {
+    use crate::record::{InterpolationRecord, PlaceLayer, Record};
+
+    let at = [-110.0, 20.0];
+    let mut locality = |name: &str, object_id: i64| {
+        writer
+            .write(
+                &Record::Place(
+                    PlaceLayer::Locality,
+                    place_record(
+                        name,
+                        "city",
+                        at,
+                        SourceProvenance::osm(ObjectType::Relation, object_id),
+                    ),
+                ),
+                None,
+            )
+            .expect("locality")
+    };
+    let toronto = locality("Toronto", 3100);
+    let st_catharines = locality("St. Catharines", 3101);
+    extend_context_names(
+        writer,
+        names,
+        [(toronto, "Toronto"), (st_catharines, "St. Catharines")],
+    );
+    let in_locality = |record_id| chain(&[(PlaceLayer::Locality, record_id)]);
+    write_located(
+        writer,
+        address_record("osm:node:3001", "182", "Baldwin Street", None, None),
+        at,
+        None,
+    );
+    writer
+        .write(
+            &InterpolationRecord {
+                geometry: line(at[0], [at[1], at[1] + 0.001]),
+                representative_point: [at[0], at[1] + 0.0005],
+                ..interpolation("Baldwin Street", "even", [100, 200], 3020)
+            }
+            .into(),
+            in_locality(toronto),
+        )
+        .expect("baldwin range in toronto");
+    write_located(
+        writer,
+        address_record(
+            "osm:node:3003",
+            "2228",
+            "Gibraltar Road",
+            Some("Kingston"),
+            None,
+        ),
+        at,
+        None,
+    );
+    writer
+        .write(
+            &street_at("osm:way:3040", "Kingston Road", at).into(),
+            in_locality(toronto),
+        )
+        .expect("kingston road");
+    write_located(
+        writer,
+        address_record("osm:node:3005", "99", "Queen Street", None, None),
+        at,
+        None,
+    );
+    writer
+        .write(
+            &street_at("osm:way:3050", "Queen Street", at).into(),
+            in_locality(toronto),
+        )
+        .expect("queen street");
+    write_located(
+        writer,
+        address_record("osm:node:3006", "5", "Geneva Street", None, None),
+        at,
+        in_locality(st_catharines),
+    );
+}
+
+pub(super) fn write_community(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::{PlaceLayer, Record};
+
+    let huron_east = writer
+        .write(
+            &Record::Place(
+                PlaceLayer::Locality,
+                place_record(
+                    "Huron East",
+                    "admin_level:8",
+                    [-81.4, 43.5],
+                    SourceProvenance::osm(ObjectType::Relation, 4001),
+                ),
+            ),
+            None,
+        )
+        .expect("municipality");
+    extend_context_names(writer, names, [(huron_east, "Huron East")]);
+    let at = [-120.0, 20.0];
+    write_located(
+        writer,
+        address_record("osm:node:4003", "1", "The Square", Some("Goderich"), None),
+        at,
+        None,
+    );
+    write_located(
+        writer,
+        address_record(
+            "osm:node:4002",
+            "18",
+            "Main Street South",
+            Some("Seaforth"),
+            None,
+        ),
+        at,
+        chain(&[(PlaceLayer::Locality, huron_east)]),
+    );
+}
+
+pub(super) fn write_partial_town(writer: &mut Writer) {
+    write_located(
+        writer,
+        address_record(
+            "osm:node:5001",
+            "60",
+            "Crompton Avenue",
+            Some("West Warwick"),
+            None,
+        ),
+        [-115.0, 20.0],
+        None,
+    );
+}
+
+pub(super) fn write_county(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::{PlaceLayer, Record};
+
+    let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
+        let id = writer
+            .write(
+                &Record::Place(
+                    layer,
+                    place_record(
+                        name,
+                        "admin_level:6",
+                        [-71.5, 41.9],
+                        SourceProvenance::osm(ObjectType::Relation, object_id),
+                    ),
+                ),
+                None,
+            )
+            .expect("area");
+        (id, name.to_string())
+    };
+    let (county, county_name) = area(PlaceLayer::District, "Providence County", 6001);
+    let (town, town_name) = area(PlaceLayer::Locality, "Woonsocket", 6002);
+    extend_context_names(
+        writer,
+        names,
+        [(county, county_name.as_str()), (town, town_name.as_str())],
+    );
+    let at = [-125.0, 20.0];
+    write_located(
+        writer,
+        address_record("osm:node:6003", "1", "Social Street", None, None),
+        at,
+        chain(&[(PlaceLayer::District, county), (PlaceLayer::Locality, town)]),
+    );
+    write_located(
+        writer,
+        address_record("osm:node:6004", "7", "Farm Lane", None, None),
+        at,
+        chain(&[(PlaceLayer::District, county)]),
+    );
+}
+
+pub(super) fn write_any_area(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::PlaceLayer;
+
+    let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
+        boundary(writer, layer, name, object_id, [175.28, -37.78], None)
+    };
+    let hamilton = area(PlaceLayer::Locality, "Hamilton", 7001);
+    let dickson = area(PlaceLayer::SubLocality, "Dickson", 7002);
+    extend_context_names(
+        writer,
+        names,
+        [(hamilton, "Hamilton"), (dickson, "Dickson")],
+    );
+    let at = [-130.0, 20.0];
+    write_located(
+        writer,
+        address_record("osm:node:7005", "1", "Jervois Road", Some("Frankton"), None),
+        at,
+        None,
+    );
+    let mut te_rapa = located(
+        address_record("osm:node:7003", "123", "Crummer Road", None, None),
+        at,
+    );
+    te_rapa.address.areas = vec!["Te Rapa".to_string()];
+    writer
+        .write(&te_rapa.into(), chain(&[(PlaceLayer::Locality, hamilton)]))
+        .expect("stated suburb");
+    write_located(
+        writer,
+        address_record("osm:node:7004", "38", "Archer Street", None, None),
+        at,
+        chain(&[(PlaceLayer::SubLocality, dickson)]),
+    );
+}
+
+pub(super) fn answer(searcher: &TextSearcher, reading: &str) -> Vec<String> {
+    let plan = reading_plan(searcher, reading);
+    answer_plan(searcher, &plan)
+        .into_iter()
+        .map(|hit| hit.record.id)
+        .collect()
+}
+
+pub(super) fn countries<const N: usize>(
+    writer: &mut Writer,
+    countries: [(&str, &str, i64, [f64; 2]); N],
+) -> [RecordId; N] {
+    let ids = countries.map(|(_, name, object_id, at)| {
+        boundary(writer, PlaceLayer::Country, name, object_id, at, None)
+    });
+    writer.set_country_codes(
+        ids.iter()
+            .zip(countries)
+            .map(|(id, (code, ..))| (*id, CountryCode::parse(code).expect("country code")))
+            .collect(),
+    );
+    ids
+}
+
+pub(super) fn write_countries(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::PlaceLayer::{Country, Locality, Region};
+
+    let at = [-83.2, 35.05];
+    let [us, canada] = countries(
+        writer,
+        [
+            ("US", "United States", 8001, at),
+            ("CA", "Canada", 8002, at),
+        ],
+    );
+    let carolina = boundary(
+        writer,
+        Region,
+        "North Carolina",
+        8003,
+        at,
+        chain(&[(Country, us)]),
+    );
+    let texas = boundary(writer, Region, "Texas", 8004, at, chain(&[(Country, us)]));
+    let ontario = boundary(
+        writer,
+        Region,
+        "Ontario",
+        8005,
+        at,
+        chain(&[(Country, canada)]),
+    );
+    let in_region = |country, region| chain(&[(Country, country), (Region, region)]);
+    let highlands_nc = boundary(
+        writer,
+        Locality,
+        "Highlands",
+        8006,
+        at,
+        in_region(us, carolina),
+    );
+    let highlands_tx = boundary(
+        writer,
+        Locality,
+        "Highlands",
+        8007,
+        at,
+        in_region(us, texas),
+    );
+    let addington = boundary(
+        writer,
+        Locality,
+        "Addington Highlands",
+        8008,
+        at,
+        in_region(canada, ontario),
+    );
+    extend_context_names(
+        writer,
+        names,
+        [
+            (us, "United States"),
+            (canada, "Canada"),
+            (carolina, "North Carolina"),
+            (texas, "Texas"),
+            (ontario, "Ontario"),
+            (highlands_nc, "Highlands"),
+            (highlands_tx, "Highlands"),
+            (addington, "Addington Highlands"),
+        ],
+    );
+    let in_town = |country, region, locality| {
+        chain(&[(Country, country), (Region, region), (Locality, locality)])
+    };
+    for (id, region, context) in [
+        ("osm:node:8010", "NC", in_town(us, carolina, highlands_nc)),
+        ("osm:node:8011", "TX", in_town(us, texas, highlands_tx)),
+        ("osm:node:8012", "ON", in_town(canada, ontario, addington)),
+    ] {
+        let mut address = located(
+            address_record(id, "134", "North 5th Street", None, None),
+            [-135.0, 20.0],
+        );
+        address.address.region = Some(region.to_string());
+        writer.write(&address.into(), context).expect("address");
+    }
+    writer
+        .write(
+            &street_at("osm:way:8020", "Main Street", [-135.0, 20.0]).into(),
+            in_town(us, texas, highlands_tx),
+        )
+        .expect("street");
+}
+
+pub(super) fn write_postal_towns(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::PlaceLayer::{District, Locality, Neighbourhood};
+
+    let kingstowne_at = [-80.5, 37.2];
+    let kingstowne = boundary(writer, Locality, "Kingstowne", 9001, kingstowne_at, None);
+    let peoria = boundary(writer, Locality, "Peoria", 9002, [-89.6, 39.8], None);
+    let sefton = boundary(writer, District, "Sefton", 9003, [-3.0, 53.46], None);
+    place(
+        writer,
+        Neighbourhood,
+        "Bootle",
+        ObjectType::Node,
+        9004,
+        [-2.99, 53.455],
+        None,
+    );
+    extend_context_names(
+        writer,
+        names,
+        [
+            (kingstowne, "Kingstowne"),
+            (peoria, "Peoria"),
+            (sefton, "Sefton"),
+        ],
+    );
+    write_located(
+        writer,
+        address_record(
+            "osm:node:9010",
+            "1",
+            "Cedar Street",
+            Some("Lorton"),
+            Some("22079"),
+        ),
+        kingstowne_at,
+        chain(&[(Locality, kingstowne)]),
+    );
+    writer
+        .write(
+            &PostcodeRecord {
+                postcode: "22079".to_string(),
+                country: None,
+                geometry: point_geometry(kingstowne_at[0], kingstowne_at[1]),
+                source: DerivedSourceProvenance::osm_address_records(1),
+            }
+            .into(),
+            None,
+        )
+        .expect("postcode");
+    writer
+        .write(
+            &street_at("osm:way:9020", "Hollyhock Lane", kingstowne_at).into(),
+            chain(&[(Locality, kingstowne)]),
+        )
+        .expect("hollyhock lane");
+    write_located(
+        writer,
+        address_record("osm:node:9011", "5", "Elm Street", None, None),
+        [-89.6, 39.8],
+        chain(&[(Locality, peoria)]),
+    );
+    write_located(
+        writer,
+        address_record("osm:node:9012", "7", "Stanley Road", Some("Bootle"), None),
+        [-2.98, 53.45],
+        chain(&[(District, sefton)]),
+    );
+    writer
+        .write(
+            &street_at("osm:way:9021", "Knowsley Road", [-3.0, 53.46]).into(),
+            chain(&[(District, sefton)]),
+        )
+        .expect("knowsley road");
+}
+
+pub(super) fn write_locality_runs(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::PlaceLayer::{Locality, Neighbourhood};
+
+    let at = [10.6, 47.03];
+    let serfaus = boundary(writer, Locality, "Serfaus", 10001, at, None);
+    let fiss = boundary(writer, Locality, "Fiss", 10002, at, None);
+    let ladis = boundary(writer, Locality, "Ladis", 10003, at, None);
+    let dunedin = boundary(writer, Locality, "Dunedin", 10004, at, None);
+    let mount_eden = boundary(
+        writer,
+        Neighbourhood,
+        "Mount Eden",
+        10005,
+        at,
+        chain(&[(Locality, dunedin)]),
+    );
+    extend_context_names(
+        writer,
+        names,
+        [
+            (serfaus, "Serfaus"),
+            (fiss, "Fiss"),
+            (ladis, "Ladis"),
+            (dunedin, "Dunedin"),
+            (mount_eden, "Mount Eden"),
+        ],
+    );
+    for (id, number, street, context) in [
+        (
+            "osm:node:10010",
+            "15",
+            "Dorfbahnstraße",
+            chain(&[(Locality, serfaus)]),
+        ),
+        (
+            "osm:node:10011",
+            "3",
+            "Dorfstraße",
+            chain(&[(Locality, fiss)]),
+        ),
+        (
+            "osm:node:10012",
+            "5",
+            "Dorfstraße",
+            chain(&[(Locality, ladis)]),
+        ),
+        (
+            "osm:node:10013",
+            "10",
+            "Eden Road",
+            chain(&[(Locality, dunedin), (Neighbourhood, mount_eden)]),
+        ),
+        (
+            "osm:node:10014",
+            "10",
+            "Eden Road",
+            chain(&[(Locality, dunedin)]),
+        ),
+    ] {
+        write_located(
+            writer,
+            address_record(id, number, street, None, None),
+            [-140.0, 20.0],
+            context,
+        );
+    }
+}
+
+pub(super) fn write_known_towns(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::PlaceLayer::{Locality, Neighbourhood, Region};
+
+    let (auckland_at, wellington_at, christchurch_at) =
+        ([174.76, -36.85], [174.776, -41.286], [172.63, -43.53]);
+    let mut towns = Vec::new();
+    for (object_id, (town, region, at)) in [
+        ("Auckland", "Auckland", auckland_at),
+        ("Wellington", "Wellington", wellington_at),
+        ("Christchurch", "Canterbury", christchurch_at),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let object_id = 11000 + object_id as i64 * 2;
+        let region = boundary(writer, Region, region, object_id + 1, at, None);
+        let town = boundary(
+            writer,
+            Locality,
+            town,
+            object_id + 2,
+            at,
+            chain(&[(Region, region)]),
+        );
+        towns.push((region, town));
+    }
+    let [auckland, wellington, christchurch] = towns[..] else {
+        panic!("three towns");
+    };
+    let in_town =
+        |(region, town): (RecordId, RecordId)| chain(&[(Region, region), (Locality, town)]);
+    place(
+        writer,
+        Neighbourhood,
+        "Ponsonby",
+        ObjectType::Node,
+        11010,
+        [174.745, -36.855],
+        in_town(auckland),
+    );
+    place(
+        writer,
+        Neighbourhood,
+        "Thorndon",
+        ObjectType::Node,
+        11011,
+        [174.775, -41.28],
+        in_town(wellington),
+    );
+    extend_context_names(
+        writer,
+        names,
+        [
+            (auckland.0, "Auckland"),
+            (auckland.1, "Auckland"),
+            (wellington.0, "Wellington"),
+            (wellington.1, "Wellington"),
+            (christchurch.0, "Canterbury"),
+            (christchurch.1, "Christchurch"),
+        ],
+    );
+    for (id, name, at, town) in [
+        (
+            "osm:way:11020",
+            "Ponsonby Road",
+            [174.746, -36.855],
+            auckland,
+        ),
+        (
+            "osm:way:11021",
+            "Lambton Quay",
+            [174.776, -41.282],
+            wellington,
+        ),
+        (
+            "osm:way:11022",
+            "Riccarton Road",
+            [172.6, -43.53],
+            christchurch,
+        ),
+    ] {
+        writer
+            .write(&street_at(id, name, at).into(), in_town(town))
+            .expect("street");
+    }
+}
+
+pub(super) static STRUCTURED: LazyLock<TempDir> =
+    LazyLock::new(|| corpus("search-structured", write_structured));
+
+pub(super) fn write_structured(writer: &mut Writer) {
+    for (id, number, street, town, postcode, at) in [
+        (
+            "osm:node:101",
+            "10",
+            "Queen Street",
+            "Toronto",
+            "M5H 2N2",
+            [-79.38, 43.65],
+        ),
+        (
+            "osm:node:102",
+            "12",
+            "Queen Street",
+            "Toronto",
+            "M5H 2N2",
+            [-79.381, 43.65],
+        ),
+        (
+            "osm:node:103",
+            "10",
+            "Queen Street",
+            "Ottawa",
+            "K1P 5G4",
+            [-75.7, 45.42],
+        ),
+        (
+            "osm:node:104",
+            "10",
+            "King Street",
+            "Toronto",
+            "M5V 1A1",
+            [-79.39, 43.64],
+        ),
+        (
+            "osm:node:105",
+            "7",
+            "Hauptstraße",
+            "Berlin",
+            "10115",
+            [13.4, 52.52],
+        ),
+        (
+            "osm:node:106",
+            "64",
+            "Hauptstraße",
+            "Berlin",
+            "10115",
+            [13.41, 52.52],
+        ),
+        (
+            "osm:node:107",
+            "3",
+            "Breite Straße",
+            "Potsdam",
+            "14467",
+            [13.06, 52.4],
+        ),
+        (
+            "osm:node:301",
+            "10",
+            "James Street",
+            "Hamilton",
+            "L8P 4R5",
+            [-79.87, 43.26],
+        ),
+        (
+            "osm:node:302",
+            "12",
+            "James Street",
+            "Hamilton",
+            "L8P 4R5",
+            [-79.871, 43.26],
+        ),
+        (
+            "osm:node:303",
+            "5",
+            "Brant Street",
+            "Burlington",
+            "L7R 2G6",
+            [-79.80, 43.33],
+        ),
+    ] {
+        let record = located(
+            address_record(id, number, street, Some(town), Some(postcode)),
+            at,
+        );
+        writer.write(&record.into(), None).expect("address");
+    }
+    for (id, street, lon) in [
+        ("osm:node:201", "Mobilheimplatz B V", 16.91620),
+        ("osm:node:202", "Mobilheimplatz B XI", 16.91640),
+        ("osm:node:203", "Mobilheimplatz C XI", 16.91660),
+    ] {
+        let record = located(
+            address_record(
+                id,
+                "19",
+                street,
+                Some("Sankt Andrä am Zicksee"),
+                Some("7161"),
+            ),
+            [lon, 47.789],
+        );
+        writer.write(&record.into(), None).expect("address");
+    }
+    for (id, street, unit) in [
+        ("osm:node:401", "Cedar Square", Some("1")),
+        ("osm:node:402", "Sequoia Square", None),
+        ("osm:node:403", "Cedar Square", Some("2")),
+        ("osm:node:404", "Cedar Square", Some("Unit 2-7")),
+    ] {
+        let mut unit_record = address_record(id, "22", street, Some("Vancouver"), None);
+        unit_record.address.unit = unit.map(str::to_owned);
+        write_located(writer, unit_record, [-123.12, 49.28], None);
+    }
+}
+
+pub(super) fn structured_answer(searcher: &TextSearcher, query: &str) -> (Vec<String>, bool) {
+    LAST_STRUCTURED.with(|last| last.set(false));
+    let found = top_ids_limited(searcher, query, 1);
+    (found, LAST_STRUCTURED.with(Cell::get))
+}
+
+pub(super) fn write_matched(writer: &mut Writer, names: &mut HashMap<RecordId, Vec<String>>) {
+    use crate::record::PlaceLayer::Locality;
+
+    let town_at = [-77.15, 38.78];
+    let town = boundary(writer, Locality, "Franconia", 12001, town_at, None);
+    let west = boundary(
+        writer,
+        Locality,
+        "West Franconia",
+        12002,
+        [-78.0, 39.5],
+        None,
+    );
+    extend_context_names(
+        writer,
+        names,
+        [(town, "Franconia"), (west, "West Franconia")],
+    );
+    writer
+        .write(
+            &PostcodeRecord {
+                postcode: "22310".to_string(),
+                country: None,
+                geometry: point_geometry(town_at[0], town_at[1]),
+                source: DerivedSourceProvenance::osm_address_records(1),
+            }
+            .into(),
+            None,
+        )
+        .expect("postcode");
+    let mut street = street_record("osm:way:12001", "Bayview Avenue");
+    street.geometry = line(-77.15, [38.78, 38.79]);
+    street.representative_point = [-77.15, 38.785];
+    writer
+        .write(&street.into(), chain(&[(Locality, town)]))
+        .expect("street");
+    for (id, number, unit, lat) in [
+        ("osm:node:12010", "10", None, 38.781),
+        ("osm:node:12011", "20", None, 38.782),
+        ("osm:node:12012", "30", Some("4"), 38.783),
+    ] {
+        let mut address = address_record(id, number, "Bayview Avenue", None, Some("22310"));
+        address.address.unit = unit.map(str::to_string);
+        write_located(writer, address, [-77.1502, lat], chain(&[(Locality, town)]));
+    }
+    writer
+        .write(
+            &street_at("osm:way:12002", "Applemint Lane", town_at).into(),
+            chain(&[(Locality, town)]),
+        )
+        .expect("lane");
+    write_located(
+        writer,
+        address_record(
+            "osm:node:12013",
+            "1",
+            "Maple Street",
+            Some("Alexandria"),
+            Some("22310"),
+        ),
+        [-77.16, 38.78],
+        chain(&[(Locality, town)]),
+    );
+}
+
+pub(super) static SCOPES: LazyLock<TempDir> = LazyLock::new(|| {
+    corpus("search-scopes", |writer| {
+        let towns = [
+            ("FR", "France", 9101, [2.0, 47.0]),
+            ("BE", "Belgium", 9102, [4.0, 50.0]),
+            ("NL", "Netherlands", 9103, [5.0, 52.0]),
+        ];
+        let ids = countries(writer, towns);
+        for (at, (country, (code, _, object_id, [lon, lat]))) in
+            ids.into_iter().zip(towns).enumerate()
+        {
+            let context = chain(&[(PlaceLayer::Country, country)]);
+            let town = place(
+                writer,
+                PlaceLayer::Locality,
+                "Lindon",
+                ObjectType::Node,
+                object_id + 100,
+                [lon + 0.01, lat],
+                context,
+            );
+            let context = chain(&[(PlaceLayer::Country, country), (PlaceLayer::Locality, town)]);
+            for (step, number) in ["12", "14"].into_iter().enumerate() {
+                let house = address_record(
+                    &format!("osm:node:{}", object_id * 10 + step as i64),
+                    number,
+                    "Maple Street",
+                    Some("Lindon"),
+                    Some("4410"),
+                );
+                let offset = 0.001 * (step as f64 + 1.0);
+                write_located(writer, house, [lon + offset, lat + offset], context.clone());
+            }
+            let street = street_at(
+                &format!("osm:way:{}", object_id * 10 + at as i64),
+                "Maple Street",
+                [lon, lat + 0.002],
+            );
+            writer
+                .write(&street.into(), context.clone())
+                .expect("street");
+            writer
+                .write(
+                    &poi(
+                        object_id * 10 + 5,
+                        "Lindon Bakery",
+                        "shop:bakery",
+                        [lon, lat],
+                    )
+                    .into(),
+                    context.clone(),
+                )
+                .expect("bakery");
+            writer
+                .write(
+                    &postcode_record(
+                        "4410",
+                        CountryCode::parse(code).map(|_| code),
+                        [lon, lat + 0.003],
+                    ),
+                    context,
+                )
+                .expect("postcode");
+        }
+    })
+});

@@ -94,7 +94,7 @@ fn letters(postcode: &str) -> Option<String> {
         .filter(|postcode| !postcode.is_empty())
 }
 
-impl TextSearcher {
+impl documents::Documents<'_> {
     pub(super) fn postcode_stretch(
         &self,
         plan: &QueryPlan,

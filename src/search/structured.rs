@@ -595,7 +595,7 @@ fn build(
 ) -> Result<()> {
     let pack = Arc::new(pack::Reader::open(pack_path)?);
     let searcher = TextSearcher::from_pack(Arc::clone(&pack))?;
-    let segments = searcher.structured_segments();
+    let segments = searcher.documents().structured_segments();
     let max_doc = segments
         .iter()
         .try_fold(0u32, |total, (_, count)| total.checked_add(*count))

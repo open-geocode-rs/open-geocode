@@ -17,7 +17,7 @@ use tantivy::{
 
 use super::{
     BIAS_BANDS, ExtentColumns, POSTCODE_NEARNESS_BANDS_M, QueryPostcode, Ranking, SegmentColumns,
-    TextSearchHit, TextSearcher,
+    TextSearchHit,
     estimate::{Estimator, NEIGHBOUR_STREET_RADIUS_M},
     known_abroad, number_runs, street_or_place, typo_distance, unit_rank,
 };
@@ -47,12 +47,15 @@ pub(super) struct RankWindow<'a> {
     estimator: Estimator<'a>,
 }
 
-impl TextSearcher {
-    pub(super) fn rank_window<'a>(
-        &'a self,
-        searcher: &'a Searcher,
-        ranking: &'a Ranking,
-    ) -> RankWindow<'a> {
+impl<'a> super::documents::Documents<'a> {
+    pub(super) fn rank_window<'s>(
+        &self,
+        searcher: &'s Searcher,
+        ranking: &'s Ranking,
+    ) -> RankWindow<'s>
+    where
+        'a: 's,
+    {
         RankWindow {
             searcher,
             ranking,
@@ -67,7 +70,7 @@ impl TextSearcher {
         limit: usize,
         accept: &mut impl FnMut(&TextSearchHit) -> Result<bool>,
     ) -> Result<Vec<TextSearchHit>> {
-        let searcher = self.reader.searcher();
+        let searcher = self.queries.reader.searcher();
         let rank = self.rank_window(&searcher, ranking);
         let window = limit
             .saturating_mul(RANK_WINDOW_FACTOR)
@@ -76,16 +79,19 @@ impl TextSearcher {
         let mut scored = if ranking.near_first || ranking.fame_first {
             Vec::new()
         } else {
-            self.house_search(&searcher, query, &TopDocs::with_limit(window))?
+            self.queries
+                .house_search(&searcher, query, &TopDocs::with_limit(window))?
         };
         let tie = |scored: &[(Score, DocAddress)], window: usize| {
             scored.len() == window && window > 1 && scored[window - 1].0 == scored[window - 2].0
         };
         if tie(&scored, window) && window < TIE_WINDOW {
-            scored = self.house_search(&searcher, query, &TopDocs::with_limit(TIE_WINDOW))?;
+            scored =
+                self.queries
+                    .house_search(&searcher, query, &TopDocs::with_limit(TIE_WINDOW))?;
         }
         let top_docs = if ranking.near_first || ranking.fame_first || tie(&scored, TIE_WINDOW) {
-            self.house_search(
+            self.queries.house_search(
                 &searcher,
                 query,
                 &TopDocs::with_limit(window).tweak_score(rank.keys()),
@@ -979,7 +985,7 @@ fn sure_abbreviations<'h>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::{AddressGeocodeOptions, test_corpus::*};
+    use crate::search::{AddressGeocodeOptions, TextSearcher, test_corpus::*};
 
     #[test]
     fn equal_scores_prefer_the_closest_label_then_points_then_lower_ids() {
