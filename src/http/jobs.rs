@@ -47,7 +47,7 @@ const CSV: &str = "text/csv";
 const JSONL: &str = "application/jsonl";
 const NDJSON: &str = "application/x-ndjson";
 
-const WINDOW_ROWS: usize = 256;
+pub(crate) const WINDOW_ROWS: usize = 256;
 
 const IN_FLIGHT_PER_THREAD: usize = 2;
 

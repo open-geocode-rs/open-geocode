@@ -5469,6 +5469,133 @@ pub(crate) mod router_tests {
         assert!(began.elapsed() >= Duration::from_millis(300));
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum JobEvent {
+        Row,
+        Cancel,
+        Break,
+        Stall,
+        End,
+    }
+
+    impl JobEvent {
+        fn ends_the_upload(self) -> bool {
+            matches!(self, Self::Break | Self::Stall | Self::End)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_any_order_of_job_events_a_restart_finds_no_job_running_and_no_cancel_failed() {
+        use JobEvent::{Break, Cancel, End, Row, Stall};
+        const EVENTS: [JobEvent; 5] = [Row, Cancel, Break, Stall, End];
+        let mut orders = vec![Vec::new()];
+        let mut last = vec![Vec::new()];
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|order: &Vec<JobEvent>| {
+                    EVENTS
+                        .into_iter()
+                        .filter(|event| {
+                            !event.ends_the_upload()
+                                || !order.iter().any(|seen| seen.ends_the_upload())
+                        })
+                        .map(|event| [order.as_slice(), &[event]].concat())
+                })
+                .collect();
+            orders.extend(last.iter().cloned());
+        }
+
+        let retention = Limits::DEFAULT.job_retention();
+        let unused = TempDir::new("job-orders-unused");
+        let opened = king_state(&unused, Limits::DEFAULT);
+        for order in orders {
+            let jobs = TempDir::new("job-orders");
+            let mut state = opened.clone();
+            state.jobs = Arc::new(JobStore::open(jobs.to_path_buf(), retention).expect("jobs"));
+            state.stopping = CancellationToken::new();
+            let (sender, received) =
+                tokio::sync::mpsc::unbounded_channel::<std::io::Result<axum::body::Bytes>>();
+            let body = Body::from_stream(futures_util::stream::unfold(
+                received,
+                |mut received| async { received.recv().await.map(|chunk| (chunk, received)) },
+            ));
+            let job = jobs::submit(
+                &state,
+                uuid::Uuid::new_v4(),
+                jobs::Endpoint::Geocode,
+                body,
+                None,
+            )
+            .await
+            .expect("submit");
+            let id = job.snapshot().id;
+            let mut upload = Some(sender);
+            let mut cancelled_while_open = false;
+            for event in &order {
+                match event {
+                    Row => {
+                        if let Some(upload) = &upload {
+                            let answered = job.snapshot().summary.total + jobs::WINDOW_ROWS;
+                            let rows = "{}\n".repeat(jobs::WINDOW_ROWS);
+                            let sent = upload.send(Ok(rows.into())).is_ok();
+                            while sent
+                                && job.snapshot().lifecycle == jobs::Lifecycle::Running
+                                && job.snapshot().summary.total < answered
+                            {
+                                task::yield_now().await;
+                            }
+                        }
+                    }
+                    Cancel => {
+                        cancelled_while_open |= upload.is_some();
+                        state.jobs().cancel(&id).expect("the job is held");
+                    }
+                    Break => {
+                        if let Some(upload) = upload.take() {
+                            let broken = std::io::Error::other("the client went away");
+                            drop(upload.send(Err(broken)));
+                        }
+                    }
+                    Stall => {
+                        let stalled = Duration::from_secs(bounds::UPLOAD_STALL_SECONDS + 1);
+                        tokio::time::advance(stalled).await;
+                        job.ended().await;
+                        upload = None;
+                    }
+                    End => upload = None,
+                }
+            }
+            cancelled_while_open |= upload.is_some();
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            run(
+                listener,
+                Router::new(),
+                state,
+                async {},
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("clean stop");
+            drop(upload);
+
+            let restarted = JobStore::open(jobs.to_path_buf(), retention).expect("restart");
+            let status = restarted.status(&id).expect("the job outlives the restart");
+            assert_ne!(
+                status.lifecycle.error(),
+                Some("the server restarted while the job ran"),
+                "{order:?}"
+            );
+            if cancelled_while_open {
+                assert_eq!(
+                    status.lifecycle.status(),
+                    jobs::Status::Cancelled,
+                    "{order:?}: {status:?}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn shutdown_cancels_a_running_job_and_stops_at_once() {
         let jobs = TempDir::new("shutdown-job");
