@@ -4755,6 +4755,54 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn an_empty_batch_answers_no_results() {
+        let (_jobs, router) = king_router("empty-batch");
+        for route in ["/geocode", "/places", "/reverse"] {
+            let reply = send(&router, batch_request("POST", route, "[]")).await;
+            assert_eq!(reply.status, StatusCode::OK, "{route}");
+            assert_eq!(
+                reply.json(),
+                serde_json::json!({
+                    "results": [],
+                    "summary": {"total": 0, "succeeded": 0, "failed": 0},
+                }),
+                "{route}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reverse_with_an_empty_point_is_refused() {
+        let (_jobs, router) = king_router("empty-point");
+        let reply = send(&router, request("GET", "/reverse?lon=&lat=")).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.content_type(), openapi::PROBLEM_JSON);
+    }
+
+    #[tokio::test]
+    async fn an_empty_job_upload_has_no_header_row_or_no_rows() {
+        let (_jobs, router) = king_router("empty-job");
+        let reply = send(&router, upload("/jobs", "text/csv", "")).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.content_type(), openapi::PROBLEM_JSON);
+
+        let reply = send(
+            &router,
+            upload("/jobs?endpoint=geocode", "application/jsonl", ""),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED);
+        assert_eq!(reply.text(), "");
+        let location = reply.header("location").expect("location").to_string();
+        let status = send(&router, request("GET", &location)).await.json();
+        assert_eq!(status["status"], "completed");
+        assert_eq!(
+            status["summary"],
+            serde_json::json!({"total": 0, "succeeded": 0, "failed": 0})
+        );
+    }
+
+    #[tokio::test]
     async fn batch_answers_each_item_alone() {
         let (_jobs, router) = king_router("batch-items");
 
