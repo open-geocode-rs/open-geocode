@@ -17908,4 +17908,84 @@ mod tests {
         }
         assert!(b"ruf".as_slice() > end.as_slice());
     }
+
+    static SCOPES: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-scopes", |writer| {
+            let towns = [
+                ("FR", "France", 9101, [2.0, 47.0]),
+                ("BE", "Belgium", 9102, [4.0, 50.0]),
+                ("NL", "Netherlands", 9103, [5.0, 52.0]),
+            ];
+            let ids = countries(writer, towns);
+            for (at, (country, (code, _, object_id, [lon, lat]))) in
+                ids.into_iter().zip(towns).enumerate()
+            {
+                let context = chain(&[(PlaceLayer::Country, country)]);
+                let town = place(
+                    writer,
+                    PlaceLayer::Locality,
+                    "Lindon",
+                    ObjectType::Node,
+                    object_id + 100,
+                    [lon + 0.01, lat],
+                    context,
+                );
+                let context =
+                    chain(&[(PlaceLayer::Country, country), (PlaceLayer::Locality, town)]);
+                for (step, number) in ["12", "14"].into_iter().enumerate() {
+                    let house = address_record(
+                        &format!("osm:node:{}", object_id * 10 + step as i64),
+                        number,
+                        "Maple Street",
+                        Some("Lindon"),
+                        Some("4410"),
+                    );
+                    let offset = 0.001 * (step as f64 + 1.0);
+                    write_located(writer, house, [lon + offset, lat + offset], context.clone());
+                }
+                let street = street_at(
+                    &format!("osm:way:{}", object_id * 10 + at as i64),
+                    "Maple Street",
+                    [lon, lat + 0.002],
+                );
+                writer
+                    .write(&street.into(), context.clone())
+                    .expect("street");
+                writer
+                    .write(
+                        &poi(
+                            object_id * 10 + 5,
+                            "Lindon Bakery",
+                            "shop:bakery",
+                            [lon, lat],
+                        )
+                        .into(),
+                        context.clone(),
+                    )
+                    .expect("bakery");
+                writer
+                    .write(
+                        &postcode_record(
+                            "4410",
+                            CountryCode::parse(code).map(|_| code),
+                            [lon, lat + 0.003],
+                        ),
+                        context,
+                    )
+                    .expect("postcode");
+            }
+        })
+    });
+
+    #[test]
+    fn a_named_place_answers_only_in_the_asked_countries() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let hits = searcher
+            .search(&TextSearchOptions {
+                countries: vec!["BE".to_owned()],
+                ..TextSearchOptions::new("Lindon", 5)
+            })
+            .expect("search");
+        assert_eq!(hit_ids(&hits), ["osm:node:9202"]);
+    }
 }

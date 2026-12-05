@@ -918,7 +918,9 @@ impl TextSearcher {
         let sought = self.sought(order, hits)?;
         let searched = hits.len();
         for hit in &order.found {
-            if !hits.iter().any(|held| held.record_id == hit.record_id) {
+            if !hits.iter().any(|held| held.record_id == hit.record_id)
+                && self.in_scope(options, hit)?
+            {
                 hits.push(hit.clone());
             }
         }
