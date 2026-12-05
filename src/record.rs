@@ -2,7 +2,7 @@ use crate::licences::OSM_DATASET;
 pub mod context;
 pub mod labels;
 
-pub type RecordId = u64;
+pub type RowIndex = u64;
 
 use std::collections::BTreeMap;
 

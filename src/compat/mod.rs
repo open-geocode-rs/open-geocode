@@ -24,6 +24,7 @@ use crate::{
     api::{ForwardCollection, ForwardFeature, PartMatch, QueryMatch, ReverseCollection},
     http::server::{self, AppState},
     http::{house, problem::Problem, request_id::Logged},
+    ids::{self, RecordId},
     record::Layer,
 };
 
@@ -80,7 +81,7 @@ pub(crate) fn encode_area_id(area: &crate::api::ContextArea) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OgRef {
     Catalogued {
-        id: CatalogueId,
+        id: RecordId<'static>,
         layer: Option<Layer>,
     },
     Labelled {
@@ -90,19 +91,11 @@ pub(crate) enum OgRef {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CatalogueId(String);
-
-impl CatalogueId {
-    fn of(id: &str, layer: Option<Layer>) -> Option<Self> {
-        let held = matches!(crate::ids::parse(id), Ok(Some(_)))
-            && !matches!(layer, Some(Layer::Address | Layer::Interpolation));
-        held.then(|| Self(id.to_string()))
+fn catalogued_id(id: &str, layer: Option<Layer>) -> Option<RecordId<'static>> {
+    if matches!(layer, Some(Layer::Address | Layer::Interpolation)) {
+        return None;
     }
-
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
+    ids::parse(id).ok().flatten().map(RecordId::into_owned)
 }
 
 const SEPARATOR: char = '\n';
@@ -112,7 +105,7 @@ const OG_ID_PREFIX: &str = "og_";
 impl OgRef {
     fn of(id: &str, layer: Option<Layer>, label: &str) -> Self {
         let layer = layer.filter(|layer| !layer.is_context());
-        match CatalogueId::of(id, layer) {
+        match catalogued_id(id, layer) {
             Some(id) => Self::Catalogued { id, layer },
             None => Self::Labelled {
                 id: id.to_string(),
@@ -179,7 +172,7 @@ pub(crate) fn decode_id(vendor_id: &str) -> Option<OgRef> {
             label: label.to_string(),
         },
         None => OgRef::Catalogued {
-            id: CatalogueId::of(id, layer)?,
+            id: catalogued_id(id, layer)?,
             layer,
         },
     })

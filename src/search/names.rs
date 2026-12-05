@@ -34,8 +34,8 @@ pub(super) enum PlacedBy {
 struct Part {
     key: String,
     label: Label,
-    areas: HashSet<RecordId>,
-    named: Vec<RecordId>,
+    areas: HashSet<RowIndex>,
+    named: Vec<RowIndex>,
     postcode: Option<QueryPostcode>,
     stating: Vec<StatingAddress>,
     stating_others: Vec<StatingAddress>,
@@ -75,7 +75,7 @@ impl Part {
 pub(super) struct NameOrder {
     parts: Vec<Part>,
     found: Vec<TextSearchHit>,
-    holding_found: HashSet<RecordId>,
+    holding_found: HashSet<RowIndex>,
     written: String,
 }
 
@@ -432,7 +432,7 @@ impl TextSearcher {
                         .areas(&dictionary_key)
                         .into_iter()
                         .chain(dictionaries.regions(&dictionary_key))
-                        .map(RecordId::from),
+                        .map(RowIndex::from),
                 );
             }
             if let Some(code) = country_code(&spelling) {
@@ -528,7 +528,7 @@ impl TextSearcher {
         keys
     }
 
-    fn naming(&self, key: &str, record: RecordId, layer: &str) -> Result<Naming> {
+    fn naming(&self, key: &str, record: RowIndex, layer: &str) -> Result<Naming> {
         let mut best = Naming::None;
         for spelling in spellings(key) {
             best = best.min(self.naming_as(&spelling, record, layer)?);
@@ -536,7 +536,7 @@ impl TextSearcher {
         Ok(best)
     }
 
-    fn is_code_of(&self, key: &str, record: RecordId, layer: &str) -> bool {
+    fn is_code_of(&self, key: &str, record: RowIndex, layer: &str) -> bool {
         if layer == Layer::Country.as_str() {
             return country_code(key)
                 .is_some_and(|code| self.pack.countries_of(code).contains(&record));
@@ -547,11 +547,11 @@ impl TextSearcher {
                     .dictionaries()
                     .regions(&key)
                     .into_iter()
-                    .any(|region| RecordId::from(region) == record)
+                    .any(|region| RowIndex::from(region) == record)
             })
     }
 
-    fn naming_as(&self, key: &str, record: RecordId, layer: &str) -> Result<Naming> {
+    fn naming_as(&self, key: &str, record: RowIndex, layer: &str) -> Result<Naming> {
         if self.is_code_of(key, record, layer) {
             return Ok(Naming::Whole);
         }
@@ -602,7 +602,7 @@ impl TextSearcher {
         Ok(best)
     }
 
-    fn areas_holding(&self, record: RecordId) -> Result<Vec<RecordId>> {
+    fn areas_holding(&self, record: RowIndex) -> Result<Vec<RowIndex>> {
         Ok(self
             .pack
             .boundary_context(record)?
@@ -621,7 +621,7 @@ impl TextSearcher {
         &self,
         order: &NameOrder,
         sought: usize,
-        record: RecordId,
+        record: RowIndex,
     ) -> Result<(Placing, Standing, PlacedBy)> {
         let holding = self.areas_holding(record)?;
         let mut placing = Placing::Placed;
@@ -654,7 +654,7 @@ impl TextSearcher {
                 placed_by = placed_by.max(PlacedBy::Unknown);
                 continue;
             }
-            let mut best = None::<(Naming, std::cmp::Reverse<usize>, RecordId)>;
+            let mut best = None::<(Naming, std::cmp::Reverse<usize>, RowIndex)>;
             for &area in holding.iter().filter(|area| part.areas.contains(area)) {
                 let layer = self.pack.record_summary(area)?.layer;
                 let named = (
@@ -689,7 +689,7 @@ impl TextSearcher {
         order: &NameOrder,
         part: &Part,
         naming: Naming,
-        held: RecordId,
+        held: RowIndex,
         own: usize,
     ) -> Result<bool> {
         let held_coarseness = coarseness(&self.pack.record_summary(held)?.layer);
@@ -706,7 +706,7 @@ impl TextSearcher {
         Ok(false)
     }
 
-    fn postcode_places(&self, part: &Part, record: RecordId) -> Result<PostcodeEvidence> {
+    fn postcode_places(&self, part: &Part, record: RowIndex) -> Result<PostcodeEvidence> {
         let summary = self.pack.record_summary(record)?;
         if summary.layer == Layer::Street.as_str() {
             let names = self
@@ -746,7 +746,7 @@ impl TextSearcher {
 
     fn numbers_on_line(
         &self,
-        record: RecordId,
+        record: RowIndex,
         names: &HashSet<String>,
         addresses: &[StatingAddress],
     ) -> Result<Vec<[f64; 2]>> {
@@ -770,7 +770,7 @@ impl TextSearcher {
         &self,
         order: &NameOrder,
         sought: usize,
-        record: RecordId,
+        record: RowIndex,
     ) -> Result<Option<[f64; 2]>> {
         for (at, part) in order.parts.iter().enumerate() {
             if at != sought
@@ -783,7 +783,7 @@ impl TextSearcher {
         Ok(None)
     }
 
-    fn postcode_standing_of(&self, part: &Part, record: RecordId) -> Result<Option<Standing>> {
+    fn postcode_standing_of(&self, part: &Part, record: RowIndex) -> Result<Option<Standing>> {
         let Some(postcode) = &part.postcode else {
             return Ok(None);
         };
@@ -808,13 +808,13 @@ impl TextSearcher {
         self.postcodes().postcode_standing(&hit, postcode)
     }
 
-    fn postcode_holds(&self, part: &Part, record: RecordId) -> Result<bool> {
+    fn postcode_holds(&self, part: &Part, record: RowIndex) -> Result<bool> {
         Ok(part.postcode.is_some()
             && !is_area(&self.pack.record_summary(record)?.layer)
             && self.postcode_places(part, record)?.standing == Some(Standing::Own))
     }
 
-    fn placing_by_longer(&self, part: &Part, holding: &[RecordId]) -> Result<bool> {
+    fn placing_by_longer(&self, part: &Part, holding: &[RowIndex]) -> Result<bool> {
         let words = part.key.split_whitespace().collect::<Vec<_>>();
         for &area in holding {
             for name in self.pack.records().names(area)? {
@@ -850,7 +850,7 @@ impl TextSearcher {
         Ok(false)
     }
 
-    fn written_as(&self, order: &NameOrder, record: RecordId) -> Result<bool> {
+    fn written_as(&self, order: &NameOrder, record: RowIndex) -> Result<bool> {
         Ok(self.pack.records().names(record)?.iter().any(|name| {
             exact_key(name).is_some_and(|name| order.written.contains(&format!(" {name} ")))
         }))
@@ -860,7 +860,7 @@ impl TextSearcher {
         &self,
         order: &NameOrder,
         sought: usize,
-        record: RecordId,
+        record: RowIndex,
         placing: Placing,
         postcode: Standing,
     ) -> Result<bool> {

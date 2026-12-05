@@ -36,7 +36,7 @@ use open_geocode::{
     ids::{self, Catalogue},
     limits::Limits,
     openaddresses::{Collection, OpenAddresses},
-    pack::{Reader, RecordId},
+    pack::{Reader, RowIndex},
     parse::lattice::LatticeTagger,
     record::Layer,
     resources,
@@ -283,7 +283,7 @@ enum PackCommand {
 
         /// Read one Pack record by numeric row id.
         #[arg(long)]
-        row: Option<RecordId>,
+        row: Option<RowIndex>,
 
         /// Read the place, area or street of a stable id, for example
         /// osm:node:123, through the Pack's id catalogue.
@@ -842,7 +842,7 @@ fn address_files_of(files: &[String]) -> Result<Vec<AddressFile>> {
 
 fn inspect_pack(
     pack: PathBuf,
-    row: Option<RecordId>,
+    row: Option<RowIndex>,
     id: Option<String>,
     layer: Option<String>,
     limit: usize,
@@ -881,17 +881,17 @@ fn inspect_record_by_source_id_json(
     let Some(catalogue) = Catalogue::open(reader.container())? else {
         bail!("this Pack has no id catalogue: rebuild it, or inspect by --row");
     };
-    if ids::parse(source_id)?.is_none() {
+    let Some(id) = ids::parse(source_id)? else {
         bail!("only places and areas are found by id; {source_id} is neither");
-    }
-    let found = catalogue.find_id(reader.records(), source_id)?;
+    };
+    let found = catalogue.find_id(reader.records(), &id)?;
     match found.as_slice() {
         [] => bail!("no place, area or street has id {source_id}"),
-        [record_id] => inspect_record_json(reader, *record_id, include_context),
+        [record_id] => inspect_record_json(reader, record_id.index(), include_context),
         records => Ok(Value::Array(
             records
                 .iter()
-                .map(|record_id| inspect_record_json(reader, *record_id, include_context))
+                .map(|record_id| inspect_record_json(reader, record_id.index(), include_context))
                 .collect::<Result<_>>()?,
         )),
     }
@@ -899,7 +899,7 @@ fn inspect_record_by_source_id_json(
 
 fn inspect_record_json(
     reader: &Reader,
-    record_id: RecordId,
+    record_id: RowIndex,
     include_context: bool,
 ) -> Result<Value> {
     let mut value = reader.record_json(record_id)?;
@@ -915,7 +915,7 @@ fn inspect_record_json(
     Ok(value)
 }
 
-fn boundary_context_json(reader: &Reader, record_id: RecordId) -> Result<Value> {
+fn boundary_context_json(reader: &Reader, record_id: RowIndex) -> Result<Value> {
     let Some(context) = reader.boundary_context(record_id)? else {
         return Ok(serde_json::json!(null));
     };

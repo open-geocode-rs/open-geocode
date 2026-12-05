@@ -27,7 +27,7 @@ use crate::{
     extsort::Scratch,
     geo::quantize,
     memory::{Budget, Reservation},
-    pack::RecordId,
+    pack::RowIndex,
     record::{
         AddressComponents, AddressRecord, InterpolationAddressComponents, InterpolationRecord,
         Layer, PlaceRecord, PoiRecord, PostcodeRecord, Record, StreetRecord, place_rank,
@@ -253,7 +253,7 @@ pub struct Commit {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Document {
-    pub record_id: RecordId,
+    pub record_id: RowIndex,
     pub record_count: u64,
     pub layers: Vec<String>,
     pub content_text: String,
@@ -607,7 +607,7 @@ impl Fields {
 
     pub fn prepare(
         self,
-        record_id: RecordId,
+        record_id: RowIndex,
         record: &Record,
         context_names: &[&str],
         postcode_areas: &PostcodeAreas,
@@ -758,7 +758,7 @@ impl Document {
     }
 
     pub fn from_record(
-        record_id: RecordId,
+        record_id: RowIndex,
         record: &Record,
         context_names: &[&str],
         postcode_areas: &PostcodeAreas,
@@ -805,7 +805,7 @@ impl Document {
         document
     }
 
-    fn project_address(record_id: RecordId, address: &AddressRecord) -> ProjectionBuilder {
+    fn project_address(record_id: RowIndex, address: &AddressRecord) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, Layer::Address.as_str());
         if let Some(subject) = address.address.subject() {
             builder.name_for_search(subject);
@@ -822,7 +822,7 @@ impl Document {
         builder
     }
 
-    fn project_poi(record_id: RecordId, poi: &PoiRecord) -> ProjectionBuilder {
+    fn project_poi(record_id: RowIndex, poi: &PoiRecord) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, Layer::Poi.as_str());
         builder.name(&poi.name);
         for name in &poi.alt_names {
@@ -846,7 +846,7 @@ impl Document {
     }
 
     fn project_interpolation(
-        record_id: RecordId,
+        record_id: RowIndex,
         interpolation: &InterpolationRecord,
     ) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, Layer::Interpolation.as_str());
@@ -859,7 +859,7 @@ impl Document {
         builder
     }
 
-    fn project_street(record_id: RecordId, street: &StreetRecord) -> ProjectionBuilder {
+    fn project_street(record_id: RowIndex, street: &StreetRecord) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, Layer::Street.as_str());
         for name in std::iter::once(&street.name).chain(&street.alt_names) {
             builder.name(name);
@@ -868,14 +868,14 @@ impl Document {
         builder
     }
 
-    fn project_postcode(record_id: RecordId, postcode: &PostcodeRecord) -> ProjectionBuilder {
+    fn project_postcode(record_id: RowIndex, postcode: &PostcodeRecord) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, Layer::Postcode.as_str());
         builder.name_for_search(&postcode.name());
         builder.postcode(&postcode.postcode);
         builder
     }
 
-    fn project_place(record_id: RecordId, layer: &str, place: &PlaceRecord) -> ProjectionBuilder {
+    fn project_place(record_id: RowIndex, layer: &str, place: &PlaceRecord) -> ProjectionBuilder {
         let mut builder = ProjectionBuilder::new(record_id, layer);
         builder.name(&place.name);
         for name in &place.alt_names {
@@ -1113,7 +1113,7 @@ struct ProjectionBuilder {
 }
 
 impl ProjectionBuilder {
-    fn new(record_id: RecordId, layer: &str) -> Self {
+    fn new(record_id: RowIndex, layer: &str) -> Self {
         Self {
             projected: Document {
                 record_id,

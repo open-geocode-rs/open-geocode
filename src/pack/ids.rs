@@ -13,7 +13,7 @@ use crate::{
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, ScratchFile, Spill, flushed},
     memory::Budget,
-    pack::{self, RecordId},
+    pack::{self, RowIndex},
     record::ObjectType,
     records,
     util::{
@@ -38,7 +38,63 @@ fn key(object_type: ObjectType, object_id: i64) -> Option<[u8; 8]> {
     Some(((kind << 62) | number).to_le_bytes())
 }
 
-pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordId<'a> {
+    text: std::borrow::Cow<'a, str>,
+    object_type: ObjectType,
+    object_id: i64,
+    gers: Option<uuid::Uuid>,
+}
+
+impl RecordId<'_> {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn key(&self) -> (ObjectType, i64) {
+        (self.object_type, self.object_id)
+    }
+
+    pub(crate) fn into_owned(self) -> RecordId<'static> {
+        RecordId {
+            text: self.text.into_owned().into(),
+            object_type: self.object_type,
+            object_id: self.object_id,
+            gers: self.gers,
+        }
+    }
+
+    pub(crate) fn canonical(self) -> RecordId<'static> {
+        let text = if self.gers.is_some() {
+            self.text.to_ascii_lowercase()
+        } else {
+            crate::record::labels::osm_record_id(self.object_type, self.object_id)
+        };
+        RecordId {
+            text: text.into(),
+            object_type: self.object_type,
+            object_id: self.object_id,
+            gers: self.gers,
+        }
+    }
+}
+
+impl std::borrow::Borrow<str> for RecordId<'_> {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PackRow(RowIndex);
+
+impl PackRow {
+    pub fn index(self) -> RowIndex {
+        self.0
+    }
+}
+
+pub fn parse(id: &str) -> Result<Option<RecordId<'_>>> {
     let malformed =
         || Error::BadOptions(format!("{id:?} is no record id, such as osm:node:123").into());
     let mut parts = id.trim().splitn(3, ':');
@@ -47,9 +103,13 @@ pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
         return Err(malformed());
     };
     if dataset == "overture" && kind == "places" {
-        return uuid::Uuid::parse_str(number)
-            .map(|id| Some((ObjectType::Row, crate::record::gers_object_id(&id))))
-            .map_err(|_| malformed());
+        let gers = uuid::Uuid::parse_str(number).map_err(|_| malformed())?;
+        return Ok(Some(RecordId {
+            text: id.into(),
+            object_type: ObjectType::Row,
+            object_id: crate::record::gers_object_id(&gers),
+            gers: Some(gers),
+        }));
     }
     if dataset != crate::licences::OSM_DATASET {
         return Ok(None);
@@ -60,12 +120,17 @@ pub fn parse(id: &str) -> Result<Option<(ObjectType, i64)>> {
         "relation" => ObjectType::Relation,
         _ => return Err(malformed()),
     };
-    let number = number
+    let object_id = number
         .parse::<i64>()
         .ok()
         .filter(|number| *number > 0)
         .ok_or_else(malformed)?;
-    Ok(Some((object_type, number)))
+    Ok(Some(RecordId {
+        text: id.into(),
+        object_type,
+        object_id,
+        gers: None,
+    }))
 }
 
 pub fn add_to(
@@ -289,20 +354,15 @@ impl Catalogue {
         })))
     }
 
-    pub fn find_id(&self, records: &records::Reader, source_id: &str) -> Result<Vec<RecordId>> {
-        let Some((object_type, object_id)) = parse(source_id)? else {
-            return Ok(Vec::new());
-        };
+    pub fn find_id(&self, records: &records::Reader, id: &RecordId<'_>) -> Result<Vec<PackRow>> {
+        let (object_type, object_id) = id.key();
         let found = self.find(records, object_type, object_id)?;
-        if object_type != ObjectType::Row {
-            return Ok(found);
-        }
-        let Some(requested) = gers_uuid(source_id.trim()) else {
-            return Ok(Vec::new());
+        let Some(requested) = id.gers else {
+            return Ok(found.into_iter().map(PackRow).collect());
         };
         let mut exact = Vec::new();
-        for id in found {
-            if let crate::record::Record::Poi(poi) = records.record(id)?
+        for row in found {
+            if let crate::record::Record::Poi(poi) = records.record(row)?
                 && (poi
                     .source
                     .gers()
@@ -310,7 +370,7 @@ impl Catalogue {
                     == Some(requested)
                     || poi.gers_aliases.contains(&requested))
             {
-                exact.push(id);
+                exact.push(PackRow(row));
             }
         }
         exact.sort_unstable();
@@ -323,7 +383,7 @@ impl Catalogue {
         records: &records::Reader,
         object_type: ObjectType,
         object_id: i64,
-    ) -> Result<Vec<RecordId>> {
+    ) -> Result<Vec<RowIndex>> {
         let Some(key) = key(object_type, object_id) else {
             return Ok(Vec::new());
         };
@@ -384,10 +444,6 @@ impl Catalogue {
     }
 }
 
-fn gers_uuid(id: &str) -> Option<uuid::Uuid> {
-    uuid::Uuid::parse_str(id.strip_prefix(crate::licences::OVERTURE_PREFIX)?).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use crate::pack::fixture::PackFixture;
@@ -410,11 +466,14 @@ mod tests {
     #[test]
     fn an_id_is_parsed_only_as_a_record_id() {
         assert_eq!(
-            parse("osm:node:7").expect("id"),
+            parse("osm:node:7").expect("id").as_ref().map(RecordId::key),
             Some((ObjectType::Node, 7))
         );
         assert_eq!(
-            parse(" osm:relation:9 ").expect("id"),
+            parse(" osm:relation:9 ")
+                .expect("id")
+                .as_ref()
+                .map(RecordId::key),
             Some((ObjectType::Relation, 9))
         );
         assert_eq!(

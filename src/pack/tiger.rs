@@ -1,7 +1,7 @@
 use crate::{
     container::{Bytes, Container},
     error::{Error, Result},
-    pack::RecordId,
+    pack::RowIndex,
 };
 
 pub(crate) const SECTION: &str = "tiger/address_ranges";
@@ -14,7 +14,7 @@ const ZIP_MASK: u32 = (1 << 17) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Range {
-    pub street: RecordId,
+    pub street: RowIndex,
     pub from: u32,
     pub to: u32,
     pub start: f32,
@@ -100,7 +100,7 @@ impl Range {
         bytes.extend(self.line.to_le_bytes());
     }
 
-    fn read(street: RecordId, bytes: &[u8]) -> Self {
+    fn read(street: RowIndex, bytes: &[u8]) -> Self {
         let int = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("u32"));
         let fraction = |at| (int(at) & 0xff_ffff) as f32 / FRACTION_SCALE;
         let code = int(14);
@@ -181,7 +181,7 @@ impl Ranges {
         })
     }
 
-    pub(crate) fn for_street(&self, street: RecordId) -> impl Iterator<Item = Range> + '_ {
+    pub(crate) fn for_street(&self, street: RowIndex) -> impl Iterator<Item = Range> + '_ {
         self.street_bytes(street)
             .as_chunks::<RANGE_WIDTH>()
             .0
@@ -189,7 +189,7 @@ impl Ranges {
             .map(move |bytes| Range::read(street, bytes))
     }
 
-    fn street_bytes(&self, street: RecordId) -> &[u8] {
+    fn street_bytes(&self, street: RowIndex) -> &[u8] {
         let index = self.index.as_deref().unwrap_or_default();
         let rows = self.rows.as_deref().unwrap_or_default();
         let at = |row| &index[row * INDEX_WIDTH..][..INDEX_WIDTH];
@@ -271,7 +271,7 @@ pub(crate) const ZCTA_SECTION: &str = "tiger/zcta";
 const BLOCK_STRIDE: usize = 64;
 const BLOCK_INDEX_WIDTH: usize = 16;
 
-pub(crate) fn encode_unambiguous(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
+pub(crate) fn encode_unambiguous(mut entries: Vec<(RowIndex, u64)>) -> Vec<u8> {
     entries.sort_unstable();
     entries.dedup();
     let agreed = entries
@@ -287,7 +287,7 @@ pub(crate) fn encode_unambiguous(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
     encode_blocks(agreed)
 }
 
-pub(crate) fn encode_blocks(mut entries: Vec<(RecordId, u64)>) -> Vec<u8> {
+pub(crate) fn encode_blocks(mut entries: Vec<(RowIndex, u64)>) -> Vec<u8> {
     if entries.is_empty() {
         return Vec::new();
     }
@@ -342,15 +342,15 @@ impl Blocks {
         })
     }
 
-    pub(crate) fn code(&self, record_id: RecordId) -> Option<String> {
+    pub(crate) fn code(&self, record_id: RowIndex) -> Option<String> {
         self.value(record_id).map(|code| format!("{code:015}"))
     }
 
-    pub(crate) fn postcode(&self, record_id: RecordId) -> Option<String> {
+    pub(crate) fn postcode(&self, record_id: RowIndex) -> Option<String> {
         self.value(record_id).map(|code| format!("{code:05}"))
     }
 
-    pub(crate) fn value(&self, record_id: RecordId) -> Option<i64> {
+    pub(crate) fn value(&self, record_id: RowIndex) -> Option<i64> {
         use crate::util::codec::{get_i64, get_u64, read_u64_le};
         let index = self.index.as_deref()?;
         let body = self.body.as_deref()?;

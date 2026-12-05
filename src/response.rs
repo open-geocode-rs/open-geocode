@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 use crate::{
     licences::OSM_DATASET,
-    pack::{Reader, RecordId, Summary},
+    pack::{Reader, RowIndex, Summary},
     record::labels,
     record::{
         AccessPoint, AddressComponents, Brand, Contact, InterpolationAddressComponents, Layer,
@@ -303,7 +303,7 @@ pub struct Common {
     #[schema(example = json!({"de": "Genf"}))]
     pub translations: Option<BTreeMap<String, String>>,
     #[serde(skip)]
-    pub record_id: Option<RecordId>,
+    pub record_id: Option<RowIndex>,
     #[serde(skip)]
     pub local_name: Option<String>,
 }
@@ -601,8 +601,8 @@ impl ReverseFeature {
 #[derive(Debug)]
 pub struct Contexts<'a> {
     pack: &'a Reader,
-    areas: HashMap<RecordId, Option<ContextArea>>,
-    keys: HashMap<RecordId, Vec<String>>,
+    areas: HashMap<RowIndex, Option<ContextArea>>,
+    keys: HashMap<RowIndex, Vec<String>>,
 }
 
 impl<'a> Contexts<'a> {
@@ -614,7 +614,7 @@ impl<'a> Contexts<'a> {
         }
     }
 
-    pub fn of(&mut self, record_id: RecordId) -> Result<Context> {
+    pub fn of(&mut self, record_id: RowIndex) -> Result<Context> {
         let Some(context) = self.pack.boundary_context(record_id)? else {
             return Ok(Context::default());
         };
@@ -632,7 +632,7 @@ impl<'a> Contexts<'a> {
         })
     }
 
-    fn is_code(&self, record_id: RecordId, stated: &str) -> bool {
+    fn is_code(&self, record_id: RowIndex, stated: &str) -> bool {
         self.code(record_id).is_some_and(|code| {
             code.eq_ignore_ascii_case(stated)
                 || code
@@ -641,7 +641,7 @@ impl<'a> Contexts<'a> {
         })
     }
 
-    fn names_area(&mut self, record_id: RecordId, stated: &str) -> Result<bool> {
+    fn names_area(&mut self, record_id: RowIndex, stated: &str) -> Result<bool> {
         let Some(stated) = crate::util::fold::search_key(stated) else {
             return Ok(false);
         };
@@ -658,14 +658,14 @@ impl<'a> Contexts<'a> {
         Ok(self.keys[&record_id].contains(&stated))
     }
 
-    fn code(&self, record_id: RecordId) -> Option<String> {
+    fn code(&self, record_id: RowIndex) -> Option<String> {
         self.pack
             .country_code(record_id)
             .map(|code| code.as_str().to_string())
             .or_else(|| self.pack.subdivision_code(record_id).map(str::to_string))
     }
 
-    fn area(&mut self, record_id: Option<RecordId>) -> Result<Option<ContextArea>> {
+    fn area(&mut self, record_id: Option<RowIndex>) -> Result<Option<ContextArea>> {
         let Some(record_id) = record_id else {
             return Ok(None);
         };
@@ -795,7 +795,7 @@ fn is_language_code(code: &str) -> bool {
 
 fn localize_names(
     pack: &Reader,
-    record_id: RecordId,
+    record_id: RowIndex,
     languages: &Languages,
     name: &mut String,
     local_name: &mut Option<String>,
@@ -1426,7 +1426,7 @@ fn breadth(layer: &str) -> usize {
 
 fn common(
     contexts: &mut Contexts,
-    record_id: RecordId,
+    record_id: RowIndex,
     summary: Summary,
     accuracy: Accuracy,
 ) -> Result<Common> {

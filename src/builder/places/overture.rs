@@ -1575,7 +1575,7 @@ mod tests {
         assert_eq!(summary.category.as_deref(), Some("amenity:cafe"));
         assert_eq!(pack.records().record(0).unwrap(), Record::Poi(place.record));
         assert_eq!(
-            ids::parse(&id).unwrap(),
+            ids::parse(&id).unwrap().as_ref().map(ids::RecordId::key),
             Some((ObjectType::Row, summary.source.object_id.unwrap()))
         );
         assert_eq!(
@@ -1597,11 +1597,27 @@ mod tests {
             .unwrap();
         assert_eq!(hits[0].record.id, id);
         let catalogue = Catalogue::open(pack.container()).unwrap().unwrap();
-        assert_eq!(catalogue.find_id(pack.records(), &id).unwrap(), [0]);
+        assert_eq!(
+            catalogue
+                .find_id(pack.records(), &ids::parse(&id).unwrap().unwrap())
+                .unwrap()
+                .into_iter()
+                .map(ids::PackRow::index)
+                .collect::<Vec<_>>(),
+            [0]
+        );
         let compact = format!(
             "overture:places:{}",
             GERS.replace('-', "").to_ascii_uppercase()
         );
-        assert_eq!(catalogue.find_id(pack.records(), &compact).unwrap(), [0]);
+        assert_eq!(
+            catalogue
+                .find_id(pack.records(), &ids::parse(&compact).unwrap().unwrap())
+                .unwrap()
+                .into_iter()
+                .map(ids::PackRow::index)
+                .collect::<Vec<_>>(),
+            [0]
+        );
     }
 }

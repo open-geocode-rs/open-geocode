@@ -149,7 +149,7 @@ pub(super) static NUMBERS: LazyLock<TempDir> = LazyLock::new(|| {
     dir
 });
 
-fn write_numbers(writer: &mut PackFixture) -> RecordId {
+fn write_numbers(writer: &mut PackFixture) -> RowIndex {
     for (id, locality, point) in [
         ("osm:node:101", "Portside", [-90.0, 35.0]),
         ("osm:node:102", "Queensport", [-89.0, 35.0]),
@@ -388,7 +388,7 @@ fn write_numbers(writer: &mut PackFixture) -> RecordId {
     tiger
 }
 
-fn write_tiger_street(writer: &mut PackFixture) -> RecordId {
+fn write_tiger_street(writer: &mut PackFixture) -> RowIndex {
     let at = [-71.4, 41.8];
     let region = boundary(writer, PlaceLayer::Region, "Rhode Island", 802, at, None);
     writer.set_subdivision_codes([(region, "US-RI".to_string())].into_iter().collect());
@@ -1433,7 +1433,7 @@ pub(super) fn write_located(
     record: AddressRecord,
     at: [f64; 2],
     context: Option<crate::pack::RecordContext>,
-) -> RecordId {
+) -> RowIndex {
     writer
         .add(&located(record, at).into(), context)
         .expect("address")
@@ -1518,7 +1518,7 @@ pub(super) fn interpolation(
     reason = "a test fills an optional context with it"
 )]
 pub(super) fn chain(
-    tiers: &[(crate::record::PlaceLayer, RecordId)],
+    tiers: &[(crate::record::PlaceLayer, RowIndex)],
 ) -> Option<crate::pack::RecordContext> {
     Some(crate::pack::RecordContext {
         admin_context: crate::record::context::AdminContextTuple::from_tiers(tiers.iter().copied()),
@@ -1552,7 +1552,7 @@ pub(super) fn place(
     object_id: i64,
     [lon, lat]: [f64; 2],
     context: Option<crate::pack::RecordContext>,
-) -> RecordId {
+) -> RowIndex {
     writer
         .add(
             &crate::record::Record::Place(
@@ -1576,7 +1576,7 @@ pub(super) fn boundary(
     object_id: i64,
     at: [f64; 2],
     context: Option<crate::pack::RecordContext>,
-) -> RecordId {
+) -> RowIndex {
     place(
         writer,
         layer,
@@ -1615,8 +1615,8 @@ pub(super) fn write_areas(writer: &mut PackFixture) {
 
 pub(super) fn extend_context_names<'a>(
     writer: &mut PackFixture,
-    names: &mut HashMap<RecordId, Vec<String>>,
-    more: impl IntoIterator<Item = (RecordId, &'a str)>,
+    names: &mut HashMap<RowIndex, Vec<String>>,
+    more: impl IntoIterator<Item = (RowIndex, &'a str)>,
 ) {
     names.extend(
         more.into_iter()
@@ -1625,7 +1625,7 @@ pub(super) fn extend_context_names<'a>(
     writer.set_context_names(names.clone());
 }
 
-pub(super) fn write_variants(writer: &mut PackFixture, names: &mut HashMap<RecordId, Vec<String>>) {
+pub(super) fn write_variants(writer: &mut PackFixture, names: &mut HashMap<RowIndex, Vec<String>>) {
     use crate::record::{PlaceLayer, Record};
 
     let at = [-100.0, 20.0];
@@ -1737,7 +1737,7 @@ pub(super) fn write_unconfirmed_neighbourhood(writer: &mut PackFixture) {
 
 pub(super) fn write_named_localities(
     writer: &mut PackFixture,
-    names: &mut HashMap<RecordId, Vec<String>>,
+    names: &mut HashMap<RowIndex, Vec<String>>,
 ) {
     use crate::record::{InterpolationRecord, PlaceLayer, Record};
 
@@ -1823,7 +1823,7 @@ pub(super) fn write_named_localities(
 
 pub(super) fn write_community(
     writer: &mut PackFixture,
-    names: &mut HashMap<RecordId, Vec<String>>,
+    names: &mut HashMap<RowIndex, Vec<String>>,
 ) {
     use crate::record::{PlaceLayer, Record};
 
@@ -1878,7 +1878,7 @@ pub(super) fn write_partial_town(writer: &mut PackFixture) {
     );
 }
 
-pub(super) fn write_county(writer: &mut PackFixture, names: &mut HashMap<RecordId, Vec<String>>) {
+pub(super) fn write_county(writer: &mut PackFixture, names: &mut HashMap<RowIndex, Vec<String>>) {
     use crate::record::{PlaceLayer, Record};
 
     let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
@@ -1920,7 +1920,7 @@ pub(super) fn write_county(writer: &mut PackFixture, names: &mut HashMap<RecordI
     );
 }
 
-pub(super) fn write_any_area(writer: &mut PackFixture, names: &mut HashMap<RecordId, Vec<String>>) {
+pub(super) fn write_any_area(writer: &mut PackFixture, names: &mut HashMap<RowIndex, Vec<String>>) {
     use crate::record::PlaceLayer;
 
     let mut area = |layer: PlaceLayer, name: &str, object_id: i64| {
@@ -1967,7 +1967,7 @@ pub(super) fn answer(searcher: &TextSearcher, reading: &str) -> Vec<String> {
 pub(super) fn countries<const N: usize>(
     writer: &mut PackFixture,
     countries: [(&str, &str, i64, [f64; 2]); N],
-) -> [RecordId; N] {
+) -> [RowIndex; N] {
     let ids = countries.map(|(_, name, object_id, at)| {
         boundary(writer, PlaceLayer::Country, name, object_id, at, None)
     });
@@ -1982,7 +1982,7 @@ pub(super) fn countries<const N: usize>(
 
 pub(super) fn write_countries(
     writer: &mut PackFixture,
-    names: &mut HashMap<RecordId, Vec<String>>,
+    names: &mut HashMap<RowIndex, Vec<String>>,
 ) {
     use crate::record::PlaceLayer::{Country, Locality, Region};
 
@@ -2075,7 +2075,7 @@ pub(super) fn write_countries(
 
 pub(super) fn write_postal_towns(
     writer: &mut PackFixture,
-    names: &mut HashMap<RecordId, Vec<String>>,
+    names: &mut HashMap<RowIndex, Vec<String>>,
 ) {
     use crate::record::PlaceLayer::{District, Locality, Neighbourhood};
 
@@ -2153,7 +2153,7 @@ pub(super) fn write_postal_towns(
 
 pub(super) fn write_locality_runs(
     writer: &mut PackFixture,
-    names: &mut HashMap<RecordId, Vec<String>>,
+    names: &mut HashMap<RowIndex, Vec<String>>,
 ) {
     use crate::record::PlaceLayer::{Locality, Neighbourhood};
 
@@ -2224,7 +2224,7 @@ pub(super) fn write_locality_runs(
 
 pub(super) fn write_known_towns(
     writer: &mut PackFixture,
-    names: &mut HashMap<RecordId, Vec<String>>,
+    names: &mut HashMap<RowIndex, Vec<String>>,
 ) {
     use crate::record::PlaceLayer::{Locality, Neighbourhood, Region};
 
@@ -2255,7 +2255,7 @@ pub(super) fn write_known_towns(
         panic!("three towns");
     };
     let in_town =
-        |(region, town): (RecordId, RecordId)| chain(&[(Region, region), (Locality, town)]);
+        |(region, town): (RowIndex, RowIndex)| chain(&[(Region, region), (Locality, town)]);
     place(
         writer,
         Neighbourhood,
@@ -2439,7 +2439,7 @@ pub(super) fn structured_answer(searcher: &TextSearcher, query: &str) -> (Vec<St
     (found, LAST_STRUCTURED.with(Cell::get))
 }
 
-pub(super) fn write_matched(writer: &mut PackFixture, names: &mut HashMap<RecordId, Vec<String>>) {
+pub(super) fn write_matched(writer: &mut PackFixture, names: &mut HashMap<RowIndex, Vec<String>>) {
     use crate::record::PlaceLayer::Locality;
 
     let town_at = [-77.15, 38.78];

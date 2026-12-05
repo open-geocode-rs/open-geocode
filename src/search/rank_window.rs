@@ -26,7 +26,7 @@ use crate::{
     confidence::Features,
     error::{Error, Result},
     geo::dequantize,
-    pack::{self, Point, PointPrecision, RecordId, Summary},
+    pack::{self, Point, PointPrecision, RowIndex, Summary},
     parse::lattice,
     rank::Signals,
     record::{Layer, ObjectType, Prominence, place_rank},
@@ -348,9 +348,9 @@ impl RankWindow<'_> {
 
     pub(super) fn hit_records(
         &self,
-        first: RecordId,
+        first: RowIndex,
         count: u64,
-    ) -> Result<Vec<(RecordId, Option<String>)>> {
+    ) -> Result<Vec<(RowIndex, Option<String>)>> {
         if self.ranking.number_texts.is_empty()
             || self.estimator.pack.records().header(first)?.layer != Layer::Address
         {
@@ -440,7 +440,7 @@ pub(super) fn document_records(
     columns: &HashMap<SegmentId, SegmentColumns>,
     searcher: &Searcher,
     doc: DocAddress,
-) -> Result<(RecordId, u64)> {
+) -> Result<(RowIndex, u64)> {
     let columns = segment_columns(columns, searcher, doc.segment_ord)?;
     let record_id = columns
         .record_id

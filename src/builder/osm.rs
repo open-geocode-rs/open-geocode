@@ -74,7 +74,7 @@ use crate::{
     memory::{Budget, Reservation},
     pack::{
         AUDIT_DIR, BUILD_REPORT_FILE, BuildStats, Generation, InGeneration, REJECTIONS_FILE,
-        RecordContext, RecordId, SCRATCH_POINTER_FILE, SealedPack, Sealing, Writer, WriterOptions,
+        RecordContext, RowIndex, SCRATCH_POINTER_FILE, SealedPack, Sealing, Writer, WriterOptions,
     },
     parse::lattice::{
         dictionary_key,
@@ -658,19 +658,19 @@ impl Stage {
 
 struct Contexts {
     ordered: SpoolFile<PendingRecord>,
-    boundary_ids: Vec<RecordId>,
-    country_ids: HashMap<String, RecordId>,
-    settled: HashSet<RecordId>,
+    boundary_ids: Vec<RowIndex>,
+    country_ids: HashMap<String, RowIndex>,
+    settled: HashSet<RowIndex>,
     index: BoundaryIndex,
-    area_names: HashMap<RecordId, Vec<String>>,
-    area_tags: BTreeMap<RecordId, AreaTags>,
-    country_codes: HashMap<RecordId, CountryCode>,
-    subdivision_codes: HashMap<RecordId, String>,
-    plate_codes: HashMap<RecordId, String>,
-    default_languages: HashMap<RecordId, String>,
-    language_names: HashMap<RecordId, crate::pack::LanguageNames>,
-    extents: Vec<(RecordId, Extent)>,
-    region_groups: HashMap<RecordId, Vec<RecordId>>,
+    area_names: HashMap<RowIndex, Vec<String>>,
+    area_tags: BTreeMap<RowIndex, AreaTags>,
+    country_codes: HashMap<RowIndex, CountryCode>,
+    subdivision_codes: HashMap<RowIndex, String>,
+    plate_codes: HashMap<RowIndex, String>,
+    default_languages: HashMap<RowIndex, String>,
+    language_names: HashMap<RowIndex, crate::pack::LanguageNames>,
+    extents: Vec<(RowIndex, Extent)>,
+    region_groups: HashMap<RowIndex, Vec<RowIndex>>,
 }
 
 fn dictionary_keys(place: &PlaceRecord) -> impl Iterator<Item = String> + '_ {
@@ -680,10 +680,10 @@ fn dictionary_keys(place: &PlaceRecord) -> impl Iterator<Item = String> + '_ {
 }
 
 fn town_points_by_own_name(
-    points: &[(RecordId, PlaceRecord, [f64; 2])],
+    points: &[(RowIndex, PlaceRecord, [f64; 2])],
     index: &BoundaryIndex,
-    area_names: &HashMap<RecordId, Vec<String>>,
-) -> Vec<Option<RecordId>> {
+    area_names: &HashMap<RowIndex, Vec<String>>,
+) -> Vec<Option<RowIndex>> {
     points
         .par_iter()
         .map(|(_, place, [lon, lat])| {
@@ -701,16 +701,16 @@ fn town_points_by_own_name(
 
 enum TownReach {
     Votes(Vec<SpoolFile<NamedPoint>>),
-    Measured(HashMap<RecordId, u32>),
+    Measured(HashMap<RowIndex, u32>),
 }
 
 impl Contexts {
     fn derive(
         boundaries: BoundarySet,
         ordered: SpoolFile<PendingRecord>,
-        boundary_ids: Vec<RecordId>,
-        country_ids: HashMap<String, RecordId>,
-        mut settled: HashSet<RecordId>,
+        boundary_ids: Vec<RowIndex>,
+        country_ids: HashMap<String, RowIndex>,
+        mut settled: HashSet<RowIndex>,
         reach: TownReach,
     ) -> Result<Self> {
         let country_codes = boundaries.country_codes(&boundary_ids, &country_ids);
@@ -732,7 +732,7 @@ impl Contexts {
                 && street::is_settlement(&place.place_type)
                 && let Some(point) = point_lon_lat(&place.geometry)
             {
-                points.push((record_id as RecordId, place.clone(), point));
+                points.push((record_id as RowIndex, place.clone(), point));
             }
         }
         let holders = town_points_by_own_name(&points, &index, &area_names);
@@ -752,7 +752,7 @@ impl Contexts {
             })
             .flatten_iter()
             .fold(
-                HashMap::<RecordId, Vec<(usize, u8)>>::new,
+                HashMap::<RowIndex, Vec<(usize, u8)>>::new,
                 |mut towns, (area, town)| {
                     towns.entry(area).or_default().push(town);
                     towns
@@ -3112,7 +3112,7 @@ struct AddressRuns<'a> {
     records: &'a mut ExternalSorter<PendingRecord>,
     seq: &'a mut u64,
     index: &'a BoundaryIndex,
-    country_codes: &'a HashMap<RecordId, CountryCode>,
+    country_codes: &'a HashMap<RowIndex, CountryCode>,
     postcodes: postcode::Accumulator,
     lending: StreetLending,
     book: Option<Book<PendingAddress>>,
@@ -3125,7 +3125,7 @@ impl<'a> AddressRuns<'a> {
         records: &'a mut ExternalSorter<PendingRecord>,
         seq: &'a mut u64,
         index: &'a BoundaryIndex,
-        country_codes: &'a HashMap<RecordId, CountryCode>,
+        country_codes: &'a HashMap<RowIndex, CountryCode>,
         lent: Book<Lent>,
         book: Option<Book<PendingAddress>>,
     ) -> Self {
@@ -3406,8 +3406,8 @@ fn emit_resolved_place(
 fn join_streets(
     streets: ExternalSorter<PendingNamed>,
     index: &BoundaryIndex,
-    settled: &HashSet<RecordId>,
-    area_names: &HashMap<RecordId, Vec<String>>,
+    settled: &HashSet<RowIndex>,
+    area_names: &HashMap<RowIndex, Vec<String>>,
     records: &mut ExternalSorter<PendingRecord>,
     seq: &mut u64,
 ) -> Result<u64> {
@@ -3416,7 +3416,7 @@ fn join_streets(
         let joined = runs
             .par_drain(..)
             .flat_map_iter(|run| {
-                let mut areas = Vec::<(Option<RecordId>, Option<String>, Vec<StreetRecord>)>::new();
+                let mut areas = Vec::<(Option<RowIndex>, Option<String>, Vec<StreetRecord>)>::new();
                 for way in run {
                     let [lon, lat] = way.representative_point;
                     let context = index.context_for_point(lon, lat, &Default::default());
@@ -3920,7 +3920,7 @@ fn overlapped<T: Send>(
 
 struct Zoning {
     zones: Timezones,
-    areas: HashMap<RecordId, u16>,
+    areas: HashMap<RowIndex, u16>,
     area_count: u64,
     by_area: AtomicU64,
     by_point: AtomicU64,
@@ -4439,7 +4439,7 @@ mod tests {
         }
     }
 
-    fn record_of(reader: &Reader, id: &str) -> RecordId {
+    fn record_of(reader: &Reader, id: &str) -> RowIndex {
         reader
             .find_by_source_id(id)
             .expect("lookup")
@@ -6225,7 +6225,7 @@ mod tests {
         };
         let (town, suburb) = (record("osm:relation:900"), record("osm:way:101"));
         assert_eq!(chain("osm:way:101"), [town]);
-        assert_eq!(chain("osm:relation:900"), Vec::<RecordId>::new());
+        assert_eq!(chain("osm:relation:900"), Vec::<RowIndex>::new());
         assert!(chain("osm:node:10").contains(&suburb));
     }
 

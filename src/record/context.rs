@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{PlaceLayer, RecordId};
+use super::{PlaceLayer, RowIndex};
 
 pub const CONTEXT_FLAG_AMBIGUOUS_ADMIN: u16 = 1;
 pub(crate) const CONTEXT_FLAG_OUTER_ONLY: u16 = 2;
@@ -59,7 +59,7 @@ impl FromIterator<PlaceLayer> for TierSet {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AdminEntry {
-    pub record_id: RecordId,
+    pub record_id: RowIndex,
     pub tiers: TierSet,
 }
 
@@ -78,7 +78,7 @@ pub struct AdminContextTuple {
 pub struct RecordContext {
     pub admin_context: AdminContextTuple,
     pub flags: u16,
-    pub enclosing: Vec<RecordId>,
+    pub enclosing: Vec<RowIndex>,
     pub zone: Option<u16>,
 }
 
@@ -102,7 +102,7 @@ impl AdminContextTuple {
         &self.entries
     }
 
-    pub fn set(&mut self, tier: PlaceLayer, record_id: RecordId) {
+    pub fn set(&mut self, tier: PlaceLayer, record_id: RowIndex) {
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -135,14 +135,14 @@ impl AdminContextTuple {
         self.entries.sort_by_key(AdminEntry::rank);
     }
 
-    pub fn get(&self, tier: PlaceLayer) -> Option<RecordId> {
+    pub fn get(&self, tier: PlaceLayer) -> Option<RowIndex> {
         self.entries
             .iter()
             .find(|entry| entry.tiers.contains(tier))
             .map(|entry| entry.record_id)
     }
 
-    pub fn get_or_finer(&self, tier: PlaceLayer) -> Option<RecordId> {
+    pub fn get_or_finer(&self, tier: PlaceLayer) -> Option<RowIndex> {
         let group = tier.record_layer();
         self.entries
             .iter()
@@ -155,7 +155,7 @@ impl AdminContextTuple {
             .map(|entry| entry.record_id)
     }
 
-    pub fn parent_record_ids(&self) -> impl Iterator<Item = RecordId> + '_ {
+    pub fn parent_record_ids(&self) -> impl Iterator<Item = RowIndex> + '_ {
         self.entries.iter().rev().map(|entry| entry.record_id)
     }
 
@@ -175,27 +175,27 @@ impl AdminContextTuple {
         self.entries.retain(keep);
     }
 
-    pub fn country_record_id(&self) -> Option<RecordId> {
+    pub fn country_record_id(&self) -> Option<RowIndex> {
         self.get(PlaceLayer::Country)
     }
 
-    pub fn region_record_id(&self) -> Option<RecordId> {
+    pub fn region_record_id(&self) -> Option<RowIndex> {
         self.get(PlaceLayer::Region)
     }
 
-    pub fn district_record_id(&self) -> Option<RecordId> {
+    pub fn district_record_id(&self) -> Option<RowIndex> {
         self.get(PlaceLayer::District)
     }
 
-    pub fn locality_record_id(&self) -> Option<RecordId> {
+    pub fn locality_record_id(&self) -> Option<RowIndex> {
         self.get(PlaceLayer::Locality)
     }
 
-    pub fn neighbourhood_record_id(&self) -> Option<RecordId> {
+    pub fn neighbourhood_record_id(&self) -> Option<RowIndex> {
         self.get(PlaceLayer::Neighbourhood)
     }
 
-    pub fn place_record_id(&self) -> Option<RecordId> {
+    pub fn place_record_id(&self) -> Option<RowIndex> {
         self.get(PlaceLayer::Place)
     }
 }
@@ -203,7 +203,7 @@ impl AdminContextTuple {
 impl AdminContextTuple {
     pub fn from_tiers<I>(tiers: I) -> Self
     where
-        I: IntoIterator<Item = (PlaceLayer, RecordId)>,
+        I: IntoIterator<Item = (PlaceLayer, RowIndex)>,
     {
         let mut chain = Self::default();
         for (tier, record_id) in tiers {

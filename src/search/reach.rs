@@ -4,7 +4,7 @@ use crate::{error::Result, record::Layer, util::geo::haversine_m};
 
 use crate::{
     country::CountryCode,
-    pack::{Reader, RecordId},
+    pack::{Reader, RowIndex},
 };
 
 use super::{
@@ -515,7 +515,7 @@ fn names_count(pack: &Reader, hit: &TextSearchHit) -> Result<usize> {
     Ok(pack.language_names(hit.record_id).count() + alt_names)
 }
 
-pub(super) fn alt_names(pack: &Reader, record_id: RecordId) -> Result<Vec<String>> {
+pub(super) fn alt_names(pack: &Reader, record_id: RowIndex) -> Result<Vec<String>> {
     Ok(match pack.records().record(record_id)? {
         crate::record::Record::Poi(record) => record.alt_names,
         crate::record::Record::Place(_, record) => record.alt_names,
@@ -545,7 +545,7 @@ fn fineness(layer: &str) -> usize {
     .unwrap_or(0)
 }
 
-pub(crate) fn country_of(pack: &Reader, record_id: RecordId) -> Result<Option<CountryCode>> {
+pub(crate) fn country_of(pack: &Reader, record_id: RowIndex) -> Result<Option<CountryCode>> {
     if let Some(code) = pack.country_code(record_id) {
         return Ok(Some(code));
     }

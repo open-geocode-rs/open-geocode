@@ -323,7 +323,7 @@ impl Postcodes<'_> {
             if terms.is_empty() {
                 continue;
             }
-            let mut by_country = HashMap::<Option<CountryCode>, Vec<(RecordId, [f64; 2])>>::new();
+            let mut by_country = HashMap::<Option<CountryCode>, Vec<(RowIndex, [f64; 2])>>::new();
             for record_id in self.postcode_records(&terms, POSTCODE_AREA_RECORDS)? {
                 if let Record::Postcode(record) = self.queries.pack.records().record(record_id)? {
                     let (_, lon, lat) = self.queries.pack.records().point(record_id)?;
@@ -355,7 +355,7 @@ impl Postcodes<'_> {
 
     pub(super) fn postcode_areas_of(
         &self,
-        by_country: HashMap<Option<CountryCode>, Vec<(RecordId, [f64; 2])>>,
+        by_country: HashMap<Option<CountryCode>, Vec<(RowIndex, [f64; 2])>>,
     ) -> Result<Vec<PostcodeArea>> {
         let mut areas = by_country.into_values().collect::<Vec<_>>();
         areas.sort_by_key(|members| members.iter().map(|(record, _)| *record).min());
@@ -371,7 +371,7 @@ impl Postcodes<'_> {
             .collect()
     }
 
-    pub(super) fn nearest_other_postcode_m(&self, members: &[(RecordId, [f64; 2])]) -> Result<f64> {
+    pub(super) fn nearest_other_postcode_m(&self, members: &[(RowIndex, [f64; 2])]) -> Result<f64> {
         let mut nearest = POSTCODE_AREA_REACH_LIMIT_M;
         for (_, [lon, lat]) in members {
             let other = self
@@ -439,7 +439,7 @@ impl Postcodes<'_> {
         Ok(weights)
     }
 
-    pub(super) fn postcode_records(&self, terms: &[String], limit: usize) -> Result<Vec<RecordId>> {
+    pub(super) fn postcode_records(&self, terms: &[String], limit: usize) -> Result<Vec<RowIndex>> {
         self.postcode_records_in(None, terms, limit)
     }
 
@@ -448,7 +448,7 @@ impl Postcodes<'_> {
         options: Option<&TextAutocompleteOptions>,
         terms: &[String],
         limit: usize,
-    ) -> Result<Vec<RecordId>> {
+    ) -> Result<Vec<RowIndex>> {
         let mut clauses = vec![
             (
                 Occur::Must,

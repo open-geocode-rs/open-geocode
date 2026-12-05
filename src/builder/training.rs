@@ -27,7 +27,7 @@ use crate::{
     address_template::{self, Piece},
     extsort::{ExternalSorter, IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
     memory::{Budget, Reservation, Spillable},
-    pack::{Reader, RecordId},
+    pack::{Reader, RowIndex},
     parse::types::Label,
     record::{AddressComponents, Layer, PlaceLayer, Record},
     resources::Resources,
@@ -115,14 +115,14 @@ pub struct Accuracy {
 
 #[derive(Debug)]
 pub struct Sampler {
-    reservoirs: BTreeMap<(Option<RecordId>, Draw), Reservoir>,
+    reservoirs: BTreeMap<(Option<RowIndex>, Draw), Reservoir>,
     random: SplitMix64,
 }
 
 #[derive(Debug, Default)]
 struct Reservoir {
     seen: u64,
-    ids: Vec<RecordId>,
+    ids: Vec<RowIndex>,
 }
 
 impl Default for Sampler {
@@ -135,7 +135,7 @@ impl Default for Sampler {
 }
 
 impl Sampler {
-    pub fn offer(&mut self, id: RecordId, country: Option<RecordId>, record: &Record) {
+    pub fn offer(&mut self, id: RowIndex, country: Option<RowIndex>, record: &Record) {
         if matches!(record, Record::Poi(poi) if poi.source.gers().is_some()) {
             return;
         }
@@ -145,7 +145,7 @@ impl Sampler {
         }
     }
 
-    fn add(&mut self, country: Option<RecordId>, draw: Draw, id: RecordId) {
+    fn add(&mut self, country: Option<RowIndex>, draw: Draw, id: RowIndex) {
         let Some(quota) = quota(draw) else {
             return;
         };
@@ -209,14 +209,14 @@ impl Sampler {
         self.reservoirs
             .values()
             .map(|reservoir| {
-                std::mem::size_of::<((Option<RecordId>, Draw), Reservoir)>()
-                    + reservoir.ids.capacity() * std::mem::size_of::<RecordId>()
+                std::mem::size_of::<((Option<RowIndex>, Draw), Reservoir)>()
+                    + reservoir.ids.capacity() * std::mem::size_of::<RowIndex>()
             })
             .sum()
     }
 
-    fn candidates(self, random: &mut SplitMix64) -> BTreeMap<Option<RecordId>, Vec<Candidate>> {
-        let mut countries = BTreeMap::<Option<RecordId>, Vec<Candidate>>::new();
+    fn candidates(self, random: &mut SplitMix64) -> BTreeMap<Option<RowIndex>, Vec<Candidate>> {
+        let mut countries = BTreeMap::<Option<RowIndex>, Vec<Candidate>>::new();
         for ((country, draw), reservoir) in self.reservoirs {
             let mut ids = reservoir.ids;
             random.shuffle(&mut ids);
@@ -240,7 +240,7 @@ impl Sampler {
 
 #[derive(Debug, Clone, Copy)]
 struct Candidate {
-    id: RecordId,
+    id: RowIndex,
     draw: Draw,
     rank: usize,
 }
@@ -1494,8 +1494,8 @@ impl Seen {
 struct Renderer<'a> {
     pack: &'a Reader,
     tagger: &'a LatticeTagger,
-    names: FxHashMap<RecordId, Rc<[String]>>,
-    country_codes: FxHashMap<RecordId, Option<CountryCode>>,
+    names: FxHashMap<RowIndex, Rc<[String]>>,
+    country_codes: FxHashMap<RowIndex, Option<CountryCode>>,
     localities: RefCell<FxHashMap<String, bool>>,
     unit_words: [Vec<String>; 3],
     near: Vec<String>,
@@ -1523,7 +1523,7 @@ impl<'a> Renderer<'a> {
 
     fn row(
         &mut self,
-        id: RecordId,
+        id: RowIndex,
         record: &Record,
         random: &mut SplitMix64,
     ) -> Result<Option<Row>> {
@@ -2082,7 +2082,7 @@ impl<'a> Renderer<'a> {
         );
     }
 
-    fn context(&mut self, id: RecordId, random: &mut SplitMix64) -> Result<Areas> {
+    fn context(&mut self, id: RowIndex, random: &mut SplitMix64) -> Result<Areas> {
         let Some(context) = self.pack.boundary_context(id)? else {
             return Ok(Areas::default());
         };
@@ -2135,7 +2135,7 @@ impl<'a> Renderer<'a> {
 
     fn region_group(
         &mut self,
-        id: Option<RecordId>,
+        id: Option<RowIndex>,
         random: &mut SplitMix64,
     ) -> Result<Option<String>> {
         let Some(id) = id.and_then(|id| u32::try_from(id).ok()) else {
@@ -2146,10 +2146,10 @@ impl<'a> Renderer<'a> {
             return Ok(None);
         }
         let group = groups[random.below(groups.len())];
-        self.admin_name(Some(RecordId::from(group)), Field::Region, random)
+        self.admin_name(Some(RowIndex::from(group)), Field::Region, random)
     }
 
-    fn country_code(&mut self, id: Option<RecordId>, names: &[String]) -> Option<CountryCode> {
+    fn country_code(&mut self, id: Option<RowIndex>, names: &[String]) -> Option<CountryCode> {
         let read = || {
             names
                 .first()
@@ -2168,14 +2168,14 @@ impl<'a> Renderer<'a> {
         code
     }
 
-    fn name(&mut self, id: Option<RecordId>, random: &mut SplitMix64) -> Result<Option<String>> {
+    fn name(&mut self, id: Option<RowIndex>, random: &mut SplitMix64) -> Result<Option<String>> {
         let names = self.names(id)?;
         Ok(pick_name(&names, random).map(str::to_string))
     }
 
     fn admin_name(
         &mut self,
-        id: Option<RecordId>,
+        id: Option<RowIndex>,
         field: Field,
         random: &mut SplitMix64,
     ) -> Result<Option<String>> {
@@ -2197,7 +2197,7 @@ impl<'a> Renderer<'a> {
         Ok(Some(name))
     }
 
-    fn names(&mut self, id: Option<RecordId>) -> Result<Rc<[String]>> {
+    fn names(&mut self, id: Option<RowIndex>) -> Result<Rc<[String]>> {
         let Some(id) = id else {
             return Ok(Rc::default());
         };

@@ -17,7 +17,7 @@ use super::{
 use crate::{
     error::Result,
     feature_properties::Address,
-    pack::{self, Point, PointPrecision, RecordId, Source, Summary},
+    pack::{self, Point, PointPrecision, RowIndex, Source, Summary},
     record::labels,
     record::{
         AddressComponents, DERIVED_FROM_ADDRESS_RECORDS, InterpolationAddressComponents, Layer,
@@ -97,7 +97,7 @@ impl TextSearcher {
 impl Estimator<'_> {
     pub(super) fn place_on_street_line(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         record: &mut Summary,
     ) -> Result<()> {
         let Some(point) = record.point else {
@@ -116,7 +116,7 @@ impl Estimator<'_> {
 
     pub(super) fn estimate_house(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         number: u32,
         record: &mut Summary,
     ) -> Result<bool> {
@@ -348,7 +348,7 @@ impl Estimator<'_> {
                     .first()
                     .map(String::as_str),
             );
-            let mut consider = |record_id: RecordId, stated: &str| {
+            let mut consider = |record_id: RowIndex, stated: &str| {
                 if let Some(base) = base_house_number(stated) {
                     let side = if base <= number {
                         &mut lower
@@ -377,7 +377,7 @@ impl Estimator<'_> {
         }
         lower.sort_by_key(|&(base, record_id, _)| (std::cmp::Reverse(base), record_id));
         higher.sort_by_key(|&(base, record_id, _)| (base, record_id));
-        let found = |candidates: Vec<(u32, RecordId, u8)>| -> Result<Vec<Neighbour>> {
+        let found = |candidates: Vec<(u32, RowIndex, u8)>| -> Result<Vec<Neighbour>> {
             let mut neighbours = Vec::new();
             for (number, record_id, postcode_agreement) in
                 candidates.into_iter().take(NEIGHBOUR_CANDIDATES)
@@ -391,7 +391,7 @@ impl Estimator<'_> {
 
     fn neighbour(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         number: u32,
         postcode_agreement: u8,
     ) -> Result<Option<Neighbour>> {
@@ -524,7 +524,7 @@ pub(super) const NEIGHBOUR_STREET_RADIUS_M: f64 = 100.0;
 
 #[derive(Debug)]
 pub(super) struct Neighbour {
-    record_id: RecordId,
+    record_id: RowIndex,
     pub(super) number: u32,
     point: [f64; 2],
     street: String,

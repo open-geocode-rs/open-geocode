@@ -153,7 +153,7 @@ impl StructuredSearch<'_> {
         let dictionaries = self.documents.queries.tagger.dictionaries();
         let mut found = Vec::new();
         for &(index, reading) in readings {
-            let mut parts = Vec::<(Label, Vec<RecordId>)>::new();
+            let mut parts = Vec::<(Label, Vec<RowIndex>)>::new();
             for part in &reading.plan.context {
                 let Some(key) = lattice::dictionary_key(&part.words.join(" ")) else {
                     continue;
@@ -169,13 +169,13 @@ impl StructuredSearch<'_> {
                     Label::Locality => dictionaries
                         .areas(&key)
                         .into_iter()
-                        .map(RecordId::from)
+                        .map(RowIndex::from)
                         .collect(),
                     Label::Region => dictionaries
                         .regions(&key)
                         .into_iter()
                         .chain(dictionaries.areas(&key))
-                        .map(RecordId::from)
+                        .map(RowIndex::from)
                         .collect(),
                     _ => continue,
                 };
@@ -406,7 +406,7 @@ impl StructuredSearch<'_> {
         road::road_middle(if inside.is_empty() { &near } else { &inside })
     }
 
-    pub(super) fn postcode_in(&self, postcode: RecordId, areas: &[RecordId]) -> Result<bool> {
+    pub(super) fn postcode_in(&self, postcode: RowIndex, areas: &[RowIndex]) -> Result<bool> {
         let Some(context) = self.documents.pack.boundary_context(postcode)? else {
             return Ok(true);
         };

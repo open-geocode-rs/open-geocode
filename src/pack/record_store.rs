@@ -28,7 +28,7 @@ use crate::{
     feature_properties::Address,
     licences::Licence,
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES, Reservation},
-    pack::RecordId,
+    pack::RowIndex,
     record::{
         AccessPoint, AddressComponents, AddressRecord, Brand, Building, Contact,
         DERIVED_FROM_ADDRESS_RECORDS, DatasetMeta, DerivedSourceProvenance,
@@ -57,7 +57,7 @@ pub const RECORDS_VERSION: u32 = 18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogueId {
-    pub record_id: RecordId,
+    pub record_id: RowIndex,
     pub object_type: ObjectType,
     pub object_id: i64,
     pub street: bool,
@@ -682,7 +682,7 @@ impl Writer {
         self.strings.ids.len()
     }
 
-    pub fn write(&mut self, record: &Record, context: Option<ContextRef>) -> Result<RecordId> {
+    pub fn write(&mut self, record: &Record, context: Option<ContextRef>) -> Result<RowIndex> {
         let [lon, lat] = record.display_point().ok_or_else(|| {
             Error::BadGeometry(format!(
                 "record {} has no finite display point",
@@ -1561,11 +1561,11 @@ impl Reader {
         self.record_count
     }
 
-    pub fn header(&self, id: RecordId) -> Result<Header> {
+    pub fn header(&self, id: RowIndex) -> Result<Header> {
         Ok(self.entry(id, false)?.header)
     }
 
-    pub fn record(&self, id: RecordId) -> Result<Record> {
+    pub fn record(&self, id: RowIndex) -> Result<Record> {
         let Entry {
             header,
             mut fields,
@@ -1684,7 +1684,7 @@ impl Reader {
         self.parcels.contains(&true)
     }
 
-    pub fn is_parcel(&self, id: RecordId) -> Result<bool> {
+    pub fn is_parcel(&self, id: RowIndex) -> Result<bool> {
         if !self.holds_parcels() {
             return Ok(false);
         }
@@ -1695,7 +1695,7 @@ impl Reader {
             .unwrap_or(false))
     }
 
-    pub fn summary(&self, id: RecordId) -> Result<Summary> {
+    pub fn summary(&self, id: RowIndex) -> Result<Summary> {
         let Entry {
             header,
             mut fields,
@@ -1831,7 +1831,7 @@ impl Reader {
         })
     }
 
-    pub fn postcode(&self, id: RecordId) -> Result<Option<String>> {
+    pub fn postcode(&self, id: RowIndex) -> Result<Option<String>> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1848,7 +1848,7 @@ impl Reader {
         })
     }
 
-    pub fn prominence(&self, id: RecordId) -> Result<Option<Prominence>> {
+    pub fn prominence(&self, id: RowIndex) -> Result<Option<Prominence>> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1859,7 +1859,7 @@ impl Reader {
         }
     }
 
-    pub fn wikidata(&self, id: RecordId) -> Result<Option<u32>> {
+    pub fn wikidata(&self, id: RowIndex) -> Result<Option<u32>> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1873,7 +1873,7 @@ impl Reader {
         }
     }
 
-    pub fn poi_category_is(&self, id: RecordId, accept: impl Fn(&str) -> bool) -> Result<bool> {
+    pub fn poi_category_is(&self, id: RowIndex, accept: impl Fn(&str) -> bool) -> Result<bool> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1884,7 +1884,7 @@ impl Reader {
         Ok(accept(&self.string_field(&mut fields)?))
     }
 
-    pub fn place_type(&self, id: RecordId) -> Result<Option<String>> {
+    pub fn place_type(&self, id: RowIndex) -> Result<Option<String>> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1895,7 +1895,7 @@ impl Reader {
         Ok(Some(self.string_field(&mut fields)?))
     }
 
-    pub fn postcodes(&self, id: RecordId) -> Result<Vec<String>> {
+    pub fn postcodes(&self, id: RowIndex) -> Result<Vec<String>> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1909,7 +1909,7 @@ impl Reader {
         }
     }
 
-    pub fn names(&self, id: RecordId) -> Result<Vec<String>> {
+    pub fn names(&self, id: RowIndex) -> Result<Vec<String>> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1933,7 +1933,7 @@ impl Reader {
         Ok(std::iter::once(name).chain(alt_names).collect())
     }
 
-    pub fn context_record(&self, id: RecordId) -> Result<Option<ContextRecord>> {
+    pub fn context_record(&self, id: RowIndex) -> Result<Option<ContextRecord>> {
         let header = self.header(id)?;
         if !header.layer.is_context() {
             return Ok(None);
@@ -1949,7 +1949,7 @@ impl Reader {
         }))
     }
 
-    pub fn line(&self, id: RecordId) -> Result<Option<Vec<Vec<[i32; 2]>>>> {
+    pub fn line(&self, id: RowIndex) -> Result<Option<Vec<Vec<[i32; 2]>>>> {
         let Entry {
             header, mut fields, ..
         } = self.body(id)?;
@@ -1960,7 +1960,7 @@ impl Reader {
         line_points(&header, &mut fields).map(Some)
     }
 
-    pub fn record_json(&self, id: RecordId) -> Result<Value> {
+    pub fn record_json(&self, id: RowIndex) -> Result<Value> {
         let record = self.record(id)?;
         let mut value = serde_json::to_value(&record)?;
         let object = value
@@ -2105,7 +2105,7 @@ impl Reader {
         Ok(ids)
     }
 
-    fn locate(&self, id: RecordId) -> Result<(Block<'_>, usize)> {
+    fn locate(&self, id: RowIndex) -> Result<(Block<'_>, usize)> {
         if id >= self.record_count {
             return Err(Error::IdOutOfRange { what: "record", id });
         }
@@ -2115,7 +2115,7 @@ impl Reader {
         ))
     }
 
-    pub fn point(&self, id: RecordId) -> Result<(Layer, f64, f64)> {
+    pub fn point(&self, id: RowIndex) -> Result<(Layer, f64, f64)> {
         let (block, slot) = self.locate(id)?;
         let (layer, (lon, lat)) = if block.is_continued(slot) {
             let anchor = block.anchor(slot)?;
@@ -2139,7 +2139,7 @@ impl Reader {
     pub fn block_points(
         &self,
         block: u64,
-        mut visit: impl FnMut(RecordId, Layer, i32, i32, bool) -> Result<()>,
+        mut visit: impl FnMut(RowIndex, Layer, i32, i32, bool) -> Result<()>,
     ) -> Result<()> {
         let block = self.block(block)?;
         let mut continuations = block.continuations()?;
@@ -2164,9 +2164,9 @@ impl Reader {
 
     pub fn address_numbers(
         &self,
-        first: RecordId,
+        first: RowIndex,
         count: u64,
-        mut visit: impl FnMut(RecordId, &str, Option<&str>) -> Result<()>,
+        mut visit: impl FnMut(RowIndex, &str, Option<&str>) -> Result<()>,
     ) -> Result<()> {
         let end = first.saturating_add(count).min(self.record_count);
         let mut id = first;
@@ -2220,11 +2220,11 @@ impl Reader {
         Ok(())
     }
 
-    fn body(&self, id: RecordId) -> Result<Entry<'_>> {
+    fn body(&self, id: RowIndex) -> Result<Entry<'_>> {
         self.entry(id, true)
     }
 
-    fn entry(&self, id: RecordId, numbers: bool) -> Result<Entry<'_>> {
+    fn entry(&self, id: RowIndex, numbers: bool) -> Result<Entry<'_>> {
         let (block, slot) = self.locate(id)?;
         let disputed = block.disputed & (1 << slot) != 0;
         if !block.is_continued(slot) {
@@ -2828,7 +2828,7 @@ impl Fields<'_> {
 }
 
 struct Block<'a> {
-    first: RecordId,
+    first: RowIndex,
     base: (i32, i32),
     count: usize,
     plain: usize,

@@ -20,7 +20,7 @@ use crate::{
     enclosing::AreaTags,
     error::{Error, Result},
     extsort::{Scratch, Spill, Spool, SpoolFile},
-    pack::RecordId,
+    pack::RowIndex,
     record::context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
     record::{
         AddressComponents, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord,
@@ -98,23 +98,23 @@ pub(crate) struct BoundaryIndex {
     tree: RTree<BoundaryBox>,
     shapes: Arc<Shapes>,
     dots: RTree<TownDot>,
-    by_record: HashMap<RecordId, usize>,
+    by_record: HashMap<RowIndex, usize>,
     by_source: HashMap<(ObjectType, i64), usize>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct TownDot {
-    pub(crate) record_id: RecordId,
+    pub(crate) record_id: RowIndex,
     pub(crate) point: [f64; 2],
     pub(crate) name: String,
     pub(crate) settlement: Settlement,
     pub(crate) reach_m: f64,
-    country: Option<RecordId>,
+    country: Option<RowIndex>,
 }
 
 impl TownDot {
     pub(crate) fn new(
-        record_id: RecordId,
+        record_id: RowIndex,
         point: [f64; 2],
         name: String,
         settlement: Settlement,
@@ -195,12 +195,12 @@ impl<'a> SourceContext<'a> {
 
 #[derive(Debug)]
 struct AcceptedBoundary {
-    record_id: RecordId,
+    record_id: RowIndex,
     layer: PlaceLayer,
     tiers: TierSet,
     name: String,
     admin_level: Option<u8>,
-    inferred_country_record_id: Option<RecordId>,
+    inferred_country_record_id: Option<RowIndex>,
     source_object_type: ObjectType,
     source_object_id: i64,
     bounds: Rect<f64>,
@@ -618,9 +618,9 @@ impl BoundarySet {
 
     pub(crate) fn context_names(
         &self,
-        boundary_record_ids: &[RecordId],
-        country_record_ids: &HashMap<String, RecordId>,
-    ) -> HashMap<RecordId, Vec<String>> {
+        boundary_record_ids: &[RowIndex],
+        country_record_ids: &HashMap<String, RowIndex>,
+    ) -> HashMap<RowIndex, Vec<String>> {
         let names = |name: &String, alt_names: &[String]| {
             std::iter::once(name)
                 .chain(alt_names)
@@ -646,16 +646,16 @@ impl BoundarySet {
 
     pub(crate) fn area_tags(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> BTreeMap<RecordId, AreaTags> {
+        boundary_record_ids: &[RowIndex],
+    ) -> BTreeMap<RowIndex, AreaTags> {
         self.per_boundary(boundary_record_ids, |boundary| {
             Some(boundary.area_tags.clone())
         })
     }
 
-    fn per_boundary<T, C: FromIterator<(RecordId, T)>>(
+    fn per_boundary<T, C: FromIterator<(RowIndex, T)>>(
         &self,
-        boundary_record_ids: &[RecordId],
+        boundary_record_ids: &[RowIndex],
         value: impl Fn(&BuiltBoundary) -> Option<T>,
     ) -> C {
         self.candidates
@@ -719,9 +719,9 @@ impl BoundarySet {
 
     pub(crate) fn country_codes(
         &self,
-        boundary_record_ids: &[RecordId],
-        country_record_ids: &HashMap<String, RecordId>,
-    ) -> HashMap<RecordId, CountryCode> {
+        boundary_record_ids: &[RowIndex],
+        country_record_ids: &HashMap<String, RowIndex>,
+    ) -> HashMap<RowIndex, CountryCode> {
         let boundaries = self
             .candidates
             .iter()
@@ -739,8 +739,8 @@ impl BoundarySet {
 
     pub(crate) fn language_names(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, crate::pack::LanguageNames> {
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, crate::pack::LanguageNames> {
         self.per_boundary(boundary_record_ids, |boundary| {
             (!boundary.language_names.is_empty()).then(|| boundary.language_names.clone())
         })
@@ -748,8 +748,8 @@ impl BoundarySet {
 
     pub(crate) fn subdivision_codes(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, String> {
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, String> {
         self.per_boundary(boundary_record_ids, |boundary| {
             boundary.subdivision_code.clone()
         })
@@ -757,28 +757,28 @@ impl BoundarySet {
 
     pub(crate) fn plate_codes(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, String> {
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, String> {
         self.per_boundary(boundary_record_ids, |boundary| boundary.plate_code.clone())
     }
 
     pub(crate) fn default_languages(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, String> {
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, String> {
         self.per_boundary(boundary_record_ids, |boundary| {
             boundary.default_language.clone()
         })
     }
 
-    pub(crate) fn extents(&self, boundary_record_ids: &[RecordId]) -> Vec<(RecordId, Extent)> {
+    pub(crate) fn extents(&self, boundary_record_ids: &[RowIndex]) -> Vec<(RowIndex, Extent)> {
         self.per_boundary(boundary_record_ids, |boundary| Some(boundary.extent))
     }
 
     pub(crate) fn region_groups(
         &self,
-        boundary_record_ids: &[RecordId],
-    ) -> HashMap<RecordId, Vec<RecordId>> {
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, Vec<RowIndex>> {
         let regions = self
             .candidates
             .iter()
@@ -807,8 +807,8 @@ impl BoundarySet {
 
     pub(crate) fn into_index(
         self,
-        boundary_record_ids: &[RecordId],
-        country_record_ids: &HashMap<String, RecordId>,
+        boundary_record_ids: &[RowIndex],
+        country_record_ids: &HashMap<String, RowIndex>,
     ) -> BoundaryIndex {
         let accepted = self
             .candidates
@@ -899,10 +899,10 @@ impl RTreeObject for BoundaryBox {
 impl BoundaryIndex {
     pub(super) fn census_codes(
         &self,
-        subdivisions: &HashMap<RecordId, String>,
-        area_names: &HashMap<RecordId, Vec<String>>,
+        subdivisions: &HashMap<RowIndex, String>,
+        area_names: &HashMap<RowIndex, Vec<String>>,
         gazetteer: &super::tiger::Gazetteer,
-    ) -> HashMap<RecordId, String> {
+    ) -> HashMap<RowIndex, String> {
         let mut codes: HashMap<_, _> = subdivisions
             .iter()
             .filter_map(|(&id, iso)| Some((id, gazetteer.states.get(iso)?.clone())))
@@ -935,7 +935,7 @@ impl BoundaryIndex {
         codes
     }
 
-    pub(crate) fn timezones(&self, zones: &Timezones) -> (Vec<(RecordId, u16)>, u64) {
+    pub(crate) fn timezones(&self, zones: &Timezones) -> (Vec<(RowIndex, u16)>, u64) {
         let zoned = self
             .boundaries
             .par_iter()
@@ -978,7 +978,7 @@ impl BoundaryIndex {
 
     pub(crate) fn add_towns(
         &mut self,
-        named: impl IntoIterator<Item = (RecordId, Settlement)>,
+        named: impl IntoIterator<Item = (RowIndex, Settlement)>,
         dots: Vec<TownDot>,
     ) {
         let at = self
@@ -1008,7 +1008,7 @@ impl BoundaryIndex {
         self.dots = RTree::bulk_load(dots);
     }
 
-    pub(crate) fn town_reach(&self) -> Vec<(RecordId, u32)> {
+    pub(crate) fn town_reach(&self) -> Vec<(RowIndex, u32)> {
         let mut reach = self
             .dots
             .iter()
@@ -1018,7 +1018,7 @@ impl BoundaryIndex {
         reach
     }
 
-    pub(crate) fn settlement_areas(&self) -> impl Iterator<Item = (RecordId, u8, [f64; 2])> + '_ {
+    pub(crate) fn settlement_areas(&self) -> impl Iterator<Item = (RowIndex, u8, [f64; 2])> + '_ {
         self.boundaries.iter().filter_map(|boundary| {
             Some((
                 boundary.record_id,
@@ -1028,7 +1028,7 @@ impl BoundaryIndex {
         })
     }
 
-    pub(crate) fn areas_at(&self, lon: f64, lat: f64) -> impl Iterator<Item = RecordId> + '_ {
+    pub(crate) fn areas_at(&self, lon: f64, lat: f64) -> impl Iterator<Item = RowIndex> + '_ {
         self.covered(lon, lat)
             .into_iter()
             .filter(|boundary| boundary.layer > PlaceLayer::Country)
@@ -1039,8 +1039,8 @@ impl BoundaryIndex {
         &self,
         lon: f64,
         lat: f64,
-        holds: impl Fn(RecordId) -> bool,
-    ) -> Option<RecordId> {
+        holds: impl Fn(RowIndex) -> bool,
+    ) -> Option<RowIndex> {
         self.covered(lon, lat)
             .into_iter()
             .filter(|boundary| boundary.layer > PlaceLayer::Country && holds(boundary.record_id))
@@ -1412,7 +1412,7 @@ enum Town<'a> {
 }
 
 impl Town<'_> {
-    fn record_id(&self) -> RecordId {
+    fn record_id(&self) -> RowIndex {
         match self {
             Self::Area(area) => area.record_id,
             Self::Dot(dot) => dot.record_id,
@@ -1465,14 +1465,14 @@ struct Covering<'a> {
     covered: Vec<&'a AcceptedBoundary>,
     tuple: AdminContextTuple,
     flags: u16,
-    derived_country: Option<RecordId>,
+    derived_country: Option<RowIndex>,
 }
 
 fn enclosing(
     mut covered: Vec<&AcceptedBoundary>,
-    derived_country: Option<RecordId>,
+    derived_country: Option<RowIndex>,
     larger_than: Option<f64>,
-) -> Vec<RecordId> {
+) -> Vec<RowIndex> {
     let source = |boundary: &AcceptedBoundary| {
         let object_type = source_type_rank(boundary.source_object_type);
         (object_type, boundary.source_object_id)
@@ -1511,11 +1511,11 @@ pub(crate) fn required_boundary_way_ids(relations: &[BoundaryRelationStub]) -> H
         .collect()
 }
 
-fn inferred_country(best: &Best<'_>) -> Option<RecordId> {
+fn inferred_country(best: &Best<'_>) -> Option<RowIndex> {
     best[PlaceLayer::Region as usize].and_then(|region| region.inferred_country_record_id)
 }
 
-fn country_of(best: &Best<'_>) -> Option<RecordId> {
+fn country_of(best: &Best<'_>) -> Option<RowIndex> {
     best[PlaceLayer::Country as usize]
         .map(|country| country.record_id)
         .or_else(|| inferred_country(best))
@@ -3525,7 +3525,7 @@ mod tests {
     }
 
     fn square_boundary(
-        record_id: RecordId,
+        record_id: RowIndex,
         name: &str,
         layer: PlaceLayer,
         min_x: f64,

@@ -41,7 +41,7 @@ use crate::util::street_words::is_street_type;
 use crate::{
     confidence::{Agreement, Features},
     context_postings::ContextPostings,
-    pack::{self, Point, PointPrecision, RecordId, Summary},
+    pack::{self, Point, PointPrecision, RowIndex, Summary},
     parse::{
         lattice::{
             self, Explanation, LabelSet, LatticeTagger, Tokens, automaton_builder,
@@ -218,7 +218,7 @@ pub type TextAutocompleteOptions = TextSearchOptions;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TextSearchHit {
-    pub record_id: RecordId,
+    pub record_id: RowIndex,
     pub score: Score,
     pub record: Summary,
     #[serde(skip)]
@@ -316,7 +316,7 @@ const NEAR_SETTLEMENTS: usize = 5;
 const NEAR_SETTLEMENT_RADIUS_M: f64 = 15_000.0;
 
 impl TextSearchHit {
-    pub fn of_record(record_id: RecordId, record: Summary) -> Self {
+    pub fn of_record(record_id: RowIndex, record: Summary) -> Self {
         Self {
             named_place: false,
             record_id,
@@ -1601,7 +1601,7 @@ impl TextSearcher {
                                 .and_then(|iso| iso.split_once('-'))
                                 .is_some_and(|(_, code)| code.eq_ignore_ascii_case(region))
                         } else {
-                            named.iter().any(|named| RecordId::from(*named) == *id)
+                            named.iter().any(|named| RowIndex::from(*named) == *id)
                         }
                     })
                 {
@@ -2157,7 +2157,7 @@ impl TextSearcher {
     }
 
     fn explain(&self, explanation: &Explanation, session: &Session, pool: &mut Pool) -> Result<()> {
-        let mut explained = HashMap::<RecordId, Option<f32>>::new();
+        let mut explained = HashMap::<RowIndex, Option<f32>>::new();
         for candidate in &mut pool.candidates {
             crate::stop::check()?;
             let record_id = candidate.hit.record_id;
@@ -2395,8 +2395,8 @@ fn known_abroad(prominence: u64) -> bool {
 }
 
 fn memo<T: ?Sized>(
-    cache: &RefCell<HashMap<RecordId, Rc<T>>>,
-    record_id: RecordId,
+    cache: &RefCell<HashMap<RowIndex, Rc<T>>>,
+    record_id: RowIndex,
     read: impl FnOnce() -> Result<Rc<T>>,
 ) -> Result<Rc<T>> {
     if let Some(held) = cache.borrow().get(&record_id) {
@@ -3319,9 +3319,9 @@ const MAX_EXPLAINED: usize = 64;
 struct Session {
     deadline: Cell<Instant>,
     searches: Cell<usize>,
-    areas: RefCell<HashMap<RecordId, Rc<RecordAreas>>>,
-    settlements: RefCell<HashMap<RecordId, Rc<[String]>>>,
-    regions: RefCell<HashMap<RecordId, Rc<[RecordId]>>>,
+    areas: RefCell<HashMap<RowIndex, Rc<RecordAreas>>>,
+    settlements: RefCell<HashMap<RowIndex, Rc<[String]>>>,
+    regions: RefCell<HashMap<RowIndex, Rc<[RowIndex]>>>,
 }
 
 impl Session {
@@ -3865,7 +3865,7 @@ pub(crate) fn effective_limit(limit: usize) -> usize {
 #[derive(Debug, Default)]
 pub struct Caller {
     pub country: Option<CountryCode>,
-    pub areas: Vec<RecordId>,
+    pub areas: Vec<RowIndex>,
 }
 
 pub fn rank_places(
@@ -4894,7 +4894,7 @@ impl TextSearcher {
     }
 }
 
-fn names_of(pack: &pack::Reader, record_id: RecordId, name: &str) -> Result<Vec<String>> {
+fn names_of(pack: &pack::Reader, record_id: RowIndex, name: &str) -> Result<Vec<String>> {
     let alt_names = reach::alt_names(pack, record_id)?;
     Ok(std::iter::once(name)
         .chain(pack.language_names(record_id))
@@ -4903,7 +4903,7 @@ fn names_of(pack: &pack::Reader, record_id: RecordId, name: &str) -> Result<Vec<
         .collect())
 }
 
-fn importance(pack: &pack::Reader, record_id: RecordId) -> Result<u8> {
+fn importance(pack: &pack::Reader, record_id: RowIndex) -> Result<u8> {
     Ok(pack
         .records()
         .prominence(record_id)?
@@ -5012,7 +5012,7 @@ fn joint_score(tagger: &LatticeTagger, explanation: &Explanation, parts: &Parts)
             dictionaries
                 .regions(word)
                 .into_iter()
-                .map(RecordId::from)
+                .map(RowIndex::from)
                 .collect()
         })
     })

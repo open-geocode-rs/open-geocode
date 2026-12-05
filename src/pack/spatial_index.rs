@@ -16,7 +16,7 @@ use crate::geo::quantize;
 use crate::{
     container::{self, Bytes, Container},
     extsort::{Scratch, ScratchFile},
-    pack::RecordId,
+    pack::RowIndex,
     record::{Layer, Record},
     records::{self, BLOCK_RECORDS},
     util::{
@@ -42,7 +42,7 @@ const EMPTY: BoundingBox = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PointCandidate {
-    pub record_id: RecordId,
+    pub record_id: RowIndex,
     pub layer: Layer,
     pub lon: f64,
     pub lat: f64,
@@ -51,7 +51,7 @@ pub struct PointCandidate {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SegmentCandidate {
-    pub record_id: RecordId,
+    pub record_id: RowIndex,
     pub layer: Layer,
     pub closest_lon: f64,
     pub closest_lat: f64,
@@ -404,7 +404,7 @@ impl Writer {
         Sealing(self)
     }
 
-    pub fn add(&mut self, record_id: RecordId, record: &Record) -> Result<()> {
+    pub fn add(&mut self, record_id: RowIndex, record: &Record) -> Result<()> {
         if record_id < self.record_count {
             return Err(Error::Inconsistent(format!(
                 "record {record_id} was indexed after record {}",
@@ -980,7 +980,7 @@ impl Reader {
     pub(crate) fn address_points_in_box(
         &self,
         bounds: [f64; 4],
-        mut visit: impl FnMut(RecordId, [f64; 2]) -> Result<()>,
+        mut visit: impl FnMut(RowIndex, [f64; 2]) -> Result<()>,
     ) -> Result<()> {
         let [west, south, east, north] = bounds;
         let bbox = [
@@ -1050,7 +1050,7 @@ impl Reader {
         lat: f64,
         radius_m: f64,
         limit: usize,
-        mut accept: impl FnMut(RecordId) -> Result<bool>,
+        mut accept: impl FnMut(RowIndex) -> Result<bool>,
     ) -> Result<Vec<PointCandidate>> {
         let candidates = self.block_points(lon, lat, radius_m, limit, |id, layer| {
             if layer == Layer::Address {
@@ -1087,7 +1087,7 @@ impl Reader {
         radius_m: f64,
         limit: usize,
         budget: u64,
-        accept: impl Fn(RecordId, f64, f64) -> Result<bool>,
+        accept: impl Fn(RowIndex, f64, f64) -> Result<bool>,
     ) -> Result<Option<Vec<PointCandidate>>> {
         let mut candidates = Vec::new();
         let mut closest = Closest::new(limit);
@@ -1148,7 +1148,7 @@ impl Reader {
         lat: f64,
         radius_m: f64,
         limit: usize,
-        mut keep: impl FnMut(Layer, RecordId) -> Result<bool>,
+        mut keep: impl FnMut(Layer, RowIndex) -> Result<bool>,
     ) -> Result<Vec<PointCandidate>> {
         let mut candidates = Vec::new();
         let mut closest = Closest::new(limit);
@@ -1179,7 +1179,7 @@ impl Reader {
         lat: f64,
         layer: Layer,
         radius_m: f64,
-        mut matches: impl FnMut(RecordId) -> Result<bool>,
+        mut matches: impl FnMut(RowIndex) -> Result<bool>,
     ) -> Result<Option<bool>> {
         let mut seen = false;
         for found in self.context.nearest(lon, lat, radius_m)? {
@@ -1261,7 +1261,7 @@ impl Reader {
 
     pub(crate) fn project_on_line(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         points: &[[f64; 2]],
     ) -> Result<Option<Vec<(f64, f64)>>> {
         let Some(line) = self.records.line(record_id)?.map(line_cache) else {
@@ -1314,7 +1314,7 @@ impl Reader {
         Ok((candidate.distance_m >= 0.5 && cross != 0.0).then_some(cross > 0.0))
     }
 
-    pub fn point_along_line(&self, record_id: RecordId, fraction: f64) -> Result<Option<[f64; 2]>> {
+    pub fn point_along_line(&self, record_id: RowIndex, fraction: f64) -> Result<Option<[f64; 2]>> {
         let Some(line) = self.records.line(record_id)?.map(line_cache) else {
             return Ok(None);
         };
@@ -1346,7 +1346,7 @@ impl Reader {
         lat: f64,
         radius_m: f64,
         limit: usize,
-        mut accepts: impl FnMut(RecordId, Layer) -> Result<bool>,
+        mut accepts: impl FnMut(RowIndex, Layer) -> Result<bool>,
     ) -> Result<Vec<PointCandidate>> {
         let mut candidates = Vec::new();
         let mut closest = Closest::new(limit);

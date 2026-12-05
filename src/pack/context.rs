@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 use crate::{
     container::{Bytes, Container, Writer},
     enclosing::{self, AreaTags},
-    record::RecordId,
+    record::RowIndex,
     record::context::{
         AdminContextTuple, AdminEntry, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet,
     },
@@ -22,13 +22,13 @@ const MAX_CHAIN: usize = 32;
 #[derive(Debug, Default)]
 pub struct TupleWriter {
     tuples: Vec<(AdminContextTuple, Option<u16>)>,
-    lists: Vec<Vec<RecordId>>,
-    ids: HashMap<(AdminContextTuple, Vec<RecordId>, Option<u16>), u32>,
-    area_tags: BTreeMap<RecordId, AreaTags>,
+    lists: Vec<Vec<RowIndex>>,
+    ids: HashMap<(AdminContextTuple, Vec<RowIndex>, Option<u16>), u32>,
+    area_tags: BTreeMap<RowIndex, AreaTags>,
 }
 
 impl TupleWriter {
-    pub fn set_area_tags(&mut self, tags: BTreeMap<RecordId, AreaTags>) {
+    pub fn set_area_tags(&mut self, tags: BTreeMap<RowIndex, AreaTags>) {
         self.area_tags = tags;
     }
 
@@ -152,7 +152,7 @@ impl Reader {
             let tiers = TierSet::from_bits(bits)
                 .ok_or_else(|| Error::Inconsistent("unknown context tier".into()))?;
             entries.push(AdminEntry {
-                record_id: RecordId::from(record_id),
+                record_id: RowIndex::from(record_id),
                 tiers,
             });
         }

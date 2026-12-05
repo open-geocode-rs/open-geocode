@@ -33,11 +33,10 @@ use crate::{
         request_id::ErrorLog,
         version,
     },
-    ids::{self, Catalogue},
+    ids::{self, Catalogue, RecordId},
     limits::Limits,
     pack::Reader,
-    record::labels,
-    record::{Layer, ObjectType},
+    record::Layer,
     resources::Resources,
     reverse::{GeocodeOptions, PackReverseGeocoder},
     search::{
@@ -594,7 +593,7 @@ pub(crate) enum PlacesRequest {
     Text(TextSearchOptions),
     Ids {
         catalogue: Arc<Catalogue>,
-        ids: Vec<String>,
+        ids: Vec<RecordId<'static>>,
     },
 }
 
@@ -703,10 +702,10 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
     let records = state.pack.records();
     let mut hits = Vec::new();
     for id in &ids {
-        for record_id in catalogue.find_id(records, id)? {
+        for row in catalogue.find_id(records, id)? {
             hits.push(TextSearchHit::of_record(
-                record_id,
-                state.pack.record_summary(record_id)?,
+                row.index(),
+                state.pack.record_summary(row.index())?,
             ));
         }
     }
@@ -718,7 +717,7 @@ fn no_ids() -> Problem {
         .with_invalid_params(vec![InvalidParam::new("ids", "empty")])
 }
 
-fn place_ids(ids: &str, max: usize) -> Result<Vec<String>, Problem> {
+fn place_ids(ids: &str, max: usize) -> Result<Vec<RecordId<'static>>, Problem> {
     let ids = ids
         .split(',')
         .map(str::trim)
@@ -743,10 +742,7 @@ fn place_ids(ids: &str, max: usize) -> Result<Vec<String>, Problem> {
                 ))
                 .with_invalid_params(vec![InvalidParam::new("ids", "not a record id")])
             })?;
-            Ok(parsed.map(|(kind, number)| match kind {
-                ObjectType::Row => id.to_ascii_lowercase(),
-                _ => labels::osm_record_id(kind, number),
-            }))
+            Ok(parsed.map(RecordId::canonical))
         })
         .collect::<Result<Vec<_>, Problem>>()?;
     Ok(parsed.into_iter().flatten().collect())
@@ -1831,7 +1827,7 @@ fn reverse_answer(state: &AppState, request: ReverseRequest) -> Result<ReverseCo
 pub(crate) async fn reverse_addresses_where(
     state: &AppState,
     query: Result<Query<ReverseParams>, QueryRejection>,
-    accept: impl Fn(&AppState, crate::pack::RecordId) -> Result<bool> + Send + 'static,
+    accept: impl Fn(&AppState, crate::pack::RowIndex) -> Result<bool> + Send + 'static,
 ) -> Result<ReverseCollection, Problem> {
     let Query(query) = query.map_err(malformed_parameters)?;
     let request = reverse_request(state, query)?;
@@ -1941,11 +1937,11 @@ pub(crate) mod router_tests {
     #[derive(Default)]
     struct Areas {
         country_codes:
-            std::collections::HashMap<crate::pack::RecordId, crate::country::CountryCode>,
-        subdivision_codes: std::collections::HashMap<crate::pack::RecordId, String>,
+            std::collections::HashMap<crate::pack::RowIndex, crate::country::CountryCode>,
+        subdivision_codes: std::collections::HashMap<crate::pack::RowIndex, String>,
         language_names:
-            std::collections::HashMap<crate::pack::RecordId, crate::pack::LanguageNames>,
-        context_names: std::collections::HashMap<crate::pack::RecordId, Vec<String>>,
+            std::collections::HashMap<crate::pack::RowIndex, crate::pack::LanguageNames>,
+        context_names: std::collections::HashMap<crate::pack::RowIndex, Vec<String>>,
     }
 
     impl Areas {
@@ -2608,7 +2604,7 @@ pub(crate) mod router_tests {
         assert_eq!(details(&lines[1]["response"]), bare);
     }
 
-    fn write_shaped(writer: &mut PackFixture) -> crate::pack::RecordId {
+    fn write_shaped(writer: &mut PackFixture) -> crate::pack::RowIndex {
         use crate::record::{PlaceLayer, PoiDetails, PoiRecord, StreetRecord};
         let poi = |id: i64, object_type, name: &str, lon: f64, details| PoiRecord {
             details,
@@ -2971,7 +2967,7 @@ pub(crate) mod router_tests {
         assert_eq!(rows[1]["geocode_bbox"], "");
     }
 
-    fn write_zoned(writer: &mut PackFixture) -> Vec<(crate::pack::RecordId, u16)> {
+    fn write_zoned(writer: &mut PackFixture) -> Vec<(crate::pack::RowIndex, u16)> {
         use crate::record::context::{AdminContextTuple, RecordContext};
         use crate::record::{PlaceLayer, Record};
         let area = |layer, name: &str, id: i64, lon: f64| {
@@ -3650,10 +3646,10 @@ pub(crate) mod router_tests {
     }
 
     struct Canada {
-        canada: crate::pack::RecordId,
-        ontario: crate::pack::RecordId,
-        toronto: crate::pack::RecordId,
-        germany: crate::pack::RecordId,
+        canada: crate::pack::RowIndex,
+        ontario: crate::pack::RowIndex,
+        toronto: crate::pack::RowIndex,
+        germany: crate::pack::RowIndex,
     }
 
     #[expect(
@@ -3661,7 +3657,7 @@ pub(crate) mod router_tests {
         reason = "a test fills an optional context with it"
     )]
     fn within(
-        tiers: &[(crate::record::PlaceLayer, crate::pack::RecordId)],
+        tiers: &[(crate::record::PlaceLayer, crate::pack::RowIndex)],
     ) -> Option<crate::record::context::RecordContext> {
         Some(crate::record::context::RecordContext {
             admin_context: crate::record::context::AdminContextTuple::from_tiers(

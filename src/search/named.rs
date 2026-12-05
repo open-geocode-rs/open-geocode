@@ -73,14 +73,14 @@ fn keep_named<T>(
     named: &[NamedPlaces],
     items: &mut Vec<T>,
     reading_of: impl Fn(&T) -> usize,
-    record_of: impl Fn(&T) -> RecordId,
+    record_of: impl Fn(&T) -> RowIndex,
     point_of: impl Fn(&T) -> Option<[f64; 2]>,
     country_of: impl Fn(&T) -> Option<String>,
 ) {
     if named.first().is_none_or(NamedPlaces::is_empty) {
         return;
     }
-    let mut found_by = HashMap::<RecordId, Vec<usize>>::new();
+    let mut found_by = HashMap::<RowIndex, Vec<usize>>::new();
     for item in items.iter() {
         found_by
             .entry(record_of(item))

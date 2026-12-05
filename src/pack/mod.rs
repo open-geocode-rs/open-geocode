@@ -33,7 +33,7 @@ pub use crate::{
     records::{ContextRecord, Point, PointPrecision, Source, Summary},
 };
 
-pub use crate::record::RecordId;
+pub use crate::record::RowIndex;
 
 pub mod context;
 pub mod context_postings;
@@ -148,7 +148,7 @@ impl PostcodeAddresses {
 
 const COUNTRY_CODES_ENTRY_BYTES: usize = 10;
 
-fn country_codes_to_bytes(codes: &HashMap<RecordId, CountryCode>) -> Vec<u8> {
+fn country_codes_to_bytes(codes: &HashMap<RowIndex, CountryCode>) -> Vec<u8> {
     let mut sorted = codes.iter().collect::<Vec<_>>();
     sorted.sort_unstable();
     let mut bytes = Vec::with_capacity(sorted.len() * COUNTRY_CODES_ENTRY_BYTES);
@@ -159,7 +159,7 @@ fn country_codes_to_bytes(codes: &HashMap<RecordId, CountryCode>) -> Vec<u8> {
     bytes
 }
 
-fn country_codes_from_bytes(bytes: &[u8]) -> Result<HashMap<RecordId, CountryCode>> {
+fn country_codes_from_bytes(bytes: &[u8]) -> Result<HashMap<RowIndex, CountryCode>> {
     if !bytes.len().is_multiple_of(COUNTRY_CODES_ENTRY_BYTES) {
         return Err(Error::Decode("country codes are truncated"));
     }
@@ -171,12 +171,12 @@ fn country_codes_from_bytes(bytes: &[u8]) -> Result<HashMap<RecordId, CountryCod
             let [record_id @ .., low, high] = entry;
             let code = CountryCode::from_u16(u16::from_le_bytes([low, high]))
                 .ok_or(Error::Decode("country record's code is not a country code"))?;
-            Ok((RecordId::from_le_bytes(record_id), code))
+            Ok((RowIndex::from_le_bytes(record_id), code))
         })
         .collect()
 }
 
-fn area_codes_to_bytes(codes: &HashMap<RecordId, String>) -> Vec<u8> {
+fn area_codes_to_bytes(codes: &HashMap<RowIndex, String>) -> Vec<u8> {
     let mut sorted = codes
         .iter()
         .filter(|(_, code)| u8::try_from(code.len()).is_ok())
@@ -191,7 +191,7 @@ fn area_codes_to_bytes(codes: &HashMap<RecordId, String>) -> Vec<u8> {
     bytes
 }
 
-fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, String>> {
+fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RowIndex, String>> {
     let truncated = || Error::Decode("area codes are truncated");
     let mut codes = HashMap::new();
     while !bytes.is_empty() {
@@ -202,7 +202,7 @@ fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, String>> 
             .ok_or_else(truncated)?;
         let code =
             std::str::from_utf8(code).map_err(|_| Error::Decode("an area code is not text"))?;
-        codes.insert(RecordId::from_le_bytes(*record_id), code.to_string());
+        codes.insert(RowIndex::from_le_bytes(*record_id), code.to_string());
         bytes = rest;
     }
     Ok(codes)
@@ -210,7 +210,7 @@ fn area_codes_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, String>> 
 
 pub type LanguageNames = Vec<(String, String)>;
 
-fn language_names_to_bytes(names: &HashMap<RecordId, LanguageNames>) -> Vec<u8> {
+fn language_names_to_bytes(names: &HashMap<RowIndex, LanguageNames>) -> Vec<u8> {
     let fits = |(code, name): &&(String, String)| {
         u8::try_from(code.len()).is_ok() && u16::try_from(name.len()).is_ok()
     };
@@ -240,7 +240,7 @@ fn language_names_to_bytes(names: &HashMap<RecordId, LanguageNames>) -> Vec<u8> 
     bytes
 }
 
-fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, LanguageNames>> {
+fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RowIndex, LanguageNames>> {
     let truncated = || Error::Decode("language names are truncated");
     let text = |bytes: &[u8]| {
         std::str::from_utf8(bytes)
@@ -266,7 +266,7 @@ fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, Langu
             names.push((text(code)?, text(name)?));
             rest = after;
         }
-        all.insert(RecordId::from_le_bytes(*record_id), names);
+        all.insert(RowIndex::from_le_bytes(*record_id), names);
         bytes = rest;
     }
     Ok(all)
@@ -274,7 +274,7 @@ fn language_names_from_bytes(mut bytes: &[u8]) -> Result<HashMap<RecordId, Langu
 
 const EXTENT_ENTRY_BYTES: usize = 24;
 
-fn extents_to_bytes(mut extents: Vec<(RecordId, Extent)>) -> Vec<u8> {
+fn extents_to_bytes(mut extents: Vec<(RowIndex, Extent)>) -> Vec<u8> {
     extents.sort_unstable();
     extents.dedup_by_key(|(record_id, _)| *record_id);
     let mut bytes = Vec::with_capacity(extents.len() * EXTENT_ENTRY_BYTES);
@@ -302,7 +302,7 @@ impl Extents {
         Ok(Self(Some(bytes)))
     }
 
-    fn get(&self, record_id: RecordId) -> Option<Extent> {
+    fn get(&self, record_id: RowIndex) -> Option<Extent> {
         let entries = self.0.as_ref()?.as_chunks::<EXTENT_ENTRY_BYTES>().0;
         let at = entries.binary_search_by_key(&record_id, leading_id).ok()?;
         let entry = &entries[at];
@@ -315,7 +315,7 @@ impl Extents {
 
 const AREA_ZONE_BYTES: usize = 10;
 
-fn timezones_to_bytes(names: &[String], mut areas: Vec<(RecordId, u16)>) -> Result<Vec<u8>> {
+fn timezones_to_bytes(names: &[String], mut areas: Vec<(RowIndex, u16)>) -> Result<Vec<u8>> {
     let count = u16::try_from(names.len())
         .map_err(|_| Error::Inconsistent("more timezones than the Pack names".into()))?;
     let mut bytes = count.to_le_bytes().to_vec();
@@ -381,7 +381,7 @@ impl Timezones {
         })
     }
 
-    fn of_area(&self, record_id: RecordId) -> Option<u16> {
+    fn of_area(&self, record_id: RowIndex) -> Option<u16> {
         let (bytes, at) = self.areas.as_ref()?;
         let entries = bytes[*at..].as_chunks::<AREA_ZONE_BYTES>().0;
         let found = entries.binary_search_by_key(&record_id, leading_id).ok()?;
@@ -389,8 +389,8 @@ impl Timezones {
     }
 }
 
-fn leading_id<const N: usize>(entry: &[u8; N]) -> RecordId {
-    RecordId::from_le_bytes(
+fn leading_id<const N: usize>(entry: &[u8; N]) -> RowIndex {
+    RowIndex::from_le_bytes(
         *entry
             .first_chunk()
             .expect("an entry starts with its record id"),
@@ -420,7 +420,7 @@ impl Default for WriterOptions {
 
 fn indexed_area_names<'a>(
     context: &RecordContext,
-    names: &'a HashMap<RecordId, Vec<String>>,
+    names: &'a HashMap<RowIndex, Vec<String>>,
 ) -> impl Iterator<Item = &'a str> {
     let tuple = &context.admin_context;
     let large = [tuple.country_record_id(), tuple.place_record_id()];
@@ -442,7 +442,7 @@ fn indexed_area_names<'a>(
 #[derive(Debug)]
 struct AreaZones {
     names: Vec<String>,
-    areas: Vec<(RecordId, u16)>,
+    areas: Vec<(RowIndex, u16)>,
 }
 
 #[derive(Debug)]
@@ -455,14 +455,14 @@ pub struct Writer {
     text: text_index::Writer,
     spatial: spatial_index::Writer,
     layer_counts: BTreeMap<Layer, u64>,
-    context_names: Arc<HashMap<RecordId, Vec<String>>>,
-    country_codes: Arc<HashMap<RecordId, CountryCode>>,
-    subdivision_codes: HashMap<RecordId, String>,
-    plate_codes: HashMap<RecordId, String>,
-    census_codes: HashMap<RecordId, String>,
-    default_languages: HashMap<RecordId, String>,
-    language_names: HashMap<RecordId, LanguageNames>,
-    extents: Vec<(RecordId, Extent)>,
+    context_names: Arc<HashMap<RowIndex, Vec<String>>>,
+    country_codes: Arc<HashMap<RowIndex, CountryCode>>,
+    subdivision_codes: HashMap<RowIndex, String>,
+    plate_codes: HashMap<RowIndex, String>,
+    census_codes: HashMap<RowIndex, String>,
+    default_languages: HashMap<RowIndex, String>,
+    language_names: HashMap<RowIndex, LanguageNames>,
+    extents: Vec<(RowIndex, Extent)>,
     timezones: Option<AreaZones>,
     postcode_areas: Arc<PostcodeAreas>,
     postcode_addresses: PostcodeAddresses,
@@ -615,7 +615,7 @@ impl InGeneration<Writer> {
         self,
         record: &Record,
         context: Option<RecordContext>,
-    ) -> Result<(Self, RecordId)> {
+    ) -> Result<(Self, RowIndex)> {
         let first = self.record_count();
         let batch = self.preparer().prepare(vec![(record.clone(), context)])?;
         let writer = self.map(|writer, _| writer.commit(batch))?;
@@ -711,15 +711,15 @@ impl Writer {
         self.records.record_count()
     }
 
-    pub fn set_context_names(&mut self, names: HashMap<RecordId, Vec<String>>) {
+    pub fn set_context_names(&mut self, names: HashMap<RowIndex, Vec<String>>) {
         self.context_names = Arc::new(names);
     }
 
-    pub fn set_area_tags(&mut self, tags: BTreeMap<RecordId, AreaTags>) {
+    pub fn set_area_tags(&mut self, tags: BTreeMap<RowIndex, AreaTags>) {
         self.contexts.set_area_tags(tags);
     }
 
-    pub fn set_country_codes(&mut self, codes: HashMap<RecordId, CountryCode>) {
+    pub fn set_country_codes(&mut self, codes: HashMap<RowIndex, CountryCode>) {
         self.country_codes = Arc::new(codes.clone());
         self.dictionaries.set_country_codes(codes);
     }
@@ -728,35 +728,35 @@ impl Writer {
         self.records.set_dataset_meta(meta);
     }
 
-    pub fn set_subdivision_codes(&mut self, codes: HashMap<RecordId, String>) {
+    pub fn set_subdivision_codes(&mut self, codes: HashMap<RowIndex, String>) {
         self.subdivision_codes = codes;
     }
 
-    pub(crate) fn set_census_codes(&mut self, codes: HashMap<RecordId, String>) {
+    pub(crate) fn set_census_codes(&mut self, codes: HashMap<RowIndex, String>) {
         self.census_codes = codes;
     }
 
-    pub fn set_plate_codes(&mut self, codes: HashMap<RecordId, String>) {
+    pub fn set_plate_codes(&mut self, codes: HashMap<RowIndex, String>) {
         self.plate_codes = codes;
     }
 
-    pub fn set_default_languages(&mut self, languages: HashMap<RecordId, String>) {
+    pub fn set_default_languages(&mut self, languages: HashMap<RowIndex, String>) {
         self.default_languages = languages;
     }
 
-    pub fn set_language_names(&mut self, names: HashMap<RecordId, LanguageNames>) {
+    pub fn set_language_names(&mut self, names: HashMap<RowIndex, LanguageNames>) {
         self.language_names = names;
     }
 
-    pub fn set_extents(&mut self, extents: Vec<(RecordId, Extent)>) {
+    pub fn set_extents(&mut self, extents: Vec<(RowIndex, Extent)>) {
         self.extents = extents;
     }
 
-    pub fn set_timezones(&mut self, names: Vec<String>, areas: Vec<(RecordId, u16)>) {
+    pub fn set_timezones(&mut self, names: Vec<String>, areas: Vec<(RowIndex, u16)>) {
         self.timezones = Some(AreaZones { names, areas });
     }
 
-    pub fn set_region_groups(&mut self, groups: HashMap<RecordId, Vec<RecordId>>) {
+    pub fn set_region_groups(&mut self, groups: HashMap<RowIndex, Vec<RowIndex>>) {
         self.dictionaries.set_region_groups(groups);
     }
 
@@ -1269,12 +1269,12 @@ pub struct Reader {
     context: context::Reader,
     enclosing: Option<enclosing::Reader>,
     postcode_addresses: PostcodeAddresses,
-    country_codes: HashMap<RecordId, CountryCode>,
-    subdivision_codes: HashMap<RecordId, String>,
-    plate_codes: HashMap<RecordId, String>,
-    census_codes: HashMap<RecordId, String>,
-    default_languages: HashMap<RecordId, String>,
-    language_names: HashMap<RecordId, LanguageNames>,
+    country_codes: HashMap<RowIndex, CountryCode>,
+    subdivision_codes: HashMap<RowIndex, String>,
+    plate_codes: HashMap<RowIndex, String>,
+    census_codes: HashMap<RowIndex, String>,
+    default_languages: HashMap<RowIndex, String>,
+    language_names: HashMap<RowIndex, LanguageNames>,
     extents: Extents,
     timezones: Timezones,
     pub(crate) tiger_ranges: tiger::Ranges,
@@ -1326,7 +1326,7 @@ impl Reader {
             .map(|bytes| country_codes_from_bytes(&bytes))
             .transpose()?
             .unwrap_or_default();
-        let codes = |section: &str, version: u32| -> Result<HashMap<RecordId, String>> {
+        let codes = |section: &str, version: u32| -> Result<HashMap<RowIndex, String>> {
             Ok(container
                 .optional_section(section, version)?
                 .map(|bytes| area_codes_from_bytes(&bytes))
@@ -1400,11 +1400,11 @@ impl Reader {
         self.container.verify()
     }
 
-    pub fn country_code(&self, record_id: RecordId) -> Option<CountryCode> {
+    pub fn country_code(&self, record_id: RowIndex) -> Option<CountryCode> {
         self.country_codes.get(&record_id).copied()
     }
 
-    pub fn countries_of(&self, code: CountryCode) -> Vec<RecordId> {
+    pub fn countries_of(&self, code: CountryCode) -> Vec<RowIndex> {
         self.country_codes
             .iter()
             .filter(|(_, held)| **held == code)
@@ -1412,19 +1412,19 @@ impl Reader {
             .collect()
     }
 
-    pub fn subdivision_code(&self, record_id: RecordId) -> Option<&str> {
+    pub fn subdivision_code(&self, record_id: RowIndex) -> Option<&str> {
         self.subdivision_codes.get(&record_id).map(String::as_str)
     }
 
-    pub(crate) fn census_code(&self, record_id: RecordId) -> Option<&str> {
+    pub(crate) fn census_code(&self, record_id: RowIndex) -> Option<&str> {
         self.census_codes.get(&record_id).map(String::as_str)
     }
 
-    pub fn plate_code(&self, record_id: RecordId) -> Option<&str> {
+    pub fn plate_code(&self, record_id: RowIndex) -> Option<&str> {
         self.plate_codes.get(&record_id).map(String::as_str)
     }
 
-    pub fn default_languages(&self, record_id: RecordId) -> impl Iterator<Item = &str> {
+    pub fn default_languages(&self, record_id: RowIndex) -> impl Iterator<Item = &str> {
         self.default_languages
             .get(&record_id)
             .into_iter()
@@ -1433,18 +1433,18 @@ impl Reader {
             .filter(|code| !code.is_empty())
     }
 
-    pub fn language_name(&self, record_id: RecordId, language: &str) -> Option<&str> {
+    pub fn language_name(&self, record_id: RowIndex, language: &str) -> Option<&str> {
         self.language_name_as(record_id, language)
             .map(|(_, name)| name)
     }
 
-    pub fn names_by_language(&self, record_id: RecordId) -> &[(String, String)] {
+    pub fn names_by_language(&self, record_id: RowIndex) -> &[(String, String)] {
         self.language_names
             .get(&record_id)
             .map_or(&[][..], Vec::as_slice)
     }
 
-    pub fn language_names(&self, record_id: RecordId) -> impl Iterator<Item = &str> {
+    pub fn language_names(&self, record_id: RowIndex) -> impl Iterator<Item = &str> {
         self.language_names
             .get(&record_id)
             .into_iter()
@@ -1452,7 +1452,7 @@ impl Reader {
             .map(|(_, name)| name.as_str())
     }
 
-    pub fn language_name_as(&self, record_id: RecordId, language: &str) -> Option<(&str, &str)> {
+    pub fn language_name_as(&self, record_id: RowIndex, language: &str) -> Option<(&str, &str)> {
         let names = self.language_names.get(&record_id)?;
         let find = |wanted: &str| {
             names
@@ -1474,7 +1474,7 @@ impl Reader {
         })
     }
 
-    pub fn timezone(&self, record_id: RecordId) -> Result<Option<&str>> {
+    pub fn timezone(&self, record_id: RowIndex) -> Result<Option<&str>> {
         if self.timezones.names.is_empty() {
             return Ok(None);
         }
@@ -1528,7 +1528,7 @@ impl Reader {
             .collect()
     }
 
-    pub fn record_summary(&self, record_id: RecordId) -> Result<Summary> {
+    pub fn record_summary(&self, record_id: RowIndex) -> Result<Summary> {
         let mut summary = self.records.summary(record_id)?;
         if summary.bbox.is_none() {
             summary.bbox = self.extents.get(record_id).map(records::bbox);
@@ -1547,7 +1547,7 @@ impl Reader {
         Ok(summary)
     }
 
-    pub fn locality(&self, record_id: RecordId) -> Result<Option<String>> {
+    pub fn locality(&self, record_id: RowIndex) -> Result<Option<String>> {
         let Some(area_id) = self.boundary_context(record_id)?.and_then(|context| {
             let tuple = &context.admin_context;
             tuple
@@ -1559,7 +1559,7 @@ impl Reader {
         Ok(self.context_record(area_id)?.map(|record| record.name))
     }
 
-    pub fn record_json(&self, record_id: RecordId) -> Result<Value> {
+    pub fn record_json(&self, record_id: RowIndex) -> Result<Value> {
         self.records.record_json(record_id)
     }
 
@@ -1579,7 +1579,7 @@ impl Reader {
     }
 
     #[cfg(test)]
-    pub(crate) fn find_by_source_id(&self, source_id: &str) -> Result<Option<RecordId>> {
+    pub(crate) fn find_by_source_id(&self, source_id: &str) -> Result<Option<RowIndex>> {
         for record_id in 0..self.records.record_count() {
             if self.record_summary(record_id)?.id == source_id {
                 return Ok(Some(record_id));
@@ -1588,7 +1588,7 @@ impl Reader {
         Ok(None)
     }
 
-    pub fn interpolation(&self, record_id: RecordId) -> Result<Option<InterpolationRecord>> {
+    pub fn interpolation(&self, record_id: RowIndex) -> Result<Option<InterpolationRecord>> {
         if self.records.header(record_id)?.layer != Layer::Interpolation {
             return Ok(None);
         }
@@ -1598,7 +1598,7 @@ impl Reader {
         })
     }
 
-    pub fn street(&self, record_id: RecordId) -> Result<Option<StreetRecord>> {
+    pub fn street(&self, record_id: RowIndex) -> Result<Option<StreetRecord>> {
         if self.records.header(record_id)?.layer != Layer::Street {
             return Ok(None);
         }
@@ -1608,11 +1608,11 @@ impl Reader {
         })
     }
 
-    pub fn context_record(&self, record_id: RecordId) -> Result<Option<ContextRecord>> {
+    pub fn context_record(&self, record_id: RowIndex) -> Result<Option<ContextRecord>> {
         self.records.context_record(record_id)
     }
 
-    pub fn boundary_context(&self, record_id: RecordId) -> Result<Option<RecordContext>> {
+    pub fn boundary_context(&self, record_id: RowIndex) -> Result<Option<RecordContext>> {
         let context = self
             .records
             .header(record_id)?
@@ -1622,14 +1622,14 @@ impl Reader {
         Ok(context.filter(|context| !context.admin_context.is_empty() || context.zone.is_some()))
     }
 
-    pub fn enclosing_areas(&self, record_id: RecordId) -> Result<Vec<RecordId>> {
+    pub fn enclosing_areas(&self, record_id: RowIndex) -> Result<Vec<RowIndex>> {
         match (&self.enclosing, self.records.header(record_id)?.context) {
             (Some(enclosing), Some(reference)) => enclosing.areas(reference.tuple_id),
             _ => Ok(Vec::new()),
         }
     }
 
-    pub fn area_tags(&self, area: RecordId) -> Result<Option<AreaTags>> {
+    pub fn area_tags(&self, area: RowIndex) -> Result<Option<AreaTags>> {
         self.enclosing
             .as_ref()
             .map_or(Ok(None), |enclosing| enclosing.tags(area))
@@ -1655,10 +1655,10 @@ impl Reader {
 
 #[derive(Debug)]
 pub struct BatchPreparer {
-    next: RecordId,
+    next: RowIndex,
     fields: text_index::Fields,
-    context_names: Arc<HashMap<RecordId, Vec<String>>>,
-    country_codes: Arc<HashMap<RecordId, CountryCode>>,
+    context_names: Arc<HashMap<RowIndex, Vec<String>>>,
+    country_codes: Arc<HashMap<RowIndex, CountryCode>>,
     postcode_areas: Arc<PostcodeAreas>,
     parcels: Arc<[String]>,
 }
@@ -1711,7 +1711,7 @@ impl BatchPreparer {
 
 #[derive(Debug)]
 pub struct PreparedBatch {
-    first: RecordId,
+    first: RowIndex,
     records: Vec<PreparedRecord>,
 }
 
@@ -1724,7 +1724,7 @@ impl PreparedBatch {
         self.records.is_empty()
     }
 
-    pub fn records(&self) -> impl Iterator<Item = (RecordId, &Record)> {
+    pub fn records(&self) -> impl Iterator<Item = (RowIndex, &Record)> {
         self.records
             .iter()
             .enumerate()

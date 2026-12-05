@@ -3,7 +3,7 @@ use std::{
     path::Path,
 };
 
-use super::{BuildStats, InGeneration, Manifest, RecordContext, RecordId, SealedPack, Writer};
+use super::{BuildStats, InGeneration, Manifest, RecordContext, RowIndex, SealedPack, Writer};
 
 pub(crate) struct PackFixture(Option<InGeneration<Writer>>);
 
@@ -16,7 +16,7 @@ impl PackFixture {
         &mut self,
         record: &crate::record::Record,
         context: Option<RecordContext>,
-    ) -> crate::Result<RecordId> {
+    ) -> crate::Result<RowIndex> {
         let writer = self.0.take().expect("a fixture has an open Pack writer");
         let (writer, row) = writer.write(record, context)?;
         self.0 = Some(writer);

@@ -499,9 +499,10 @@ mod tests {
             (108, None),
         ] {
             let gers = format!("overture:places:{}", uuid::Uuid::from_u128(id));
-            let rows = catalogue.find_id(reader.records(), &gers).unwrap();
+            let id = ids::parse(&gers).unwrap().unwrap();
+            let rows = catalogue.find_id(reader.records(), &id).unwrap();
             assert_eq!(rows.len(), 1, "{gers}");
-            let actual = reader.record_summary(rows[0]).unwrap().id;
+            let actual = reader.record_summary(rows[0].index()).unwrap().id;
             assert_eq!(
                 actual,
                 expected.map(|id| format!("osm:node:{id}")).unwrap_or(gers)

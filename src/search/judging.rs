@@ -41,7 +41,7 @@ impl Judging<'_> {
                         regions: dictionaries
                             .regions(&key)
                             .into_iter()
-                            .map(RecordId::from)
+                            .map(RowIndex::from)
                             .collect(),
                     });
                 }
@@ -589,7 +589,7 @@ impl Judging<'_> {
 
     pub(super) fn areas_of(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         session: &Session,
     ) -> Result<Rc<RecordAreas>> {
         memo(&session.areas, record_id, || {
@@ -638,9 +638,9 @@ impl Judging<'_> {
 
     pub(super) fn regions_of(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         session: &Session,
-    ) -> Result<Rc<[RecordId]>> {
+    ) -> Result<Rc<[RowIndex]>> {
         memo(&session.regions, record_id, || {
             Ok(Rc::from(
                 self.postcodes
@@ -665,12 +665,12 @@ impl Judging<'_> {
         })
     }
 
-    pub(super) fn read_areas(&self, record_id: RecordId) -> Result<RecordAreas> {
+    pub(super) fn read_areas(&self, record_id: RowIndex) -> Result<RecordAreas> {
         let record = self.postcodes.queries.pack.records().record(record_id)?;
         self.record_areas(record_id, &record)
     }
 
-    pub(super) fn record_areas(&self, record_id: RecordId, record: &Record) -> Result<RecordAreas> {
+    pub(super) fn record_areas(&self, record_id: RowIndex, record: &Record) -> Result<RecordAreas> {
         let mut areas = RecordAreas::default();
         match record {
             Record::Address(AddressRecord { address, .. })
@@ -778,7 +778,7 @@ impl Standing {
 pub(super) struct RecordAreas {
     pub(super) regions: Vec<String>,
     pub(super) localities: Vec<String>,
-    pub(super) chain: Vec<RecordId>,
+    pub(super) chain: Vec<RowIndex>,
 }
 
 impl RecordAreas {
@@ -802,12 +802,12 @@ pub(super) struct Parts {
     pub(super) street: HashSet<String>,
     pub(super) locality: HashSet<String>,
     pub(super) region: HashSet<String>,
-    pub(super) regions: Rc<[RecordId]>,
+    pub(super) regions: Rc<[RowIndex]>,
     pub(super) postcode: HashSet<String>,
 }
 
 impl Parts {
-    pub(super) fn labels(&self, word: &str, regions: impl Fn(&str) -> Vec<RecordId>) -> LabelSet {
+    pub(super) fn labels(&self, word: &str, regions: impl Fn(&str) -> Vec<RowIndex>) -> LabelSet {
         let names = |part: &HashSet<String>| {
             part.is_empty()
                 || part.contains(word)
@@ -889,7 +889,7 @@ pub(super) struct StatedPlaces {
 pub(super) struct StatedRegion {
     pub(super) words: Vec<String>,
     pub(super) country: Option<CountryCode>,
-    pub(super) regions: Vec<RecordId>,
+    pub(super) regions: Vec<RowIndex>,
 }
 
 #[derive(Debug, Default)]

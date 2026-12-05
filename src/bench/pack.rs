@@ -645,8 +645,8 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let in_area = |locality: Option<crate::pack::RecordId>,
-                       district: Option<crate::pack::RecordId>| {
+        let in_area = |locality: Option<crate::pack::RowIndex>,
+                       district: Option<crate::pack::RowIndex>| {
             Some(RecordContext {
                 admin_context: AdminContextTuple::from_tiers(
                     [

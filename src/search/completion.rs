@@ -331,7 +331,7 @@ impl Autocomplete<'_> {
             .into_iter()
             .chain(dictionaries.regions(&text))
         {
-            let record_id = RecordId::from(id);
+            let record_id = RowIndex::from(id);
             if !hits.iter().any(|hit| hit.record_id == record_id) {
                 let hit = TextSearchHit::of_record(
                     record_id,

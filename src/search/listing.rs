@@ -103,7 +103,7 @@ impl Listing<'_> {
                 },
             )?;
         }
-        let mut nearest = None::<((u64, u64), RecordId, Option<CountryCode>)>;
+        let mut nearest = None::<((u64, u64), RowIndex, Option<CountryCode>)>;
         let mut points = Vec::new();
         let mut range = None::<(u64, u64)>;
         let mut found = !exact.is_empty();
@@ -160,7 +160,7 @@ impl Listing<'_> {
             located
                 .into_iter()
                 .min_by(|left, right| {
-                    let far = |at: &(f64, f64, RecordId, Option<CountryCode>)| {
+                    let far = |at: &(f64, f64, RowIndex, Option<CountryCode>)| {
                         (at.0 - lon).powi(2) + (at.1 - lat).powi(2)
                     };
                     far(left).total_cmp(&far(right))
@@ -286,7 +286,7 @@ impl Listing<'_> {
 
     pub(super) fn listed_hit(
         &self,
-        record_id: RecordId,
+        record_id: RowIndex,
         country: Option<CountryCode>,
     ) -> Result<TextSearchHit> {
         let record = self.queries.pack.record_summary(record_id)?;

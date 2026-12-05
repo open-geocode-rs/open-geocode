@@ -27,7 +27,7 @@ use crate::{
     container::{Bytes, Container, Writer},
     extsort::Scratch,
     memory::Budget,
-    record::RecordId,
+    record::RowIndex,
     record::context::{AdminContextTuple, RecordContext},
     record::{AddressComponents, PlaceLayer, Record},
 };
@@ -853,18 +853,18 @@ struct Alias {
 pub struct Builder {
     names: HashMap<(Field, String), NameStats>,
     streamed: spill::Streamed,
-    areas: HashMap<RecordId, Area>,
+    areas: HashMap<RowIndex, Area>,
     area_pairs: Vec<u64>,
     place_names: Vec<(String, u32, u8)>,
-    country_codes: HashMap<RecordId, CountryCode>,
-    region_groups: HashMap<RecordId, Vec<RecordId>>,
+    country_codes: HashMap<RowIndex, CountryCode>,
+    region_groups: HashMap<RowIndex, Vec<RowIndex>>,
     stated_regions: HashMap<String, StatedRegion>,
 }
 
 #[derive(Debug, Default)]
 struct StatedRegion {
     records: u64,
-    regions: HashMap<RecordId, u64>,
+    regions: HashMap<RowIndex, u64>,
 }
 
 impl Builder {
@@ -881,15 +881,15 @@ impl Builder {
         }
     }
 
-    pub fn set_country_codes(&mut self, codes: HashMap<RecordId, CountryCode>) {
+    pub fn set_country_codes(&mut self, codes: HashMap<RowIndex, CountryCode>) {
         self.country_codes = codes;
     }
 
-    pub fn set_region_groups(&mut self, groups: HashMap<RecordId, Vec<RecordId>>) {
+    pub fn set_region_groups(&mut self, groups: HashMap<RowIndex, Vec<RowIndex>>) {
         self.region_groups = groups;
     }
 
-    pub fn add_place(&mut self, place: RecordId, context: &RecordContext, names: &RecordNames) {
+    pub fn add_place(&mut self, place: RowIndex, context: &RecordContext, names: &RecordNames) {
         let Ok(place) = u32::try_from(place) else {
             return;
         };
@@ -981,7 +981,7 @@ impl Builder {
     pub fn finish(
         self,
         pack: &mut Writer,
-        area_names: &HashMap<RecordId, Vec<String>>,
+        area_names: &HashMap<RowIndex, Vec<String>>,
         contexts: &[AdminContextTuple],
     ) -> Result<()> {
         let Self {
@@ -1198,8 +1198,8 @@ impl Builder {
 }
 
 fn region_lists(
-    areas: &HashMap<RecordId, Area>,
-    area_names: &HashMap<RecordId, Vec<String>>,
+    areas: &HashMap<RowIndex, Area>,
+    area_names: &HashMap<RowIndex, Vec<String>>,
     stated_regions: HashMap<String, StatedRegion>,
 ) -> BTreeMap<String, Vec<u32>> {
     let mut lists = BTreeMap::<String, Vec<u32>>::new();
@@ -1861,7 +1861,7 @@ mod tests {
                 source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
             })
         };
-        let context = |tiers: &[(PlaceLayer, RecordId)]| RecordContext {
+        let context = |tiers: &[(PlaceLayer, RowIndex)]| RecordContext {
             admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
             flags: 0,
             ..Default::default()
