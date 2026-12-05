@@ -18051,7 +18051,7 @@ mod tests {
     type EntryPoint<'a> = (
         &'static str,
         bool,
-        Box<dyn Fn(&TextSearchOptions) -> Vec<TextSearchHit> + 'a>,
+        Box<dyn Fn(&TextSearchOptions) -> Vec<TextSearchHit> + Sync + 'a>,
     );
 
     fn entry_points<'a>(
@@ -18157,45 +18157,59 @@ mod tests {
                 max_lat: 52.5,
             }),
         ];
-        for (entry, layered, answer) in entry_points(&searcher, &places) {
-            for query in queries {
-                let everything = answer(&TextSearchOptions::new(query, SCOPE_WIDE_LIMIT));
-                for layer in layers.iter().filter(|layer| layered || layer.is_none()) {
-                    for countries in country_sets {
-                        for bbox in boxes {
-                            let scope = TextSearchOptions {
-                                layer: layer.map(|layer| layer.as_str().to_owned()),
-                                countries: countries
-                                    .iter()
-                                    .map(|code| (*code).to_owned())
-                                    .collect(),
-                                bbox,
-                                ..TextSearchOptions::new(query, SCOPE_LIMIT)
-                            };
-                            let hits = answer(&scope);
-                            for hit in &hits {
-                                assert!(
-                                    in_scope_of(&searcher.pack, &scope, hit),
-                                    "{entry} answered {} ({}) outside {scope:?}",
-                                    hit.record.id,
-                                    hit.record.layer,
-                                );
+        let entries = entry_points(&searcher, &places);
+        let cells = entries
+            .iter()
+            .flat_map(|entry| queries.iter().map(move |query| (entry, *query)))
+            .collect::<Vec<_>>();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(&((entry, layered, answer), query)) =
+                        cells.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        let everything = answer(&TextSearchOptions::new(query, SCOPE_WIDE_LIMIT));
+                        for layer in layers.iter().filter(|layer| *layered || layer.is_none()) {
+                            for countries in country_sets {
+                                for bbox in boxes {
+                                    let scope = TextSearchOptions {
+                                        layer: layer.map(|layer| layer.as_str().to_owned()),
+                                        countries: countries
+                                            .iter()
+                                            .map(|code| (*code).to_owned())
+                                            .collect(),
+                                        bbox,
+                                        ..TextSearchOptions::new(query, SCOPE_LIMIT)
+                                    };
+                                    let hits = answer(&scope);
+                                    for hit in &hits {
+                                        assert!(
+                                            in_scope_of(&searcher.pack, &scope, hit),
+                                            "{entry} answered {} ({}) outside {scope:?}",
+                                            hit.record.id,
+                                            hit.record.layer,
+                                        );
+                                    }
+                                    let inside = everything
+                                        .iter()
+                                        .filter(|hit| {
+                                            !hit.fallback
+                                                && in_scope_of(&searcher.pack, &scope, hit)
+                                        })
+                                        .count();
+                                    assert!(
+                                        hits.len() >= inside.min(SCOPE_LIMIT),
+                                        "{entry} answered {} of the {inside} hits inside {scope:?}",
+                                        hits.len(),
+                                    );
+                                }
                             }
-                            let inside = everything
-                                .iter()
-                                .filter(|hit| {
-                                    !hit.fallback && in_scope_of(&searcher.pack, &scope, hit)
-                                })
-                                .count();
-                            assert!(
-                                hits.len() >= inside.min(SCOPE_LIMIT),
-                                "{entry} answered {} of the {inside} hits inside {scope:?}",
-                                hits.len(),
-                            );
                         }
                     }
-                }
+                });
             }
-        }
+        });
     }
 }
