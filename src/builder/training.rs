@@ -13,7 +13,9 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::country::CountryCode;
-use crate::parse::lattice::marginals::{Reading, allowed, log_sum, span_edges, span_order};
+use crate::parse::lattice::forward_backward::{
+    ForwardBackward, allowed, log_sum, span_edges, span_order,
+};
 use crate::parse::lattice::{
     FIELD_BREAKS, LatticeTagger, NUMERALS, Suppression, Tokens,
     abbreviations::abbreviations,
@@ -926,8 +928,8 @@ impl Gradient {
             .map(|country| {
                 let edges = span_edges(lattice, weights, *country);
                 (
-                    Reading::new(lattice, weights, *country, None, &order, edges.clone()),
-                    Reading::new(lattice, weights, *country, Some(&golds), &order, edges),
+                    ForwardBackward::new(lattice, weights, *country, None, &order, edges.clone()),
+                    ForwardBackward::new(lattice, weights, *country, Some(&golds), &order, edges),
                 )
             })
             .collect::<Vec<_>>();
@@ -980,7 +982,7 @@ fn gold_labels(lattice: &Lattice, gold: &[Label], free: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-impl Reading<'_> {
+impl ForwardBackward<'_> {
     fn add_expectations(
         &self,
         lattice: &Lattice,
@@ -2697,7 +2699,7 @@ mod tests {
         let brute = log_sum(paths.iter().map(|path| f64::from(path.score)));
         let edges = span_edges(&lattice, &weights, None);
         let order = span_order(&lattice);
-        let reading = Reading::new(&lattice, &weights, None, None, &order, edges);
+        let reading = ForwardBackward::new(&lattice, &weights, None, None, &order, edges);
         assert!(
             (reading.log_z - brute).abs() < 1e-3,
             "{} {brute}",

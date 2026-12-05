@@ -5,7 +5,7 @@ mod cut;
 pub(crate) mod decode;
 pub mod dictionary;
 pub(crate) mod features;
-pub(crate) mod marginals;
+pub(crate) mod forward_backward;
 pub mod postcode;
 pub mod weights;
 
@@ -696,7 +696,7 @@ impl LatticeTagger {
 
     pub fn place_probabilities(&self, explanation: &Explanation) -> Vec<f32> {
         let lattice = &explanation.lattice;
-        let marginals = marginals::label_marginals(lattice, &self.weights);
+        let marginals = forward_backward::label_marginals(lattice, &self.weights);
         let words = lattice
             .units
             .token_of

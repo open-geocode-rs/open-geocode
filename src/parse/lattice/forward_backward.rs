@@ -24,7 +24,7 @@ pub(crate) fn span_order(lattice: &Lattice) -> Vec<usize> {
     order
 }
 
-pub(crate) struct Reading<'a> {
+pub(crate) struct ForwardBackward<'a> {
     pub(crate) golds: Option<&'a [u8]>,
     pub(crate) edges: Vec<[f64; LABELS]>,
     pub(crate) transitions: [[f64; STATES]; STATES],
@@ -33,7 +33,7 @@ pub(crate) struct Reading<'a> {
     pub(crate) log_z: f64,
 }
 
-impl<'a> Reading<'a> {
+impl<'a> ForwardBackward<'a> {
     pub(crate) fn new(
         lattice: &Lattice,
         weights: &Weights,
@@ -109,7 +109,7 @@ pub(super) fn label_marginals(lattice: &Lattice, weights: &Weights) -> Vec<[f64;
         .into_iter()
         .map(|country| {
             let edges = span_edges(lattice, weights, country);
-            Reading::new(lattice, weights, country, None, &order, edges)
+            ForwardBackward::new(lattice, weights, country, None, &order, edges)
         })
         .collect::<Vec<_>>();
     let total = log_sum(readings.iter().map(|reading| reading.log_z));
