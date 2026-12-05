@@ -1441,21 +1441,15 @@ impl<'a> Run<'a> {
             .saturating_sub(self.memory.used())
             .clamp(MIN_BOUNDARY_BATCH_BYTES, MAX_BOUNDARY_BATCH_BYTES);
         let mut batch_memory = Reservation::empty(&self.memory);
-        if !batch_memory.try_grow(batch_bytes) {
-            batch_memory.force_grow(MIN_BOUNDARY_BATCH_BYTES);
-        }
-        let batch_vertices = |memory: &mut Reservation, held: usize| {
-            let room = memory.bytes().saturating_sub(held);
-            if room < MIN_BOUNDARY_BATCH_BYTES {
-                memory.force_grow(MIN_BOUNDARY_BATCH_BYTES - room);
-            }
-            room.max(MIN_BOUNDARY_BATCH_BYTES) / BOUNDARY_BUILD_BYTES_PER_VERTEX
+        let _ = batch_memory.try_grow(batch_bytes);
+        let reserve = |memory: &mut Reservation, held| {
+            boundary_batch_vertices(memory, held, self.options.force)
         };
-        let mut way_batch = batch_vertices(&mut batch_memory, 0);
         let mut builder = BoundaryBuilder::new(&self.scratch)?;
         let mut lines = IndexedSpool::<GeometryItem>::create(&self.scratch, "boundary-lines")?;
         let mut line_at = Vec::<BoundaryLine>::new();
         let mut ways = Vec::new();
+        let mut way_batch = 0;
         let mut way_vertices = 0;
         let mut entrances = HashMap::new();
         for part in &geometry_saved {
@@ -1464,23 +1458,25 @@ impl<'a> Run<'a> {
                     GeometryItem::Way(mut way) => {
                         let way_id = way.object_id;
                         let vertices = if boundary::may_be_area(&way) {
+                            if ways.is_empty() {
+                                way_batch = reserve(
+                                    &mut batch_memory,
+                                    builder.heap_bytes()
+                                        + line_at.capacity() * std::mem::size_of::<BoundaryLine>(),
+                                )?;
+                            }
                             way_vertices += way.vertices.len();
                             let vertices = way.vertices.clone();
                             ways.push(way);
+                            if way_vertices >= way_batch {
+                                self.progress.check()?;
+                                builder.add_ways(&std::mem::take(&mut ways))?;
+                                way_vertices = 0;
+                            }
                             vertices
                         } else {
                             std::mem::take(&mut way.vertices)
                         };
-                        if way_vertices >= way_batch {
-                            self.progress.check()?;
-                            builder.add_ways(&std::mem::take(&mut ways))?;
-                            way_vertices = 0;
-                            way_batch = batch_vertices(
-                                &mut batch_memory,
-                                builder.heap_bytes()
-                                    + line_at.capacity() * std::mem::size_of::<BoundaryLine>(),
-                            );
-                        }
                         (way_id, Some(vertices))
                     }
                     GeometryItem::Member(way_id, line) => (way_id, line),
@@ -1520,11 +1516,13 @@ impl<'a> Run<'a> {
                 _ => Err(Error::Decode("a boundary line file holds only lines")),
             }
         };
-        let mut relation_batch =
-            batch_vertices(&mut batch_memory, line_bytes + builder.heap_bytes());
+        let mut relation_batch = 0;
         let mut start = 0;
         let mut vertices = 0;
         for (at, stub) in relations.iter().enumerate() {
+            if at == start {
+                relation_batch = reserve(&mut batch_memory, line_bytes + builder.heap_bytes())?;
+            }
             vertices += stub
                 .members
                 .iter()
@@ -1534,12 +1532,12 @@ impl<'a> Run<'a> {
             if vertices >= relation_batch || at + 1 == relations.len() {
                 self.progress.check()?;
                 builder.add_relations(&relations[start..=at], member_line)?;
-                relation_batch =
-                    batch_vertices(&mut batch_memory, line_bytes + builder.heap_bytes());
                 start = at + 1;
                 vertices = 0;
             }
         }
+        let retained = line_bytes + builder.heap_bytes();
+        batch_memory.force_grow(retained.saturating_sub(batch_memory.bytes()));
         self.progress.check()?;
         let mut places = Emitted::default();
         for candidate in boundary::place_relations(&relations, member_line, &entrances)? {
@@ -2893,6 +2891,24 @@ impl Restore<'_> {
             }
         })
     }
+}
+
+fn boundary_batch_vertices(memory: &mut Reservation, held: usize, forced: bool) -> Result<usize> {
+    let target = held.checked_add(MIN_BOUNDARY_BATCH_BYTES).ok_or_else(|| {
+        Error::OutOfResources(
+            "retained boundary memory and batch exceed the address space".to_owned(),
+        )
+    })?;
+    let additional = target.saturating_sub(memory.bytes());
+    if additional != 0 && !memory.try_grow(additional) {
+        if !forced {
+            return Err(Error::OutOfResources(format!(
+                "boundary build retains {held} bytes and needs {MIN_BOUNDARY_BATCH_BYTES} more bytes for a batch. Raise --memory-budget-mb or pass --force to build anyway"
+            )));
+        }
+        memory.force_grow(additional);
+    }
+    Ok((memory.bytes() - held) / BOUNDARY_BUILD_BYTES_PER_VERTEX)
 }
 
 fn budget_of(plan: &BuildPlan) -> Arc<Budget> {
@@ -8332,6 +8348,56 @@ mod tests {
                 "a completed build leaves nothing to resume"
             );
         }
+    }
+
+    #[test]
+    fn a_boundary_batch_reserves_already_retained_bytes_and_working_room() {
+        let budget = Budget::new(1 << 30);
+        let mut memory = Reservation::forced(&budget, 512 << 20);
+        let vertices =
+            boundary_batch_vertices(&mut memory, 300 << 20, false).expect("already held");
+        assert_eq!(
+            (memory.bytes(), vertices),
+            (512 << 20, (212 << 20) / BOUNDARY_BUILD_BYTES_PER_VERTEX)
+        );
+
+        let vertices = boundary_batch_vertices(&mut memory, 600 << 20, false).expect("fits");
+        assert_eq!(
+            (memory.bytes(), budget.stage_peak(), vertices),
+            (
+                728 << 20,
+                728 << 20,
+                MIN_BOUNDARY_BATCH_BYTES / BOUNDARY_BUILD_BYTES_PER_VERTEX
+            ),
+        );
+    }
+
+    #[test]
+    fn a_boundary_batch_that_cannot_fit_stops_unless_forced() {
+        let budget = Budget::new(700 << 20);
+        let mut memory = Reservation::forced(&budget, 512 << 20);
+        let refused = boundary_batch_vertices(&mut memory, 600 << 20, false);
+        let Err(Error::OutOfResources(message)) = refused else {
+            panic!("expected the boundary batch to be refused, got {refused:?}");
+        };
+        assert_eq!(
+            message,
+            "boundary build retains 629145600 bytes and needs 134217728 more bytes for a batch. Raise --memory-budget-mb or pass --force to build anyway"
+        );
+        assert_eq!(
+            (memory.bytes(), budget.stage_peak()),
+            (512 << 20, 512 << 20)
+        );
+
+        let vertices = boundary_batch_vertices(&mut memory, 600 << 20, true).expect("forced");
+        assert_eq!(
+            (memory.bytes(), budget.stage_peak(), vertices),
+            (
+                728 << 20,
+                728 << 20,
+                MIN_BOUNDARY_BATCH_BYTES / BOUNDARY_BUILD_BYTES_PER_VERTEX
+            ),
+        );
     }
 
     #[test]
