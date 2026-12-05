@@ -1895,8 +1895,8 @@ impl<'a> Run<'a> {
             }
             None => None,
         };
-        let ranked_contexts = write_ordered(
-            &mut writer,
+        let (mut writer, ranked_contexts) = write_ordered(
+            writer,
             &mut sample,
             ordered.into_reader(),
             context_count,
@@ -1922,8 +1922,8 @@ impl<'a> Run<'a> {
             .books
             .take()
             .ok_or_else(|| missing("the address book"))?;
-        let ranked = write_ordered(
-            &mut writer,
+        let (writer, ranked) = write_ordered(
+            writer,
             &mut sample,
             records.finish()?,
             items,
@@ -3364,7 +3364,7 @@ impl Zoning {
     reason = "each argument is a separate input the records are joined with"
 )]
 fn write_ordered(
-    writer: &mut Writer,
+    writer: Writer,
     sample: &mut Sampler,
     records: impl Iterator<Item = Result<PendingRecord>> + Send,
     total: u64,
@@ -3374,12 +3374,13 @@ fn write_ordered(
     zoning: Option<&Zoning>,
     progress: &Progress,
     stage: BuildStage,
-) -> Result<u64> {
+) -> Result<(Writer, u64)> {
     let ranked = AtomicU64::new(0);
     let ranked_ref = &ranked;
     progress.start(stage, Some(total))?;
     let mut preparer = writer.preparer();
-    std::thread::scope(|scope| -> Result<()> {
+    let writer = std::thread::scope(|scope| -> Result<Writer> {
+        let mut writer = writer;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         scope.spawn(move || {
             let mut records = records.peekable();
@@ -3471,14 +3472,14 @@ fn write_ordered(
                 sample.offer(id, country, record);
             }
             let len = prepared.len() as u64;
-            writer.commit(prepared)?;
+            writer = writer.commit(prepared)?;
             progress.advance(len);
             progress.check()?;
         }
-        Ok(())
+        Ok(writer)
     })?;
     progress.finish(stage);
-    Ok(ranked.into_inner())
+    Ok((writer, ranked.into_inner()))
 }
 
 struct Audit {
