@@ -1217,7 +1217,7 @@ impl TextSearcher {
         let given = (!postcode.forms.is_empty()).then_some(postcode.exact.as_str());
         let (_, localities) = self.localities_stated(plan, given)?;
         let ranking = Self::plan_ranking(plan, &QueryWords::default(), None, postcode.clone());
-        let (hits, _) = self.judged(
+        let Judged { hits, .. } = self.judged(
             plan,
             Scope::Scoped,
             &ranking,
@@ -2434,15 +2434,17 @@ impl TextSearcher {
                 continue;
             }
             crate::stop::check()?;
-            let filters = Filters::new(Some(layer.as_str()), &options.countries, bbox);
-            let (mut hits, _) = self.search_plan(
+            let search = Search {
+                placed: &placed,
+                query_words: &query_words,
+                filters: Filters::new(Some(layer.as_str()), &options.countries, bbox),
+                focus: options.focus,
+                limit: 1,
+            };
+            let Judged { mut hits, .. } = self.search_plan(
                 plan,
-                &placed,
                 Scope::Scoped,
-                &query_words,
-                &filters,
-                options.focus,
-                1,
+                &search,
                 &session,
                 &mut |_, _, _, hit| {
                     Ok(
@@ -4261,7 +4263,10 @@ impl TextSearcher {
         let towns_known = localities.iter().all(Option::is_some);
         let ranking = Self::plan_ranking(plan, search.query_words, search.focus, postcode);
         let order = hits.iter().map(|hit| hit.record_id).collect::<Vec<_>>();
-        let (kept, contradicted) = self.judged(
+        let Judged {
+            hits: kept,
+            contradicted,
+        } = self.judged(
             plan,
             Scope::Scoped,
             &ranking,
@@ -5898,17 +5903,10 @@ impl TextSearcher {
                     if !session.allows_search() {
                         return Ok(());
                     }
-                    let (mut hits, mut contradicted) = self.search_plan(
-                        &plan,
-                        search.placed,
-                        scope,
-                        search.query_words,
-                        &search.filters,
-                        search.focus,
-                        search.limit,
-                        session,
-                        &mut *accept,
-                    )?;
+                    let Judged {
+                        mut hits,
+                        mut contradicted,
+                    } = self.search_plan(&plan, scope, search, session, &mut *accept)?;
                     if variant > 0 {
                         for hit in hits.iter_mut().chain(&mut contradicted) {
                             let number = &mut hit.matched.housenumber;
@@ -6104,18 +6102,23 @@ impl TextSearcher {
                     if !session.allows_search() {
                         return Ok(Vec::new());
                     }
-                    let filters = Filters {
-                        layer: Some(layer.as_str()),
-                        ..*filters
-                    };
-                    let (mut hits, contradicted) = self.search_plan(
-                        &area,
-                        &no_places,
-                        Scope::Scoped,
-                        &query_words,
-                        &filters,
+                    let search = Search {
+                        placed: &no_places,
+                        query_words: &query_words,
+                        filters: Filters {
+                            layer: Some(layer.as_str()),
+                            ..*filters
+                        },
                         focus,
                         limit,
+                    };
+                    let Judged {
+                        mut hits,
+                        contradicted,
+                    } = self.search_plan(
+                        &area,
+                        Scope::Scoped,
+                        &search,
                         &session,
                         &mut |_, _, _, _| Ok(true),
                     )?;
@@ -6168,22 +6171,21 @@ impl TextSearcher {
         Some(trimmed)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the arguments are separate parts of one query"
-    )]
     fn search_plan(
         &self,
         plan: &QueryPlan,
-        placed: &HashSet<String>,
         scope: Scope,
-        query_words: &QueryWords,
-        filters: &Filters<'_>,
-        focus: Option<[f64; 2]>,
-        limit: usize,
+        search: &Search<'_>,
         session: &Session,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
-    ) -> Result<(Vec<TextSearchHit>, Vec<TextSearchHit>)> {
+    ) -> Result<Judged> {
+        let Search {
+            placed,
+            query_words,
+            ref filters,
+            focus,
+            limit,
+        } = *search;
         let pass = scope.pass();
         let ranking = Self::plan_ranking(plan, query_words, focus, self.query_postcode(plan)?);
         let postcode =
@@ -6394,7 +6396,7 @@ impl TextSearcher {
         candidates: Vec<TextSearchHit>,
         session: &Session,
         limit: usize,
-    ) -> Result<(Vec<TextSearchHit>, Vec<TextSearchHit>)> {
+    ) -> Result<Judged> {
         let sought = plan
             .subject
             .iter()
@@ -6489,7 +6491,7 @@ impl TextSearcher {
         }
         hits.truncate(limit);
         contradicted.truncate(limit);
-        Ok((hits, contradicted))
+        Ok(Judged { hits, contradicted })
     }
 
     fn stated_parts<'p>(&self, plan: &'p QueryPlan) -> Result<StatedParts<'p>> {
@@ -11443,6 +11445,11 @@ struct Descriptors {
     names: Vec<String>,
 }
 
+struct Judged {
+    hits: Vec<TextSearchHit>,
+    contradicted: Vec<TextSearchHit>,
+}
+
 struct Search<'a> {
     placed: &'a HashSet<String>,
     query_words: &'a QueryWords,
@@ -16356,15 +16363,21 @@ mod tests {
             if !scope.searches(plan) {
                 continue;
             }
-            let (hits, kept) = searcher
+            let search = Search {
+                placed: &HashSet::new(),
+                query_words: &QueryWords::new(&plan.text()),
+                filters: Filters::default(),
+                focus: None,
+                limit: 5,
+            };
+            let Judged {
+                hits,
+                contradicted: kept,
+            } = searcher
                 .search_plan(
                     plan,
-                    &HashSet::new(),
                     scope,
-                    &QueryWords::new(&plan.text()),
-                    &Filters::default(),
-                    None,
-                    5,
+                    &search,
                     &Session::new(SEARCH_BUDGET),
                     &mut |_, _, _, _| Ok(true),
                 )
@@ -17203,15 +17216,18 @@ mod tests {
             .spellings(std::iter::once(&mangled))
             .expect("spellings");
         let spelt = searcher.spelt(&mangled, &spellings).expect("spelt");
-        let (hits, _) = searcher
+        let search = Search {
+            placed: &HashSet::new(),
+            query_words: &QueryWords::new("131 impasse de la nor\u{fffd}a"),
+            filters: Filters::default(),
+            focus: None,
+            limit: 5,
+        };
+        let Judged { hits, .. } = searcher
             .search_plan(
                 &spelt,
-                &HashSet::new(),
                 Scope::Scoped,
-                &QueryWords::new("131 impasse de la nor\u{fffd}a"),
-                &Filters::default(),
-                None,
-                5,
+                &search,
                 &Session::new(SEARCH_BUDGET),
                 &mut |_, _, _, _| Ok(true),
             )
