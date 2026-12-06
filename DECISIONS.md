@@ -875,6 +875,23 @@ Illinois used 4,939,361 data bytes with plain zstd against 12,921,373 bytes with
 The old producer omitted the open France–Monaco border, relation 90352, and retained Monaco's area, relation 1124039.
 The atom producer preserves that result by recognizing explicitly linear relations before repairing rings.
 
+The final shared-frame asset used 2,193,832,670 data bytes and a 3,789,585-byte
+index. Its 16,062 blocks contained 117,303 Zstandard geometry frames using
+1,945,146,335 bytes. The producer ran for 1 h 17 min 5 s with 20 workers and
+peaked at 14,966,864 KiB RSS, including verification. Every file and block
+checksum matched. The decoded asset agreed with the repaired source polygons
+on 33,333,334 global, 33,333,333 per-area, and 33,333,333 near-border probes.
+The 1,279,648 source IDs match the earlier atom run exactly. All eight IDs
+absent from the per-area baseline are accounted for in the table above.
+
+With the shared asset, fresh Illinois and Delaware cache fills fetched
+21,219,815 and 8,054,919 bytes respectively. Both runs included the index.
+Monaco fetched 7,168,399 bytes. All three warm rebuilds used zero requests.
+The Illinois Pack accepted 4,752,345 OpenAddresses rows from 79 Illinois
+sources. Delaware accepted 596,490 from six Delaware sources. Forward and
+reverse on 233 South Wacker Drive returned Cook County, Illinois, and the
+United States.
+
 ### Admin levels get layers from tags and gap filling, per country
 
 Where. `assign_layers_by_containment`, `tagged_level_layers` and `conventional_admin_layer` in `src/builder/osm/boundary.rs`.
