@@ -5,6 +5,7 @@ Usage: open-geocode <COMMAND>
 
 Commands:
   pack     Build, inspect and query a Pack
+  areas    Manage shared admin and place areas
   geocode  Geocode in bulk, and score how well it does
   parse    Label address queries
   fixture  Build the fixtures the benchmarks read
@@ -209,6 +210,37 @@ Options:
 
       --output <OUTPUT>
           Optional output path for the JSON benchmark report
+
+  -h, --help
+          Print help
+
+$ open-geocode areas --help
+Manage shared admin and place areas
+
+Usage: open-geocode areas <COMMAND>
+
+Commands:
+  build  Build the shared areas asset
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+
+$ open-geocode areas build --help
+Build the shared areas asset
+
+Usage: open-geocode areas build [OPTIONS] --input <INPUT> --output <OUTPUT>
+
+Options:
+      --input <INPUT>
+          Whole planet PBF, sorted by type and id
+
+      --output <OUTPUT>
+          Directory for the release files
+
+      --date <DATE>
+          Snapshot date as YYYY-MM-DD. Defaults to the PBF replication date
 
   -h, --help
           Print help

@@ -354,16 +354,26 @@ impl BoundaryBuilder {
     }
 
     pub(crate) fn finish(self) -> Result<BoundarySet> {
-        let shapes = Arc::new(self.shapes.finish()?);
-        let mut candidates = self.candidates;
+        let (candidates, shapes) = self.into_parts()?;
+        Ok(BoundarySet::from_candidates(candidates, shapes))
+    }
+
+    pub(super) fn into_parts(self) -> Result<(Vec<BoundaryCandidate>, Shapes)> {
+        Ok((self.candidates, self.shapes.finish()?))
+    }
+}
+
+impl BoundarySet {
+    pub(super) fn from_candidates(mut candidates: Vec<BoundaryCandidate>, shapes: Shapes) -> Self {
+        let shapes = Arc::new(shapes);
         let unmatched_admin_ids = assign_layers_by_containment(&mut candidates, &shapes);
         let derived_countries = derived_country_records(&candidates);
-        Ok(BoundarySet {
+        Self {
             candidates,
             derived_countries,
             unmatched_admin_ids,
             shapes,
-        })
+        }
     }
 }
 
@@ -372,6 +382,19 @@ fn shape_vertices(block: &[u8]) -> u32 {
 }
 
 impl BoundaryCandidate {
+    pub(super) fn bounds(&self) -> Rect<f64> {
+        self.boundary.bounds
+    }
+
+    pub(super) fn encode_with_shape(self, shapes: &Shapes, output: &mut Vec<u8>) -> Result<()> {
+        let shape = shapes
+            .block(self.boundary.shape)
+            .ok_or(Error::Decode("an admin area's shape is missing"))?;
+        SetItem::Candidate(Box::new(self)).encode(output);
+        output.extend_from_slice(shape);
+        Ok(())
+    }
+
     fn heap_bytes(&self) -> usize {
         let boundary = &self.boundary;
         let text = |value: &Option<String>| value.as_ref().map_or(0, String::capacity);
@@ -2598,6 +2621,13 @@ impl Spill for SetItem {
                 out.push(0);
                 out.push(object_type_code(candidate.source_object_type));
                 put_i64(out, candidate.source_object_id);
+                match candidate.label {
+                    Some(label) => {
+                        out.push(1);
+                        put_i64(out, label);
+                    }
+                    None => out.push(0),
+                }
                 let boundary = &candidate.boundary;
                 out.push(boundary.layer as u8);
                 out.push(
@@ -2676,6 +2706,11 @@ impl Spill for SetItem {
             0 => {
                 let source_object_type = object_type_of(get_u8(input)?)?;
                 let source_object_id = get_i64(input)?;
+                let label = match get_u8(input)? {
+                    0 => None,
+                    1 => Some(get_i64(input)?),
+                    _ => return Err(Error::Decode("invalid saved boundary label flag")),
+                };
                 let boundary_layer = layer(get_u8(input)?)?;
                 let admin_level = get_u8(input)?.checked_sub(1);
                 let place_type = get_opt_string(input)?;
@@ -2739,7 +2774,7 @@ impl Spill for SetItem {
                 Self::Candidate(Box::new(BoundaryCandidate {
                     source_object_type,
                     source_object_id,
-                    label: None,
+                    label,
                     boundary: BuiltBoundary {
                         layer: boundary_layer,
                         admin_level,
