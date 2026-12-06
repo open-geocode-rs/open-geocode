@@ -1253,22 +1253,14 @@ impl BoundaryIndex {
         }
     }
 
-    fn around_town<'a>(
+    fn around_town(
         &self,
         town: &Town<'_>,
-        covered: &[&'a AcceptedBoundary],
+        covered: &[&AcceptedBoundary],
         best: &Best<'_>,
         source_context: &SourceContext<'_>,
     ) -> AdminContextTuple {
-        let mut slots: Best<'a> = Default::default();
-        let keep = |slots: &mut Best<'a>, tier: PlaceLayer, boundary: &'a AcceptedBoundary| {
-            let slot = &mut slots[tier as usize];
-            if slot
-                .is_none_or(|held| compare_boundary(tier, boundary, held, source_context).is_lt())
-            {
-                *slot = Some(boundary);
-            }
-        };
+        let mut anchored = [TierCandidates::default(); PlaceLayer::ALL.len()];
         let (mut above, mut inside) = (Vec::new(), Vec::new());
         for boundary in covered {
             if boundary.record_id == town.record_id() {
@@ -1277,13 +1269,17 @@ impl BoundaryIndex {
             let layer = boundary.layer;
             match town.is_inside(boundary) {
                 _ if layer <= PlaceLayer::Region || boundary.admin_level.is_none() => {
-                    keep(&mut slots, layer, boundary);
+                    anchored[layer as usize].consider(layer, boundary, source_context);
                 }
                 Some(false) if layer >= PlaceLayer::Locality => above.push(*boundary),
                 Some(true) if layer <= PlaceLayer::Locality => inside.push(*boundary),
-                _ => keep(&mut slots, layer, boundary),
+                _ => {
+                    anchored[layer as usize].consider(layer, boundary, source_context);
+                }
             }
         }
+        let mut slots =
+            PlaceLayer::ALL.map(|tier| anchored[tier as usize].best(tier, source_context));
         for (movers, tiers, outward) in [(above, ABOVE_TOWN, true), (inside, INSIDE_TOWN, false)] {
             let depth = |boundary: &AcceptedBoundary| {
                 movers
@@ -1380,23 +1376,61 @@ fn best_of_each_tier<'a>(
     source_context: &SourceContext<'_>,
 ) -> (Best<'a>, u16) {
     let mut flags = 0;
-    let mut best: Best<'a> = Default::default();
+    let mut choices = [TierCandidates::default(); PlaceLayer::ALL.len()];
     for boundary in covered {
-        let slot = &mut best[boundary.layer as usize];
-        match slot {
-            Some(held) => {
-                flags |= CONTEXT_FLAG_AMBIGUOUS_ADMIN;
-                if compare_boundary(boundary.layer, boundary, held, source_context).is_lt() {
-                    *slot = Some(boundary);
-                }
-            }
-            None => *slot = Some(boundary),
+        let tier = boundary.layer;
+        if choices[tier as usize].consider(tier, boundary, source_context) {
+            flags |= CONTEXT_FLAG_AMBIGUOUS_ADMIN;
         }
     }
+    let best = PlaceLayer::ALL.map(|tier| choices[tier as usize].best(tier, source_context));
     (best, flags)
 }
 
 type Best<'a> = [Option<&'a AcceptedBoundary>; PlaceLayer::ALL.len()];
+
+#[derive(Clone, Copy, Default)]
+struct TierCandidates<'a> {
+    admin: Option<&'a AcceptedBoundary>,
+    place: Option<&'a AcceptedBoundary>,
+}
+
+impl<'a> TierCandidates<'a> {
+    fn consider(
+        &mut self,
+        tier: PlaceLayer,
+        boundary: &'a AcceptedBoundary,
+        source_context: &SourceContext<'_>,
+    ) -> bool {
+        let occupied = self.admin.is_some() || self.place.is_some();
+        let slot = if boundary.admin_level.is_some() {
+            &mut self.admin
+        } else {
+            &mut self.place
+        };
+        if slot.is_none_or(|held| compare_boundary(tier, boundary, held, source_context).is_lt()) {
+            *slot = Some(boundary);
+        }
+        occupied
+    }
+
+    fn best(
+        self,
+        tier: PlaceLayer,
+        source_context: &SourceContext<'_>,
+    ) -> Option<&'a AcceptedBoundary> {
+        match (self.admin, self.place) {
+            (Some(admin), Some(place)) => Some(
+                if compare_boundary(tier, admin, place, source_context).is_lt() {
+                    admin
+                } else {
+                    place
+                },
+            ),
+            (admin, place) => admin.or(place),
+        }
+    }
+}
 
 fn tiered(best: &Best<'_>) -> AdminContextTuple {
     AdminContextTuple::from_tiers(PlaceLayer::ALL.into_iter().flat_map(|tier| {
@@ -2060,7 +2094,23 @@ fn assign_layers_by_containment(
         let anchor_index = anchor.and_then(|level| levels.keys().position(|at| *at == level));
 
         let mut next = 0usize;
+        let mut held = TierSet::default();
         for (index, (&level, want)) in levels.iter().enumerate() {
+            if let Some(layer) = want.layer.filter(|&layer| held.contains(layer)) {
+                let deeper = layer as usize + 1;
+                let free = ADMIN_LAYER_ORDER.get(deeper).copied().filter(|&candidate| {
+                    !held.contains(candidate)
+                        && !levels
+                            .values()
+                            .skip(index + 1)
+                            .any(|want| want.layer == Some(candidate))
+                });
+                let layer = free.unwrap_or(layer);
+                assigned.insert((*country, level), layer);
+                held.insert(layer);
+                next = next.max(layer as usize + 1);
+                continue;
+            }
             let innermost = ADMIN_LAYER_ORDER.len() - 1;
             let cap = innermost.saturating_sub(levels.len() - index - 1);
             let at = if Some(index) == anchor_index {
@@ -2091,7 +2141,9 @@ fn assign_layers_by_containment(
                 if at > cap { cap.max(next) } else { at }
             }
             .min(innermost);
-            assigned.insert((*country, level), ADMIN_LAYER_ORDER[at]);
+            let layer = ADMIN_LAYER_ORDER[at];
+            assigned.insert((*country, level), layer);
+            held.insert(layer);
             next = at + 1;
         }
         for &level in &folded {
@@ -2109,8 +2161,13 @@ fn assign_layers_by_containment(
         let Some(level) = candidate.boundary.admin_level else {
             continue;
         };
-        if let Some(layer) = assigned.get(&(country_ids[index], level)) {
-            candidate.boundary.layer = *layer;
+        let country = country_ids[index];
+        let level_want = wanted[&country][&level].layer;
+        if let Some(layer) = verdicts[index]
+            .filter(|&layer| Some(layer) != level_want)
+            .or_else(|| assigned.get(&(country, level)).copied())
+        {
+            candidate.boundary.layer = layer;
         }
     }
     unmatched
@@ -2329,6 +2386,13 @@ fn compare_boundary(
     right: &AcceptedBoundary,
     source_context: &SourceContext<'_>,
 ) -> Ordering {
+    if left.layer == layer
+        && right.layer == layer
+        && let (Some(left), Some(right)) = (left.admin_level, right.admin_level)
+        && left != right
+    {
+        return left.cmp(&right);
+    }
     let source_value = source_value_for_layer(layer, source_context);
     let left_match = source_value.is_some_and(|value| same_text(value, &left.name));
     let right_match = source_value.is_some_and(|value| same_text(value, &right.name));
@@ -3117,6 +3181,100 @@ mod tests {
     }
 
     #[test]
+    fn shared_admin_layers_keep_the_shallower_context_when_the_next_tier_is_reserved() {
+        let inputs = [
+            (2_323_309, "2", "Kingdom", 8.0, 0.0),
+            (47796, "3", "Nederland", 6.0, 0.0),
+            (47654, "4", "Noord-Holland", 5.0, 0.0),
+            (47811, "8", "Amsterdam", 4.0, 0.0),
+            (271_110, "10", "Amsterdam core", 3.0, 0.0),
+            (1_411_101, "10", "Peer with higher id", 3.0, 0.0),
+            (9_010_001, "10", "Neighbourhood", 0.25, 1.0),
+        ];
+        let relations = inputs.map(|(id, level, name, _, _)| {
+            let mut tags = tag_map(&[
+                ("boundary", "administrative"),
+                ("admin_level", level),
+                ("name", name),
+            ]);
+            if level == "2" {
+                tags.insert("ISO3166-1:alpha2".to_string(), "NL".to_string());
+            }
+            BoundaryRelationStub {
+                object_id: id,
+                tags: boundary_tags(&tags),
+                members: vec![BoundaryRelationMember {
+                    way_id: id,
+                    role: BoundaryMemberRole::Outer,
+                }],
+                label: None,
+            }
+        });
+        let (_dir, scratch) = test_scratch();
+        let mut builder = BoundaryBuilder::new(&scratch).expect("builder");
+        builder
+            .add_relations(&relations, |id| {
+                let &(_, _, _, span, center) = inputs
+                    .iter()
+                    .find(|(source, ..)| *source == id)
+                    .expect("relation outline");
+                let point = |node_id, x, lat| Vertex {
+                    node_id,
+                    lon: center + x,
+                    lat,
+                };
+                Ok(Some(vec![
+                    point(1, -span, -span),
+                    point(2, span, -span),
+                    point(3, span, span),
+                    point(4, -span, span),
+                    point(1, -span, -span),
+                ]))
+            })
+            .expect("relations");
+        let set = builder.finish().expect("boundaries");
+        let record_ids = set
+            .candidates
+            .iter()
+            .map(|candidate| candidate.source_object_id as RowIndex)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            set.country_codes(&record_ids, &HashMap::new())
+                .get(&2_323_309),
+            CountryCode::parse("NL").as_ref()
+        );
+        let index = set.into_index(&record_ids, &HashMap::new());
+        let tuple = index
+            .context_for_point(0.0, 0.0, &SourceContext::default())
+            .admin_context;
+        assert_eq!(tuple.get(PlaceLayer::Country), Some(2_323_309));
+        assert_eq!(tuple.get(PlaceLayer::Region), Some(47654));
+        assert_eq!(tuple.get(PlaceLayer::Locality), Some(47811));
+        assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(271_110));
+        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), None);
+        let tuple = index
+            .context_for_point(1.0, 0.0, &SourceContext::default())
+            .admin_context;
+        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), Some(9_010_001));
+    }
+
+    #[test]
+    fn strictly_increasing_declared_layers_keep_their_slots() {
+        use PlaceLayer::*;
+
+        assert_eq!(
+            layers_for_levels_in(Some("nl"), &[2, 4, 6, 8, 9]),
+            BTreeMap::from([
+                (2, Country),
+                (4, Region),
+                (6, District),
+                (8, Locality),
+                (9, Neighbourhood),
+            ])
+        );
+    }
+
+    #[test]
     fn a_level_whose_place_tags_agree_takes_their_layer() {
         let layers = layers_for_tagged_levels(&[
             (2, None, 1),
@@ -3262,8 +3420,7 @@ mod tests {
         let mut dropped = Vec::new();
         for (country, levels) in admin_levels().levels_by_country() {
             let layers = layers_for_levels_in(Some(&country), &levels);
-            let tiers = layers.values().collect::<BTreeSet<_>>();
-            if tiers.len() != layers.len() {
+            if !layers.keys().copied().eq(levels.iter().copied()) {
                 dropped.push(format!("{country} {levels:?} -> {layers:?}"));
             }
         }
