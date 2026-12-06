@@ -93,12 +93,8 @@ fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock> {
         .map(|block| {
             let start = block.offset as usize;
             let end = start + block.bytes as usize;
-            let parsed = read_atom_block(
-                &parts[block.part][start..end],
-                block.decoded_bytes,
-                index.compression,
-            )
-            .expect("atom block");
+            let parsed = read_atom_block(&parts[block.part][start..end], block.decoded_bytes)
+                .expect("atom block");
             (parsed.key, parsed)
         })
         .collect()

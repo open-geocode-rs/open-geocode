@@ -816,9 +816,10 @@ It also carries the full-outline centroid when that point belongs to the area, s
 
 The index locates coarse blocks by bounds.
 Blocks carry the local cell spans, clipped edges, atom ids, distinct chains, and the area rows those chains need.
-Interior spans share one atom and border cells refine above the edge cap.
-The producer compares plain zstd at level 19 with the eight-lane delta filter at level 9 over the complete asset.
-It writes plain zstd unless its measured size exceeds the filtered size by more than 25 percent.
+Interior spans share one atom and border cells refine above 64 edges.
+The regional and planet builds reached the cap, which bounds the edge scan in the reader.
+Blocks use plain zstd at level 19.
+The planet comparison kept the lane filter only if plain was more than 25 percent larger. Plain took 37.1 percent of the filtered size, so the index needs no codec field.
 Each block has a SHA-256 checksum and fits inside one part below 1 GiB.
 
 Rejected.
@@ -835,6 +836,34 @@ With occupied-cell selection and the split per-area index, the equivalent transf
 Its 452,511,417 nonzero source segment occurrences reduced to 198,469,933 distinct unordered endpoint pairs on the integer grid.
 The 254,041,484 repeated occurrences were 56.1 percent of stored segments.
 This count only joins segments with identical endpoints, so it does not count partial collinear overlaps.
+
+The atom measurement reads the same 2026-10-26 planet snapshot with 24 workers.
+It produced 1,279,648 areas in 16,062 blocks, with 1,954,639 atoms, 1,333,491 distinct chains and 222,601,981 clipped edges across 17,448,838 border cells.
+Area rows repeated across blocks used 249,888,917 uncompressed bytes.
+Plain zstd used 2,290,489,467 data bytes in three parts against 6,180,782,464 bytes with eight delta lanes.
+The measurement index occupied 3,791,286 bytes.
+The plain atom data was 12.9 percent larger than the filtered per-area data.
+
+| Footprint | Per-area transfer by bounds | Per-area transfer by occupied cells | Atom transfer by occupied cells |
+| --- | ---: | ---: | ---: |
+| Illinois | 37,385,358 B | 21,638,073 B | 22,157,911 B |
+| Delaware | 7,831,748 B | 7,563,341 B | 8,221,075 B |
+
+The Illinois footprint selects 59 atom blocks containing 18,366,625 data bytes. The Delaware footprint selects six containing 4,429,789 data bytes. Both transfer totals include the full index.
+The larger index offset the regional data savings against the same occupied-cell selection.
+
+The atom lookup matched all 100,000,000 probes against containment on the repaired source rings, split into 33,333,334 global, 33,333,333 per-area and 33,333,333 near-border samples.
+The largest border cell held 64 edges.
+The measurement took 1 h 59 min 7 s and peaked at 16,010,348 KiB RSS, including both codec measurements and point verification.
+The previous per-area baseline reported 294.68 s and 12.66 GB RSS with 24 workers.
+
+The atom asset added 1,513 source IDs. Eight baseline IDs were absent, all with causes recorded in the build report.
+
+| Cause | Relation IDs |
+| --- | --- |
+| Explicitly linear geometry | 1675337, 2620918, 51239, 82675 |
+| Ring repair left no interior | 18593520, 19449297, 19449298 |
+| Excluded by the admin level table | 3082668 |
 
 On the Monaco, Delaware and Illinois extracts, the atom reader matched the repaired-ring oracle on one million points each, split between global, per-area, and near-border samples.
 At the 64-edge refinement threshold, the largest border cell held 60 edges for Monaco and 64 for Delaware and Illinois.
@@ -909,9 +938,8 @@ A part contains complete spatial blocks and stays below 1 GiB.
 The index records the part sizes and each block's part number and offset.
 The producer checks the size before writing a block and opens the next part if it would cross the limit.
 
-The block target is 1 MiB before compression.
-It balances the size of the index against the amount of area data fetched past each extract.
-The byte lanes preserve the same decoded shape and spool encoding.
+The per-area prototype targeted 1 MiB before compression to balance index size against the extra area data fetched past each extract.
+The byte lanes preserved that prototype's decoded shape and spool encoding.
 
 Evidence.
 
@@ -929,7 +957,7 @@ Plain level 19 produced 29.2% more data, so the per-area asset used the byte-lan
 Rejected.
 
 - **Use one data file.** The measured plain compression already exceeds the 2 GiB release limit.
-- **Use plain level 19.** It required a third part and increased both regional transfers.
+- **Use plain level 19 for the per-area prototype.** It required a third part and increased both regional transfers.
 
 ### Boundary shapes live in a mapped scratch file in bands, not on the heap
 

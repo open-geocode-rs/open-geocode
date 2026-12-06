@@ -12,11 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builder::progress::{BuildStage, Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
-    extsort::{Scratch, Spill, Spool},
+    extsort::Scratch,
     memory::Budget,
     pinned,
     search::structured::cell_box,
-    util::codec::{get_bytes, get_u64, put_bytes, put_u64},
 };
 
 mod block;
@@ -35,7 +34,6 @@ use super::{
         AssetIssues, BoundaryBuilder, BoundaryCandidate, BoundaryRelationStub, BoundaryWay, Vertex,
         assign_layers_by_containment, boundary_tags, has_area_tags, required_boundary_way_ids,
     },
-    checkpoint::{get_f64, put_f64},
     containment::Shapes,
     locations::{self, NodeSet, Slots},
     pbf::for_each_block,
@@ -44,16 +42,8 @@ use super::{
 
 const FORMAT_VERSION: u32 = 1;
 const COMPRESSION_LEVEL: i32 = 19;
-const COMPRESSION_LANES: usize = 8;
 const PART_BYTES: u64 = 1 << 30;
 const BATCH_VERTICES: usize = 2 << 20;
-
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Compression {
-    Plain,
-    LaneDelta,
-}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct Bounds {
@@ -97,7 +87,6 @@ struct Block {
 #[derive(Deserialize, Serialize)]
 struct Index {
     version: u32,
-    compression: Compression,
     entries: usize,
     parts: Vec<u64>,
     subdivisions: BTreeMap<String, usize>,
@@ -218,16 +207,10 @@ struct Report {
     max_leaf_edges: usize,
     repeated_area_row_bytes: u64,
     included_areas: usize,
-    plain_zstd_19_bytes: u64,
-    lane_delta_zstd_9_bytes: u64,
     verification: overlay::VerificationReport,
 }
 
-pub(super) fn read_atom_block(
-    compressed: &[u8],
-    decoded_bytes: u64,
-    compression: Compression,
-) -> Result<AtomBlock> {
+pub(super) fn read_atom_block(compressed: &[u8], decoded_bytes: u64) -> Result<AtomBlock> {
     let read_error = |_| Error::Decode("invalid compressed atom block");
     let decoder = zstd::stream::read::Decoder::new(compressed).map_err(read_error)?;
     let limit = decoded_bytes
@@ -243,25 +226,7 @@ pub(super) fn read_atom_block(
             "an atom block does not match its decoded size",
         ));
     }
-    match compression {
-        Compression::Plain => AtomBlock::decode(&data),
-        Compression::LaneDelta => {
-            let mut interleaved = vec![0; data.len()];
-            let mut filtered = data.into_iter();
-            for lane in 0..COMPRESSION_LANES {
-                let mut previous = 0u8;
-                for byte in interleaved.iter_mut().skip(lane).step_by(COMPRESSION_LANES) {
-                    previous = previous.wrapping_add(
-                        filtered
-                            .next()
-                            .ok_or(Error::Decode("truncated atom delta lanes"))?,
-                    );
-                    *byte = previous;
-                }
-            }
-            AtomBlock::decode(&interleaved)
-        }
-    }
+    AtomBlock::decode(&data)
 }
 
 fn gather(
@@ -497,7 +462,6 @@ fn write_asset(
     }
     let mut index = Index {
         version: FORMAT_VERSION,
-        compression: Compression::Plain,
         entries: candidates.len(),
         parts: Vec::new(),
         subdivisions: subdivisions
@@ -510,13 +474,9 @@ fn write_asset(
     let mut part: Option<Part> = None;
     let data_path = output.join(part_name(&stem, 0));
     let mut raw = Vec::new();
-    let mut filtered = Vec::new();
-    let mut staged = Spool::create(scratch, "atom-compression")?;
     let mut used_areas = BTreeSet::new();
     let mut compressor = zstd::bulk::Compressor::new(COMPRESSION_LEVEL)
         .at("failed to create compressor for", &data_path)?;
-    let mut delta_compressor =
-        zstd::bulk::Compressor::new(9).at("failed to create compressor for", &data_path)?;
     let totals = overlay::blocks(
         candidates,
         shapes,
@@ -530,22 +490,9 @@ fn write_asset(
             report.clipped_edges += counts.edges;
             report.border_cells += counts.border_cells;
             report.max_leaf_edges = report.max_leaf_edges.max(counts.max_leaf_edges);
-            filtered.clear();
-            for lane in 0..COMPRESSION_LANES {
-                let mut previous = 0u8;
-                for &byte in raw.iter().skip(lane).step_by(COMPRESSION_LANES) {
-                    filtered.push(byte.wrapping_sub(previous));
-                    previous = byte;
-                }
-            }
-            let lanes = delta_compressor
-                .compress(&filtered)
-                .at("failed to compress", &data_path)?;
-            report.lane_delta_zstd_9_bytes += lanes.len() as u64;
-            let plain = compressor
+            let compressed = compressor
                 .compress(&raw)
                 .at("failed to compress", &data_path)?;
-            report.plain_zstd_19_bytes += plain.len() as u64;
             let first = block
                 .cells
                 .first()
@@ -562,7 +509,7 @@ fn write_asset(
             let [west, south, east, north] = cell_box(first);
             let lon = i32::midpoint(west, east);
             let lat = i32::midpoint(south, north);
-            let decoded = read_atom_block(&plain, raw.len() as u64, Compression::Plain)?;
+            let decoded = read_atom_block(&compressed, raw.len() as u64)?;
             let source_ids = |rows: Option<Vec<&BoundaryCandidate>>| {
                 rows.map(|areas| {
                     areas
@@ -579,12 +526,47 @@ fn write_asset(
             {
                 return Err(Error::Decode("atom block lookup changed during encoding"));
             }
-            staged.write(&EncodedBlock {
+            let bytes = compressed.len() as u64;
+            if bytes >= layout.part_bytes {
+                return Err(Error::BadInput(format!(
+                    "an admin areas block of {bytes} bytes exceeds the data part limit of {} bytes",
+                    layout.part_bytes
+                )));
+            }
+            if part
+                .as_ref()
+                .is_none_or(|part| part.bytes + bytes >= layout.part_bytes)
+            {
+                if let Some(part) = part.take() {
+                    parts.push(part.finish(&mut index.parts, &mut sums_file, &sums_path)?);
+                }
+                let name = part_name(&stem, parts.len());
+                let path = output.join(&name);
+                part = Some(Part {
+                    file: BufWriter::new(create(&path)?),
+                    path,
+                    name,
+                    bytes: 0,
+                    sha: Sha256::new(&SHA256),
+                });
+            }
+            let part = part.as_mut().expect("a block has an open data part");
+            let mut block_sha = Sha256::new(&SHA256);
+            block_sha.update(&compressed);
+            part.sha.update(&compressed);
+            part.file
+                .write_all(&compressed)
+                .at("failed to write", &part.path)?;
+            index.blocks.push(Block {
                 bounds,
+                part: parts.len(),
+                offset: part.bytes,
+                bytes,
                 decoded_bytes: raw.len() as u64,
-                plain,
-                lanes,
-            })
+                sha256: pinned::hex(block_sha),
+            });
+            part.bytes += bytes;
+            Ok(())
         },
     )?;
     report.atoms = totals.atoms;
@@ -605,61 +587,6 @@ fn write_asset(
         }
     }
     index.entries = report.included_areas;
-    if u128::from(report.plain_zstd_19_bytes) * 4 > u128::from(report.lane_delta_zstd_9_bytes) * 5 {
-        index.compression = Compression::LaneDelta;
-    }
-    for staged in staged.into_reader()? {
-        let EncodedBlock {
-            bounds,
-            decoded_bytes,
-            plain,
-            lanes,
-        } = staged?;
-        let compressed = match index.compression {
-            Compression::Plain => plain,
-            Compression::LaneDelta => lanes,
-        };
-        let bytes = compressed.len() as u64;
-        if bytes >= layout.part_bytes {
-            return Err(Error::BadInput(format!(
-                "an admin areas block of {bytes} bytes exceeds the data part limit of {} bytes",
-                layout.part_bytes
-            )));
-        }
-        if part
-            .as_ref()
-            .is_none_or(|part| part.bytes + bytes >= layout.part_bytes)
-        {
-            if let Some(part) = part.take() {
-                parts.push(part.finish(&mut index.parts, &mut sums_file, &sums_path)?);
-            }
-            let name = part_name(&stem, parts.len());
-            let path = output.join(&name);
-            part = Some(Part {
-                file: BufWriter::new(create(&path)?),
-                path,
-                name,
-                bytes: 0,
-                sha: Sha256::new(&SHA256),
-            });
-        }
-        let part = part.as_mut().expect("a block has an open data part");
-        let mut block_sha = Sha256::new(&SHA256);
-        block_sha.update(&compressed);
-        part.sha.update(&compressed);
-        part.file
-            .write_all(&compressed)
-            .at("failed to write", &part.path)?;
-        index.blocks.push(Block {
-            bounds,
-            part: parts.len(),
-            offset: part.bytes,
-            bytes,
-            decoded_bytes,
-            sha256: pinned::hex(block_sha),
-        });
-        part.bytes += bytes;
-    }
     if let Some(part) = part {
         parts.push(part.finish(&mut index.parts, &mut sums_file, &sums_path)?);
     }
@@ -717,44 +644,6 @@ fn write_asset(
         )));
     }
     Ok(())
-}
-
-struct EncodedBlock {
-    bounds: Bounds,
-    decoded_bytes: u64,
-    plain: Vec<u8>,
-    lanes: Vec<u8>,
-}
-
-impl Spill for EncodedBlock {
-    fn encode(&self, out: &mut Vec<u8>) {
-        for bound in [
-            self.bounds.west,
-            self.bounds.south,
-            self.bounds.east,
-            self.bounds.north,
-        ] {
-            put_f64(out, bound);
-        }
-        put_u64(out, self.decoded_bytes);
-        put_bytes(out, &self.plain);
-        put_bytes(out, &self.lanes);
-    }
-
-    fn decode(input: &mut &[u8]) -> Result<Self> {
-        let bounds = Bounds {
-            west: get_f64(input)?,
-            south: get_f64(input)?,
-            east: get_f64(input)?,
-            north: get_f64(input)?,
-        };
-        Ok(Self {
-            bounds,
-            decoded_bytes: get_u64(input)?,
-            plain: get_bytes(input)?.to_vec(),
-            lanes: get_bytes(input)?.to_vec(),
-        })
-    }
 }
 
 struct Part {
