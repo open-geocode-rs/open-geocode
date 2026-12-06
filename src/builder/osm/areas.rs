@@ -26,7 +26,7 @@ mod overlay;
 #[cfg(test)]
 mod tests;
 
-pub(super) use block::AtomBlock;
+pub(super) use block::{AtomBlock, block_of as atom_block_key};
 pub(super) use geometry::ring_self_intersects;
 
 use super::{
@@ -547,15 +547,20 @@ fn write_asset(
             let lon = i32::midpoint(west, east);
             let lat = i32::midpoint(south, north);
             let decoded = read_atom_block(&plain, raw.len() as u64, Compression::Plain)?;
-            let source_ids = |block: &AtomBlock| {
-                block.containing_areas(lon, lat).map(|areas| {
+            let source_ids = |rows: Option<Vec<&BoundaryCandidate>>| {
+                rows.map(|areas| {
                     areas
                         .into_iter()
                         .map(BoundaryCandidate::atom_source)
                         .collect::<Vec<_>>()
                 })
             };
-            if source_ids(&decoded) != source_ids(&block) {
+            if decoded.key() != block.key()
+                || source_ids(decoded.containing_areas(lon, lat))
+                    != source_ids(block.containing_areas(lon, lat))
+                || source_ids(decoded.areas_in_cell(first))
+                    != source_ids(block.areas_in_cell(first))
+            {
                 return Err(Error::Decode("atom block lookup changed during encoding"));
             }
             staged.write(&EncodedBlock {
@@ -574,7 +579,8 @@ fn write_asset(
         if used_areas.contains(&candidate.atom_source()) {
             raw.clear();
             candidate.encode_atom_row(&mut raw);
-            report.repeated_area_row_bytes -= raw.len() as u64;
+            report.repeated_area_row_bytes -=
+                raw.len() as u64 + u64::from(candidate.atom_coverage_centroid().is_some()) * 16;
         } else {
             report.omitted.insert(
                 candidate.atom_source_name(),

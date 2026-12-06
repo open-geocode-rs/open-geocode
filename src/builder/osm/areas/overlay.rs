@@ -21,7 +21,8 @@ use super::{
         containment::{Shapes, fixed, fixed_edges_between},
         locations::degrees,
     },
-    block::{Atom, AtomBlock, BLOCK_COLUMNS, BLOCK_ROWS, Cell, Edge, Span, block_of, quadrants},
+    atom_block_key as block_of,
+    block::{Atom, AtomBlock, BLOCK_COLUMNS, BLOCK_ROWS, Cell, Edge, Span, quadrants},
     faces::{self, Faces, Seam, Unions},
     geometry::{Bounds, Point, Scalar, Segment, corner, edge_sides, integer, node},
 };

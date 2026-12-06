@@ -811,6 +811,7 @@ The producer removes consecutive duplicate vertices, closes usable ring fragment
 It resolves crossing rings by even-odd coverage and records changed or omitted areas by source id.
 The ring repair check uses a spatial index to find edge pairs whose bounds meet, then tests intersections on the integer coordinates.
 The area row carries an interior representative point so a regional build can apply its footprint without rebuilding the outline.
+It also carries the full-outline centroid when that point belongs to the area, so the OpenAddresses coverage rule can still corroborate an occupied interior cell.
 
 The index locates coarse blocks by bounds.
 Blocks carry the local cell spans, clipped edges, atom ids, distinct chains, and the area rows those chains need.

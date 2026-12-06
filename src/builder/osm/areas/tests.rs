@@ -163,6 +163,25 @@ fn every_sample_gets_the_areas_its_source_polygons_cover() {
         assert_eq!(lookup(&WORLD, x, y), expected, "{x}, {y}");
     }
     assert_eq!(lookup(&WORLD, 0.0, 0.004), [101, 102, 103]);
+    let key = cell(0, 0);
+    let represented = WORLD[&block_of(key)]
+        .areas_in_cell(key)
+        .expect("cell in world block");
+    assert_eq!(
+        represented
+            .iter()
+            .map(|area| area.atom_source().1)
+            .collect::<Vec<_>>(),
+        [101, 102, 103, 104, 105]
+    );
+    let west = represented
+        .into_iter()
+        .find(|area| area.atom_source().1 == 102)
+        .expect("west area");
+    assert_eq!(
+        west.atom_coverage_centroid().map(|point| point.map(fixed)),
+        Some([-35_000, 0])
+    );
 }
 
 #[test]
