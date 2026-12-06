@@ -2851,3 +2851,18 @@ Rejected.
 - **Mark the variant `#[non_exhaustive]`.** It stops only other crates from building it, and og builds it in many modules of its own crate.
 - **A Clippy lint.** `disallowed_methods` and `disallowed_types` match functions and types, and a struct variant is built with neither.
 - **Leave it to review.** Before this check, main built the variant by hand at 69 sites, and two modules kept private helpers that built the same value.
+
+### The admin area asset carries the serving geometry
+
+Where. `builder/osm/areas/frame.rs` and `builder/osm/areas/block.rs`.
+
+An asset block has one compressed table of area rows followed by compressed
+geometry frames. Each frame refers to the same table. Exact coordinates use
+whole offsets from the cell origin and the original fractional remainder and
+denominator. Large blocks split along existing cell seams. An ordinary point
+lookup still uses the same exact crossing predicates.
+
+The separate row table lets a Pack replace build-only area metadata with its own
+record references while copying compressed geometry frames verbatim. The
+producer's point gate reads the encoded frames back before comparing with
+repaired source rings, so the gate also checks the bytes readers receive.

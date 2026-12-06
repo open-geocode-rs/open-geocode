@@ -20,7 +20,6 @@ use super::{
 pub(super) const BLOCK_ROWS: u32 = 64;
 pub(super) const BLOCK_COLUMNS: u32 = 256;
 const MAX_DEPTH: u8 = 18;
-const MAGIC: &[u8; 8] = b"OGATOMS1";
 
 pub(in super::super) fn block_of(cell: u32) -> [u32; 2] {
     [(cell >> 16) / BLOCK_ROWS, (cell & 0xFFFF) / BLOCK_COLUMNS]
@@ -38,6 +37,7 @@ pub(super) fn quadrants([west, south, east, north]: Bounds) -> Option<[Bounds; 4
     ])
 }
 
+#[derive(Clone)]
 pub(super) struct Edge {
     points: [Point; 2],
     left: u32,
@@ -47,6 +47,7 @@ pub(super) struct Edge {
     latitudes: [i32; 2],
 }
 
+#[derive(Clone)]
 pub(super) enum Cell {
     Interior(u32),
     Border {
@@ -67,29 +68,25 @@ pub(super) struct Atom {
     pub(super) chain: u32,
 }
 
-pub(in super::super) struct AtomBlock {
+pub(crate) struct AtomBlock<A = BoundaryCandidate> {
     pub(super) key: [u32; 2],
-    pub(super) areas: Vec<BoundaryCandidate>,
+    pub(super) areas: Vec<A>,
     pub(super) chains: Vec<Vec<u32>>,
     pub(super) atoms: Vec<Atom>,
     pub(super) vertices: Vec<([i32; 2], u32)>,
     pub(super) cells: Vec<Span>,
 }
 
-impl AtomBlock {
+impl<A> AtomBlock<A> {
     pub(in super::super) fn key(&self) -> [u32; 2] {
         self.key
     }
 
-    pub(in super::super) fn areas(&self) -> &[BoundaryCandidate] {
+    pub(in super::super) fn areas(&self) -> &[A] {
         &self.areas
     }
 
-    pub(in super::super) fn containing_areas(
-        &self,
-        lon_e7: i32,
-        lat_e7: i32,
-    ) -> Option<Vec<&BoundaryCandidate>> {
+    pub(in super::super) fn containing_areas(&self, lon_e7: i32, lat_e7: i32) -> Option<Vec<&A>> {
         if !(-1_800_000_000..=1_800_000_000).contains(&lon_e7)
             || !(-900_000_000..=900_000_000).contains(&lat_e7)
         {
@@ -118,7 +115,7 @@ impl AtomBlock {
         Some(self.areas_for(ids.into_iter().map(|atom| self.atoms[atom as usize].chain)))
     }
 
-    pub(in super::super) fn areas_in_cell(&self, key: u32) -> Option<Vec<&BoundaryCandidate>> {
+    pub(in super::super) fn areas_in_cell(&self, key: u32) -> Option<Vec<&A>> {
         if block_of(key) != self.key {
             return None;
         }
@@ -147,7 +144,7 @@ impl AtomBlock {
         self.cells.get(at).filter(|span| key >= span.first)
     }
 
-    fn areas_for(&self, chains: impl Iterator<Item = u32>) -> Vec<&BoundaryCandidate> {
+    fn areas_for(&self, chains: impl Iterator<Item = u32>) -> Vec<&A> {
         chains
             .flat_map(|id| &self.chains[id as usize])
             .copied()
@@ -157,17 +154,10 @@ impl AtomBlock {
             .collect()
     }
 
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<u64> {
-        out.extend_from_slice(MAGIC);
+    pub(super) fn encode_geometry(&self, out: &mut Vec<u8>) -> Result<()> {
         for side in self.key {
             put_u64(out, u64::from(side));
         }
-        put_u64(out, self.areas.len() as u64);
-        let area_start = out.len();
-        for area in &self.areas {
-            area.encode_atom_row(out);
-        }
-        let area_bytes = out.len() - area_start;
         put_u64(out, self.chains.len() as u64);
         for chain in &self.chains {
             put_u64(out, chain.len() as u64);
@@ -190,32 +180,13 @@ impl AtomBlock {
         for span in &self.cells {
             put_u64(out, u64::from(span.first));
             put_u64(out, u64::from(span.last - span.first));
-            span.cell.encode(out)?;
+            span.cell.encode(out, cell_box(span.first))?;
         }
-        let count = self
-            .areas
-            .iter()
-            .filter(|area| area.atom_coverage_centroid().is_some())
-            .count();
-        if count != 0 {
-            put_u64(out, count as u64);
-            for (area_id, area) in self.areas.iter().enumerate() {
-                if let Some([lon, lat]) = area.atom_coverage_centroid() {
-                    put_u64(out, area_id as u64);
-                    put_f64(out, lon);
-                    put_f64(out, lat);
-                }
-            }
-        }
-        Ok((area_bytes + count * 16) as u64)
+        Ok(())
     }
 
-    pub(super) fn decode(bytes: &[u8]) -> Result<Self> {
-        let mut input = bytes
-            .strip_prefix(MAGIC)
-            .ok_or(Error::Decode("invalid atom block signature"))?;
+    pub(super) fn decode_geometry(mut input: &[u8], areas: Vec<A>) -> Result<Self> {
         let key = [number(&mut input)?, number(&mut input)?];
-        let mut areas = decode_list(&mut input, BoundaryCandidate::decode_atom_row)?;
         let chains = decode_list(&mut input, |input| {
             let chain = decode_list(input, |input| index(input, areas.len()))?;
             if chain.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -255,25 +226,6 @@ impl AtomBlock {
             }
             Ok(Span { first, last, cell })
         })?;
-        if !input.is_empty() {
-            let mut previous = None;
-            for (index, centroid) in decode_list(&mut input, |input| {
-                let id = index(input, areas.len())?;
-                let [lon, lat] = [get_f64(input)?, get_f64(input)?];
-                if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
-                    return Err(Error::Decode("invalid atom area coverage centroid"));
-                }
-                Ok((id, [lon, lat]))
-            })? {
-                if previous.is_some_and(|previous| index <= previous) {
-                    return Err(Error::Decode(
-                        "atom coverage centroids are not ordered by area id",
-                    ));
-                }
-                areas[index as usize].set_atom_coverage_centroid(centroid);
-                previous = Some(index);
-            }
-        }
         if !input.is_empty() || cells.windows(2).any(|pair| pair[0].last >= pair[1].first) {
             return Err(Error::Decode("invalid atom block cell sequence"));
         }
@@ -285,6 +237,197 @@ impl AtomBlock {
             vertices,
             cells,
         })
+    }
+}
+
+#[derive(Default)]
+struct FrameParts<'a> {
+    spans: Vec<(u32, u32, &'a Cell)>,
+    vertices: Vec<([i32; 2], u32)>,
+}
+
+impl AtomBlock {
+    pub(super) fn encode_rows(&self, out: &mut Vec<u8>) -> u64 {
+        put_u64(out, self.areas.len() as u64);
+        let start = out.len();
+        for area in &self.areas {
+            area.encode_atom_row(out);
+        }
+        let bytes = out.len() - start;
+        let count = self
+            .areas
+            .iter()
+            .filter(|area| area.atom_coverage_centroid().is_some())
+            .count();
+        put_u64(out, count as u64);
+        for (id, area) in self.areas.iter().enumerate() {
+            if let Some([lon, lat]) = area.atom_coverage_centroid() {
+                put_u64(out, id as u64);
+                put_f64(out, lon);
+                put_f64(out, lat);
+            }
+        }
+        (bytes + count * 16) as u64
+    }
+
+    pub(super) fn decode_rows(mut input: &[u8]) -> Result<Vec<BoundaryCandidate>> {
+        let mut areas = decode_list(&mut input, BoundaryCandidate::decode_atom_row)?;
+        let mut previous = None;
+        for (index, centroid) in decode_list(&mut input, |input| {
+            let id = index(input, areas.len())?;
+            let [lon, lat] = [get_f64(input)?, get_f64(input)?];
+            if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+                return Err(Error::Decode("invalid atom area coverage centroid"));
+            }
+            Ok((id, [lon, lat]))
+        })? {
+            if previous.is_some_and(|previous| index <= previous) {
+                return Err(Error::Decode(
+                    "atom coverage centroids are not ordered by area id",
+                ));
+            }
+            areas[index as usize].set_atom_coverage_centroid(centroid);
+            previous = Some(index);
+        }
+        if !input.is_empty() {
+            return Err(Error::Decode("trailing atom area rows"));
+        }
+        Ok(areas)
+    }
+
+    pub(super) fn join_frames(
+        areas: Vec<BoundaryCandidate>,
+        frames: Vec<AtomBlock<()>>,
+    ) -> Result<Self> {
+        let key = frames
+            .first()
+            .ok_or(Error::Decode("atom block has no frames"))?
+            .key;
+        let mut result = Self {
+            key,
+            areas,
+            chains: Vec::new(),
+            atoms: Vec::new(),
+            vertices: Vec::new(),
+            cells: Vec::new(),
+        };
+        for frame in frames {
+            if frame.key != key {
+                return Err(Error::Decode("mixed coarse keys in atom block"));
+            }
+            let chain =
+                u32::try_from(result.chains.len()).map_err(|_| Error::Decode("too many chains"))?;
+            let atom =
+                u32::try_from(result.atoms.len()).map_err(|_| Error::Decode("too many atoms"))?;
+            result.chains.extend(frame.chains);
+            result.atoms.extend(frame.atoms.into_iter().map(|mut row| {
+                row.chain += chain;
+                row
+            }));
+            result.vertices.extend(
+                frame
+                    .vertices
+                    .into_iter()
+                    .map(|(point, id)| (point, id + chain)),
+            );
+            result.cells.extend(frame.cells.into_iter().map(|mut span| {
+                span.cell.remap(|id| id + atom);
+                span
+            }));
+        }
+        result.vertices.sort_unstable();
+        result.cells.sort_unstable_by_key(|span| span.first);
+        if result
+            .vertices
+            .windows(2)
+            .any(|pair| pair[0].0 >= pair[1].0)
+            || result
+                .cells
+                .windows(2)
+                .any(|pair| pair[0].last >= pair[1].first)
+        {
+            return Err(Error::Decode("overlapping atom frames"));
+        }
+        Ok(result)
+    }
+
+    pub(super) fn split_frames(&self) -> BTreeMap<[u32; 2], AtomBlock<()>> {
+        const COLUMNS: u32 = super::frame::FRAME_COLUMNS;
+        let mut groups: BTreeMap<_, FrameParts<'_>> = BTreeMap::new();
+        for span in &self.cells {
+            let mut first = span.first;
+            while first <= span.last {
+                let key = super::frame::frame_key(first);
+                let last = (((first / COLUMNS) + 1) * COLUMNS - 1).min(span.last);
+                groups
+                    .entry(key)
+                    .or_default()
+                    .spans
+                    .push((first, last, &span.cell));
+                first = last + 1;
+            }
+        }
+        for &(point, chain) in &self.vertices {
+            let key = super::frame::frame_key(cell(point[0], point[1]));
+            groups.entry(key).or_default().vertices.push((point, chain));
+        }
+        groups
+            .into_iter()
+            .map(|(key, parts)| (key, self.frame_part(parts)))
+            .collect()
+    }
+
+    fn frame_part(&self, parts: FrameParts<'_>) -> AtomBlock<()> {
+        let mut used_atoms = BTreeSet::new();
+        for (_, _, cell) in &parts.spans {
+            cell.atoms(&mut used_atoms);
+        }
+        let used_chains = used_atoms
+            .iter()
+            .map(|&id| self.atoms[id as usize].chain)
+            .chain(parts.vertices.iter().map(|&(_, chain)| chain))
+            .collect::<BTreeSet<_>>();
+        let table = |sources: &BTreeSet<u32>| {
+            sources
+                .iter()
+                .enumerate()
+                .map(|(ix, &id)| (id, ix as u32))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let chain_ids = table(&used_chains);
+        let atom_ids = table(&used_atoms);
+        AtomBlock {
+            key: self.key,
+            areas: vec![(); self.areas.len()],
+            chains: used_chains
+                .into_iter()
+                .map(|id| self.chains[id as usize].clone())
+                .collect(),
+            atoms: used_atoms
+                .into_iter()
+                .map(|id| {
+                    let atom = &self.atoms[id as usize];
+                    Atom {
+                        id: atom.id,
+                        chain: chain_ids[&atom.chain],
+                    }
+                })
+                .collect(),
+            vertices: parts
+                .vertices
+                .into_iter()
+                .map(|(point, chain)| (point, chain_ids[&chain]))
+                .collect(),
+            cells: parts
+                .spans
+                .into_iter()
+                .map(|(first, last, original)| {
+                    let mut cell = original.clone();
+                    cell.remap(|id| atom_ids[&id]);
+                    Span { first, last, cell }
+                })
+                .collect(),
+        }
     }
 
     pub(super) fn resolve_atoms(&mut self, mut global: impl FnMut(u32) -> u32) -> Result<()> {
@@ -309,7 +452,7 @@ impl AtomBlock {
         }
         self.atoms = atoms;
         for span in &mut self.cells {
-            span.cell.remap(&remap);
+            span.cell.remap(|atom| remap[atom as usize]);
         }
         Ok(())
     }
@@ -317,6 +460,40 @@ impl AtomBlock {
 
 impl Edge {
     pub(super) fn new(points: [Point; 2], left: u32, right: u32) -> Result<Self> {
+        let integer_point = |point: &Point| {
+            let [x, y] = point;
+            if x.is_integer() && y.is_integer() {
+                Some([x.numer().to_i32()?, y.numer().to_i32()?])
+            } else {
+                None
+            }
+        };
+        if let Some(([west, a], [east, b])) =
+            integer_point(&points[0]).zip(integer_point(&points[1]))
+        {
+            let x = i128::from(east) - i128::from(west);
+            let y = i128::from(b) - i128::from(a);
+            let (dx, dy) = if x == 0 {
+                (0, 1)
+            } else {
+                let mut divisor = x.abs();
+                let mut other = y.abs();
+                while other != 0 {
+                    (divisor, other) = (other, divisor % other);
+                }
+                let signed = divisor * x.signum();
+                (x / signed, y / signed)
+            };
+            let (south, north) = (a.min(b), a.max(b));
+            return Ok(Self {
+                points,
+                left,
+                right,
+                line: [dx, dy, dy * i128::from(west) - dx * i128::from(a)],
+                touch: [west, south, east, north],
+                latitudes: [south, north],
+            });
+        }
         let [a, b] = &points;
         let dx = &b[0] - &a[0];
         let dy = &b[1] - &a[1];
@@ -394,21 +571,21 @@ impl Cell {
         }
     }
 
-    fn remap(&mut self, ids: &[u32]) {
+    fn remap(&mut self, id: impl Fn(u32) -> u32 + Copy) {
         match self {
-            Self::Interior(atom) => *atom = ids[*atom as usize],
+            Self::Interior(atom) => *atom = id(*atom),
             Self::Border { east, edges } => {
                 for (_, atom) in east {
-                    *atom = ids[*atom as usize];
+                    *atom = id(*atom);
                 }
                 for edge in edges {
-                    edge.left = ids[edge.left as usize];
-                    edge.right = ids[edge.right as usize];
+                    edge.left = id(edge.left);
+                    edge.right = id(edge.right);
                 }
             }
             Self::Split(children) => {
                 for child in children.as_mut() {
-                    child.remap(ids);
+                    child.remap(id);
                 }
             }
         }
@@ -469,7 +646,7 @@ impl Cell {
         }
     }
 
-    fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
+    fn encode(&self, out: &mut Vec<u8>, bounds: Bounds) -> Result<()> {
         match self {
             Self::Interior(chain) => {
                 out.push(0);
@@ -484,8 +661,10 @@ impl Cell {
                 }
                 put_u64(out, edges.len() as u64);
                 for edge in edges {
-                    for coordinate in edge.points.iter().flatten() {
-                        put_coordinate(out, coordinate)?;
+                    for point in &edge.points {
+                        for (coordinate, origin) in point.iter().zip(bounds) {
+                            put_local_coordinate(out, coordinate, origin)?;
+                        }
                     }
                     put_u64(out, u64::from(edge.left));
                     put_u64(out, u64::from(edge.right));
@@ -493,8 +672,10 @@ impl Cell {
             }
             Self::Split(children) => {
                 out.push(2);
-                for child in children.as_ref() {
-                    child.encode(out)?;
+                let quarters =
+                    quadrants(bounds).ok_or(Error::Decode("an atom cell cannot subdivide"))?;
+                for (child, bounds) in children.iter().zip(quarters) {
+                    child.encode(out, bounds)?;
                 }
             }
         }
@@ -514,10 +695,8 @@ impl Cell {
                     return Err(Error::Decode("invalid atom cell boundary profile"));
                 }
                 let edges = decode_list(input, |input| {
-                    let points = [
-                        [coordinate(input)?, coordinate(input)?],
-                        [coordinate(input)?, coordinate(input)?],
-                    ];
+                    let mut read = |axis: usize| local_coordinate(input, bounds[axis]);
+                    let points = [[read(0)?, read(1)?], [read(0)?, read(1)?]];
                     if points[0] >= points[1] {
                         return Err(Error::Decode("an atom edge has unordered endpoints"));
                     }
@@ -569,7 +748,7 @@ fn index(input: &mut &[u8], len: usize) -> Result<u32> {
     Ok(id)
 }
 
-fn number(input: &mut &[u8]) -> Result<u32> {
+pub(super) fn number(input: &mut &[u8]) -> Result<u32> {
     u32::try_from(get_u64(input)?).map_err(|_| Error::Decode("atom number is out of range"))
 }
 
@@ -578,21 +757,47 @@ fn degrees_e7(input: &mut &[u8]) -> Result<i32> {
         .map_err(|_| Error::Decode("atom latitude or longitude is out of range"))
 }
 
-fn put_coordinate(out: &mut Vec<u8>, coordinate: &BigRational) -> Result<()> {
-    let numerator = coordinate
-        .numer()
-        .to_i128()
-        .ok_or(Error::Decode("atom coordinate numerator overflows"))?;
-    let denominator = coordinate
-        .denom()
-        .to_u128()
-        .ok_or(Error::Decode("atom coordinate denominator overflows"))?;
-    put_wide(
-        out,
-        (numerator as u128).wrapping_shl(1) ^ ((numerator >> 127) as u128),
-    );
-    put_wide(out, denominator - 1);
+fn put_local_coordinate(out: &mut Vec<u8>, coordinate: &BigRational, origin: i32) -> Result<()> {
+    let floor = coordinate.floor().to_integer();
+    let offset = (&floor - origin)
+        .to_u64()
+        .ok_or(Error::Decode("atom coordinate is before its cell"))?;
+    let remainder = coordinate.numer() - &floor * coordinate.denom();
+    let fractional = !remainder.is_zero();
+    put_u64(out, (offset << 1) | u64::from(fractional));
+    if fractional {
+        put_wide(
+            out,
+            remainder
+                .to_u128()
+                .ok_or(Error::Decode("atom coordinate remainder overflows"))?,
+        );
+        let denominator = coordinate
+            .denom()
+            .to_u128()
+            .ok_or(Error::Decode("atom coordinate denominator overflows"))?;
+        put_wide(out, denominator - 1);
+    }
     Ok(())
+}
+
+fn local_coordinate(input: &mut &[u8], origin: i32) -> Result<BigRational> {
+    let flag = get_u64(input)?;
+    let offset =
+        i64::try_from(flag >> 1).map_err(|_| Error::Decode("atom coordinate offset overflows"))?;
+    let whole = i32::try_from(i64::from(origin).saturating_add(offset))
+        .map_err(|_| Error::Decode("atom coordinate overflows its cell"))?;
+    if flag & 1 == 0 {
+        return Ok(integer(whole));
+    }
+    let remainder = wide(input)?;
+    let denominator = wide(input)?
+        .checked_add(1)
+        .ok_or(Error::Decode("atom coordinate denominator overflows"))?;
+    if remainder == 0 || remainder >= denominator {
+        return Err(Error::Decode("invalid atom coordinate remainder"));
+    }
+    Ok(integer(whole) + BigRational::new(remainder.into(), denominator.into()))
 }
 
 fn put_wide(out: &mut Vec<u8>, mut value: u128) {
@@ -619,11 +824,22 @@ fn wide(input: &mut &[u8]) -> Result<u128> {
     Err(Error::Decode("atom coordinate integer is truncated"))
 }
 
-fn coordinate(input: &mut &[u8]) -> Result<BigRational> {
-    let signed = wide(input)?;
-    let numerator = ((signed >> 1) as i128) ^ -((signed & 1) as i128);
-    let denominator = wide(input)?
-        .checked_add(1)
-        .ok_or(Error::Decode("atom coordinate denominator overflows"))?;
-    Ok(BigRational::new(numerator.into(), denominator.into()))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_offsets_preserve_fractional_intersections_wider_than_a_word() {
+        let denominator = (1u128 << 92) + 3;
+        let fraction = BigRational::new(((1u128 << 73) + 5).into(), denominator.into());
+        let source = integer(-1_234_567_890) + fraction;
+        let mut bytes = Vec::new();
+        put_local_coordinate(&mut bytes, &source, -1_234_567_900).expect("encode exact offset");
+        let mut input = bytes.as_slice();
+        assert_eq!(
+            local_coordinate(&mut input, -1_234_567_900).expect("decode exact offset"),
+            source
+        );
+        assert!(input.is_empty());
+    }
 }

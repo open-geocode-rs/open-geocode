@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
-    io::{BufWriter, Read, Write},
+    io::{BufWriter, Write},
     path::Path,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -20,6 +20,7 @@ use crate::{
 
 mod block;
 mod faces;
+mod frame;
 mod geometry;
 mod overlay;
 #[cfg(test)]
@@ -41,7 +42,6 @@ use super::{
 };
 
 const FORMAT_VERSION: u32 = 1;
-const COMPRESSION_LEVEL: i32 = 19;
 const PART_BYTES: u64 = 1 << 30;
 const BATCH_VERTICES: usize = 2 << 20;
 
@@ -211,22 +211,7 @@ struct Report {
 }
 
 pub(super) fn read_atom_block(compressed: &[u8], decoded_bytes: u64) -> Result<AtomBlock> {
-    let read_error = |_| Error::Decode("invalid compressed atom block");
-    let decoder = zstd::stream::read::Decoder::new(compressed).map_err(read_error)?;
-    let limit = decoded_bytes
-        .checked_add(1)
-        .ok_or(Error::Decode("atom block size overflows"))?;
-    let mut data = Vec::new();
-    decoder
-        .take(limit)
-        .read_to_end(&mut data)
-        .map_err(read_error)?;
-    if data.len() as u64 != decoded_bytes {
-        return Err(Error::Decode(
-            "an atom block does not match its decoded size",
-        ));
-    }
-    AtomBlock::decode(&data)
+    frame::decode(compressed, decoded_bytes)
 }
 
 fn gather(
@@ -472,27 +457,22 @@ fn write_asset(
     };
     let mut parts = Vec::new();
     let mut part: Option<Part> = None;
-    let data_path = output.join(part_name(&stem, 0));
-    let mut raw = Vec::new();
     let mut used_areas = BTreeSet::new();
-    let mut compressor = zstd::bulk::Compressor::new(COMPRESSION_LEVEL)
-        .at("failed to create compressor for", &data_path)?;
+    let mut raw = Vec::new();
     let totals = overlay::blocks(
         candidates,
         shapes,
         scratch,
         layout.verify_points,
         |block, counts| {
-            raw.clear();
-            report.repeated_area_row_bytes += block.encode(&mut raw)?;
+            let encoded = frame::encode(&block)?;
+            report.repeated_area_row_bytes += encoded.area_row_bytes;
             used_areas.extend(block.areas().iter().map(BoundaryCandidate::atom_source));
             report.distinct_block_chains += block.chains.len() as u64;
             report.clipped_edges += counts.edges;
             report.border_cells += counts.border_cells;
             report.max_leaf_edges = report.max_leaf_edges.max(counts.max_leaf_edges);
-            let compressed = compressor
-                .compress(&raw)
-                .at("failed to compress", &data_path)?;
+            let compressed = encoded.bytes;
             let first = block
                 .cells
                 .first()
@@ -509,7 +489,7 @@ fn write_asset(
             let [west, south, east, north] = cell_box(first);
             let lon = i32::midpoint(west, east);
             let lat = i32::midpoint(south, north);
-            let decoded = read_atom_block(&compressed, raw.len() as u64)?;
+            let decoded = read_atom_block(&compressed, encoded.decoded)?;
             let source_ids = |rows: Option<Vec<&BoundaryCandidate>>| {
                 rows.map(|areas| {
                     areas
@@ -562,11 +542,11 @@ fn write_asset(
                 part: parts.len(),
                 offset: part.bytes,
                 bytes,
-                decoded_bytes: raw.len() as u64,
+                decoded_bytes: encoded.decoded,
                 sha256: pinned::hex(block_sha),
             });
             part.bytes += bytes;
-            Ok(())
+            Ok(decoded)
         },
     )?;
     report.atoms = totals.atoms;

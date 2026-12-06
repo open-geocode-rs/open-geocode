@@ -76,7 +76,7 @@ pub(super) fn blocks(
     shapes: &Shapes,
     scratch: &Arc<Scratch>,
     verify_points: u64,
-    mut emit: impl FnMut(AtomBlock, Counts) -> Result<()>,
+    mut emit: impl FnMut(AtomBlock, Counts) -> Result<AtomBlock>,
 ) -> Result<Totals> {
     let areas = candidates
         .iter()
@@ -136,7 +136,7 @@ pub(super) fn blocks(
             let block = assemble(key, spans, candidates, &mut global)?;
             if !block.areas.is_empty() {
                 let mut encoded = Vec::new();
-                block.encode(&mut encoded)?;
+                super::frame::stage(&block, &mut encoded)?;
                 spool.write(&Staged(encoded))?;
             }
         }
@@ -159,14 +159,14 @@ pub(super) fn blocks(
     }
     eprintln!("Resolving atom ids across block boundaries");
     for staged in spool.into_reader()? {
-        let mut block = AtomBlock::decode(&staged?.0)?;
+        let mut block = super::frame::unstage(&staged?.0)?;
         block.resolve_atoms(|id| global.unions.root(id as usize) as u32)?;
         let mut counts = Counts::default();
         for span in &block.cells {
             count(&span.cell, &mut counts);
         }
-        verifier.check(&block);
-        emit(block, counts)?;
+        let decoded = emit(block, counts)?;
+        verifier.check(&decoded);
     }
     Ok(Totals {
         atoms: global.unions.roots() as u64,
