@@ -382,6 +382,10 @@ fn shape_vertices(block: &[u8]) -> u32 {
 }
 
 impl BoundaryCandidate {
+    pub(super) fn subdivision_code(&self) -> Option<&str> {
+        self.boundary.subdivision_code.as_deref()
+    }
+
     pub(super) fn bounds(&self) -> Rect<f64> {
         self.boundary.bounds
     }

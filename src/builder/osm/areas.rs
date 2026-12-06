@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     io::{BufWriter, Write},
     path::Path,
@@ -31,10 +31,10 @@ use super::{
     scan::{is_area_relation, relation_members},
 };
 
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 1;
 const COMPRESSION_LEVEL: i32 = 9;
 const COMPRESSION_LANES: usize = 8;
-const RELEASE_FILE_LIMIT: u64 = 2 << 30;
+const PART_BYTES: u64 = 1 << 30;
 const TARGET_BLOCK_BYTES: usize = 1 << 20;
 const BATCH_VERTICES: usize = 2 << 20;
 
@@ -76,6 +76,7 @@ impl Bounds {
 #[derive(Deserialize, Serialize)]
 struct Block {
     bounds: Bounds,
+    part: usize,
     offset: u64,
     bytes: u64,
     decoded_bytes: u64,
@@ -86,7 +87,28 @@ struct Block {
 struct Index {
     version: u32,
     entries: usize,
+    parts: Vec<u64>,
+    subdivisions: BTreeMap<String, usize>,
     blocks: Vec<Block>,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    block_bytes: usize,
+    part_bytes: u64,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            block_bytes: TARGET_BLOCK_BYTES,
+            part_bytes: PART_BYTES,
+        }
+    }
+}
+
+fn part_name(stem: &str, number: usize) -> String {
+    format!("{stem}.data.{number:03}")
 }
 
 struct Way {
@@ -111,10 +133,10 @@ pub fn build(input: &Path, output: &Path, date: Option<&str>) -> Result<()> {
             .to_zoned(jiff::tz::TimeZone::UTC)
             .date()
     };
-    build_asset(input, output, &date.to_string(), TARGET_BLOCK_BYTES)
+    build_asset(input, output, &date.to_string(), Layout::default())
 }
 
-fn build_asset(input: &Path, output: &Path, date: &str, target_block_bytes: usize) -> Result<()> {
+fn build_asset(input: &Path, output: &Path, date: &str, layout: Layout) -> Result<()> {
     fs::create_dir_all(output).at("failed to create", output)?;
     let scratch = Scratch::create(output.join(format!(".areas-{}", uuid::Uuid::new_v4())))?;
     let progress = Progress::new(
@@ -122,7 +144,7 @@ fn build_asset(input: &Path, output: &Path, date: &str, target_block_bytes: usiz
         Arc::new(AtomicBool::new(false)),
     );
     let (candidates, shapes) = gather(input, &scratch, &progress)?;
-    write_asset(output, date, candidates, &shapes, target_block_bytes)
+    write_asset(output, date, candidates, &shapes, layout)
 }
 
 fn gather(
@@ -291,11 +313,10 @@ fn write_asset(
     date: &str,
     mut candidates: Vec<BoundaryCandidate>,
     shapes: &Shapes,
-    target_block_bytes: usize,
+    layout: Layout,
 ) -> Result<()> {
-    let data_name = format!("admin-areas-{date}.data");
-    let index_name = format!("admin-areas-{date}.index");
-    let data_path = output.join(&data_name);
+    let stem = format!("admin-areas-{date}");
+    let index_name = format!("{stem}.index");
     let index_path = output.join(&index_name);
     let sums_path = output.join("SHA256SUMS");
     let create = |path: &Path| {
@@ -307,21 +328,37 @@ fn write_asset(
         }
         tempfile::NamedTempFile::new_in(output).at("failed to create", output)
     };
-    let mut data_file = create(&data_path)?;
     let mut index_file = create(&index_path)?;
     let mut sums_file = create(&sums_path)?;
-    let mut data = BufWriter::new(data_file.as_file_mut());
+    let mut subdivisions = BTreeMap::<String, BTreeSet<&str>>::new();
+    for code in candidates
+        .iter()
+        .filter_map(BoundaryCandidate::subdivision_code)
+    {
+        if let Some((country, _)) = code.split_once('-') {
+            subdivisions
+                .entry(country.to_owned())
+                .or_default()
+                .insert(code);
+        }
+    }
     let mut index = Index {
         version: FORMAT_VERSION,
         entries: candidates.len(),
+        parts: Vec::new(),
+        subdivisions: subdivisions
+            .into_iter()
+            .map(|(country, codes)| (country, codes.len()))
+            .collect(),
         blocks: Vec::new(),
     };
+    let mut parts = Vec::new();
+    let mut part: Option<Part> = None;
+    let data_path = output.join(part_name(&stem, 0));
     candidates.sort_by_cached_key(|candidate| Bounds::of(candidate.bounds()).hilbert());
     let mut raw = Vec::new();
     let mut entry = Vec::new();
     let mut bounds: Option<Bounds> = None;
-    let mut offset = 0;
-    let mut sha = Sha256::new(&SHA256);
     let mut filtered = Vec::new();
     let mut compressor = zstd::bulk::Compressor::new(COMPRESSION_LEVEL)
         .at("failed to create compressor for", &data_path)?;
@@ -337,26 +374,46 @@ fn write_asset(
         let compressed = compressor
             .compress(&filtered)
             .at("failed to compress", &data_path)?;
+        let bytes = compressed.len() as u64;
+        if bytes >= layout.part_bytes {
+            return Err(Error::BadInput(format!(
+                "an admin areas block of {bytes} bytes exceeds the data part limit of {} bytes",
+                layout.part_bytes
+            )));
+        }
+        if part
+            .as_ref()
+            .is_none_or(|part| part.bytes + bytes >= layout.part_bytes)
+        {
+            if let Some(part) = part.take() {
+                parts.push(part.finish(&mut index.parts, &mut sums_file, &sums_path)?);
+            }
+            let name = part_name(&stem, parts.len());
+            let path = output.join(&name);
+            part = Some(Part {
+                file: BufWriter::new(create(&path)?),
+                path,
+                name,
+                bytes: 0,
+                sha: Sha256::new(&SHA256),
+            });
+        }
+        let part = part.as_mut().expect("a block has an open data part");
         let mut block_sha = Sha256::new(&SHA256);
         block_sha.update(&compressed);
-        sha.update(&compressed);
-        let bytes = compressed.len() as u64;
-        data.write_all(&compressed)
-            .at("failed to write", &data_path)?;
+        part.sha.update(&compressed);
+        part.file
+            .write_all(&compressed)
+            .at("failed to write", &part.path)?;
         index.blocks.push(Block {
             bounds,
-            offset,
+            part: parts.len(),
+            offset: part.bytes,
             bytes,
             decoded_bytes: raw.len() as u64,
             sha256: pinned::hex(block_sha),
         });
-        offset += bytes;
-        if offset >= RELEASE_FILE_LIMIT {
-            return Err(Error::BadInput(format!(
-                "{} exceeds the release asset limit of {RELEASE_FILE_LIMIT} bytes",
-                data_path.display()
-            )));
-        }
+        part.bytes += bytes;
         Ok(())
     };
     for candidate in candidates {
@@ -364,7 +421,7 @@ fn write_asset(
         entry.clear();
         candidate.encode_with_shape(shapes, &mut entry)?;
         if let Some(block) = bounds
-            && raw.len() + entry.len() > target_block_bytes
+            && raw.len() + entry.len() > layout.block_bytes
         {
             write_block(&raw, block)?;
             raw.clear();
@@ -376,31 +433,25 @@ fn write_asset(
     if let Some(bounds) = bounds {
         write_block(&raw, bounds)?;
     }
-    data.into_inner()
-        .map_err(|error| Error::io_path("failed to write", &data_path, error.into_error()))?;
+    if let Some(part) = part {
+        parts.push(part.finish(&mut index.parts, &mut sums_file, &sums_path)?);
+    }
     let bytes = serde_json::to_vec(&index)?;
     index_file
         .write_all(&bytes)
         .at("failed to write", &index_path)?;
     let mut index_sha = Sha256::new(&SHA256);
     index_sha.update(&bytes);
-    writeln!(
-        sums_file,
-        "{}  {index_name}\n{}  {data_name}",
-        pinned::hex(index_sha),
-        pinned::hex(sha),
-    )
-    .at("failed to write", &sums_path)?;
-    for (file, path) in [
-        (data_file, data_path),
-        (sums_file, sums_path),
-        (index_file, index_path),
-    ] {
+    writeln!(sums_file, "{}  {index_name}", pinned::hex(index_sha))
+        .at("failed to write", &sums_path)?;
+    parts.extend([(sums_file, sums_path), (index_file, index_path)]);
+    for (file, path) in parts {
         file.persist_noclobber(&path)
             .map_err(|error| Error::io_path("failed to publish", &path, error.error))?;
     }
+    let data_bytes: u64 = index.parts.iter().sum();
     eprintln!(
-        "Wrote {} areas in {} blocks. Index {} bytes, data {offset} bytes.",
+        "Wrote {} areas in {} blocks. Index {} bytes, data {data_bytes} bytes.",
         index.entries,
         index.blocks.len(),
         bytes.len()
@@ -408,9 +459,35 @@ fn write_asset(
     Ok(())
 }
 
+struct Part {
+    file: BufWriter<tempfile::NamedTempFile>,
+    path: std::path::PathBuf,
+    name: String,
+    bytes: u64,
+    sha: Sha256,
+}
+
+impl Part {
+    fn finish(
+        self,
+        sizes: &mut Vec<u64>,
+        sums: &mut tempfile::NamedTempFile,
+        sums_path: &Path,
+    ) -> Result<(tempfile::NamedTempFile, std::path::PathBuf)> {
+        let file = self
+            .file
+            .into_inner()
+            .map_err(|error| Error::io_path("failed to write", &self.path, error.into_error()))?;
+        sizes.push(self.bytes);
+        writeln!(sums, "{}  {}", pinned::hex(self.sha), self.name)
+            .at("failed to write", sums_path)?;
+        Ok((file, self.path))
+    }
+}
+
 #[cfg(test)]
 #[test]
-fn areas_build_lists_checksums_for_both_release_files() {
+fn areas_build_lists_checksums_for_the_release_files() {
     use super::test_pbf::{node, way, write_pbf};
     use crate::test_support::TempDir;
 
@@ -441,6 +518,6 @@ fn areas_build_lists_checksums_for_both_release_files() {
     };
     assert_eq!(
         fs::read_to_string(output.join("SHA256SUMS")).expect("release checksums"),
-        line("index") + &line("data"),
+        line("data.000") + &line("index"),
     );
 }

@@ -848,6 +848,36 @@ Rejected.
 
 - **One filtering pass per tier.** This runs for every record of the build, and a pass per tier allocated a vector for each of the ten tiers even though all but two or three are empty.
 
+### Admin areas data is published in numbered parts
+
+Where. `open-geocode areas build` in `src/builder/osm/areas.rs`.
+
+A part contains complete spatial blocks and stays below 1 GiB.
+The index records the part sizes and each block's part number and offset.
+The producer checks the size before writing a block and opens the next part if it would cross the limit.
+
+The block target is 1 MiB before compression.
+It balances the size of the index against the amount of area data fetched past each extract.
+The byte lanes preserve the same decoded shape and spool encoding.
+
+Evidence.
+
+The 95,631,115,419-byte planet snapshot at 2026-10-26T01:00:03Z produced 1,278,143 areas in 6,079 blocks in both runs.
+Both runs used 24 workers on the same build VM and shared it with other processes.
+The regional transfer figures account for the index and every selected compressed block.
+
+| Compression | Data bytes | Index bytes | Parts | Illinois transfer | Delaware transfer | Producer wall time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Level 19 | 2,621,402,978 | 1,476,434 | 3 | 27,951,107 B | 10,028,282 B | 20 min 1.96 s |
+| Eight delta lanes at level 9 | 2,028,430,443 | 1,476,332 | 2 | 21,638,073 B | 7,563,341 B | 6 min 54.07 s |
+
+Plain level 19 produced 29.2% more data, so the release keeps the byte-lane filter.
+
+Rejected.
+
+- **Use one data file.** The measured plain compression already exceeds the 2 GiB release limit.
+- **Use plain level 19.** It required a third part and increased both regional transfers.
+
 ### Boundary shapes live in a mapped scratch file in bands, not on the heap
 
 Where. `encode_shape`, `covers` and `Shapes` in `src/builder/osm/containment.rs`.
