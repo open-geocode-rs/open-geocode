@@ -809,6 +809,7 @@ A shared edge or vertex contributes both incident sets to point containment.
 
 The producer removes consecutive duplicate vertices, closes usable ring fragments, normalizes winding, and drops inner rings outside their shells.
 It resolves crossing rings by even-odd coverage and records changed or omitted areas by source id.
+The ring repair check uses a spatial index to find edge pairs whose bounds meet, then tests intersections on the integer coordinates.
 The area row carries an interior representative point so a regional build can apply its footprint without rebuilding the outline.
 
 The index locates coarse blocks by bounds.

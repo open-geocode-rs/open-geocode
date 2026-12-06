@@ -27,6 +27,7 @@ mod overlay;
 mod tests;
 
 pub(super) use block::AtomBlock;
+pub(super) use geometry::ring_self_intersects;
 
 use super::{
     address::collect_clean_tags,

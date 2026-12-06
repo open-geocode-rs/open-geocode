@@ -5,8 +5,8 @@ use std::{
 };
 
 use geo::{
-    Area, BoundingRect, Centroid, Contains, Coord, Covers, InteriorPoint, Intersects, LineString,
-    MultiPolygon, Polygon, Rect, Validation,
+    Area, BoundingRect, Centroid, Contains, Coord, InteriorPoint, Intersects, LineString,
+    MultiPolygon, Polygon, PreparedGeometry, Rect, Relate,
 };
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
@@ -2043,7 +2043,7 @@ fn asset_geometry(
     let mut shells = outer
         .into_iter()
         .filter_map(|ring| repaired_ring(ring, true, repairs))
-        .map(|ring| (Polygon::new(ring, Vec::new()), Vec::new()))
+        .map(|ring| (Polygon::new(ring, Vec::new()), Vec::new(), None))
         .collect::<Vec<_>>();
     for ring in inner
         .into_iter()
@@ -2051,19 +2051,32 @@ fn asset_geometry(
         .collect::<Vec<_>>()
     {
         let hole = Polygon::new(ring.clone(), Vec::new());
-        let shell = shells
+        let bounds = hole.bounding_rect()?;
+        let selected = shells
             .iter_mut()
-            .filter(|(shell, _)| shell.covers(&hole))
-            .min_by(|(a, _), (b, _)| a.unsigned_area().total_cmp(&b.unsigned_area()));
-        if let Some((_, holes)) = shell {
-            holes.push(ring);
+            .enumerate()
+            .filter_map(|(index, (shell, _, prepared))| {
+                let shell_bounds = shell.bounding_rect()?;
+                if !shell_bounds.contains(&bounds) {
+                    return None;
+                }
+                let prepared =
+                    prepared.get_or_insert_with(|| PreparedGeometry::from(shell.clone()));
+                prepared
+                    .relate(&hole)
+                    .is_covers()
+                    .then(|| (index, shell.unsigned_area()))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b));
+        if let Some((index, _)) = selected {
+            shells[index].1.push(ring);
         } else {
             repairs.push("dropped an inner ring outside its shell".to_string());
         }
     }
     let polygons = shells
         .into_iter()
-        .map(|(shell, holes)| Polygon::new(shell.exterior().clone(), holes))
+        .map(|(shell, holes, _)| Polygon::new(shell.exterior().clone(), holes))
         .collect::<Vec<_>>();
     (!polygons.is_empty()).then_some(MultiPolygon(polygons))
 }
@@ -2088,16 +2101,23 @@ fn repaired_ring(
     }
     let mut ring = ring_line_string(&vertices);
     ring.close();
-    let polygon = Polygon::new(ring.clone(), Vec::new());
-    if polygon
-        .validation_errors()
+    let fixed_ring = ring
+        .0
         .iter()
-        .any(|error| matches!(error, geo::validation::InvalidPolygon::SelfIntersection(_)))
-    {
+        .map(|point| [point.x, point.y].map(super::containment::fixed))
+        .collect::<Vec<_>>();
+    if super::areas::ring_self_intersects(&fixed_ring) {
         repairs.push("split a self-intersecting ring by even-odd coverage".to_string());
     }
-    let signed = polygon.signed_area();
-    if signed != 0.0 && (signed > 0.0) != exterior {
+    let signed = fixed_ring
+        .windows(2)
+        .map(|edge| {
+            let [a, b] = edge[0].map(i128::from);
+            let [c, d] = edge[1].map(i128::from);
+            a * d - b * c
+        })
+        .sum::<i128>();
+    if signed != 0 && (signed > 0) != exterior {
         ring.0.reverse();
         repairs.push("reoriented a ring".to_string());
     }

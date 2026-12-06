@@ -120,6 +120,7 @@ pub(super) fn blocks(
     let begin = south.saturating_sub(1) / BLOCK_ROWS * BLOCK_ROWS;
     let end = ((north + 2).div_ceil(BLOCK_ROWS) * BLOCK_ROWS).min(row_end);
     let (ocean, empty) = global.allocate(&[])?;
+    eprintln!("Overlaying {} source areas", candidates.len());
     for first_row in (begin..end).step_by(BLOCK_ROWS as usize) {
         let last_row = (first_row + BLOCK_ROWS).min(end);
         let rows = (first_row..last_row)
@@ -147,7 +148,15 @@ pub(super) fn blocks(
             global.connect_exterior(north, empty, ocean, false);
         }
         global.connect_band(north);
+        if (last_row - begin).is_multiple_of(16 * BLOCK_ROWS) || last_row == end {
+            eprintln!(
+                "Overlaid {} of {} latitude rows",
+                last_row - begin,
+                end - begin
+            );
+        }
     }
+    eprintln!("Resolving atom ids across block boundaries");
     for staged in spool.into_reader()? {
         let mut block = AtomBlock::decode(&staged?.0)?;
         block.resolve_atoms(|id| global.unions.root(id as usize) as u32)?;

@@ -365,17 +365,51 @@ pub(super) fn repaired_interior_point(bytes: &[u8]) -> Option<[f64; 2]> {
         .rings()
         .flat_map(|ring| ring.skip(1).map(|index| index - 1))
         .find_map(|edge| {
-            let ([_, from], [_, to]) = (block.vertex(edge), block.vertex(edge + 1));
+            let ([_, from], [_, to]) = (block.fixed_vertex(edge), block.fixed_vertex(edge + 1));
             if from == to {
                 return None;
             }
-            [0.5_f64, 0.25, 0.75].into_iter().find_map(|fraction| {
-                let lat = fraction.mul_add(to - from, from);
-                let [west, east] = widest_interior_interval(&block, lat)?;
-                let middle = f64::midpoint(west, east);
-                (west < middle && middle < east).then_some([middle, lat])
+            [2, 1, 3].into_iter().find_map(|quarter| {
+                let (from, to) = (i128::from(from), i128::from(to));
+                let latitude = from * 4 + quarter * (to - from);
+                exact_scanline_interior(&block, latitude)
             })
         })
+}
+
+fn exact_scanline_interior(block: &Block<'_>, latitude: i128) -> Option<[f64; 2]> {
+    let lat = latitude as f64 / 40_000_000.0;
+    let mut indices = block
+        .edges_between(lat - 1e-7, lat + 1e-7)
+        .collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices.dedup();
+    let mut crossings = indices
+        .into_iter()
+        .filter_map(|edge| {
+            let [ax, ay] = block.fixed_vertex(edge).map(i128::from);
+            let [bx, by] = block.fixed_vertex(edge + 1).map(i128::from);
+            if (4 * ay > latitude) == (4 * by > latitude) {
+                return None;
+            }
+            let dy = 4 * (by - ay);
+            let x = ax * dy + (latitude - 4 * ay) * (bx - ax);
+            Some((x * dy.signum(), dy.abs()))
+        })
+        .collect::<Vec<_>>();
+    crossings.sort_unstable_by(|&(a, b), &(c, d)| (a * d).cmp(&(c * b)));
+    crossings
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|&[(a, b), (c, d)]| {
+            let (west, east) = (a as f64 / b as f64, c as f64 / d as f64);
+            let middle = f64::midpoint(west, east);
+            (a * d < c * b && west < middle && middle < east)
+                .then_some((east - west, middle / 10_000_000.0))
+        })
+        .max_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, lon)| [lon, lat])
 }
 
 fn widest_interior_interval(block: &Block<'_>, lat: f64) -> Option<[f64; 2]> {

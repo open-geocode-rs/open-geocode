@@ -3,6 +3,7 @@ use std::{cmp::Ordering, collections::BTreeMap};
 use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::{One, Zero};
+use rstar::{AABB, RTree, RTreeObject};
 
 pub(super) type Scalar = BigRational;
 pub(super) type Point = [Scalar; 2];
@@ -100,6 +101,63 @@ fn difference(to: [i32; 2], from: [i32; 2]) -> [i128; 2] {
 
 fn cross([ax, ay]: [i128; 2], [bx, by]: [i128; 2]) -> i128 {
     ax * by - ay * bx
+}
+
+struct RingEdge {
+    at: usize,
+    segment: Segment,
+}
+
+impl RTreeObject for RingEdge {
+    type Envelope = AABB<[f64; 2]>;
+
+    fn envelope(&self) -> Self::Envelope {
+        AABB::from_corners(self.segment.0.map(f64::from), self.segment.1.map(f64::from))
+    }
+}
+
+pub(in super::super) fn ring_self_intersects(vertices: &[[i32; 2]]) -> bool {
+    let edges = vertices
+        .windows(2)
+        .enumerate()
+        .map(|(at, pair)| RingEdge {
+            at,
+            segment: Segment(pair[0], pair[1]),
+        })
+        .collect::<Vec<_>>();
+    let count = edges.len();
+    let intersects = |a: &RingEdge, b: &RingEdge| {
+        if b.at <= a.at {
+            return false;
+        }
+        let adjacent = b.at == a.at + 1 || (a.at == 0 && b.at + 1 == count);
+        let a_delta = a.segment.delta();
+        let b_delta = b.segment.delta();
+        let a_first = cross(a_delta, difference(b.segment.0, a.segment.0));
+        let a_second = cross(a_delta, difference(b.segment.1, a.segment.0));
+        let b_first = cross(b_delta, difference(a.segment.0, b.segment.0));
+        let b_second = cross(b_delta, difference(a.segment.1, b.segment.0));
+        if a_first == 0 && a_second == 0 && b_first == 0 && b_second == 0 {
+            let axis = usize::from(a_delta[0] == 0);
+            let range = |edge: Segment| {
+                let [start, end] = [edge.0[axis], edge.1[axis]];
+                (start.min(end), start.max(end))
+            };
+            let (a_lo, a_hi) = range(a.segment);
+            let (b_lo, b_hi) = range(b.segment);
+            let (low, high) = (a_lo.max(b_lo), a_hi.min(b_hi));
+            return low < high || (low == high && !adjacent);
+        }
+        !adjacent && a_first.signum() != a_second.signum() && b_first.signum() != b_second.signum()
+    };
+    if count <= 16 {
+        return edges.iter().any(|a| edges.iter().any(|b| intersects(a, b)));
+    }
+    let tree = RTree::bulk_load(edges);
+    tree.iter().any(|a| {
+        tree.locate_in_envelope_intersecting(a.envelope())
+            .any(|b| intersects(a, b))
+    })
 }
 
 #[derive(Debug)]

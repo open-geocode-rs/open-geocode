@@ -172,17 +172,29 @@ fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
     let first = temp.join("first");
     let second = temp.join("second");
     let mut nodes = Vec::new();
-    let way = ring(
-        &mut nodes,
-        101,
-        &[
-            (-0.003, -0.003),
-            (0.003, 0.003),
-            (-0.003, 0.003),
-            (0.003, -0.003),
-        ],
-        TOWN,
-    );
+    let outline = [
+        (-0.003, -0.003),
+        (0.003, 0.003),
+        (-0.003, 0.003),
+        (0.003, -0.003),
+        (-0.003, -0.003),
+    ];
+    let outline = outline
+        .windows(2)
+        .enumerate()
+        .flat_map(|(edge, pair)| {
+            let [(from_x, from_y), (to_x, to_y)] = [pair[0], pair[1]];
+            let steps = if edge == 0 { 1 } else { 7 };
+            (0..steps).map(move |step| {
+                let fraction = f64::from(step) / f64::from(steps);
+                (
+                    fraction.mul_add(to_x - from_x, from_x),
+                    fraction.mul_add(to_y - from_y, from_y),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let way = ring(&mut nodes, 101, &outline, TOWN);
     write_pbf(&input, &[nodes, vec![way]]);
     build(&input, &first, Some(DATE)).expect("repaired world");
     build(&input, &second, Some(DATE)).expect("repaired world rebuilt");
