@@ -272,6 +272,7 @@ fn gather(
     let mut node_blobs = Vec::new();
     let mut way_blobs = Vec::new();
     let mut relations = Vec::new();
+    let mut issues = AssetIssues::default();
     for_each_block(
         input,
         progress,
@@ -282,6 +283,7 @@ fn gather(
                 group.dense_nodes().next().is_some() || group.nodes().next().is_some()
             });
             let ways = block.groups().any(|group| group.ways().next().is_some());
+            let mut linear_relations = Vec::new();
             let areas = block
                 .groups()
                 .flat_map(|group| group.relations())
@@ -295,6 +297,13 @@ fn gather(
                     if !has_area_tags(&tags) || !is_area_relation(&tags) {
                         return None;
                     }
+                    if matches!(
+                        tags.get("type").map(String::as_str),
+                        Some("linestring" | "multilinestring")
+                    ) {
+                        linear_relations.push(relation.id());
+                        return None;
+                    }
                     let (members, label) = relation_members(&relation);
                     (!members.is_empty()).then(|| BoundaryRelationStub {
                         object_id: relation.id(),
@@ -304,9 +313,9 @@ fn gather(
                     })
                 })
                 .collect::<Vec<_>>();
-            Ok((offset, nodes, ways, areas))
+            Ok((offset, nodes, ways, areas, linear_relations))
         },
-        |(offset, nodes, ways, areas)| {
+        |(offset, nodes, ways, areas, linear_relations)| {
             if nodes {
                 node_blobs.push(offset);
             }
@@ -314,6 +323,14 @@ fn gather(
                 way_blobs.push(offset);
             }
             relations.extend(areas);
+            issues
+                .rejected
+                .extend(linear_relations.into_iter().map(|id| {
+                    (
+                        format!("relation:{id}"),
+                        "explicitly linear relation has no area".to_string(),
+                    )
+                }));
             Ok(())
         },
     )?;
@@ -385,7 +402,6 @@ fn gather(
     };
     progress.start(BuildStage::Boundaries, None)?;
     let mut builder = BoundaryBuilder::new(scratch)?;
-    let mut issues = AssetIssues::default();
     let mut batch = Vec::new();
     let mut vertices = 0;
     for way in &ways {

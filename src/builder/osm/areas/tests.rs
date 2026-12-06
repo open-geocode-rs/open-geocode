@@ -7,7 +7,7 @@ use crate::{search::structured::cell, test_support::TempDir};
 use super::{
     super::{
         containment::fixed,
-        test_pbf::{TestElement, node, way, write_pbf},
+        test_pbf::{TestElement, node, relation, way, write_pbf},
     },
     AtomBlock, Index,
     block::block_of,
@@ -213,8 +213,24 @@ fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
             })
         })
         .collect::<Vec<_>>();
-    let way = ring(&mut nodes, 101, &outline, TOWN);
-    write_pbf(&input, &[nodes, vec![way]]);
+    let broken = ring(&mut nodes, 101, &outline, TOWN);
+    nodes.extend([
+        node(1101, -0.001, 0.001, &[]),
+        node(1102, 0.0, 0.003, &[]),
+        node(1103, 0.001, 0.001, &[]),
+    ]);
+    let border = way(102, &[1101, 1102, 1103], &[]);
+    let linear = relation(
+        201,
+        &[(102, "outer")],
+        &[
+            ("name", "Border"),
+            ("boundary", "administrative"),
+            ("admin_level", "2"),
+            ("type", "multilinestring"),
+        ],
+    );
+    write_pbf(&input, &[nodes, vec![broken, border, linear]]);
     build(&input, &first, Some(DATE)).expect("repaired world");
     build(&input, &second, Some(DATE)).expect("repaired world rebuilt");
     for entry in fs::read_dir(&first).expect("asset files") {
@@ -232,6 +248,10 @@ fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
     assert_eq!(
         report["repairs"]["way:101"],
         serde_json::json!(["split a self-intersecting ring by even-odd coverage"])
+    );
+    assert_eq!(
+        report["omitted"]["relation:201"],
+        "explicitly linear relation has no area"
     );
     let blocks = read_assets(&first);
     let area = blocks

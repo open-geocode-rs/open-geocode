@@ -808,6 +808,7 @@ Faces that touch across a cell boundary over an interval and have the same chain
 A shared edge or vertex contributes both incident sets to point containment.
 
 The producer removes consecutive duplicate vertices, closes usable ring fragments, normalizes winding, and drops inner rings outside their shells.
+Explicitly linear relations are reported as omissions because closing international border lines would invent countries.
 It resolves crossing rings by even-odd coverage and records changed or omitted areas by source id.
 The ring repair check uses a spatial index to find edge pairs whose bounds meet, then tests intersections on the integer coordinates.
 The area row carries an interior representative point so a regional build can apply its footprint without rebuilding the outline.
@@ -837,10 +838,13 @@ This count only joins segments with identical endpoints, so it does not count pa
 
 On the Monaco, Delaware and Illinois extracts, the atom reader matched the repaired-ring oracle on one million points each, split between global, per-area, and near-border samples.
 At the 64-edge refinement threshold, the largest border cell held 60 edges for Monaco and 64 for Delaware and Illinois.
-Monaco used 21,981 data bytes with plain zstd against 48,066 bytes with the lane filter.
-Delaware used 252,843 data bytes with plain zstd against 661,635 bytes with the lane filter.
-Repeated area rows accounted for 8,452 and 5,013 uncompressed bytes respectively.
-Illinois used 4,887,277 data bytes with plain zstd against 12,873,751 bytes with the lane filter, with 52,857 uncompressed bytes of repeated area rows.
+Monaco used 21,249 data bytes with plain zstd against 45,816 bytes with the lane filter.
+Delaware used 255,123 data bytes with plain zstd against 663,688 bytes with the lane filter.
+Repeated area rows accounted for 8,484 and 5,109 uncompressed bytes respectively.
+Illinois used 4,939,361 data bytes with plain zstd against 12,921,373 bytes with the lane filter, with 57,305 uncompressed bytes of repeated area rows.
+
+The old producer omitted the open France–Monaco border, relation 90352, and retained Monaco's area, relation 1124039.
+The atom producer preserves that result by recognizing explicitly linear relations before repairing rings.
 
 ### Admin levels get layers from tags and gap filling, per country
 
@@ -920,7 +924,7 @@ The regional transfer figures account for the index and every selected compresse
 | Level 19 | 2,621,402,978 | 1,476,434 | 3 | 27,951,107 B | 10,028,282 B | 20 min 1.96 s |
 | Eight delta lanes at level 9 | 2,028,430,443 | 1,476,332 | 2 | 21,638,073 B | 7,563,341 B | 6 min 54.07 s |
 
-Plain level 19 produced 29.2% more data, so the release keeps the byte-lane filter.
+Plain level 19 produced 29.2% more data, so the per-area asset used the byte-lane filter.
 
 Rejected.
 
