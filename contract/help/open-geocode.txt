@@ -242,6 +242,9 @@ Options:
       --date <DATE>
           Snapshot date as YYYY-MM-DD. Defaults to the PBF replication date
 
+      --verify-points <VERIFY_POINTS>
+          Compare this many points with the repaired source rings
+
   -h, --help
           Print help
 

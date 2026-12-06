@@ -793,6 +793,53 @@ Rejected.
 - **Delete or overwrite the leftover build automatically.** It would delete hours of work or fill the disk twice.
 - **Clear an incompatible checkpoint as unfinished.** It would discard the saved build when the user passed --resume.
 
+### The admin areas asset stores atoms
+
+Where. `src/builder/osm/areas.rs` and `src/builder/osm/areas/`.
+
+The producer assigns levels once and overlays the source outlines on the structured index grid.
+The overlay keeps all the areas that cover a face, including overlaps between areas of the same level.
+Edges entering a cell are clipped and split where they intersect.
+Source coordinates are integers in units of 1e-7 degree.
+Intersections are rational numbers because rounding a crossing would move the edges through points close to it.
+The integer predicates fit in 128 bits, while comparisons between rational constructions can need more bits.
+Within a cell, strips on either side of an edge identify its faces.
+Faces that touch across a cell boundary over an interval and have the same chain join into one atom.
+A shared edge or vertex contributes both incident sets to point containment.
+
+The producer removes consecutive duplicate vertices, closes usable ring fragments, normalizes winding, and drops inner rings outside their shells.
+It resolves crossing rings by even-odd coverage and records changed or omitted areas by source id.
+The area row carries an interior representative point so a regional build can apply its footprint without rebuilding the outline.
+
+The index locates coarse blocks by bounds.
+Blocks carry the local cell spans, clipped edges, atom ids, distinct chains, and the area rows those chains need.
+Interior spans share one atom and border cells refine above the edge cap.
+The producer compares plain zstd at level 19 with the eight-lane delta filter at level 9 over the complete asset.
+It writes plain zstd unless its measured size exceeds the filtered size by more than 25 percent.
+Each block has a SHA-256 checksum and fits inside one part below 1 GiB.
+
+Rejected.
+
+- **Store every area as a whole outline.** Neighbouring areas repeat the edges they share, and reading a local block can pull in a country-sized outline.
+- **Round intersections to the input grid.** A clipped edge can cross a grid point even when neither of its source endpoints moved.
+
+Evidence.
+
+The per-area asset for planet 2026-10-26 contained 1,278,143 areas in 6,079 blocks.
+It used 2,028,430,443 data bytes with the lane filter and 2,621,402,978 data bytes with plain zstd at level 19.
+The old empty-cache reads used 37,385,358 bytes for Illinois and 7,831,748 bytes for Delaware.
+With occupied-cell selection and the split per-area index, the equivalent transfers were 21,638,073 bytes for Illinois and 7,563,341 bytes for Delaware.
+Its 452,511,417 nonzero source segment occurrences reduced to 198,469,933 distinct unordered endpoint pairs on the integer grid.
+The 254,041,484 repeated occurrences were 56.1 percent of stored segments.
+This count only joins segments with identical endpoints, so it does not count partial collinear overlaps.
+
+On the Monaco, Delaware and Illinois extracts, the atom reader matched the repaired-ring oracle on one million points each, split between global, per-area, and near-border samples.
+At the 64-edge refinement threshold, the largest border cell held 60 edges for Monaco and 64 for Delaware and Illinois.
+Monaco used 21,981 data bytes with plain zstd against 48,066 bytes with the lane filter.
+Delaware used 252,843 data bytes with plain zstd against 661,635 bytes with the lane filter.
+Repeated area rows accounted for 8,452 and 5,013 uncompressed bytes respectively.
+Illinois used 4,887,277 data bytes with plain zstd against 12,873,751 bytes with the lane filter, with 52,857 uncompressed bytes of repeated area rows.
+
 ### Admin levels get layers from tags and gap filling, per country
 
 Where. `assign_layers_by_containment`, `tagged_level_layers` and `conventional_admin_layer` in `src/builder/osm/boundary.rs`.

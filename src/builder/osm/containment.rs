@@ -278,7 +278,7 @@ impl<'a> Block<'a> {
         })
     }
 
-    fn edges_between(&self, lo: f64, hi: f64) -> impl Iterator<Item = usize> + '_ {
+    fn edges_between(&self, lo: f64, hi: f64) -> impl Iterator<Item = usize> + use<'a> {
         let bands = if hi < self.lat_lo || lo > self.lat_hi {
             0..0
         } else {
@@ -287,7 +287,8 @@ impl<'a> Block<'a> {
         };
         let entries = self.u32_at(self.starts_at + 4 * bands.start)
             ..self.u32_at(self.starts_at + 4 * bands.end);
-        entries.map(|entry| self.u32_at(self.entries_at + 4 * entry))
+        let block = *self;
+        entries.map(move |entry| block.u32_at(block.entries_at + 4 * entry))
     }
 }
 
@@ -311,6 +312,41 @@ pub(crate) fn ring_extents(block: &[u8]) -> Vec<Option<[f64; 4]>> {
         .collect()
 }
 
+pub(super) fn fixed_edges_between(
+    bytes: &[u8],
+    south: f64,
+    north: f64,
+) -> impl Iterator<Item = (usize, [[i32; 2]; 2])> + '_ {
+    let block = Block::of(bytes);
+    block.edges_between(south, north).map(move |edge| {
+        (
+            edge,
+            [block.fixed_vertex(edge), block.fixed_vertex(edge + 1)],
+        )
+    })
+}
+
+pub(super) fn sampled_edge(bytes: &[u8], draw: u64) -> [[i32; 2]; 2] {
+    let block = Block::of(bytes);
+    let count = block.u32_at(0);
+    let mut vertex = (draw % count as u64) as usize;
+    let mut lo = 0;
+    let mut hi = block.rings;
+    while lo < hi {
+        let mid = usize::midpoint(lo, hi);
+        let end = block.u32_at(HEADER_BYTES + 4 * mid);
+        if end <= vertex {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if block.u32_at(HEADER_BYTES + 4 * lo) == vertex + 1 {
+        vertex -= 1;
+    }
+    [block.fixed_vertex(vertex), block.fixed_vertex(vertex + 1)]
+}
+
 pub(crate) fn interior_point(block: &[u8]) -> Option<[f64; 2]> {
     let block = Block::of(block);
     let lat = block
@@ -320,6 +356,29 @@ pub(crate) fn interior_point(block: &[u8]) -> Option<[f64; 2]> {
             let ([_, from], [_, to]) = (block.vertex(edge), block.vertex(edge + 1));
             (from != to).then_some((from + to) / 2.0)
         })?;
+    widest_interior_interval(&block, lat).map(|[west, east]| [(west + east) / 2.0, lat])
+}
+
+pub(super) fn repaired_interior_point(bytes: &[u8]) -> Option<[f64; 2]> {
+    let block = Block::of(bytes);
+    block
+        .rings()
+        .flat_map(|ring| ring.skip(1).map(|index| index - 1))
+        .find_map(|edge| {
+            let ([_, from], [_, to]) = (block.vertex(edge), block.vertex(edge + 1));
+            if from == to {
+                return None;
+            }
+            [0.5_f64, 0.25, 0.75].into_iter().find_map(|fraction| {
+                let lat = fraction.mul_add(to - from, from);
+                let [west, east] = widest_interior_interval(&block, lat)?;
+                let middle = f64::midpoint(west, east);
+                (west < middle && middle < east).then_some([middle, lat])
+            })
+        })
+}
+
+fn widest_interior_interval(block: &Block<'_>, lat: f64) -> Option<[f64; 2]> {
     let mut crossings = block
         .edges_between(lat, lat)
         .filter_map(|edge| {
@@ -333,7 +392,7 @@ pub(crate) fn interior_point(block: &[u8]) -> Option<[f64; 2]> {
         .0
         .iter()
         .max_by(|left, right| (left[1] - left[0]).total_cmp(&(right[1] - right[0])))
-        .map(|[west, east]| [(west + east) / 2.0, lat])
+        .copied()
 }
 
 pub(crate) fn outline_within(area: &[u8], shape: &[u8], tolerance: f64) -> bool {

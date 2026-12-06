@@ -1,42 +1,58 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
     sync::{Arc, atomic::AtomicBool},
 };
 
-use geo::Rect;
 use ring::digest::{Context as Sha256, SHA256};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     builder::progress::{BuildStage, Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
-    extsort::Scratch,
+    extsort::{Scratch, Spill, Spool},
     memory::Budget,
     pinned,
-    util::hilbert::hilbert_key,
+    search::structured::cell_box,
+    util::codec::{get_bytes, get_u64, put_bytes, put_u64},
 };
+
+mod block;
+mod faces;
+mod geometry;
+mod overlay;
+#[cfg(test)]
+mod tests;
+
+pub(super) use block::AtomBlock;
 
 use super::{
     address::collect_clean_tags,
     boundary::{
-        BoundaryBuilder, BoundaryCandidate, BoundaryRelationStub, BoundaryWay, Vertex,
-        boundary_tags, has_area_tags, required_boundary_way_ids,
+        AssetIssues, BoundaryBuilder, BoundaryCandidate, BoundaryRelationStub, BoundaryWay, Vertex,
+        assign_layers_by_containment, boundary_tags, has_area_tags, required_boundary_way_ids,
     },
-    containment::{Shapes, fixed},
+    checkpoint::{get_f64, put_f64},
+    containment::Shapes,
     locations::{self, NodeSet, Slots},
     pbf::for_each_block,
     scan::{is_area_relation, relation_members},
 };
 
 const FORMAT_VERSION: u32 = 1;
-const COMPRESSION_LEVEL: i32 = 9;
+const COMPRESSION_LEVEL: i32 = 19;
 const COMPRESSION_LANES: usize = 8;
 const PART_BYTES: u64 = 1 << 30;
-const TARGET_BLOCK_BYTES: usize = 1 << 20;
 const BATCH_VERTICES: usize = 2 << 20;
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Compression {
+    Plain,
+    LaneDelta,
+}
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct Bounds {
@@ -47,15 +63,6 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn of(rect: Rect<f64>) -> Self {
-        Self {
-            west: rect.min().x,
-            south: rect.min().y,
-            east: rect.max().x,
-            north: rect.max().y,
-        }
-    }
-
     fn union(self, other: Self) -> Self {
         Self {
             west: self.west.min(other.west),
@@ -65,11 +72,14 @@ impl Bounds {
         }
     }
 
-    fn hilbert(self) -> u64 {
-        hilbert_key(
-            fixed(f64::midpoint(self.west, self.east)),
-            fixed(f64::midpoint(self.south, self.north)),
-        )
+    fn cell(key: u32) -> Self {
+        let [west, south, east, north] = cell_box(key).map(locations::degrees);
+        Self {
+            west,
+            south,
+            east,
+            north,
+        }
     }
 }
 
@@ -86,6 +96,7 @@ struct Block {
 #[derive(Deserialize, Serialize)]
 struct Index {
     version: u32,
+    compression: Compression,
     entries: usize,
     parts: Vec<u64>,
     subdivisions: BTreeMap<String, usize>,
@@ -94,15 +105,15 @@ struct Index {
 
 #[derive(Clone, Copy)]
 struct Layout {
-    block_bytes: usize,
     part_bytes: u64,
+    verify_points: u64,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            block_bytes: TARGET_BLOCK_BYTES,
             part_bytes: PART_BYTES,
+            verify_points: 0,
         }
     }
 }
@@ -118,6 +129,15 @@ struct Way {
 }
 
 pub fn build(input: &Path, output: &Path, date: Option<&str>) -> Result<()> {
+    build_verified(input, output, date, 0)
+}
+
+pub fn build_verified(
+    input: &Path,
+    output: &Path,
+    date: Option<&str>,
+    verify_points: u64,
+) -> Result<()> {
     let date = if let Some(date) = date {
         date.parse::<jiff::civil::Date>()
             .map_err(|_| Error::BadInput("use YYYY-MM-DD for --date".into()))?
@@ -133,7 +153,15 @@ pub fn build(input: &Path, output: &Path, date: Option<&str>) -> Result<()> {
             .to_zoned(jiff::tz::TimeZone::UTC)
             .date()
     };
-    build_asset(input, output, &date.to_string(), Layout::default())
+    build_asset(
+        input,
+        output,
+        &date.to_string(),
+        Layout {
+            verify_points,
+            ..Layout::default()
+        },
+    )
 }
 
 fn build_asset(input: &Path, output: &Path, date: &str, layout: Layout) -> Result<()> {
@@ -143,15 +171,103 @@ fn build_asset(input: &Path, output: &Path, date: &str, layout: Layout) -> Resul
         Arc::new(TerminalObserver::new()),
         Arc::new(AtomicBool::new(false)),
     );
-    let (candidates, shapes) = gather(input, &scratch, &progress)?;
-    write_asset(output, date, candidates, &shapes, layout)
+    let (mut candidates, shapes, issues) = gather(input, &scratch, &progress)?;
+    let original = candidates
+        .iter()
+        .map(BoundaryCandidate::atom_source_name)
+        .collect::<BTreeSet<_>>();
+    let unmatched_levels = assign_layers_by_containment(&mut candidates, &shapes);
+    candidates.sort_unstable_by_key(BoundaryCandidate::atom_source);
+    let kept = candidates
+        .iter()
+        .map(BoundaryCandidate::atom_source_name)
+        .collect::<BTreeSet<_>>();
+    let mut omitted = issues.rejected;
+    omitted.extend(
+        original
+            .difference(&kept)
+            .map(|id| (id.clone(), "excluded by the admin level table".to_string())),
+    );
+    write_asset(
+        output,
+        date,
+        &candidates,
+        &shapes,
+        &scratch,
+        layout,
+        Report {
+            omitted,
+            repairs: issues.repairs,
+            unmatched_levels,
+            ..Report::default()
+        },
+    )
+}
+
+#[derive(Default, Serialize)]
+struct Report {
+    omitted: BTreeMap<String, String>,
+    repairs: BTreeMap<String, Vec<String>>,
+    unmatched_levels: Vec<String>,
+    distinct_block_chains: u64,
+    atoms: u64,
+    distinct_chains: u64,
+    clipped_edges: u64,
+    border_cells: u64,
+    max_leaf_edges: usize,
+    repeated_area_row_bytes: u64,
+    included_areas: usize,
+    plain_zstd_19_bytes: u64,
+    lane_delta_zstd_9_bytes: u64,
+    verification: overlay::VerificationReport,
+}
+
+pub(super) fn read_atom_block(
+    compressed: &[u8],
+    decoded_bytes: u64,
+    compression: Compression,
+) -> Result<AtomBlock> {
+    let read_error = |_| Error::Decode("invalid compressed atom block");
+    let decoder = zstd::stream::read::Decoder::new(compressed).map_err(read_error)?;
+    let limit = decoded_bytes
+        .checked_add(1)
+        .ok_or(Error::Decode("atom block size overflows"))?;
+    let mut data = Vec::new();
+    decoder
+        .take(limit)
+        .read_to_end(&mut data)
+        .map_err(read_error)?;
+    if data.len() as u64 != decoded_bytes {
+        return Err(Error::Decode(
+            "an atom block does not match its decoded size",
+        ));
+    }
+    match compression {
+        Compression::Plain => AtomBlock::decode(&data),
+        Compression::LaneDelta => {
+            let mut interleaved = vec![0; data.len()];
+            let mut filtered = data.into_iter();
+            for lane in 0..COMPRESSION_LANES {
+                let mut previous = 0u8;
+                for byte in interleaved.iter_mut().skip(lane).step_by(COMPRESSION_LANES) {
+                    previous = previous.wrapping_add(
+                        filtered
+                            .next()
+                            .ok_or(Error::Decode("truncated atom delta lanes"))?,
+                    );
+                    *byte = previous;
+                }
+            }
+            AtomBlock::decode(&interleaved)
+        }
+    }
 }
 
 fn gather(
     input: &Path,
     scratch: &Arc<Scratch>,
     progress: &Progress,
-) -> Result<(Vec<BoundaryCandidate>, Shapes)> {
+) -> Result<(Vec<BoundaryCandidate>, Shapes, AssetIssues)> {
     let mut node_blobs = Vec::new();
     let mut way_blobs = Vec::new();
     let mut relations = Vec::new();
@@ -268,12 +384,18 @@ fn gather(
     };
     progress.start(BuildStage::Boundaries, None)?;
     let mut builder = BoundaryBuilder::new(scratch)?;
+    let mut issues = AssetIssues::default();
     let mut batch = Vec::new();
     let mut vertices = 0;
     for way in &ways {
-        if let Some(tags) = &way.tags
-            && let Some(line) = line(way)
-        {
+        if let Some(tags) = &way.tags {
+            let Some(line) = line(way) else {
+                issues.rejected.insert(
+                    format!("way:{}", way.id),
+                    "missing boundary vertices".to_string(),
+                );
+                continue;
+            };
             vertices += line.len();
             batch.push(BoundaryWay {
                 object_id: way.id,
@@ -281,13 +403,13 @@ fn gather(
                 vertices: line,
             });
             if vertices >= BATCH_VERTICES {
-                builder.add_ways(&batch)?;
+                builder.add_asset_ways(&batch, &mut issues)?;
                 batch.clear();
                 vertices = 0;
             }
         }
     }
-    builder.add_ways(&batch)?;
+    builder.add_asset_ways(&batch, &mut issues)?;
     let mut start = 0;
     let mut vertices = 0;
     for (at, relation) in relations.iter().enumerate() {
@@ -298,27 +420,40 @@ fn gather(
             .map(|way| way.refs.len())
             .sum::<usize>();
         if vertices >= BATCH_VERTICES {
-            builder.add_relations(&relations[start..=at], |id| Ok(find(id).and_then(line)))?;
+            builder.add_asset_relations(
+                &relations[start..=at],
+                |id| Ok(find(id).and_then(line)),
+                &mut issues,
+            )?;
             start = at + 1;
             vertices = 0;
         }
     }
-    builder.add_relations(&relations[start..], |id| Ok(find(id).and_then(line)))?;
+    builder.add_asset_relations(
+        &relations[start..],
+        |id| Ok(find(id).and_then(line)),
+        &mut issues,
+    )?;
     progress.finish(BuildStage::Boundaries);
-    builder.into_parts()
+    let (candidates, shapes) = builder.into_parts()?;
+    Ok((candidates, shapes, issues))
 }
 
 fn write_asset(
     output: &Path,
     date: &str,
-    mut candidates: Vec<BoundaryCandidate>,
+    candidates: &[BoundaryCandidate],
     shapes: &Shapes,
+    scratch: &Arc<Scratch>,
     layout: Layout,
+    mut report: Report,
 ) -> Result<()> {
     let stem = format!("admin-areas-{date}");
     let index_name = format!("{stem}.index");
     let index_path = output.join(&index_name);
     let sums_path = output.join("SHA256SUMS");
+    let report_name = format!("{stem}.report.json");
+    let report_path = output.join(&report_name);
     let create = |path: &Path| {
         if path.try_exists().at("failed to check", path)? {
             return Err(Error::BadInput(format!(
@@ -330,6 +465,7 @@ fn write_asset(
     };
     let mut index_file = create(&index_path)?;
     let mut sums_file = create(&sums_path)?;
+    let mut report_file = create(&report_path)?;
     let mut subdivisions = BTreeMap::<String, BTreeSet<&str>>::new();
     for code in candidates
         .iter()
@@ -344,6 +480,7 @@ fn write_asset(
     }
     let mut index = Index {
         version: FORMAT_VERSION,
+        compression: Compression::Plain,
         entries: candidates.len(),
         parts: Vec::new(),
         subdivisions: subdivisions
@@ -355,25 +492,110 @@ fn write_asset(
     let mut parts = Vec::new();
     let mut part: Option<Part> = None;
     let data_path = output.join(part_name(&stem, 0));
-    candidates.sort_by_cached_key(|candidate| Bounds::of(candidate.bounds()).hilbert());
     let mut raw = Vec::new();
-    let mut entry = Vec::new();
-    let mut bounds: Option<Bounds> = None;
     let mut filtered = Vec::new();
+    let mut staged = Spool::create(scratch, "atom-compression")?;
+    let mut used_areas = BTreeSet::new();
     let mut compressor = zstd::bulk::Compressor::new(COMPRESSION_LEVEL)
         .at("failed to create compressor for", &data_path)?;
-    let mut write_block = |raw: &[u8], bounds| -> Result<()> {
-        filtered.clear();
-        for lane in 0..COMPRESSION_LANES {
-            let mut previous = 0u8;
-            for &byte in raw.iter().skip(lane).step_by(COMPRESSION_LANES) {
-                filtered.push(byte.wrapping_sub(previous));
-                previous = byte;
+    let mut delta_compressor =
+        zstd::bulk::Compressor::new(9).at("failed to create compressor for", &data_path)?;
+    let totals = overlay::blocks(
+        candidates,
+        shapes,
+        scratch,
+        layout.verify_points,
+        |block, counts| {
+            raw.clear();
+            report.repeated_area_row_bytes += block.encode(&mut raw)?;
+            used_areas.extend(block.areas().iter().map(BoundaryCandidate::atom_source));
+            report.distinct_block_chains += block.chains.len() as u64;
+            report.clipped_edges += counts.edges;
+            report.border_cells += counts.border_cells;
+            report.max_leaf_edges = report.max_leaf_edges.max(counts.max_leaf_edges);
+            filtered.clear();
+            for lane in 0..COMPRESSION_LANES {
+                let mut previous = 0u8;
+                for &byte in raw.iter().skip(lane).step_by(COMPRESSION_LANES) {
+                    filtered.push(byte.wrapping_sub(previous));
+                    previous = byte;
+                }
             }
+            let lanes = delta_compressor
+                .compress(&filtered)
+                .at("failed to compress", &data_path)?;
+            report.lane_delta_zstd_9_bytes += lanes.len() as u64;
+            let plain = compressor
+                .compress(&raw)
+                .at("failed to compress", &data_path)?;
+            report.plain_zstd_19_bytes += plain.len() as u64;
+            let first = block
+                .cells
+                .first()
+                .ok_or(Error::Decode("an atom block has no cells"))?
+                .first;
+            let bounds = block
+                .cells
+                .iter()
+                .fold(Bounds::cell(first), |bounds, span| {
+                    bounds
+                        .union(Bounds::cell(span.first))
+                        .union(Bounds::cell(span.last))
+                });
+            let [west, south, east, north] = cell_box(first);
+            let lon = i32::midpoint(west, east);
+            let lat = i32::midpoint(south, north);
+            let decoded = read_atom_block(&plain, raw.len() as u64, Compression::Plain)?;
+            let source_ids = |block: &AtomBlock| {
+                block.containing_areas(lon, lat).map(|areas| {
+                    areas
+                        .into_iter()
+                        .map(BoundaryCandidate::atom_source)
+                        .collect::<Vec<_>>()
+                })
+            };
+            if source_ids(&decoded) != source_ids(&block) {
+                return Err(Error::Decode("atom block lookup changed during encoding"));
+            }
+            staged.write(&EncodedBlock {
+                bounds,
+                decoded_bytes: raw.len() as u64,
+                plain,
+                lanes,
+            })
+        },
+    )?;
+    report.atoms = totals.atoms;
+    report.distinct_chains = totals.chains;
+    report.verification = totals.verification;
+    report.included_areas = used_areas.len();
+    for candidate in candidates {
+        if used_areas.contains(&candidate.atom_source()) {
+            raw.clear();
+            candidate.encode_atom_row(&mut raw);
+            report.repeated_area_row_bytes -= raw.len() as u64;
+        } else {
+            report.omitted.insert(
+                candidate.atom_source_name(),
+                "the repaired outline covers no atom".to_string(),
+            );
         }
-        let compressed = compressor
-            .compress(&filtered)
-            .at("failed to compress", &data_path)?;
+    }
+    index.entries = report.included_areas;
+    if u128::from(report.plain_zstd_19_bytes) * 4 > u128::from(report.lane_delta_zstd_9_bytes) * 5 {
+        index.compression = Compression::LaneDelta;
+    }
+    for staged in staged.into_reader()? {
+        let EncodedBlock {
+            bounds,
+            decoded_bytes,
+            plain,
+            lanes,
+        } = staged?;
+        let compressed = match index.compression {
+            Compression::Plain => plain,
+            Compression::LaneDelta => lanes,
+        };
         let bytes = compressed.len() as u64;
         if bytes >= layout.part_bytes {
             return Err(Error::BadInput(format!(
@@ -410,28 +632,10 @@ fn write_asset(
             part: parts.len(),
             offset: part.bytes,
             bytes,
-            decoded_bytes: raw.len() as u64,
+            decoded_bytes,
             sha256: pinned::hex(block_sha),
         });
         part.bytes += bytes;
-        Ok(())
-    };
-    for candidate in candidates {
-        let area = Bounds::of(candidate.bounds());
-        entry.clear();
-        candidate.encode_with_shape(shapes, &mut entry)?;
-        if let Some(block) = bounds
-            && raw.len() + entry.len() > layout.block_bytes
-        {
-            write_block(&raw, block)?;
-            raw.clear();
-            bounds = None;
-        }
-        raw.extend_from_slice(&entry);
-        bounds = Some(bounds.map_or(area, |block| block.union(area)));
-    }
-    if let Some(bounds) = bounds {
-        write_block(&raw, bounds)?;
     }
     if let Some(part) = part {
         parts.push(part.finish(&mut index.parts, &mut sums_file, &sums_path)?);
@@ -444,7 +648,19 @@ fn write_asset(
     index_sha.update(&bytes);
     writeln!(sums_file, "{}  {index_name}", pinned::hex(index_sha))
         .at("failed to write", &sums_path)?;
-    parts.extend([(sums_file, sums_path), (index_file, index_path)]);
+    let report_bytes = serde_json::to_vec_pretty(&report)?;
+    report_file
+        .write_all(&report_bytes)
+        .at("failed to write", &report_path)?;
+    let mut report_sha = Sha256::new(&SHA256);
+    report_sha.update(&report_bytes);
+    writeln!(sums_file, "{}  {report_name}", pinned::hex(report_sha))
+        .at("failed to write", &sums_path)?;
+    parts.extend([
+        (report_file, report_path.clone()),
+        (sums_file, sums_path),
+        (index_file, index_path),
+    ]);
     for (file, path) in parts {
         file.persist_noclobber(&path)
             .map_err(|error| Error::io_path("failed to publish", &path, error.error))?;
@@ -456,7 +672,66 @@ fn write_asset(
         index.blocks.len(),
         bytes.len()
     );
+    let checked = report.verification.global.checked
+        + report.verification.by_area.checked
+        + report.verification.near_boundary.checked;
+    let mismatched = report.verification.global.mismatched
+        + report.verification.by_area.mismatched
+        + report.verification.near_boundary.mismatched;
+    if report.max_leaf_edges > overlay::MAX_BORDER_CELL_EDGES {
+        return Err(Error::BadGeometry(format!(
+            "atom cell holds {} edges at the grid limit, above {}. See {}",
+            report.max_leaf_edges,
+            overlay::MAX_BORDER_CELL_EDGES,
+            report_path.display()
+        )));
+    }
+    if mismatched != 0 || checked != layout.verify_points {
+        return Err(Error::BadGeometry(format!(
+            "atom validation checked {checked} of {} points with {mismatched} mismatches. See {}",
+            layout.verify_points,
+            report_path.display()
+        )));
+    }
     Ok(())
+}
+
+struct EncodedBlock {
+    bounds: Bounds,
+    decoded_bytes: u64,
+    plain: Vec<u8>,
+    lanes: Vec<u8>,
+}
+
+impl Spill for EncodedBlock {
+    fn encode(&self, out: &mut Vec<u8>) {
+        for bound in [
+            self.bounds.west,
+            self.bounds.south,
+            self.bounds.east,
+            self.bounds.north,
+        ] {
+            put_f64(out, bound);
+        }
+        put_u64(out, self.decoded_bytes);
+        put_bytes(out, &self.plain);
+        put_bytes(out, &self.lanes);
+    }
+
+    fn decode(input: &mut &[u8]) -> Result<Self> {
+        let bounds = Bounds {
+            west: get_f64(input)?,
+            south: get_f64(input)?,
+            east: get_f64(input)?,
+            north: get_f64(input)?,
+        };
+        Ok(Self {
+            bounds,
+            decoded_bytes: get_u64(input)?,
+            plain: get_bytes(input)?.to_vec(),
+            lanes: get_bytes(input)?.to_vec(),
+        })
+    }
 }
 
 struct Part {
@@ -518,6 +793,6 @@ fn areas_build_lists_checksums_for_the_release_files() {
     };
     assert_eq!(
         fs::read_to_string(output.join("SHA256SUMS")).expect("release checksums"),
-        line("data.000") + &line("index"),
+        line("data.000") + &line("index") + &line("report.json"),
     );
 }

@@ -5,8 +5,8 @@ use std::{
 };
 
 use geo::{
-    Area, BoundingRect, Centroid, Contains, Coord, InteriorPoint, Intersects, LineString,
-    MultiPolygon, Polygon, Rect,
+    Area, BoundingRect, Centroid, Contains, Coord, Covers, InteriorPoint, Intersects, LineString,
+    MultiPolygon, Polygon, Rect, Validation,
 };
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
@@ -278,6 +278,12 @@ pub(crate) struct BoundaryBuilder {
     vertices: u64,
 }
 
+#[derive(Default)]
+pub(super) struct AssetIssues {
+    pub(super) repairs: BTreeMap<String, Vec<String>>,
+    pub(super) rejected: BTreeMap<String, String>,
+}
+
 impl BoundaryBuilder {
     pub(crate) fn new(scratch: &Arc<Scratch>) -> Result<Self> {
         Ok(Self {
@@ -331,6 +337,116 @@ impl BoundaryBuilder {
         self.write(drafts.into_iter().flatten().collect())
     }
 
+    pub(super) fn add_asset_ways(
+        &mut self,
+        ways: &[BoundaryWay],
+        issues: &mut AssetIssues,
+    ) -> Result<()> {
+        let drafts = ways.par_iter().map(|way| {
+            let parts = area_parts(&way.tags);
+            let closed = ends(&way.vertices).is_some_and(|(first, last)| first == last);
+            (
+                ObjectType::Way,
+                way.object_id,
+                None,
+                &way.tags,
+                parts,
+                Some((vec![way.vertices.clone()], Vec::new(), closed)),
+            )
+        });
+        self.asset_drafts(drafts, issues)
+    }
+
+    pub(super) fn add_asset_relations(
+        &mut self,
+        relations: &[BoundaryRelationStub],
+        member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
+        issues: &mut AssetIssues,
+    ) -> Result<()> {
+        let rows = relations
+            .par_iter()
+            .map(|stub| {
+                let rings = member_lines(stub, &member_line)?.map(|lines| {
+                    let (outer, outer_closed) = stitch_rings_with(lines.outer, true);
+                    let (inner, inner_closed) = stitch_rings_with(lines.inner, true);
+                    (outer, inner, outer_closed && inner_closed)
+                });
+                Ok((
+                    ObjectType::Relation,
+                    stub.object_id,
+                    stub.label,
+                    &stub.tags,
+                    area_parts(&stub.tags),
+                    rings,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.asset_drafts(rows.into_par_iter(), issues)
+    }
+
+    fn asset_drafts<'a>(
+        &mut self,
+        rows: impl ParallelIterator<Item = AssetRow<'a>>,
+        issues: &mut AssetIssues,
+    ) -> Result<()> {
+        let results = rows
+            .map(|(kind, id, label, tags, parts, rings)| {
+                let Some(parts) = parts else {
+                    return (kind, id, Vec::new(), Err("area tags are missing"));
+                };
+                let Some((outer, inner, closed)) = rings else {
+                    return (
+                        kind,
+                        id,
+                        Vec::new(),
+                        Err("missing boundary members or vertices"),
+                    );
+                };
+                let mut repairs = Vec::new();
+                if !closed {
+                    repairs.push(
+                        "closed unclosed ring fragments with three or more vertices".to_string(),
+                    );
+                }
+                let draft = asset_geometry(outer, inner, &mut repairs)
+                    .and_then(|geometry| built(parts, tags, &geometry, true))
+                    .and_then(|(mut boundary, block)| {
+                        let point = super::containment::repaired_interior_point(&block)?;
+                        boundary.representative_point = point;
+                        boundary.interior_point = Some(point);
+                        Some(Draft {
+                            candidate: BoundaryCandidate {
+                                source_object_type: kind,
+                                source_object_id: id,
+                                label,
+                                boundary,
+                            },
+                            block,
+                        })
+                    })
+                    .ok_or("no interior remained after repairing the rings");
+                (kind, id, repairs, draft)
+            })
+            .collect::<Vec<_>>();
+        let mut drafts = Vec::new();
+        for (kind, id, repairs, draft) in results {
+            if !repairs.is_empty() {
+                issues
+                    .repairs
+                    .insert(admin_levels::object_key((kind, id)), repairs);
+            }
+            match draft {
+                Ok(draft) => drafts.push(draft),
+                Err(cause) => {
+                    issues
+                        .rejected
+                        .insert(admin_levels::object_key((kind, id)), cause.to_string());
+                }
+            }
+        }
+        self.write(drafts)
+    }
+
     fn write(&mut self, drafts: Vec<Draft>) -> Result<()> {
         for Draft {
             mut candidate,
@@ -363,6 +479,15 @@ impl BoundaryBuilder {
     }
 }
 
+type AssetRow<'a> = (
+    ObjectType,
+    i64,
+    Option<i64>,
+    &'a BTreeMap<String, String>,
+    Option<AreaParts>,
+    Option<(Vec<Vec<Vertex>>, Vec<Vec<Vertex>>, bool)>,
+);
+
 impl BoundarySet {
     pub(super) fn from_candidates(mut candidates: Vec<BoundaryCandidate>, shapes: Shapes) -> Self {
         let shapes = Arc::new(shapes);
@@ -382,21 +507,54 @@ fn shape_vertices(block: &[u8]) -> u32 {
 }
 
 impl BoundaryCandidate {
+    #[cfg(test)]
+    pub(super) fn atom_representative(&self) -> [f64; 2] {
+        self.boundary.representative_point
+    }
+
+    #[cfg(test)]
+    pub(super) fn atom_layer(&self) -> PlaceLayer {
+        self.boundary.layer
+    }
+
+    pub(super) fn atom_source(&self) -> (u8, i64) {
+        (
+            object_type_code(self.source_object_type),
+            self.source_object_id,
+        )
+    }
+
+    pub(super) fn atom_source_name(&self) -> String {
+        admin_levels::object_key((self.source_object_type, self.source_object_id))
+    }
+
+    pub(super) fn atom_shape<'a>(&self, shapes: &'a Shapes) -> Result<&'a [u8]> {
+        shapes
+            .block(self.boundary.shape)
+            .ok_or(Error::Decode("an admin area's shape is missing"))
+    }
+
+    pub(super) fn encode_atom_row(&self, output: &mut Vec<u8>) {
+        let mut row = self.clone();
+        row.boundary.shape = ShapeRef::default();
+        SetItem::Candidate(Box::new(row)).encode(output);
+    }
+
+    pub(super) fn decode_atom_row(input: &mut &[u8]) -> Result<Self> {
+        match SetItem::decode(input)? {
+            SetItem::Candidate(candidate) if candidate.boundary.shape == ShapeRef::default() => {
+                Ok(*candidate)
+            }
+            _ => Err(Error::Decode("invalid atom area row")),
+        }
+    }
+
     pub(super) fn subdivision_code(&self) -> Option<&str> {
         self.boundary.subdivision_code.as_deref()
     }
 
     pub(super) fn bounds(&self) -> Rect<f64> {
         self.boundary.bounds
-    }
-
-    pub(super) fn encode_with_shape(self, shapes: &Shapes, output: &mut Vec<u8>) -> Result<()> {
-        let shape = shapes
-            .block(self.boundary.shape)
-            .ok_or(Error::Decode("an admin area's shape is missing"))?;
-        SetItem::Candidate(Box::new(self)).encode(output);
-        output.extend_from_slice(shape);
-        Ok(())
     }
 
     fn heap_bytes(&self) -> usize {
@@ -1842,7 +2000,14 @@ fn ring_line_string(ring: &[Vertex]) -> LineString<f64> {
     )
 }
 
-fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
+fn stitch_rings(segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
+    stitch_rings_with(segments, false)
+}
+
+fn stitch_rings_with(
+    mut segments: Vec<Vec<Vertex>>,
+    close_fragments: bool,
+) -> (Vec<Vec<Vertex>>, bool) {
     segments.retain(|segment| segment.len() >= 2);
     let mut rings = Vec::new();
     let mut closed = true;
@@ -1856,6 +2021,10 @@ fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
 
             let Some(index) = segments.iter().position(|segment| can_join(&ring, segment)) else {
                 closed = false;
+                if close_fragments && ring.len() >= 3 {
+                    ring.push(ring[0]);
+                    rings.push(ring);
+                }
                 break;
             };
             let segment = segments.swap_remove(index);
@@ -1864,6 +2033,75 @@ fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
     }
 
     (rings, closed)
+}
+
+fn asset_geometry(
+    outer: Vec<Vec<Vertex>>,
+    inner: Vec<Vec<Vertex>>,
+    repairs: &mut Vec<String>,
+) -> Option<MultiPolygon<f64>> {
+    let mut shells = outer
+        .into_iter()
+        .filter_map(|ring| repaired_ring(ring, true, repairs))
+        .map(|ring| (Polygon::new(ring, Vec::new()), Vec::new()))
+        .collect::<Vec<_>>();
+    for ring in inner
+        .into_iter()
+        .filter_map(|ring| repaired_ring(ring, false, repairs))
+        .collect::<Vec<_>>()
+    {
+        let hole = Polygon::new(ring.clone(), Vec::new());
+        let shell = shells
+            .iter_mut()
+            .filter(|(shell, _)| shell.covers(&hole))
+            .min_by(|(a, _), (b, _)| a.unsigned_area().total_cmp(&b.unsigned_area()));
+        if let Some((_, holes)) = shell {
+            holes.push(ring);
+        } else {
+            repairs.push("dropped an inner ring outside its shell".to_string());
+        }
+    }
+    let polygons = shells
+        .into_iter()
+        .map(|(shell, holes)| Polygon::new(shell.exterior().clone(), holes))
+        .collect::<Vec<_>>();
+    (!polygons.is_empty()).then_some(MultiPolygon(polygons))
+}
+
+fn repaired_ring(
+    mut vertices: Vec<Vertex>,
+    exterior: bool,
+    repairs: &mut Vec<String>,
+) -> Option<LineString<f64>> {
+    let original = vertices.len();
+    vertices.dedup_by_key(|vertex| {
+        [
+            super::containment::fixed(vertex.lon),
+            super::containment::fixed(vertex.lat),
+        ]
+    });
+    if vertices.len() != original {
+        repairs.push("removed consecutive duplicate vertices".to_string());
+    }
+    if vertices.len() < 3 {
+        return None;
+    }
+    let mut ring = ring_line_string(&vertices);
+    ring.close();
+    let polygon = Polygon::new(ring.clone(), Vec::new());
+    if polygon
+        .validation_errors()
+        .iter()
+        .any(|error| matches!(error, geo::validation::InvalidPolygon::SelfIntersection(_)))
+    {
+        repairs.push("split a self-intersecting ring by even-odd coverage".to_string());
+    }
+    let signed = polygon.signed_area();
+    if signed != 0.0 && (signed > 0.0) != exterior {
+        ring.0.reverse();
+        repairs.push("reoriented a ring".to_string());
+    }
+    Some(ring)
 }
 
 fn ends(line: &[Vertex]) -> Option<(i64, i64)> {
@@ -2061,7 +2299,7 @@ const ADMIN_LAYER_ORDER: [PlaceLayer; 9] = PlaceLayer::ADMIN;
 const MIN_PLACE_TAGGED_BOUNDARIES: usize = 10;
 const PLACE_TAG_AGREEMENT: f64 = 0.8;
 
-fn assign_layers_by_containment(
+pub(super) fn assign_layers_by_containment(
     candidates: &mut Vec<BoundaryCandidate>,
     shapes: &Shapes,
 ) -> Vec<String> {

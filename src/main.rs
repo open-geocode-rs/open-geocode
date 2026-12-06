@@ -155,6 +155,10 @@ enum AreasCommand {
         /// Snapshot date as YYYY-MM-DD. Defaults to the PBF replication date.
         #[arg(long)]
         date: Option<String>,
+
+        /// Compare this many points with the repaired source rings.
+        #[arg(long)]
+        verify_points: Option<u64>,
     },
 }
 
@@ -581,8 +585,14 @@ async fn main() -> Result<()> {
             input,
             output,
             date,
+            verify_points,
         }) => {
-            open_geocode::builder::osm::areas::build(&input, &output, date.as_deref())?;
+            open_geocode::builder::osm::areas::build_verified(
+                &input,
+                &output,
+                date.as_deref(),
+                verify_points.unwrap_or_default(),
+            )?;
             Ok(())
         }
         Commands::Pack(PackCommand::Build {
