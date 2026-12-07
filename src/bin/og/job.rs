@@ -271,13 +271,13 @@ fn build_step(stage: BuildStage) -> Step {
                 "Places, streets, addresses and POIs are kept; the rest is skipped.",
             ],
         ),
-        BuildStage::BoundaryMembers => (
+        BuildStage::PoiMembers => (
             "Read",
             "Reading",
-            "boundary ways",
+            "POI member ways",
             [
-                "Collecting the outline pieces of countries, provinces and cities.",
-                "These become the areas every result is placed in.",
+                "Collecting the ways used by multipolygon POIs.",
+                "The assembled outlines give these POIs a location.",
             ],
         ),
         BuildStage::NodeJoin => (
@@ -299,12 +299,12 @@ fn build_step(stage: BuildStage) -> Step {
             ],
         ),
         BuildStage::Boundaries => (
-            "Built",
-            "Building",
-            "admin areas",
+            "Read",
+            "Reading",
+            "admin and place areas",
             [
-                "Joining boundary pieces into the outlines of each area,",
-                "from countries down to neighbourhoods.",
+                "Reading the shared areas that intersect the input.",
+                "These supply country, region and locality context.",
             ],
         ),
         BuildStage::ImportAddresses => (

@@ -17,13 +17,24 @@ const VOTE_BATCH: usize = 1 << 16;
 
 type Peer = GeomWithData<[f64; 2], usize>;
 
+pub(super) struct OutlinedTown {
+    pub point: [f64; 2],
+    pub rank: u8,
+    pub names: Vec<String>,
+}
+
 pub(super) fn measure_reach(
     dots: &mut [TownDot],
     names: &[Vec<String>],
+    outlined: &[OutlinedTown],
     votes: impl Iterator<Item = Result<NamedPoint>>,
 ) -> Result<()> {
     let mut by_name = HashMap::<&str, Vec<usize>>::new();
-    for (dot, keys) in names.iter().enumerate() {
+    for (dot, keys) in names
+        .iter()
+        .chain(outlined.iter().map(|town| &town.names))
+        .enumerate()
+    {
         for key in keys {
             let held = by_name.entry(key.as_str()).or_default();
             if held.last() != Some(&dot) {
@@ -31,10 +42,16 @@ pub(super) fn measure_reach(
             }
         }
     }
+    let settlements = dots
+        .iter()
+        .map(|dot| (dot.point, dot.settlement.rank))
+        .chain(outlined.iter().map(|town| (town.point, town.rank)))
+        .collect::<Vec<_>>();
     let all = RTree::bulk_load(
-        dots.iter()
+        settlements
+            .iter()
             .enumerate()
-            .map(|(index, dot)| Peer::new(dot.point, index))
+            .map(|(index, &(point, _))| Peer::new(point, index))
             .collect(),
     );
     let mut ranks = dots
@@ -47,10 +64,11 @@ pub(super) fn measure_reach(
         .iter()
         .map(|&rank| {
             let tree = RTree::bulk_load(
-                dots.iter()
+                settlements
+                    .iter()
                     .enumerate()
-                    .filter(|(_, dot)| dot.settlement.rank <= rank)
-                    .map(|(index, dot)| Peer::new(dot.point, index))
+                    .filter(|&(_, &(_, held))| held <= rank)
+                    .map(|(index, &(point, _))| Peer::new(point, index))
                     .collect(),
             );
             (rank, tree)
@@ -78,14 +96,17 @@ pub(super) fn measure_reach(
             .map(|&town| {
                 (
                     town,
-                    haversine_m(lon, lat, dots[town].point[0], dots[town].point[1]),
+                    haversine_m(lon, lat, settlements[town].0[0], settlements[town].0[1]),
                 )
             })
             .min_by(|left, right| left.1.total_cmp(&right.1))
         else {
             return;
         };
-        let rank = dots[town].settlement.rank;
+        let Some(dot) = dots.get(town) else {
+            return;
+        };
+        let rank = dot.settlement.rank;
         let Some((_, peers)) = peers.iter().find(|(at, _)| *at == rank) else {
             return;
         };
@@ -192,7 +213,7 @@ mod tests {
     fn a_town_no_address_names_reaches_half_way_to_the_next() {
         let mut dots = vec![dot(1, [0.0, 0.0], 16), dot(2, [0.0, 0.2], 20)];
         let names = keys(&dots);
-        measure_reach(&mut dots, &names, std::iter::empty()).unwrap();
+        measure_reach(&mut dots, &names, &[], std::iter::empty()).unwrap();
         for dot in &dots {
             assert!((dot.reach_m - TENTH).abs() < 50.0, "{}", dot.reach_m);
         }
@@ -203,7 +224,7 @@ mod tests {
         let mut dots = vec![dot(1, [0.0, 0.0], 16), dot(2, [0.0, 0.2], 20)];
         let names = keys(&dots);
         let votes = [vote("Town 1", [0.0, 0.15]), vote("Town 1", [0.0, -0.05])];
-        measure_reach(&mut dots, &names, votes.into_iter()).unwrap();
+        measure_reach(&mut dots, &names, &[], votes.into_iter()).unwrap();
         assert!(
             (dots[0].reach_m - 1.5 * TENTH).abs() < 50.0,
             "{}",
@@ -216,7 +237,7 @@ mod tests {
         let mut dots = vec![dot(1, [0.0, 0.0], 18), dot(2, [0.0, 0.2], 18)];
         let names = keys(&dots);
         let votes = [vote("Town 1", [0.0, 0.15]), vote("town 1", [0.0, 0.08])];
-        measure_reach(&mut dots, &names, votes.into_iter()).unwrap();
+        measure_reach(&mut dots, &names, &[], votes.into_iter()).unwrap();
         assert!(
             (dots[0].reach_m - TENTH).abs() < 50.0,
             "{}",
@@ -230,7 +251,7 @@ mod tests {
         dots[1].name = "Town 1".to_string();
         let names = keys(&dots);
         let votes = [vote("Town 1", [0.0, 0.33])];
-        measure_reach(&mut dots, &names, votes.into_iter()).unwrap();
+        measure_reach(&mut dots, &names, &[], votes.into_iter()).unwrap();
         assert!(
             (dots[0].reach_m - TENTH).abs() < 50.0,
             "{}",

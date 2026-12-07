@@ -19,7 +19,7 @@ use crate::{
     util::text::collapse_whitespace,
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Coverage {
     pub countries: BTreeSet<String>,
     pub subdivisions: BTreeSet<String>,

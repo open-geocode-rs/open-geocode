@@ -8,6 +8,7 @@ mod checkpoint;
 pub(crate) mod containment;
 mod emit;
 mod emitted;
+mod footprint;
 mod geometry;
 mod interpolation;
 mod locations;
@@ -35,7 +36,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     fs::{self, File},
-    io::{BufWriter, Seek, SeekFrom, Write},
+    io::{BufReader, BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -81,6 +82,7 @@ use crate::{
         dictionary_key,
         weights::{WEIGHTS_SECTION, WEIGHTS_VERSION},
     },
+    pinned,
     record::{ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord, StreetRecord},
     resources::Resources,
     text_index::PostcodeAreas,
@@ -88,14 +90,13 @@ use crate::{
 };
 use book::{Book, BookFile};
 use boundary::{
-    BoundaryBuilder, BoundaryIndex, BoundaryRelationStub, BoundarySet, ContextOrigin, SetItem,
-    Settlement, SourceContext, TownDot, Vertex, record_context,
+    BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, SourceContext,
+    TownDot, Vertex, record_context,
 };
 use checkpoint::{
     AddressState, AuditState, ContextState, GeometryItem, Id, InputState, KeptWays, NamedPoint,
     Pass, SEALED_PARTS, ScanCounts, State, Step,
 };
-use containment::Shapes;
 use emitted::{Emitted, Ready};
 pub(crate) use locations::{
     CHUNK_BYTES as NODE_SET_CHUNK_BYTES, CHUNK_IDS as NODE_SET_CHUNK_IDS,
@@ -112,10 +113,6 @@ use spill::{
 use timezone::Timezones;
 
 const WRITE_BATCH_RECORDS: usize = 16_384;
-
-pub(crate) const BOUNDARY_BUILD_BYTES_PER_VERTEX: usize = 160;
-pub(crate) const MIN_BOUNDARY_BATCH_BYTES: usize = 128 << 20;
-const MAX_BOUNDARY_BATCH_BYTES: usize = 1 << 30;
 
 #[derive(Clone)]
 pub struct BuildOsmOptions {
@@ -138,6 +135,7 @@ pub struct BuildOsmOptions {
     pub overture_boundaries: Vec<Option<PathBuf>>,
     pub overture_cache: Option<PathBuf>,
     pub tiger: bool,
+    pub admin_areas: Option<areas::Pin>,
 }
 
 impl Default for BuildOsmOptions {
@@ -162,6 +160,7 @@ impl Default for BuildOsmOptions {
             overture_boundaries: Vec::new(),
             overture_cache: None,
             tiger: false,
+            admin_areas: Some(pinned::admin_areas()),
         }
     }
 }
@@ -343,6 +342,9 @@ struct Run<'a> {
     build: Build,
     sorted: BTreeMap<String, SorterReport>,
     scanned: Option<ScanCounts>,
+    footprints: Vec<footprint::Footprint>,
+    footprint_memory: Reservation,
+    coverage: addresses::Coverage,
     typed_queries: TypedQueriesCorpus,
     checkpoints: CheckpointReport,
 }
@@ -403,7 +405,7 @@ struct LocatedInput {
 
 struct BoundaryFiles {
     saved: SpoolFile<SetItem>,
-    shapes: Arc<Shapes>,
+    atoms: areas::AtomFiles,
     #[expect(
         dead_code,
         reason = "it holds the boundaries' share of the budget until the boundaries drop"
@@ -640,7 +642,7 @@ impl Stage {
                 pass: Pass::Ways,
             },
             Self::Scanned(open) => input(&open.input, Pass::Scan),
-            Self::Membered(open) => input(&open.input, Pass::Members),
+            Self::Membered(open) => input(&open.input, Pass::PoiMembers),
             Self::Located(open) => input(&open.input, Pass::Nodes),
             Self::Bounded(_) => Step::Boundaries,
             Self::WithAddresses(_) => Step::ImportAddresses,
@@ -680,24 +682,40 @@ fn dictionary_keys(place: &PlaceRecord) -> impl Iterator<Item = String> + '_ {
         .filter_map(|name| dictionary_key(name))
 }
 
+struct TownPoint {
+    record_id: RowIndex,
+    place: PlaceRecord,
+    point: [f64; 2],
+    cache_order: areas::CacheOrder,
+    holder: Option<RowIndex>,
+}
+
+impl TownPoint {
+    fn shares_cache_shard(&self, other: &Self) -> bool {
+        self.cache_order.shard == other.cache_order.shard
+    }
+}
+
 fn town_points_by_own_name(
-    points: &[(RowIndex, PlaceRecord, [f64; 2])],
+    points: &mut [TownPoint],
     index: &BoundaryIndex,
     area_names: &HashMap<RowIndex, Vec<String>>,
-) -> Vec<Option<RowIndex>> {
+) {
     points
-        .par_iter()
-        .map(|(_, place, [lon, lat])| {
-            let names = dictionary_keys(place).collect::<HashSet<_>>();
-            index.smallest_area_at(*lon, *lat, |area| {
-                area_names
-                    .get(&area)
-                    .and_then(|names| names.first())
-                    .and_then(|name| dictionary_key(name))
-                    .is_some_and(|name| names.contains(&name))
-            })
-        })
-        .collect()
+        .par_chunk_by_mut(TownPoint::shares_cache_shard)
+        .for_each(|shard| {
+            for town in shard {
+                let [lon, lat] = town.point;
+                let names = dictionary_keys(&town.place).collect::<HashSet<_>>();
+                town.holder = index.smallest_area_at(lon, lat, |area| {
+                    area_names
+                        .get(&area)
+                        .and_then(|names| names.first())
+                        .and_then(|name| dictionary_key(name))
+                        .is_some_and(|name| names.contains(&name))
+                });
+            }
+        });
 }
 
 enum TownReach {
@@ -733,27 +751,40 @@ impl Contexts {
                 && street::is_settlement(&place.place_type)
                 && let Some(point) = point_lon_lat(&place.geometry)
             {
-                points.push((record_id as RowIndex, place.clone(), point));
+                points.push(TownPoint {
+                    record_id: record_id as RowIndex,
+                    place: place.clone(),
+                    point,
+                    cache_order: areas::AtomIndex::cache_order(point),
+                    holder: None,
+                });
             }
         }
-        let holders = town_points_by_own_name(&points, &index, &area_names);
-        let held = holders.iter().flatten().copied().collect::<HashSet<_>>();
+        points.par_sort_unstable_by_key(|town| town.cache_order);
+        town_points_by_own_name(&mut points, &index, &area_names);
+        let held = points
+            .iter()
+            .filter_map(|town| town.holder)
+            .collect::<HashSet<_>>();
         let mut towns_in = points
-            .par_iter()
-            .enumerate()
-            .filter_map(|(at, (_, place, [lon, lat]))| {
-                let rank = boundary::town_rank(&place.place_type)?;
-                Some(
-                    index
-                        .areas_at(*lon, *lat)
-                        .filter(|area| held.contains(area))
-                        .map(|area| (area, (at, rank)))
-                        .collect::<Vec<_>>(),
-                )
+            .par_chunk_by(TownPoint::shares_cache_shard)
+            .flat_map_iter(|shard| {
+                shard
+                    .iter()
+                    .filter_map(|town| {
+                        let rank = boundary::town_rank(&town.place.place_type)?;
+                        let [lon, lat] = town.point;
+                        Some(
+                            index
+                                .areas_at(lon, lat)
+                                .filter(|area| held.contains(area))
+                                .map(move |area| (area, (town.record_id, rank))),
+                        )
+                    })
+                    .flatten()
             })
-            .flatten_iter()
             .fold(
-                HashMap::<RowIndex, Vec<(usize, u8)>>::new,
+                HashMap::<RowIndex, Vec<(RowIndex, u8)>>::new,
                 |mut towns, (area, town)| {
                     towns.entry(area).or_default().push(town);
                     towns
@@ -770,36 +801,67 @@ impl Contexts {
                 .areas_at(lon, lat)
                 .filter(|area| *area != own && held.contains(area))
             {
-                towns_in.entry(area).or_default().push((usize::MAX, rank));
+                towns_in
+                    .entry(area)
+                    .or_default()
+                    .push((RowIndex::MAX, rank));
             }
         }
-        let holders = holders
-            .into_iter()
-            .zip(&points)
-            .enumerate()
-            .map(|(at, (holder, (_, place, _)))| {
-                let rank = boundary::town_rank(&place.place_type).unwrap_or(u8::MAX);
-                holder.filter(|area| {
-                    towns_in.get(area).is_none_or(|towns| {
-                        towns
-                            .iter()
-                            .all(|(other, other_rank)| *other == at || *other_rank > rank)
-                    })
-                })
-            })
-            .collect::<Vec<_>>();
+        points.par_sort_unstable_by_key(|town| town.record_id);
         let mut named = Vec::new();
         let mut dots = Vec::new();
         let mut dot_names = Vec::new();
-        for ((record_id, place, point), holder) in points.into_iter().zip(holders) {
-            let settlement = boundary::town_rank(&place.place_type).map(|rank| Settlement {
+        let mut outlined = index
+            .settlement_areas()
+            .map(|(id, rank, point)| {
+                let names = area_names
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| dictionary_key(name))
+                    .collect();
+                (id, towns::OutlinedTown { point, rank, names })
+            })
+            .collect::<BTreeMap<_, _>>();
+        for TownPoint {
+            record_id,
+            place,
+            point,
+            holder,
+            ..
+        } in points
+        {
+            let rank = boundary::town_rank(&place.place_type);
+            let own_rank = rank.unwrap_or(u8::MAX);
+            let holder = holder.filter(|area| {
+                towns_in.get(area).is_none_or(|towns| {
+                    towns
+                        .iter()
+                        .all(|(other, other_rank)| *other == record_id || *other_rank > own_rank)
+                })
+            });
+            let settlement = rank.map(|rank| Settlement {
                 rank,
                 prominence: place.prominence,
             });
             match (holder, settlement) {
                 (Some(holder), settlement) => {
                     settled.insert(holder);
-                    named.extend(settlement.map(|settlement| (holder, settlement)));
+                    if let Some(settlement) = settlement {
+                        named.push((holder, settlement));
+                        let mut peer_names = dictionary_keys(&place).collect::<Vec<_>>();
+                        if let Some(current) = outlined.get(&holder) {
+                            peer_names.extend(current.names.iter().cloned());
+                        }
+                        outlined.insert(
+                            holder,
+                            towns::OutlinedTown {
+                                point,
+                                rank: settlement.rank,
+                                names: peer_names,
+                            },
+                        );
+                    }
                 }
                 (None, Some(settlement)) => {
                     dot_names.push(dictionary_keys(&place).collect::<Vec<_>>());
@@ -812,6 +874,7 @@ impl Contexts {
             TownReach::Votes(votes) => towns::measure_reach(
                 &mut dots,
                 &dot_names,
+                &outlined.into_values().collect::<Vec<_>>(),
                 votes.into_iter().flat_map(SpoolFile::into_reader),
             )?,
             TownReach::Measured(measured) => {
@@ -853,6 +916,9 @@ impl<'a> Run<'a> {
         let leftover = settle_leftovers(options)?;
         if options.cancel.load(Ordering::Relaxed) {
             return Err(crate::error::BuildCancelled.into());
+        }
+        if let Some(pin) = &options.admin_areas {
+            fingerprint.admin_areas.clone_from(&pin.index_sha);
         }
         let typed_queries = TypedQueriesCorpus::fetch(&options.pack)?;
         fingerprint.tiger = options.tiger;
@@ -910,6 +976,7 @@ impl<'a> Run<'a> {
         let memory = Arc::clone(build.memory());
         let progress = Progress::new(Arc::clone(&options.observer), Arc::clone(&options.cancel))
             .metered(&scratch, &memory);
+        let footprint_memory = Reservation::empty(&memory);
         Self {
             options,
             plan,
@@ -924,6 +991,9 @@ impl<'a> Run<'a> {
             build,
             sorted: BTreeMap::new(),
             scanned: None,
+            footprints: Vec::new(),
+            footprint_memory,
+            coverage: addresses::Coverage::default(),
             typed_queries,
             checkpoints: CheckpointReport::default(),
         }
@@ -1000,20 +1070,30 @@ impl<'a> Run<'a> {
         typed_queries: TypedQueriesCorpus,
         found: &Found,
     ) -> Result<InGeneration<(Self, Stage)>> {
+        #[derive(serde::Deserialize)]
+        struct CheckpointHeader {
+            format: u32,
+        }
+
         let checkpoint = found.manifest();
-        let manifest =
-            fs::read(&checkpoint).at("failed to read the build checkpoint", &checkpoint)?;
-        let manifest: Manifest<Box<State>> = serde_json::from_slice(&manifest)?;
-        if manifest.format != FORMAT_VERSION {
+        let file =
+            File::open(&checkpoint).at("failed to read the build checkpoint", &checkpoint)?;
+        let mut reader = BufReader::new(file);
+        let header: CheckpointHeader = serde_json::from_reader(&mut reader)?;
+        if header.format != FORMAT_VERSION {
             return Err(Error::BadOptions(
                 format!(
                     "the build that stopped in {} wrote a checkpoint of format {}, not {FORMAT_VERSION}; pass --fresh to clear it and start over",
                     found.scratch.display(),
-                    manifest.format
+                    header.format
                 )
                 .into(),
             ));
         }
+        reader
+            .rewind()
+            .at("failed to read the build checkpoint", &checkpoint)?;
+        let manifest: Manifest<Box<State>> = serde_json::from_reader(reader)?;
         if options.overture {
             fingerprint.overture =
                 Some(manifest.fingerprint.overture.clone().ok_or_else(|| {
@@ -1051,6 +1131,16 @@ impl<'a> Run<'a> {
         generation.attach(&scratch);
         let memory = budget_of(&plan);
         let budget = usize::try_from(plan.sorter_bytes).unwrap_or(usize::MAX);
+        let mut footprint_memory = Reservation::empty(&memory);
+        footprint::reserve(
+            &mut footprint_memory,
+            state
+                .footprints
+                .iter()
+                .map(footprint::Footprint::resident_bytes)
+                .sum(),
+            options.force,
+        )?;
 
         if let Some(scanned) = &state.scanned {
             let resources = Resources::probe();
@@ -1083,6 +1173,9 @@ impl<'a> Run<'a> {
         run.stages_before = stages_before;
         run.sorted.clone_from(&state.sorted);
         run.scanned.clone_from(&state.scanned);
+        run.footprints = std::mem::take(&mut state.footprints);
+        run.footprint_memory = footprint_memory;
+        run.coverage = state.coverage.clone();
         run.checkpoints = run.build.report.checkpoints.clone();
         let stage = Restore {
             state: &state,
@@ -1090,6 +1183,9 @@ impl<'a> Run<'a> {
             memory: &run.memory,
             budget,
             stopped: &found.scratch,
+            pack: &options.pack,
+            forced: options.force,
+            progress: &run.progress,
         }
         .stage(generation.path(), &run.writer_options())?;
         let scratch = &run.scratch;
@@ -1124,7 +1220,7 @@ impl<'a> Run<'a> {
             }
             Stage::Inputs { gathered, .. } => Stage::Bounded(self.boundaries(gathered)?),
             Stage::Scanned(mut open) => {
-                self.members(&mut open)?;
+                self.poi_members(&mut open)?;
                 Stage::Membered(open)
             }
             Stage::Membered(open) => Stage::Located(Box::new(self.nodes(*open)?)),
@@ -1170,6 +1266,10 @@ impl<'a> Run<'a> {
         let build = &mut self.build;
         let sorters = &mut gathered.sorters;
         let geometry = &mut gathered.geometry;
+        self.footprints.push(footprint::Footprint::default());
+        let footprint = self.footprints.last_mut().expect("the input footprint");
+        let footprint_memory = &mut self.footprint_memory;
+        let force = self.options.force;
         let read = for_each_block(
             input,
             &self.progress,
@@ -1184,7 +1284,8 @@ impl<'a> Run<'a> {
                 Ok((offset, output))
             },
             |(offset, output)| {
-                if output.has_nodes {
+                if !output.cells.is_empty() {
+                    footprint.extend_tracked(output.cells, footprint_memory, force)?;
                     node_blobs.push(offset);
                 }
                 if output.has_ways {
@@ -1197,7 +1298,7 @@ impl<'a> Run<'a> {
                     let resolution = &mut build.report.geometry_resolution;
                     resolution.required_node_refs += refs.len() as u64;
                     kept.all += 1;
-                    kept.records += u64::from(feature.kind != WayKind::Boundary);
+                    kept.records += 1;
                     match feature.kind {
                         WayKind::Address => {
                             resolution.address_way_stubs += 1;
@@ -1212,12 +1313,6 @@ impl<'a> Run<'a> {
                             resolution.interpolation_way_stubs += 1;
                             interpolation_anchor_ids.extend_from_slice(&refs);
                         }
-                        WayKind::Boundary => {
-                            resolution.boundary_way_stubs += 1;
-                            build.report.geometry_passes.boundary_refs += refs.len() as u64;
-                            geometry.boundary_feature_ids.insert(feature.way_id);
-                            part.push(GeometryItem::Feature(feature.way_id));
-                        }
                     }
                 }
                 part.extend(output.relations.iter().cloned().map(GeometryItem::Relation));
@@ -1225,6 +1320,16 @@ impl<'a> Run<'a> {
                 build.absorb(sorters, output.emitted)
             },
         )?;
+        if let Some(bounds) = pbf::header_bbox(input)? {
+            footprint.clip(bounds);
+            let bytes = self
+                .footprints
+                .iter()
+                .map(footprint::Footprint::resident_bytes)
+                .sum();
+            self.footprint_memory.release_all();
+            self.footprint_memory.force_grow(bytes);
+        }
         self.build.report.geometry_passes.scan_read_bytes += read;
         self.build.report.phases.scan_ms += phase.elapsed().as_millis();
         let mut spool = Spool::create(&self.scratch, "geometry")?;
@@ -1252,7 +1357,7 @@ impl<'a> Run<'a> {
         })
     }
 
-    fn members(&mut self, open: &mut MarkedInput) -> Result<()> {
+    fn poi_members(&mut self, open: &mut MarkedInput) -> Result<()> {
         let MarkedInput {
             gathered,
             input,
@@ -1262,21 +1367,18 @@ impl<'a> Run<'a> {
         let input_path = &self.options.inputs[index];
         let phase = Instant::now();
         let nodes = &marked.nodes;
-        let member_ids = boundary::required_boundary_way_ids(&gathered.geometry.relations)
-            .into_iter()
-            .filter(|way_id| !gathered.geometry.boundary_feature_ids.contains(way_id))
-            .collect::<HashSet<_>>();
+        let member_ids = boundary::relation_way_ids(&gathered.geometry.relations);
         let build = &mut self.build;
         if member_ids.is_empty() {
-            self.progress.start(BuildStage::BoundaryMembers, Some(0))?;
-            self.progress.finish(BuildStage::BoundaryMembers);
+            self.progress.start(BuildStage::PoiMembers, Some(0))?;
+            self.progress.finish(BuildStage::PoiMembers);
         } else {
             let members = &mut input.members;
             let kept_blobs = &mut input.kept_blobs;
             let read = for_each_block(
                 input_path,
                 &self.progress,
-                BuildStage::BoundaryMembers,
+                BuildStage::PoiMembers,
                 Some(&input.way_blobs),
                 |offset, block| Ok((offset, member_ways(&block, &member_ids))),
                 |(offset, found)| {
@@ -1290,14 +1392,13 @@ impl<'a> Run<'a> {
                         nodes.mark(&refs)?;
                         let refs = refs.len() as u64;
                         build.report.geometry_resolution.required_node_refs += refs;
-                        build.report.geometry_passes.boundary_refs += refs;
                     }
                     Ok(())
                 },
             )?;
-            build.report.geometry_passes.boundary_member_read_bytes += read;
+            build.report.geometry_passes.poi_member_read_bytes += read;
         }
-        build.report.phases.boundary_member_scan_ms += phase.elapsed().as_millis();
+        build.report.phases.poi_member_scan_ms += phase.elapsed().as_millis();
         input.changed = true;
 
         let resources = Resources::probe();
@@ -1313,7 +1414,6 @@ impl<'a> Run<'a> {
                 records: accepted.total + kept.records,
                 addresses: counted("address") + kept.addresses,
                 streets: counted("street") + kept.streets,
-                boundary_refs: build.report.geometry_passes.boundary_refs,
                 imported_rows: self.plan.items.imported_rows,
             },
             read_bytes: total_input_bytes(&self.options.inputs[..=index])?,
@@ -1390,7 +1490,7 @@ impl<'a> Run<'a> {
             Some(&input.kept_blobs),
             |_, block| {
                 let mut assembled = emit::assemble(&block, &locations, &input.members);
-                assembled.output.emitted.prepare()?;
+                assembled.emitted.prepare()?;
                 Ok(assembled)
             },
             |assembled| {
@@ -1405,10 +1505,7 @@ impl<'a> Run<'a> {
                 for (node, kind) in assembled.entrances {
                     part.write(&GeometryItem::Entrance(node, kind))?;
                 }
-                for way in assembled.output.boundary_ways {
-                    part.write(&GeometryItem::Way(way))?;
-                }
-                build.absorb(sorters, assembled.output.emitted)
+                build.absorb(sorters, assembled.emitted)
             },
         )?;
         self.build.report.geometry_passes.way_read_bytes += read;
@@ -1419,157 +1516,100 @@ impl<'a> Run<'a> {
     }
 
     fn boundaries(&mut self, gathered: Gathered) -> Result<Bounded> {
-        struct BoundaryLine {
-            way_id: i64,
-            spool_index: u32,
-            vertex_count: u32,
-        }
         let phase = Instant::now();
-        self.progress.start(BuildStage::Boundaries, None)?;
         let Gathered {
-            geometry:
-                Geometry {
-                    relations,
-                    boundary_feature_ids,
-                },
-            saved: geometry_saved,
+            geometry,
+            saved,
             mut sorters,
         } = gathered;
-        drop(boundary_feature_ids);
-        let batch_bytes = self
-            .memory
-            .limit()
-            .saturating_sub(self.memory.used())
-            .clamp(MIN_BOUNDARY_BATCH_BYTES, MAX_BOUNDARY_BATCH_BYTES);
-        let mut batch_memory = Reservation::empty(&self.memory);
-        let _ = batch_memory.try_grow(batch_bytes);
-        let reserve = |memory: &mut Reservation, held| {
-            boundary_batch_vertices(memory, held, self.options.force)
-        };
-        let mut builder = BoundaryBuilder::new(&self.scratch)?;
-        let mut lines = IndexedSpool::<GeometryItem>::create(&self.scratch, "boundary-lines")?;
-        let mut line_at = Vec::<BoundaryLine>::new();
-        let mut ways = Vec::new();
-        let mut way_batch = 0;
-        let mut way_vertices = 0;
-        let mut entrances = HashMap::new();
-        for part in &geometry_saved {
-            for item in part.reader()? {
-                let (way_id, line) = match item? {
-                    GeometryItem::Way(mut way) => {
-                        let way_id = way.object_id;
-                        let vertices = if boundary::may_be_area(&way) {
-                            if ways.is_empty() {
-                                way_batch = reserve(
-                                    &mut batch_memory,
-                                    builder.heap_bytes()
-                                        + line_at.capacity() * std::mem::size_of::<BoundaryLine>(),
-                                )?;
+        if !geometry.relations.is_empty() {
+            let mut lines = IndexedSpool::<GeometryItem>::create(&self.scratch, "poi-lines")?;
+            let mut positions = HashMap::new();
+            let mut positions_count = 0;
+            let mut entrances = HashMap::new();
+            for part in saved {
+                for item in part.reader()? {
+                    let item = item?;
+                    match &item {
+                        GeometryItem::Member(id, _) => {
+                            if let std::collections::hash_map::Entry::Vacant(slot) =
+                                positions.entry(*id)
+                            {
+                                slot.insert(positions_count);
+                                positions_count += 1;
+                                lines.write(&item)?;
                             }
-                            way_vertices += way.vertices.len();
-                            let vertices = way.vertices.clone();
-                            ways.push(way);
-                            if way_vertices >= way_batch {
-                                self.progress.check()?;
-                                builder.add_ways(&std::mem::take(&mut ways))?;
-                                way_vertices = 0;
-                            }
-                            vertices
-                        } else {
-                            std::mem::take(&mut way.vertices)
-                        };
-                        (way_id, Some(vertices))
+                        }
+                        GeometryItem::Entrance(id, kind) => {
+                            entrances.insert(*id, kind.clone());
+                        }
+                        GeometryItem::Relation(_) => {}
                     }
-                    GeometryItem::Member(way_id, line) => (way_id, line),
-                    GeometryItem::Entrance(node, kind) => {
-                        entrances.insert(node, kind);
-                        continue;
-                    }
-                    GeometryItem::Relation(_) | GeometryItem::Feature(_) => continue,
+                }
+            }
+            let lines = lines.finish()?;
+            let member_line = |way_id: i64| -> Result<Option<Vec<Vertex>>> {
+                let Some(&position) = positions.get(&way_id) else {
+                    return Ok(None);
                 };
-                let vertices = line.as_ref().map_or(0, Vec::len);
-                line_at.push(BoundaryLine {
-                    way_id,
-                    spool_index: u32::try_from(line_at.len())
-                        .map_err(|_| Error::Decode("more boundary lines than a u32 counts"))?,
-                    vertex_count: u32::try_from(vertices).unwrap_or(u32::MAX),
-                });
-                lines.write(&GeometryItem::Member(way_id, line))?;
-            }
-        }
-        builder.add_ways(&ways)?;
-        drop(ways);
-        let lines = lines.finish()?;
-        line_at.sort_unstable_by_key(|line| line.way_id);
-        let line_bytes = line_at.capacity() * std::mem::size_of::<BoundaryLine>();
-        let find = |way_id: i64| {
-            line_at
-                .binary_search_by_key(&way_id, |line| line.way_id)
-                .ok()
-                .map(|at| &line_at[at])
-        };
-        let member_line = |way_id: i64| -> Result<Option<Vec<Vertex>>> {
-            let Some(line) = find(way_id) else {
-                return Ok(None);
+                match lines.get(position)? {
+                    GeometryItem::Member(_, line) => Ok(line),
+                    _ => Err(Error::Decode("a POI line file holds only member ways")),
+                }
             };
-            match lines.get(line.spool_index as usize)? {
-                GeometryItem::Member(_, line) => Ok(line),
-                _ => Err(Error::Decode("a boundary line file holds only lines")),
+            let mut emitted = Emitted::default();
+            for candidate in
+                boundary::place_relations(&geometry.relations, member_line, &entrances)?
+            {
+                poi::emit_poi(&candidate, &mut emitted);
             }
-        };
-        let mut relation_batch = 0;
-        let mut start = 0;
-        let mut vertices = 0;
-        for (at, stub) in relations.iter().enumerate() {
-            if at == start {
-                relation_batch = reserve(&mut batch_memory, line_bytes + builder.heap_bytes())?;
-            }
-            vertices += stub
-                .members
-                .iter()
-                .filter_map(|member| find(member.way_id))
-                .map(|line| line.vertex_count as usize)
-                .sum::<usize>();
-            if vertices >= relation_batch || at + 1 == relations.len() {
-                self.progress.check()?;
-                builder.add_relations(&relations[start..=at], member_line)?;
-                start = at + 1;
-                vertices = 0;
-            }
+            self.build.absorb(&mut sorters, emitted)?;
         }
-        let retained = line_bytes + builder.heap_bytes();
-        batch_memory.force_grow(retained.saturating_sub(batch_memory.bytes()));
-        self.progress.check()?;
-        let mut places = Emitted::default();
-        for candidate in boundary::place_relations(&relations, member_line, &entrances)? {
-            poi::emit_poi(&candidate, &mut places);
-        }
-        drop((line_at, lines, relations, batch_memory));
-        let held = Reservation::forced(&self.memory, builder.heap_bytes());
-        self.build.absorb(&mut sorters, places)?;
-        self.build.report.geometry_passes.boundary_shape_vertices = builder.vertices();
-        let mut boundaries = builder.finish()?;
-        self.merge_place_points(&mut boundaries, &mut sorters.context_records)?;
-        let passes = &mut self.build.report.geometry_passes;
-        passes.boundary_shape_bytes = boundaries.shapes().bytes();
-        passes.boundary_heap_bytes = boundaries.heap_bytes() as u64;
-        drop(held);
-        let memory = Reservation::forced(&self.memory, boundaries.heap_bytes());
+        self.progress.start(BuildStage::Boundaries, None)?;
+        let cache = self.options.pack.join(areas::CACHE);
+        let footprints = std::mem::take(&mut self.footprints);
+        let loaded = areas::load(
+            &cache,
+            &footprints,
+            self.options
+                .admin_areas
+                .as_ref()
+                .ok_or_else(areas::unpublished)?,
+            &self.memory,
+            &self.progress,
+            self.options.force,
+        );
+        drop(footprints);
+        self.footprint_memory.release_all();
+        let areas::Loaded {
+            mut boundaries,
+            mut memory,
+            transferred,
+            coverage,
+            files: atoms,
+        } = loaded?;
+        self.coverage = coverage;
         self.build
             .report
-            .unmatched_admin_level_ids
-            .extend_from_slice(boundaries.unmatched_admin_ids());
+            .geometry_passes
+            .admin_areas_downloaded_bytes = transferred;
+        let before_merge = boundaries.heap_bytes();
+        self.merge_place_points(&mut boundaries, &mut sorters.context_records)?;
+        let passes = &mut self.build.report.geometry_passes;
+        let after_merge = boundaries.heap_bytes();
+        passes.boundary_heap_bytes = after_merge as u64;
+        let additional = after_merge.saturating_sub(before_merge);
+        areas::reserve(&mut memory, additional, self.options.force)?;
         for (origin, record) in boundaries.place_records(&mut self.build.report) {
             self.build.push(&mut sorters, record, Some(origin))?;
         }
         let files = BoundaryFiles {
             saved: boundaries.save(&self.scratch)?,
-            shapes: Arc::clone(boundaries.shapes()),
+            atoms,
             memory,
         };
-        drop(geometry_saved);
         self.progress.finish(BuildStage::Boundaries);
-        self.build.report.phases.boundary_build_ms = phase.elapsed().as_millis();
+        self.build.report.phases.area_read_ms = phase.elapsed().as_millis();
         Ok(Bounded {
             boundaries,
             files,
@@ -1629,7 +1669,7 @@ impl<'a> Run<'a> {
             ..
         } = &mut bounded;
         let picked = match &self.options.addresses {
-            Some(source) => source.pick(&boundaries.coverage())?,
+            Some(source) => source.pick(&self.coverage)?,
             None => addresses::Picked::default(),
         };
         for why in &picked.left_out {
@@ -1665,8 +1705,11 @@ impl<'a> Run<'a> {
             let broken = match area {
                 Some(area) => {
                     let points = addresses::first_points(file, addresses::SAMPLE_ROWS)?;
-                    let outside = points.iter().filter(|point| !area(**point)).count();
-                    outside * 2 > points.len()
+                    let outside = points
+                        .iter()
+                        .filter(|&&point| area(point) == Some(false))
+                        .count();
+                    outside > points.len() / 2
                 }
                 None => false,
             };
@@ -1691,7 +1734,7 @@ impl<'a> Run<'a> {
                     if !inside {
                         return Ok(Err("outside_extract"));
                     }
-                    if area.as_ref().is_some_and(|area| !area(point)) {
+                    if area.as_ref().is_some_and(|area| area(point) == Some(false)) {
                         return Ok(Err("outside_area"));
                     }
                     Ok(Ok(PendingAddress::new(&record, 0, 0)?))
@@ -2355,10 +2398,7 @@ impl<'a> Run<'a> {
             files.extend(state.files(&scratch));
         }
         let boundaries = saved.boundaries.map(|files| files.saved.state());
-        let boundary_shapes = saved.boundaries.map(|boundaries| {
-            files.push(boundaries.shapes.path().to_path_buf());
-            boundaries.shapes.state()
-        });
+        let atom_blocks = saved.boundaries.map(|boundaries| boundaries.atoms.clone());
         let postcodes = saved.postcodes.map(SpoolFile::state);
         for state in boundaries
             .iter()
@@ -2375,21 +2415,33 @@ impl<'a> Run<'a> {
         self.checkpoints.last = Some(stage.clone());
         let mut report = self.report();
         report.checkpoints = self.checkpoints.clone();
+        let audit = self.build.audit.state()?;
+        let mut footprint_memory = Reservation::empty(&self.memory);
+        footprint::reserve(
+            &mut footprint_memory,
+            self.footprints
+                .iter()
+                .map(footprint::Footprint::checkpoint_bytes)
+                .sum(),
+            self.options.force,
+        )?;
         let state = State {
             step,
             seq: self.build.seq,
             datasets: self.build.datasets.names().to_vec(),
             addresses: (addresses != AddressState::default()).then_some(addresses),
-            audit: self.build.audit.state()?,
+            audit,
             sorters,
             sorted: self.sorted.clone(),
             next_file: scratch.next_file(),
             ledger: scratch.ledger(),
             scanned: self.scanned.clone(),
+            footprints: std::mem::take(&mut self.footprints),
+            coverage: self.coverage.clone(),
             geometry,
             input,
             boundaries,
-            boundary_shapes,
+            atom_blocks,
             imports: saved.imports.map(<[AddressFile]>::to_vec),
             contexts,
             postcodes,
@@ -2411,7 +2463,9 @@ impl<'a> Run<'a> {
                 .collect(),
             state,
         };
-        scratch.commit(&files, &serde_json::to_vec(&manifest)?)?;
+        let bytes = serde_json::to_vec(&manifest);
+        self.footprints = manifest.state.footprints;
+        scratch.commit(&files, &bytes?)?;
         self.checkpoints.wall_ms += started.elapsed().as_millis() as u64;
         Ok(())
     }
@@ -2600,6 +2654,9 @@ struct Restore<'r> {
     memory: &'r Arc<Budget>,
     budget: usize,
     stopped: &'r Path,
+    pack: &'r Path,
+    forced: bool,
+    progress: &'r Progress,
 }
 
 impl Restore<'_> {
@@ -2676,20 +2733,25 @@ impl Restore<'_> {
             .boundaries
             .as_ref()
             .ok_or_else(|| self.lacks("its boundaries"))?;
-        let shapes = self
+        let atoms = self
             .state
-            .boundary_shapes
+            .atom_blocks
             .as_ref()
-            .ok_or_else(|| self.lacks("its boundary shapes"))?;
-        let shapes = Arc::new(Shapes::restore(self.scratch, shapes)?);
+            .ok_or_else(|| self.lacks("its atom blocks"))?;
+        let (index, mut memory) = atoms.open(
+            &self.pack.join(areas::CACHE),
+            self.memory,
+            self.forced,
+            || self.progress.check(),
+        )?;
         let saved = SpoolFile::restore(self.scratch, saved)?;
-        let boundaries = BoundarySet::load(&saved, Arc::clone(&shapes))?;
-        let memory = Reservation::forced(self.memory, boundaries.heap_bytes());
+        let boundaries = BoundarySet::load(&saved, Arc::new(index))?;
+        areas::reserve(&mut memory, boundaries.heap_bytes(), self.forced)?;
         Ok((
             boundaries,
             BoundaryFiles {
                 saved,
-                shapes,
+                atoms: atoms.clone(),
                 memory,
             },
         ))
@@ -2892,24 +2954,6 @@ impl Restore<'_> {
             }
         })
     }
-}
-
-fn boundary_batch_vertices(memory: &mut Reservation, held: usize, forced: bool) -> Result<usize> {
-    let target = held.checked_add(MIN_BOUNDARY_BATCH_BYTES).ok_or_else(|| {
-        Error::OutOfResources(
-            "retained boundary memory and batch exceed the address space".to_owned(),
-        )
-    })?;
-    let additional = target.saturating_sub(memory.bytes());
-    if additional != 0 && !memory.try_grow(additional) {
-        if !forced {
-            return Err(Error::OutOfResources(format!(
-                "boundary build retains {held} bytes and needs {MIN_BOUNDARY_BATCH_BYTES} more bytes for a batch. Raise --memory-budget-mb or pass --force to build anyway"
-            )));
-        }
-        memory.force_grow(additional);
-    }
-    Ok((memory.bytes() - held) / BOUNDARY_BUILD_BYTES_PER_VERTEX)
 }
 
 fn budget_of(plan: &BuildPlan) -> Arc<Budget> {
@@ -3428,26 +3472,40 @@ fn join_streets(
     records: &mut ExternalSorter<PendingRecord>,
     seq: &mut u64,
 ) -> Result<u64> {
+    struct StreetWay {
+        record: StreetRecord,
+        cache_order: areas::CacheOrder,
+        area: Option<RowIndex>,
+    }
+
     let mut count = 0;
-    let mut flush = |runs: &mut Vec<Vec<StreetRecord>>| -> Result<()> {
+    let mut flush = |runs: &mut Vec<Vec<StreetWay>>| -> Result<()> {
+        let mut queries = runs.iter_mut().flatten().collect::<Vec<_>>();
+        queries.par_sort_unstable_by_key(|way| way.cache_order);
+        queries
+            .par_chunk_by_mut(|left, right| left.cache_order.shard == right.cache_order.shard)
+            .for_each(|shard| {
+                for way in shard {
+                    let [lon, lat] = way.record.representative_point;
+                    let context = index.context_for_point(lon, lat, &Default::default());
+                    let tuple = &context.admin_context;
+                    let locality = tuple.locality_record_id();
+                    way.area = locality
+                        .filter(|locality| settled.contains(locality))
+                        .or_else(|| tuple.district_record_id())
+                        .or(locality);
+                }
+            });
         let joined = runs
             .par_drain(..)
             .flat_map_iter(|run| {
                 let mut areas = Vec::<(Option<RowIndex>, Option<String>, Vec<StreetRecord>)>::new();
-                for way in run {
-                    let [lon, lat] = way.representative_point;
-                    let context = index.context_for_point(lon, lat, &Default::default());
-                    let tuple = &context.admin_context;
-                    let locality = tuple.locality_record_id();
-                    let area = locality
-                        .filter(|locality| settled.contains(locality))
-                        .or_else(|| tuple.district_record_id())
-                        .or(locality);
+                for StreetWay { record, area, .. } in run {
                     if let Some((.., members)) = areas.iter_mut().find(|(at, ..)| *at == area) {
-                        members.push(way);
+                        members.push(record);
                     } else {
                         let named = area.and_then(|area| area_names.get(&area)?.first().cloned());
-                        areas.push((area, named, vec![way]));
+                        areas.push((area, named, vec![record]));
                     }
                 }
                 areas.into_iter().flat_map(|(_, named, members)| {
@@ -3471,7 +3529,7 @@ fn join_streets(
         }
         Ok(())
     };
-    let mut runs = Vec::<Vec<StreetRecord>>::new();
+    let mut runs = Vec::<Vec<StreetWay>>::new();
     let mut ways = 0;
     let mut name = None::<Vec<u8>>;
     overlapped(
@@ -3486,9 +3544,13 @@ fn join_streets(
                 runs.push(Vec::new());
             }
             ways += 1;
-            runs.last_mut()
-                .expect("a run was started")
-                .push(pending.into_street());
+            let record = pending.into_street();
+            let cache_order = areas::AtomIndex::cache_order(record.representative_point);
+            runs.last_mut().expect("a run was started").push(StreetWay {
+                record,
+                cache_order,
+                area: None,
+            });
             Ok(())
         },
     )?;
@@ -3695,19 +3757,14 @@ fn find_repeated_houses(
 
 #[derive(Debug, Default)]
 struct Geometry {
-    relations: Vec<BoundaryRelationStub>,
-    boundary_feature_ids: HashSet<i64>,
+    relations: Vec<PolygonRelation>,
 }
 
 impl Geometry {
     fn add(&mut self, part: impl Iterator<Item = Result<GeometryItem>>) -> Result<()> {
         for item in part {
-            match item? {
-                GeometryItem::Relation(relation) => self.relations.push(relation),
-                GeometryItem::Feature(way_id) => {
-                    self.boundary_feature_ids.insert(way_id);
-                }
-                GeometryItem::Way(_) | GeometryItem::Member(..) | GeometryItem::Entrance(..) => {}
+            if let GeometryItem::Relation(relation) = item? {
+                self.relations.push(relation);
             }
         }
         Ok(())
@@ -4152,6 +4209,7 @@ impl Audit {
 
 #[cfg(test)]
 mod tests {
+    use super::areas::pack_tests::{build_with_test_areas as build_osm_pack, test_options};
     use crate::{
         builder::progress::StageUnit,
         pack::{PointPrecision, Reader},
@@ -5152,6 +5210,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_source_with_most_sample_points_in_unloaded_blocks_keeps_its_rows() {
+        let dir = TempDir::new("import-unknown-coverage");
+        let world = dir.join("world.osm.pbf");
+        write_pbf(&world, &town());
+        let input = dir.join("extract.osm.pbf");
+        write_pbf(
+            &input,
+            &[vec![node(
+                1,
+                43.6,
+                -79.4,
+                &[("addr:housenumber", "10"), ("addr:street", "King Street")],
+            )]],
+        );
+        let path = dir.join("sample.csv");
+        fs::write(
+            &path,
+            "LON,LAT,NUMBER,STREET\n\
+             -78.50,43.66,1,Sample Street\n\
+             -79.40,43.85,2,Sample Street\n\
+             -79.40,43.86,3,Sample Street\n",
+        )
+        .expect("csv");
+        let options = test_options(
+            BuildOsmOptions {
+                inputs: vec![input],
+                pack: dir.join("pack"),
+                addresses: Some(Arc::new(addresses::AddressFiles(vec![
+                    addresses::AddressFile {
+                        dataset: "sample".to_owned(),
+                        path,
+                        entry: None,
+                        area: Some("CA-ON".to_owned()),
+                        meta: None,
+                    },
+                ]))),
+                ..BuildOsmOptions::default()
+            },
+            &[world],
+        );
+        let report = super::build_osm_pack(&options).expect("build");
+        let [import] = report.imports.as_slice() else {
+            panic!("one source")
+        };
+        assert_eq!(import.rows, 3);
+        assert_eq!(import.accepted, 2);
+        assert_eq!(
+            import.rejected,
+            BTreeMap::from([("outside_area".to_owned(), 1)])
+        );
+    }
+
     fn slash_numbers() -> Vec<Vec<TestElement>> {
         let address = |id, lon, number: &'static str| {
             node(
@@ -5221,6 +5332,34 @@ mod tests {
     }
 
     #[test]
+    fn scan_charges_distinct_occupied_cells_to_the_build_budget() {
+        let scan_peak = |name, lon| {
+            let dir = TempDir::new(name);
+            let input = dir.join("nodes.osm.pbf");
+            write_pbf(
+                &input,
+                &[vec![
+                    node(
+                        1,
+                        0.001,
+                        0.001,
+                        &[("addr:housenumber", "1"), ("addr:street", "Main Street")],
+                    ),
+                    node(2, 0.001, lon, &[]),
+                ]],
+            );
+            let report = build(&dir.join("pack"), &input, None);
+            report
+                .stages
+                .iter()
+                .find(|stage| stage.stage == BuildStage::Scan.description())
+                .expect("scan stage")
+                .peak_budget_bytes
+        };
+        assert!(scan_peak("two-footprint-cells", 0.021) > scan_peak("one-footprint-cell", 0.002));
+    }
+
+    #[test]
     fn builds_a_searchable_reverse_geocodable_pack_from_pbf() {
         let report = &TOWN.report;
         let input = &TOWN.inputs[0];
@@ -5244,7 +5383,7 @@ mod tests {
         assert_eq!(count("region"), 1);
         assert_eq!(count("country"), 1, "derived from ISO3166-2");
         assert_eq!(report.output.record_count, 14);
-        assert_eq!(report.geometry_resolution.required_node_refs, 27);
+        assert_eq!(report.geometry_resolution.required_node_refs, 11);
         let passes = &report.geometry_passes;
         assert_eq!(
             (
@@ -5252,17 +5391,14 @@ mod tests {
                 passes.stored_nodes,
                 passes.tagged_nodes
             ),
-            (17, 16, 2)
+            (9, 8, 2)
         );
-        assert_eq!(report.geometry_resolution.resolved_node_refs, 26);
+        assert_eq!(report.geometry_resolution.resolved_node_refs, 10);
         assert_eq!(passes.mapped_location_bytes, 0);
         let input_bytes = fs::metadata(input).expect("input").len();
         assert_eq!(passes.scan_read_bytes, input_bytes);
-        for read in [
-            passes.boundary_member_read_bytes,
-            passes.node_read_bytes,
-            passes.way_read_bytes,
-        ] {
+        assert_eq!(passes.poi_member_read_bytes, 0);
+        for read in [passes.node_read_bytes, passes.way_read_bytes] {
             assert!(read > 0 && read <= input_bytes, "{passes:?}");
         }
         let plan = &report.resources.plan;
@@ -7010,11 +7146,14 @@ mod tests {
                 )],
             ],
         );
-        let error = build_osm_pack(&BuildOsmOptions {
-            inputs: vec![input],
-            pack: dir.join("pack"),
-            ..BuildOsmOptions::default()
-        })
+        let error = super::build_osm_pack(&test_options(
+            BuildOsmOptions {
+                inputs: vec![input],
+                pack: dir.join("pack"),
+                ..BuildOsmOptions::default()
+            },
+            &[],
+        ))
         .unwrap_err();
         assert!(format!("{error:#}").contains("osmium sort"), "{error:#}");
         assert!(!dir.join("pack").join("CURRENT").exists());
@@ -7553,6 +7692,7 @@ mod tests {
         plate_codes(&mut map);
         map.area([40.0, -75.0, 42.0, -73.0], &country("United States", "US"));
         borough(&mut map);
+        state_outline(&mut map);
         map.area([54.0, 36.0, 57.0, 45.0], &country("Россия", "RU"));
         district(&mut map);
         map.at(0.0, 4.0);
@@ -7805,6 +7945,44 @@ mod tests {
         map.over(&ring, &admin("7", "Brooklyn"));
         let parkway = house(map, 40.6712, -73.9636);
         map.keep("parkway", parkway);
+    }
+
+    fn state_outline(map: &mut Map) {
+        map.area([41.85, -74.9, 41.98, -74.6], &admin("4", "Border State"));
+        map.area(
+            [41.90, -74.82, 41.92, -74.78],
+            &[("place", "state"), ("name", "Small State")],
+        );
+        let inside = map.point(
+            41.91,
+            -74.8,
+            &[
+                ("addr:housenumber", "10"),
+                ("addr:street", "Border Street"),
+                ("addr:state", "Border State"),
+            ],
+        );
+        let outside = house(map, 41.91, -74.7);
+        map.keep("small state house", inside);
+        map.keep("border state house", outside);
+    }
+
+    #[test]
+    fn the_smaller_named_outline_wins_the_region_tier_inside_its_border() {
+        assert_eq!(
+            ADMIN.tiers("small state house"),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "Small State"),
+            ])
+        );
+        assert_eq!(
+            ADMIN.tiers("border state house"),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "Border State"),
+            ])
+        );
     }
 
     #[test]
@@ -8352,56 +8530,6 @@ mod tests {
     }
 
     #[test]
-    fn a_boundary_batch_reserves_already_retained_bytes_and_working_room() {
-        let budget = Budget::new(1 << 30);
-        let mut memory = Reservation::forced(&budget, 512 << 20);
-        let vertices =
-            boundary_batch_vertices(&mut memory, 300 << 20, false).expect("already held");
-        assert_eq!(
-            (memory.bytes(), vertices),
-            (512 << 20, (212 << 20) / BOUNDARY_BUILD_BYTES_PER_VERTEX)
-        );
-
-        let vertices = boundary_batch_vertices(&mut memory, 600 << 20, false).expect("fits");
-        assert_eq!(
-            (memory.bytes(), budget.stage_peak(), vertices),
-            (
-                728 << 20,
-                728 << 20,
-                MIN_BOUNDARY_BATCH_BYTES / BOUNDARY_BUILD_BYTES_PER_VERTEX
-            ),
-        );
-    }
-
-    #[test]
-    fn a_boundary_batch_that_cannot_fit_stops_unless_forced() {
-        let budget = Budget::new(700 << 20);
-        let mut memory = Reservation::forced(&budget, 512 << 20);
-        let refused = boundary_batch_vertices(&mut memory, 600 << 20, false);
-        let Err(Error::OutOfResources(message)) = refused else {
-            panic!("expected the boundary batch to be refused, got {refused:?}");
-        };
-        assert_eq!(
-            message,
-            "boundary build retains 629145600 bytes and needs 134217728 more bytes for a batch. Raise --memory-budget-mb or pass --force to build anyway"
-        );
-        assert_eq!(
-            (memory.bytes(), budget.stage_peak()),
-            (512 << 20, 512 << 20)
-        );
-
-        let vertices = boundary_batch_vertices(&mut memory, 600 << 20, true).expect("forced");
-        assert_eq!(
-            (memory.bytes(), budget.stage_peak(), vertices),
-            (
-                728 << 20,
-                728 << 20,
-                MIN_BOUNDARY_BATCH_BYTES / BOUNDARY_BUILD_BYTES_PER_VERTEX
-            ),
-        );
-    }
-
-    #[test]
     fn every_stage_of_a_build_holds_its_memory_within_the_budget() {
         let dir = temp_dir("stage-memory");
         let budget = 512 << 20;
@@ -8411,6 +8539,12 @@ mod tests {
             ..resumable_inputs(&dir)
         })
         .expect("build");
+        let area_read = report
+            .stages
+            .iter()
+            .find(|stage| stage.stage == BuildStage::Boundaries.description())
+            .expect("admin areas stage");
+        assert!(area_read.peak_budget_bytes > 0);
         let over = report
             .stages
             .iter()

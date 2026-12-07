@@ -1,7 +1,7 @@
 use std::{
     fmt::Write,
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Seek, SeekFrom, Write as _},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -11,31 +11,46 @@ use ring::digest::{Context as Sha256, SHA256};
 use crate::error::{Error, IoPathExt, Result};
 
 const RELEASES: &str = "https://github.com/open-geocode-rs/open-geocode/releases/download";
+const RANGE_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug)]
-pub(crate) struct Asset {
-    pub release: &'static str,
-    pub name: &'static str,
-    pub bytes: u64,
-    pub sha256: &'static str,
+pub(crate) fn admin_areas() -> crate::builder::osm::areas::Pin {
+    crate::builder::osm::areas::Pin {
+        release: "admin-areas-2026-10-26".into(),
+        index_sha: "99fc38954c2df7b4232dd04cef4567934b188cf9b17f2b2a5bf4a3971e83a238".into(),
+        index_bytes: 3_792_669,
+        parts: vec![1_072_774_817, 932_846_105],
+        base_url: None,
+    }
 }
 
-pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
+#[derive(Debug)]
+pub(crate) struct Asset<'a> {
+    pub release: &'a str,
+    pub name: &'a str,
+    pub bytes: u64,
+    pub sha256: &'a str,
+}
+
+pub(crate) fn release_url(release: &str, name: &str) -> String {
+    format!("{RELEASES}/{release}/{name}")
+}
+
+pub(crate) fn cached(cache: &Path, asset: &Asset<'_>) -> Result<PathBuf> {
+    cached_from(cache, asset, &release_url(asset.release, asset.name)).map(|(path, _)| path)
+}
+
+fn cached_from(cache: &Path, asset: &Asset<'_>, url: &str) -> Result<(PathBuf, u64)> {
     fs::create_dir_all(cache).at("failed to create", cache)?;
     let path = cache.join(asset.name);
     if matches(&path, asset)? {
-        return Ok(path);
+        return Ok((path, 0));
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15 * 60)))
-        .build()
-        .into();
-    let url = format!("{RELEASES}/{}/{}", asset.release, asset.name);
+    let agent = agent();
     eprintln!("Downloading {} to {}", asset.name, cache.display());
     let mut response = agent
-        .get(&url)
+        .get(url)
         .call()
-        .map_err(|error| fetch_error(&url, error))?;
+        .map_err(|error| download_error(url, asset.name, error))?;
     let partial = cache.join(format!(".{}.{}.part", asset.name, uuid::Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
@@ -47,12 +62,12 @@ pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
             &mut response.body_mut().as_reader().take(asset.bytes + 1),
             &mut file,
         )
-        .map_err(|error| fetch_error(&url, error))?;
+        .map_err(|error| download_error(url, asset.name, error))?;
         drop(file);
         if bytes != asset.bytes || !matches(&partial, asset)? {
             return Err(fetch_error(
-                &url,
-                "download did not match the pinned checksum",
+                url,
+                format!("{} did not match the pinned checksum", asset.name),
             ));
         }
         fs::rename(&partial, &path).at("failed to publish", &path)?;
@@ -62,11 +77,15 @@ pub(crate) fn cached(cache: &Path, asset: &Asset) -> Result<PathBuf> {
         let _ = fs::remove_file(&partial);
     }
     result?;
-    Ok(path)
+    Ok((path, asset.bytes))
 }
 
-pub(crate) fn read(cache: &Path, asset: &Asset) -> Result<Vec<u8>> {
-    let path = cached(cache, asset)?;
+pub(crate) fn read(cache: &Path, asset: &Asset<'_>) -> Result<Vec<u8>> {
+    read_from(cache, asset, &release_url(asset.release, asset.name)).map(|(bytes, _)| bytes)
+}
+
+pub(crate) fn read_from(cache: &Path, asset: &Asset<'_>, url: &str) -> Result<(Vec<u8>, u64)> {
+    let (path, transferred) = cached_from(cache, asset, url)?;
     let bytes = fs::read(&path).at("failed to read", &path)?;
     let mut sha = Sha256::new(&SHA256);
     sha.update(&bytes);
@@ -76,7 +95,7 @@ pub(crate) fn read(cache: &Path, asset: &Asset) -> Result<Vec<u8>> {
             path.display()
         )));
     }
-    Ok(bytes)
+    Ok((bytes, transferred))
 }
 
 pub(crate) fn hex(sha: Sha256) -> String {
@@ -87,7 +106,7 @@ pub(crate) fn hex(sha: Sha256) -> String {
     hex
 }
 
-fn matches(path: &Path, asset: &Asset) -> Result<bool> {
+fn matches(path: &Path, asset: &Asset<'_>) -> Result<bool> {
     let mut file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -99,16 +118,216 @@ fn matches(path: &Path, asset: &Asset) -> Result<bool> {
     if file.metadata().map_err(read)?.len() != asset.bytes {
         return Ok(false);
     }
+    Ok(digest(&mut file).map_err(read)? == asset.sha256)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15 * 60)))
+        .build()
+        .into()
+}
+
+fn digest(reader: &mut impl Read) -> io::Result<String> {
     let mut sha = Sha256::new(&SHA256);
-    let mut buffer = [0; 8192];
-    loop {
-        let n = file.read(&mut buffer).map_err(read)?;
-        if n == 0 {
+    io::copy(reader, &mut DigestWriter(&mut sha))?;
+    Ok(hex(sha))
+}
+
+struct DigestWriter<'a>(&'a mut Sha256);
+
+impl io::Write for DigestWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) struct Block<'a> {
+    pub offset: u64,
+    pub bytes: u64,
+    pub sha256: &'a str,
+}
+
+impl Block<'_> {
+    fn end(&self) -> u64 {
+        self.offset + self.bytes
+    }
+
+    fn checksum_error(&self, url: &str, name: &str, path: &Path) -> Error {
+        fetch_error(
+            url,
+            format!(
+                "{name} block at byte {} did not match SHA-256 {}. Delete {} if present and retry, or replace the offline asset with the pinned release",
+                self.offset,
+                self.sha256,
+                path.display(),
+            ),
+        )
+    }
+}
+
+pub(crate) fn cache_blocks(
+    local_data: &Path,
+    url: &str,
+    name: &str,
+    total_bytes: u64,
+    blocks: &[Block<'_>],
+    check: impl Fn() -> Result<()>,
+) -> Result<u64> {
+    let cache = local_data
+        .parent()
+        .ok_or_else(|| fetch_error(url, format!("{name} has no cache directory")))?;
+    let mut missing = Vec::new();
+    for block in blocks {
+        check()?;
+        if block.bytes == 0
+            || block
+                .offset
+                .checked_add(block.bytes)
+                .is_none_or(|end| end > total_bytes)
+            || block.sha256.len() != 64
+            || !block.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(fetch_error(url, format!("invalid {name} block descriptor")));
+        }
+        let path = cache.join(block.sha256);
+        match File::open(&path) {
+            Ok(mut file) => {
+                if file.metadata().at("failed to read", &path)?.len() != block.bytes
+                    || digest(&mut file).at("failed to check", &path)? != block.sha256
+                {
+                    return Err(block.checksum_error(url, name, &path));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(block),
+            Err(error) => return Err(Error::io_path("failed to open", &path, error)),
+        }
+    }
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    match File::open(local_data) {
+        Ok(mut file) => {
+            let size = file.metadata().at("failed to read", local_data)?.len();
+            if size != total_bytes {
+                return Err(fetch_error(
+                    url,
+                    format!(
+                        "{} has {size} bytes, expected {total_bytes}. Replace it with the pinned release",
+                        local_data.display()
+                    ),
+                ));
+            }
+            for block in missing {
+                check()?;
+                file.seek(SeekFrom::Start(block.offset))
+                    .at("failed to seek", local_data)?;
+                cache_block(&mut file, block, cache, url, name, &check)?;
+            }
+            return Ok(0);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Error::io_path("failed to open", local_data, error)),
+    }
+    let agent = agent();
+    let mut transferred = 0;
+    let mut missing = missing.as_slice();
+    while let Some((first, rest)) = missing.split_first() {
+        let mut count = 1;
+        let mut end = first.end();
+        for next in rest {
+            if next.offset != end {
+                break;
+            }
+            end = next.end();
+            count += 1;
+        }
+        check()?;
+        let last = end - 1;
+        let start = first.offset;
+        let response = agent
+            .get(url)
+            .header("Accept-Encoding", "identity")
+            .header("Range", format!("bytes={start}-{last}"))
+            .config()
+            .timeout_per_read(Some(RANGE_READ_TIMEOUT))
+            .build()
+            .call();
+        check()?;
+        let mut response = response.map_err(|error| download_error(url, name, error))?;
+        let expected = format!("bytes {start}-{last}/{total_bytes}");
+        if response.status().as_u16() != 206
+            || response
+                .headers()
+                .get("Content-Range")
+                .and_then(|value| value.to_str().ok())
+                != Some(expected.as_str())
+        {
+            return Err(fetch_error(
+                url,
+                format!(
+                    "expected {name} range {expected}. Retry or install the pinned release in {}",
+                    cache.display()
+                ),
+            ));
+        }
+        let mut reader = response.body_mut().as_reader();
+        for block in &missing[..count] {
+            cache_block(&mut reader, block, cache, url, name, &check)?;
+        }
+        transferred += end - start;
+        missing = &missing[count..];
+    }
+    Ok(transferred)
+}
+
+fn cache_block(
+    reader: &mut impl Read,
+    block: &Block<'_>,
+    cache: &Path,
+    url: &str,
+    name: &str,
+    check: &impl Fn() -> Result<()>,
+) -> Result<()> {
+    check()?;
+    let path = cache.join(block.sha256);
+    let mut file = tempfile::NamedTempFile::new_in(cache).at("failed to create", cache)?;
+    let mut reader = reader.take(block.bytes);
+    let mut buffer = [0; 16 * 1024];
+    while reader.limit() > 0 {
+        check()?;
+        let read = reader.read(&mut buffer);
+        check()?;
+        let bytes = match read {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            other => other.map_err(|error| download_error(url, name, error))?,
+        };
+        if bytes == 0 {
             break;
         }
-        sha.update(&buffer[..n]);
+        file.write_all(&buffer[..bytes])
+            .map_err(|error| download_error(url, name, error))?;
     }
-    Ok(hex(sha) == asset.sha256)
+    if reader.limit() != 0
+        || digest(&mut file.reopen().at("failed to open", file.path())?)
+            .at("failed to verify", file.path())?
+            != block.sha256
+    {
+        return Err(block.checksum_error(url, name, &path));
+    }
+    check()?;
+    file.persist(&path)
+        .map_err(|error| Error::io_path("failed to publish", &path, error.error))?;
+    Ok(())
+}
+
+fn download_error(url: &str, name: &str, error: impl std::fmt::Display) -> Error {
+    fetch_error(url, format!("could not download {name}. {error}"))
 }
 
 fn fetch_error(url: &str, message: impl std::fmt::Display) -> Error {
@@ -120,6 +339,14 @@ fn fetch_error(url: &str, message: impl std::fmt::Display) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        cell::Cell,
+        io::{BufRead, BufReader},
+        net::TcpListener,
+        thread,
+        time::Instant,
+    };
+
     use super::*;
 
     #[test]
@@ -138,5 +365,75 @@ mod tests {
         fs::write(&path, b"abc").expect("correct content");
         assert!(matches(&path, &asset).expect("checksum"));
         assert_eq!(read(&dir, &asset).expect("cached"), b"abc");
+    }
+
+    #[test]
+    fn a_stalled_range_returns_cancellation_and_keeps_complete_blocks() {
+        let cache = crate::test_support::TempDir::new("pinned-range");
+        let first = Block {
+            offset: 0,
+            bytes: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        let second_digest = digest(&mut &b"def"[..]).expect("second digest");
+        let second = Block {
+            offset: 3,
+            bytes: 3,
+            sha256: &second_digest,
+        };
+        let complete = cache.join(first.sha256);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind range server");
+        let url = format!(
+            "http://{}/part",
+            listener.local_addr().expect("listen address")
+        );
+        let range_started = Cell::new(None);
+        let check = || {
+            if complete.exists() {
+                let started = range_started.get().unwrap_or_else(|| {
+                    let now = Instant::now();
+                    range_started.set(Some(now));
+                    now
+                });
+                if started.elapsed() >= RANGE_READ_TIMEOUT / 2 {
+                    return Err(Error::Cancelled);
+                }
+            }
+            Ok(())
+        };
+        thread::scope(|threads| {
+            let server = threads.spawn(move || {
+                let (mut stream, _) = listener.accept().expect("receive range request");
+                stream
+                    .set_read_timeout(Some(RANGE_READ_TIMEOUT * 3))
+                    .expect("bound mock request");
+                for line in BufReader::new(&stream).lines() {
+                    if line.expect("request header").is_empty() {
+                        break;
+                    }
+                }
+                stream
+                    .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 6\r\nContent-Range: bytes 0-5/6\r\n\r\nabcd")
+                    .expect("send only part of range");
+                let _ = stream.read(&mut [0]);
+            });
+            let result = cache_blocks(
+                &cache.join("part"),
+                &url,
+                "part",
+                6,
+                &[first, second],
+                check,
+            );
+            assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+            assert!(
+                range_started.get().expect("started second block").elapsed()
+                    < RANGE_READ_TIMEOUT * 2,
+                "stalled response body exceeded its read deadline"
+            );
+            server.join().expect("range server");
+        });
+        assert_eq!(fs::read(complete).expect("cached first block"), b"abc");
+        assert_eq!(fs::read_dir(&*cache).expect("list cache").count(), 1);
     }
 }

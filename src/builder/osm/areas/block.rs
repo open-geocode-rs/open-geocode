@@ -398,11 +398,10 @@ impl AtomBlock {
         }
         Ok(areas)
     }
+}
 
-    pub(super) fn join_frames(
-        areas: Vec<BoundaryCandidate>,
-        frames: Vec<AtomBlock<()>>,
-    ) -> Result<Self> {
+impl<A> AtomBlock<A> {
+    pub(super) fn join_frames(areas: Vec<A>, frames: Vec<AtomBlock<()>>) -> Result<Self> {
         let key = frames
             .first()
             .ok_or(Error::Decode("atom block has no frames"))?

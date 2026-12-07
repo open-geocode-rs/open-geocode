@@ -771,7 +771,7 @@ impl ShapeWriter {
 #[derive(Debug)]
 pub(crate) struct Shapes {
     map: Option<Mmap>,
-    file: ScratchFile,
+    _file: ScratchFile,
 }
 
 impl Shapes {
@@ -785,7 +785,7 @@ impl Shapes {
             // written again while mapped.
             Some(unsafe { Mmap::map(&read) }.at("failed to map boundary shape file", &path)?)
         };
-        Ok(Self { map, file })
+        Ok(Self { map, _file: file })
     }
 
     pub(crate) fn block(&self, shape: ShapeRef) -> Option<&[u8]> {
@@ -799,24 +799,9 @@ impl Shapes {
             .is_some_and(|block| covers(block, lon, lat))
     }
 
-    pub(crate) fn bytes(&self) -> u64 {
-        self.file.bytes()
-    }
-
-    pub(crate) fn state(&self) -> (String, u64) {
-        (self.file.name(), self.file.bytes())
-    }
-
-    pub(crate) fn path(&self) -> &std::path::Path {
-        self.file.path()
-    }
-
-    pub(crate) fn restore(scratch: &Arc<Scratch>, (name, bytes): &(String, u64)) -> Result<Self> {
-        Self::map(ScratchFile::reopen(scratch, SHAPES_LABEL, name, *bytes)?)
-    }
-
+    #[cfg(test)]
     pub(crate) fn holds(&self, shapes: impl IntoIterator<Item = ShapeRef>) -> bool {
-        let len = self.file.bytes();
+        let len = self.map.as_deref().map_or(0, <[u8]>::len) as u64;
         shapes.into_iter().all(|shape| {
             shape
                 .offset

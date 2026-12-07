@@ -15,7 +15,7 @@ use crate::{
     pack::{self, SCRATCH_POINTER_FILE},
 };
 
-pub const FORMAT_VERSION: u32 = 14;
+pub const FORMAT_VERSION: u32 = 18;
 const STAMP_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,6 +102,8 @@ pub struct Fingerprint {
     #[serde(default)]
     pub timezones: Option<FileStamp>,
     pub imported: Vec<FileStamp>,
+    #[serde(default)]
+    pub admin_areas: String,
 }
 
 impl Fingerprint {
@@ -126,6 +128,7 @@ impl Fingerprint {
             overture_boundaries: Vec::new(),
             timezones: None,
             imported: Vec::new(),
+            admin_areas: String::new(),
         })
     }
 
@@ -136,6 +139,9 @@ impl Fingerprint {
                 "og was version {}, is {}",
                 self.og_version, now.og_version
             ));
+        }
+        if self.admin_areas != now.admin_areas {
+            out.push("the pinned admin areas changed".into());
         }
         if self.formats != now.formats {
             out.push(format!(

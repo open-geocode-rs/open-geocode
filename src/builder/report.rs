@@ -12,7 +12,7 @@ use crate::{
     util::geo::point_lon_lat,
 };
 
-pub const BUILD_REPORT_SCHEMA_VERSION: u32 = 25;
+pub const BUILD_REPORT_SCHEMA_VERSION: u32 = 26;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ReportInput {
@@ -46,7 +46,6 @@ pub struct BuilderReport {
     pub output: PackOutputReport,
     pub parser_training: Report,
     pub imports: Vec<crate::builder::addresses::ImportReport>,
-    pub unmatched_admin_level_ids: Vec<String>,
     pub slash_numbers: SlashNumberCounts,
     pub stages: Vec<StageReport>,
     #[serde(default)]
@@ -210,7 +209,6 @@ impl BuilderReport {
         self.geometry_resolution.address_way_stubs += geometry.address_way_stubs;
         self.geometry_resolution.interpolation_way_stubs += geometry.interpolation_way_stubs;
         self.geometry_resolution.street_way_stubs += geometry.street_way_stubs;
-        self.geometry_resolution.boundary_way_stubs += geometry.boundary_way_stubs;
         self.geometry_resolution.poi_way_stubs += geometry.poi_way_stubs;
         self.geometry_resolution.required_node_refs += geometry.required_node_refs;
         self.geometry_resolution.resolved_node_refs += geometry.resolved_node_refs;
@@ -621,7 +619,6 @@ pub struct GeometryResolutionCounts {
     pub address_way_stubs: u64,
     pub interpolation_way_stubs: u64,
     pub street_way_stubs: u64,
-    pub boundary_way_stubs: u64,
     pub poi_way_stubs: u64,
     pub required_node_refs: u64,
     pub resolved_node_refs: u64,
@@ -630,7 +627,6 @@ pub struct GeometryResolutionCounts {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct GeometryPassReport {
     pub kept_ways: u64,
-    pub boundary_refs: u64,
     pub needed_nodes: u64,
     pub stored_nodes: u64,
     pub tagged_nodes: u64,
@@ -640,13 +636,11 @@ pub struct GeometryPassReport {
     pub peak_location_bytes: u64,
     pub mapped_location_bytes: u64,
     pub scan_read_bytes: u64,
-    pub boundary_member_read_bytes: u64,
+    pub poi_member_read_bytes: u64,
     pub node_read_bytes: u64,
     pub way_read_bytes: u64,
     #[serde(default)]
-    pub boundary_shape_vertices: u64,
-    #[serde(default)]
-    pub boundary_shape_bytes: u64,
+    pub admin_areas_downloaded_bytes: u64,
     #[serde(default)]
     pub boundary_heap_bytes: u64,
 }
@@ -677,10 +671,10 @@ pub struct CompletenessCounts {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct PhaseTimings {
     pub scan_ms: u128,
-    pub boundary_member_scan_ms: u128,
+    pub poi_member_scan_ms: u128,
     pub node_join_ms: u128,
     pub feature_emission_ms: u128,
-    pub boundary_build_ms: u128,
+    pub area_read_ms: u128,
     pub address_import_ms: u128,
     pub address_order_ms: u128,
     pub context_record_write_ms: u128,

@@ -207,9 +207,7 @@ enum PackCommand {
     /// Build a Pack from an OSM .pbf extract, from a city up to the planet.
     Build {
         /// Input .osm.pbf file, sorted by type and id (the standard layout).
-        /// Repeat it to build one Pack covering several extracts; they
-        /// should be from the same date, as an older copy of a shared
-        /// boundary would otherwise win over a newer one.
+        /// Repeat it to build one Pack covering several extracts.
         #[arg(long = "input", required = true)]
         inputs: Vec<PathBuf>,
 
