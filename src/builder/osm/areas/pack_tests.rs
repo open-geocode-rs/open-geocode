@@ -31,7 +31,7 @@ use super::{
 
 const DATE: &str = "2026-10-26";
 const RELEASE: &str = "admin-areas-2026-10-26";
-const RELEASE_TAG: &str = "admin-areas-2026-10-26-r2";
+const RELEASE_TAG: &str = "admin-areas-2026-10-26-r4";
 const INDEX_NAME: &str = "admin-areas-2026-10-26.index";
 
 fn read_index(directory: &Path) -> Index {
