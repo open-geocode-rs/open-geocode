@@ -2594,9 +2594,15 @@ impl<'a> Run<'a> {
             )?;
         }
         if self.options.tiger {
-            let counties = tiger::counties_for_pack(&sealed.path(), &self.options.pack)?;
+            let gate = tiger::Gate::new(&self.memory);
+            let counties = tiger::counties_for_pack(
+                &sealed.path(),
+                &self.options.pack,
+                &self.progress,
+                &gate,
+            )?;
             let sections =
-                tiger::add_ranges(sealed, &self.options.pack, &counties, &self.progress)?;
+                tiger::add_ranges(sealed, &self.options.pack, &counties, &self.progress, &gate)?;
             if !sections.is_empty() {
                 self.build
                     .report
@@ -2632,13 +2638,15 @@ impl<'a> Run<'a> {
                     &counties,
                     &self.progress,
                     historical,
+                    &gate,
                 )?;
                 if bytes > 0 {
                     self.build.report.datasets.push(dataset.to_string());
                     stats.sections.insert(section.to_string(), bytes);
                 }
             }
-            let bytes = tiger::add_zcta(sealed, &self.options.pack, &counties, &self.progress)?;
+            let bytes =
+                tiger::add_zcta(sealed, &self.options.pack, &counties, &self.progress, &gate)?;
             if bytes > 0 {
                 stats
                     .sections

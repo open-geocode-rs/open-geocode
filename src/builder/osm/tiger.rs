@@ -3,6 +3,7 @@ use std::{
     fs,
     io::{self, Cursor, Read},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -12,7 +13,9 @@ use shapefile::{Polyline, dbase};
 
 use super::{boundary::envelope_from_rect, containment::along};
 use crate::{
+    builder::progress::Progress,
     error::{Error, IoPathExt, Result},
+    memory::{Budget, Reservation},
     pack,
     record::Layer,
     search::road,
@@ -152,7 +155,108 @@ const STREET_JOIN_M: f64 = 20.0;
 const MAX_COUNTY_ARCHIVE_BYTES: u64 = 128 << 20;
 const MAX_COUNTY_ENTRY_BYTES: u64 = 512 << 20;
 
-pub(super) fn counties_for_pack(path: &Path, cache: &Path) -> Result<BTreeSet<String>> {
+const MAX_ARCHIVES_IN_FLIGHT: usize = 8;
+const BYTES_PER_ARCHIVE_BYTE: u64 = 12;
+const BYTES_PER_EXPANDED_BYTE: u64 = 4;
+const BLOCK_POINT_BATCH: usize = 4096;
+const MAX_BLOCK_ARCHIVE_BYTES: u64 = 512 << 20;
+
+pub(super) struct Gate<'a> {
+    memory: &'a Arc<Budget>,
+}
+
+struct Job<T> {
+    input: T,
+    bytes: usize,
+}
+
+impl<'a> Gate<'a> {
+    pub(super) fn new(memory: &'a Arc<Budget>) -> Self {
+        Self { memory }
+    }
+
+    fn run<T: Send, R: Send>(
+        &self,
+        jobs: impl Iterator<Item = Job<T>>,
+        work: impl Fn(T) -> Result<R> + Sync,
+        mut consume: impl FnMut(R),
+    ) -> Result<()> {
+        let mut jobs = jobs.peekable();
+        let concurrent = rayon::current_num_threads().min(MAX_ARCHIVES_IN_FLIGHT);
+        while jobs.peek().is_some() {
+            let mut reserved = Reservation::empty(self.memory);
+            let mut wave = Vec::with_capacity(concurrent);
+            while wave.len() < concurrent {
+                let Some(job) = jobs.peek() else { break };
+                if !reserved.try_grow(job.bytes) {
+                    if wave.is_empty() {
+                        wave.push(jobs.next().expect("pending job").input);
+                    }
+                    break;
+                }
+                wave.push(jobs.next().expect("pending job").input);
+            }
+            let results = wave.into_par_iter().map(&work).collect::<Vec<_>>();
+            for result in results {
+                consume(result?);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn archive_memory(cache: &Path, name: &str, archive_limit: u64) -> usize {
+    let cached_size = || {
+        let file = fs::File::open(cache.join("tiger").join(format!("{name}.zip"))).ok()?;
+        let bytes = file.metadata().ok()?.len();
+        if bytes > archive_limit {
+            return None;
+        }
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        let shape = archive.by_name(&format!("{name}.shp")).ok()?.size();
+        let dbf = archive.by_name(&format!("{name}.dbf")).ok()?.size();
+        Some((bytes, shape.saturating_add(dbf)))
+    };
+    let (archive, expanded) = cached_size().unwrap_or((archive_limit, 0));
+    let bytes = archive
+        .saturating_mul(BYTES_PER_ARCHIVE_BYTE)
+        .max(archive.saturating_add(expanded.saturating_mul(BYTES_PER_EXPANDED_BYTE)));
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
+#[derive(Clone, Copy)]
+enum CountyLayer {
+    AddressFeatures,
+    Faces,
+}
+
+struct CountyArchive {
+    name: String,
+    url: String,
+}
+
+impl CountyArchive {
+    fn of(county: &str, layer: CountyLayer) -> Self {
+        let (folder, layer) = match layer {
+            CountyLayer::AddressFeatures => ("ADDRFEAT", "addrfeat"),
+            CountyLayer::Faces => ("FACES", "faces"),
+        };
+        let name = format!("tl_2026_{county}_{layer}");
+        let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/{folder}/{name}.zip");
+        Self { name, url }
+    }
+
+    fn memory(&self, cache: &Path) -> usize {
+        archive_memory(cache, &self.name, MAX_COUNTY_ARCHIVE_BYTES)
+    }
+}
+
+pub(super) fn counties_for_pack(
+    path: &Path,
+    cache: &Path,
+    progress: &Progress,
+    gate: &Gate<'_>,
+) -> Result<BTreeSet<String>> {
     const NAME: &str = "tl_2026_us_county";
     const URL: &str = "https://www2.census.gov/geo/tiger/TIGER2026/COUNTY/tl_2026_us_county.zip";
     let (_, spatial) = open_spatial(path)?;
@@ -163,71 +267,88 @@ pub(super) fn counties_for_pack(path: &Path, cache: &Path) -> Result<BTreeSet<St
         .collect();
     let mut source = county_shapes(cache, NAME, URL)?;
     let mut counties = BTreeSet::new();
-    for row in source.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
-        let (shape, row) = row.map_err(|error| bad(NAME, error))?;
-        let code = dbf_text(&row, "GEOID")
-            .filter(|code| code.len() == 5 && code.bytes().all(|byte| byte.is_ascii_digit()))
-            .ok_or_else(|| bad(NAME, "invalid county GEOID"))?;
-        if !supported.contains(code) {
-            continue;
-        }
-        let outline = geo::MultiPolygon::try_from(shape).map_err(|error| bad(NAME, error))?;
-        for polygon in &outline.0 {
-            if spatial.has_street_or_address(polygon)? {
-                counties.insert(code.to_string());
-                break;
+    gate.run(
+        source
+            .iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>()
+            .map(|input| {
+                let bytes = input.as_ref().map_or(0, |(shape, _)| {
+                    shape.rings().iter().fold(0usize, |total, ring| {
+                        total.saturating_add(
+                            ring.points()
+                                .len()
+                                .saturating_mul(4 * std::mem::size_of::<shapefile::Point>()),
+                        )
+                    })
+                });
+                Job { input, bytes }
+            }),
+        |row| {
+            progress.check()?;
+            let (shape, row) = row.map_err(|error| bad(NAME, error))?;
+            let code = dbf_text(&row, "GEOID")
+                .filter(|code| code.len() == 5 && code.bytes().all(|byte| byte.is_ascii_digit()))
+                .ok_or_else(|| bad(NAME, "invalid county GEOID"))?;
+            if !supported.contains(code) {
+                return Ok(None);
             }
-        }
-    }
+            let outline = geo::MultiPolygon::try_from(shape).map_err(|error| bad(NAME, error))?;
+            for polygon in &outline.0 {
+                if spatial.has_street_or_address(polygon)? {
+                    return Ok(Some(code.to_string()));
+                }
+            }
+            Ok(None)
+        },
+        |code| counties.extend(code),
+    )?;
     Ok(counties)
+}
+
+struct RangeArchives {
+    features: CountyArchive,
+    faces: CountyArchive,
+}
+
+#[derive(Default)]
+struct CountyRanges {
+    ranges: Vec<Range>,
+    block_sides: Vec<(u64, u64)>,
+    zip_sides: Vec<(u64, u64)>,
 }
 
 pub(super) fn add_ranges(
     sealed: &mut pack::SealedPack,
     cache: &Path,
     counties: &BTreeSet<String>,
-    progress: &crate::builder::progress::Progress,
+    progress: &Progress,
+    gate: &Gate<'_>,
 ) -> Result<Vec<(&'static str, u64)>> {
-    let (ranges, block_sides, zip_sides) = {
+    let CountyRanges {
+        ranges,
+        block_sides,
+        zip_sides,
+    } = {
         let (pack, spatial) = open_spatial(&sealed.path())?;
-        let mut ranges = Vec::new();
-        let mut block_sides = Vec::new();
-        let mut zip_sides = Vec::new();
-        for county in counties {
-            progress.check()?;
-            let name = format!("tl_2026_{county}_addrfeat");
-            let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/ADDRFEAT/{name}.zip");
-            let mut reader = county_shapes(cache, &name, &url)?;
-            let matched = reader
-                .iter_shapes_and_records_as::<Polyline, dbase::Record>()
-                .par_bridge()
-                .map(|row| {
-                    progress.check()?;
-                    let (shape, record) = row.map_err(|error| bad(&name, error))?;
-                    match_ranges(&pack, &spatial, &shape, &record)
-                })
-                .try_reduce(Vec::new, |mut left, mut right| {
-                    left.append(&mut right);
-                    Ok(left)
-                })?;
-            let faces = county_faces(cache, county)?;
-            for (range, [left, right]) in matched {
-                for (side, face) in [(b'L', left), (b'R', right)] {
-                    if let Some(face) = face.and_then(|id| faces.get(&id)) {
-                        let key = range.side_key(side);
-                        block_sides.push((key, face.block));
-                        if side == range.side
-                            && range.zip.is_none()
-                            && let Some(zip) = face.zip
-                        {
-                            zip_sides.push((key, zip));
-                        }
-                    }
-                }
-                ranges.push(range);
+        let jobs = counties.iter().map(|county| {
+            let features = CountyArchive::of(county, CountyLayer::AddressFeatures);
+            let faces = CountyArchive::of(county, CountyLayer::Faces);
+            let bytes = features.memory(cache).saturating_add(faces.memory(cache));
+            Job {
+                input: RangeArchives { features, faces },
+                bytes,
             }
-        }
-        (ranges, block_sides, zip_sides)
+        });
+        let mut ranges = CountyRanges::default();
+        gate.run(
+            jobs,
+            |archives| county_ranges(cache, &pack, &spatial, progress, archives),
+            |mut county| {
+                ranges.ranges.append(&mut county.ranges);
+                ranges.block_sides.append(&mut county.block_sides);
+                ranges.zip_sides.append(&mut county.zip_sides);
+            },
+        )?;
+        ranges
     };
     [
         (tiger::SECTION, tiger::encode(ranges)?),
@@ -247,6 +368,50 @@ pub(super) fn add_ranges(
         Ok((section, bytes.len() as u64))
     })
     .collect()
+}
+
+fn county_ranges(
+    cache: &Path,
+    pack: &pack::Reader,
+    spatial: &spatial_index::Reader,
+    progress: &Progress,
+    archives: RangeArchives,
+) -> Result<CountyRanges> {
+    progress.check()?;
+    let RangeArchives { features, faces } = archives;
+    let CountyArchive { name, url } = features;
+    let mut reader = county_shapes(cache, &name, &url)?;
+    let matched = reader
+        .iter_shapes_and_records_as::<Polyline, dbase::Record>()
+        .par_bridge()
+        .map(|row| {
+            progress.check()?;
+            let (shape, record) = row.map_err(|error| bad(&name, error))?;
+            match_ranges(pack, spatial, &shape, &record)
+        })
+        .try_reduce(Vec::new, |mut left, mut right| {
+            left.append(&mut right);
+            Ok(left)
+        })?;
+    drop(reader);
+    let faces = county_faces(cache, &faces)?;
+    let mut output = CountyRanges::default();
+    for (range, [left, right]) in matched {
+        for (side, face) in [(b'L', left), (b'R', right)] {
+            if let Some(face) = face.and_then(|id| faces.get(&id)) {
+                let key = range.side_key(side);
+                output.block_sides.push((key, face.block));
+                if side == range.side
+                    && range.zip.is_none()
+                    && let Some(zip) = face.zip
+                {
+                    output.zip_sides.push((key, zip));
+                }
+            }
+        }
+        output.ranges.push(range);
+    }
+    Ok(output)
 }
 
 fn match_ranges(
@@ -443,81 +608,53 @@ impl rstar::RTreeObject for CensusBlock {
     }
 }
 
+struct BlockArchive {
+    name: String,
+    folder: &'static str,
+    field: &'static str,
+}
+
+impl BlockArchive {
+    fn of(state: &str, historical: bool) -> Self {
+        if historical {
+            Self {
+                name: format!("tl_2010_{state}_tabblock10"),
+                folder: "TIGER2010/TABBLOCK/2010",
+                field: "GEOID10",
+            }
+        } else {
+            Self {
+                name: format!("tl_2026_{state}_tabblock20"),
+                folder: "TIGER2026/TABBLOCK20",
+                field: "GEOID20",
+            }
+        }
+    }
+}
+
 pub(super) fn add_blocks(
     sealed: &mut pack::SealedPack,
     cache: &Path,
     counties: &BTreeSet<String>,
-    progress: &crate::builder::progress::Progress,
+    progress: &Progress,
     historical: bool,
+    gate: &Gate<'_>,
 ) -> Result<u64> {
-    use geo::{BoundingRect, Contains};
-
-    let codes = {
+    let mut codes = Vec::new();
+    {
         let (_, spatial) = open_spatial(&sealed.path())?;
-        let mut codes = Vec::new();
         let states: BTreeSet<_> = counties.iter().map(|county| &county[..2]).collect();
-        for state in states {
-            progress.check()?;
-            let (name, folder, field) = if historical {
-                (
-                    format!("tl_2010_{state}_tabblock10"),
-                    "TIGER2010/TABBLOCK/2010",
-                    "GEOID10",
-                )
-            } else {
-                (
-                    format!("tl_2026_{state}_tabblock20"),
-                    "TIGER2026/TABBLOCK20",
-                    "GEOID20",
-                )
-            };
-            let url = format!("https://www2.census.gov/geo/tiger/{folder}/{name}.zip");
-            let mut reader = cached_archive(cache, &name, &url, 512 << 20, |bytes| {
-                shape_reader(bytes, &name, 2 << 30, 512 << 20)
-            })?;
-            let mut areas = Vec::new();
-            for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
-                progress.check()?;
-                let (shape, row) = row.map_err(|error| bad(&name, error))?;
-                let code = match row.get(field) {
-                    Some(dbase::FieldValue::Character(Some(code))) if code.len() == 15 => {
-                        code.parse::<u64>().map_err(|error| bad(&name, error))?
-                    }
-                    _ => return Err(bad(&name, format_args!("block has no {field}"))),
-                };
-                let outline =
-                    geo::MultiPolygon::try_from(shape).map_err(|error| bad(&name, error))?;
-                if let Some(bounds) = outline.bounding_rect() {
-                    areas.push(CensusBlock {
-                        code,
-                        outline,
-                        bounds: envelope_from_rect(bounds),
-                    });
-                }
-            }
-            drop(reader);
-            let tree = rstar::RTree::bulk_load(areas);
-            let extent = tree.root().envelope();
-            let (min, max) = (extent.lower(), extent.upper());
-            if tree.size() == 0 {
-                continue;
-            }
-            spatial.address_points_in_box([min[0], min[1], max[0], max[1]], |id, point| {
-                progress.check()?;
-                let target = geo::Point::new(point[0], point[1]);
-                let mut areas = tree
-                    .locate_in_envelope_intersecting(rstar::AABB::from_point(point))
-                    .filter(|block| block.outline.contains(&target));
-                if let Some(area) = areas.next()
-                    && areas.next().is_none()
-                {
-                    codes.push((id, area.code));
-                }
-                Ok(())
-            })?;
-        }
-        codes
-    };
+        let jobs = states.into_iter().map(|state| {
+            let input = BlockArchive::of(state, historical);
+            let bytes = archive_memory(cache, &input.name, MAX_BLOCK_ARCHIVE_BYTES);
+            Job { input, bytes }
+        });
+        gate.run(
+            jobs,
+            |archive| state_blocks(&spatial, cache, progress, archive),
+            |mut found| codes.append(&mut found),
+        )?;
+    }
     let bytes = tiger::encode_blocks(codes);
     if !bytes.is_empty() {
         let section = if historical {
@@ -528,6 +665,88 @@ pub(super) fn add_blocks(
         sealed.add_section(section, tiger::VERSION, &bytes)?;
     }
     Ok(bytes.len() as u64)
+}
+
+fn state_blocks(
+    spatial: &spatial_index::Reader,
+    cache: &Path,
+    progress: &Progress,
+    archive: BlockArchive,
+) -> Result<Vec<(pack::RowIndex, u64)>> {
+    use geo::BoundingRect;
+
+    progress.check()?;
+    let BlockArchive {
+        name,
+        folder,
+        field,
+    } = archive;
+    let url = format!("https://www2.census.gov/geo/tiger/{folder}/{name}.zip");
+    let mut reader = cached_archive(cache, &name, &url, MAX_BLOCK_ARCHIVE_BYTES, |bytes| {
+        shape_reader(bytes, &name, 2 << 30, 512 << 20)
+    })?;
+    let mut areas = Vec::new();
+    for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
+        progress.check()?;
+        let (shape, row) = row.map_err(|error| bad(&name, error))?;
+        let code = match row.get(field) {
+            Some(dbase::FieldValue::Character(Some(code))) if code.len() == 15 => {
+                code.parse::<u64>().map_err(|error| bad(&name, error))?
+            }
+            _ => return Err(bad(&name, format_args!("block has no {field}"))),
+        };
+        let outline = geo::MultiPolygon::try_from(shape).map_err(|error| bad(&name, error))?;
+        if let Some(bounds) = outline.bounding_rect() {
+            areas.push(CensusBlock {
+                code,
+                outline,
+                bounds: envelope_from_rect(bounds),
+            });
+        }
+    }
+    drop(reader);
+    let tree = rstar::RTree::bulk_load(areas);
+    if tree.size() == 0 {
+        return Ok(Vec::new());
+    }
+    let extent = tree.root().envelope();
+    let (min, max) = (extent.lower(), extent.upper());
+    let mut codes = Vec::new();
+    let mut points = Vec::with_capacity(BLOCK_POINT_BATCH);
+    let mut match_points = |points: &mut Vec<(pack::RowIndex, [f64; 2])>| -> Result<()> {
+        progress.check()?;
+        let matches = points
+            .par_iter()
+            .filter_map(|&(id, point)| unique_block(&tree, point).map(|code| (id, code)))
+            .collect::<Vec<_>>();
+        codes.extend(matches);
+        points.clear();
+        Ok(())
+    };
+    spatial.address_points_in_box([min[0], min[1], max[0], max[1]], |id, point| {
+        progress.check()?;
+        points.push((id, point));
+        if points.len() == BLOCK_POINT_BATCH {
+            match_points(&mut points)?;
+        }
+        Ok(())
+    })?;
+    if !points.is_empty() {
+        match_points(&mut points)?;
+    }
+    Ok(codes)
+}
+
+fn unique_block(tree: &rstar::RTree<CensusBlock>, point: [f64; 2]) -> Option<u64> {
+    use geo::Contains;
+    let target = geo::Point::new(point[0], point[1]);
+    let mut areas = tree
+        .locate_in_envelope_intersecting(rstar::AABB::from_point(point))
+        .filter(|block| block.outline.contains(&target));
+    match (areas.next(), areas.next()) {
+        (Some(area), None) => Some(area.code),
+        _ => None,
+    }
 }
 
 fn dbf_int(row: &dbase::Record, field: &str) -> Option<u64> {
@@ -549,17 +768,16 @@ struct Face {
     zip: Option<u64>,
 }
 
-fn county_faces(cache: &Path, county: &str) -> Result<HashMap<u64, Face>> {
-    let name = format!("tl_2026_{county}_faces");
-    let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/FACES/{name}.zip");
-    let mut reader = cached_archive(cache, &name, &url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
-        let mut archive = zip_archive(bytes, &name)?;
-        let table = zip_entry(&mut archive, &name, "dbf", MAX_COUNTY_ENTRY_BYTES)?;
-        dbase::Reader::new(table).map_err(|error| bad(&name, error))
+fn county_faces(cache: &Path, faces: &CountyArchive) -> Result<HashMap<u64, Face>> {
+    let CountyArchive { name, url } = faces;
+    let mut reader = cached_archive(cache, name, url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
+        let mut archive = zip_archive(bytes, name)?;
+        let table = zip_entry(&mut archive, name, "dbf", MAX_COUNTY_ENTRY_BYTES)?;
+        dbase::Reader::new(table).map_err(|error| bad(name, error))
     })?;
     let mut faces = HashMap::new();
     for row in reader.iter_records() {
-        let row = row.map_err(|error| bad(&name, error))?;
+        let row = row.map_err(|error| bad(name, error))?;
         let Some(id) = dbf_int(&row, "TFID") else {
             continue;
         };
@@ -593,43 +811,23 @@ pub(super) fn add_zcta(
     sealed: &mut pack::SealedPack,
     cache: &Path,
     counties: &BTreeSet<String>,
-    progress: &crate::builder::progress::Progress,
+    progress: &Progress,
+    gate: &Gate<'_>,
 ) -> Result<u64> {
-    use geo::Contains;
-
-    let zip_codes = {
+    let mut zip_codes = Vec::new();
+    {
         let (pack, spatial) = open_spatial(&sealed.path())?;
-        let mut codes = Vec::new();
-        for county in counties {
-            let name = format!("tl_2026_{county}_faces");
-            let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/FACES/{name}.zip");
-            let mut reader = county_shapes(cache, &name, &url)?;
-            for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
-                progress.check()?;
-                let (shape, row) = row.map_err(|error| bad(&name, error))?;
-                let Some(code) = dbf_text(&row, "ZCTA5CE20")
-                    .filter(|s| s.len() == 5)
-                    .and_then(|s| s.parse::<u64>().ok())
-                else {
-                    continue;
-                };
-                let bounds = shape.bbox();
-                let (min, max) = (bounds.min, bounds.max);
-                let outline =
-                    geo::MultiPolygon::try_from(shape).map_err(|error| bad(&name, error))?;
-                spatial.address_points_in_box([min.x, min.y, max.x, max.y], |id, point| {
-                    if outline.contains(&geo::Point::new(point[0], point[1])) {
-                        let summary = pack.record_summary(id)?;
-                        if summary.address.postcode.is_none() && summary.street_postcode.is_none() {
-                            codes.push((id, code));
-                        }
-                    }
-                    Ok(())
-                })?;
-            }
-        }
-        codes
-    };
+        let jobs = counties.iter().map(|county| {
+            let input = CountyArchive::of(county, CountyLayer::Faces);
+            let bytes = input.memory(cache);
+            Job { input, bytes }
+        });
+        gate.run(
+            jobs,
+            |archive| county_zcta(cache, &pack, &spatial, progress, archive),
+            |mut found| zip_codes.append(&mut found),
+        )?;
+    }
     let bytes = tiger::encode_unambiguous(zip_codes);
     if !bytes.is_empty() {
         sealed.add_section(tiger::ZCTA_SECTION, tiger::VERSION, &bytes)?;
@@ -637,12 +835,266 @@ pub(super) fn add_zcta(
     Ok(bytes.len() as u64)
 }
 
+fn county_zcta(
+    cache: &Path,
+    pack: &pack::Reader,
+    spatial: &spatial_index::Reader,
+    progress: &Progress,
+    archive: CountyArchive,
+) -> Result<Vec<(pack::RowIndex, u64)>> {
+    use geo::Contains;
+
+    let CountyArchive { name, url } = archive;
+    let mut reader = county_shapes(cache, &name, &url)?;
+    let mut codes = Vec::new();
+    for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
+        progress.check()?;
+        let (shape, row) = row.map_err(|error| bad(&name, error))?;
+        let Some(code) = dbf_text(&row, "ZCTA5CE20")
+            .filter(|s| s.len() == 5)
+            .and_then(|s| s.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let bounds = shape.bbox();
+        let (min, max) = (bounds.min, bounds.max);
+        let outline = geo::MultiPolygon::try_from(shape).map_err(|error| bad(&name, error))?;
+        spatial.address_points_in_box([min.x, min.y, max.x, max.y], |id, point| {
+            if outline.contains(&geo::Point::new(point[0], point[1])) {
+                let summary = pack.record_summary(id)?;
+                if summary.address.postcode.is_none() && summary.street_postcode.is_none() {
+                    codes.push((id, code));
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(codes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::{
+        builder::progress::TerminalObserver,
+        geo::point_geometry,
+        pack::fixture::PackFixture,
+        record::{
+            AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
+        },
+        test_support::TempDir,
+    };
+
+    #[test]
+    fn archive_jobs_share_the_build_budget_and_finish_in_input_order() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("workers");
+        let memory = Budget::new(100);
+        let _held = Reservation::forced(&memory, 20);
+        let retained = memory.used();
+        let gate = Gate::new(&memory);
+        let jobs = [("06", 40), ("10", 40), ("11", 70), ("42", 120), ("48", 20)];
+        let mut output = Vec::new();
+        pool.install(|| {
+            gate.run(
+                jobs.into_iter().map(|(input, bytes)| Job { input, bytes }),
+                |state| Ok((state, memory.used())),
+                |result| output.push(result),
+            )
+            .expect("ordered jobs");
+        });
+        assert_eq!(
+            output.iter().map(|(state, _)| *state).collect::<Vec<_>>(),
+            jobs.map(|(state, _)| state)
+        );
+        for ((state, used), (_, weight)) in output.into_iter().zip(jobs) {
+            if weight > memory.limit() - retained {
+                assert_eq!(used, retained, "{state} has no other archives admitted");
+            } else {
+                assert!(
+                    (retained + weight..=memory.limit()).contains(&used),
+                    "{state} fits beside existing reservations and other admitted archives"
+                );
+            }
+        }
+        assert_eq!(memory.used(), retained);
+    }
+
+    #[test]
+    fn archive_jobs_report_the_first_input_error_in_a_wave() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("workers");
+        let memory = Budget::new(100);
+        let gate = Gate::new(&memory);
+        let jobs = ["invalid Delaware archive", "invalid Texas archive"];
+        let result = pool.install(|| {
+            gate.run(
+                jobs.into_iter().map(|input| Job { input, bytes: 50 }),
+                |name| Err::<(), _>(Error::Decode(name)),
+                |()| unreachable!("invalid jobs have no result"),
+            )
+        });
+        assert!(matches!(
+            result,
+            Err(Error::Decode("invalid Delaware archive"))
+        ));
+        assert_eq!(memory.used(), 0);
+    }
+
+    struct BlockFixture {
+        west: f64,
+        east: f64,
+        code: &'static str,
+    }
+
+    fn write_blocks(cache: &Path, archive: &BlockArchive, blocks: &[BlockFixture]) {
+        let mut shapes = Cursor::new(Vec::new());
+        let mut attributes = Cursor::new(Vec::new());
+        {
+            let geometry = shapefile::ShapeWriter::new(&mut shapes);
+            let fields = dbase::TableWriterBuilder::new()
+                .add_character_field(archive.field.try_into().expect("GEOID field"), 15)
+                .build_with_dest(&mut attributes);
+            let mut writer = shapefile::Writer::new(geometry, fields);
+            for block in blocks {
+                let polygon = shapefile::Polygon::new(shapefile::PolygonRing::Outer(vec![
+                    shapefile::Point::new(block.west, 0.0),
+                    shapefile::Point::new(block.west, 1.0),
+                    shapefile::Point::new(block.east, 1.0),
+                    shapefile::Point::new(block.east, 0.0),
+                ]));
+                let mut row = dbase::Record::default();
+                row.insert(
+                    archive.field.to_string(),
+                    dbase::FieldValue::Character(Some(block.code.to_string())),
+                );
+                writer
+                    .write_shape_and_record(&polygon, &row)
+                    .expect("block");
+            }
+        }
+        let path = cache.join("tiger").join(format!("{}.zip", archive.name));
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).expect("cache archive"));
+        for (extension, bytes) in [
+            ("shp", shapes.into_inner()),
+            ("dbf", attributes.into_inner()),
+        ] {
+            zip.start_file(
+                format!("{}.{extension}", archive.name),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .expect("archive entry");
+            zip.write_all(&bytes).expect("archive entry bytes");
+        }
+        zip.finish().expect("archive");
+    }
+
+    #[test]
+    fn block_jobs_keep_the_lowest_cross_state_code_and_drop_ambiguous_state_matches() {
+        let dir = TempDir::new("tiger-blocks");
+        fs::create_dir(dir.join("tiger")).expect("cache");
+        let mut pack = PackFixture::create(dir.join("pack")).expect("pack");
+        let rows = [(1_i64, 0.5), (3, 1.5), (7, 3.5), (9, 4.5)].map(|(id, lon)| {
+            let address = AddressRecord {
+                address: AddressComponents {
+                    number: id.to_string(),
+                    block_number_len: None,
+                    street: Some("King Street".to_string()),
+                    place: None,
+                    unit: None,
+                    locality: None,
+                    areas: Vec::new(),
+                    region: None,
+                    postcode: None,
+                    country: None,
+                },
+                building: None,
+                street_postcodes: Vec::new(),
+                geometry: point_geometry(lon, 0.5),
+                location_precision: LocationPrecision::Point,
+                source: SourceProvenance::osm(ObjectType::Node, id),
+                disputed: false,
+                access: Vec::new(),
+            };
+            pack.add(&address.into(), None).expect("address")
+        });
+        let (mut sealed, _) = pack.seal().expect("seal");
+        let memory = Budget::new(256 << 20);
+        let gate = Gate::new(&memory);
+        let progress = Progress::new(Arc::new(TerminalObserver::new()), Arc::default());
+        let counties = BTreeSet::from(["10001".into(), "11001".into()]);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .expect("workers");
+        for (historical, broad, overlap, other, expected) in [
+            (
+                false,
+                "100010000000003",
+                "100010000000004",
+                "110010000000001",
+                [
+                    Some(100_010_000_000_003),
+                    Some(110_010_000_000_001),
+                    Some(100_010_000_000_003),
+                    None,
+                ],
+            ),
+            (
+                true,
+                "100010000000013",
+                "100010000000014",
+                "110010000000011",
+                [
+                    Some(100_010_000_000_013),
+                    Some(110_010_000_000_011),
+                    Some(100_010_000_000_013),
+                    None,
+                ],
+            ),
+        ] {
+            write_blocks(
+                &dir,
+                &BlockArchive::of("10", historical),
+                &[
+                    BlockFixture {
+                        west: 0.0,
+                        east: 4.0,
+                        code: broad,
+                    },
+                    BlockFixture {
+                        west: 1.0,
+                        east: 2.0,
+                        code: overlap,
+                    },
+                ],
+            );
+            write_blocks(
+                &dir,
+                &BlockArchive::of("11", historical),
+                &[BlockFixture {
+                    west: 0.0,
+                    east: 2.0,
+                    code: other,
+                }],
+            );
+            pool.install(|| add_blocks(&mut sealed, &dir, &counties, &progress, historical, &gate))
+                .expect("blocks");
+            let reader = pack::Reader::open(sealed.path()).expect("read blocks");
+            let blocks = if historical {
+                reader.tiger_historical
+            } else {
+                reader.tiger_blocks
+            };
+            assert_eq!(rows.map(|row| blocks.value(row)), expected);
+        }
+    }
 
     #[test]
     fn cache_requires_the_requested_entry() {
