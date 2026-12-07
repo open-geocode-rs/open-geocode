@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     fs,
     io::{BufRead, BufReader},
     ops::{Deref, DerefMut},
@@ -784,27 +784,37 @@ impl Writer {
         }
     }
 
-    pub fn commit(mut self, batch: PreparedBatch) -> Result<Self> {
-        let first = self.records.record_count();
-        if batch.first != first {
-            return Err(Error::Inconsistent(format!(
-                "batch prepared for record {} was committed at record {first}",
-                batch.first
-            )));
-        }
-        self.commit_batch(batch, first)?;
-        Ok(self)
+    pub fn commit(self, batch: PreparedBatch) -> Result<Self> {
+        self.commit_stream(std::iter::once(Ok(batch)), |_| Ok(()))
     }
 
-    fn commit_batch(&mut self, batch: PreparedBatch, first: u64) -> Result<()> {
-        let mut placed = Vec::with_capacity(batch.records.len());
-        let mut names = Vec::with_capacity(batch.records.len());
-        let mut documents = Vec::with_capacity(batch.records.len());
-        for prepared in batch.records {
-            placed.push((prepared.record, prepared.context));
-            names.push(prepared.names);
-            documents.push(prepared.document);
+    pub(crate) fn commit_stream(
+        mut self,
+        batches: impl IntoIterator<Item = Result<PreparedBatch>>,
+        mut committed: impl FnMut(u64) -> Result<()>,
+    ) -> Result<Self> {
+        const IN_FLIGHT: usize = 2;
+
+        struct PlacedRecord {
+            record: Record,
+            context: Option<RecordContext>,
         }
+
+        struct PlacedBatch {
+            records: Vec<PlacedRecord>,
+        }
+
+        struct NamedBatch {
+            first: RowIndex,
+            names: Vec<Option<RecordNames>>,
+            placed: Arc<PlacedBatch>,
+        }
+
+        struct Commit {
+            records: u64,
+            stored: Result<()>,
+        }
+
         let Self {
             records,
             contexts,
@@ -814,56 +824,149 @@ impl Writer {
             postcode_addresses,
             dictionaries,
             ..
-        } = self;
-        let placed = &placed;
-        std::thread::scope(|scope| {
-            let named = scope.spawn(move || -> Result<()> {
-                for (offset, (names, (_, context))) in names.into_iter().zip(placed).enumerate() {
-                    let Some(names) = names else { continue };
-                    let context = context.as_ref().filter(|context| !context.is_area_list());
-                    if let Some(context) = context
-                        && names.is_place()
-                    {
-                        dictionaries.add_place(first + offset as u64, context, &names);
+        } = &mut self;
+        let stopped =
+            || Error::Inconsistent("a commit worker stopped before its batch ended".into());
+        std::thread::scope(|scope| -> Result<()> {
+            let (to_named, named_batches) = std::sync::mpsc::sync_channel::<NamedBatch>(1);
+            let (to_index, text_batches) =
+                std::sync::mpsc::sync_channel::<Vec<text_index::Prepared>>(1);
+            let (report_named, named_done) = std::sync::mpsc::sync_channel(IN_FLIGHT);
+            let (report_indexed, indexed_done) = std::sync::mpsc::sync_channel(IN_FLIGHT);
+            let named = scope.spawn(move || {
+                for NamedBatch {
+                    first,
+                    names,
+                    placed,
+                } in named_batches
+                {
+                    let result = names
+                        .into_iter()
+                        .zip(&placed.records)
+                        .enumerate()
+                        .try_for_each(|(offset, (names, placed))| {
+                            let Some(names) = names else { return Ok(()) };
+                            let context = placed
+                                .context
+                                .as_ref()
+                                .filter(|context| !context.is_area_list());
+                            if let Some(context) = context
+                                && names.is_place()
+                            {
+                                dictionaries.add_place(first + offset as u64, context, &names);
+                            }
+                            dictionaries.add(names, context)
+                        });
+                    let failed = result.is_err();
+                    if report_named.send(result).is_err() || failed {
+                        break;
                     }
-                    dictionaries.add(names, context)?;
                 }
-                Ok(())
             });
             let indexed = scope.spawn(move || {
-                documents
-                    .into_iter()
-                    .try_for_each(|document| match document {
-                        text_index::Prepared::Document(document) => text.add(document),
-                        text_index::Prepared::Address(document, numbers) => {
-                            text.add_address(document, numbers)
-                        }
-                    })
-            });
-            let stored = placed
-                .iter()
-                .enumerate()
-                .try_for_each(|(offset, (record, context))| {
-                    let context = match context {
-                        Some(context) => contexts.intern(context)?,
-                        None => None,
-                    };
-                    records.write(record, context)?;
-                    spatial.add(first + offset as u64, record)?;
-                    if let Record::Postcode(postcode) = record {
-                        postcode_addresses.add(postcode.country, postcode.source.record_count);
+                for documents in text_batches {
+                    let result = documents
+                        .into_iter()
+                        .try_for_each(|document| match document {
+                            text_index::Prepared::Document(document) => text.add(document),
+                            text_index::Prepared::Address(document, numbers) => {
+                                text.add_address(document, numbers)
+                            }
+                        });
+                    let failed = result.is_err();
+                    if report_indexed.send(result).is_err() || failed {
+                        break;
                     }
-                    *layer_counts.entry(record.layer()).or_default() += 1;
-                    Ok(())
-                });
+                }
+            });
+            let result = (|| {
+                let mut finish = |commit: Commit| -> Result<()> {
+                    named_done.recv().map_err(|_| stopped())??;
+                    indexed_done.recv().map_err(|_| stopped())??;
+                    commit.stored?;
+                    committed(commit.records)
+                };
+                let mut pending = VecDeque::with_capacity(IN_FLIGHT);
+                let mut batches = batches.into_iter();
+                let input = loop {
+                    if pending.len() == IN_FLIGHT {
+                        finish(pending.pop_front().expect("full commit queue"))?;
+                    }
+                    let batch = match batches.next() {
+                        Some(Ok(batch)) => batch,
+                        Some(Err(error)) => break Err(error),
+                        None => break Ok(()),
+                    };
+                    let first = records.record_count();
+                    if batch.first != first {
+                        break Err(Error::Inconsistent(format!(
+                            "batch prepared for record {} was committed at record {first}",
+                            batch.first
+                        )));
+                    }
+                    let count = batch.records.len();
+                    let mut placed = Vec::with_capacity(count);
+                    let mut names = Vec::with_capacity(count);
+                    let mut documents = Vec::with_capacity(count);
+                    for prepared in batch.records {
+                        placed.push(PlacedRecord {
+                            record: prepared.record,
+                            context: prepared.context,
+                        });
+                        names.push(prepared.names);
+                        documents.push(prepared.document);
+                    }
+                    let placed = Arc::new(PlacedBatch { records: placed });
+                    if to_named
+                        .send(NamedBatch {
+                            first,
+                            names,
+                            placed: Arc::clone(&placed),
+                        })
+                        .is_err()
+                        || to_index.send(documents).is_err()
+                    {
+                        break Err(stopped());
+                    }
+                    let stored = placed.records.iter().enumerate().try_for_each(
+                        |(offset, PlacedRecord { record, context })| {
+                            let context = match context {
+                                Some(context) => contexts.intern(context)?,
+                                None => None,
+                            };
+                            records.write(record, context)?;
+                            spatial.add(first + offset as u64, record)?;
+                            if let Record::Postcode(postcode) = record {
+                                postcode_addresses
+                                    .add(postcode.country, postcode.source.record_count);
+                            }
+                            *layer_counts.entry(record.layer()).or_default() += 1;
+                            Ok(())
+                        },
+                    );
+                    let failed = stored.is_err();
+                    pending.push_back(Commit {
+                        records: count as u64,
+                        stored,
+                    });
+                    if failed {
+                        break Ok(());
+                    }
+                };
+                drop((to_named, to_index));
+                pending.into_iter().try_for_each(finish)?;
+                input
+            })();
+            drop((named_done, indexed_done));
             named
                 .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             indexed
                 .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-            stored
-        })
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            result
+        })?;
+        Ok(self)
     }
 
     pub fn into_sealing(self) -> Result<Sealing> {
@@ -1679,11 +1782,21 @@ impl BatchPreparer {
         &mut self,
         batch: Vec<(Record, Option<RecordContext>)>,
     ) -> Result<PreparedBatch> {
+        self.prepare_with(batch, |(record, context)| Ok((record, context, ())))
+            .map(|(prepared, _)| prepared)
+    }
+
+    pub(crate) fn prepare_with<T: Send, Extra: Send>(
+        &mut self,
+        batch: Vec<T>,
+        convert: impl Fn(T) -> Result<(Record, Option<RecordContext>, Extra)> + Sync,
+    ) -> Result<(PreparedBatch, Vec<Extra>)> {
         let first = self.next;
-        let records = batch
+        let (records, extras): (Vec<_>, Vec<_>) = batch
             .into_par_iter()
             .enumerate()
-            .map(|(offset, (record, context))| {
+            .map(|(offset, item)| {
+                let (record, context, extra) = convert(item)?;
                 let record_id = first + offset as u64;
                 let names = context
                     .iter()
@@ -1702,21 +1815,26 @@ impl BatchPreparer {
                 if parcel {
                     document.mark_parcel();
                 }
-                Ok(PreparedRecord {
-                    document,
-                    names: if parcel {
-                        Some(RecordNames::default())
-                    } else {
-                        (!matches!(&record, Record::Poi(poi) if poi.source.gers().is_some()))
-                            .then(|| RecordNames::of(&record))
+                Ok((
+                    PreparedRecord {
+                        document,
+                        names: if parcel {
+                            Some(RecordNames::default())
+                        } else {
+                            (!matches!(&record, Record::Poi(poi) if poi.source.gers().is_some()))
+                                .then(|| RecordNames::of(&record))
+                        },
+                        record,
+                        context,
                     },
-                    record,
-                    context,
-                })
+                    extra,
+                ))
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .unzip();
         self.next += records.len() as u64;
-        Ok(PreparedBatch { first, records })
+        Ok((PreparedBatch { first, records }, extras))
     }
 }
 
@@ -2031,6 +2149,83 @@ mod tests {
         fs::copy(reader.path(), &copy).expect("copy");
         assert_eq!(first_hit(&copy, "king").as_deref(), Some("osm:node:1"));
         assert!(!reader.path().parent().unwrap().join(SCRATCH_DIR).exists());
+    }
+
+    #[test]
+    fn the_record_stream_preserves_write_order_and_address_groups_across_batches() {
+        let dir = TempDir::new("record-stream");
+        let root = dir.join("pack");
+        let writer = Writer::create(&root).expect("writer");
+        let mut preparer = writer.preparer();
+        let batches = [
+            vec![(7, "10", "King Street"), (3, "12", "King Street")],
+            vec![(8, "14", "King Street")],
+            vec![(2, "20", "Queen Street")],
+        ]
+        .map(|batch| {
+            let expected = batch.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+            let (batch, ids) = preparer
+                .prepare_with(batch, |(id, number, street)| {
+                    Ok((address_record(id, number, street), None, id))
+                })
+                .expect("prepare");
+            assert_eq!(ids, expected);
+            Ok(batch)
+        });
+        let mut committed = Vec::new();
+        let writer = writer
+            .map(|writer, _| {
+                writer.commit_stream(batches, |count| {
+                    committed.push(count);
+                    Ok(())
+                })
+            })
+            .expect("commit");
+        assert_eq!(committed, [2, 1, 1]);
+        let (sealed, _) = writer.seal().expect("seal");
+        let manifest = sealed.publish().expect("publish");
+        assert_eq!(manifest.record_count, 4);
+        assert_eq!(manifest.text_document_count, 2);
+        let reader = Reader::open(&root).expect("reader");
+        let ids = (0..4)
+            .map(|index| reader.record_summary(index).expect("record").id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            ["osm:node:7", "osm:node:3", "osm:node:8", "osm:node:2"]
+        );
+    }
+
+    #[test]
+    fn the_record_stream_returns_the_first_failed_batch_and_counts_earlier_writes() {
+        let dir = TempDir::new("failed-record-stream");
+        let root = dir.join("pack");
+        let writer = Writer::create(&root).expect("writer");
+        let mut preparer = writer.preparer();
+        let mut broken = address_record(5, "14", "King Street");
+        let Record::Address(address) = &mut broken else {
+            unreachable!("the fixture creates an address");
+        };
+        address.geometry = point_geometry(f64::NAN, 43.0);
+        let batches = [
+            preparer.prepare(vec![(address_record(1, "10", "King Street"), None)]),
+            preparer.prepare(vec![(broken, None)]),
+            Err(Error::Decode("later source failure")),
+        ];
+        let mut committed = Vec::new();
+        let error = writer
+            .map(|writer, _| {
+                writer.commit_stream(batches, |count| {
+                    committed.push(count);
+                    Ok(())
+                })
+            })
+            .expect_err("invalid record is refused");
+        assert!(matches!(
+            error,
+            Error::BadGeometry(message) if message == "record osm:node:5 has no finite display point"
+        ));
+        assert_eq!(committed, [1]);
     }
 
     #[test]

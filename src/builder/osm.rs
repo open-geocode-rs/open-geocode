@@ -4293,15 +4293,24 @@ fn write_ordered(
     let ranked_ref = &ranked;
     let mut preparer = writer.preparer();
     let writer = std::thread::scope(|scope| -> Result<Writer> {
-        let mut writer = writer;
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (pull, pulled) = std::sync::mpsc::sync_channel(0);
         scope.spawn(move || {
             let mut records = records.peekable();
             while records.peek().is_some() {
-                let prepared = records
+                let batch = records
                     .by_ref()
                     .take(WRITE_BATCH_RECORDS)
-                    .collect::<Result<Vec<_>>>()
+                    .collect::<Result<Vec<_>>>();
+                let failed = batch.is_err();
+                if pull.send(batch).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let (send, receive) = std::sync::mpsc::sync_channel(0);
+        scope.spawn(move || {
+            for batch in pulled {
+                let prepared = batch
                     .and_then(|batch| match book {
                         Some(book) => book.records(batch),
                         None => batch
@@ -4315,81 +4324,67 @@ fn write_ordered(
                             .collect(),
                     })
                     .and_then(|batch| {
-                        let (batch, countries): (Vec<_>, Vec<_>) = batch
-                            .into_par_iter()
-                            .map(|(mut record, origin)| {
-                                let known = match &mut record {
-                                    Record::Poi(poi) => Some((&mut poi.prominence, poi.wikidata)),
-                                    Record::Place(_, place) => {
-                                        Some((&mut place.prominence, place.wikidata))
-                                    }
-                                    _ => None,
-                                };
-                                if let (Some(qrank), Some((prominence, Some(item)))) =
-                                    (qrank, known)
-                                {
-                                    prominence.importance = qrank.importance(item);
-                                    if prominence.importance > 0 {
-                                        ranked_ref.fetch_add(1, Ordering::Relaxed);
-                                    }
+                        preparer.prepare_with(batch, |(mut record, origin)| {
+                            let known = match &mut record {
+                                Record::Poi(poi) => Some((&mut poi.prominence, poi.wikidata)),
+                                Record::Place(_, place) => {
+                                    Some((&mut place.prominence, place.wikidata))
                                 }
-                                let own = match &origin {
-                                    Some(ContextOrigin::Boundary(boundary)) => {
-                                        index.own_area(*boundary)
-                                    }
-                                    _ => None,
-                                };
-                                let located = record_context(index, &record, own);
-                                let country = located
-                                    .as_ref()
-                                    .and_then(|context| context.admin_context.country_record_id());
-                                let mut context = match origin {
-                                    Some(ContextOrigin::DerivedCountry(_)) => None,
-                                    Some(ContextOrigin::Boundary(_)) => {
-                                        located.and_then(|located| {
-                                            let Record::Place(tier, place) = &record else {
-                                                return Some(located);
-                                            };
-                                            index.area_context(
-                                                *tier,
-                                                &record,
-                                                &place.source,
-                                                own,
-                                                located,
-                                            )
-                                        })
-                                    }
-                                    None => located,
-                                };
-                                if let (Some(zoning), Some(context)) = (zoning, &mut context)
-                                    && !matches!(record, Record::Place(..))
-                                {
-                                    zoning.stamp(&record, context);
+                                _ => None,
+                            };
+                            if let (Some(qrank), Some((prominence, Some(item)))) = (qrank, known) {
+                                prominence.importance = qrank.importance(item);
+                                if prominence.importance > 0 {
+                                    ranked_ref.fetch_add(1, Ordering::Relaxed);
                                 }
-                                ((record, context), country)
-                            })
-                            .unzip();
-                        preparer
-                            .prepare(batch)
-                            .map(|prepared| (prepared, countries))
+                            }
+                            let own = match &origin {
+                                Some(ContextOrigin::Boundary(boundary)) => {
+                                    index.own_area(*boundary)
+                                }
+                                _ => None,
+                            };
+                            let located = record_context(index, &record, own);
+                            let country = located
+                                .as_ref()
+                                .and_then(|context| context.admin_context.country_record_id());
+                            let mut context = match origin {
+                                Some(ContextOrigin::DerivedCountry(_)) => None,
+                                Some(ContextOrigin::Boundary(_)) => located.and_then(|located| {
+                                    let Record::Place(tier, place) = &record else {
+                                        return Some(located);
+                                    };
+                                    index.area_context(*tier, &record, &place.source, own, located)
+                                }),
+                                None => located,
+                            };
+                            if let (Some(zoning), Some(context)) = (zoning, &mut context)
+                                && !matches!(record, Record::Place(..))
+                            {
+                                zoning.stamp(&record, context);
+                            }
+                            Ok((record, context, country))
+                        })
                     });
                 let failed = prepared.is_err();
-                if sender.send(prepared).is_err() || failed {
+                if send.send(prepared).is_err() || failed {
                     break;
                 }
             }
         });
-        for prepared in receiver {
-            let (prepared, countries) = prepared?;
-            for ((id, record), country) in prepared.records().zip(countries) {
-                sample.offer(id, country, record);
-            }
-            let len = prepared.len() as u64;
-            writer = writer.commit(prepared)?;
-            progress.advance(len);
-            progress.check()?;
-        }
-        Ok(writer)
+        writer.commit_stream(
+            receive.into_iter().map(|prepared| {
+                let (prepared, countries) = prepared?;
+                for ((id, record), country) in prepared.records().zip(countries) {
+                    sample.offer(id, country, record);
+                }
+                Ok(prepared)
+            }),
+            |count| {
+                progress.advance(count);
+                progress.check()
+            },
+        )
     })?;
     Ok((writer, ranked.into_inner()))
 }
