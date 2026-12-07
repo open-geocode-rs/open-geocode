@@ -1142,6 +1142,26 @@ Rejected.
 - **Keep every decoded row from every touched chunk.** A record batch asking for one row per chunk could hold 64 times as many addresses as it uses.
 - **Report any decode failure before delivering a wave.** A failure in the consumer of an earlier row must still surface first.
 
+### Address book workers split the merge at complete cells
+
+Where. `write_address_book` in `src/builder/osm.rs` and `ExternalSorter::finish_ranges` in `src/extsort/mod.rs`.
+
+Fresh address runs retain the first and last cell in each scratch block so workers can seek to sampled range boundaries without rewriting scratch.
+Each worker folds whole slash-number cells, and one writer consumes their batches in order and groups every 64 entries into a Book chunk.
+The writer reuses checked scratch payloads for rows whose fields the slash pass leaves alone, while encoding their Book sort keys against the previous row.
+Workers share the sort budget and reserve input buffers, bounded output batches and space for complete slash cells together before any worker starts.
+Old checkpoint runs have no in-memory block marks, so their ordered reader still handles them with the existing checked codec and scratch format.
+
+Rejected.
+
+- **Cut at a fixed row count.** A slash number can lose neighboring house numbers that vote on its interpretation.
+- **Write a temporary Book per range.** A global Book chunk can straddle a range boundary, and writing both copies increases scratch traffic.
+- **Let workers reserve memory just before publishing a batch.** A later worker can hold the space the first worker needs while the writer waits for the first worker.
+
+Evidence.
+
+The 28-worker USA run spent 2m57.6s writing the address book with one saturated reader decoding rows and parsing fields.
+
 ### External sorter spill rules
 
 Where. `ExternalSorter`, `MIN_RUN_FRACTION` and `Spiller` in `src/extsort/mod.rs`.

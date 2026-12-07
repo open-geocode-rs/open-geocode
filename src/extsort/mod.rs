@@ -45,6 +45,9 @@ pub trait Spill: Sized {
     fn resident_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
     }
+    fn range_key(&self) -> Option<[u8; 8]> {
+        None
+    }
     fn encode_after(&self, delta: &mut Delta, out: &mut Vec<u8>) {
         let _ = delta;
         self.encode(out);
@@ -249,6 +252,86 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         }
     }
 
+    pub(crate) fn finish_ranges(mut self, memory: RangeMemory) -> Result<RangedSort<T>> {
+        let runs = match self.collect_for_finish()? {
+            Collected::Memory(items, memory) => {
+                return Ok(RangedSort::Ordered(Box::new(Sorted::Memory(items, memory))));
+            }
+            Collected::Runs(runs) => runs,
+        };
+        let share = self.reservation.share(self.merge_bytes);
+        if rayon::current_num_threads() > 1
+            && runs.len() <= merge::fan_in(&runs, share)
+            && let Some(RangePlan { cuts, reservations }) = self.range_plan(&runs, memory)?
+        {
+            return Ok(self.open_ranges(runs, &cuts, reservations));
+        }
+        finish_runs(&self.scratch, &self.owner, &self.budget, runs, share, None)
+            .map(|sorted| RangedSort::Ordered(Box::new(sorted)))
+    }
+
+    fn range_plan(&self, runs: &[Run], memory: RangeMemory) -> Result<Option<RangePlan>> {
+        let mut cell_bytes = 0usize;
+        let mut frame_bytes = 0;
+        for run in runs {
+            let Some((cell, frame)) =
+                run.range_buffer_bytes(memory.cell_row_bytes, memory.raw_multiplier)
+            else {
+                return Ok(None);
+            };
+            cell_bytes = cell_bytes.saturating_add(cell);
+            frame_bytes = frame_bytes.max(frame);
+        }
+        let per_range = merge::read_bytes(runs)?
+            .saturating_add(memory.output_bytes)
+            .saturating_add(cell_bytes)
+            .saturating_add(frame_bytes)
+            .max(1);
+        let available = self.budget.limit().saturating_sub(self.budget.used());
+        let parts = rayon::current_num_threads().min(available / per_range);
+        if parts < 2 {
+            return Ok(None);
+        }
+        let Some(cuts) = sampled_cuts(runs, parts) else {
+            return Ok(None);
+        };
+        let mut reservations = Vec::with_capacity(cuts.len() + 1);
+        for _ in 0..=cuts.len() {
+            let mut reservation = Reservation::empty(&self.budget);
+            if !reservation.try_grow(per_range) {
+                return Ok(None);
+            }
+            reservations.push(reservation);
+        }
+        Ok(Some(RangePlan { cuts, reservations }))
+    }
+
+    fn open_ranges(
+        &self,
+        runs: Vec<Run>,
+        cuts: &[[u8; 8]],
+        reservations: Vec<Reservation>,
+    ) -> RangedSort<T> {
+        note_merge(&self.owner, &runs);
+        let mut ranges: Vec<Vec<Cursor>> = (0..=cuts.len()).map(|_| Vec::new()).collect();
+        for run in runs {
+            for (range, cursor) in ranges.iter_mut().zip(run.partition(cuts)) {
+                range.extend(cursor);
+            }
+        }
+        RangedSort::Ranges(
+            ranges
+                .into_iter()
+                .zip(reservations)
+                .map(|(cursors, memory)| MergeRange {
+                    scratch: Arc::clone(&self.scratch),
+                    cursors,
+                    memory,
+                })
+                .collect(),
+        )
+    }
+
     pub(crate) fn prepare_merge(mut self) -> Result<PreparedSort<T>> {
         Ok(match self.collect_for_finish()? {
             Collected::Memory(items, memory) => PreparedSort::Memory(items, memory),
@@ -317,6 +400,59 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
 enum Collected<T> {
     Memory(std::vec::IntoIter<T>, Reservation),
     Runs(Vec<Run>),
+}
+
+pub(crate) enum RangedSort<T> {
+    Ordered(Box<Sorted<T>>),
+    Ranges(Vec<MergeRange>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RangeMemory {
+    pub(crate) output_bytes: usize,
+    pub(crate) cell_row_bytes: usize,
+    pub(crate) raw_multiplier: usize,
+}
+
+struct RangePlan {
+    cuts: Vec<[u8; 8]>,
+    reservations: Vec<Reservation>,
+}
+
+pub(crate) struct MergeRange {
+    scratch: Arc<Scratch>,
+    cursors: Vec<Cursor>,
+    memory: Reservation,
+}
+
+impl MergeRange {
+    pub(crate) fn open<T: Spill + Ord>(self) -> Result<Merge<T>> {
+        Merge::open_cursors(&self.scratch, self.cursors, self.memory, 1)
+    }
+}
+
+fn sampled_cuts(runs: &[Run], parts: usize) -> Option<Vec<[u8; 8]>> {
+    let mut samples = Vec::new();
+    for run in runs {
+        samples.extend(run.samples()?);
+    }
+    samples.sort_unstable_by_key(|&(key, _)| key);
+    let first = samples.first()?.0;
+    let rows = samples.iter().map(|&(_, rows)| rows).sum::<u64>();
+    let mut sum = 0;
+    let mut next = 1;
+    let mut cuts = Vec::with_capacity(parts - 1);
+    for (key, rows_in_frame) in samples {
+        sum += rows_in_frame;
+        let reached = u128::from(sum) * parts as u128 / u128::from(rows);
+        if reached >= next && next < parts as u128 {
+            if key != first && cuts.last() != Some(&key) {
+                cuts.push(key);
+            }
+            next = reached + 1;
+        }
+    }
+    (!cuts.is_empty()).then_some(cuts)
 }
 
 pub(crate) enum PreparedSort<T> {
@@ -516,7 +652,7 @@ fn write_run<T: Spill + Sync>(
             .map(|chunk| {
                 let mut raw = Vec::with_capacity(block + block / 4);
                 block::encode_block(chunk, &mut raw);
-                Frame::compress(raw, chunk.len(), level)
+                Frame::compress(raw, chunk.len(), level).map(|frame| frame.with_keys(chunk))
             })
             .collect::<Vec<_>>();
         let (mut raw_bytes, mut count) = (0, 0);
@@ -736,9 +872,13 @@ impl<T: Spill> IndexedSpool<T> {
     }
 
     pub fn write(&mut self, item: &T) -> Result<()> {
+        self.write_encoded(|buffer| item.encode(buffer))
+    }
+
+    pub(crate) fn write_encoded(&mut self, encode: impl FnOnce(&mut Vec<u8>)) -> Result<()> {
         self.offsets.push(self.bytes);
         self.buffer.clear();
-        item.encode(&mut self.buffer);
+        encode(&mut self.buffer);
         self.prefix.clear();
         put_u64(&mut self.prefix, self.buffer.len() as u64);
         self.file.write_all(&self.prefix)?;
@@ -945,6 +1085,51 @@ mod tests {
 
     fn files(scratch: &Scratch) -> usize {
         fs::read_dir(scratch.path()).expect("scratch").count()
+    }
+
+    #[test]
+    fn a_shared_range_frame_checks_its_compressed_length() {
+        struct RangedNumber(u64);
+
+        impl Spill for RangedNumber {
+            fn encode(&self, out: &mut Vec<u8>) {
+                put_u64(out, self.0);
+            }
+
+            fn decode(input: &mut &[u8]) -> Result<Self> {
+                Ok(Self(get_u64(input)?))
+            }
+
+            fn range_key(&self) -> Option<[u8; 8]> {
+                Some(self.0.to_be_bytes())
+            }
+        }
+
+        let (_dir, scratch) = scratch("range-length");
+        let owner = scratch.owner("ranges");
+        let items = (0..32).map(RangedNumber).collect::<Vec<_>>();
+        let run = write_run(&scratch, &owner, &items, BLOCK_BYTES, 1).expect("write run");
+        let path = run.state().files(&scratch).next().expect("chunk");
+        let mut partitions = run.partition(&[16_u64.to_be_bytes()]);
+        File::options()
+            .write(true)
+            .open(&path)
+            .expect("open chunk")
+            .write_all(&u32::MAX.to_le_bytes())
+            .expect("damage length");
+        let mut first = partitions[0].take().expect("first range");
+        assert!(matches!(
+            first.next_block(),
+            Err(Error::BadScratch {
+                detail: "block extends beyond its range" | "block length is out of range",
+                ..
+            })
+        ));
+        drop(first);
+        assert!(path.exists());
+        drop(partitions);
+        assert!(!path.exists());
+        assert_eq!(owner.traffic().live_bytes, 0);
     }
 
     #[test]

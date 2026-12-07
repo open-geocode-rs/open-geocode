@@ -74,8 +74,8 @@ use crate::{
     },
     enclosing::AreaTags,
     extsort::{
-        AdmittedSort, ExternalSorter, IndexedSpool, RunState, Scratch, ScratchFile, Sorted,
-        SorterState, Spill, Spool, SpoolFile,
+        AdmittedSort, ExternalSorter, IndexedSpool, MergeRange, RangeMemory, RangedSort, RunState,
+        Scratch, ScratchFile, Sorted, SorterState, Spill, Spool, SpoolFile,
     },
     memory::{Budget, Reservation},
     pack::{
@@ -111,8 +111,8 @@ use pbf::for_each_block;
 pub use pbf::replication_timestamp;
 use scan::scan_block;
 use spill::{
-    Body, Datasets, House, Lent, PendingAddress, PendingNamed, PendingRecord, PlacedAddress,
-    WayKind, point_key,
+    AddressBookRow, Body, Datasets, House, Lent, PendingAddress, PendingNamed, PendingRecord,
+    PlacedAddress, WayKind, point_key,
 };
 use timezone::Timezones;
 
@@ -3621,6 +3621,8 @@ const DROPPED: u64 = 0;
 const DISPUTED: u64 = 1;
 const MAX_HOUSE_PARTS: usize = 16;
 const HOUSE_VERDICT_BATCH: usize = 4_096;
+const ADDRESS_BOOK_BATCH_BYTES: usize = 2 << 20;
+const ADDRESS_PAYLOAD_DECODE_GROWTH: usize = 2 * size_of::<crate::geo::Entrance>().div_ceil(3) + 4;
 
 type Verdicts = Sorted<(u64, u64)>;
 
@@ -3631,11 +3633,89 @@ fn write_address_book(
     is_parcel: impl Fn(&PendingAddress) -> bool + Sync,
 ) -> Result<BookFile<PendingAddress>> {
     let mut book = Book::create(scratch, "address-book")?;
-    overlapped(
-        |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, &is_parcel, emit),
-        |address| book.push(address).map(drop),
-    )?;
+    match addresses.finish_ranges(RangeMemory {
+        output_bytes: 3 * ADDRESS_BOOK_BATCH_BYTES,
+        cell_row_bytes: slash::cell_row_bytes::<AddressBookRow>(),
+        raw_multiplier: ADDRESS_PAYLOAD_DECODE_GROWTH,
+    })? {
+        RangedSort::Ordered(addresses) => overlapped(
+            |emit| slash::read_slash_numbers(addresses, slash_numbers, &is_parcel, emit),
+            |address| book.push(address).map(drop),
+        )?,
+        RangedSort::Ranges(ranges) => {
+            write_address_ranges(ranges, scratch, &mut book, slash_numbers, &is_parcel)?;
+        }
+    }
     book.finish()
+}
+
+fn write_address_ranges(
+    ranges: Vec<MergeRange>,
+    scratch: &Scratch,
+    book: &mut Book<PendingAddress>,
+    counts: &mut SlashNumberCounts,
+    is_parcel: &(impl Fn(&PendingAddress) -> bool + Sync),
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let jobs = ranges
+            .into_iter()
+            .map(|range| {
+                let (send, receive) = std::sync::mpsc::sync_channel::<Vec<AddressBookRow>>(0);
+                let reader = scope.spawn(move || {
+                    let mut local = SlashNumberCounts::default();
+                    let mut batch = Vec::new();
+                    let mut bytes = 0;
+                    let send = |batch| {
+                        scratch.check_cancelled()?;
+                        send.send(batch).map_err(|_| {
+                            Error::Inconsistent("an address range lost its book writer".into())
+                        })
+                    };
+                    slash::read_slash_numbers(
+                        range.open()?,
+                        &mut local,
+                        is_parcel,
+                        |row: AddressBookRow| {
+                            let size = row.resident_bytes();
+                            if !batch.is_empty() && bytes + size > ADDRESS_BOOK_BATCH_BYTES {
+                                send(std::mem::take(&mut batch))?;
+                                bytes = 0;
+                            }
+                            bytes += size;
+                            batch.push(row);
+                            Ok(())
+                        },
+                    )?;
+                    if !batch.is_empty() {
+                        send(batch)?;
+                    }
+                    Ok::<_, Error>(local)
+                });
+                (receive, reader)
+            })
+            .collect::<Vec<_>>();
+        for (receive, reader) in jobs {
+            for batch in receive {
+                for AddressBookRow { address, payload } in batch {
+                    book.push_using(address, |address, previous, out| {
+                        AddressBookRow::encode_following(
+                            address,
+                            previous,
+                            out,
+                            payload.as_deref(),
+                        );
+                    })?;
+                }
+            }
+            let local = reader
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            counts.unit_first += local.unit_first;
+            counts.number_first += local.number_first;
+            counts.unresolved += local.unresolved;
+        }
+        Ok(())
+    })
 }
 
 fn replay_address_book(

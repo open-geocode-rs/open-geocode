@@ -84,9 +84,18 @@ impl<T: Spill + Ord> Merge<T> {
         runs: Vec<Run>,
         buffers: Reservation,
     ) -> Result<Self> {
-        let sources = runs.len();
         let cursors = runs.into_iter().map(Cursor::consume).collect();
-        let prefetch = Prefetch::start(scratch, cursors, PREFETCH_THREADS);
+        Self::open_cursors(scratch, cursors, buffers, PREFETCH_THREADS)
+    }
+
+    pub(super) fn open_cursors(
+        scratch: &Arc<Scratch>,
+        cursors: Vec<Cursor>,
+        buffers: Reservation,
+        prefetch_threads: usize,
+    ) -> Result<Self> {
+        let sources = cursors.len();
+        let prefetch = Prefetch::start(scratch, cursors, prefetch_threads);
         let mut merge = Self {
             prefetch,
             blocks: (0..sources).map(|_| None).collect(),

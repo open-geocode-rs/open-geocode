@@ -69,6 +69,7 @@ pub(super) struct Frame {
     items: u32,
     level: i32,
     bytes: Vec<u8>,
+    keys: Option<([u8; 8], [u8; 8])>,
 }
 
 impl Frame {
@@ -80,9 +81,18 @@ impl Frame {
             items,
             level,
             bytes: Vec::new(),
+            keys: None,
         };
         frame.recompress(level)?;
         Ok(frame)
+    }
+
+    pub(super) fn with_keys<T: Spill>(mut self, items: &[T]) -> Self {
+        self.keys = items
+            .first()
+            .and_then(Spill::range_key)
+            .zip(items.last().and_then(Spill::range_key));
+        self
     }
 
     fn recompress(&mut self, level: i32) -> Result<()> {
@@ -116,6 +126,50 @@ impl Frame {
 struct Chunk {
     path: PathBuf,
     bytes: u64,
+    frames: Vec<FrameRange>,
+}
+
+#[derive(Debug)]
+struct FrameRange {
+    start: u64,
+    end: u64,
+    first: [u8; 8],
+    last: [u8; 8],
+    items: u32,
+    raw_bytes: usize,
+}
+
+#[derive(Debug)]
+struct ChunkLease {
+    scratch: Arc<Scratch>,
+    owner: Arc<Owner>,
+    chunk: Chunk,
+}
+
+impl Drop for ChunkLease {
+    fn drop(&mut self) {
+        self.scratch
+            .remove(&self.owner, &self.chunk.path, self.chunk.bytes);
+    }
+}
+
+#[derive(Debug)]
+struct ChunkRange {
+    lease: Arc<ChunkLease>,
+    start: u64,
+    end: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeyRange {
+    low: Option<[u8; 8]>,
+    high: Option<[u8; 8]>,
+}
+
+impl KeyRange {
+    fn contains(self, key: [u8; 8]) -> bool {
+        self.low.is_none_or(|low| low <= key) && self.high.is_none_or(|high| key < high)
+    }
 }
 
 #[derive(Debug)]
@@ -189,6 +243,7 @@ impl Run {
             chunks.push_back(Chunk {
                 path,
                 bytes: *bytes,
+                frames: Vec::new(),
             });
         }
         Ok(Self {
@@ -202,6 +257,95 @@ impl Run {
             level: state.level,
             depth: state.depth,
         })
+    }
+
+    pub(super) fn samples(&self) -> Option<impl Iterator<Item = ([u8; 8], u64)> + '_> {
+        if self.chunks.iter().any(|chunk| chunk.frames.is_empty()) {
+            return None;
+        }
+        Some(self.chunks.iter().flat_map(|chunk| {
+            chunk
+                .frames
+                .iter()
+                .map(|frame| (frame.first, u64::from(frame.items)))
+        }))
+    }
+
+    pub(super) fn range_buffer_bytes(
+        &self,
+        row_bytes: usize,
+        raw_multiplier: usize,
+    ) -> Option<(usize, usize)> {
+        if self.chunks.iter().any(|chunk| chunk.frames.is_empty()) {
+            return None;
+        }
+        let mut largest = 0;
+        let mut largest_frame = 0;
+        let mut pending = 0usize;
+        let mut last = None;
+        for frame in self.chunks.iter().flat_map(|chunk| &chunk.frames) {
+            let frame_bytes = (frame.items as usize)
+                .saturating_mul(row_bytes)
+                .saturating_add(frame.raw_bytes.saturating_mul(raw_multiplier));
+            largest_frame = largest_frame.max(frame_bytes);
+            if last != Some(frame.first) {
+                pending = 0;
+            }
+            pending = pending.saturating_add(frame_bytes);
+            largest = largest.max(pending);
+            if frame.first != frame.last {
+                pending = frame_bytes;
+            }
+            last = Some(frame.last);
+        }
+        Some((largest, largest_frame))
+    }
+
+    pub(super) fn partition(mut self, cuts: &[[u8; 8]]) -> Vec<Option<Cursor>> {
+        let mut ranges: Vec<VecDeque<ChunkRange>> =
+            (0..=cuts.len()).map(|_| VecDeque::new()).collect();
+        for chunk in self.chunks.drain(..) {
+            let lease = Arc::new(ChunkLease {
+                scratch: Arc::clone(&self.scratch),
+                owner: Arc::clone(&self.owner),
+                chunk,
+            });
+            for (index, range) in ranges.iter_mut().enumerate() {
+                let frames = &lease.chunk.frames;
+                let low = index.checked_sub(1).map(|previous| cuts[previous]);
+                let high = cuts.get(index).copied();
+                let first = frames.partition_point(|frame| low.is_some_and(|low| frame.last < low));
+                let end =
+                    frames.partition_point(|frame| high.is_none_or(|high| frame.first < high));
+                if let Some(frames) = frames.get(first..end)
+                    && let (Some(first), Some(last)) = (frames.first(), frames.last())
+                {
+                    range.push_back(ChunkRange {
+                        lease: Arc::clone(&lease),
+                        start: first.start,
+                        end: last.end,
+                    });
+                }
+            }
+        }
+        ranges
+            .into_iter()
+            .enumerate()
+            .map(|(index, chunks)| {
+                (!chunks.is_empty()).then(|| Cursor {
+                    chunks: Chunks::Range {
+                        chunks,
+                        owner: Arc::clone(&self.owner),
+                        keys: KeyRange {
+                            low: index.checked_sub(1).map(|lower| cuts[lower]),
+                            high: cuts.get(index).copied(),
+                        },
+                    },
+                    chunk: None,
+                    compressed: Vec::new(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -266,7 +410,11 @@ impl RunWriter {
             self.file = None;
             let path = scratch.new_file(&self.label);
             let file = scratch.create_file(&path);
-            self.run.chunks.push_back(Chunk { path, bytes: 0 });
+            self.run.chunks.push_back(Chunk {
+                path,
+                bytes: 0,
+                frames: Vec::new(),
+            });
             match file {
                 Ok(file) => self.file = Some(file),
                 Err(source) => {
@@ -281,6 +429,16 @@ impl RunWriter {
             }
         }
         let chunk = self.run.chunks.back_mut().expect("chunk");
+        if let Some((first, last)) = frame.keys {
+            chunk.frames.push(FrameRange {
+                start: chunk.bytes,
+                end: chunk.bytes + bytes,
+                first,
+                last,
+                items: frame.items,
+                raw_bytes: frame.raw.len(),
+            });
+        }
         chunk.bytes += bytes;
         let started = Instant::now();
         let written = self
@@ -387,22 +545,35 @@ pub(super) struct Block {
     position: usize,
     left: u32,
     delta: Delta,
+    range: Option<KeyRange>,
 }
 
 impl Block {
     pub(super) fn next<T: Spill>(&mut self) -> Option<Result<T>> {
-        if self.left == 0 {
-            return None;
+        while self.left > 0 {
+            self.left -= 1;
+            let mut input = &self.raw[self.position..];
+            let before = input.len();
+            let item = T::decode_after(&mut self.delta, &mut input);
+            self.position += before - input.len();
+            let item = match item {
+                Ok(item) => item,
+                Err(error) => return Some(Err(error)),
+            };
+            if self.left == 0 && self.position != self.raw.len() {
+                return Some(Err(Error::Decode("scratch block has trailing bytes")));
+            }
+            if let Some(range) = self.range {
+                let Some(key) = item.range_key() else {
+                    return Some(Err(Error::Decode("scratch item has no range key")));
+                };
+                if !range.contains(key) {
+                    continue;
+                }
+            }
+            return Some(Ok(item));
         }
-        self.left -= 1;
-        let mut input = &self.raw[self.position..];
-        let before = input.len();
-        let item = T::decode_after(&mut self.delta, &mut input);
-        self.position += before - input.len();
-        if item.is_ok() && self.left == 0 && self.position != self.raw.len() {
-            return Some(Err(Error::Decode("scratch block has trailing bytes")));
-        }
-        Some(item)
+        None
     }
 }
 
@@ -414,12 +585,34 @@ enum Chunks {
         next: usize,
         owner: Arc<Owner>,
     },
+    Range {
+        chunks: VecDeque<ChunkRange>,
+        owner: Arc<Owner>,
+        keys: KeyRange,
+    },
+}
+
+#[derive(Debug)]
+struct ChunkPosition {
+    path: PathBuf,
+    position: u64,
+    end: Option<u64>,
+}
+
+impl ChunkPosition {
+    fn whole(path: PathBuf) -> Self {
+        Self {
+            path,
+            position: 0,
+            end: None,
+        }
+    }
 }
 
 #[derive(Debug)]
 pub(super) struct Cursor {
     chunks: Chunks,
-    chunk: Option<(PathBuf, u64)>,
+    chunk: Option<ChunkPosition>,
     compressed: Vec<u8>,
 }
 
@@ -447,28 +640,39 @@ impl Cursor {
     fn owner(&self) -> &Owner {
         match &self.chunks {
             Chunks::Consumed(run) => &run.owner,
-            Chunks::Kept { owner, .. } => owner,
+            Chunks::Kept { owner, .. } | Chunks::Range { owner, .. } => owner,
         }
     }
 
     fn next_chunk(&mut self) -> bool {
         let finished = self.chunk.take();
-        let path = match &mut self.chunks {
+        self.chunk = match &mut self.chunks {
             Chunks::Consumed(run) => {
                 if finished.is_some()
                     && let Some(chunk) = run.chunks.pop_front()
                 {
                     run.scratch.remove(&run.owner, &chunk.path, chunk.bytes);
                 }
-                run.chunks.front().map(|chunk| chunk.path.clone())
+                run.chunks
+                    .front()
+                    .map(|chunk| ChunkPosition::whole(chunk.path.clone()))
             }
             Chunks::Kept { paths, next, .. } => {
-                let path = paths.get(*next).cloned();
+                let path = paths.get(*next).cloned().map(ChunkPosition::whole);
                 *next += 1;
                 path
             }
+            Chunks::Range { chunks, .. } => {
+                if finished.is_some() {
+                    chunks.pop_front();
+                }
+                chunks.front().map(|range| ChunkPosition {
+                    path: range.lease.chunk.path.clone(),
+                    position: range.start,
+                    end: Some(range.end),
+                })
+            }
         };
-        self.chunk = path.map(|path| (path, 0));
         self.chunk.is_some()
     }
 
@@ -477,11 +681,25 @@ impl Cursor {
             if self.chunk.is_none() && !self.next_chunk() {
                 return Ok(None);
             }
-            let (path, position) = self.chunk.as_mut().expect("chunk");
+            let ChunkPosition {
+                path,
+                position,
+                end,
+            } = self.chunk.as_mut().expect("chunk");
+            if *end == Some(*position) {
+                self.next_chunk();
+                continue;
+            }
             let mut file = File::open(&*path).at("failed to open scratch file", &*path)?;
             file.seek(SeekFrom::Start(*position))?;
             let mut header = [0u8; HEADER_BYTES];
             match read_full(&mut file, &mut header)? {
+                0 if end.is_some() => {
+                    return Err(Error::BadScratch {
+                        path: path.clone(),
+                        detail: "truncated range block",
+                    });
+                }
                 0 => {
                     drop(file);
                     self.next_chunk();
@@ -503,13 +721,32 @@ impl Cursor {
                 ) as usize
             };
             let (compressed_len, raw_len, items) = (field(0), field(1), field(2));
+            let block_bytes = HEADER_BYTES
+                .checked_add(compressed_len)
+                .and_then(|bytes| u64::try_from(bytes).ok())
+                .ok_or_else(|| Error::BadScratch {
+                    path: path.clone(),
+                    detail: "block length is out of range",
+                })?;
+            let next = position
+                .checked_add(block_bytes)
+                .ok_or_else(|| Error::BadScratch {
+                    path: path.clone(),
+                    detail: "block offset is out of range",
+                })?;
+            if end.is_some_and(|end| next > end) {
+                return Err(Error::BadScratch {
+                    path: path.clone(),
+                    detail: "block extends beyond its range",
+                });
+            }
             self.compressed.resize(compressed_len, 0);
             file.read_exact(&mut self.compressed)
                 .map_err(|_| Error::BadScratch {
                     path: path.clone(),
                     detail: "truncated block",
                 })?;
-            *position += (HEADER_BYTES + compressed_len) as u64;
+            *position = next;
             let mut raw = Vec::new();
             raw.try_reserve_exact(raw_len).map_err(|_| {
                 Error::OutOfResources(format!(
@@ -525,16 +762,16 @@ impl Cursor {
                     detail: "block does not decompress",
                 });
             }
-            self.owner().read(
-                items as u64,
-                raw_len as u64,
-                (HEADER_BYTES + compressed_len) as u64,
-            );
+            self.owner().read(items as u64, raw_len as u64, block_bytes);
             return Ok(Some(Block {
                 raw,
                 position: 0,
                 left: items as u32,
                 delta: Delta::default(),
+                range: match &self.chunks {
+                    Chunks::Range { keys, .. } => Some(*keys),
+                    _ => None,
+                },
             }));
         }
     }

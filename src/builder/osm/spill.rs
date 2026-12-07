@@ -451,7 +451,7 @@ impl PendingAddress {
         }
     }
 
-    fn encode_rest(&self, previous: Option<&Self>, out: &mut Vec<u8>) {
+    fn encode_order(&self, previous: Option<&Self>, out: &mut Vec<u8>) {
         let shared = previous.map(|previous| {
             previous
                 .order
@@ -464,6 +464,14 @@ impl PendingAddress {
             put_u64(out, shared as u64);
         }
         put_bytes(out, &self.order[shared.unwrap_or(0)..]);
+    }
+
+    fn encode_rest(&self, previous: Option<&Self>, out: &mut Vec<u8>) {
+        self.encode_order(previous, out);
+        self.encode_payload(out);
+    }
+
+    fn encode_payload(&self, out: &mut Vec<u8>) {
         put_u64(out, self.street_len as u64);
         put_u64(out, self.group_len as u64);
         put_u64(out, self.seq);
@@ -506,6 +514,13 @@ impl PendingAddress {
     }
 
     fn decode_rest(previous: Option<&Self>, input: &mut &[u8]) -> Result<Self> {
+        Self::decode_with_payload(previous, input).map(|(address, _)| address)
+    }
+
+    fn decode_with_payload<'a>(
+        previous: Option<&Self>,
+        input: &mut &'a [u8],
+    ) -> Result<(Self, &'a [u8])> {
         let start = match previous {
             Some(previous) => previous
                 .order
@@ -520,6 +535,7 @@ impl PendingAddress {
         let mut order = Vec::with_capacity(shared + rest.len());
         order.extend_from_slice(start);
         order.extend_from_slice(rest);
+        let payload = *input;
         let street_len = usize::try_from(get_u64(input)?)?;
         let group_len = usize::try_from(get_u64(input)?)?;
         if street_len < CELL_KEY_LEN || street_len > group_len || group_len > order.len() {
@@ -541,7 +557,7 @@ impl PendingAddress {
             ObjectType::Row => u32::try_from(get_u64(input)?)?,
             _ => 0,
         };
-        Ok(Self {
+        let address = Self {
             order,
             street_len,
             group_len,
@@ -568,7 +584,73 @@ impl PendingAddress {
                     name: Some(get_string(input)?),
                 })),
             },
+        };
+        Ok((address, &payload[..payload.len() - input.len()]))
+    }
+}
+
+pub(super) struct AddressBookRow {
+    pub(super) address: PendingAddress,
+    pub(super) payload: Option<Box<[u8]>>,
+}
+
+impl AddressBookRow {
+    pub(super) fn encode_following(
+        address: &PendingAddress,
+        previous: Option<&PendingAddress>,
+        out: &mut Vec<u8>,
+        payload: Option<&[u8]>,
+    ) {
+        address.encode_order(previous, out);
+        if let Some(payload) = payload {
+            out.extend_from_slice(payload);
+        } else {
+            address.encode_payload(out);
+        }
+    }
+}
+
+impl Eq for AddressBookRow {}
+
+impl PartialEq for AddressBookRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl PartialOrd for AddressBookRow {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AddressBookRow {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.address.cmp(&other.address)
+    }
+}
+
+impl Spill for AddressBookRow {
+    fn encode(&self, out: &mut Vec<u8>) {
+        Self::encode_following(&self.address, None, out, self.payload.as_deref());
+    }
+
+    fn decode(input: &mut &[u8]) -> Result<Self> {
+        let (address, payload) = PendingAddress::decode_with_payload(None, input)?;
+        Ok(Self {
+            address,
+            payload: Some(payload.into()),
         })
+    }
+
+    fn range_key(&self) -> Option<[u8; 8]> {
+        self.address.range_key()
+    }
+
+    fn resident_bytes(&self) -> usize {
+        self.address.resident_bytes()
+            + std::mem::size_of::<Option<Box<[u8]>>>()
+            + self.payload.as_ref().map_or(0, |payload| payload.len())
     }
 }
 
@@ -974,6 +1056,10 @@ impl Spill for PendingAddress {
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
         Self::decode_rest(None, input)
+    }
+
+    fn range_key(&self) -> Option<[u8; 8]> {
+        self.order.first_chunk().copied()
     }
 
     fn resident_bytes(&self) -> usize {

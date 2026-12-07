@@ -52,7 +52,8 @@ impl<T: Entry> Spill for Chunk<T> {
 
 pub(crate) struct Book<T> {
     spool: IndexedSpool<Chunk<T>>,
-    chunk: Vec<T>,
+    chunk: Vec<u8>,
+    previous: Option<T>,
     len: u64,
 }
 
@@ -60,7 +61,8 @@ impl<T: Entry> Book<T> {
     pub(crate) fn create(scratch: &Arc<Scratch>, label: &str) -> Result<Self> {
         Ok(Self {
             spool: IndexedSpool::create(scratch, label)?,
-            chunk: Vec::with_capacity(CHUNK_ITEMS),
+            chunk: Vec::new(),
+            previous: None,
             len: 0,
         })
     }
@@ -70,17 +72,37 @@ impl<T: Entry> Book<T> {
     }
 
     pub(crate) fn push(&mut self, item: T) -> Result<u64> {
-        self.chunk.push(item);
+        self.push_using(item, T::encode_following)
+    }
+
+    pub(crate) fn push_using(
+        &mut self,
+        item: T,
+        encode: impl FnOnce(&T, Option<&T>, &mut Vec<u8>),
+    ) -> Result<u64> {
+        encode(&item, self.previous.as_ref(), &mut self.chunk);
+        self.previous = Some(item);
         self.len += 1;
-        if self.chunk.len() == CHUNK_ITEMS {
-            self.spool.write(&Chunk(std::mem::take(&mut self.chunk)))?;
+        if self.len.is_multiple_of(CHUNK_ITEMS as u64) {
+            self.flush_chunk(CHUNK_ITEMS as u64)?;
         }
         Ok(self.len - 1)
     }
 
+    fn flush_chunk(&mut self, count: u64) -> Result<()> {
+        self.spool.write_encoded(|out| {
+            put_u64(out, count);
+            out.extend_from_slice(&self.chunk);
+        })?;
+        self.chunk.clear();
+        self.previous = None;
+        Ok(())
+    }
+
     pub(crate) fn finish(mut self) -> Result<BookFile<T>> {
-        if !self.chunk.is_empty() {
-            self.spool.write(&Chunk(std::mem::take(&mut self.chunk)))?;
+        let remaining = self.len % CHUNK_ITEMS as u64;
+        if remaining != 0 {
+            self.flush_chunk(remaining)?;
         }
         Ok(BookFile {
             file: self.spool.finish()?,
