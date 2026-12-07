@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     builder::addresses::Coverage,
-    builder::progress::{BuildStage, Progress, TerminalObserver},
+    builder::progress::{Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
     memory::{Budget, Reservation},
@@ -340,12 +340,6 @@ pub(super) fn reserve(
     Err(Error::OutOfResources(format!(
         "{action} needs {bytes} more bytes. Raise --memory-budget-mb or pass --force"
     )))
-}
-
-struct Way {
-    id: i64,
-    refs: Vec<i64>,
-    tags: Option<BTreeMap<String, String>>,
 }
 
 pub fn build(input: &Path, output: &Path, date: Option<&str>) -> Result<()> {

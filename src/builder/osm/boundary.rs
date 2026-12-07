@@ -39,24 +39,9 @@ use super::{
     place::place_layer,
     poi::{PoiCandidate, outline},
     street::is_settlement,
-    tags::{OsmTags, alternate_names, item, language_names, name_tags, prominence},
+    tags::{OsmTags, alternate_names, item, language_names, prominence},
     timezone::Timezones,
 };
-
-const BOUNDARY_TAG_KEYS: [&str; 12] = [
-    "ISO3166-1:alpha2",
-    "ISO3166-1:alpha3",
-    "ISO3166-2",
-    "admin_level",
-    "boundary",
-    "country_code",
-    "default_language",
-    "designation",
-    "license_plate_code",
-    "place",
-    "wikidata",
-    "wikipedia",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PolygonRelation {
@@ -83,13 +68,6 @@ pub(crate) struct Vertex {
     pub node_id: i64,
     pub lat: f64,
     pub lon: f64,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct BoundaryWay {
-    pub object_id: i64,
-    pub tags: BTreeMap<String, String>,
-    pub vertices: Vec<Vertex>,
 }
 
 #[derive(Debug)]
@@ -1092,14 +1070,6 @@ pub(crate) fn record_context(
         Record::Street(_) | Record::Postcode(_) => SourceContext::default(),
     };
     Some(index.context_around(lon, lat, &source, own))
-}
-
-pub(crate) fn boundary_tags(tags: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    BOUNDARY_TAG_KEYS
-        .into_iter()
-        .filter_map(|key| Some((key.to_string(), tags.get(key)?.clone())))
-        .chain(name_tags(tags))
-        .collect()
 }
 
 impl BoundaryIndex {

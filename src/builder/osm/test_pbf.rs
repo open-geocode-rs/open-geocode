@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 use crate::util::codec::{put_bytes, put_u64, zigzag};
 
@@ -193,7 +193,15 @@ fn primitive_block(elements: &[TestElement], nested: NestedMembers<'_>) -> Vec<u
             } => {
                 let mut relation = Vec::new();
                 varint_field(&mut relation, 1, *id as u64);
-                tag_fields(&mut relation, &mut strings, tags);
+                let mut tags = Cow::Borrowed(tags.as_slice());
+                if !tags.iter().any(|(key, _)| *key == "type") {
+                    if tags.contains(&("boundary", "administrative")) {
+                        tags.to_mut().push(("type", "boundary"));
+                    } else if !members.is_empty() && tags.iter().any(|(key, _)| *key == "place") {
+                        tags.to_mut().push(("type", "multipolygon"));
+                    }
+                }
+                tag_fields(&mut relation, &mut strings, &tags);
                 let nested = nested
                     .iter()
                     .find_map(|(parent, members)| (parent == id).then_some(*members))

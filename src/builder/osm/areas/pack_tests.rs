@@ -2,6 +2,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
+    process::Command,
     sync::{Arc, LazyLock, Mutex},
     thread::{self, JoinHandle},
 };
@@ -64,39 +65,35 @@ fn install_asset(asset: &Path, pack: &Path) -> Pin {
     pin
 }
 
+fn build_fixture_asset(inputs: &[PathBuf], fixture: &Path, layout: Layout) -> PathBuf {
+    let source = fixture.join("asset-source.osm.pbf");
+    if inputs.is_empty() {
+        write_pbf(&source, &[]);
+    } else {
+        let sorted = Command::new("osmium")
+            .args(["sort", "--no-progress", "-o"])
+            .arg(&source)
+            .args(inputs)
+            .output()
+            .expect("start osmium to sort the asset fixture");
+        assert!(
+            sorted.status.success(),
+            "sort the asset fixture: {}",
+            String::from_utf8_lossy(&sorted.stderr)
+        );
+    }
+    let asset = fixture.join("asset");
+    build_with_options(&source, &asset, DATE, layout, None, None).expect("produce fixture asset");
+    asset
+}
+
 pub(crate) fn test_options(mut options: BuildOsmOptions, inputs: &[PathBuf]) -> BuildOsmOptions {
     let cache = options.pack.join(CACHE);
     options.admin_areas = if cache.join(INDEX_NAME).is_file() {
         pin(&cache)
     } else {
         let fixture = TempDir::new("admin-areas-input");
-        let combined = fixture.join("world.osm.pbf");
-        let world = match inputs {
-            [] => {
-                write_pbf(&combined, &[]);
-                &combined
-            }
-            [input] => input,
-            [input, rest @ ..] => {
-                let mut bytes = fs::read(input).expect("read first fixture");
-                for input in rest {
-                    let data = osmpbf::BlobReader::from_path(input)
-                        .expect("fixture PBF")
-                        .nth(1)
-                        .expect("fixture data blob")
-                        .expect("blob")
-                        .offset()
-                        .expect("blob offset")
-                        .0;
-                    let data = usize::try_from(data).expect("fixture offset");
-                    bytes.extend_from_slice(&fs::read(input).expect("read fixture")[data..]);
-                }
-                fs::write(&combined, bytes).expect("write combined fixture");
-                &combined
-            }
-        };
-        let asset = fixture.join("asset");
-        build(world, &asset, Some(DATE)).expect("produce fixture asset");
+        let asset = build_fixture_asset(inputs, &fixture, Layout::default());
         install_asset(&asset, &options.pack)
     };
     options
@@ -293,8 +290,7 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
             &[("addr:street", "Main Street"), ("addr:housenumber", "10")],
         )]],
     );
-    let asset = directory.join("asset");
-    build(&planet, &asset, Some(DATE)).expect("produce fixture asset");
+    let asset = build_fixture_asset(std::slice::from_ref(&planet), &directory, Layout::default());
     let collection = directory.join("collection.zip");
     let mut zip = zip::ZipWriter::new(fs::File::create(&collection).expect("collection"));
     for (id, source, lon, lat) in [
@@ -638,7 +634,6 @@ fn requests_for(blocks: &[Block]) -> Vec<Request> {
 #[test]
 fn an_asset_split_into_parts_serves_blocks_from_each_part() {
     let directory = TempDir::new("admin-areas-parts");
-    let asset = directory.join("asset");
     let original = read_index(&WORLD.asset);
     let blocks = &original.blocks;
     let total = blocks.iter().map(|block| block.bytes).sum::<u64>();
@@ -662,16 +657,14 @@ fn an_asset_split_into_parts_serves_blocks_from_each_part() {
             (part == 1 && local.len() == 2).then_some(limit)
         })
         .expect("two parts with blocks in the footprint");
-    build_asset(
-        &WORLD.planet,
-        &asset,
-        DATE,
+    let asset = build_fixture_asset(
+        std::slice::from_ref(&WORLD.planet),
+        &directory,
         Layout {
             part_bytes: limit,
             ..Layout::default()
         },
-    )
-    .expect("produce asset with two parts");
+    );
     let server = Server::start(&asset, false);
     let local = local_blocks(&asset, &WORLD.world_footprint);
     build_osm_pack(&BuildOsmOptions {

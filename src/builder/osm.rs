@@ -5024,7 +5024,7 @@ mod tests {
                 TestElement::Way { id: 502, refs, .. } => *refs = vec![1011, 1012, 1013, 1014],
                 TestElement::Relation {
                     id: 901, members, ..
-                } => *members = vec![(502, "outer"), (503, "outer")],
+                } => *members = vec![(502, "outer"), (503, "outer"), (504, "outer")],
                 _ => {}
             }
         }
