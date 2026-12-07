@@ -304,8 +304,21 @@ fn an_open_relation_is_omitted_even_when_it_has_a_closed_shell() {
         &[],
     );
     let open = way(101, &[1, 2, 3, 4], &[]);
-    let area = relation(201, &[(101, "outer"), (102, "outer")], TOWN);
-    write_pbf(&input, &[nodes, vec![open, closed, area]]);
+    let with_area = |tags: &[(&'static str, &'static str)]| {
+        let area = relation(201, &[(101, "outer"), (102, "outer")], tags);
+        vec![open.clone(), closed.clone(), area]
+    };
+    write_pbf(
+        &input,
+        &[
+            nodes.clone(),
+            with_area(&[
+                ("name", "Informal region"),
+                ("place", "region"),
+                ("type", "boundary"),
+            ]),
+        ],
+    );
     build_verified(&input, &output, Some(DATE), 128).expect("produce an empty verified asset");
     let report: serde_json::Value = serde_json::from_slice(
         &fs::read(output.join(format!("{STEM}.report.json"))).expect("report file"),
@@ -313,9 +326,20 @@ fn an_open_relation_is_omitted_even_when_it_has_a_closed_shell() {
     .expect("producer report");
     assert_eq!(
         report["omitted"]["relation:201"],
-        "osmium did not emit a polygon for this object"
+        "unmatched boundary way endpoints (0.0000000, 0.0000000), (0.0000000, 0.0040000)"
     );
     assert_eq!(report["included_areas"], 0);
+    assert_eq!(report["missing_major"], serde_json::json!({}));
+
+    let official = temp.join("official.osm.pbf");
+    write_pbf(&official, &[nodes, with_area(WEST)]);
+    let error = build(&official, &temp.join("official"), Some(DATE))
+        .expect_err("an open official region fails the completeness gate");
+    assert!(
+        error
+            .to_string()
+            .contains("1 major source areas were omitted")
+    );
 }
 
 #[test]
@@ -520,28 +544,61 @@ fn overlap_keeps_both_areas_at_the_same_level() {
 }
 
 #[test]
-fn a_locality_area_carries_its_place_tier() {
+fn informal_place_outlines_keep_the_official_region_slot() {
     use crate::record::PlaceLayer;
 
-    let temp = TempDir::new("atom-locality-tier");
-    let input = temp.join("locality.osm.pbf");
+    let temp = TempDir::new("atom-informal-region");
+    let input = temp.join("areas.osm.pbf");
     let output = temp.join("asset");
     let mut nodes = Vec::new();
-    let locality = ring(
-        &mut nodes,
-        101,
-        &rectangle([-0.003, -0.003, 0.003, 0.003])[..4],
-        &[("name", "Locality"), ("place", "locality")],
-    );
-    write_pbf(&input, &[nodes, vec![locality]]);
-    build(&input, &output, Some(DATE)).expect("locality asset");
+    let sources = [
+        (WEST, 0.008, PlaceLayer::Region),
+        (
+            &[("name", "Informal region"), ("place", "region")],
+            0.005,
+            PlaceLayer::Place,
+        ),
+        (
+            &[("name", "Estate"), ("place", "locality")],
+            0.003,
+            PlaceLayer::Place,
+        ),
+        (
+            &[("name", "City"), ("place", "city")],
+            0.001,
+            PlaceLayer::Locality,
+        ),
+    ];
+    let ways = sources
+        .iter()
+        .enumerate()
+        .map(|(index, &(tags, width, _))| {
+            ring(
+                &mut nodes,
+                101 + i64::try_from(index).expect("way index"),
+                &rectangle([-width, -width, width, width])[..4],
+                tags,
+            )
+        })
+        .collect::<Vec<_>>();
+    write_pbf(&input, &[nodes, ways]);
+    build(&input, &output, Some(DATE)).expect("area asset");
     let blocks = read_assets(&output);
     let areas = blocks[&block_of(cell(0, 0))]
         .containing_areas(0, 0)
-        .expect("locality frame");
+        .expect("overlapping outlines");
+    let layers = areas.iter().map(|area| area.layer()).collect::<Vec<_>>();
     assert_eq!(
-        areas.iter().map(|area| area.layer()).collect::<Vec<_>>(),
-        [PlaceLayer::Place]
+        layers,
+        sources.iter().map(|&(_, _, tier)| tier).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        areas
+            .iter()
+            .filter(|area| area.atom_names().2.contains(PlaceLayer::Region))
+            .map(|area| area.atom_names().0)
+            .collect::<Vec<_>>(),
+        ["West"]
     );
 }
 
