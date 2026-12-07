@@ -157,8 +157,8 @@ Later builds read that copy and do not download it again.
 Every Pack build uses the admin and place areas from a pinned planet snapshot.
 The first build downloads the index and the data blocks that intersect its input's occupied cells.
 Each block describes the areas covering its cells, including overlapping areas and the local edges they share.
-The build pins the checksummed October 26, 2026 r3 asset. [Admin areas r3](https://github.com/open-geocode-rs/open-geocode/releases/tag/admin-areas-2026-10-26-r3)
-A cold Monaco build downloaded 6,724,421 bytes. The warm build made zero network requests.
+The build pins the checksummed October 26, 2026 r4 asset. [Admin areas r4](https://github.com/open-geocode-rs/open-geocode/releases/tag/admin-areas-2026-10-26-r4)
+A cold Monaco build downloaded 6,724,410 bytes. The warm build made zero network requests.
 Later builds reuse the verified blocks under `<PACK>/admin-areas`.
 For an offline build, put the pinned `admin-areas-<DATE>.index` and all of its numbered `admin-areas-<DATE>.data.NNN` parts in that directory, or copy an existing cache with the required blocks and index.
 Also put the pinned `typed-queries-2026-11.tsv.zst` archive in `<PACK>/typed-queries`, or copy it from an existing build.
