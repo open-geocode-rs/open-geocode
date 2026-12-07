@@ -97,7 +97,7 @@ fn build_assembled(
 ) {
     use super::super::{
         address::collect_clean_tags,
-        boundary::{AssetIssues, AssetOutline, BoundaryBuilder, Vertex},
+        boundary::{AssetGeometry, AssetIssues, AssetOutline, BoundaryBuilder, Vertex},
     };
 
     fs::create_dir_all(output).expect("output directory");
@@ -125,8 +125,10 @@ fn build_assembled(
                 id,
                 label: None,
                 tags: collect_clean_tags(tags.iter().copied()),
-                outer: rings(outer),
-                inner: rings(inner),
+                geometry: AssetGeometry::Rings {
+                    outer: rings(outer),
+                    inner: rings(inner),
+                },
             }],
             &mut issues,
         )
@@ -463,7 +465,15 @@ fn reports_nested_geometry_members_without_changing_direct_geometry() {
         &[],
     );
     let parent = relation(201, &[(101, "outer")], TOWN);
-    let nested_only = relation(202, &[], TOWN);
+    let nested_only = relation(
+        202,
+        &[],
+        &[
+            ("name", "Nested place"),
+            ("place", "town"),
+            ("type", "boundary"),
+        ],
+    );
     let child = relation(301, &[(102, "outer")], WEST);
     let blocks = [
         nodes,
@@ -519,6 +529,61 @@ fn reports_nested_geometry_members_without_changing_direct_geometry() {
     let blocks = read_assets(&out);
     assert_eq!(lookup(&blocks, 0.0, 0.0), [201]);
     assert_eq!(lookup(&blocks, 0.008, 0.0), [301]);
+}
+
+#[test]
+fn an_official_collection_covers_its_member_relations() {
+    let temp = TempDir::new("atom-admin-collection");
+    let input = temp.join("areas.osm.pbf");
+    let output = temp.join("asset");
+    let mut nodes = Vec::new();
+    let left = ring(
+        &mut nodes,
+        101,
+        &rectangle([-0.008, -0.004, 0.0, 0.004])[..4],
+        &[],
+    );
+    let hole = ring(
+        &mut nodes,
+        102,
+        &rectangle([-0.006, -0.002, -0.004, 0.002])[..4],
+        &[],
+    );
+    let right = ring(
+        &mut nodes,
+        103,
+        &rectangle([0.0, -0.004, 0.008, 0.004])[..4],
+        &[],
+    );
+    let child = relation(201, &[(101, "outer"), (102, "inner")], TOWN);
+    let untyped = relation(
+        202,
+        &[(103, "outer")],
+        &[
+            ("name", "East town"),
+            ("boundary", "administrative"),
+            ("admin_level", "8"),
+        ],
+    );
+    let intermediate = relation(203, &[], TOWN);
+    let parent = relation(204, &[], WEST);
+    write_pbf_with_relation_members(
+        &input,
+        &[
+            nodes,
+            vec![left, hole, right, child, untyped, intermediate, parent],
+        ],
+        &[
+            (203, &[(202, ""), (204, "subarea")]),
+            (204, &[(201, "outer"), (203, "subarea")]),
+        ],
+    );
+
+    build_verified(&input, &output, Some(DATE), 128).expect("official collection asset");
+    let blocks = read_assets(&output);
+    assert!(lookup(&blocks, -0.007, 0.0).contains(&204));
+    assert!(lookup(&blocks, 0.005, 0.0).contains(&204));
+    assert!(!lookup(&blocks, -0.005, 0.0).contains(&204));
 }
 
 #[test]

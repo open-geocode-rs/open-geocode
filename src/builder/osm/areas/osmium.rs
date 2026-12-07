@@ -22,7 +22,8 @@ use super::super::{
     address::collect_clean_tags,
     admin_levels::object_key,
     boundary::{
-        AssetIssues, AssetOutline, BoundaryBuilder, BoundaryCandidate, Vertex, area_census,
+        AssetGeometry, AssetIssues, AssetOutline, AssetPolygon, BoundaryBuilder, BoundaryCandidate,
+        Vertex, area_census,
     },
     containment::{Shapes, fixed},
     locations::degrees,
@@ -287,11 +288,19 @@ struct Expected {
     unavailable: Option<String>,
     official_outline: bool,
     has_subdivision_code: bool,
+    collection_tags: Option<BTreeMap<String, String>>,
+    inferred_type: bool,
 }
 
-fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>, HashSet<i64>)> {
-    let mut candidates = BTreeMap::new();
-    let mut way_ids = HashSet::new();
+#[derive(Default)]
+struct Census {
+    candidates: BTreeMap<Key, Expected>,
+    way_ids: HashSet<i64>,
+    children: BTreeMap<i64, Vec<i64>>,
+}
+
+fn census(input: &Path, progress: &Progress) -> Result<Census> {
+    let mut census = Census::default();
     for_each_block(
         input,
         progress,
@@ -300,6 +309,7 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
         |_, block| {
             let mut areas = Vec::new();
             let mut ways = Vec::new();
+            let mut children = Vec::new();
             for group in block.groups() {
                 for way in group.ways() {
                     ways.push(way.id());
@@ -325,10 +335,26 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                                 .then(|| "osmium skips ways tagged area=no".to_owned()),
                             official_outline: administrative,
                             has_subdivision_code: tags.contains_key("ISO3166-2"),
+                            collection_tags: None,
+                            inferred_type: false,
                         });
                     }
                 }
                 for relation in group.relations() {
+                    let ids = relation
+                        .members()
+                        .filter(|member| {
+                            member.member_type == RelMemberType::Relation
+                                && member
+                                    .role()
+                                    .is_ok_and(|role| matches!(role, "" | "outer" | "subarea"))
+                        })
+                        .map(|member| member.member_id)
+                        .collect::<Vec<_>>();
+                    let has_children = !ids.is_empty();
+                    if has_children {
+                        children.push((relation.id(), ids));
+                    }
                     if !relation
                         .tags()
                         .any(|(key, _)| matches!(key, "boundary" | "place"))
@@ -377,9 +403,10 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                     }
                     nested.sort_unstable();
                     nested.dedup();
-                    let official_outline = administrative
-                        && !members.is_empty()
-                        && matches!(relation_type, None | Some("multipolygon" | "boundary"));
+                    let official_outline = administrative && !members.is_empty();
+                    let collection = administrative && members.is_empty() && has_children;
+                    let inferred_type = administrative
+                        && !matches!(relation_type, Some("multipolygon" | "boundary"));
                     areas.push(Expected {
                         key: (ObjectType::Relation, relation.id()),
                         tier,
@@ -389,22 +416,25 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                         unavailable,
                         official_outline,
                         has_subdivision_code: tags.contains_key("ISO3166-2"),
+                        collection_tags: collection.then_some(tags),
+                        inferred_type,
                     });
                 }
             }
-            Ok((areas, ways))
+            Ok((areas, ways, children))
         },
-        |(areas, ways)| {
-            way_ids.extend(ways);
+        |(areas, ways, children)| {
+            census.way_ids.extend(ways);
+            census.children.extend(children);
             for area in areas {
-                if candidates.insert(area.key, area).is_some() {
+                if census.candidates.insert(area.key, area).is_some() {
                     return Err(Error::Decode("duplicate area in the filtered OSM snapshot"));
                 }
             }
             Ok(())
         },
     )?;
-    Ok((candidates, way_ids))
+    Ok(census)
 }
 
 fn outline_gaps(
@@ -597,6 +627,64 @@ fn vertices(ring: Ring) -> Result<Vec<Vertex>> {
         .collect()
 }
 
+fn parse_polygons(geometry: &Geometry) -> Result<Vec<AssetPolygon>> {
+    let coords = geometry.coordinates.get();
+    let polygons = match geometry.kind {
+        GeometryKind::Polygon => vec![serde_json::from_str::<Vec<Ring>>(coords)?],
+        GeometryKind::MultiPolygon => serde_json::from_str(coords)?,
+    };
+    polygons
+        .into_iter()
+        .map(|polygon| {
+            let mut rings = polygon.into_iter();
+            let shell = rings
+                .next()
+                .ok_or(Error::Decode("osmium exported a polygon without a shell"))?;
+            Ok(AssetPolygon {
+                shell: vertices(shell)?,
+                holes: rings.map(vertices).collect::<Result<_>>()?,
+            })
+        })
+        .collect()
+}
+
+fn read_features(path: &Path, mut consume: impl FnMut(Feature) -> Result<()>) -> Result<()> {
+    let archive = File::open(path).at("failed to open", path)?;
+    let decoder = zstd::stream::read::Decoder::new(archive)
+        .at("failed to open compressed osmium outlines", path)?;
+    let mut reader = BufReader::new(decoder);
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .at("failed to read", path)?
+        > 0
+    {
+        let record = line.strip_prefix(&[0x1e]).unwrap_or(&line);
+        if !record.iter().all(u8::is_ascii_whitespace) {
+            consume(serde_json::from_slice(record)?)?;
+        }
+        line.clear();
+    }
+    Ok(())
+}
+
+fn descend(
+    roots: impl IntoIterator<Item = i64>,
+    children: &BTreeMap<i64, Vec<i64>>,
+    mut stop: impl FnMut(i64) -> bool,
+) {
+    let mut visited = HashSet::new();
+    let mut pending = roots.into_iter().collect::<Vec<_>>();
+    while let Some(id) = pending.pop() {
+        if visited.insert(id)
+            && !stop(id)
+            && let Some(members) = children.get(&id)
+        {
+            pending.extend(members.iter().rev().copied());
+        }
+    }
+}
+
 pub(super) struct Gathered {
     pub(super) candidates: Vec<BoundaryCandidate>,
     pub(super) shapes: Shapes,
@@ -614,7 +702,23 @@ pub(super) fn gather(
     progress: &Progress,
 ) -> Result<Gathered> {
     prepare(input, work)?;
-    let (mut expected, way_ids) = census(&work.join(FILTERED), progress)?;
+    let input = work.join(FILTERED);
+    let Census {
+        candidates: mut expected,
+        way_ids,
+        children,
+    } = census(&input, progress)?;
+    let roots = expected
+        .values()
+        .filter_map(|row| row.collection_tags.as_ref().map(|_| row.key.1))
+        .collect::<Vec<_>>();
+    let mut members = HashSet::new();
+    descend(roots.iter().copied(), &children, |id| {
+        members.insert(id);
+        false
+    });
+    let mut member_outlines = BTreeMap::new();
+    let mut inferred_types = BTreeSet::new();
     let mut counts = BTreeMap::new();
     let mut required = BTreeSet::new();
     let mut official_outlines = BTreeSet::new();
@@ -629,10 +733,6 @@ pub(super) fn gather(
         }
     }
     let path = work.join(OUTLINES);
-    let archive = File::open(&path).at("failed to open", &path)?;
-    let decoder = zstd::stream::read::Decoder::new(archive)
-        .at("failed to open compressed osmium outlines", &path)?;
-    let mut reader = BufReader::new(decoder);
     progress.start(BuildStage::Boundaries, None)?;
     let mut builder = BoundaryBuilder::new(scratch)?;
     let mut issues = AssetIssues::default();
@@ -645,64 +745,133 @@ pub(super) fn gather(
                 .collect(),
         );
     }
-    let mut line = Vec::new();
     let mut batch = Vec::new();
     let mut vertex_count = 0;
-    while reader
-        .read_until(b'\n', &mut line)
-        .at("failed to read", &path)?
-        > 0
-    {
-        let record = line.strip_prefix(&[0x1e]).unwrap_or(&line);
-        if record.iter().all(u8::is_ascii_whitespace) {
-            line.clear();
-            continue;
-        }
-        let feature: Feature = serde_json::from_slice(record)?;
-        line.clear();
+    read_features(&path, |feature| {
         let key = (feature.properties.kind, feature.properties.id);
-        let Some(expected_area) = expected.remove(&key) else {
-            continue;
-        };
-        let coords = feature.geometry.coordinates.get();
-        let polygons = match feature.geometry.kind {
-            GeometryKind::Polygon => vec![serde_json::from_str::<Vec<Ring>>(coords)?],
-            GeometryKind::MultiPolygon => serde_json::from_str(coords)?,
-        };
-        let (mut outer, mut inner) = (Vec::new(), Vec::new());
-        for polygon in polygons {
-            let mut rings = polygon.into_iter();
-            let Some(shell) = rings.next() else {
-                return Err(Error::Decode("osmium exported a polygon without a shell"));
-            };
-            vertex_count += shell.len();
-            outer.push(vertices(shell)?);
-            for hole in rings {
-                vertex_count += hole.len();
-                inner.push(vertices(hole)?);
+        let expected_area = expected.remove(&key);
+        let member = key.0 == ObjectType::Relation && members.contains(&key.1);
+        if expected_area.is_none() && !member {
+            return Ok(());
+        }
+        let polygons = parse_polygons(&feature.geometry)?;
+        if member {
+            member_outlines.insert(key.1, polygons.clone());
+        }
+        if let Some(expected_area) = expected_area {
+            if expected_area.inferred_type {
+                inferred_types.insert(key.1);
+                issues
+                    .repairs
+                    .entry(object_key(key))
+                    .or_default()
+                    .push("osmium assembled the relation with an inferred boundary type".into());
+            }
+            let mut outer = Vec::new();
+            let mut inner = Vec::new();
+            for AssetPolygon { shell, holes } in polygons {
+                vertex_count += shell.len() + holes.iter().map(Vec::len).sum::<usize>();
+                outer.push(shell);
+                inner.extend(holes);
+            }
+            let tags = collect_clean_tags(
+                feature
+                    .properties
+                    .tags
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            );
+            batch.push(AssetOutline {
+                kind: key.0,
+                id: key.1,
+                label: expected_area.label,
+                tags,
+                geometry: AssetGeometry::Rings { outer, inner },
+            });
+            if vertex_count >= BATCH_VERTICES {
+                builder.add_asset_outlines(std::mem::take(&mut batch), &mut issues)?;
+                vertex_count = 0;
             }
         }
-        let tags = collect_clean_tags(
-            feature
-                .properties
-                .tags
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str())),
-        );
-        batch.push(AssetOutline {
-            kind: key.0,
-            id: key.1,
-            label: expected_area.label,
-            tags,
-            outer,
-            inner,
-        });
-        if vertex_count >= BATCH_VERTICES {
-            builder.add_asset_outlines(std::mem::take(&mut batch), &mut issues)?;
-            vertex_count = 0;
-        }
-    }
+        Ok(())
+    })?;
     builder.add_asset_outlines(batch, &mut issues)?;
+
+    for id in roots {
+        let key = (ObjectType::Relation, id);
+        let Some(row) = expected.get_mut(&key) else {
+            continue;
+        };
+        let mut leaves = BTreeSet::new();
+        let mut missing = BTreeSet::new();
+        if let Some(members) = children.get(&id) {
+            descend(members.iter().copied(), &children, |member| {
+                if member == id {
+                    return true;
+                }
+                if member_outlines.contains_key(&member) {
+                    leaves.insert(member);
+                    true
+                } else {
+                    if !children.contains_key(&member) {
+                        missing.insert(member);
+                    }
+                    false
+                }
+            });
+        }
+        if leaves.is_empty() {
+            row.unavailable = Some("no member relation descendant has an assembled outline".into());
+            continue;
+        }
+        let row = expected
+            .remove(&key)
+            .expect("collection is in the source census");
+        let name = object_key(key);
+        let mut provenance = vec![format!(
+            "united {} assembled member relation outlines",
+            leaves.len()
+        )];
+        provenance.extend(
+            leaves
+                .iter()
+                .filter(|leaf| inferred_types.contains(leaf))
+                .map(|leaf| {
+                    format!("osmium assembled relation:{leaf} with an inferred boundary type")
+                }),
+        );
+        provenance.extend(
+            missing
+                .into_iter()
+                .map(|member| format!("member relation:{member} has no assembled outline")),
+        );
+        provenance.extend(
+            row.nested
+                .iter()
+                .filter(|member| !children[&id].contains(member))
+                .map(|member| format!("ignored nested geometry member relation:{member}")),
+        );
+        issues.repairs.insert(name.clone(), provenance);
+        if row.has_subdivision_code || super::major_tier(row.tier.as_str()) {
+            required.insert(name.clone());
+        }
+        official_outlines.insert(name);
+        builder.add_asset_outlines(
+            vec![AssetOutline {
+                kind: key.0,
+                id,
+                label: row.label,
+                tags: row.collection_tags.expect("grouping tags were retained"),
+                geometry: AssetGeometry::Union(
+                    leaves
+                        .into_iter()
+                        .flat_map(|leaf| member_outlines[&leaf].iter().cloned())
+                        .collect(),
+                ),
+            }],
+            &mut issues,
+        )?;
+    }
     let errors = work.join(ERRORS);
     let mut diagnostics = BTreeSet::new();
     for line in BufReader::new(File::open(&errors).at("failed to open", &errors)?).lines() {

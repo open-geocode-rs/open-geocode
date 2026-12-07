@@ -350,12 +350,28 @@ impl BoundaryBuilder {
                     id,
                     label,
                     tags,
-                    outer,
-                    inner,
+                    geometry,
                 } = outline;
                 let mut repairs = Vec::new();
                 let draft = area_parts(&tags).and_then(|parts| {
-                    let geometry = asset_geometry(outer, inner, &mut repairs)?;
+                    let geometry = match geometry {
+                        AssetGeometry::Rings { outer, inner } => {
+                            asset_geometry(outer, inner, &mut repairs)?
+                        }
+                        AssetGeometry::Union(polygons) => {
+                            let polygons = polygons
+                                .into_iter()
+                                .filter_map(|AssetPolygon { shell, holes }| {
+                                    asset_geometry(vec![shell], holes, &mut repairs)
+                                })
+                                .flat_map(|geometry| geometry.0)
+                                .collect::<Vec<_>>();
+                            if polygons.is_empty() {
+                                return None;
+                            }
+                            MultiPolygon(polygons)
+                        }
+                    };
                     let (mut boundary, block) = built(parts, &tags, &geometry, true)?;
                     let point = super::containment::repaired_interior_point(&block)?;
                     boundary.representative_point = point;
@@ -431,8 +447,21 @@ pub(super) struct AssetOutline {
     pub(super) id: i64,
     pub(super) label: Option<i64>,
     pub(super) tags: BTreeMap<String, String>,
-    pub(super) outer: Vec<Vec<Vertex>>,
-    pub(super) inner: Vec<Vec<Vertex>>,
+    pub(super) geometry: AssetGeometry,
+}
+
+pub(super) enum AssetGeometry {
+    Rings {
+        outer: Vec<Vec<Vertex>>,
+        inner: Vec<Vec<Vertex>>,
+    },
+    Union(Vec<AssetPolygon>),
+}
+
+#[derive(Clone)]
+pub(super) struct AssetPolygon {
+    pub(super) shell: Vec<Vertex>,
+    pub(super) holes: Vec<Vec<Vertex>>,
 }
 
 impl BoundarySet {
