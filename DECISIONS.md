@@ -1136,7 +1136,8 @@ Where. `BookFile::lookup`, `BookFile::map_items` and `BookLookup` in `src/builde
 A record batch decodes each address or lending chunk it touches once and keeps just the requested rows while preparing records.
 Record writing reserves the full combined extent of the address and lending mappings only when at least half of the build budget remains for writers and merges.
 When that reservation cannot be taken, each parallel reader seeks in its own handle to the original scratch file instead.
-Each reader charges its reusable encoded chunk buffer to the build budget and releases it when the lookup ends.
+Up to one MiB per reusable read buffer comes from the fixed worker reserve so normal reads can proceed when the shared budget is full.
+A larger buffer needs a reservation for the excess before it allocates and releases that charge when the lookup ends.
 House collection and address placement decode sequential book chunks on several workers and deliver rows in book order.
 They hold four chunks per worker at a time so a consumer that spills never leaves a large stretch of decoded rows waiting in memory.
 

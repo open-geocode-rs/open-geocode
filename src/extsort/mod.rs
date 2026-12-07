@@ -1033,6 +1033,32 @@ struct PositionedSpoolReader {
     memory: Reservation,
 }
 
+impl PositionedSpoolReader {
+    fn resize(&mut self, len: usize, path: &std::path::Path) -> Result<()> {
+        let growth = len
+            .saturating_sub(IO_BUFFER_BYTES)
+            .saturating_sub(self.memory.bytes());
+        if growth != 0 && !self.memory.try_grow(growth) {
+            return Err(Error::OutOfResources(format!(
+                "reading a {len}-byte scratch item from {} exceeds the build memory budget: raise --memory-budget-mb",
+                path.display()
+            )));
+        }
+        if len > self.bytes.capacity() {
+            self.bytes = Vec::new();
+            if self.bytes.try_reserve_exact(len).is_err() {
+                self.memory.release_all();
+                return Err(Error::OutOfResources(format!(
+                    "cannot allocate {len} bytes to read {}",
+                    path.display()
+                )));
+            }
+        }
+        self.bytes.resize(len, 0);
+        Ok(())
+    }
+}
+
 impl<T: Spill> IndexedSpoolReader<'_, T> {
     pub(crate) fn get(&mut self, index: usize) -> Result<T> {
         let spool = self.spool;
@@ -1066,16 +1092,16 @@ impl<T: Spill> IndexedSpoolReader<'_, T> {
                 memory: Reservation::empty(memory),
             });
         }
-        let PositionedSpoolReader {
-            file,
-            bytes,
-            memory,
-        } = self.positioned.as_mut().expect("positioned reader opened");
-        file.seek(SeekFrom::Start(start))
+        let reader = self.positioned.as_mut().expect("positioned reader opened");
+        reader
+            .file
+            .seek(SeekFrom::Start(start))
             .at("failed to seek scratch file", path)?;
         let mut prefix = [0; 10];
         let prefix_bytes = usize::try_from(span.min(prefix.len() as u64))?;
-        file.read_exact(&mut prefix[..prefix_bytes])
+        reader
+            .file
+            .read_exact(&mut prefix[..prefix_bytes])
             .at("failed to read scratch item length", path)?;
         let mut input = &prefix[..prefix_bytes];
         let len = indexed_item_len(&mut input)?;
@@ -1083,21 +1109,13 @@ impl<T: Spill> IndexedSpoolReader<'_, T> {
         if used.checked_add(u64::try_from(len)?) != Some(span) {
             return Err(spool.truncated());
         }
-        if len > bytes.capacity() {
-            let capacity = bytes.capacity();
-            bytes.try_reserve_exact(len - bytes.len()).map_err(|_| {
-                Error::OutOfResources(format!(
-                    "cannot allocate {len} bytes to read {}",
-                    path.display()
-                ))
-            })?;
-            memory.force_grow(bytes.capacity() - capacity);
-        }
-        bytes.resize(len, 0);
-        bytes[..input.len()].copy_from_slice(input);
-        file.read_exact(&mut bytes[input.len()..])
+        reader.resize(len, path)?;
+        reader.bytes[..input.len()].copy_from_slice(input);
+        reader
+            .file
+            .read_exact(&mut reader.bytes[input.len()..])
             .at("failed to read scratch item", path)?;
-        spool.decode(bytes)
+        spool.decode(&reader.bytes)
     }
 }
 
@@ -1570,6 +1588,67 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn positioned_spool_reads_admit_large_buffers_and_keep_small_reads_available() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct Padding(usize);
+
+        impl Spill for Padding {
+            fn encode(&self, out: &mut Vec<u8>) {
+                out.resize(out.len() + self.0, 0);
+            }
+
+            fn decode(input: &mut &[u8]) -> Result<Self> {
+                Ok(Self(std::mem::take(input).len()))
+            }
+        }
+
+        let (_dir, scratch) = scratch("indexed-memory");
+        let mut spool = IndexedSpool::create(&scratch, "indexed").expect("spool");
+        for len in [IO_BUFFER_BYTES, IO_BUFFER_BYTES + 1, IO_BUFFER_BYTES + 2, 4] {
+            spool.write(&Padding(len)).expect("write item");
+        }
+        let mut file = spool.finish().expect("finish");
+        let budget = Budget::new(1);
+        let held = Reservation::forced(&budget, 1);
+        file.use_positioned_reads(&budget);
+        let mut reader = file.reader();
+        let rejected = |result: Result<Padding>, len: usize| {
+            let Err(Error::OutOfResources(message)) = result else {
+                panic!("expected an out-of-resources error, got {result:?}");
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "reading a {len}-byte scratch item from {} exceeds the build memory budget: raise --memory-budget-mb",
+                    file.file.path().display()
+                )
+            );
+        };
+        assert_eq!(
+            reader.get(0).expect("item within worker reserve"),
+            Padding(IO_BUFFER_BYTES)
+        );
+        rejected(reader.get(1), IO_BUFFER_BYTES + 1);
+        assert_eq!(reader.get(3).expect("small item after refusal"), Padding(4));
+        assert_eq!(budget.used(), held.bytes());
+        drop(held);
+
+        assert_eq!(
+            reader.get(1).expect("admitted large item"),
+            Padding(IO_BUFFER_BYTES + 1)
+        );
+        assert_eq!(budget.used(), 1);
+        rejected(reader.get(2), IO_BUFFER_BYTES + 2);
+        assert_eq!(
+            reader.get(1).expect("reused large item"),
+            Padding(IO_BUFFER_BYTES + 1)
+        );
+        assert_eq!(budget.used(), 1);
+        drop(reader);
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]
