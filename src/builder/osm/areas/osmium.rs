@@ -1,9 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
-    io::{BufRead, BufReader, Write as _},
+    io::{BufRead, BufReader, BufWriter, Write},
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::UNIX_EPOCH,
 };
 
@@ -32,7 +32,8 @@ use super::super::{
 pub(super) const VERSION: &str = "1.19.0";
 pub(super) const LIB_VERSION: &str = "2.23.0";
 const FILTERED: &str = "candidate.osm.pbf";
-const OUTLINES: &str = "outlines.geojsonseq";
+const OUTLINES: &str = "outlines.geojsonseq.zst";
+const FILTER_RECEIPT: &str = "filter-source.json";
 const ERRORS: &str = "export.log";
 const CONFIG: &str = "export.json";
 const RECEIPT: &str = "source.json";
@@ -88,15 +89,7 @@ pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
     fs::create_dir_all(directory).at("failed to create", directory)?;
     let receipt = directory.join(RECEIPT);
     if receipt.try_exists().at("failed to check", &receipt)? {
-        let old: Source = serde_json::from_reader(BufReader::new(
-            File::open(&receipt).at("failed to open", &receipt)?,
-        ))?;
-        if input != old {
-            return Err(Error::BadInput(format!(
-                "osmium work directory {} belongs to another PBF or osmium version",
-                directory.display()
-            )));
-        }
+        verify_source(&receipt, &input)?;
         for name in [FILTERED, OUTLINES, ERRORS] {
             let path = directory.join(name);
             File::open(&path).at("failed to open", &path)?;
@@ -109,15 +102,32 @@ pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
         .write_all(EXPORT_CONFIG.as_bytes())
         .at("failed to write", &config)?;
     let filtered = directory.join(FILTERED);
+    let filter_receipt = directory.join(FILTER_RECEIPT);
+    if filter_receipt
+        .try_exists()
+        .at("failed to check", &filter_receipt)?
+    {
+        verify_source(&filter_receipt, &input)?;
+        File::open(&filtered).at("failed to open", &filtered)?;
+    } else {
+        run(Command::new("osmium")
+            .args(["tags-filter", "--no-progress", "--remove-tags"])
+            .arg(&input.path)
+            .args(["ar/boundary", "ar/place", "-o"])
+            .arg(&filtered))?;
+        save_source(directory, &filter_receipt, &input)?;
+    }
+    let temporary = tempfile::tempdir_in(directory).at(
+        "failed to create osmium normalization directory in",
+        directory,
+    )?;
+    let normalized = temporary.path().join("normalized.osm.pbf");
+    normalize(&filtered, &normalized)?;
     let outlines = directory.join(OUTLINES);
     let errors = directory.join(ERRORS);
-    run(Command::new("osmium")
-        .args(["tags-filter", "--no-progress", "--remove-tags"])
-        .arg(&input.path)
-        .args(["ar/boundary", "ar/place", "-o"])
-        .arg(&filtered))?;
     let diagnostics = File::create_new(&errors).at("failed to create", &errors)?;
-    run(Command::new("osmium")
+    let archive = File::create_new(&outlines).at("failed to create", &outlines)?;
+    let mut export = Command::new("osmium")
         .args([
             "export",
             "--no-progress",
@@ -126,26 +136,142 @@ pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
             "--config",
         ])
         .arg(&config)
-        .args(["-f", "geojsonseq", "-o"])
-        .arg(&outlines)
-        .arg(&filtered)
-        .stdout(diagnostics.try_clone().at("failed to duplicate", &errors)?)
-        .stderr(diagnostics))?;
+        .args(["-f", "geojsonseq", "-o", "-"])
+        .arg(&normalized)
+        .stdout(Stdio::piped())
+        .stderr(diagnostics)
+        .spawn()
+        .at("failed to start osmium export for", &normalized)?;
+    let stream = export
+        .stdout
+        .take()
+        .ok_or(Error::Decode("osmium export has no output stream"))?;
+    let compressed = zstd::stream::copy_encode(stream, archive, 1)
+        .at("failed to save osmium outlines to", &outlines);
+    let status = export
+        .wait()
+        .at("failed to wait for osmium export for", &normalized)?;
+    compressed?;
+    check_status(status, "export")?;
+    save_source(directory, &receipt, &input)
+}
+
+fn verify_source(receipt: &Path, input: &Source) -> Result<()> {
+    let previous: Source = serde_json::from_reader(BufReader::new(
+        File::open(receipt).at("failed to open", receipt)?,
+    ))?;
+    if *input != previous {
+        return Err(Error::BadInput(format!(
+            "osmium receipt {} belongs to another PBF or osmium version",
+            receipt.display()
+        )));
+    }
+    Ok(())
+}
+
+fn save_source(directory: &Path, receipt: &Path, input: &Source) -> Result<()> {
     let mut pending =
         tempfile::NamedTempFile::new_in(directory).at("failed to create receipt in", directory)?;
-    serde_json::to_writer(&mut pending, &input)?;
+    serde_json::to_writer(&mut pending, input)?;
     pending
-        .persist_noclobber(&receipt)
-        .map_err(|error| Error::io_path("failed to save", &receipt, error.error))?;
+        .persist_noclobber(receipt)
+        .map_err(|error| Error::io_path("failed to save", receipt, error.error))?;
     Ok(())
+}
+
+fn normalize(input: &Path, output: &Path) -> Result<()> {
+    let mut source = Command::new("osmium")
+        .args(["cat", "--no-progress", "-f", "opl"])
+        .arg(input)
+        .stdout(Stdio::piped())
+        .spawn()
+        .at("failed to start osmium cat for", input)?;
+    let sink = Command::new("osmium")
+        .args(["cat", "--no-progress", "-F", "opl", "-o"])
+        .arg(output)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .spawn()
+        .at("failed to start osmium cat for", output);
+    let mut sink = match sink {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = source.kill();
+            let _ = source.wait();
+            return Err(error);
+        }
+    };
+    let from = source
+        .stdout
+        .take()
+        .ok_or(Error::Decode("osmium cat has no output stream"))?;
+    let to = sink
+        .stdin
+        .take()
+        .ok_or(Error::Decode("osmium cat has no input stream"))?;
+    let rewritten = normalize_relations(BufReader::new(from), BufWriter::new(to))
+        .at("failed to normalize administrative relations in", input);
+    let source_status = source
+        .wait()
+        .at("failed to wait for osmium cat for", input)?;
+    let sink_status = sink
+        .wait()
+        .at("failed to wait for osmium cat for", output)?;
+    rewritten?;
+    check_status(source_status, "cat")?;
+    check_status(sink_status, "cat")
+}
+
+fn normalize_relations(mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+    let mut row = Vec::new();
+    while input.read_until(b'\n', &mut row)? > 0 {
+        if let Some((start, end)) = administrative_tags(&row) {
+            output.write_all(&row[..start])?;
+            output.write_all(b"type=boundary")?;
+            for tag in row[start..end].split(|&byte| byte == b',') {
+                if !tag.starts_with(b"type=") {
+                    output.write_all(b",")?;
+                    output.write_all(tag)?;
+                }
+            }
+            output.write_all(&row[end..])?;
+        } else {
+            output.write_all(&row)?;
+        }
+        row.clear();
+    }
+    output.flush()
+}
+
+fn administrative_tags(row: &[u8]) -> Option<(usize, usize)> {
+    if row.first() != Some(&b'r') {
+        return None;
+    }
+    let start = row.windows(2).position(|part| part == b" T")? + 2;
+    let end = start + row[start..].iter().position(u8::is_ascii_whitespace)?;
+    let tags = row[start..end].split(|&byte| byte == b',');
+    if tags
+        .clone()
+        .any(|tag| matches!(tag, b"type=boundary" | b"type=multipolygon"))
+        || !tags.clone().any(|tag| tag == b"boundary=administrative")
+    {
+        return None;
+    }
+    Some((start, end))
 }
 
 fn run(command: &mut Command) -> Result<()> {
     let status = command
         .status()
         .map_err(|error| Error::BadInput(format!("could not start osmium {VERSION}. {error}")))?;
+    check_status(status, "tags-filter")
+}
+
+fn check_status(status: std::process::ExitStatus, command: &str) -> Result<()> {
     if !status.success() {
-        return Err(Error::BadGeometry(format!("osmium exited with {status}")));
+        return Err(Error::BadGeometry(format!(
+            "osmium {command} exited with {status}"
+        )));
     }
     Ok(())
 }
@@ -503,7 +629,10 @@ pub(super) fn gather(
         }
     }
     let path = work.join(OUTLINES);
-    let mut reader = BufReader::new(File::open(&path).at("failed to open", &path)?);
+    let archive = File::open(&path).at("failed to open", &path)?;
+    let decoder = zstd::stream::read::Decoder::new(archive)
+        .at("failed to open compressed osmium outlines", &path)?;
+    let mut reader = BufReader::new(decoder);
     progress.start(BuildStage::Boundaries, None)?;
     let mut builder = BoundaryBuilder::new(scratch)?;
     let mut issues = AssetIssues::default();
