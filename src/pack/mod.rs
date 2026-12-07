@@ -1089,7 +1089,11 @@ enum MergeState {
         snapshot: Option<text_index::WriterState>,
     },
     Done(Box<text_index::Writer>),
-    Failed,
+    Failed {
+        error: Option<Error>,
+        snapshot: Option<text_index::WriterState>,
+    },
+    Taken,
 }
 
 impl Merging {
@@ -1126,30 +1130,63 @@ impl Merging {
                 return Ok(state);
             }
         }
+        self.wait();
+        if let MergeState::Failed {
+            snapshot: Some(snapshot),
+            ..
+        } = &self.state
+        {
+            return Ok(snapshot.clone());
+        }
         self.writer()?.state()
     }
 
-    fn writer(&mut self) -> Result<&mut text_index::Writer> {
+    fn wait(&mut self) {
         if matches!(self.state, MergeState::Running { .. })
-            && let MergeState::Running { task, .. } =
-                std::mem::replace(&mut self.state, MergeState::Failed)
+            && let MergeState::Running {
+                task,
+                ready,
+                snapshot,
+            } = std::mem::replace(&mut self.state, MergeState::Taken)
         {
-            let text = task
+            self.state = match task
                 .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-            self.state = MergeState::Done(Box::new(text));
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            {
+                Ok(text) => MergeState::Done(Box::new(text)),
+                Err(error) => MergeState::Failed {
+                    error: Some(error),
+                    snapshot: snapshot.or_else(|| {
+                        ready
+                            .into_inner()
+                            .expect("text checkpoint receiver")
+                            .try_recv()
+                            .ok()
+                    }),
+                },
+            };
         }
+    }
+
+    fn writer(&mut self) -> Result<&mut text_index::Writer> {
+        self.wait();
         match &mut self.state {
-            MergeState::Done(text) => Ok(text),
-            _ => Err(Error::Inconsistent(
-                "the text index was asked for after its merge failed".into(),
-            )),
+            MergeState::Done(text) => return Ok(text),
+            MergeState::Failed { error, .. } => {
+                if let Some(error) = error.take() {
+                    return Err(error);
+                }
+            }
+            _ => {}
         }
+        Err(Error::Inconsistent(
+            "the text index was asked for after its merge failed".into(),
+        ))
     }
 
     fn into_writer(mut self) -> Result<text_index::Writer> {
         self.writer()?;
-        match std::mem::replace(&mut self.state, MergeState::Failed) {
+        match std::mem::replace(&mut self.state, MergeState::Taken) {
             MergeState::Done(text) => Ok(*text),
             _ => unreachable!("the merge is over"),
         }
@@ -1159,7 +1196,7 @@ impl Merging {
 impl Drop for Merging {
     fn drop(&mut self) {
         if let MergeState::Running { task, .. } =
-            std::mem::replace(&mut self.state, MergeState::Failed)
+            std::mem::replace(&mut self.state, MergeState::Taken)
         {
             let _ = task.join();
         }
@@ -2281,6 +2318,72 @@ mod tests {
         let state = serde_json::from_slice(&manifest).expect("read checkpoint");
         drop(scratch);
         let scratch = Scratch::reopen(scratch_path, &files, 0).expect("reopen scratch");
+        let restored =
+            text_index::Writer::restore(&scratch, &budget, 16 << 20, &state).expect("restore text");
+        let mut pack = container::Writer::create(dir.join("pack.ogp")).expect("pack writer");
+        let commit = restored
+            .finish(&mut pack)
+            .expect("finish text after resume");
+        assert_eq!(commit.document_count, 1);
+    }
+
+    #[test]
+    fn a_failed_text_merge_keeps_its_committed_parts_for_resume() {
+        let dir = TempDir::new("failed-text-merge");
+        let scratch_path = dir.join("scratch");
+        let scratch = Scratch::create(&scratch_path).expect("scratch");
+        let budget = Budget::new(32 << 20);
+        let mut text = text_index::Writer::create(&scratch, &budget, 16 << 20).expect("text");
+        let document = text.fields().prepare(
+            0,
+            &address_record(1, "10", "King Street"),
+            &[],
+            &PostcodeAreas::default(),
+            None,
+        );
+        text.add_batch(vec![document], false).expect("add document");
+        let path = text.path().to_path_buf();
+        let merged = path.join("merged");
+        let (parts_ready, ready) = std::sync::mpsc::sync_channel(1);
+        let mut merging = Merging {
+            path: path.clone(),
+            state: MergeState::Running {
+                task: std::thread::spawn(move || {
+                    let state = text.state()?;
+                    drop(text);
+                    parts_ready.send(state).expect("the checkpoint is queued");
+                    fs::create_dir_all(&merged)?;
+                    fs::write(merged.join("meta.json"), b"incomplete")?;
+                    Err(Error::Inconsistent(
+                        "injected late text merge failure".into(),
+                    ))
+                }),
+                ready: Mutex::new(ready),
+                snapshot: None,
+            },
+        };
+        merging.wait();
+        let state = merging.checkpoint().expect("durable text parts");
+        assert_eq!(merging.checkpoint().expect("still durable"), state);
+        let durable = state.durable_directories(&path);
+        assert_eq!(durable, [path.join("part-0")]);
+        let directory = CheckpointDirectory {
+            path: path.clone(),
+            durable,
+        };
+        let manifest = serde_json::to_vec(&state).expect("serialize text state");
+        let files = [path];
+        scratch
+            .commit_with_directory(&files, Some(&directory), &manifest)
+            .expect("save the parts");
+        assert!(matches!(
+            merging.into_writer(),
+            Err(Error::Inconsistent(message)) if message == "injected late text merge failure"
+        ));
+
+        drop(scratch);
+        let scratch = Scratch::reopen(scratch_path, &files, 0).expect("reopen scratch");
+        let state = serde_json::from_slice(&manifest).expect("read checkpoint");
         let restored =
             text_index::Writer::restore(&scratch, &budget, 16 << 20, &state).expect("restore text");
         let mut pack = container::Writer::create(dir.join("pack.ogp")).expect("pack writer");
