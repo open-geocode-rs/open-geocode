@@ -46,6 +46,14 @@ Numbers without their flags cannot be compared.
 
 Every change follows the rules in [`AGENTS.md`](AGENTS.md), whoever writes it.
 
+## Atom producer tests
+
+The atom producer tests require `osmium` 1.19.0 with libosmium 2.23.0 on `PATH`.
+On Ubuntu, install `libboost-program-options-dev`, `libbz2-dev`, `libexpat1-dev`, `liblz4-dev`, `nlohmann-json3-dev`, and `zlib1g-dev`.
+On macOS, install `boost` and `nlohmann-json` with Homebrew.
+On Windows, use the x64 vcpkg libraries and CMake options in [the CI workflow](.github/workflows/ci.yml).
+With a C++ compiler, CMake and Python 3.12 or later, run `python3 scripts/install_test_osmium.py /path/to/osmium` and add that directory's `bin` to `PATH` before running the tests.
+
 ## Review
 
 CodeRabbit reviews every pull request that is ready for review, as [`REVIEW.md`](REVIEW.md) sets out.
