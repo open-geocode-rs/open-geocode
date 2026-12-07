@@ -2348,7 +2348,8 @@ pub(super) fn assign_layers_by_containment(
     shapes: &Shapes,
 ) -> Vec<String> {
     const LOCALITY_AT: usize = 5;
-    let (countries, country_ids) = Countries::intern(country_of_each_boundary(candidates, shapes));
+    let (countries, country_ids) =
+        Countries::intern(country_codes_for(candidates, candidates.par_iter(), shapes));
     let (verdicts, unmatched) = table_layers(candidates, shapes, &countries, &country_ids);
     let keep = verdicts
         .iter()
@@ -2569,8 +2570,9 @@ fn conventional_admin_layer(admin_level: u8) -> Option<PlaceLayer> {
     }
 }
 
-fn country_of_each_boundary(
+pub(super) fn country_codes_for<'a>(
     candidates: &[BoundaryCandidate],
+    selected: impl IndexedParallelIterator<Item = &'a BoundaryCandidate>,
     shapes: &Shapes,
 ) -> Vec<Option<String>> {
     let country_boundaries = candidates
@@ -2600,11 +2602,10 @@ fn country_of_each_boundary(
     };
     if distinct.len() <= 1 {
         let only = distinct.into_iter().next().map(str::to_string);
-        return candidates.iter().map(|_| only.clone()).collect();
+        return selected.map(|_| only.clone()).collect();
     }
 
-    candidates
-        .par_iter()
+    selected
         .map(|candidate| {
             if let Some(code) = &candidate.boundary.inferred_country_code {
                 return Some(code.clone());
