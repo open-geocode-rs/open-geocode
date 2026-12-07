@@ -62,6 +62,10 @@ enum Commands {
     #[command(subcommand)]
     Pack(PackCommand),
 
+    /// Manage shared admin and place areas.
+    #[command(subcommand)]
+    Areas(AreasCommand),
+
     /// Geocode in bulk, and score how well it does.
     #[command(subcommand)]
     Geocode(GeocodeCommand),
@@ -133,6 +137,28 @@ enum Commands {
         /// Address the server listens on.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: SocketAddr,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AreasCommand {
+    /// Build the shared areas asset.
+    Build {
+        /// Whole planet PBF, sorted by type and id.
+        #[arg(long)]
+        input: PathBuf,
+
+        /// Directory for the release files.
+        #[arg(long)]
+        output: PathBuf,
+
+        /// Snapshot date as YYYY-MM-DD. Defaults to the PBF replication date.
+        #[arg(long)]
+        date: Option<String>,
+
+        /// Compare this many points with the repaired source rings.
+        #[arg(long)]
+        verify_points: Option<u64>,
     },
 }
 
@@ -555,6 +581,20 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Areas(AreasCommand::Build {
+            input,
+            output,
+            date,
+            verify_points,
+        }) => {
+            open_geocode::builder::osm::areas::build_verified(
+                &input,
+                &output,
+                date.as_deref(),
+                verify_points.unwrap_or_default(),
+            )?;
+            Ok(())
+        }
         Commands::Pack(PackCommand::Build {
             inputs,
             pack,
