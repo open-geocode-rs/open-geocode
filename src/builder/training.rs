@@ -11,6 +11,7 @@ use crate::error::{Error, Result};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use unicode_script::{Script, UnicodeScript};
 
 use crate::country::CountryCode;
 use crate::parse::lattice::{
@@ -28,6 +29,7 @@ use crate::{
     pack::{Reader, RowIndex},
     parse::types::Label,
     record::{AddressComponents, Layer, PlaceLayer, Record},
+    records,
     resources::Resources,
     util::{
         codec::{
@@ -54,6 +56,7 @@ const TRAIN_SHARDS: usize = 4;
 const HELD_OUT_SHARE: f64 = 0.05;
 const OVERSAMPLE: f64 = 1.25;
 const SHUFFLE_WINDOW: usize = 1 << 16;
+const READ_AHEAD_BATCH: usize = 8;
 const LATTICE_BATCH: usize = 1 << 10;
 const EVALUATE_BATCH: usize = 1 << 12;
 
@@ -243,6 +246,43 @@ struct Candidate {
     rank: usize,
 }
 
+fn read_candidates(
+    records: &records::Reader,
+    candidates: Vec<Candidate>,
+    mut render: impl FnMut(Candidate, &Record) -> Result<()>,
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::sync_channel(0);
+        let reader = scope.spawn(move || {
+            let mut candidates = candidates.into_iter();
+            loop {
+                let next = candidates.by_ref().take(READ_AHEAD_BATCH);
+                let mut batch = Vec::with_capacity(next.len());
+                let mut failed = false;
+                for candidate in next {
+                    let record = records.record(candidate.id);
+                    failed = record.is_err();
+                    batch.push(record.map(|record| (candidate, record)));
+                    if failed {
+                        break;
+                    }
+                }
+                if batch.is_empty() || send.send(batch).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        let rendered = receive.into_iter().flatten().try_for_each(|record| {
+            let (candidate, record) = record?;
+            render(candidate, &record)
+        });
+        let read = reader.join();
+        rendered?;
+        read.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Ok(())
+    })
+}
+
 pub fn train(
     pack: &Path,
     sample: Sampler,
@@ -300,16 +340,16 @@ pub(crate) fn train_with(
             continue;
         }
         let mut drawn = BTreeMap::<Draw, Vec<(usize, Row)>>::new();
-        for candidate in candidates {
-            let record = pack.records().record(candidate.id)?;
-            if let Some(mut row) = renderer.row(candidate.id, &record, &mut random)? {
-                row.block_address = is_block_address(&record);
+        read_candidates(pack.records(), candidates, |candidate, record| {
+            if let Some(mut row) = renderer.row(candidate.id, record, &mut random)? {
+                row.block_address = is_block_address(record);
                 drawn
                     .entry(candidate.draw)
                     .or_default()
                     .push((candidate.rank, row));
             }
-        }
+            Ok(())
+        })?;
         renderer.names.clear();
         let mut rows = 0;
         for (draw, mut drawn) in drawn {
@@ -1059,16 +1099,25 @@ const QUERY_WORDS: &str = include_str!("../parse/lattice/data/query_words.txt");
 const NUMBER_MARKERS: &str = include_str!("../parse/lattice/data/house_number_markers.txt");
 const NUMBER_MARKER_SHARE: f64 = 0.2;
 
-fn number_markers() -> &'static [String] {
-    static MARKERS: OnceLock<Vec<String>> = OnceLock::new();
-    MARKERS.get_or_init(|| {
-        NUMBER_MARKERS
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .filter(|(role, _)| matches!(*role, "terminal" | "both"))
-            .map(|(_, marker)| marker.to_string())
-            .collect()
-    })
+fn number_markers(script: Script) -> &'static [&'static str] {
+    static MARKERS: OnceLock<FxHashMap<Script, Vec<&'static str>>> = OnceLock::new();
+    MARKERS
+        .get_or_init(|| {
+            let mut markers = FxHashMap::<_, Vec<_>>::default();
+            for (role, marker) in NUMBER_MARKERS
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+            {
+                if matches!(role, "terminal" | "both")
+                    && let Some(first) = marker.chars().next()
+                {
+                    markers.entry(first.script()).or_default().push(marker);
+                }
+            }
+            markers
+        })
+        .get(&script)
+        .map_or(&[], Vec::as_slice)
 }
 
 const COUNTRY_SHARE: f64 = 0.45;
@@ -1077,16 +1126,31 @@ const BARE_STREET_SHARE: f64 = 0.2;
 const QUERY_WORD_SHARE: f64 = 0.2;
 const CUT_LAST_WORD_SHARE: f64 = 0.25;
 
-fn query_words() -> &'static [(String, bool)] {
-    static WORDS: OnceLock<Vec<(String, bool)>> = OnceLock::new();
-    WORDS.get_or_init(|| {
-        QUERY_WORDS
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(phrase, side)| (phrase.to_string(), side == "before"))
-            .collect()
-    })
+type QueryWord = (&'static str, bool);
+
+fn query_words(script: Option<Script>) -> &'static [QueryWord] {
+    static WORDS: OnceLock<FxHashMap<Option<Script>, Vec<QueryWord>>> = OnceLock::new();
+    WORDS
+        .get_or_init(|| {
+            let mut words = FxHashMap::<_, Vec<_>>::default();
+            for (phrase, side) in QUERY_WORDS
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .filter_map(|line| line.split_once('\t'))
+            {
+                let script = phrase
+                    .chars()
+                    .find(|character| character.is_alphabetic())
+                    .map(|character| character.script());
+                words
+                    .entry(script)
+                    .or_default()
+                    .push((phrase, side == "before"));
+            }
+            words
+        })
+        .get(&script)
+        .map_or(&[], Vec::as_slice)
 }
 
 const ALT_NAME_SHARE: f64 = 0.3;
@@ -1455,20 +1519,11 @@ impl<'a> Renderer<'a> {
                 .flat_map(|name| name.words.iter())
                 .flat_map(|word| word.chars())
                 .find(|character| is_unspaced(*character))
-                .map(|character| unicode_script::UnicodeScript::script(&character));
-            let markers = number_markers()
-                .iter()
-                .filter(|marker| {
-                    marker
-                        .chars()
-                        .next()
-                        .map(|character| unicode_script::UnicodeScript::script(&character))
-                        == script
-                })
-                .collect::<Vec<_>>();
-            if script.is_some() && !markers.is_empty() {
+                .map(|character| character.script());
+            let markers = script.map(number_markers).unwrap_or_default();
+            if !markers.is_empty() {
                 let marker = markers[random.below(markers.len())];
-                number.push(marker.clone(), false, None);
+                number.push(marker.to_string(), false, None);
             }
         }
         if let Some(number) = fields.house_number.as_mut()
@@ -1577,17 +1632,8 @@ impl<'a> Renderer<'a> {
                 .flat_map(|group| group.words.words.iter())
                 .flat_map(|word| word.chars())
                 .find(|character| character.is_alphabetic())
-                .map(|character| unicode_script::UnicodeScript::script(&character));
-            let written = query_words()
-                .iter()
-                .filter(|(phrase, _)| {
-                    phrase
-                        .chars()
-                        .find(|c| c.is_alphabetic())
-                        .map(|character| unicode_script::UnicodeScript::script(&character))
-                        == script
-                })
-                .collect::<Vec<_>>();
+                .map(|character| character.script());
+            let written = query_words(script);
             if !written.is_empty()
                 && let (phrase, before) = written[random.below(written.len())]
                 && let Some(words) = words(phrase)
@@ -1598,7 +1644,7 @@ impl<'a> Renderer<'a> {
                     break_before: false,
                     joiner: None,
                 };
-                if *before {
+                if before {
                     if let Some(first) = groups.first_mut() {
                         first.break_before = false;
                         first.joiner = None;
@@ -2117,6 +2163,7 @@ fn typo(word: &str, random: &mut SplitMix64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pack::fixture::PackFixture;
     use crate::parse::lattice::dictionary::Entry;
     use crate::test_support::TempDir;
 
@@ -2256,6 +2303,49 @@ mod tests {
             location_precision: crate::record::LocationPrecision::Point,
             source: crate::record::SourceProvenance::osm(crate::record::ObjectType::Node, 1),
         })
+    }
+
+    #[test]
+    fn candidate_read_ahead_keeps_order_and_returns_the_first_failure() {
+        let dir = TempDir::new("training-candidates");
+        let mut pack = PackFixture::create(dir.join("pack")).expect("pack writer");
+        let king = pack
+            .add(&address(Some("King Street"), &[]), None)
+            .expect("King Street");
+        let queen = pack
+            .add(&address(Some("Queen Street"), &[]), None)
+            .expect("Queen Street");
+        let (sealed, _) = pack.seal().expect("seal pack");
+        let pack = Reader::open(sealed.path()).expect("open pack");
+        let pairs = READ_AHEAD_BATCH / 2 + 1;
+        let candidates = [queen, king]
+            .repeat(pairs)
+            .into_iter()
+            .chain([42, queen])
+            .enumerate()
+            .map(|(rank, id)| Candidate {
+                id,
+                draw: Draw::Layer(Layer::Address),
+                rank,
+            })
+            .collect();
+        let mut streets = Vec::new();
+        let error = read_candidates(pack.records(), candidates, |_, record| {
+            let Record::Address(address) = record else {
+                panic!("expected address");
+            };
+            streets.push(address.address.street.clone().expect("street"));
+            Ok(())
+        })
+        .expect_err("missing candidate");
+        assert_eq!(streets, ["Queen Street", "King Street"].repeat(pairs));
+        assert!(matches!(
+            error,
+            Error::IdOutOfRange {
+                what: "record",
+                id: 42,
+            }
+        ));
     }
 
     #[test]

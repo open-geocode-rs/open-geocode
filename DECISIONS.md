@@ -209,8 +209,11 @@ Rejected.
 
 ### Training shard count is fixed at 4, not taken from the cores
 
-Where. `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/builder/training.rs`.
+Where. `read_candidates`, `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/builder/training.rs`.
 
+The Pack reader decodes the next small batch while the renderer works on the current batch, so one handoff covers several records.
+The renderer consumes records in candidate order so the random stream and previously seen names stay the same.
+Query phrases and house number markers are grouped by script once, keeping their original order so the same random choice selects the same text.
 Training runs four shards in parallel and averages their weights after the single epoch.
 More shards leave fewer rows for each model to learn from before averaging.
 The count is fixed instead of read from the core count so a build trains the same weights on every machine.
