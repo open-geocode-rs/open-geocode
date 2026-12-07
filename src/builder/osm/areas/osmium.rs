@@ -458,7 +458,6 @@ pub(super) fn gather(
         }
     }
     builder.add_asset_outlines(batch, &mut issues)?;
-    // Pinned osmium emits geometry errors without object IDs. Keep the original diagnostics.
     let errors = work.join(ERRORS);
     let mut diagnostics = BTreeSet::new();
     for line in BufReader::new(File::open(&errors).at("failed to open", &errors)?).lines() {
