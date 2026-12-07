@@ -205,10 +205,16 @@ fn build_with_options(
         counts,
         diagnostics,
         mut missing_major,
+        official_outlines,
     } = osmium::gather(input, work, &scratch, &progress)?;
     let original = candidates
         .iter()
-        .map(|candidate| (candidate.atom_source_name(), candidate.layer()))
+        .map(|candidate| {
+            let required = candidate.is_administrative()
+                && (major_tier(candidate.layer().as_str())
+                    || candidate.subdivision_code().is_some());
+            (candidate.atom_source_name(), required)
+        })
         .collect::<BTreeMap<_, _>>();
     let unmatched_levels = assign_layers_by_containment(&mut candidates, &shapes);
     for candidate in &mut candidates {
@@ -220,10 +226,10 @@ fn build_with_options(
         .map(BoundaryCandidate::atom_source_name)
         .collect::<BTreeSet<_>>();
     let mut omitted = issues.rejected;
-    for (id, tier) in original {
+    for (id, required) in original {
         if !kept.contains(&id) {
             let cause = "excluded by the admin level table".to_string();
-            if major_tier(tier.as_str()) {
+            if required {
                 missing_major.insert(id.clone(), cause.clone());
             }
             omitted.insert(id, cause);
@@ -235,6 +241,7 @@ fn build_with_options(
         census: counts,
         osmium_diagnostics: diagnostics,
         missing_major,
+        official_outlines,
         omitted,
         repairs: issues.repairs,
         unmatched_levels,
@@ -242,7 +249,7 @@ fn build_with_options(
         ..Report::default()
     };
     if let Some(baseline) = &continuity {
-        report.continuity = Some(baseline.compare(&candidates, &report.omitted));
+        report.continuity = Some(baseline.compare(&candidates, &report));
     }
     if let Some(reason) = report.completeness_refusal() {
         return reject_asset(output, &format!("admin-areas-{date}"), &report, &reason);
@@ -268,6 +275,8 @@ struct Report {
     census: BTreeMap<&'static str, usize>,
     osmium_diagnostics: Vec<String>,
     missing_major: BTreeMap<String, String>,
+    #[serde(skip)]
+    official_outlines: BTreeSet<String>,
     country_points: usize,
     country_point_misses: Vec<String>,
     continuity: Option<Delta>,
@@ -366,11 +375,11 @@ fn major_tier(tier: &str) -> bool {
 }
 
 impl Continuity {
-    fn compare(&self, current: &[BoundaryCandidate], omitted: &BTreeMap<String, String>) -> Delta {
+    fn compare(&self, current: &[BoundaryCandidate], report: &Report) -> Delta {
         let current = current
             .iter()
             .map(|candidate| (candidate.atom_source_name(), candidate.layer().as_str()))
-            .filter(|(id, _)| !omitted.contains_key(id))
+            .filter(|(id, _)| !report.omitted.contains_key(id))
             .collect::<BTreeMap<_, _>>();
         let mut delta = Delta::default();
         for (id, &now) in &current {
@@ -388,18 +397,13 @@ impl Continuity {
             match current.get(id) {
                 Some(&now) if now == previous => tier.unchanged += 1,
                 Some(&now) => {
-                    if major_tier(previous) && !major_tier(now) {
-                        delta
-                            .missing_major
-                            .insert(id.clone(), format!("changed tier from {previous} to {now}"));
-                    }
                     tier.reclassified.insert(id.clone(), now.to_owned());
                 }
                 None => {
-                    let reason = omitted.get(id).cloned().unwrap_or_else(|| {
+                    let reason = report.omitted.get(id).cloned().unwrap_or_else(|| {
                         "source absent from the filtered PBF census".to_string()
                     });
-                    if major_tier(previous) {
+                    if major_tier(previous) && report.official_outlines.contains(id) {
                         delta.missing_major.insert(id.clone(), reason.clone());
                     }
                     tier.lost.insert(id.clone(), reason);
@@ -407,20 +411,21 @@ impl Continuity {
             }
         }
         for (id, expected) in &self.restore {
-            if current.get(id).copied() == Some(expected) {
+            if let Some(&tier) = current.get(id) {
                 delta
                     .by_tier
-                    .entry(expected.clone())
+                    .entry(tier.to_owned())
                     .or_default()
                     .restored
                     .push(id.clone());
-            } else {
+            } else if report.official_outlines.contains(id) {
+                let reason = report
+                    .omitted
+                    .get(id)
+                    .map_or("source absent from the filtered PBF census", String::as_str);
                 delta.missing_major.insert(
                     id.clone(),
-                    format!(
-                        "expected restored {expected} area, found {:?}",
-                        current.get(id)
-                    ),
+                    format!("expected restored official {expected} area. {reason}"),
                 );
             }
         }
@@ -617,7 +622,10 @@ fn write_asset(
         } else {
             let id = candidate.atom_source_name();
             let cause = "the repaired outline covers no atom".to_string();
-            if major_tier(candidate.layer().as_str()) {
+            if candidate.is_administrative()
+                && (major_tier(candidate.layer().as_str())
+                    || candidate.subdivision_code().is_some())
+            {
                 report.missing_major.insert(id.clone(), cause.clone());
             }
             report.omitted.insert(id, cause);
@@ -628,7 +636,7 @@ fn write_asset(
         report.country_point_misses.push(country.atom_source_name());
     }
     if lost_during_overlay && let Some(continuity) = layout.continuity {
-        report.continuity = Some(continuity.compare(candidates, &report.omitted));
+        report.continuity = Some(continuity.compare(candidates, &report));
     }
     if let Some(reason) = report.refusal(layout.verify_points) {
         return reject_asset(output, &stem, &report, &reason);

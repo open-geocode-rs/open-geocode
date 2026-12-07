@@ -26,7 +26,6 @@ ar	level	7	city
 ar	level	8	city
 ar	level	9	suburb
 ar	level	10	suburb
-ar	id	relation:3082668	-
 ar	within	relation:1224652 5	city_district
 ar	within	relation:1224652 9	suburb
 ar	within	relation:3594027 9	city_district

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Write as _},
     path::Path,
@@ -21,7 +21,9 @@ use crate::{
 use super::super::{
     address::collect_clean_tags,
     admin_levels::object_key,
-    boundary::{AssetIssues, AssetOutline, BoundaryBuilder, BoundaryCandidate, Vertex, area_layer},
+    boundary::{
+        AssetIssues, AssetOutline, BoundaryBuilder, BoundaryCandidate, Vertex, area_census,
+    },
     containment::{Shapes, fixed},
     locations::degrees,
     pbf::for_each_block,
@@ -157,7 +159,8 @@ struct Expected {
     members: Vec<i64>,
     nested: Vec<i64>,
     unavailable: Option<String>,
-    required_outline: bool,
+    official_outline: bool,
+    has_subdivision_code: bool,
 }
 
 fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>, HashSet<i64>)> {
@@ -185,7 +188,7 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                         continue;
                     }
                     let tags = collect_clean_tags(way.tags());
-                    if let Some(tier) = area_layer(&tags) {
+                    if let Some((tier, administrative)) = area_census(&tags) {
                         areas.push(Expected {
                             key: (ObjectType::Way, way.id()),
                             tier,
@@ -194,7 +197,8 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                             nested: Vec::new(),
                             unavailable: (tags.get("area").map(String::as_str) == Some("no"))
                                 .then(|| "osmium skips ways tagged area=no".to_owned()),
-                            required_outline: true,
+                            official_outline: administrative,
+                            has_subdivision_code: tags.contains_key("ISO3166-2"),
                         });
                     }
                 }
@@ -206,7 +210,7 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                         continue;
                     }
                     let tags = collect_clean_tags(relation.tags());
-                    let Some(tier) = area_layer(&tags) else {
+                    let Some((tier, administrative)) = area_census(&tags) else {
                         continue;
                     };
                     let relation_type = tags.get("type").map(String::as_str);
@@ -247,6 +251,9 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                     }
                     nested.sort_unstable();
                     nested.dedup();
+                    let official_outline = administrative
+                        && !members.is_empty()
+                        && matches!(relation_type, None | Some("multipolygon" | "boundary"));
                     areas.push(Expected {
                         key: (ObjectType::Relation, relation.id()),
                         tier,
@@ -254,10 +261,8 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                         members,
                         nested,
                         unavailable,
-                        required_outline: matches!(
-                            relation_type,
-                            None | Some("multipolygon" | "boundary")
-                        ),
+                        official_outline,
+                        has_subdivision_code: tags.contains_key("ISO3166-2"),
                     });
                 }
             }
@@ -274,6 +279,111 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
         },
     )?;
     Ok((candidates, way_ids))
+}
+
+fn outline_gaps(
+    input: &Path,
+    progress: &Progress,
+    omitted: &BTreeMap<Key, Expected>,
+) -> Result<BTreeMap<Key, String>> {
+    let inspect = |row: &&Expected| row.unavailable.is_none() && !row.members.is_empty();
+    let needed: HashSet<_> = omitted
+        .values()
+        .filter(inspect)
+        .flat_map(|row| row.members.iter().copied())
+        .collect();
+    if needed.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    let mut ends = HashMap::new();
+    for_each_block(
+        input,
+        progress,
+        BuildStage::Scan,
+        None,
+        |_, block| {
+            let points = block
+                .groups()
+                .flat_map(|group| group.ways())
+                .filter(|way| needed.contains(&way.id()))
+                .filter_map(|way| {
+                    let mut refs = way.refs();
+                    let first = refs.next()?;
+                    Some((way.id(), [first, refs.last()?]))
+                })
+                .collect::<Vec<_>>();
+            Ok(points)
+        },
+        |points| {
+            ends.extend(points);
+            Ok(())
+        },
+    )?;
+
+    let needed: HashSet<_> = ends.values().flatten().copied().collect();
+    let mut locations = HashMap::new();
+    for_each_block(
+        input,
+        progress,
+        BuildStage::Scan,
+        None,
+        |_, block| {
+            let mut points = Vec::new();
+            for group in block.groups() {
+                points.extend(
+                    group
+                        .nodes()
+                        .filter(|node| needed.contains(&node.id()))
+                        .map(|node| (node.id(), [node.decimicro_lon(), node.decimicro_lat()])),
+                );
+                points.extend(
+                    group
+                        .dense_nodes()
+                        .filter(|node| needed.contains(&node.id()))
+                        .map(|node| (node.id(), [node.decimicro_lon(), node.decimicro_lat()])),
+                );
+            }
+            Ok(points)
+        },
+        |points| {
+            locations.extend(points);
+            Ok(())
+        },
+    )?;
+
+    let mut gaps = BTreeMap::new();
+    for row in omitted.values().filter(inspect) {
+        let mut odd = BTreeSet::new();
+        let mut complete = true;
+        for way in &row.members {
+            let Some([first, last]) = ends.get(way) else {
+                complete = false;
+                break;
+            };
+            let (Some(first), Some(last)) = (locations.get(first), locations.get(last)) else {
+                complete = false;
+                break;
+            };
+            for point in [first, last] {
+                if !odd.remove(point) {
+                    odd.insert(*point);
+                }
+            }
+        }
+        if complete && !odd.is_empty() {
+            let endpoints = odd
+                .into_iter()
+                .map(|[lon, lat]| format!("({:.7}, {:.7})", degrees(lon), degrees(lat)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            gaps.insert(
+                row.key,
+                format!("unmatched boundary way endpoints {endpoints}"),
+            );
+        }
+    }
+    Ok(gaps)
 }
 
 #[derive(Deserialize)]
@@ -368,6 +478,7 @@ pub(super) struct Gathered {
     pub(super) counts: BTreeMap<&'static str, usize>,
     pub(super) diagnostics: Vec<String>,
     pub(super) missing_major: BTreeMap<String, String>,
+    pub(super) official_outlines: BTreeSet<String>,
 }
 
 pub(super) fn gather(
@@ -380,10 +491,15 @@ pub(super) fn gather(
     let (mut expected, way_ids) = census(&work.join(FILTERED), progress)?;
     let mut counts = BTreeMap::new();
     let mut required = BTreeSet::new();
+    let mut official_outlines = BTreeSet::new();
     for row in expected.values() {
         *counts.entry(row.tier.as_str()).or_default() += 1;
-        if row.required_outline && super::major_tier(row.tier.as_str()) {
-            required.insert(object_key(row.key));
+        if row.official_outline {
+            let id = object_key(row.key);
+            if row.has_subdivision_code || super::major_tier(row.tier.as_str()) {
+                required.insert(id.clone());
+            }
+            official_outlines.insert(id);
         }
     }
     let path = work.join(OUTLINES);
@@ -466,6 +582,8 @@ pub(super) fn gather(
             diagnostics.insert(line);
         }
     }
+    progress.finish(BuildStage::Boundaries);
+    let gaps = outline_gaps(&work.join(FILTERED), progress, &expected)?;
     for (key, row) in expected {
         let cause = if let Some(reason) = row.unavailable {
             reason
@@ -473,6 +591,8 @@ pub(super) fn gather(
             format!("missing planet member way:{way}")
         } else if key.0 == ObjectType::Relation && row.members.is_empty() {
             "osmium requires direct member ways for a polygon relation".to_owned()
+        } else if let Some(gap) = gaps.get(&key) {
+            gap.clone()
         } else {
             "osmium did not emit a polygon for this object".to_owned()
         };
@@ -486,7 +606,6 @@ pub(super) fn gather(
         })
         .map(|(id, reason)| (id.clone(), reason.clone()))
         .collect();
-    progress.finish(BuildStage::Boundaries);
     let (candidates, shapes) = builder.into_parts()?;
     Ok(Gathered {
         candidates,
@@ -495,5 +614,6 @@ pub(super) fn gather(
         counts,
         diagnostics: diagnostics.into_iter().collect(),
         missing_major,
+        official_outlines,
     })
 }

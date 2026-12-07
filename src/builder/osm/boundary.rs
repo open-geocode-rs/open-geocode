@@ -462,14 +462,24 @@ impl BoundaryCandidate {
         self.boundary.layer
     }
 
+    pub(super) fn is_administrative(&self) -> bool {
+        self.boundary.admin_level.is_some()
+    }
+
     pub(super) fn finalize_atom_tiers(&mut self) {
         let boundary = &mut self.boundary;
-        let locality =
-            |tag: Option<&str>| tag.is_some_and(|tag| tag.eq_ignore_ascii_case("locality"));
-        if locality(boundary.place_type.as_deref()) {
+        let informal = |tag: Option<&str>| {
+            tag.is_some_and(|tag| {
+                matches!(
+                    normalize_for_compare(tag).as_str(),
+                    "locality" | "country" | "region" | "state" | "province"
+                )
+            })
+        };
+        if informal(boundary.place_type.as_deref()) {
             boundary.layer = PlaceLayer::Place;
         }
-        if locality(boundary.area_tags.place.as_deref()) {
+        if informal(boundary.area_tags.place.as_deref()) {
             boundary.place_layer = None;
         }
     }
@@ -1673,8 +1683,8 @@ fn enclosing(
         .collect()
 }
 
-pub(super) fn area_layer(tags: &BTreeMap<String, String>) -> Option<PlaceLayer> {
-    area_parts(tags).map(|parts| parts.layer)
+pub(super) fn area_census(tags: &BTreeMap<String, String>) -> Option<(PlaceLayer, bool)> {
+    area_parts(tags).map(|parts| (parts.layer, parts.admin_level.is_some()))
 }
 
 pub(crate) fn has_area_tags(tags: &BTreeMap<String, String>) -> bool {

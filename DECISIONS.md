@@ -804,7 +804,10 @@ Each outer shell contributes its covered surface after subtracting its own holes
 The area covers the union of those surfaces.
 A shared edge or vertex contributes all its incident chains.
 The producer compares the exported polygons with a census of the filtered snapshot.
-It records omitted IDs and identifies missing member ways from the snapshot.
+It records omitted IDs, identifies missing member ways, and reports unmatched endpoints from the snapshot coordinates.
+Completeness protects official country and subdivision outlines.
+A grouping made of other relations has no direct outline of its own.
+Standalone place tags for a country, state, province, region or locality put its outline in the named-place tier, so it cannot take an official or settlement slot.
 Osmium's geometry diagnostics have no object IDs, so the report retains them separately from the source census.
 It verifies all country representative points against the stored atoms.
 
