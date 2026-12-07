@@ -462,8 +462,12 @@ impl BoundaryCandidate {
         self.boundary.layer
     }
 
+    pub(super) fn admin_level(&self) -> Option<u8> {
+        self.boundary.admin_level
+    }
+
     pub(super) fn is_administrative(&self) -> bool {
-        self.boundary.admin_level.is_some()
+        self.admin_level().is_some()
     }
 
     pub(super) fn finalize_atom_tiers(&mut self) {
