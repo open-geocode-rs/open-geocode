@@ -91,16 +91,18 @@ struct Index {
 }
 
 #[derive(Clone, Copy)]
-struct Layout {
+struct Layout<'a> {
     part_bytes: u64,
     verify_points: u64,
+    continuity: Option<&'a Continuity>,
 }
 
-impl Default for Layout {
+impl Default for Layout<'_> {
     fn default() -> Self {
         Self {
             part_bytes: PART_BYTES,
             verify_points: 0,
+            continuity: None,
         }
     }
 }
@@ -171,7 +173,7 @@ fn build_with_options(
     input: &Path,
     output: &Path,
     date: &str,
-    layout: Layout,
+    layout: Layout<'_>,
     osmium_work: Option<&Path>,
     continuity: Option<&Path>,
 ) -> Result<()> {
@@ -185,7 +187,7 @@ fn build_with_options(
             tempfile::tempdir_in(output).at("failed to create osmium work directory in", output)?;
         temporary.path()
     };
-    let continuity = continuity
+    let continuity: Option<Continuity> = continuity
         .map(|path| {
             File::open(path)
                 .at("failed to open", path)
@@ -227,25 +229,35 @@ fn build_with_options(
             omitted.insert(id, cause);
         }
     }
+    let mut report = Report {
+        osmium: osmium::VERSION,
+        libosmium: osmium::LIB_VERSION,
+        census: counts,
+        osmium_diagnostics: diagnostics,
+        missing_major,
+        omitted,
+        repairs: issues.repairs,
+        unmatched_levels,
+        included_areas: kept.len(),
+        ..Report::default()
+    };
+    if let Some(baseline) = &continuity {
+        report.continuity = Some(baseline.compare(&candidates, &report.omitted));
+    }
+    if let Some(reason) = report.completeness_refusal() {
+        return reject_asset(output, &format!("admin-areas-{date}"), &report, &reason);
+    }
     write_asset(
         output,
         date,
         &candidates,
         &shapes,
         &scratch,
-        layout,
-        Report {
-            osmium: osmium::VERSION,
-            libosmium: osmium::LIB_VERSION,
-            census: counts,
-            osmium_diagnostics: diagnostics,
-            missing_major,
-            omitted,
-            repairs: issues.repairs,
-            unmatched_levels,
-            ..Report::default()
+        Layout {
+            continuity: continuity.as_ref(),
+            ..layout
         },
-        continuity,
+        report,
     )
 }
 
@@ -276,7 +288,7 @@ struct Report {
 }
 
 impl Report {
-    fn refusal(&self, verify_points: u64) -> Option<String> {
+    fn completeness_refusal(&self) -> Option<String> {
         if !self.census.is_empty()
             && self.census.values().sum::<usize>() != self.included_areas + self.omitted.len()
         {
@@ -301,6 +313,13 @@ impl Report {
                 "{} major areas failed the continuity gate",
                 delta.missing_major.len()
             ));
+        }
+        None
+    }
+
+    fn refusal(&self, verify_points: u64) -> Option<String> {
+        if let Some(reason) = self.completeness_refusal() {
+            return Some(reason);
         }
         if self.max_leaf_edges > overlay::MAX_BORDER_CELL_EDGES {
             return Some(format!(
@@ -347,13 +366,14 @@ fn major_tier(tier: &str) -> bool {
 }
 
 impl Continuity {
-    fn compare(
-        self,
-        current: &BTreeMap<String, &str>,
-        omitted: &BTreeMap<String, String>,
-    ) -> Delta {
+    fn compare(&self, current: &[BoundaryCandidate], omitted: &BTreeMap<String, String>) -> Delta {
+        let current = current
+            .iter()
+            .map(|candidate| (candidate.atom_source_name(), candidate.layer().as_str()))
+            .filter(|(id, _)| !omitted.contains_key(id))
+            .collect::<BTreeMap<_, _>>();
         let mut delta = Delta::default();
-        for (id, &now) in current {
+        for (id, &now) in &current {
             if !self.before.contains_key(id) {
                 delta
                     .by_tier
@@ -363,21 +383,26 @@ impl Continuity {
                     .push(id.clone());
             }
         }
-        for (id, previous) in self.before {
+        for (id, previous) in &self.before {
             let tier = delta.by_tier.entry(previous.clone()).or_default();
-            match current.get(&id) {
+            match current.get(id) {
                 Some(&now) if now == previous => tier.unchanged += 1,
                 Some(&now) => {
-                    tier.reclassified.insert(id, now.to_owned());
+                    if major_tier(previous) && !major_tier(now) {
+                        delta
+                            .missing_major
+                            .insert(id.clone(), format!("changed tier from {previous} to {now}"));
+                    }
+                    tier.reclassified.insert(id.clone(), now.to_owned());
                 }
                 None => {
-                    let reason = omitted.get(&id).cloned().unwrap_or_else(|| {
+                    let reason = omitted.get(id).cloned().unwrap_or_else(|| {
                         "source absent from the filtered PBF census".to_string()
                     });
-                    if major_tier(&previous) {
+                    if major_tier(previous) {
                         delta.missing_major.insert(id.clone(), reason.clone());
                     }
-                    tier.lost.insert(id, reason);
+                    tier.lost.insert(id.clone(), reason);
                 }
             }
         }
@@ -413,9 +438,8 @@ fn write_asset(
     candidates: &[BoundaryCandidate],
     shapes: &Shapes,
     scratch: &Arc<Scratch>,
-    layout: Layout,
+    layout: Layout<'_>,
     mut report: Report,
-    continuity: Option<Continuity>,
 ) -> Result<()> {
     let stem = format!("admin-areas-{date}");
     let index_name = format!("{stem}.index");
@@ -583,6 +607,7 @@ fn write_asset(
     report.atoms = totals.atoms;
     report.distinct_chains = totals.chains;
     report.verification = totals.verification;
+    let lost_during_overlay = report.included_areas != used_areas.len();
     report.included_areas = used_areas.len();
     for candidate in candidates {
         if used_areas.contains(&candidate.atom_source()) {
@@ -602,32 +627,11 @@ fn write_asset(
         report.country_points += 1;
         report.country_point_misses.push(country.atom_source_name());
     }
-    if let Some(continuity) = continuity {
-        let current = candidates
-            .iter()
-            .filter(|candidate| used_areas.contains(&candidate.atom_source()))
-            .map(|candidate| (candidate.atom_source_name(), candidate.layer().as_str()))
-            .collect::<BTreeMap<_, _>>();
-        report.continuity = Some(continuity.compare(&current, &report.omitted));
+    if lost_during_overlay && let Some(continuity) = layout.continuity {
+        report.continuity = Some(continuity.compare(candidates, &report.omitted));
     }
     if let Some(reason) = report.refusal(layout.verify_points) {
-        let mut diagnostic = tempfile::Builder::new()
-            .prefix(&format!("{stem}.rejected-"))
-            .suffix(".report.json")
-            .tempfile_in(output)
-            .at("failed to create an atom validation report in", output)?;
-        serde_json::to_writer_pretty(&mut diagnostic, &report)?;
-        let (_, path) = diagnostic.keep().map_err(|error| {
-            Error::io_path(
-                "failed to keep the atom validation report in",
-                output,
-                error.error,
-            )
-        })?;
-        return Err(Error::BadGeometry(format!(
-            "{reason}. See {}",
-            path.display()
-        )));
+        return reject_asset(output, &stem, &report, &reason);
     }
     index.entries = report.included_areas;
     if let Some(part) = part {
@@ -659,6 +663,26 @@ fn write_asset(
         bytes.len()
     );
     Ok(())
+}
+
+fn reject_asset(output: &Path, stem: &str, report: &Report, reason: &str) -> Result<()> {
+    let mut diagnostic = tempfile::Builder::new()
+        .prefix(&format!("{stem}.rejected-"))
+        .suffix(".report.json")
+        .tempfile_in(output)
+        .at("failed to create an atom validation report in", output)?;
+    serde_json::to_writer_pretty(&mut diagnostic, report)?;
+    let (_, path) = diagnostic.keep().map_err(|error| {
+        Error::io_path(
+            "failed to keep the atom validation report in",
+            output,
+            error.error,
+        )
+    })?;
+    Err(Error::BadGeometry(format!(
+        "{reason}. See {}",
+        path.display()
+    )))
 }
 
 fn publish_asset(

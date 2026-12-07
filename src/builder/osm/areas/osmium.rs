@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Write as _},
     path::Path,
@@ -156,7 +156,8 @@ struct Expected {
     label: Option<i64>,
     members: Vec<i64>,
     nested: Vec<i64>,
-    unsupported_type: Option<String>,
+    unavailable: Option<String>,
+    required_outline: bool,
 }
 
 fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>, HashSet<i64>)> {
@@ -191,7 +192,9 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                             label: None,
                             members: Vec::new(),
                             nested: Vec::new(),
-                            unsupported_type: None,
+                            unavailable: (tags.get("area").map(String::as_str) == Some("no"))
+                                .then(|| "osmium skips ways tagged area=no".to_owned()),
+                            required_outline: true,
                         });
                     }
                 }
@@ -206,7 +209,8 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                     let Some(tier) = area_layer(&tags) else {
                         continue;
                     };
-                    let unsupported_type = match tags.get("type").map(String::as_str) {
+                    let relation_type = tags.get("type").map(String::as_str);
+                    let unavailable = match relation_type {
                         Some("multipolygon" | "boundary") => None,
                         Some("linestring" | "multilinestring") => {
                             Some("explicitly linear relation has no area".into())
@@ -224,15 +228,11 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                     for member in relation.members() {
                         let role = member.role().unwrap_or_default();
                         match member.member_type {
-                            RelMemberType::Way
-                                if super::super::boundary::relation_member_role(role).is_some() =>
-                            {
-                                members.push(member.member_id)
-                            }
+                            RelMemberType::Way => members.push(member.member_id),
                             RelMemberType::Relation
                                 if super::super::boundary::relation_member_role(role).is_some() =>
                             {
-                                nested.push(member.member_id)
+                                nested.push(member.member_id);
                             }
                             RelMemberType::Node
                                 if label.is_none()
@@ -240,7 +240,7 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                                         .role()
                                         .is_ok_and(super::super::boundary::is_label_role) =>
                             {
-                                label = Some(member.member_id)
+                                label = Some(member.member_id);
                             }
                             _ => {}
                         }
@@ -253,7 +253,11 @@ fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>,
                         label,
                         members,
                         nested,
-                        unsupported_type,
+                        unavailable,
+                        required_outline: matches!(
+                            relation_type,
+                            None | Some("multipolygon" | "boundary")
+                        ),
                     });
                 }
             }
@@ -375,8 +379,12 @@ pub(super) fn gather(
     prepare(input, work)?;
     let (mut expected, way_ids) = census(&work.join(FILTERED), progress)?;
     let mut counts = BTreeMap::new();
+    let mut required = BTreeSet::new();
     for row in expected.values() {
         *counts.entry(row.tier.as_str()).or_default() += 1;
+        if row.required_outline && super::major_tier(row.tier.as_str()) {
+            required.insert(object_key(row.key));
+        }
     }
     let path = work.join(OUTLINES);
     let mut reader = BufReader::new(File::open(&path).at("failed to open", &path)?);
@@ -452,17 +460,15 @@ pub(super) fn gather(
     builder.add_asset_outlines(batch, &mut issues)?;
     // Pinned osmium emits geometry errors without object IDs. Keep the original diagnostics.
     let errors = work.join(ERRORS);
-    let mut diagnostics = std::collections::BTreeSet::new();
+    let mut diagnostics = BTreeSet::new();
     for line in BufReader::new(File::open(&errors).at("failed to open", &errors)?).lines() {
         let line = line.at("failed to read", &errors)?;
         if line.starts_with("Geometry error:") {
             diagnostics.insert(line);
         }
     }
-    let mut missing_major = BTreeMap::new();
     for (key, row) in expected {
-        let eligible = row.unsupported_type.is_none();
-        let cause = if let Some(reason) = row.unsupported_type {
+        let cause = if let Some(reason) = row.unavailable {
             reason
         } else if let Some(&way) = row.members.iter().find(|way| !way_ids.contains(way)) {
             format!("missing planet member way:{way}")
@@ -471,18 +477,16 @@ pub(super) fn gather(
         } else {
             "osmium did not emit a polygon for this object".to_owned()
         };
-        let id = object_key(key);
-        if eligible
-            && matches!(
-                row.tier,
-                PlaceLayer::Country | PlaceLayer::Region | PlaceLayer::SubRegion
-            )
-            && !cause.starts_with("missing planet member way:")
-        {
-            missing_major.insert(id.clone(), cause.clone());
-        }
-        issues.rejected.insert(id, cause);
+        issues.rejected.insert(object_key(key), cause);
     }
+    let missing_major = issues
+        .rejected
+        .iter()
+        .filter(|(id, reason)| {
+            required.contains(*id) && !reason.starts_with("missing planet member way:")
+        })
+        .map(|(id, reason)| (id.clone(), reason.clone()))
+        .collect();
     progress.finish(BuildStage::Boundaries);
     let (candidates, shapes) = builder.into_parts()?;
     Ok(Gathered {
