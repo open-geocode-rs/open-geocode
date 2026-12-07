@@ -2060,8 +2060,8 @@ impl TextSearcher {
             _ => vec![structured::cell(lon, lat)],
         };
         let areas = self.judging().record_areas(record_id, &record)?;
-        keyed.names.extend(areas.localities.iter().cloned());
-        keyed.names.extend(areas.regions.iter().cloned());
+        keyed.names.extend(areas.localities);
+        keyed.names.extend(areas.regions);
         if let Some(postcode) = postcode {
             postcode_keys(postcode, &mut keyed.names);
         }

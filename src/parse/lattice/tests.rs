@@ -168,7 +168,7 @@ fn fuzzy_lookup_corrects_long_unknown_words_only() {
     let tagger = tagger();
     let lookup = |field: Field, word: &str| {
         let info = features::TokenInfo::new(word, tagger.dictionaries());
-        tagger.lookup(field, &mut SpanKey::new(word.to_string(), &[info]))
+        tagger.lookup(field, &mut SpanKey::new(word.to_string(), &[info]), None)
     };
     let (hit, name) = lookup(Field::Locality, "torontoo").expect("one edit from toronto");
     assert_eq!(name.as_deref(), Some("toronto"));
@@ -185,7 +185,11 @@ fn fuzzy_lookup_corrects_long_unknown_words_only() {
     let span = ["千", "代", "田", "町"].map(info);
     assert!(
         tagger
-            .lookup(Field::Locality, &mut SpanKey::new("千代田町".into(), &span))
+            .lookup(
+                Field::Locality,
+                &mut SpanKey::new("千代田町".into(), &span),
+                None
+            )
             .is_none()
     );
 }

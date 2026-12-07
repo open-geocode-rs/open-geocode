@@ -798,17 +798,6 @@ impl Shapes {
         self.block(shape)
             .is_some_and(|block| covers(block, lon, lat))
     }
-
-    #[cfg(test)]
-    pub(crate) fn holds(&self, shapes: impl IntoIterator<Item = ShapeRef>) -> bool {
-        let len = self.map.as_deref().map_or(0, <[u8]>::len) as u64;
-        shapes.into_iter().all(|shape| {
-            shape
-                .offset
-                .checked_add(shape.bytes)
-                .is_some_and(|end| end <= len)
-        })
-    }
 }
 
 impl Drop for Shapes {
@@ -1073,7 +1062,7 @@ mod tests {
             writer.write(&block).expect("write")
         });
         let shapes = writer.finish().expect("finish");
-        assert!(shapes.holds(refs));
+        assert!(refs.into_iter().all(|shape| shapes.block(shape).is_some()));
         assert!(shapes.covers(refs[0], 0.9, 0.5));
         assert!(!shapes.covers(refs[0], 5.9, 0.5));
         assert!(shapes.covers(refs[1], 5.9, 0.5));

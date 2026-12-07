@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::country::CountryCode;
 use crate::parse::lattice::{
-    LatticeTagger, Suppression, Tokens,
+    FuzzyMatches, LatticeTagger, Suppression, Tokens,
     dictionary::{Dictionaries, Field, admin_aliases, is_admin_type, level},
     dictionary_key, glued_parts, is_numeral, is_unspaced,
     training::{Model, TrainingLattice, has_field_break, in_numerals, street_forms},
@@ -55,6 +55,7 @@ const HELD_OUT_SHARE: f64 = 0.05;
 const OVERSAMPLE: f64 = 1.25;
 const SHUFFLE_WINDOW: usize = 1 << 16;
 const LATTICE_BATCH: usize = 1 << 10;
+const FUZZY_MATCH_BATCH: usize = 64;
 const EVALUATE_BATCH: usize = 1 << 12;
 
 const SHARES: [(Draw, f64); 11] = [
@@ -414,8 +415,14 @@ pub(crate) fn train_with(
             }
             let built = batch
                 .into_par_iter()
-                .map(|row| Learned {
-                    lattice: TrainingLattice::for_training(&tagger, &row.tokens, &row.suppression),
+                .with_min_len(FUZZY_MATCH_BATCH)
+                .map_init(FuzzyMatches::default, |matches, row| Learned {
+                    lattice: TrainingLattice::for_training(
+                        &tagger,
+                        &row.tokens,
+                        &row.suppression,
+                        matches,
+                    ),
                     gold: row.gold,
                     free: row.free,
                     country: row.country,
@@ -825,13 +832,15 @@ impl Tally {
     fn add(&mut self, tagger: &LatticeTagger, weights: &Weights, rows: &[Row]) {
         let results = rows
             .par_iter()
-            .map(|row| {
+            .with_min_len(FUZZY_MATCH_BATCH)
+            .map_init(FuzzyMatches::default, |matches, row| {
                 let shown = if row.suppression.is_address_line() {
                     Suppression::address_line()
                 } else {
                     Suppression::default()
                 };
-                TrainingLattice::for_training(tagger, &row.tokens, &shown).best_labels(weights)
+                TrainingLattice::for_training(tagger, &row.tokens, &shown, matches)
+                    .best_labels(weights)
             })
             .collect::<Vec<_>>();
         for (row, labels) in rows.iter().zip(&results) {
@@ -2425,7 +2434,12 @@ mod tests {
         for _ in 0..10 {
             for row in &rows {
                 model.learn(
-                    &TrainingLattice::for_training(&tagger, &row.tokens, &row.suppression),
+                    &TrainingLattice::for_training(
+                        &tagger,
+                        &row.tokens,
+                        &row.suppression,
+                        &mut FuzzyMatches::default(),
+                    ),
                     &row.gold,
                     &[],
                     None,
@@ -2474,7 +2488,12 @@ mod tests {
                 gold: vec![Label::Other; tokens.len()],
                 free: Vec::new(),
                 country: None,
-                lattice: TrainingLattice::for_training(&tagger, &tokens, &Suppression::default()),
+                lattice: TrainingLattice::for_training(
+                    &tagger,
+                    &tokens,
+                    &Suppression::default(),
+                    &mut FuzzyMatches::default(),
+                ),
             }
         })
         .collect::<Vec<_>>();

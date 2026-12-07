@@ -30,6 +30,7 @@ use super::{
 
 const DATE: &str = "2026-10-26";
 const RELEASE: &str = "admin-areas-2026-10-26";
+const RELEASE_TAG: &str = "admin-areas-2026-10-26-r2";
 const INDEX_NAME: &str = "admin-areas-2026-10-26.index";
 
 fn read_index(directory: &Path) -> Index {
@@ -42,11 +43,12 @@ fn pin(directory: &Path) -> Pin {
     let mut sha = Sha256::new(&SHA256);
     sha.update(&index);
     Pin {
-        release: RELEASE.to_owned(),
+        release: RELEASE_TAG.to_owned(),
+        stem: RELEASE.to_owned(),
         parts: read_index(directory).parts,
         index_sha: pinned::hex(sha),
         index_bytes: index.len() as u64,
-        base_url: None,
+        release_base: "http://127.0.0.1:0".into(),
     }
 }
 
@@ -64,7 +66,7 @@ fn install_asset(asset: &Path, pack: &Path) -> Pin {
 
 pub(crate) fn test_options(mut options: BuildOsmOptions, inputs: &[PathBuf]) -> BuildOsmOptions {
     let cache = options.pack.join(CACHE);
-    options.admin_areas = Some(if cache.join(INDEX_NAME).is_file() {
+    options.admin_areas = if cache.join(INDEX_NAME).is_file() {
         pin(&cache)
     } else {
         let fixture = TempDir::new("admin-areas-input");
@@ -96,7 +98,7 @@ pub(crate) fn test_options(mut options: BuildOsmOptions, inputs: &[PathBuf]) -> 
         let asset = fixture.join("asset");
         build(world, &asset, Some(DATE)).expect("produce fixture asset");
         install_asset(&asset, &options.pack)
-    });
+    };
     options
 }
 
@@ -114,15 +116,16 @@ pub(in super::super) fn load_fixture(
         },
         &[input],
     );
-    let mut footprint = Footprint::default();
-    footprint.extend(points.iter().map(|&[lon, lat]| Footprint::cell(lon, lat)));
+    let footprint =
+        footprint_from_cells(points.iter().map(|&[lon, lat]| Footprint::cell(lon, lat)));
     let loaded = load(
         &options.pack.join(CACHE),
         &[footprint],
-        options.admin_areas.as_ref().expect("fixture pin"),
+        &options.admin_areas,
         &Budget::unlimited(),
         &Progress::new(options.observer, options.cancel),
         false,
+        None,
     )
     .expect("read offline fixture asset");
     assert_eq!(loaded.transferred, 0);
@@ -144,13 +147,20 @@ struct World {
     world_footprint: Footprint,
 }
 
-fn fixture_footprint(blocks: &[Vec<TestElement>]) -> Footprint {
+fn footprint_from_cells(cells: impl IntoIterator<Item = u32>) -> Footprint {
     let mut footprint = Footprint::default();
-    footprint.extend(blocks.iter().flatten().filter_map(|element| match element {
+    let mut memory = Reservation::empty(&Budget::unlimited());
+    footprint
+        .extend_tracked(cells, &mut memory, false)
+        .expect("record fixture cells");
+    footprint
+}
+
+fn fixture_footprint(blocks: &[Vec<TestElement>]) -> Footprint {
+    footprint_from_cells(blocks.iter().flatten().filter_map(|element| match element {
         TestElement::Node { lon, lat, .. } => Some(Footprint::cell(*lon, *lat)),
         _ => None,
-    }));
-    footprint
+    }))
 }
 
 static WORLD: LazyLock<World> = LazyLock::new(|| {
@@ -354,7 +364,7 @@ fn regional_options(pack: PathBuf, pin: Pin) -> BuildOsmOptions {
     BuildOsmOptions {
         inputs: vec![WORLD.extract.clone()],
         pack,
-        admin_areas: Some(pin),
+        admin_areas: pin,
         ..BuildOsmOptions::default()
     }
 }
@@ -504,13 +514,13 @@ impl Server {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&requests);
         let mut pin = pin(asset);
-        pin.base_url = Some(format!("http://{address}"));
+        pin.release_base = format!("http://{address}");
         let index = fs::read(asset.join(INDEX_NAME)).expect("index");
         let parts = (0..pin.parts.len())
             .map(|part| {
                 let name = part_name(RELEASE, part);
                 let data = fs::read(asset.join(&name)).expect("data part");
-                (format!("/{name}"), data)
+                (format!("/{RELEASE_TAG}/{name}"), data)
             })
             .collect::<BTreeMap<_, _>>();
         let worker = thread::spawn(move || {
@@ -535,7 +545,7 @@ impl Server {
                     path: name.clone(),
                     range: range.clone(),
                 });
-                if name == format!("/{INDEX_NAME}") {
+                if name == format!("/{RELEASE_TAG}/{INDEX_NAME}") {
                     write!(
                         connection,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -607,14 +617,14 @@ fn local_blocks(asset: &Path, footprint: &Footprint) -> Vec<Block> {
 
 fn requests_for(blocks: &[Block]) -> Vec<Request> {
     let mut requests = vec![Request {
-        path: format!("/{INDEX_NAME}"),
+        path: format!("/{RELEASE_TAG}/{INDEX_NAME}"),
         range: None,
     }];
     for part in blocks.chunk_by(|a, b| a.part == b.part && a.offset + a.bytes == b.offset) {
         let first = &part[0];
         let last = part.last().expect("block in range");
         requests.push(Request {
-            path: format!("/{}", part_name(RELEASE, first.part)),
+            path: format!("/{RELEASE_TAG}/{}", part_name(RELEASE, first.part)),
             range: Some(format!(
                 "bytes={}-{}",
                 first.offset,
@@ -677,9 +687,9 @@ fn an_asset_split_into_parts_serves_blocks_from_each_part() {
     assert_eq!(
         paths,
         BTreeSet::from([
-            format!("/{INDEX_NAME}"),
-            format!("/{}", part_name(RELEASE, 0)),
-            format!("/{}", part_name(RELEASE, 1)),
+            format!("/{RELEASE_TAG}/{INDEX_NAME}"),
+            format!("/{RELEASE_TAG}/{}", part_name(RELEASE, 0)),
+            format!("/{RELEASE_TAG}/{}", part_name(RELEASE, 1)),
         ])
     );
     assert_eq!(server.requests(), requests_for(&local));
@@ -774,8 +784,7 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
     let dir = TempDir::new("admin-areas-decode-budget");
     let pin = install_asset(&WORLD.asset, &dir.join("pack"));
     let cache = dir.join("pack").join(CACHE);
-    let mut footprint = Footprint::default();
-    footprint.extend([Footprint::cell(-88.0, 40.0)]);
+    let footprint = footprint_from_cells([Footprint::cell(-88.0, 40.0)]);
     let selected = local_blocks(&WORLD.asset, &footprint);
     let [block] = selected.as_slice() else {
         panic!("expected a one-block fixture");
@@ -783,6 +792,7 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
     let defaults = BuildOsmOptions::default();
     let progress = Progress::new(defaults.observer, defaults.cancel);
     let footprints = [footprint];
+    let mut reference_coverage = Coverage::default();
     let reference = load(
         &cache,
         &footprints,
@@ -790,13 +800,23 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
         &Budget::unlimited(),
         &progress,
         false,
+        Some(&mut reference_coverage),
     )
     .expect("load the reference area geometry");
     let workspace = usize::try_from(2 * block.decoded_bytes + block.bytes).expect("workspace");
     let budget = Budget::new(workspace.max(reference.memory.bytes()));
-    let loaded = load(&cache, &footprints, &pin, &budget, &progress, false)
-        .expect("workspace and retained geometry fit at their separate stages");
-    assert_eq!(loaded.coverage, reference.coverage);
+    let mut coverage = Coverage::default();
+    load(
+        &cache,
+        &footprints,
+        &pin,
+        &budget,
+        &progress,
+        false,
+        Some(&mut coverage),
+    )
+    .expect("workspace and retained geometry fit at their separate stages");
+    assert_eq!(coverage, reference_coverage);
 }
 
 #[test]

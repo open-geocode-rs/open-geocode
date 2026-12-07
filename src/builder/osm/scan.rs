@@ -57,13 +57,13 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
         match element {
             Element::DenseNode(node) => {
                 output.emitted.report.scanned.dense_nodes += 1;
-                scan_tagged_node(&mut output, node.id(), node.lat(), node.lon(), || {
+                scan_occupied_node(&mut output, node.id(), node.lat(), node.lon(), || {
                     node.tags()
                 });
             }
             Element::Node(node) => {
                 output.emitted.report.scanned.nodes += 1;
-                scan_tagged_node(&mut output, node.id(), node.lat(), node.lon(), || {
+                scan_occupied_node(&mut output, node.id(), node.lat(), node.lon(), || {
                     node.tags()
                 });
             }
@@ -100,7 +100,7 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
     output
 }
 
-fn scan_tagged_node<'a, I: Iterator<Item = (&'a str, &'a str)>>(
+fn scan_occupied_node<'a, I: Iterator<Item = (&'a str, &'a str)>>(
     output: &mut ScanOutput,
     object_id: i64,
     lat: f64,

@@ -11,15 +11,16 @@ use ring::digest::{Context as Sha256, SHA256};
 use crate::error::{Error, IoPathExt, Result};
 
 const RELEASES: &str = "https://github.com/open-geocode-rs/open-geocode/releases/download";
-const RANGE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const RANGE_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn admin_areas() -> crate::builder::osm::areas::Pin {
     crate::builder::osm::areas::Pin {
         release: "admin-areas-2026-10-26".into(),
+        stem: "admin-areas-2026-10-26".into(),
         index_sha: "99fc38954c2df7b4232dd04cef4567934b188cf9b17f2b2a5bf4a3971e83a238".into(),
         index_bytes: 3_792_669,
         parts: vec![1_072_774_817, 932_846_105],
-        base_url: None,
+        release_base: RELEASES.into(),
     }
 }
 
@@ -31,12 +32,17 @@ pub(crate) struct Asset<'a> {
     pub sha256: &'a str,
 }
 
-pub(crate) fn release_url(release: &str, name: &str) -> String {
-    format!("{RELEASES}/{release}/{name}")
+pub(crate) fn release_url(base: &str, release: &str, name: &str) -> String {
+    format!("{base}/{release}/{name}")
 }
 
 pub(crate) fn cached(cache: &Path, asset: &Asset<'_>) -> Result<PathBuf> {
-    cached_from(cache, asset, &release_url(asset.release, asset.name)).map(|(path, _)| path)
+    cached_from(
+        cache,
+        asset,
+        &release_url(RELEASES, asset.release, asset.name),
+    )
+    .map(|(path, _)| path)
 }
 
 fn cached_from(cache: &Path, asset: &Asset<'_>, url: &str) -> Result<(PathBuf, u64)> {
@@ -45,7 +51,7 @@ fn cached_from(cache: &Path, asset: &Asset<'_>, url: &str) -> Result<(PathBuf, u
     if matches(&path, asset)? {
         return Ok((path, 0));
     }
-    let agent = agent();
+    let agent = agent(None);
     eprintln!("Downloading {} to {}", asset.name, cache.display());
     let mut response = agent
         .get(url)
@@ -81,7 +87,12 @@ fn cached_from(cache: &Path, asset: &Asset<'_>, url: &str) -> Result<(PathBuf, u
 }
 
 pub(crate) fn read(cache: &Path, asset: &Asset<'_>) -> Result<Vec<u8>> {
-    read_from(cache, asset, &release_url(asset.release, asset.name)).map(|(bytes, _)| bytes)
+    read_from(
+        cache,
+        asset,
+        &release_url(RELEASES, asset.release, asset.name),
+    )
+    .map(|(bytes, _)| bytes)
 }
 
 pub(crate) fn read_from(cache: &Path, asset: &Asset<'_>, url: &str) -> Result<(Vec<u8>, u64)> {
@@ -121,9 +132,10 @@ fn matches(path: &Path, asset: &Asset<'_>) -> Result<bool> {
     Ok(digest(&mut file).map_err(read)? == asset.sha256)
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent(read_timeout: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15 * 60)))
+        .timeout_per_read(read_timeout)
         .build()
         .into()
 }
@@ -172,6 +184,7 @@ impl Block<'_> {
 }
 
 pub(crate) fn cache_blocks(
+    agent: &ureq::Agent,
     local_data: &Path,
     url: &str,
     name: &str,
@@ -234,7 +247,6 @@ pub(crate) fn cache_blocks(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(Error::io_path("failed to open", local_data, error)),
     }
-    let agent = agent();
     let mut transferred = 0;
     let mut missing = missing.as_slice();
     while let Some((first, rest)) = missing.split_first() {
@@ -254,9 +266,6 @@ pub(crate) fn cache_blocks(
             .get(url)
             .header("Accept-Encoding", "identity")
             .header("Range", format!("bytes={start}-{last}"))
-            .config()
-            .timeout_per_read(Some(RANGE_READ_TIMEOUT))
-            .build()
             .call();
         check()?;
         let mut response = response.map_err(|error| download_error(url, name, error))?;
@@ -387,6 +396,8 @@ mod tests {
             "http://{}/part",
             listener.local_addr().expect("listen address")
         );
+        let read_timeout = Duration::from_millis(40);
+        let agent = agent(Some(read_timeout));
         let range_started = Cell::new(None);
         let check = || {
             if complete.exists() {
@@ -395,7 +406,7 @@ mod tests {
                     range_started.set(Some(now));
                     now
                 });
-                if started.elapsed() >= RANGE_READ_TIMEOUT / 2 {
+                if started.elapsed() >= read_timeout / 2 {
                     return Err(Error::Cancelled);
                 }
             }
@@ -405,7 +416,7 @@ mod tests {
             let server = threads.spawn(move || {
                 let (mut stream, _) = listener.accept().expect("receive range request");
                 stream
-                    .set_read_timeout(Some(RANGE_READ_TIMEOUT * 3))
+                    .set_read_timeout(Some(Duration::from_secs(1)))
                     .expect("bound mock request");
                 for line in BufReader::new(&stream).lines() {
                     if line.expect("request header").is_empty() {
@@ -418,6 +429,7 @@ mod tests {
                 let _ = stream.read(&mut [0]);
             });
             let result = cache_blocks(
+                &agent,
                 &cache.join("part"),
                 &url,
                 "part",
@@ -428,7 +440,7 @@ mod tests {
             assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
             assert!(
                 range_started.get().expect("started second block").elapsed()
-                    < RANGE_READ_TIMEOUT * 2,
+                    < Duration::from_secs(1),
                 "stalled response body exceeded its read deadline"
             );
             server.join().expect("range server");

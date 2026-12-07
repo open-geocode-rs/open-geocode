@@ -3,12 +3,15 @@ use std::{collections::BTreeSet, ops::RangeInclusive};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    error::{Error, Result},
+    error::Result,
     memory::Reservation,
     search::structured::{box_rows, cell},
 };
 
-use super::{areas::Bounds, containment::fixed};
+use super::{
+    areas::{Bounds, reserve},
+    containment::fixed,
+};
 
 const BTREE_BASE_BYTES: usize = 128;
 const BTREE_BYTES_PER_CELL: usize = 32;
@@ -18,11 +21,6 @@ const CHECKPOINT_BYTES_PER_CELL: usize = 2 * (10 + 1);
 pub(super) struct Footprint(BTreeSet<u32>);
 
 impl Footprint {
-    #[cfg(test)]
-    pub(super) fn extend(&mut self, cells: impl IntoIterator<Item = u32>) {
-        self.0.extend(cells);
-    }
-
     pub(super) fn extend_tracked(
         &mut self,
         cells: impl IntoIterator<Item = u32>,
@@ -33,7 +31,7 @@ impl Footprint {
             if !self.0.contains(&cell) {
                 let bytes =
                     BTREE_BYTES_PER_CELL + usize::from(self.0.is_empty()) * BTREE_BASE_BYTES;
-                reserve(memory, bytes, force)?;
+                reserve(memory, bytes, force, "tracking occupied map cells")?;
                 self.0.insert(cell);
             }
         }
@@ -91,16 +89,4 @@ impl Footprint {
         box_rows(bounds.array().map(fixed))
             .map(|(row, west, east)| ((row << 16) | west)..=((row << 16) | east))
     }
-}
-
-pub(super) fn reserve(memory: &mut Reservation, bytes: usize, force: bool) -> Result<()> {
-    if bytes != 0 && !memory.try_grow(bytes) {
-        if !force {
-            return Err(Error::OutOfResources(format!(
-                "tracking occupied map cells needs {bytes} more bytes. Raise --memory-budget-mb or pass --force"
-            )));
-        }
-        memory.force_grow(bytes);
-    }
-    Ok(())
 }

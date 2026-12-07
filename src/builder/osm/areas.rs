@@ -137,20 +137,26 @@ pub(super) const CACHE: &str = "admin-areas";
 #[derive(Debug, Clone)]
 pub struct Pin {
     pub release: String,
+    pub stem: String,
     pub index_sha: String,
     pub index_bytes: u64,
     pub parts: Vec<u64>,
-    pub base_url: Option<String>,
-}
-
-pub(super) fn unpublished() -> Error {
-    Error::BadInput("the admin areas release is pending. Use a Pack or an og build with a published admin areas pin".into())
+    pub release_base: String,
 }
 
 impl Pin {
     fn validate(&self) -> Result<()> {
-        let date = self.release.strip_prefix("admin-areas-");
+        let date = self.stem.strip_prefix("admin-areas-");
         if date.is_none_or(|date| date.len() != 10 || date.parse::<jiff::civil::Date>().is_err())
+            || !self
+                .release
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || !self
+                .release
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
             || self.index_bytes == 0
             || self.index_bytes >= PART_BYTES
             || self.index_sha.len() != 64
@@ -166,14 +172,11 @@ impl Pin {
     }
 
     fn url(&self, name: &str) -> String {
-        self.base_url.as_deref().map_or_else(
-            || pinned::release_url(&self.release, name),
-            |base| format!("{base}/{name}"),
-        )
+        pinned::release_url(&self.release_base, &self.release, name)
     }
 
     fn index_name(&self) -> String {
-        format!("{}.index", self.release)
+        format!("{}.index", self.stem)
     }
 }
 
@@ -181,7 +184,6 @@ pub(super) struct Loaded {
     pub boundaries: BoundarySet,
     pub memory: Reservation,
     pub transferred: u64,
-    pub coverage: Coverage,
     pub files: AtomFiles,
 }
 
@@ -192,6 +194,7 @@ pub(super) fn load(
     budget: &Arc<Budget>,
     progress: &Progress,
     forced: bool,
+    address_coverage: Option<&mut Coverage>,
 ) -> Result<Loaded> {
     pin.validate()?;
     let index_name = pin.index_name();
@@ -237,12 +240,13 @@ pub(super) fn load(
             selected[block.part].push(block);
         }
     }
+    let agent = pinned::agent(Some(pinned::RANGE_READ_TIMEOUT));
     for (number, blocks) in selected
         .iter()
         .enumerate()
         .filter(|(_, part)| !part.is_empty())
     {
-        let name = part_name(&pin.release, number);
+        let name = part_name(&pin.stem, number);
         let ranges = blocks
             .iter()
             .map(|block| pinned::Block {
@@ -252,6 +256,7 @@ pub(super) fn load(
             })
             .collect::<Vec<_>>();
         transferred += pinned::cache_blocks(
+            &agent,
             &cache.join(&name),
             &pin.url(&name),
             &name,
@@ -285,17 +290,23 @@ pub(super) fn load(
     let candidates = candidates
         .into_values()
         .map(|candidate| {
-            reserve(&mut memory, candidate.heap_bytes(), forced)?;
+            reserve(
+                &mut memory,
+                candidate.heap_bytes(),
+                forced,
+                "reading admin areas",
+            )?;
             Ok(candidate.clone())
         })
         .collect::<Result<Vec<_>>>()?;
     let boundaries = BoundarySet::from_atoms(candidates, Arc::new(atoms));
-    let coverage = boundaries.coverage(footprints, &index.subdivisions);
+    if let Some(coverage) = address_coverage {
+        *coverage = boundaries.coverage(footprints, &index.subdivisions);
+    }
     Ok(Loaded {
         boundaries,
         memory,
         transferred,
-        coverage,
         files,
     })
 }
@@ -313,7 +324,12 @@ fn offline_asset_help(error: Error, cache: &Path) -> Error {
     }
 }
 
-pub(super) fn reserve(memory: &mut Reservation, bytes: usize, forced: bool) -> Result<()> {
+pub(super) fn reserve(
+    memory: &mut Reservation,
+    bytes: usize,
+    forced: bool,
+    action: &str,
+) -> Result<()> {
     if bytes == 0 || memory.try_grow(bytes) {
         return Ok(());
     }
@@ -322,7 +338,7 @@ pub(super) fn reserve(memory: &mut Reservation, bytes: usize, forced: bool) -> R
         return Ok(());
     }
     Err(Error::OutOfResources(format!(
-        "reading admin areas needs {bytes} more bytes. Raise --memory-budget-mb or pass --force"
+        "{action} needs {bytes} more bytes. Raise --memory-budget-mb or pass --force"
     )))
 }
 

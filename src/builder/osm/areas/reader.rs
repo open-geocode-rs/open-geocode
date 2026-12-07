@@ -43,6 +43,30 @@ pub(in super::super) struct AtomFiles {
 }
 
 impl CachedBlock {
+    pub(super) fn read_admitted(
+        &self,
+        cache: &Path,
+        budget: &Arc<Budget>,
+        forced: bool,
+    ) -> Result<(Reservation, Vec<u8>)> {
+        let (path, file) = self.open(cache)?;
+        let file_bytes = file.metadata().at("failed to read", &path)?.len();
+        let workspace = self
+            .decoded_bytes
+            .checked_mul(2)
+            .and_then(|bytes| bytes.checked_add(file_bytes))
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or(Error::Decode(
+                "admin area atom block exceeds the address space",
+            ))?;
+        let mut working = Reservation::empty(budget);
+        reserve(&mut working, workspace, forced, "reading admin areas")?;
+        let length = usize::try_from(file_bytes)
+            .map_err(|_| Error::Decode("admin area atom block exceeds the address space"))?;
+        let bytes = self.read_from(&path, file, length)?;
+        Ok((working, bytes))
+    }
+
     fn open(&self, cache: &Path) -> Result<(PathBuf, File)> {
         if self.sha256.len() != 64 || !self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(Error::Decode("invalid cached admin area atom checksum"));
@@ -61,12 +85,20 @@ impl CachedBlock {
         Ok((path, file))
     }
 
-    fn read_from(&self, path: &Path, mut file: File) -> Result<Vec<u8>> {
+    fn read_from(&self, path: &Path, mut file: File, len: usize) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).at("failed to read", path)?;
+        bytes.try_reserve_exact(len).map_err(|_| {
+            Error::OutOfResources(format!(
+                "could not allocate {len} bytes for the admin area atom block at {}",
+                path.display()
+            ))
+        })?;
+        bytes.resize(len, 0);
+        file.read_exact(&mut bytes).at("failed to read", path)?;
+        let grew = file.read(&mut [0]).at("failed to read", path)? != 0;
         let mut digest = Context::new(&SHA256);
         digest.update(&bytes);
-        if pinned::hex(digest) != self.sha256 {
+        if grew || pinned::hex(digest) != self.sha256 {
             return Err(Error::BadInput(format!(
                 "the admin area atom block at {} no longer matches SHA-256 {}. Restore it to resume, or remove the file and rebuild with --fresh",
                 path.display(),
@@ -95,19 +127,7 @@ impl AtomFiles {
             .sizeof();
         for block in &self.blocks {
             check()?;
-            let (path, file) = block.open(cache)?;
-            let file_bytes = file.metadata().at("failed to read", &path)?.len();
-            let workspace = block
-                .decoded_bytes
-                .checked_mul(2)
-                .and_then(|bytes| bytes.checked_add(file_bytes))
-                .and_then(|bytes| usize::try_from(bytes).ok())
-                .ok_or(Error::Decode(
-                    "admin area atom block exceeds the address space",
-                ))?;
-            let mut working = Reservation::empty(budget);
-            reserve(&mut working, workspace, forced)?;
-            let compressed = block.read_from(&path, file)?;
+            let (working, compressed) = block.read_admitted(cache, budget, forced)?;
             let (rows, frames) = frame::open(&compressed, block.decoded_bytes)?;
             let key = frame::asset_key(frames[0].key);
             let row_count =
@@ -150,9 +170,15 @@ impl AtomFiles {
                 frames: packed,
                 row_count,
             };
+            drop(frames);
             drop(compressed);
             drop(working);
-            reserve(&mut memory, stored.heap_bytes(), forced)?;
+            reserve(
+                &mut memory,
+                stored.heap_bytes(),
+                forced,
+                "reading admin areas",
+            )?;
             if blocks.insert(key, stored).is_some() {
                 return Err(Error::Decode(
                     "duplicate coarse block in the admin area asset",
@@ -184,6 +210,7 @@ impl AtomFiles {
                     .saturating_add(workspace)
                     .saturating_add(queue_bytes),
                 forced,
+                "reading admin areas",
             )?;
             cache.push(RwLock::new(Decoded {
                 capacity: allocated,
@@ -394,9 +421,9 @@ impl AtomIndex {
         Some(source.frame(frame).map_or_else(Vec::new, |frame| {
             Self::with_frame(&self.cache[shard], frame, source.row_count, |shape| {
                 shape
-                    .containing_areas(lon, lat)
+                    .containing_area_ids(lon, lat)
                     .unwrap_or_default()
-                    .into_iter()
+                    .iter()
                     .map(|&id| &source.rows[id as usize])
                     .collect()
             })

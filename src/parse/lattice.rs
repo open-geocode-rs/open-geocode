@@ -14,6 +14,7 @@ use std::{collections::HashMap, fmt, rc::Rc, sync::OnceLock};
 
 use crate::error::Result;
 use levenshtein_automata::{DFA, LevenshteinAutomatonBuilder};
+use rustc_hash::FxHashMap;
 use unicode_script::{Script, UnicodeScript};
 
 use self::{
@@ -844,6 +845,15 @@ impl LatticeTagger {
     }
 
     fn lattice(&self, tokens: &Tokens, suppression: &Suppression) -> Lattice {
+        self.lattice_with(tokens, suppression, None)
+    }
+
+    fn lattice_with(
+        &self,
+        tokens: &Tokens,
+        suppression: &Suppression,
+        mut matches: Option<&mut FuzzyMatches>,
+    ) -> Lattice {
         let units = Units::of(tokens);
         let suppression = suppression.in_units(&units);
         let tokens = &units.tokens;
@@ -900,7 +910,8 @@ impl LatticeTagger {
                     if suppression.hides(field, start, end) {
                         continue;
                     }
-                    if let Some((hit, name)) = self.lookup(field, &mut key) {
+                    if let Some((hit, name)) = self.lookup(field, &mut key, matches.as_deref_mut())
+                    {
                         evidence = true;
                         uses.push((field, hit.entry.count, hit.distance));
                         street |= field == Field::Street;
@@ -1070,7 +1081,12 @@ impl LatticeTagger {
         .or_else(|| dictionary::is_admin_type(phrase).then_some(Glued::AdminType))
     }
 
-    fn lookup(&self, field: Field, key: &mut SpanKey) -> Option<(Match, Option<String>)> {
+    fn lookup(
+        &self,
+        field: Field,
+        key: &mut SpanKey,
+        matches: Option<&mut FuzzyMatches>,
+    ) -> Option<(Match, Option<String>)> {
         let best = |keys: &mut dyn Iterator<Item = &String>| {
             keys.filter_map(|key| self.dictionaries.get(field, key))
                 .max_by_key(|entry| entry.count)
@@ -1084,16 +1100,23 @@ impl LatticeTagger {
         if let Some(entry) = exact {
             return Some((Match { entry, distance: 0 }, None));
         }
-        if field == Field::Poi && key.tokens < 2 && key.chars < MIN_FUZZY_POI_CHARS {
+        if !key.fuzzy || (field == Field::Poi && key.tokens < 2 && key.chars < MIN_FUZZY_POI_CHARS)
+        {
             return None;
         }
+        let hit = if let Some(matches) = matches {
+            matches.get(key, field, |key| self.fuzzy_match(field, key))
+        } else {
+            self.fuzzy_match(field, key)
+        };
+        hit.map(|(name, hit)| (hit, Some(name)))
+    }
+
+    fn fuzzy_match(&self, field: Field, key: &mut SpanKey) -> Option<(String, Match)> {
         let edits = if field == Field::Poi { 1 } else { key.edits() };
-        let dfa = key.dfa(edits)?;
+        let dfa = key.dfa(edits);
         let first = key.expanded.chars().next().map_or(0, char::len_utf8);
-        let (name, hit) = self
-            .dictionaries
-            .fuzzy(field, &dfa, &key.expanded[..first])?;
-        Some((hit, Some(name)))
+        self.dictionaries.fuzzy(field, &dfa, &key.expanded[..first])
     }
 
     fn postcode_matches(
@@ -1292,14 +1315,42 @@ impl SpanKey {
         }
     }
 
-    fn dfa(&mut self, edits: u8) -> Option<Rc<DFA>> {
-        if !self.fuzzy {
-            return None;
-        }
+    fn dfa(&mut self, edits: u8) -> Rc<DFA> {
         let expanded = &self.expanded;
         let dfa = self.dfas[usize::from(edits - 1)]
             .get_or_insert_with(|| Rc::new(automaton_builder(edits).build_dfa(expanded)));
-        Some(Rc::clone(dfa))
+        Rc::clone(dfa)
+    }
+}
+
+type FuzzyMatch = Option<(String, Match)>;
+
+#[derive(Debug, Default)]
+pub(crate) struct FuzzyMatches {
+    by_field: [FxHashMap<String, FuzzyMatch>; Field::NAMES.len()],
+}
+
+impl FuzzyMatches {
+    fn get(
+        &mut self,
+        key: &mut SpanKey,
+        field: Field,
+        find: impl FnOnce(&mut SpanKey) -> FuzzyMatch,
+    ) -> FuzzyMatch {
+        let index = Field::NAMES
+            .iter()
+            .position(|name| *name == field)
+            .expect("name field");
+        let matches = &mut self.by_field[index];
+        if let Some(hit) = matches.get(&key.expanded) {
+            return hit.clone();
+        }
+        let hit = find(key);
+        if matches.len() == 512 {
+            matches.clear();
+        }
+        matches.insert(key.expanded.clone(), hit.clone());
+        hit
     }
 }
 

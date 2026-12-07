@@ -1,16 +1,21 @@
 use std::{
+    cell::Cell,
     fmt,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
+    marker::PhantomData,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, DeserializeOwned, MapAccess, Visitor},
+};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::{
-    error::{Error, Result},
+    error::{Error, IoPathExt, Result},
     extsort::MANIFEST_FILE,
     pack::{self, SCRATCH_POINTER_FILE},
 };
@@ -226,7 +231,7 @@ fn formats() -> Vec<(String, u32)> {
     .collect()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Manifest<S> {
     pub format: u32,
     pub stage: String,
@@ -234,6 +239,90 @@ pub struct Manifest<S> {
     pub elapsed_ms: u64,
     pub files: Vec<String>,
     pub state: S,
+}
+
+pub(super) fn read_manifest<S: DeserializeOwned>(found: &Found) -> Result<Manifest<S>> {
+    let path = found.manifest();
+    let file = File::open(&path).at("failed to read the build checkpoint", &path)?;
+    let mut input = serde_json::Deserializer::from_reader(BufReader::new(file));
+    let old_format = Cell::new(None);
+    let decoded = input.deserialize_map(ManifestReader {
+        old_format: &old_format,
+        state: PhantomData,
+    });
+    if let Some(old) = old_format.get() {
+        return Err(Error::BadOptions(
+            format!(
+                "the build that stopped in {} wrote a checkpoint of format {old}, not {FORMAT_VERSION}; pass --fresh to clear it and start over",
+                found.scratch.display(),
+            )
+            .into(),
+        ));
+    }
+    let manifest = decoded?;
+    input.end()?;
+    Ok(manifest)
+}
+
+struct ManifestReader<'a, S> {
+    old_format: &'a Cell<Option<u32>>,
+    state: PhantomData<S>,
+}
+
+impl<'de, S: Deserialize<'de>> Visitor<'de> for ManifestReader<'_, S> {
+    type Value = Manifest<S>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a build checkpoint")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let (mut format, mut stage, mut fingerprint, mut elapsed_ms, mut files, mut state) =
+            (None, None, None, None, None, None);
+        macro_rules! field {
+            ($slot:ident) => {{
+                if $slot.is_some() {
+                    return Err(de::Error::duplicate_field(stringify!($slot)));
+                }
+                $slot = Some(map.next_value()?);
+            }};
+        }
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "format" => {
+                    field!(format);
+                    if let Some(value) = format.filter(|&version| version != FORMAT_VERSION) {
+                        self.old_format.set(Some(value));
+                        return Err(de::Error::custom("unsupported checkpoint format"));
+                    }
+                }
+                "stage" => field!(stage),
+                "fingerprint" => field!(fingerprint),
+                "elapsed_ms" => field!(elapsed_ms),
+                "files" => field!(files),
+                "state" => {
+                    if format.is_none() {
+                        return Err(de::Error::missing_field("format"));
+                    }
+                    field!(state);
+                }
+                _ => {
+                    map.next_value::<de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(Manifest {
+            format: format.ok_or_else(|| de::Error::missing_field("format"))?,
+            stage: stage.ok_or_else(|| de::Error::missing_field("stage"))?,
+            fingerprint: fingerprint.ok_or_else(|| de::Error::missing_field("fingerprint"))?,
+            elapsed_ms: elapsed_ms.ok_or_else(|| de::Error::missing_field("elapsed_ms"))?,
+            files: files.ok_or_else(|| de::Error::missing_field("files"))?,
+            state: state.ok_or_else(|| de::Error::missing_field("state"))?,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]

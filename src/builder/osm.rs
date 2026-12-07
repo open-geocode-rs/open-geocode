@@ -36,7 +36,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     fs::{self, File},
-    io::{BufReader, BufWriter, Seek, SeekFrom, Write},
+    io::{BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -135,7 +135,7 @@ pub struct BuildOsmOptions {
     pub overture_boundaries: Vec<Option<PathBuf>>,
     pub overture_cache: Option<PathBuf>,
     pub tiger: bool,
-    pub admin_areas: Option<areas::Pin>,
+    pub admin_areas: areas::Pin,
 }
 
 impl Default for BuildOsmOptions {
@@ -160,7 +160,7 @@ impl Default for BuildOsmOptions {
             overture_boundaries: Vec::new(),
             overture_cache: None,
             tiger: false,
-            admin_areas: Some(pinned::admin_areas()),
+            admin_areas: pinned::admin_areas(),
         }
     }
 }
@@ -917,9 +917,9 @@ impl<'a> Run<'a> {
         if options.cancel.load(Ordering::Relaxed) {
             return Err(crate::error::BuildCancelled.into());
         }
-        if let Some(pin) = &options.admin_areas {
-            fingerprint.admin_areas.clone_from(&pin.index_sha);
-        }
+        fingerprint
+            .admin_areas
+            .clone_from(&options.admin_areas.index_sha);
         let typed_queries = TypedQueriesCorpus::fetch(&options.pack)?;
         fingerprint.tiger = options.tiger;
         fingerprint.overture_policy = options.overture.then_some(overture::PUBLICATION_POLICY);
@@ -1070,30 +1070,7 @@ impl<'a> Run<'a> {
         typed_queries: TypedQueriesCorpus,
         found: &Found,
     ) -> Result<InGeneration<(Self, Stage)>> {
-        #[derive(serde::Deserialize)]
-        struct CheckpointHeader {
-            format: u32,
-        }
-
-        let checkpoint = found.manifest();
-        let file =
-            File::open(&checkpoint).at("failed to read the build checkpoint", &checkpoint)?;
-        let mut reader = BufReader::new(file);
-        let header: CheckpointHeader = serde_json::from_reader(&mut reader)?;
-        if header.format != FORMAT_VERSION {
-            return Err(Error::BadOptions(
-                format!(
-                    "the build that stopped in {} wrote a checkpoint of format {}, not {FORMAT_VERSION}; pass --fresh to clear it and start over",
-                    found.scratch.display(),
-                    header.format
-                )
-                .into(),
-            ));
-        }
-        reader
-            .rewind()
-            .at("failed to read the build checkpoint", &checkpoint)?;
-        let manifest: Manifest<Box<State>> = serde_json::from_reader(reader)?;
+        let manifest: Manifest<Box<State>> = resume::read_manifest(found)?;
         if options.overture {
             fingerprint.overture =
                 Some(manifest.fingerprint.overture.clone().ok_or_else(|| {
@@ -1132,7 +1109,7 @@ impl<'a> Run<'a> {
         let memory = budget_of(&plan);
         let budget = usize::try_from(plan.sorter_bytes).unwrap_or(usize::MAX);
         let mut footprint_memory = Reservation::empty(&memory);
-        footprint::reserve(
+        areas::reserve(
             &mut footprint_memory,
             state
                 .footprints
@@ -1140,6 +1117,7 @@ impl<'a> Run<'a> {
                 .map(footprint::Footprint::resident_bytes)
                 .sum(),
             options.force,
+            "tracking occupied map cells",
         )?;
 
         if let Some(scanned) = &state.scanned {
@@ -1571,13 +1549,11 @@ impl<'a> Run<'a> {
         let loaded = areas::load(
             &cache,
             &footprints,
-            self.options
-                .admin_areas
-                .as_ref()
-                .ok_or_else(areas::unpublished)?,
+            &self.options.admin_areas,
             &self.memory,
             &self.progress,
             self.options.force,
+            self.options.addresses.as_ref().map(|_| &mut self.coverage),
         );
         drop(footprints);
         self.footprint_memory.release_all();
@@ -1585,10 +1561,8 @@ impl<'a> Run<'a> {
             mut boundaries,
             mut memory,
             transferred,
-            coverage,
             files: atoms,
         } = loaded?;
-        self.coverage = coverage;
         self.build
             .report
             .geometry_passes
@@ -1599,7 +1573,12 @@ impl<'a> Run<'a> {
         let after_merge = boundaries.heap_bytes();
         passes.boundary_heap_bytes = after_merge as u64;
         let additional = after_merge.saturating_sub(before_merge);
-        areas::reserve(&mut memory, additional, self.options.force)?;
+        areas::reserve(
+            &mut memory,
+            additional,
+            self.options.force,
+            "reading admin areas",
+        )?;
         for (origin, record) in boundaries.place_records(&mut self.build.report) {
             self.build.push(&mut sorters, record, Some(origin))?;
         }
@@ -2417,13 +2396,14 @@ impl<'a> Run<'a> {
         report.checkpoints = self.checkpoints.clone();
         let audit = self.build.audit.state()?;
         let mut footprint_memory = Reservation::empty(&self.memory);
-        footprint::reserve(
+        areas::reserve(
             &mut footprint_memory,
             self.footprints
                 .iter()
                 .map(footprint::Footprint::checkpoint_bytes)
                 .sum(),
             self.options.force,
+            "tracking occupied map cells",
         )?;
         let state = State {
             step,
@@ -2746,7 +2726,12 @@ impl Restore<'_> {
         )?;
         let saved = SpoolFile::restore(self.scratch, saved)?;
         let boundaries = BoundarySet::load(&saved, Arc::new(index))?;
-        areas::reserve(&mut memory, boundaries.heap_bytes(), self.forced)?;
+        areas::reserve(
+            &mut memory,
+            boundaries.heap_bytes(),
+            self.forced,
+            "reading admin areas",
+        )?;
         Ok((
             boundaries,
             BoundaryFiles {
@@ -8586,8 +8571,7 @@ mod tests {
         fail_before(&options, Step::Contexts);
         let found = resume::find(&options.pack).expect("find");
         let manifest = found[0].manifest();
-        let mut prior: Manifest<State> =
-            serde_json::from_slice(&fs::read(&manifest).expect("read")).expect("manifest");
+        let mut prior: Manifest<State> = resume::read_manifest(&found[0]).expect("manifest");
         prior.format = FORMAT_VERSION - 1;
         let bytes = serde_json::to_vec(&prior).expect("serialize");
         fs::write(&manifest, &bytes).expect("write");

@@ -493,7 +493,7 @@ impl AreaNames {
 
 struct Chunk {
     cells: Vec<u32>,
-    entries: Vec<(Vec<u8>, u32)>,
+    entries: Vec<Entry>,
     keyed: u64,
     second_keys: u64,
 }
@@ -511,6 +511,7 @@ fn key_chunk(
         second_keys: 0,
     };
     let mut area_cells = HashSet::<(u32, u32, usize)>::new();
+    let mut place_cells = FxHashMap::<(usize, String), Vec<u32>>::default();
     let mut countries = Vec::<String>::new();
     for doc in begin..end {
         let keyed = searcher.structured_keys(doc)?;
@@ -521,42 +522,50 @@ fn key_chunk(
         for street in &keyed.streets {
             chunk
                 .entries
-                .push((tagged_key(STREET_TAG, street, country), doc));
+                .push(Entry::new(STREET_TAG, street, country, doc));
         }
         for street in &keyed.canonical {
             for cell in &keyed.cells {
                 chunk
                     .entries
-                    .push((tagged_key(CELL_TAG, country, street), *cell));
+                    .push(Entry::new(CELL_TAG, country, street, *cell));
             }
         }
-        for name in &keyed.names {
-            for cell in &keyed.cells {
-                chunk
-                    .entries
-                    .push((tagged_key(PLACE_TAG, name, country), *cell));
-            }
-        }
-        if keyed.areas.is_empty() || keyed.cells.is_empty() {
+        if keyed.cells.is_empty() || (keyed.areas.is_empty() && keyed.names.is_empty()) {
             continue;
         }
         let index = if let Some(index) = countries.iter().position(|held| held == country) {
             index
         } else {
-            countries.push(keyed.country.clone());
+            countries.push(keyed.country);
             countries.len() - 1
         };
+        for name in keyed.names {
+            place_cells
+                .entry((index, name))
+                .or_default()
+                .extend(&keyed.cells);
+        }
         for area in &keyed.areas {
             for cell in &keyed.cells {
                 area_cells.insert((*area, *cell, index));
             }
         }
     }
+    for ((index, name), mut cells) in place_cells {
+        cells.sort_unstable();
+        cells.dedup();
+        chunk.entries.extend(
+            cells
+                .into_iter()
+                .map(|cell| Entry::new(PLACE_TAG, &name, &countries[index], cell)),
+        );
+    }
     for (area, cell, index) in area_cells {
         for name in areas.of(area) {
             chunk
                 .entries
-                .push((tagged_key(PLACE_TAG, name, &countries[index]), cell));
+                .push(Entry::new(PLACE_TAG, name, &countries[index], cell));
         }
     }
     chunk.entries.sort_unstable();
@@ -630,8 +639,8 @@ fn build(
                 doc_cells.write_all(&cell.to_le_bytes())?;
             }
             meta.keyed_documents += chunk.keyed;
-            for (key, value) in chunk.entries {
-                keys.push(Entry { key, value })?;
+            for entry in chunk.entries {
+                keys.push(entry)?;
             }
         }
         begin = end;
@@ -646,8 +655,22 @@ fn build(
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Entry {
-    key: Vec<u8>,
+    key: Box<[u8]>,
     value: u32,
+}
+
+impl Entry {
+    fn new(tag: u8, first: &str, second: &str, value: u32) -> Self {
+        let mut key = Vec::with_capacity(first.len() + second.len() + 2);
+        key.push(tag);
+        key.extend(first.as_bytes());
+        key.push(SEPARATOR);
+        key.extend(second.as_bytes());
+        Self {
+            key: key.into_boxed_slice(),
+            value,
+        }
+    }
 }
 
 impl Spill for Entry {
@@ -658,13 +681,13 @@ impl Spill for Entry {
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
         Ok(Self {
-            key: get_bytes(input)?.to_vec(),
+            key: get_bytes(input)?.into(),
             value: get_u32(input)?,
         })
     }
 
     fn resident_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + self.key.capacity()
+        std::mem::size_of::<Self>() + self.key.len()
     }
 }
 
@@ -856,11 +879,11 @@ fn merge(
         sizes: Vec::new(),
         doc_cells: map_file(&out.join(DOC_CELLS_FILE))?,
     };
-    let mut current: Option<Vec<u8>> = None;
+    let mut current: Option<Box<[u8]>> = None;
     let mut docs = Vec::<DocId>::new();
     for entry in entries {
         let Entry { key, value: doc } = entry?;
-        if current.as_deref() != Some(key.as_slice()) {
+        if current.as_deref() != Some(key.as_ref()) {
             if let Some(held) = current.take() {
                 writers.flush(&held, &mut docs, meta)?;
             }
@@ -962,14 +985,6 @@ fn direction_spellings(street: &str) -> Vec<String> {
         _ => {}
     }
     out
-}
-
-fn tagged_key(tag: u8, first: &str, second: &str) -> Vec<u8> {
-    let mut key = vec![tag];
-    key.extend(first.as_bytes());
-    key.push(SEPARATOR);
-    key.extend(second.as_bytes());
-    key
 }
 
 #[cfg(test)]

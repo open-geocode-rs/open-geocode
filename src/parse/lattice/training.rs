@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use crate::{country::CountryCode, parse::types::Label};
 
 use super::{
-    FIELD_BREAKS, LatticeTagger, NUMERALS, Suppression, Tokens,
+    FIELD_BREAKS, FuzzyMatches, LatticeTagger, NUMERALS, Suppression, Tokens,
     abbreviations::abbreviations,
     decode::{self, END, LABELS, Lattice, STATES, previous_states},
     forward_backward::{ForwardBackward, allowed, log_sum, span_edges, span_order},
@@ -19,8 +19,9 @@ impl TrainingLattice {
         tagger: &LatticeTagger,
         tokens: &Tokens,
         suppression: &Suppression,
+        matches: &mut FuzzyMatches,
     ) -> Self {
-        tagger.lattice(tokens, suppression)
+        tagger.lattice_with(tokens, suppression, Some(matches))
     }
 
     pub(crate) fn best_labels(&self, weights: &Weights) -> Vec<Label> {
