@@ -827,6 +827,7 @@ impl Writer {
         } = &mut self;
         let stopped =
             || Error::Inconsistent("a commit worker stopped before its batch ended".into());
+        let parallel_text = rayon::current_thread_index().is_none();
         std::thread::scope(|scope| -> Result<()> {
             let (to_named, named_batches) = std::sync::mpsc::sync_channel::<NamedBatch>(1);
             let (to_index, text_batches) =
@@ -865,14 +866,7 @@ impl Writer {
             });
             let indexed = scope.spawn(move || {
                 for documents in text_batches {
-                    let result = documents
-                        .into_iter()
-                        .try_for_each(|document| match document {
-                            text_index::Prepared::Document(document) => text.add(document),
-                            text_index::Prepared::Address(document, numbers) => {
-                                text.add_address(document, numbers)
-                            }
-                        });
+                    let result = text.add_batch(documents, parallel_text);
                     let failed = result.is_err();
                     if report_indexed.send(result).is_err() || failed {
                         break;
@@ -1912,7 +1906,8 @@ mod tests {
     use crate::geo::point_geometry;
     use crate::{
         record::{
-            AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
+            AddressComponents, AddressRecord, LocationPrecision, ObjectType, PoiRecord,
+            SourceProvenance,
         },
         search::{TextSearchOptions, TextSearcher},
         test_support::TempDir,
@@ -2193,6 +2188,73 @@ mod tests {
         assert_eq!(
             ids,
             ["osm:node:7", "osm:node:3", "osm:node:8", "osm:node:2"]
+        );
+    }
+
+    #[test]
+    fn a_poi_between_same_street_addresses_closes_the_text_group() {
+        let dir = TempDir::new("mixed-text-batch");
+        let root = dir.join("pack");
+        let writer = Writer::create(&root).expect("writer");
+        let mut preparer = writer.preparer();
+        let poi = Record::Poi(PoiRecord {
+            name: "Park Cafe".to_string(),
+            alt_names: Vec::new(),
+            category: "amenity:cafe".to_string(),
+            address: None,
+            geometry: point_geometry(-79.0, 43.0),
+            location_precision: LocationPrecision::Point,
+            source: SourceProvenance::osm(ObjectType::Node, 4),
+            prominence: Default::default(),
+            wikidata: None,
+            brand: None,
+            details: None,
+            aliases: Vec::new(),
+            gers_aliases: Vec::new(),
+        });
+        let batches = [
+            vec![
+                address_record(1, "10", "King Street"),
+                address_record(2, "12", "King Street"),
+            ],
+            vec![
+                address_record(3, "14", "King Street"),
+                poi,
+                address_record(5, "16", "King Street"),
+                address_record(6, "18", "King Street"),
+            ],
+        ]
+        .map(|batch| preparer.prepare(batch.into_iter().map(|record| (record, None)).collect()));
+        let writer = writer
+            .map(|writer, _| writer.commit_stream(batches, |_| Ok(())))
+            .expect("commit");
+        let (sealed, _) = writer.seal().expect("seal");
+        let manifest = sealed.publish().expect("publish");
+        assert_eq!(manifest.text_document_count, 3);
+        let pack = Reader::open(&root).expect("pack");
+        let index = text_index::open_text_index(pack.container()).expect("index");
+        let searcher = index.reader().expect("index reader").searcher();
+        let mut spans = Vec::new();
+        for segment in searcher.segment_readers() {
+            let fields = segment.fast_fields();
+            let ids = fields.u64("record_id").expect("record ids");
+            let counts = fields
+                .u64(text_index::RECORD_COUNT_FIELD)
+                .expect("record spans");
+            spans.extend((0..segment.max_doc()).map(|doc| (ids.first(doc), counts.first(doc))));
+        }
+        spans.sort_unstable();
+        assert_eq!(
+            spans,
+            [(Some(0), Some(3)), (Some(3), Some(1)), (Some(4), Some(2))]
+        );
+        assert_eq!(
+            first_hit(&root, "14 King Street").as_deref(),
+            Some("osm:node:3")
+        );
+        assert_eq!(
+            first_hit(&root, "18 King Street").as_deref(),
+            Some("osm:node:6")
         );
     }
 

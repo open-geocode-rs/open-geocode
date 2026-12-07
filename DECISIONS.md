@@ -1765,9 +1765,12 @@ Rejected.
 
 ### Record writing runs three jobs on their own threads, and the text merge starts early
 
-Where. `Writer::commit`, `Merging` and `Sealing` in `src/pack/mod.rs`.
+Where. `Writer::commit_stream`, `Merging` and `Sealing` in `src/pack/mod.rs` and `Writer::add_batch` in `src/pack/text_index.rs`.
 
-When a batch is committed, the dictionaries, the text index and the record store with its spatial pairs each run on their own thread, joined per batch, so each still takes records in order.
+Persistent writers for the dictionaries and text index work beside the record store and spatial writer, and each takes batches in order.
+The text writer renders completed address groups in parallel while preserving one document at a time submission order and index segment boundaries.
+It renders on its own thread when the caller is already on a Rayon worker, since the caller may use a separate pool.
+The last address group of a batch stays open so the next batch can extend it.
 Merging the text index's segments is most of sealing and runs on one thread, so it starts at once beside the parts sealed before it.
 
 Rejected.

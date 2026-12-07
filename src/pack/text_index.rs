@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::error::{Error, IoPathExt, Result};
+use rayon::prelude::*;
 use rstar::{RTree, primitives::GeomWithData};
 use tantivy::{
     Index, IndexWriter, ReloadPolicy, TantivyDocument,
@@ -109,7 +110,7 @@ pub struct Writer {
     chunk_documents: u64,
     document_count: u64,
     committed: u64,
-    group: Option<(Document, Numbers)>,
+    group: Option<(Box<Document>, Numbers)>,
     merged: bool,
 }
 
@@ -127,6 +128,13 @@ impl Prepared {
     pub fn mark_parcel(&mut self) {
         if let Prepared::Address(document, _) = self {
             document.layers.push(PARCEL_LAYER.to_string());
+        }
+    }
+
+    fn into_document(self, fields: &Fields) -> TantivyDocument {
+        match self {
+            Self::Document(document) => document,
+            Self::Address(document, numbers) => fields.to_tantivy_document(&document, numbers),
         }
     }
 }
@@ -395,9 +403,47 @@ impl Writer {
         Ok(&mut self.writers.as_mut().expect("writers created").0)
     }
 
-    pub fn add(&mut self, document: TantivyDocument) -> Result<()> {
-        self.close_group()?;
-        self.add_document(document)
+    pub(crate) fn add_batch(&mut self, documents: Vec<Prepared>, parallel: bool) -> Result<()> {
+        let mut group = self.group.take();
+        let mut ready = Vec::with_capacity(documents.len() + usize::from(group.is_some()));
+        for document in documents {
+            match document {
+                Prepared::Document(document) => {
+                    if let Some((closed, numbers)) = group.take() {
+                        ready.push(Prepared::Address(closed, numbers));
+                    }
+                    ready.push(Prepared::Document(document));
+                }
+                Prepared::Address(document, numbers) => {
+                    if let Some((open, group_numbers)) = &mut group
+                        && open.record_id + open.record_count == document.record_id
+                        && open.record_count < MAX_GROUP_RECORDS
+                        && open.same_group(&document)
+                    {
+                        open.record_count += 1;
+                        open.extent = match (open.extent, document.extent) {
+                            (Some(group), Some(address)) => Some(group.union(address)),
+                            (group, address) => group.or(address),
+                        };
+                        group_numbers.join(numbers);
+                    } else if let Some((closed, numbers)) = group.replace((document, numbers)) {
+                        ready.push(Prepared::Address(closed, numbers));
+                    }
+                }
+            }
+        }
+        let fields = &self.fields;
+        let render = |document: Prepared| document.into_document(fields);
+        let converted: Vec<_> = if parallel && ready.len() > 1 {
+            ready.into_par_iter().map(render).collect()
+        } else {
+            ready.into_iter().map(render).collect()
+        };
+        for document in converted {
+            self.add_document(document)?;
+        }
+        self.group = group;
+        Ok(())
     }
 
     fn add_document(&mut self, document: TantivyDocument) -> Result<()> {
@@ -408,28 +454,9 @@ impl Writer {
         Ok(())
     }
 
-    pub fn add_address(&mut self, document: Box<Document>, numbers: Numbers) -> Result<()> {
-        if let Some((group, group_numbers)) = &mut self.group
-            && group.record_id + group.record_count == document.record_id
-            && group.record_count < MAX_GROUP_RECORDS
-            && group.same_group(&document)
-        {
-            group.record_count += 1;
-            group.extent = match (group.extent, document.extent) {
-                (Some(group), Some(address)) => Some(group.union(address)),
-                (group, address) => group.or(address),
-            };
-            group_numbers.join(numbers);
-            return Ok(());
-        }
-        self.close_group()?;
-        self.group = Some((*document, numbers));
-        Ok(())
-    }
-
     fn close_group(&mut self) -> Result<()> {
         if let Some((group, numbers)) = self.group.take() {
-            let document = self.fields.to_tantivy_document(&group, numbers);
+            let document = Prepared::Address(group, numbers).into_document(&self.fields);
             self.add_document(document)?;
         }
         Ok(())
