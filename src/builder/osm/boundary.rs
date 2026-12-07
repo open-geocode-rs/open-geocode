@@ -34,7 +34,7 @@ use crate::{
 };
 
 use super::{
-    admin_levels::{self, admin_levels},
+    admin_levels::{self, RegionRole, admin_levels},
     containment::{SHAPES_LABEL, ShapeRef, ShapeWriter, Shapes, encode_shape, narrowest_extent},
     place::place_layer,
     poi::{PoiCandidate, outline},
@@ -2350,7 +2350,8 @@ pub(super) fn assign_layers_by_containment(
     const LOCALITY_AT: usize = 5;
     let (countries, country_ids) =
         Countries::intern(country_codes_for(candidates, candidates.par_iter(), shapes));
-    let (verdicts, unmatched) = table_layers(candidates, shapes, &countries, &country_ids);
+    let country_names = countries.lowercased();
+    let (verdicts, unmatched) = table_layers(candidates, shapes, &country_names, &country_ids);
     let keep = verdicts
         .iter()
         .map(|verdict| !matches!(verdict, Some(None)))
@@ -2465,6 +2466,9 @@ pub(super) fn assign_layers_by_containment(
                 assigned.insert((*country, level), layer);
             }
         }
+        if let Some(name) = country.and_then(|id| country_names[usize::from(id)].as_deref()) {
+            keep_state_region(name, *country, levels, &mut assigned);
+        }
     }
 
     for (index, candidate) in candidates.iter_mut().enumerate() {
@@ -2478,15 +2482,46 @@ pub(super) fn assign_layers_by_containment(
     unmatched
 }
 
+fn keep_state_region(
+    country: &str,
+    country_id: CountryId,
+    levels: &BTreeMap<u8, Want>,
+    assigned: &mut BTreeMap<(CountryId, u8), PlaceLayer>,
+) {
+    let table = admin_levels();
+    let Some((&state, _)) = levels.iter().find(|&(&level, want)| {
+        want.layer == Some(PlaceLayer::Region)
+            && table.region_role(country, level) == Some(RegionRole::State)
+    }) else {
+        return;
+    };
+    let mut displaced_group = false;
+    for (&level, _) in levels.range(..state) {
+        if let Some(layer) = assigned.get_mut(&(country_id, level))
+            && *layer == PlaceLayer::Region
+            && table.region_role(country, level) == Some(RegionRole::CountryRegion)
+        {
+            *layer = PlaceLayer::SubRegion;
+            displaced_group = true;
+        }
+    }
+    if displaced_group {
+        assigned.insert((country_id, state), PlaceLayer::Region);
+    }
+}
+
 fn table_layers(
     candidates: &[BoundaryCandidate],
     shapes: &Shapes,
-    countries: &Countries,
+    country_names: &[Option<String>],
     country_ids: &[CountryId],
 ) -> (Vec<Option<Option<PlaceLayer>>>, Vec<String>) {
     let table = admin_levels();
-    let lowered = countries.lowercased();
-    let present = lowered.iter().flatten().cloned().collect::<BTreeSet<_>>();
+    let present = country_names
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>();
     let by_object = candidates
         .iter()
         .enumerate()
@@ -2501,7 +2536,7 @@ fn table_layers(
         .iter()
         .zip(country_ids)
         .map(|(candidate, country)| {
-            let country = country.and_then(|id| lowered[usize::from(id)].as_deref());
+            let country = country.and_then(|id| country_names[usize::from(id)].as_deref());
             let boundary = admin_levels::Boundary {
                 object: (candidate.source_object_type, candidate.source_object_id),
                 country,
@@ -3607,6 +3642,21 @@ mod tests {
             .map(|candidate| candidate.source_object_id as RowIndex)
             .collect::<Vec<_>>();
         (set, record_ids)
+    }
+
+    #[test]
+    fn official_regions_keep_region_inside_a_regional_group() {
+        use PlaceLayer::*;
+
+        for (country, levels, district_level) in [
+            ("ru", &[2, 3, 4, 5, 6, 8, 9, 10][..], 5),
+            ("ge", &[2, 3, 4, 6, 8, 9][..], 6),
+        ] {
+            let layers = layers_for_levels_in(Some(country), levels);
+            assert_eq!(layers[&3], SubRegion, "{country}");
+            assert_eq!(layers[&4], Region, "{country}");
+            assert_eq!(layers[&district_level], District, "{country}");
+        }
     }
 
     #[test]
