@@ -1761,11 +1761,17 @@ impl<'a> Run<'a> {
                     if area.as_ref().is_some_and(|area| area(point) == Some(false)) {
                         return Ok(Err("outside_area"));
                     }
-                    Ok(Ok(PendingAddress::new(&record, 0, 0)?))
+                    let address = PendingAddress::new(&record, 0, 0)?;
+                    let town_names = if parcels {
+                        [None, None]
+                    } else {
+                        [record.address.locality, record.address.place]
+                    };
+                    Ok(Ok((address, town_names)))
                 },
-                |address| {
+                |(address, town_names)| {
                     let id = *dataset.get_or_insert_with(|| build.datasets.id(&file.dataset));
-                    build.push_address(sorters, address, id, !parcels)?;
+                    build.push_address(sorters, address, id, Some(town_names))?;
                     Ok(None)
                 },
             )?;
@@ -3212,7 +3218,7 @@ impl Build {
         }
         for item in ready {
             match item {
-                Ready::Address(address) => self.push_address(sorters, address, 0, true)?,
+                Ready::Address(address) => self.push_address(sorters, address, 0, None)?,
                 Ready::Record(record) => self.push(sorters, *record, None)?,
             }
         }
@@ -3239,16 +3245,15 @@ impl Build {
         sorters: &mut Sorters,
         address: PendingAddress,
         dataset: u32,
-        votes: bool,
+        town_names: Option<[Option<String>; 2]>,
     ) -> Result<()> {
-        let fields = address.fields();
-        for name in [fields.locality, fields.place]
-            .into_iter()
-            .flatten()
-            .filter(|_| votes)
-        {
+        let town_names = town_names.unwrap_or_else(|| {
+            let fields = address.fields();
+            [fields.locality, fields.place].map(|name| name.map(str::to_string))
+        });
+        for name in town_names.into_iter().flatten() {
             sorters.town_votes.open.write(&NamedPoint {
-                name: name.to_string(),
+                name,
                 point: address.point,
             })?;
         }
@@ -3269,7 +3274,7 @@ impl Build {
                 ObjectType::Row => self.datasets.id(&address.source.dataset),
                 _ => 0,
             };
-            return self.push_address(sorters, PendingAddress::new(&address, 0, 0)?, dataset, true);
+            return self.push_address(sorters, PendingAddress::new(&address, 0, 0)?, dataset, None);
         }
         if let Record::Street(street) = record {
             self.seq += 1;
