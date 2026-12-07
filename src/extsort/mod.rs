@@ -240,12 +240,36 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
     }
 
     pub fn finish(mut self) -> Result<Sorted<T>> {
+        match self.collect_for_finish()? {
+            Collected::Memory(items, memory) => Ok(Sorted::Memory(items, memory)),
+            Collected::Runs(runs) => {
+                let share = self.reservation.share(self.merge_bytes);
+                finish_runs(&self.scratch, &self.owner, &self.budget, runs, share, None)
+            }
+        }
+    }
+
+    pub(crate) fn prepare_merge(mut self) -> Result<PreparedSort<T>> {
+        Ok(match self.collect_for_finish()? {
+            Collected::Memory(items, memory) => PreparedSort::Memory(items, memory),
+            Collected::Runs(runs) => PreparedSort::Runs(PreparedRuns {
+                scratch: self.scratch,
+                owner: self.owner,
+                budget: self.budget,
+                read_bytes: merge::read_bytes(&runs)?,
+                max_bytes: self.merge_bytes,
+                runs,
+            }),
+        })
+    }
+
+    fn collect_for_finish(&mut self) -> Result<Collected<T>> {
         if self.runs.is_empty() && self.spiller.is_none() {
             self.buffer.par_sort_unstable();
             let reservation =
                 std::mem::replace(&mut self.reservation, Spillable::new(&self.budget))
                     .into_reservation();
-            return Ok(Sorted::Memory(
+            return Ok(Collected::Memory(
                 std::mem::take(&mut self.buffer).into_iter(),
                 reservation,
             ));
@@ -255,16 +279,7 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         if let Some(spiller) = self.spiller.take() {
             runs.extend(spiller.join()?);
         }
-        let share = self.reservation.share(self.merge_bytes);
-        let fan_in = merge::fan_in(&runs, share);
-        let runs = merge::premerge::<T>(&self.scratch, &self.owner, &self.budget, runs, fan_in)?;
-        let passes = runs.iter().map(|run| run.depth).max().unwrap_or(0) + 1;
-        self.owner.merged(runs.len(), passes);
-        Ok(Sorted::Merge(Merge::open(
-            &self.scratch,
-            runs,
-            &self.budget,
-        )?))
+        Ok(Collected::Runs(runs))
     }
 
     fn spill(&mut self) -> Result<()> {
@@ -297,6 +312,117 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         }
         Ok(())
     }
+}
+
+enum Collected<T> {
+    Memory(std::vec::IntoIter<T>, Reservation),
+    Runs(Vec<Run>),
+}
+
+pub(crate) enum PreparedSort<T> {
+    Memory(std::vec::IntoIter<T>, Reservation),
+    Runs(PreparedRuns),
+}
+
+pub(crate) struct PreparedRuns {
+    scratch: Arc<Scratch>,
+    owner: Arc<Owner>,
+    budget: Arc<Budget>,
+    read_bytes: usize,
+    max_bytes: usize,
+    runs: Vec<Run>,
+}
+
+impl PreparedRuns {
+    fn open<T: Spill + Ord>(self, buffers: Reservation) -> Result<Sorted<T>> {
+        note_merge(&self.owner, &self.runs);
+        Ok(Sorted::Merge(Merge::open_reserved(
+            &self.scratch,
+            self.runs,
+            buffers,
+        )?))
+    }
+}
+
+pub(crate) enum AdmittedSort<T> {
+    Memory(std::vec::IntoIter<T>, Reservation),
+    Runs(PreparedRuns, Reservation),
+    Exclusive { part: PreparedRuns, reserve: usize },
+}
+
+impl<T: Spill + Ord> PreparedSort<T> {
+    pub(crate) fn admit(self) -> std::result::Result<AdmittedSort<T>, Self> {
+        match self {
+            Self::Memory(items, memory) => Ok(AdmittedSort::Memory(items, memory)),
+            Self::Runs(runs) => {
+                let mut buffers = Reservation::empty(&runs.budget);
+                if runs.read_bytes <= runs.max_bytes && buffers.try_grow(runs.read_bytes) {
+                    Ok(AdmittedSort::Runs(runs, buffers))
+                } else {
+                    Err(Self::Runs(runs))
+                }
+            }
+        }
+    }
+
+    pub(crate) fn admit_exclusive(self, reserve: usize) -> AdmittedSort<T> {
+        match self {
+            Self::Memory(items, memory) => AdmittedSort::Memory(items, memory),
+            Self::Runs(part) => AdmittedSort::Exclusive { part, reserve },
+        }
+    }
+}
+
+impl<T: Spill + Ord> AdmittedSort<T> {
+    pub(crate) fn open(self) -> Result<Sorted<T>> {
+        match self {
+            Self::Memory(items, memory) => Ok(Sorted::Memory(items, memory)),
+            Self::Runs(part, buffers) => part.open(buffers),
+            Self::Exclusive { part, reserve } => {
+                let held = part.budget.used();
+                let limit = part
+                    .budget
+                    .limit()
+                    .saturating_add(reserve)
+                    .saturating_sub(held);
+                if part.read_bytes <= part.max_bytes.min(limit) {
+                    let buffers = Reservation::forced(&part.budget, part.read_bytes);
+                    return part.open(buffers);
+                }
+                let available = part.budget.limit().saturating_sub(held);
+                finish_runs(
+                    &part.scratch,
+                    &part.owner,
+                    &part.budget,
+                    part.runs,
+                    part.max_bytes.min(available),
+                    Some(limit),
+                )
+            }
+        }
+    }
+}
+
+fn finish_runs<T: Spill + Ord>(
+    scratch: &Arc<Scratch>,
+    owner: &Arc<Owner>,
+    budget: &Arc<Budget>,
+    runs: Vec<Run>,
+    share: usize,
+    read_limit: Option<usize>,
+) -> Result<Sorted<T>> {
+    let fan_in = merge::fan_in(&runs, share);
+    let runs = merge::premerge::<T>(scratch, owner, budget, runs, fan_in, read_limit)?;
+    if let Some(limit) = read_limit {
+        merge::check_read_limit(&runs, limit)?;
+    }
+    note_merge(owner, &runs);
+    Ok(Sorted::Merge(Merge::open(scratch, runs, budget)?))
+}
+
+fn note_merge(owner: &Owner, runs: &[Run]) {
+    let passes = runs.iter().map(|run| run.depth).max().unwrap_or(0) + 1;
+    owner.merged(runs.len(), passes);
 }
 
 struct Batch<T> {
@@ -883,7 +1009,7 @@ mod tests {
             .collect::<Vec<_>>();
         let fan_in = merge::fan_in(&runs, 64 << 20);
         assert!(fan_in > runs.len());
-        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in)
+        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in, None)
             .expect("premerge");
         assert_eq!(runs.len(), 200);
         let merged = Merge::<(u64, u64)>::open(&scratch, runs, &budget)
@@ -898,6 +1024,59 @@ mod tests {
         assert_eq!(traffic.items_read, 50_000);
         assert_eq!(traffic.live_bytes, 0);
         assert_eq!(files(&scratch), 0);
+    }
+
+    #[test]
+    fn a_merge_waits_while_another_part_holds_the_shared_budget() {
+        let (_dir, scratch) = scratch("merge-admission");
+        let budget = Budget::new(1 << 20);
+        let prepare = || {
+            let mut sorter = ExternalSorter::new(&scratch, "pairs", &budget, 1 << 16)
+                .merge_within(budget.limit());
+            for pair in [(3_u64, 7_u64), (1, 8), (2, 5)] {
+                sorter.push(pair).expect("push");
+            }
+            sorter.checkpoint().expect("flush the collected pairs");
+            sorter.prepare_merge().expect("prepare the merge")
+        };
+        let first = prepare();
+        let second = prepare();
+        let PreparedSort::Runs(runs) = &first else {
+            panic!("the prepared pairs spilled")
+        };
+        let held = Reservation::forced(&budget, budget.limit() - runs.read_bytes);
+        let first = first.admit().ok().expect("one part fits");
+        assert_eq!(budget.used(), budget.limit());
+        let second = second.admit().err().expect("second part waits");
+        let expected = [(1, 8), (2, 5), (3, 7)];
+        assert_eq!(sorted(first.open().expect("merge first part")), expected);
+        let second = second.admit().ok().expect("the first part released memory");
+        assert_eq!(sorted(second.open().expect("merge second part")), expected);
+        assert_eq!(budget.used(), held.bytes());
+    }
+
+    #[test]
+    fn an_exclusive_merge_uses_worker_reserve_without_rewriting_runs() {
+        let (_dir, scratch) = scratch("exclusive-merge");
+        let budget = Budget::new(1 << 20);
+        let mut sorter =
+            ExternalSorter::new(&scratch, "pairs", &budget, 1 << 16).merge_within(budget.limit());
+        for pair in [(3_u64, 7_u64), (1, 8), (2, 5)] {
+            sorter.push(pair).expect("push");
+            sorter.checkpoint().expect("flush a part");
+        }
+        let prepared = sorter.prepare_merge().expect("prepare the merge");
+        let previously_written = scratch.spilled_bytes();
+        let worker_reserve = 1 << 20;
+        let held = Reservation::forced(&budget, budget.limit() + worker_reserve / 2);
+        let exclusive = prepared.admit().err().expect("normal budget is in use");
+        let merged = exclusive
+            .admit_exclusive(worker_reserve)
+            .open()
+            .expect("merge");
+        assert_eq!(sorted(merged), [(1, 8), (2, 5), (3, 7)]);
+        assert_eq!(scratch.spilled_bytes(), previously_written);
+        assert_eq!(budget.used(), held.bytes());
     }
 
     #[test]
@@ -922,7 +1101,7 @@ mod tests {
             .max(64 << 10);
         let fan_in = merge::fan_in(&runs, share);
         assert_eq!(fan_in, 3);
-        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in)
+        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in, None)
             .expect("premerge");
         assert_eq!(runs.len(), 3);
         let traffic = owner.traffic();

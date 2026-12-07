@@ -1181,6 +1181,13 @@ Kept houses of one key are indexed by cubic cells on the unit sphere, so the sam
 The chord between two points is no longer than the arc between them, and each component of the chord is no longer than the chord itself.
 The grid checks every cell intersecting the query's coordinate ranges out to the radius divided by the Earth's radius, with a small margin for rounding.
 The distance test still measures the arc, and candidates are tested in insertion order so the first kept house wins a distance tie.
+House keys are partitioned across workers before sorting, so one worker still judges all rows for one key in the same order.
+Collection is capped per part, and completed parts release their collection registrations before asking for merge buffers from the shared budget.
+A part that can reserve all its run buffers merges directly, and several such parts may run together.
+When no waiting part fits, one part takes the available merge budget and one worker's remaining reserve on its own.
+A part that fits that allowance merges directly without rewriting its runs.
+Each merge on that path checks its read buffers against the remaining budget and one worker's reserve, with bytes already held charged first.
+One sorter restores address book order to the verdicts from all workers.
 
 Rejected.
 
@@ -1190,6 +1197,8 @@ Rejected.
   Nothing disagrees, the row only repeats the house.
 - **Compare with every house already kept for a key.** The number of comparisons grows quadratically when the same street and number repeat across widely separated places.
   The grid visits only the cells near each point.
+- **Give each merge the collection share.** In an earlier planet build the extra merge passes held old and new scratch at once and filled the scratch budget.
+- **Start all merges at once with the full allowance each.** Their buffers may exceed the shared budget once all parts are open.
 
 Evidence.
 

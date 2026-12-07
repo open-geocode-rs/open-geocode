@@ -6,7 +6,7 @@ use super::{
     scratch::{Owner, Scratch},
 };
 use crate::{
-    error::Result,
+    error::{Error, Result},
     memory::{Budget, Reservation},
 };
 
@@ -76,6 +76,14 @@ impl<T: Spill + Ord> Merge<T> {
         budget: &Arc<Budget>,
     ) -> Result<Self> {
         let buffers = Reservation::forced(budget, runs.iter().map(Run::read_bytes).sum());
+        Self::open_reserved(scratch, runs, buffers)
+    }
+
+    pub(super) fn open_reserved(
+        scratch: &Arc<Scratch>,
+        runs: Vec<Run>,
+        buffers: Reservation,
+    ) -> Result<Self> {
         let sources = runs.len();
         let cursors = runs.into_iter().map(Cursor::consume).collect();
         let prefetch = Prefetch::start(scratch, cursors, PREFETCH_THREADS);
@@ -174,16 +182,38 @@ pub(super) fn premerge<T: Spill + Ord>(
     budget: &Arc<Budget>,
     mut runs: Vec<Run>,
     fan_in: usize,
+    read_limit: Option<usize>,
 ) -> Result<Vec<Run>> {
     while runs.len() > fan_in {
         let width = premerge_width(runs.len(), fan_in);
         runs.sort_by_key(|run| std::cmp::Reverse(run.bytes));
         let group = runs.split_off(runs.len() - width);
+        if let Some(limit) = read_limit {
+            check_read_limit(&group, limit)?;
+        }
         runs.push(
             merge_into::<T>(scratch, owner, budget, group).map_err(crate::error::Error::from)?,
         );
     }
     Ok(runs)
+}
+
+pub(super) fn read_bytes(runs: &[Run]) -> Result<usize> {
+    runs.iter().try_fold(0_usize, |total, run| {
+        total.checked_add(run.read_bytes()).ok_or(Error::Decode(
+            "scratch merge buffers exceed addressable memory",
+        ))
+    })
+}
+
+pub(super) fn check_read_limit(runs: &[Run], limit: usize) -> Result<()> {
+    let needed = read_bytes(runs)?;
+    if needed > limit {
+        return Err(Error::OutOfResources(format!(
+            "scratch merge needs {needed} bytes for run buffers with {limit} bytes available: raise --memory-budget-mb"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn merge_into<T: Spill + Ord>(

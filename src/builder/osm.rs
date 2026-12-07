@@ -33,7 +33,7 @@ mod tiger;
 mod timezone;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
     fs::{self, File},
     io::{BufWriter, Seek, SeekFrom, Write},
@@ -61,7 +61,9 @@ use crate::{
     builder::{
         addresses::{self, AddressFile, AddressSource},
         places::{Identity, Place, overture},
-        plan::{BuildPlan, ItemCounts, Scanned, StaffedPlan, Workers, plan_build_holding},
+        plan::{
+            BuildPlan, ItemCounts, Scanned, StaffedPlan, WORKER_BYTES, Workers, plan_build_holding,
+        },
         progress::{BuildObserver, BuildStage, Progress, TerminalObserver},
         qrank::QRank,
         report::{
@@ -72,8 +74,8 @@ use crate::{
     },
     enclosing::AreaTags,
     extsort::{
-        ExternalSorter, IndexedSpool, RunState, Scratch, ScratchFile, Sorted, SorterState, Spill,
-        Spool, SpoolFile,
+        AdmittedSort, ExternalSorter, IndexedSpool, RunState, Scratch, ScratchFile, Sorted,
+        SorterState, Spill, Spool, SpoolFile,
     },
     memory::{Budget, Reservation},
     pack::{
@@ -3610,6 +3612,8 @@ pub(crate) const DISPUTED_HOUSE_RADIUS_M: f64 = 1_000.0;
 
 const DROPPED: u64 = 0;
 const DISPUTED: u64 = 1;
+const MAX_HOUSE_PARTS: usize = 16;
+const HOUSE_VERDICT_BATCH: usize = 4_096;
 
 type Verdicts = Sorted<(u64, u64)>;
 
@@ -3813,15 +3817,129 @@ fn find_repeated_houses(
                 .is_some_and(|import| import.parcels)
         })
         .collect::<Vec<_>>();
-    let is_parcel = |dataset: u32| parcels.get(dataset as usize).copied().unwrap_or(false);
-    let mut houses = ExternalSorter::<House>::new(scratch, "houses", memory, budget);
+    let parts = rayon::current_num_threads().clamp(1, MAX_HOUSE_PARTS);
+    let mut houses = (0..parts)
+        .map(|_| {
+            ExternalSorter::<House>::new(scratch, "houses", memory, budget / parts)
+                .merge_within(budget)
+        })
+        .collect::<Vec<_>>();
     for (at, address) in book.items().enumerate() {
+        if at % HOUSE_VERDICT_BATCH == 0 {
+            scratch.check_cancelled()?;
+        }
         let address = address?;
-        houses.push(address.house(at as u64, is_parcel(address.source.dataset)))?;
+        let house = address.house(
+            u64::try_from(at)?,
+            is_parcel(&parcels, address.source.dataset),
+        );
+        let part = (house.key >> 64) as u64 % parts as u64;
+        houses[usize::try_from(part)?].push(house)?;
     }
+    let mut pending = houses
+        .into_iter()
+        .map(ExternalSorter::prepare_merge)
+        .collect::<Result<VecDeque<_>>>()?;
     let mut verdicts = ExternalSorter::new(scratch, "house-verdicts", memory, budget);
+    let mut counts = vec![HouseCounts::default(); import_of.len()];
+    let _verdict_memory = Reservation::forced(
+        memory,
+        (2 * parts + 1) * HOUSE_VERDICT_BATCH * size_of::<(u64, u64)>()
+            + (parts + 1) * counts.len() * size_of::<HouseCounts>(),
+    );
+    while !pending.is_empty() {
+        let mut wave = Vec::with_capacity(pending.len());
+        let mut waiting = VecDeque::new();
+        for part in pending {
+            match part.admit() {
+                Ok(part) => wave.push(part),
+                Err(part) => waiting.push_back(part),
+            }
+        }
+        if wave.is_empty() {
+            let part = waiting.pop_front().expect("a house partition is waiting");
+            wave.push(part.admit_exclusive(usize::try_from(WORKER_BYTES)?));
+        }
+        judge_house_wave(wave, &parcels, scratch, &mut verdicts, &mut counts)?;
+        pending = waiting;
+    }
+    for (import, count) in import_of.into_iter().zip(counts) {
+        if let Some(import) = import.and_then(|at| report.imports.get_mut(at)) {
+            import.duplicates += count.duplicates;
+            import.disputes += count.disputes;
+        }
+    }
+    Ok(verdicts)
+}
+
+#[derive(Clone, Copy, Default)]
+struct HouseCounts {
+    duplicates: u64,
+    disputes: u64,
+}
+
+fn is_parcel(parcels: &[bool], dataset: u32) -> bool {
+    usize::try_from(dataset)
+        .ok()
+        .and_then(|index| parcels.get(index))
+        .copied()
+        .unwrap_or(false)
+}
+
+fn judge_house_wave(
+    parts: Vec<AdmittedSort<House>>,
+    parcels: &[bool],
+    scratch: &Scratch,
+    verdicts: &mut ExternalSorter<(u64, u64)>,
+    counts: &mut [HouseCounts],
+) -> Result<()> {
+    std::thread::scope(|scope| -> Result<()> {
+        let (sender, batches) = std::sync::mpsc::sync_channel(parts.len());
+        let workers = parts
+            .into_iter()
+            .map(|part| {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    judge_houses(part.open()?, parcels, scratch, |batch| {
+                        sender.send(batch).map_err(|_| {
+                            Error::Inconsistent("house verdicts lost their reader".into())
+                        })
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(sender);
+        for batch in batches {
+            for verdict in batch {
+                verdicts.push(verdict)?;
+            }
+        }
+        for worker in workers {
+            let reported = worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            for (count, add) in counts.iter_mut().zip(reported) {
+                count.duplicates += add.duplicates;
+                count.disputes += add.disputes;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn judge_houses(
+    houses: Sorted<House>,
+    parcels: &[bool],
+    scratch: &Scratch,
+    mut emit: impl FnMut(Vec<(u64, u64)>) -> Result<()>,
+) -> Result<Vec<HouseCounts>> {
+    let mut batch = Vec::with_capacity(HOUSE_VERDICT_BATCH);
+    let mut counts = vec![HouseCounts::default(); parcels.len()];
     let mut kept = KeptHouses::default();
-    for house in houses.finish()? {
+    for (index, house) in houses.enumerate() {
+        if index % HOUSE_VERDICT_BATCH == 0 {
+            scratch.check_cancelled()?;
+        }
         let house = house?;
         kept.start_key(house.key);
         let unit = kept_house_unit(house.point);
@@ -3829,7 +3947,7 @@ fn find_repeated_houses(
             kept.push(house, unit);
             continue;
         }
-        let kind = is_parcel(house.dataset);
+        let kind = is_parcel(parcels, house.dataset);
         let distance = |kept: &House| {
             haversine_m(kept.point[0], kept.point[1], house.point[0], house.point[1])
         };
@@ -3837,7 +3955,7 @@ fn find_repeated_houses(
             let near = kept.near(unit);
             let repeated = near
                 .clone()
-                .filter(|kept| is_parcel(kept.dataset) == kind)
+                .filter(|kept| is_parcel(parcels, kept.dataset) == kind)
                 .any(|kept| {
                     distance(kept) <= REPEATED_HOUSE_RADIUS_M
                         || (kept.same_source(&house)
@@ -3848,7 +3966,7 @@ fn find_repeated_houses(
                 None
             } else {
                 near.filter(|kept| {
-                    is_parcel(kept.dataset) == kind
+                    is_parcel(parcels, kept.dataset) == kind
                         && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
                         && !kept.other_house(&house)
                 })
@@ -3861,22 +3979,32 @@ fn find_repeated_houses(
             kept.push(house, unit);
             continue;
         }
-        if let Some(at) = disputed {
-            verdicts.push((at, DISPUTED))?;
-        }
-        verdicts.push((house.at, DROPPED))?;
-        let import = *import_of
-            .get(house.dataset as usize)
-            .ok_or(Error::Decode("unknown address dataset"))?;
-        if let Some(import) = import.and_then(|at| report.imports.get_mut(at)) {
-            if repeated {
-                import.duplicates += 1;
-            } else {
-                import.disputes += 1;
+        for verdict in disputed
+            .map(|at| (at, DISPUTED))
+            .into_iter()
+            .chain([(house.at, DROPPED)])
+        {
+            batch.push(verdict);
+            if batch.len() == HOUSE_VERDICT_BATCH {
+                emit(std::mem::replace(
+                    &mut batch,
+                    Vec::with_capacity(HOUSE_VERDICT_BATCH),
+                ))?;
             }
         }
+        let count = counts
+            .get_mut(usize::try_from(house.dataset)?)
+            .ok_or(Error::Decode("unknown address dataset"))?;
+        if repeated {
+            count.duplicates += 1;
+        } else {
+            count.disputes += 1;
+        }
     }
-    Ok(verdicts)
+    if !batch.is_empty() {
+        emit(batch)?;
+    }
+    Ok(counts)
 }
 
 #[derive(Debug, Default)]
@@ -7753,6 +7881,92 @@ mod tests {
                 (REGISTER.to_string(), last_group_row + 2, false),
             ])
             .collect::<BTreeSet<_>>();
+        assert_eq!(retained, expected);
+    }
+
+    #[test]
+    fn house_partitions_keep_exact_verdicts_with_a_small_budget() {
+        const HOUSES: i64 = 24;
+        const REGISTER: &str = "openaddresses:partitioned-register";
+        const CHECK: &str = "openaddresses:partitioned-check";
+        let dir = temp_dir("partitioned-houses");
+        let input = dir.join("anchor.osm.pbf");
+        write_pbf(
+            &input,
+            &[vec![node(
+                1,
+                20.0,
+                -4.0,
+                &[("addr:housenumber", "25"), ("addr:street", "Anchor Road")],
+            )]],
+        );
+        let register = [-4.0];
+        let check = [-4.004, -4.0001];
+        let files = [(REGISTER, register.as_slice()), (CHECK, check.as_slice())]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (dataset, points))| {
+                let path = dir.join(format!("addresses-{index}.csv"));
+                let mut csv = BufWriter::new(File::create(&path).expect("address file"));
+                writeln!(csv, "LON,LAT,NUMBER,STREET").expect("header");
+                for number in 1..=HOUSES {
+                    for lon in points {
+                        writeln!(csv, "{lon},20,{number},Common Road").expect("address");
+                    }
+                }
+                csv.flush().expect("address file flushed");
+                addresses::AddressFile {
+                    dataset: dataset.to_string(),
+                    path,
+                    entry: None,
+                    area: None,
+                    meta: None,
+                }
+            })
+            .collect();
+        let pack = dir.join("pack");
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("four workers");
+        let report = pool
+            .install(|| {
+                build_osm_pack(&BuildOsmOptions {
+                    inputs: vec![input],
+                    pack: pack.clone(),
+                    addresses: Some(Arc::new(addresses::AddressFiles(files))),
+                    memory_budget_bytes: Some(4 << 10),
+                    force: true,
+                    ..BuildOsmOptions::default()
+                })
+            })
+            .expect("build");
+        let houses = u64::try_from(HOUSES).expect("house count");
+        assert_eq!(
+            report
+                .imports
+                .iter()
+                .map(|import| (import.dataset.as_str(), import.duplicates, import.disputes))
+                .collect::<Vec<_>>(),
+            [(REGISTER, 0, 0), (CHECK, houses, houses)],
+        );
+        let reader = Reader::open(&pack).expect("pack");
+        let mut retained = (0..reader.manifest().record_count)
+            .filter_map(|id| match reader.records().record(id).expect("record") {
+                Record::Address(address) if address.source.object_type == ObjectType::Row => {
+                    Some((
+                        address.source.dataset,
+                        address.source.object_id,
+                        address.disputed,
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        retained.sort_unstable();
+        let expected = (1..=HOUSES)
+            .map(|id| (REGISTER.to_string(), id, true))
+            .collect::<Vec<_>>();
         assert_eq!(retained, expected);
     }
 
