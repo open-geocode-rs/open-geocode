@@ -1,8 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     io::{BufWriter, Read, Write},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use crate::{
@@ -23,7 +24,7 @@ use super::{super::containment::fixed, AtomBlock, AtomFiles, reserve};
 
 pub(crate) const SECTION: &str = "areas/atoms";
 pub(crate) const VERSION: u32 = 3;
-const SINGLE_TIER_VERSION: u32 = 2;
+pub(crate) const EMPTY: [u8; HEADER_BYTES] = ((HEADER_BYTES as u128) << 64).to_le_bytes();
 pub(in crate::builder::osm) const STAGED: &str = "reverse-atoms.stage";
 pub(in crate::builder::osm) const STAGED_LABEL: &str = "reverse-atoms";
 const DIRECTORY_BYTES: usize = 40;
@@ -31,11 +32,13 @@ const AREA_BYTES: usize = 18;
 const HEADER_BYTES: usize = 16;
 const WRITE_BUFFER_BYTES: usize = 8 * 1024;
 const VARINT_BYTES: usize = u64::BITS.div_ceil(7) as usize;
+const DECODE_WAIT: Duration = Duration::from_millis(10);
 const CACHE_BYTES: usize = 256 * 1024 * 1024;
 
 use super::{
     block::CoordinateUse,
     frame::{self, asset_key, frame_key},
+    reader::CACHE_SHARDS,
 };
 
 type Source = (u8, i64);
@@ -61,6 +64,7 @@ pub(crate) struct Area {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hit {
     pub(crate) row: Option<RowIndex>,
+    pub(crate) settlement: Option<RowIndex>,
     pub(crate) margin_m: Option<f64>,
     pub(crate) alternatives: BTreeSet<RowIndex>,
     pub(crate) ambiguous: bool,
@@ -170,17 +174,90 @@ pub(in crate::builder::osm) fn write(
     Ok(file)
 }
 
+struct CachedFrame {
+    block: PackedBlock,
+    bytes: usize,
+    recent: bool,
+}
+
+enum CacheEntry {
+    Decoding,
+    Ready(CachedFrame),
+}
+
 #[derive(Default)]
 struct Cache {
-    blocks: VecDeque<(Key, PackedBlock, usize)>,
+    entries: HashMap<Key, CacheEntry>,
+    eviction: VecDeque<Key>,
     bytes: usize,
+}
+
+#[derive(Default)]
+struct CacheShard {
+    cache: Mutex<Cache>,
+    decoded: Condvar,
+}
+
+impl CacheShard {
+    fn lock(&self) -> Result<MutexGuard<'_, Cache>> {
+        self.cache
+            .lock()
+            .map_err(|_| Error::Decode("Pack atom cache is poisoned"))
+    }
+}
+
+struct InFlight<'a> {
+    shard: &'a CacheShard,
+    key: Key,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut cache) = self.shard.cache.lock() {
+            if matches!(cache.entries.get(&self.key), Some(CacheEntry::Decoding)) {
+                cache.entries.remove(&self.key);
+            }
+            self.shard.decoded.notify_all();
+        }
+    }
+}
+
+impl Cache {
+    fn store(&mut self, key: Key, block: &PackedBlock, bytes: usize) {
+        let capacity = CACHE_BYTES / CACHE_SHARDS;
+        if bytes > capacity {
+            return;
+        }
+        while self.bytes > capacity - bytes {
+            let oldest = self.eviction.pop_front().expect("resident frames are queued");
+            let Some(CacheEntry::Ready(frame)) = self.entries.get_mut(&oldest) else {
+                unreachable!("the eviction queue contains only resident frames");
+            };
+            if std::mem::take(&mut frame.recent) {
+                self.eviction.push_back(oldest);
+            } else {
+                self.bytes -= frame.bytes;
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            key,
+            CacheEntry::Ready(CachedFrame {
+                block: Arc::clone(block),
+                bytes,
+                recent: false,
+            }),
+        );
+        self.eviction.push_back(key);
+        self.bytes += bytes;
+    }
 }
 
 pub(crate) struct Reader {
     bytes: Bytes,
     mappings: Vec<Vec<Option<Area>>>,
     frames: BTreeMap<Key, Frame>,
-    cache: Mutex<Cache>,
+    cache: [CacheShard; CACHE_SHARDS],
 }
 
 impl std::fmt::Debug for Reader {
@@ -244,19 +321,15 @@ fn decode_runtime_frame(bytes: &[u8], decoded: usize) -> Result<Vec<u8>> {
 }
 
 impl Reader {
-    pub(crate) fn open(pack: &Container, records: u64) -> Result<Option<Self>> {
-        let Some(section) = pack.sections().get(SECTION) else {
-            return Ok(None);
+    pub(crate) fn open(pack: &Container, records: u64) -> Result<Self> {
+        let bytes = pack.section(SECTION, VERSION)?;
+        let count = |at| {
+            usize::try_from(u32_at(&bytes, at)?)
+                .map_err(|_| Error::Decode("Pack atom count exceeds the address space"))
         };
-        let version = if section.version == SINGLE_TIER_VERSION {
-            SINGLE_TIER_VERSION
-        } else {
-            VERSION
-        };
-        let bytes = pack.section(SECTION, version)?;
-        let area_count = u32_at(&bytes, 0)? as usize;
-        let frame_count = u32_at(&bytes, 4)? as usize;
-        let payload = 16usize.saturating_add(area_count.saturating_mul(AREA_BYTES));
+        let area_count = count(0)?;
+        let frame_count = count(4)?;
+        let payload = HEADER_BYTES.saturating_add(area_count.saturating_mul(AREA_BYTES));
         let directory = size_at(&bytes, 8)?;
         if payload > directory
             || directory.saturating_add(frame_count.saturating_mul(DIRECTORY_BYTES)) != bytes.len()
@@ -264,15 +337,11 @@ impl Reader {
             return Err(Error::Decode("invalid Pack atom directory length"));
         }
         let mut areas = Vec::with_capacity(area_count);
-        for at in (16..payload).step_by(AREA_BYTES) {
+        for at in (HEADER_BYTES..payload).step_by(AREA_BYTES) {
             let row = u64_at(&bytes, at)?;
             let size = f64::from_bits(u64_at(&bytes, at + 8)?);
             let tiers = bytes[at + 16];
-            let (primary, secondary) = if version == SINGLE_TIER_VERSION {
-                (tiers, 0)
-            } else {
-                (tiers & 0x0f, tiers >> 4)
-            };
+            let (primary, secondary) = (tiers & 0x0f, tiers >> 4);
             let layer = PlaceLayer::ALL
                 .get(usize::from(primary))
                 .copied()
@@ -363,33 +432,40 @@ impl Reader {
         if next != directory {
             return Err(Error::Decode("trailing bytes in Pack atom section"));
         }
-        Ok(Some(Self {
+        Ok(Self {
             bytes,
             mappings,
             frames,
-            cache: Mutex::default(),
-        }))
+            cache: std::array::from_fn(|_| CacheShard::default()),
+        })
     }
 
     fn block(&self, key: Key) -> Result<Option<PackedBlock>> {
         let Some(frame) = self.frames.get(&key) else {
             return Ok(None);
         };
-        let mut cache = self
-            .cache
-            .lock()
-            .map_err(|_| Error::Decode("Pack atom cache is poisoned"))?;
-        if let Some(at) = cache
-            .blocks
-            .iter()
-            .position(|(cached, _, _)| *cached == key)
-            && let Some(entry) = cache.blocks.remove(at)
-        {
-            let block = Arc::clone(&entry.1);
-            cache.blocks.push_back(entry);
-            return Ok(Some(block));
-        }
-        drop(cache);
+        let shard = &self.cache[super::reader::shard(key)];
+        let mut cache = shard.lock()?;
+        let _flight = loop {
+            crate::stop::check()?;
+            match cache.entries.get_mut(&key) {
+                Some(CacheEntry::Ready(frame)) => {
+                    frame.recent = true;
+                    return Ok(Some(Arc::clone(&frame.block)));
+                }
+                Some(CacheEntry::Decoding) => {
+                    (cache, _) = shard
+                        .decoded
+                        .wait_timeout(cache, DECODE_WAIT)
+                        .map_err(|_| Error::Decode("Pack atom cache is poisoned"))?;
+                }
+                None => {
+                    cache.entries.insert(key, CacheEntry::Decoding);
+                    drop(cache);
+                    break InFlight { shard, key };
+                }
+            }
+        };
         let raw = decode_runtime_frame(&self.bytes[frame.start..frame.end], frame.decoded)?;
         let geometry = AtomBlock::decode_geometry(
             &raw,
@@ -410,21 +486,7 @@ impl Reader {
         let bytes = super::reader::geometry_bytes(&geometry)
             + by_chain.capacity() * std::mem::size_of::<Selections>();
         let block = Arc::new(Prepared { geometry, by_chain });
-        if bytes <= CACHE_BYTES {
-            let mut cache = self
-                .cache
-                .lock()
-                .map_err(|_| Error::Decode("Pack atom cache is poisoned"))?;
-            if !cache.blocks.iter().any(|(cached, _, _)| *cached == key) {
-                while cache.bytes + bytes > CACHE_BYTES {
-                    if let Some((_, _, removed)) = cache.blocks.pop_front() {
-                        cache.bytes -= removed;
-                    }
-                }
-                cache.bytes += bytes;
-                cache.blocks.push_back((key, Arc::clone(&block), bytes));
-            }
-        }
+        shard.lock()?.store(key, &block, bytes);
         Ok(Some(block))
     }
 

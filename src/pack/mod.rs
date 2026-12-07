@@ -53,7 +53,7 @@ pub const PACK_FILE: &str = "pack.ogp";
 pub const AUDIT_DIR: &str = "audit";
 pub const REJECTIONS_FILE: &str = "rejections.jsonl";
 pub const BUILD_REPORT_FILE: &str = "build-report.json";
-pub const MIN_PACK_SCHEMA_VERSION: u32 = 12;
+pub const MIN_PACK_SCHEMA_VERSION: u32 = PACK_SCHEMA_VERSION;
 pub const PACK_SCHEMA_VERSION: u32 = 13;
 
 pub(crate) const OVERTURE_NOTICES_SECTION: &str = "overture/notices";
@@ -628,7 +628,13 @@ impl InGeneration<Writer> {
         let sealed = self.map(|writer, _| {
             let mut sealing = writer.into_sealing()?;
             while sealing.seal_part()?.is_some() {}
-            let (sealed, sealed_stats) = sealing.finish()?;
+            let (mut sealed, mut sealed_stats) = sealing.finish()?;
+            use crate::builder::osm::areas::runtime;
+            sealed.add_section(runtime::SECTION, runtime::VERSION, &runtime::EMPTY)?;
+            sealed_stats
+                .sections
+                .insert(runtime::SECTION.to_string(), runtime::EMPTY.len() as u64);
+            sealed_stats.bytes = sealed.bytes();
             stats = sealed_stats;
             Ok(sealed)
         })?;

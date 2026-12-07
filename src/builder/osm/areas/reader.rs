@@ -27,7 +27,7 @@ use super::{
     reserve,
 };
 
-const CACHE_SHARDS: usize = 16;
+pub(super) const CACHE_SHARDS: usize = 16;
 const MAX_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 const CACHE_ENTRY_BYTES: usize = 3 * std::mem::size_of::<([u32; 2], CachedGeometry, usize)>();
 
@@ -348,7 +348,7 @@ impl Decoded {
     }
 }
 
-fn shard([row, column]: [u32; 2]) -> usize {
+pub(super) fn shard([row, column]: [u32; 2]) -> usize {
     (row ^ column) as usize % CACHE_SHARDS
 }
 

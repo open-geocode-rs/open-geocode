@@ -61,12 +61,6 @@ impl Limits {
         max_job_store_gib: NonZeroU64::new(10).unwrap(),
     };
 
-    #[cfg(test)]
-    pub(crate) const QUERY_FIXTURE: Self = Self {
-        lookup_timeout_ms: NonZeroU64::new(30_000).unwrap(),
-        ..Self::DEFAULT
-    };
-
     pub(crate) fn lookup_timeout(&self) -> Duration {
         Duration::from_millis(self.lookup_timeout_ms.get())
     }

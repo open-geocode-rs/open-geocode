@@ -1091,16 +1091,24 @@ impl BoundaryIndex {
                     object_type_code(area.source_object_type),
                     area.source_object_id,
                 );
+                let mut additional = area.tiers.iter().filter(|&tier| tier != area.layer);
+                let secondary = additional.next();
+                if additional.next().is_some() {
+                    return Err(Error::Inconsistent(format!(
+                        "area {} has more than two tiers in the Pack atom section",
+                        area.record_id
+                    )));
+                }
                 let packed = super::areas::runtime::Area {
                     row: area.record_id,
                     layer: area.layer,
-                    secondary: area.tiers.iter().find(|&tier| tier != area.layer),
+                    secondary,
                     size: area.area,
                     admin_level: area.admin_level,
                 };
-                (source, packed)
+                Ok((source, packed))
             })
-            .collect();
+            .collect::<Result<_>>()?;
         super::areas::runtime::write(scratch, memory, forced, files, cache, areas, check)
     }
 

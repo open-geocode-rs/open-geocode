@@ -3048,7 +3048,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn a_result_carries_its_timezone_on_every_route() {
         let jobs = TempDir::new("timezone");
-        let router = build_router(open(&FEATURES, &jobs, Limits::QUERY_FIXTURE), None, None);
+        let router = build_router(open(&FEATURES, &jobs, Limits::DEFAULT), None, None);
         let osm = serde_json::json!({
             "text": "© OpenStreetMap contributors",
             "licence": "ODbL 1.0",
@@ -4381,7 +4381,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn jobs_stream_a_csv_back_with_each_rows_answer() {
-        let (_jobs, router) = king_router_with("jobs-csv", Limits::QUERY_FIXTURE);
+        let (_jobs, router) = king_router_with("jobs-csv", Limits::DEFAULT);
 
         let body = "ref,street,town,zip\n\
                     a,10 King Street,,M5V 1A1\n\
@@ -5782,7 +5782,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn every_text_parameter_missing_empty_or_filled_answers_by_the_rules() {
-        let (_jobs, router) = king_router_with("param-matrix", Limits::QUERY_FIXTURE);
+        let (_jobs, router) = king_router_with("param-matrix", Limits::DEFAULT);
         for rules in rules() {
             let mut stated = rules
                 .fixed
