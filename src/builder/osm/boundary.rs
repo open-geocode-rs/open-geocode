@@ -154,6 +154,9 @@ impl Settlement {
 
 const ENVELOPE_SLACK: f64 = 1.000_001;
 
+const NO_AREA_TAGS: &str = "tags describe neither an administrative boundary nor a place area";
+const NO_INTERIOR: &str = "no interior remained after repairing the rings";
+
 impl RTreeObject for TownDot {
     type Envelope = AABB<[f64; 2]>;
 
@@ -353,7 +356,10 @@ impl BoundaryBuilder {
                     geometry,
                 } = outline;
                 let mut repairs = Vec::new();
-                let draft = area_parts(&tags).and_then(|parts| {
+                let Some(parts) = area_parts(&tags) else {
+                    return (kind, id, repairs, Err(NO_AREA_TAGS));
+                };
+                let draft = (|| {
                     let geometry = match geometry {
                         AssetGeometry::Rings { outer, inner } => {
                             asset_geometry(outer, inner, &mut repairs)?
@@ -385,7 +391,8 @@ impl BoundaryBuilder {
                         },
                         block,
                     })
-                });
+                })()
+                .ok_or(NO_INTERIOR);
                 (kind, id, repairs, draft)
             })
             .collect::<Vec<_>>();
@@ -398,13 +405,13 @@ impl BoundaryBuilder {
                     .or_default()
                     .extend(repairs);
             }
-            if let Some(draft) = draft {
-                drafts.push(draft);
-            } else {
-                issues.rejected.insert(
-                    admin_levels::object_key((kind, id)),
-                    "no interior remained after repairing the rings".to_owned(),
-                );
+            match draft {
+                Ok(draft) => drafts.push(draft),
+                Err(reason) => {
+                    issues
+                        .rejected
+                        .insert(admin_levels::object_key((kind, id)), reason.to_owned());
+                }
             }
         }
         self.write(drafts)

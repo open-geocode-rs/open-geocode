@@ -98,7 +98,7 @@ pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
         return Ok(());
     }
     let config = directory.join(CONFIG);
-    File::create_new(&config)
+    File::create(&config)
         .at("failed to create", &config)?
         .write_all(EXPORT_CONFIG.as_bytes())
         .at("failed to write", &config)?;
@@ -112,7 +112,12 @@ pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
         File::open(&filtered).at("failed to open", &filtered)?;
     } else {
         run(Command::new("osmium")
-            .args(["tags-filter", "--no-progress", "--remove-tags"])
+            .args([
+                "tags-filter",
+                "--no-progress",
+                "--overwrite",
+                "--remove-tags",
+            ])
             .arg(&input.path)
             .args(["ar/boundary", "ar/place", "-o"])
             .arg(&filtered))?;
@@ -126,8 +131,8 @@ pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
     normalize(&filtered, &normalized)?;
     let outlines = directory.join(OUTLINES);
     let errors = directory.join(ERRORS);
-    let diagnostics = File::create_new(&errors).at("failed to create", &errors)?;
-    let archive = File::create_new(&outlines).at("failed to create", &outlines)?;
+    let diagnostics = File::create(&errors).at("failed to create", &errors)?;
+    let archive = File::create(&outlines).at("failed to create", &outlines)?;
     let mut export = Command::new("osmium")
         .args([
             "export",
@@ -846,7 +851,10 @@ pub(super) fn gather(
         }
         let row = expected
             .remove(&key)
-            .expect("collection is in the source census");
+            .ok_or(Error::Decode("collection left the source census"))?;
+        let tags = row
+            .collection_tags
+            .ok_or(Error::Decode("grouping tags were not retained"))?;
         let name = object_key(key);
         let mut provenance = vec![format!(
             "united {} assembled member relation outlines",
@@ -881,7 +889,7 @@ pub(super) fn gather(
                 kind: key.0,
                 id,
                 label: row.label,
-                tags: row.collection_tags.expect("grouping tags were retained"),
+                tags,
                 geometry: AssetGeometry::Union(
                     leaves
                         .into_iter()

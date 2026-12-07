@@ -806,7 +806,10 @@ A shared edge or vertex contributes all its incident chains.
 The producer compares the exported polygons with a census of the filtered snapshot.
 It records omitted IDs, identifies missing member ways, and reports unmatched endpoints from the snapshot coordinates.
 Completeness protects official country and subdivision outlines.
-A grouping made of other relations has no direct outline of its own.
+A grouping made of other relations takes the union of its descendants' assembled outlines, found recursively through member relations.
+Its report entry records how many outlines were united and which members had none.
+An administrative relation whose type is neither boundary nor multipolygon would otherwise be dropped by osmium.
+The producer rewrites that type to boundary before one worldwide export and keeps the original tags for the census.
 Standalone place tags for a country, state, province, region or locality put its outline in the named-place tier, so it cannot take an official or settlement slot.
 Osmium's geometry diagnostics have no object IDs, so the report retains them separately from the source census.
 It verifies all country representative points against the stored atoms.
@@ -835,9 +838,10 @@ Rejected.
 
 Evidence.
 
-The October 26 r3 asset uses 1,999,867,437 data bytes in 2 numbered parts and a 3,704,146-byte index.
-It contains 1,275,871 areas and 200,977,154 stored edges.
+The October 26 r4 asset uses 2,001,931,549 data bytes in two numbered parts and a 3,704,140-byte index.
+It contains 1,277,714 areas and 201,141,969 stored edges.
 The producer matched all 100,000,000 source-ring comparisons and all 396 country representative points.
+The export normalized the type of 2,009 administrative relations, assembled outlines for 1,590 of them, and 1,585 of those entered the asset.
 The October 26 r2 asset uses 1,997,161,034 data bytes in two parts and a 3,703,987-byte index.
 It contains 1,277,899 areas and 201,138,044 stored edges.
 The independent oracle matched all 100,000,000 decoded lookups.

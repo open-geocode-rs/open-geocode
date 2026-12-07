@@ -173,7 +173,7 @@ enum AreasCommand {
         #[arg(long)]
         osmium_work: Option<PathBuf>,
 
-        /// JSON listing prior source tiers and required restorations.
+        /// JSON listing each prior source and its tier.
         #[arg(long)]
         continuity: Option<PathBuf>,
     },

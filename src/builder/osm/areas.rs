@@ -359,9 +359,6 @@ impl Report {
 #[derive(Deserialize)]
 struct Continuity {
     before: BTreeMap<String, String>,
-    restore: BTreeMap<String, String>,
-    #[serde(default)]
-    require: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Default, Serialize)]
@@ -370,14 +367,12 @@ struct TierDelta {
     added: Vec<String>,
     lost: BTreeMap<String, String>,
     reclassified: BTreeMap<String, String>,
-    restored: Vec<String>,
 }
 
 #[derive(Default, Serialize)]
 struct Delta {
     by_tier: BTreeMap<String, TierDelta>,
     tier_changes_by_country: BTreeMap<String, Vec<TierChange>>,
-    required_tiers: BTreeMap<String, Option<String>>,
     missing_major: BTreeMap<String, String>,
 }
 
@@ -440,38 +435,6 @@ impl Continuity {
                     tier.lost.insert(id.clone(), reason);
                 }
             }
-        }
-        for (id, expected) in &self.restore {
-            if let Some(candidate) = current.get(id) {
-                let tier = candidate.layer().as_str();
-                delta
-                    .by_tier
-                    .entry(tier.to_owned())
-                    .or_default()
-                    .restored
-                    .push(id.clone());
-            } else if report.official_outlines.contains(id) {
-                let reason = report
-                    .omitted
-                    .get(id)
-                    .map_or("source absent from the filtered PBF census", String::as_str);
-                delta.missing_major.insert(
-                    id.clone(),
-                    format!("expected restored official {expected} area. {reason}"),
-                );
-            }
-        }
-        for (id, expected) in &self.require {
-            let actual = current.get(id).map(|candidate| candidate.layer().as_str());
-            if actual.is_none_or(|tier| expected.as_ref().is_some_and(|value| tier != value)) {
-                delta.missing_major.insert(
-                    id.clone(),
-                    format!("required area tier {expected:?}, found {actual:?}"),
-                );
-            }
-            delta
-                .required_tiers
-                .insert(id.clone(), actual.map(str::to_owned));
         }
         if !changes.is_empty() {
             let codes =

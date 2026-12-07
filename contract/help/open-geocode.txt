@@ -265,7 +265,7 @@ Options:
           Save or reuse the osmium output in this directory
 
       --continuity <CONTINUITY>
-          JSON listing prior source tiers and required restorations
+          JSON listing each prior source and its tier
 
   -h, --help
           Print help
