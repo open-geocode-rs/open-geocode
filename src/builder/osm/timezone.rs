@@ -182,30 +182,39 @@ impl Loading {
         };
         let mut coords = Vec::new();
         let mut ring_ends = Vec::new();
-        for ring in polygons.iter().flatten() {
-            if ring.len() < 4 || ring.first() != ring.last() {
-                return Err(format!(
-                    "zone {tzid} has a ring of {} points that does not close",
-                    ring.len()
-                ));
-            }
-            for &[lon, lat] in ring {
-                if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+        let mut shells = Vec::new();
+        for polygon in &polygons {
+            let shell = u32::try_from(ring_ends.len())
+                .map_err(|_| format!("zone {tzid} has more rings than a shape holds"))?;
+            for ring in polygon {
+                if ring.len() < 4 || ring.first() != ring.last() {
                     return Err(format!(
-                        "zone {tzid} has the point [{lon}, {lat}], which is not a longitude \
-                         and a latitude"
+                        "zone {tzid} has a ring of {} points that does not close",
+                        ring.len()
                     ));
                 }
-                coords.push([fixed(lon), fixed(lat)]);
+                for &[lon, lat] in ring {
+                    if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
+                        return Err(format!(
+                            "zone {tzid} has the point [{lon}, {lat}], which is not a longitude \
+                         and a latitude"
+                        ));
+                    }
+                    coords.push([fixed(lon), fixed(lat)]);
+                }
+                ring_ends.push(
+                    u32::try_from(coords.len())
+                        .map_err(|_| format!("zone {tzid} has more points than a shape holds"))?,
+                );
+                shells.push(shell);
             }
-            ring_ends.push(
-                u32::try_from(coords.len())
-                    .map_err(|_| format!("zone {tzid} has more points than a shape holds"))?,
-            );
         }
         if coords.is_empty() {
             return Err(format!("zone {tzid} has no ring"));
         }
+        self.block.clear();
+        encode_rings(&coords, &ring_ends, &shells, &mut self.block)
+            .ok_or_else(|| format!("zone {tzid} has more edges than a shape holds"))?;
         let name = if let Some(name) = self.names.iter().position(|known| *known == tzid) {
             name
         } else {
@@ -213,8 +222,6 @@ impl Loading {
             self.names.len() - 1
         };
         let name = u16::try_from(name).map_err(|_| "it names too many zones".to_string())?;
-        self.block.clear();
-        encode_rings(&coords, &ring_ends, &mut self.block);
         let shape = match self.shapes.write(&self.block) {
             Ok(shape) => shape,
             Err(error) => {
@@ -521,7 +528,7 @@ mod tests {
             Vec::new(),
         )]);
         let mut block = Vec::new();
-        encode_shape(&geometry, &mut block);
+        encode_shape(&geometry, &mut block).expect("encode outline");
         (block, geometry.bounding_rect().expect("a box"))
     }
 

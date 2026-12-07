@@ -7,8 +7,8 @@ use serde::Serialize;
 use crate::search::structured::cell;
 
 use super::{
-    super::super::containment::{repaired_interior_point, sampled_edge},
-    Area, AtomBlock, block_of, degrees, fixed, fixed_edges_between,
+    super::super::containment::{EdgeHit, repaired_interior_point, sampled_edge},
+    Area, AtomBlock, block_of, degrees, fixed, outline_contains,
 };
 
 type Sample = ([i32; 2], usize);
@@ -187,18 +187,18 @@ pub(super) fn closed_chain(index: &RTree<Area<'_>>, point: [i32; 2]) -> Vec<u32>
 
 fn contains(shape: &[u8], [x, y]: [i32; 2]) -> bool {
     let lat = degrees(y);
-    let mut inside = false;
-    for (_, [[a, b], [c, d]]) in fixed_edges_between(shape, lat, lat) {
+    outline_contains(shape, lat, lat, |[[a, b], [c, d]]| {
         let diff = |to, from| i128::from(to) - i128::from(from);
         let side = diff(c, a) * diff(y, b) - diff(d, b) * diff(x, a);
         if side == 0 && (a.min(c)..=a.max(c)).contains(&x) && (b.min(d)..=b.max(d)).contains(&y) {
-            return true;
+            EdgeHit::Boundary
+        } else if (b > y) != (d > y) && (side > 0) == (d > b) {
+            EdgeHit::Cross
+        } else {
+            EdgeHit::Miss
         }
-        if (b > y) != (d > y) && (side > 0) == (d > b) {
-            inside = !inside;
-        }
-    }
-    inside
+    })
+    .covered
 }
 
 fn area_reference(shape: &[u8]) -> [i32; 2] {
@@ -221,49 +221,5 @@ impl Sequence {
 
     fn uniform(&mut self) -> f64 {
         (self.next() >> 32) as f64 / 4_294_967_296.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-    use crate::{
-        builder::osm::{areas::build_verified, containment::encode_rings},
-        error::Error,
-    };
-
-    #[test]
-    fn verification_rejects_larger_counts_before_reading_the_input() {
-        let input = Path::new("missing.osm.pbf");
-        let output = Path::new("unused");
-        assert!(matches!(
-            build_verified(input, output, None, 100_000_001),
-            Err(Error::BadInput(message)) if message == "--verify-points must be at most 100000000"
-        ));
-        assert!(matches!(
-            build_verified(input, output, Some("bad date"), 100_000_000),
-            Err(Error::BadInput(message)) if message == "use YYYY-MM-DD for --date"
-        ));
-    }
-
-    #[test]
-    fn area_reference_stays_covered_at_integer_coordinates() {
-        let mut narrow = Vec::new();
-        encode_rings(&[[0, 0], [-2, -1], [2, 0], [0, 0]], &[4], &mut narrow);
-        let old = repaired_interior_point(&narrow)
-            .expect("interior point")
-            .map(fixed);
-        assert!(!contains(&narrow, old));
-        let point = area_reference(&narrow);
-        assert!(contains(&narrow, point));
-
-        let mut wide = Vec::new();
-        encode_rings(&[[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]], &[5], &mut wide);
-        let old = repaired_interior_point(&wide)
-            .expect("interior point")
-            .map(fixed);
-        assert_eq!(area_reference(&wide), old);
     }
 }

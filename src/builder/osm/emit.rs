@@ -198,7 +198,7 @@ pub(crate) fn emit_feature(
                         location_precision: LocationPrecision::Centroid,
                         tags: feature.tags,
                         outline: closed_way_polygon(&way_points)
-                            .map(|polygon| outline(&MultiPolygon::new(vec![polygon]))),
+                            .and_then(|polygon| outline(&MultiPolygon::new(vec![polygon]))),
                         nodes: nodes.iter().map(|node| node.id).collect(),
                         entrances: entrances(nodes),
                     },

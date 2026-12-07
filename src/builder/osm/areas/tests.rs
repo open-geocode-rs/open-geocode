@@ -53,6 +53,11 @@ const RECTANGLES: [Rectangle; 5] = [
     (105, [-0.002, -0.002, 0.002, 0.002], OVERLAPPING),
 ];
 
+const DIAGONALS: [(i64, [(f64, f64); 3]); 2] = [
+    (106, [(0.011, -0.008), (0.035, -0.001), (0.019, 0.008)]),
+    (107, [(0.015, 0.005), (0.033, 0.008), (0.028, -0.008)]),
+];
+
 fn rectangle([west, south, east, north]: [f64; 4]) -> [(f64, f64); 5] {
     [
         (west, south),
@@ -120,6 +125,9 @@ static WORLD: LazyLock<BTreeMap<[u32; 2], AtomBlock>> = LazyLock::new(|| {
     for (id, bounds, tags) in RECTANGLES {
         ways.push(ring(&mut nodes, id, &rectangle(bounds)[..4], tags));
     }
+    for (id, points) in DIAGONALS {
+        ways.push(ring(&mut nodes, id, &points, TOWN));
+    }
     write_pbf(&input, &[nodes, ways]);
     build_verified(&input, &out, Some(DATE), 512).expect("world asset");
     read_assets(&out)
@@ -127,28 +135,35 @@ static WORLD: LazyLock<BTreeMap<[u32; 2], AtomBlock>> = LazyLock::new(|| {
 
 #[test]
 fn every_sample_gets_the_areas_its_source_polygons_cover() {
-    let oracle = RECTANGLES.map(|(id, bounds, _)| {
-        (
-            id,
-            Polygon::new(LineString::from(rectangle(bounds).to_vec()), Vec::new()),
-        )
-    });
+    let oracle = RECTANGLES
+        .into_iter()
+        .map(|(id, bounds, _)| (id, rectangle(bounds).to_vec()))
+        .chain(DIAGONALS.map(|(id, points)| (id, points.to_vec())))
+        .map(|(id, points)| (id, Polygon::new(LineString::from(points), Vec::new())))
+        .collect::<Vec<_>>();
     let mut seed = 14_572u64;
     let mut next = || {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
         (seed >> 32) as u32
     };
-    for at in 0..1024 {
-        let (x, y) = if at % 3 == 0 {
-            (
+    for at in 0..2048 {
+        let (x, y) = match at % 4 {
+            0 => (
                 f64::from(next() % 1601) / 10_000_000.0 - 0.00008,
                 f64::from(next() % 140_001) / 10_000_000.0 - 0.007,
-            )
-        } else {
-            (
+            ),
+            1 => (
                 f64::from(next() % 190_001) / 10_000_000.0 - 0.0095,
                 f64::from(next() % 180_001) / 10_000_000.0 - 0.009,
-            )
+            ),
+            2 => (
+                f64::from(next() % 260_001) / 10_000_000.0 + 0.010,
+                f64::from(next() % 180_001) / 10_000_000.0 - 0.009,
+            ),
+            _ => (
+                f64::from(next() % 260_001) / 10_000_000.0 + 0.010,
+                f64::from(i32::try_from(next() % 3).expect("seam offset") - 1) / 10_000_000.0,
+            ),
         };
         let [x, y] = [x, y].map(|value| f64::from(fixed(value)) / 10_000_000.0);
         let expected = oracle
@@ -159,6 +174,10 @@ fn every_sample_gets_the_areas_its_source_polygons_cover() {
         assert_eq!(lookup(&WORLD, x, y), expected, "{x}, {y}");
     }
     assert_eq!(lookup(&WORLD, 0.0, 0.004), [101, 102, 103]);
+    let south = super::frame::frame_key(cell(fixed(0.025), -1));
+    let north = super::frame::frame_key(cell(fixed(0.025), 0));
+    assert_ne!(south, north);
+    assert_eq!(lookup(&WORLD, 0.025, 0.0), [106, 107]);
     let key = cell(0, 0);
     let represented = WORLD[&block_of(key)]
         .areas_in_cell(key)
@@ -174,7 +193,73 @@ fn every_sample_gets_the_areas_its_source_polygons_cover() {
         .into_iter()
         .find(|area| area.atom_source().1 == 102)
         .expect("west area");
-    assert_eq!(west.atom_representative().map(fixed), [-35_000, 0]);
+    assert_eq!(west.representative().map(fixed), [-35_000, 0]);
+}
+
+#[test]
+fn a_covered_hole_does_not_cut_through_a_second_outer_shell() {
+    let temp = TempDir::new("atom-overlapping-shells");
+    let input = temp.join("areas.osm.pbf");
+    let output = temp.join("asset");
+    let mut nodes = Vec::new();
+    let first = ring(
+        &mut nodes,
+        101,
+        &rectangle([-0.010, -0.009, 0.004, 0.009])[..4],
+        &[],
+    );
+    let second = ring(
+        &mut nodes,
+        102,
+        &rectangle([0.0, -0.008, 0.009, 0.008])[..4],
+        &[],
+    );
+    let hole = ring(
+        &mut nodes,
+        103,
+        &rectangle([-0.004, -0.003, 0.003, 0.003])[..4],
+        &[],
+    );
+    let area = relation(201, &[(101, "outer"), (102, "outer"), (103, "inner")], TOWN);
+    write_pbf(&input, &[nodes, vec![first, second, hole, area]]);
+    build_verified(&input, &output, Some(DATE), 2_048).expect("produce a verified area");
+    let blocks = read_assets(&output);
+    assert!(lookup(&blocks, -0.002, 0.0).is_empty());
+    assert_eq!(lookup(&blocks, 0.001, 0.0), [201]);
+    assert_eq!(lookup(&blocks, 0.002, 0.004), [201]);
+    assert_eq!(lookup(&blocks, -0.004, 0.0), [201]);
+}
+
+#[test]
+fn an_open_relation_is_omitted_even_when_it_has_a_closed_shell() {
+    let temp = TempDir::new("atom-open-ring");
+    let input = temp.join("areas.osm.pbf");
+    let output = temp.join("asset");
+    let mut nodes = vec![
+        node(1, 0.0, 0.0, &[]),
+        node(2, 0.0, 0.004, &[]),
+        node(3, 0.004, 0.004, &[]),
+        node(4, 0.004, 0.0, &[]),
+    ];
+    let closed = ring(
+        &mut nodes,
+        102,
+        &rectangle([0.005, 0.005, 0.009, 0.009])[..4],
+        &[],
+    );
+    let open = way(101, &[1, 2, 3, 4], &[]);
+    let area = relation(201, &[(101, "outer"), (102, "outer")], TOWN);
+    write_pbf(&input, &[nodes, vec![open, closed, area]]);
+    build_verified(&input, &output, Some(DATE), 128).expect("produce an empty verified asset");
+    let report: serde_json::Value = serde_json::from_slice(
+        &fs::read(output.join(format!("{STEM}.report.json"))).expect("report file"),
+    )
+    .expect("producer report");
+    assert_eq!(
+        report["omitted"]["relation:201"],
+        "boundary member ways do not form closed rings"
+    );
+    assert_eq!(report["included_areas"], 0);
 }
 
 #[test]
@@ -252,7 +337,7 @@ fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
         .flat_map(AtomBlock::areas)
         .next()
         .expect("repaired area row");
-    assert_eq!(area.atom_representative().map(fixed), [0, -15_000]);
+    assert_eq!(area.representative().map(fixed), [0, -15_000]);
     assert_eq!(lookup(&blocks, 0.0, -0.002), [101]);
     assert_eq!(lookup(&blocks, 0.0, 0.002), [101]);
     assert_eq!(lookup(&blocks, 0.002, 0.0), Vec::<i64>::new());
@@ -308,7 +393,7 @@ fn reports_nested_geometry_members_without_changing_direct_geometry() {
         .enumerate()
         .map(|(at, &(lon, lat))| node(1 + at as i64, lat, lon, &[]))
         .collect();
-    let open = way(101, &[1, 2, 3, 4], &[]);
+    let direct_shell = way(101, &[1, 2, 3, 4, 1], &[]);
     let closed = ring(
         &mut nodes,
         102,
@@ -318,7 +403,10 @@ fn reports_nested_geometry_members_without_changing_direct_geometry() {
     let parent = relation(201, &[(101, "outer")], TOWN);
     let nested_only = relation(202, &[], TOWN);
     let child = relation(301, &[(102, "outer")], WEST);
-    let blocks = [nodes, vec![open, closed, parent, nested_only, child]];
+    let blocks = [
+        nodes,
+        vec![direct_shell, closed, parent, nested_only, child],
+    ];
     write_pbf(&flattened, &blocks);
     write_pbf_with_relation_members(
         &input,
@@ -349,7 +437,6 @@ fn reports_nested_geometry_members_without_changing_direct_geometry() {
         report["repairs"],
         serde_json::json!({
             "relation:201": [
-                "closed unclosed ring fragments with three or more vertices",
                 "ignored nested geometry member relation:301",
                 "ignored nested geometry member relation:302",
                 "ignored nested geometry member relation:303",
@@ -380,7 +467,7 @@ fn overlap_keeps_both_areas_at_the_same_level() {
     let layers = areas
         .iter()
         .filter(|area| [104, 105].contains(&area.atom_source().1))
-        .map(|area| (area.atom_source().1, area.atom_layer()))
+        .map(|area| (area.atom_source().1, area.layer()))
         .collect::<Vec<_>>();
     assert_eq!(
         layers,
@@ -388,6 +475,32 @@ fn overlap_keeps_both_areas_at_the_same_level() {
             (104, crate::record::PlaceLayer::Locality),
             (105, crate::record::PlaceLayer::Locality)
         ]
+    );
+}
+
+#[test]
+fn a_locality_area_carries_its_place_tier() {
+    use crate::record::PlaceLayer;
+
+    let temp = TempDir::new("atom-locality-tier");
+    let input = temp.join("locality.osm.pbf");
+    let output = temp.join("asset");
+    let mut nodes = Vec::new();
+    let locality = ring(
+        &mut nodes,
+        101,
+        &rectangle([-0.003, -0.003, 0.003, 0.003])[..4],
+        &[("name", "Locality"), ("place", "locality")],
+    );
+    write_pbf(&input, &[nodes, vec![locality]]);
+    build(&input, &output, Some(DATE)).expect("locality asset");
+    let blocks = read_assets(&output);
+    let areas = blocks[&block_of(cell(0, 0))]
+        .containing_areas(0, 0)
+        .expect("locality frame");
+    assert_eq!(
+        areas.iter().map(|area| area.layer()).collect::<Vec<_>>(),
+        [PlaceLayer::Place]
     );
 }
 
@@ -580,4 +693,41 @@ fn a_retraced_segment_is_outside_the_repaired_area() {
     assert_eq!(lookup(&blocks, (west + east) / 2.0, lat), [10]);
     assert_eq!(lookup(&blocks, east, lat), [10]);
     assert!(lookup(&blocks, lon, lat).is_empty());
+}
+
+#[test]
+fn areas_build_lists_checksums_for_the_release_files() {
+    use ring::digest::{Context as Sha256, SHA256};
+
+    use crate::pinned;
+
+    let temp = TempDir::new("areas-release");
+    let input = temp.join("planet.osm.pbf");
+    let output = temp.join("release");
+    write_pbf(
+        &input,
+        &[
+            vec![
+                node(1, 0.0, 0.0, &[]),
+                node(2, 0.0, 0.004, &[]),
+                node(3, 0.004, 0.0, &[]),
+            ],
+            vec![way(
+                10,
+                &[1, 2, 3, 1],
+                &[("name", "Annex"), ("place", "suburb")],
+            )],
+        ],
+    );
+    build(&input, &output, Some("2026-10-26")).expect("produce release");
+    let line = |extension| {
+        let name = format!("admin-areas-2026-10-26.{extension}");
+        let mut sha = Sha256::new(&SHA256);
+        sha.update(&fs::read(output.join(&name)).expect("asset"));
+        format!("{}  {name}\n", pinned::hex(sha))
+    };
+    assert_eq!(
+        fs::read_to_string(output.join("SHA256SUMS")).expect("release checksums"),
+        line("data.000") + &line("index") + &line("report.json"),
+    );
 }

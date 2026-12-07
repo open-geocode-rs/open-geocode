@@ -367,8 +367,8 @@ impl BoundaryBuilder {
             .par_iter()
             .map(|stub| {
                 let rings = member_lines(stub, &member_line)?.map(|lines| {
-                    let (outer, outer_closed) = stitch_rings_with(lines.outer, true);
-                    let (inner, inner_closed) = stitch_rings_with(lines.inner, true);
+                    let (outer, outer_closed) = stitch_rings(lines.outer);
+                    let (inner, inner_closed) = stitch_rings(lines.inner);
                     (outer, inner, outer_closed && inner_closed)
                 });
                 Ok((
@@ -402,12 +402,15 @@ impl BoundaryBuilder {
                         Err("missing boundary members or vertices"),
                     );
                 };
-                let mut repairs = Vec::new();
                 if !closed {
-                    repairs.push(
-                        "closed unclosed ring fragments with three or more vertices".to_string(),
+                    return (
+                        kind,
+                        id,
+                        Vec::new(),
+                        Err("boundary member ways do not form closed rings"),
                     );
                 }
+                let mut repairs = Vec::new();
                 let draft = asset_geometry(outer, inner, &mut repairs)
                     .and_then(|geometry| built(parts, tags, &geometry, true))
                     .and_then(|(mut boundary, block)| {
@@ -507,14 +510,24 @@ fn shape_vertices(block: &[u8]) -> u32 {
 }
 
 impl BoundaryCandidate {
-    #[cfg(test)]
-    pub(super) fn atom_representative(&self) -> [f64; 2] {
+    pub(super) fn representative(&self) -> [f64; 2] {
         self.boundary.representative_point
     }
 
-    #[cfg(test)]
-    pub(super) fn atom_layer(&self) -> PlaceLayer {
+    pub(super) fn layer(&self) -> PlaceLayer {
         self.boundary.layer
+    }
+
+    pub(super) fn finalize_atom_tiers(&mut self) {
+        let boundary = &mut self.boundary;
+        let locality =
+            |tag: Option<&str>| tag.is_some_and(|tag| tag.eq_ignore_ascii_case("locality"));
+        if locality(boundary.place_type.as_deref()) {
+            boundary.layer = PlaceLayer::Place;
+        }
+        if locality(boundary.area_tags.place.as_deref()) {
+            boundary.place_layer = None;
+        }
     }
 
     pub(super) fn atom_source(&self) -> (u8, i64) {
@@ -526,6 +539,15 @@ impl BoundaryCandidate {
 
     pub(super) fn atom_source_name(&self) -> String {
         admin_levels::object_key((self.source_object_type, self.source_object_id))
+    }
+
+    pub(super) fn atom_names(&self) -> (&str, &[String], TierSet) {
+        let boundary = &self.boundary;
+        (
+            &boundary.name,
+            &boundary.alt_names,
+            boundary_tiers(boundary),
+        )
     }
 
     pub(super) fn atom_shape<'a>(&self, shapes: &'a Shapes) -> Result<&'a [u8]> {
@@ -679,7 +701,7 @@ impl BoundarySet {
             brought_list_bytes: 0,
         };
         for (index, candidate) in self.candidates.iter_mut().enumerate() {
-            let layer = candidate.boundary.layer;
+            let layer = candidate.layer();
             if let Some(label) = candidate.label.take() {
                 links.labels.entry((label, layer)).or_insert(index);
             }
@@ -1858,7 +1880,7 @@ pub(crate) fn place_relations(
                 lon: point.x(),
                 location_precision: LocationPrecision::Centroid,
                 tags: stub.tags.clone(),
-                outline: Some(outline(&geometry)),
+                outline: outline(&geometry),
                 nodes,
                 entrances,
             }))
@@ -1924,7 +1946,7 @@ fn built(
     let representative_point = representative_point(geometry)?;
     let bounds = geometry.bounding_rect()?;
     let mut block = Vec::new();
-    encode_shape(geometry, &mut block);
+    encode_shape(geometry, &mut block)?;
     let extent = narrowest_extent(&block)?;
     Some((
         BuiltBoundary {
@@ -2000,14 +2022,7 @@ fn ring_line_string(ring: &[Vertex]) -> LineString<f64> {
     )
 }
 
-fn stitch_rings(segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
-    stitch_rings_with(segments, false)
-}
-
-fn stitch_rings_with(
-    mut segments: Vec<Vec<Vertex>>,
-    close_fragments: bool,
-) -> (Vec<Vec<Vertex>>, bool) {
+fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
     segments.retain(|segment| segment.len() >= 2);
     let mut rings = Vec::new();
     let mut closed = true;
@@ -2021,10 +2036,6 @@ fn stitch_rings_with(
 
             let Some(index) = segments.iter().position(|segment| can_join(&ring, segment)) else {
                 closed = false;
-                if close_fragments && ring.len() >= 3 {
-                    ring.push(ring[0]);
-                    rings.push(ring);
-                }
                 break;
             };
             let segment = segments.swap_remove(index);
@@ -2100,7 +2111,6 @@ fn repaired_ring(
         return None;
     }
     let mut ring = ring_line_string(&vertices);
-    ring.close();
     let mut fixed_ring = ring
         .0
         .iter()
@@ -2539,7 +2549,7 @@ fn table_layers(
                 admin_level: candidate.boundary.admin_level,
                 designation: candidate.boundary.designation.as_deref(),
             };
-            let point = candidate.boundary.representative_point;
+            let point = candidate.representative();
             table.verdict(boundary, |object| {
                 by_object
                     .get(&object)
@@ -2641,7 +2651,7 @@ fn country_of_each_boundary(
             if let Some(code) = &candidate.boundary.inferred_country_code {
                 return Some(code.clone());
             }
-            let point = candidate.boundary.representative_point;
+            let point = candidate.representative();
             country_boundaries
                 .iter()
                 .find(|(country, _)| covers_point(shapes, country, point))
@@ -4134,7 +4144,7 @@ mod tests {
         geometry: &MultiPolygon<f64>,
     ) -> (ShapeRef, Rect<f64>, f64) {
         let mut block = Vec::new();
-        encode_shape(geometry, &mut block);
+        encode_shape(geometry, &mut block).expect("encode outline");
         (
             shapes.write(&block).expect("shape"),
             geometry.bounding_rect().expect("bounds"),

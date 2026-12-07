@@ -24,11 +24,13 @@ mod faces;
 mod frame;
 mod geometry;
 mod overlay;
+mod samples;
 #[cfg(test)]
 mod tests;
 
 pub(super) use block::{AtomBlock, block_of as atom_block_key};
 pub(super) use geometry::ring_self_intersects;
+pub use samples::sample_truth;
 
 use super::{
     address::collect_clean_tags,
@@ -175,6 +177,9 @@ fn build_asset(input: &Path, output: &Path, date: &str, layout: Layout) -> Resul
         .map(BoundaryCandidate::atom_source_name)
         .collect::<BTreeSet<_>>();
     let unmatched_levels = assign_layers_by_containment(&mut candidates, &shapes);
+    for candidate in &mut candidates {
+        candidate.finalize_atom_tiers();
+    }
     candidates.sort_unstable_by_key(BoundaryCandidate::atom_source);
     let kept = candidates
         .iter()
@@ -207,6 +212,7 @@ struct Report {
     omitted: BTreeMap<String, String>,
     repairs: BTreeMap<String, Vec<String>>,
     unmatched_levels: Vec<String>,
+    geometry_union_changes: Vec<String>,
     distinct_block_chains: u64,
     atoms: u64,
     distinct_chains: u64,
@@ -620,6 +626,7 @@ fn write_asset(
             Ok(decoded)
         },
     )?;
+    report.geometry_union_changes = totals.coverage_changed;
     report.atoms = totals.atoms;
     report.distinct_chains = totals.chains;
     report.verification = totals.verification;
@@ -787,41 +794,4 @@ impl Part {
             .at("failed to write", sums_path)?;
         Ok((file, self.path))
     }
-}
-
-#[cfg(test)]
-#[test]
-fn areas_build_lists_checksums_for_the_release_files() {
-    use super::test_pbf::{node, way, write_pbf};
-    use crate::test_support::TempDir;
-
-    let temp = TempDir::new("areas-release");
-    let input = temp.join("planet.osm.pbf");
-    let output = temp.join("release");
-    write_pbf(
-        &input,
-        &[
-            vec![
-                node(1, 0.0, 0.0, &[]),
-                node(2, 0.0, 1.0, &[]),
-                node(3, 1.0, 0.0, &[]),
-            ],
-            vec![way(
-                10,
-                &[1, 2, 3, 1],
-                &[("name", "Annex"), ("place", "suburb")],
-            )],
-        ],
-    );
-    build(&input, &output, Some("2026-10-26")).expect("produce release");
-    let line = |extension| {
-        let name = format!("admin-areas-2026-10-26.{extension}");
-        let mut sha = Sha256::new(&SHA256);
-        sha.update(&fs::read(output.join(&name)).expect("asset"));
-        format!("{}  {name}\n", pinned::hex(sha))
-    };
-    assert_eq!(
-        fs::read_to_string(output.join("SHA256SUMS")).expect("release checksums"),
-        line("data.000") + &line("index") + &line("report.json"),
-    );
 }

@@ -797,129 +797,40 @@ Rejected.
 
 Where. `src/builder/osm/areas.rs` and `src/builder/osm/areas/`.
 
-The producer assigns levels once and overlays the source outlines on the structured index grid.
-A level whose wanted tier is already taken moves one tier deeper only when no deeper level of the same country wants that tier.
-Otherwise the levels share the tier.
-The overlay keeps all the areas that cover a face, including overlaps between areas of the same level.
-While building the overlay, edges entering a cell are clipped and split where they intersect.
-Source coordinates are integers in units of 1e-7 degree.
-Intersections are rational numbers because rounding a crossing would move the edges through points close to it.
-The integer predicates fit in 128 bits, while comparisons between rational constructions can need more bits.
-Within a cell, strips on either side of an edge identify its faces.
-Faces that touch across a cell boundary over an interval and have the same chain join into one atom.
-A shared edge or vertex contributes both incident sets to point containment.
+An atom is a connected face of the overlay with a constant chain of covering areas.
+The producer assigns tiers and overlays the repaired source polygons on the structured index grid.
+Each outer shell contributes its covered surface after subtracting its own holes.
+The area covers the union of those surfaces.
+A shared edge or vertex contributes all its incident chains.
+The producer omits unresolved open rings and explicitly linear relations and records their source IDs and causes.
 
-The producer removes consecutive duplicate vertices, closes usable ring fragments, normalizes winding, and drops inner rings outside their shells.
-It removes retraced ring segments before both overlay and validation so that a zero-area spur has the same coverage in each.
-Explicitly linear relations are reported as omissions because closing international border lines would invent countries.
-It resolves crossing rings by even-odd coverage and records changed or omitted areas by source id.
-The ring repair check uses a spatial index to find edge pairs whose bounds meet, then tests intersections on the integer coordinates.
-The area row carries an interior representative point so a regional build can apply its footprint without rebuilding the outline.
-
-The index locates coarse blocks by bounds.
-A block covers 64 rows by 256 columns and holds independently compressed frames of 8 rows by 32 columns.
-A frame stores each edge once and its border cells refer to that table.
-Contiguous pieces on the same line merge when they keep the same atoms on both sides.
-Fractional endpoints remain where the overlay changes or an edge reaches the frame seam.
-Interior spans share one atom and border cells refine above 64 edges.
-The regional and planet builds reached the cap, which bounds the edge scan in the reader.
-Frames use plain zstd at level 19.
-The planet comparison kept the lane filter only if plain was more than 25 percent larger.
-Plain took 37.1 percent of the filtered size, so the index needs no codec field.
-Brotli 11 used 16.8 percent fewer bytes on a sample and took 2.5 times as long to decode.
-Each block has a SHA-256 checksum and fits inside one part below 1 GiB.
+The index locates 64 by 256 cell blocks.
+Each block stores an area table and independent geometry frames of 8 by 32 cells.
+A frame stores each border edge once, and its cells refer to those edges.
+Adjacent collinear pieces merge when both sides keep the same atom.
+Intersections and clipped endpoints retain exact fractional coordinates.
+Border cells refine above 64 edges to bound the point lookup scan.
+Frames use plain Zstandard at level 19, and every block has a SHA-256 checksum.
+The October 26 planet asset fits in two numbered parts below 1 GiB each.
+A Pack can replace the area table with record references and copy the compressed geometry.
+The producer decodes the stored frames before comparing lookups with the repaired source polygons.
 
 Rejected.
 
-- **Store every area as a whole outline.** Neighbouring areas repeat the edges they share, and reading a local block can pull in a country-sized outline.
-- **Round intersections to the input grid.** A clipped edge can cross a grid point even when neither of its source endpoints moved.
+- **Store and fetch one outline per area.** The per-area October 26 prototype repeated 254,041,484 of its 452,511,417 source segment occurrences.
+  Its data used 2,028,430,443 bytes with eight delta lanes and 2,621,402,978 with plain Zstandard.
+- **Filter atom bytes into eight delta lanes.** The clipped atom comparison used 6,180,782,464 data bytes with delta lanes and 2,290,489,467 with plain Zstandard.
+- **Store a clipped edge in every cell.** The verified cell-clipped asset used 2,193,832,670 data bytes.
+  Its 222,601,981 pieces included 20,752,026 fractional joins inside the fixed frames.
+- **Round intersections to the input grid.** Moving an intersection changes coverage at nearby input coordinates.
+- **Use Brotli 11.** It saved 16.8 percent of compressed bytes on a sample and took 2.5 times as long to decode.
 
 Evidence.
 
-The per-area asset for planet 2026-10-26 contained 1,278,143 areas in 6,079 blocks.
-It used 2,028,430,443 data bytes with the lane filter and 2,621,402,978 data bytes with plain zstd at level 19.
-The old empty-cache reads used 37,385,358 bytes for Illinois and 7,831,748 bytes for Delaware.
-With occupied-cell selection and the split per-area index, the equivalent transfers were 21,638,073 bytes for Illinois and 7,563,341 bytes for Delaware.
-Its 452,511,417 nonzero source segment occurrences reduced to 198,469,933 distinct unordered endpoint pairs on the integer grid.
-The 254,041,484 repeated occurrences were 56.1 percent of stored segments.
-This count only joins segments with identical endpoints, so it does not count partial collinear overlaps.
-
-The atom measurement reads the same 2026-10-26 planet snapshot with 24 workers.
-It produced 1,279,648 areas in 16,062 blocks, with 1,954,639 atoms, 1,333,491 distinct chains and 222,601,981 clipped edges across 17,448,838 border cells.
-Area rows repeated across blocks used 249,888,917 uncompressed bytes.
-Plain zstd used 2,290,489,467 data bytes in three parts against 6,180,782,464 bytes with eight delta lanes.
-The measurement index occupied 3,791,286 bytes.
-The plain atom data was 12.9 percent larger than the filtered per-area data.
-
-| Footprint | Per-area transfer by bounds | Per-area transfer by occupied cells | Atom transfer by occupied cells |
-| --- | ---: | ---: | ---: |
-| Illinois | 37,385,358 B | 21,638,073 B | 22,157,911 B |
-| Delaware | 7,831,748 B | 7,563,341 B | 8,221,075 B |
-
-The Illinois footprint selects 59 atom blocks containing 18,366,625 data bytes. The Delaware footprint selects six containing 4,429,789 data bytes. Both transfer totals include the full index.
-The larger index offset the regional data savings against the same occupied-cell selection.
-
-The atom lookup matched all 100,000,000 probes against containment on the repaired source rings, split into 33,333,334 global, 33,333,333 per-area and 33,333,333 near-border samples.
-The largest border cell held 64 edges.
-The measurement took 1 h 59 min 7 s and peaked at 16,010,348 KiB RSS, including both codec measurements and point verification.
-The previous per-area baseline reported 294.68 s and 12.66 GB RSS with 24 workers.
-
-The atom asset added 1,513 source IDs. Eight baseline IDs were absent, all with causes recorded in the build report.
-
-| Cause | Relation IDs |
-| --- | --- |
-| Explicitly linear geometry | 1675337, 2620918, 51239, 82675 |
-| Ring repair left no interior | 18593520, 19449297, 19449298 |
-| Excluded by the admin level table | 3082668 |
-
-On the Monaco, Delaware and Illinois extracts, the atom reader matched the repaired-ring oracle on one million points each, split between global, per-area, and near-border samples.
-At the 64-edge refinement threshold, the largest border cell held 60 edges for Monaco and 64 for Delaware and Illinois.
-Monaco used 21,249 data bytes with plain zstd against 45,816 bytes with the lane filter.
-Delaware used 255,123 data bytes with plain zstd against 663,688 bytes with the lane filter.
-Repeated area rows accounted for 8,484 and 5,109 uncompressed bytes respectively.
-Illinois used 4,939,361 data bytes with plain zstd against 12,921,373 bytes with the lane filter, with 57,305 uncompressed bytes of repeated area rows.
-
-The old producer omitted the open France–Monaco border, relation 90352, and retained Monaco's area, relation 1124039.
-The atom producer preserves that result by recognizing explicitly linear relations before repairing rings.
-
-The previous cell-clipped asset used 2,193,832,670 data bytes and a 3,789,585-byte
-index. Its 16,062 blocks contained 117,303 Zstandard geometry frames using
-1,945,146,335 bytes. The producer ran for 1 h 17 min 5 s with 20 workers and
-peaked at 14,966,864 KiB RSS, including verification. Every file and block
-checksum matched. The decoded asset agreed with the repaired source polygons
-on 33,333,334 global, 33,333,333 per-area, and 33,333,333 near-border probes.
-The 1,279,648 source IDs match the earlier atom run exactly. All eight IDs
-absent from the per-area baseline are accounted for in the table above.
-
-An independent scan of that asset found 222,601,981 cell-clipped pieces and 3,575,114,991 uncompressed geometry bytes.
-Inside the 8 by 32 frame seams, 20,752,026 fractional joins account for 341,418,902 bytes of redundant piece records before compression.
-Another 271,644 collinear joins share an integer endpoint and account for 3,049,913 bytes.
-These include any redundant source vertices on a seam because the old asset cannot distinguish them from cuts.
-The scan also found 833 identical pieces at seams and 7,485 bytes for those duplicates.
-Across the asset the fractional remainders and denominators use 218,498,378 bytes before compression, including 193,123,540 at cell seams.
-These counts describe the old representation before coalescing and adding cell references.
-
-In a stratified comparison of 112 planet blocks, the geometry frame table reduced the population-weighted compressed bytes by 8.33 percent and aggregate cold decode time by 64.78 percent.
-Across 7,168 frame locations the median cold decode fell from 748.4 to 12.0 microseconds, and p99 from 32.80 to 4.11 milliseconds.
-Each sample pairs the same location with the old frame that previously covered it, with both readers preparing only the exact crossing predicates.
-
-Transcoding every verified planet block produced 2,005,620,922 data bytes and a 3,792,669-byte index.
-This removes 188,211,748 data bytes, or 8.58 percent, from the cell-clipped asset.
-The data is also 22,809,521 bytes smaller than the filtered per-area asset.
-The same transcode reproduced the independently produced index and data parts byte for byte in Monaco, Berlin, Paris and Brussels.
-
-The same old and candidate readers agreed on 12,967,100 points at cell seams and one input unit inside them across the sampled frames.
-The region-built assets went from 20,114 to 28,818 bytes in Monaco, 1,594,303 to 1,555,578 in Berlin, 3,213,475 to 3,825,216 in Paris, and 916,290 to 811,876 in Brussels.
-Small or sparse blocks can grow when their frames no longer share one compression stream.
-Each regional asset passed one million lookups against the repaired source outlines and kept the same number of source areas.
-
-With the shared asset, fresh Illinois and Delaware cache fills fetched
-21,219,815 and 8,054,919 bytes respectively. Both runs included the index.
-Monaco fetched 7,168,399 bytes. All three warm rebuilds used zero requests.
-The Illinois Pack accepted 4,752,345 OpenAddresses rows from 79 Illinois
-sources. Delaware accepted 596,490 from six Delaware sources. Forward and
-reverse on 233 South Wacker Drive returned Cook County, Illinois, and the
-United States.
+The published October 26 asset used 2,005,620,922 data bytes and a 3,792,669-byte index.
+Its 1,022,878 fixed frames stored 201,264,374 edges, with 1,774,165,463 compressed geometry bytes.
+The single build footprint fetched 12,050,489 bytes for Illinois, 7,567,129 for Delaware and 6,813,162 for Monaco, including the index.
+Warm builds made zero requests.
 
 ### Admin levels get layers from tags and gap filling, per country
 
@@ -981,35 +892,6 @@ One pass over the covering boundaries keeps the best of each tier and flags a ti
 Rejected.
 
 - **One filtering pass per tier.** This runs for every record of the build, and a pass per tier allocated a vector for each of the ten tiers even though all but two or three are empty.
-
-### Admin areas data is published in numbered parts
-
-Where. `open-geocode areas build` in `src/builder/osm/areas.rs`.
-
-A part contains complete spatial blocks and stays below 1 GiB.
-The index records the part sizes and each block's part number and offset.
-The producer checks the size before writing a block and opens the next part if it would cross the limit.
-
-The per-area prototype targeted 1 MiB before compression to balance index size against the extra area data fetched past each extract.
-The byte lanes preserved that prototype's decoded shape and spool encoding.
-
-Evidence.
-
-The 95,631,115,419-byte planet snapshot at 2026-10-26T01:00:03Z produced 1,278,143 areas in 6,079 blocks in both runs.
-Both runs used 24 workers on the same build VM and shared it with other processes.
-The regional transfer figures account for the index and every selected compressed block.
-
-| Compression | Data bytes | Index bytes | Parts | Illinois transfer | Delaware transfer | Producer wall time |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Level 19 | 2,621,402,978 | 1,476,434 | 3 | 27,951,107 B | 10,028,282 B | 20 min 1.96 s |
-| Eight delta lanes at level 9 | 2,028,430,443 | 1,476,332 | 2 | 21,638,073 B | 7,563,341 B | 6 min 54.07 s |
-
-Plain level 19 produced 29.2% more data, so the per-area asset used the byte-lane filter.
-
-Rejected.
-
-- **Use one data file.** The measured plain compression already exceeds the 2 GiB release limit.
-- **Use plain level 19 for the per-area prototype.** It required a third part and increased both regional transfers.
 
 ### Boundary shapes live in a mapped scratch file in bands, not on the heap
 
@@ -2903,48 +2785,3 @@ Rejected.
 - **Mark the variant `#[non_exhaustive]`.** It stops only other crates from building it, and og builds it in many modules of its own crate.
 - **A Clippy lint.** `disallowed_methods` and `disallowed_types` match functions and types, and a struct variant is built with neither.
 - **Leave it to review.** Before this check, main built the variant by hand at 69 sites, and two modules kept private helpers that built the same value.
-
-### The admin area asset carries the serving geometry
-
-Where. `builder/osm/areas/frame.rs` and `builder/osm/areas/block.rs`.
-
-An asset block has one compressed table of area rows followed by compressed geometry frames.
-Each frame refers to the same table and stores a border edge once.
-The cells refer to the edge table by first use, so a new edge uses a zero reference and a repeated one uses a backward reference.
-Exact endpoint coordinates use a signed whole delta from the previous coordinate on the same axis, followed by the fractional remainder and denominator when needed.
-Point containment applies the exact edge predicate within the selected leaf.
-
-The separate row table lets a Pack replace build-only area metadata with its own record references while copying compressed geometry frames verbatim.
-The producer reads the encoded frames back before comparing with repaired source rings, so the point gate also checks the bytes that the readers receive.
-
-The independent producer at `e6c3161` ran on the October 26, 2026 planet with 16 workers.
-It finished in 1:08:43 with 14,878,392 KiB peak RSS, 35,978.4 user CPU seconds and 1,534.7 system CPU seconds.
-It matched the repaired polygons at all 33,333,334 global, 33,333,333 per-area and 33,333,333 near-border probes.
-All 1,279,648 sorted source IDs match the verified clipped-format asset.
-The producer publishes the index after every validation gate and after the other release files.
-It claims the checksum filename first to fix the release contents before publishing the data parts and report.
-A retry of the same build reuses existing regular files only after comparing them byte for byte with the rebuilt files.
-Concurrent writers can fill matching files, and the index is installed without overwriting an existing file.
-A validation refusal writes its separate diagnostic report before claiming any release filenames.
-
-The block and file checksums passed independently and both data parts and the index match the earlier transcode byte for byte.
-
-The 1,022,878 fixed frames store 201,264,374 edges and 1,774,165,463 compressed geometry bytes.
-Compressed area rows use 224,342,425 bytes and the block and frame directories use 7,113,034 bytes.
-The earlier geometry held 117,303 frames with 222,601,981 pieces and 1,945,146,335 compressed geometry bytes.
-Fractional coordinate payload fell from 218,498,378 to 42,528,258 bytes before compression.
-Of the remaining fractional payload, 17,158,254 bytes lie on fixed-frame seams.
-The remaining 25,370,004 bytes are inside frames, including exact outline intersections.
-
-A repeated parse sample used the producer's Zstandard version and a thread CPU clock.
-It paired both readers at the same 7,168 locations and used their exact crossing mode.
-Cold median was 568.2 µs for the clipped frames and 12.4 µs for shared frame edges.
-Cold p99 was 28.18 and 4.19 ms respectively.
-Population-weighted aggregate CPU across all frames was 63.51 percent lower.
-
-| Release file | Size | SHA-256 |
-| --- | ---: | --- |
-| `admin-areas-2026-10-26.data.000` | 1,072,774,817 B | `580dd3b1235664888c378485df957473c274275647e852763947bc25e6731742` |
-| `admin-areas-2026-10-26.data.001` | 932,846,105 B | `c81d9b5e81849b9dc1efbbb96062bb596e7b2c9a97f436a74063d87125cfa167` |
-| `admin-areas-2026-10-26.index` | 3,792,669 B | `99fc38954c2df7b4232dd04cef4567934b188cf9b17f2b2a5bf4a3971e83a238` |
-| `SHA256SUMS` | 291 B | `c8ec01c2fafb32c52dc50ec964df1bde6d68b0bb027d006e3d2910188aff7d9d` |
