@@ -380,7 +380,7 @@ struct TierChange {
     source: String,
     from: String,
     to: &'static str,
-    official: bool,
+    admin_level: Option<u8>,
 }
 
 fn major_tier(tier: &str) -> bool {
@@ -420,7 +420,7 @@ impl Continuity {
                             source: id.clone(),
                             from: previous.clone(),
                             to: now,
-                            official: candidate.is_administrative(),
+                            admin_level: candidate.admin_level(),
                         },
                     ));
                 }
