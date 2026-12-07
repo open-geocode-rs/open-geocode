@@ -818,7 +818,7 @@ Adjacent collinear pieces merge when both sides keep the same atom.
 Intersections and clipped endpoints retain exact fractional coordinates.
 Border cells refine above 64 edges to bound the point lookup scan.
 Frames use plain Zstandard at level 19, and every block has a SHA-256 checksum.
-The October 26 planet asset fits in two numbered parts below 1 GiB each.
+Each numbered asset part is below 1 GiB.
 A Pack can replace the area table with record references and copy the compressed geometry.
 The producer decodes the stored frames before comparing lookups with the repaired source polygons.
 
@@ -835,6 +835,9 @@ Rejected.
 
 Evidence.
 
+The October 26 r3 asset uses 1,999,867,437 data bytes in 2 numbered parts and a 3,704,146-byte index.
+It contains 1,275,871 areas and 200,977,154 stored edges.
+The producer matched all 100,000,000 source-ring comparisons and all 396 country representative points.
 The October 26 r2 asset uses 1,997,161,034 data bytes in two parts and a 3,703,987-byte index.
 It contains 1,277,899 areas and 201,138,044 stored edges.
 The independent oracle matched all 100,000,000 decoded lookups.
