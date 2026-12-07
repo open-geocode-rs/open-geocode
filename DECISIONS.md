@@ -795,14 +795,17 @@ Rejected.
 
 ### Admin levels get layers from tags and gap filling, per country
 
-Where. `assign_layers_by_containment`, `tagged_level_layers` and `conventional_admin_layer` in `src/builder/osm/boundary.rs`.
+Where. `assign_layers_by_containment`, `tagged_level_layers`, `conventional_admin_layer` and `compare_boundary` in `src/builder/osm/boundary.rs`.
 
-Every boundary gets a layer per country and admin level.
-A level whose boundaries say what they are wins first.
-When at least 10 boundaries of one level and country carry a place tag and at least 80 percent of them name the same layer, the whole level takes it.
-Levels the tags say nothing about keep the conventional layer for their number.
-Off-convention levels move into whichever layers the country leaves empty.
-This needs no per-country table to maintain, so a country nobody has looked at still gets a locality layer.
+Every retained admin boundary at one level in a country takes that level's assigned layer.
+The country table supplies preferred layers where it has a verdict.
+For other boundaries, at least 10 place tags at the same level and 80 percent agreement supply a preference for that level.
+Without a table or tag preference, a level uses the convention for its number or fills an open layer.
+When candidates at one level prefer different layers, the shallower preference wins.
+A level whose preferred layer is held can move to the next deeper layer when it is free and no deeper level requests it.
+Otherwise the level shares its preferred layer and both boundaries remain available.
+When both boundaries occupy that layer, the address's own matching place name ranks first, then the shallower level.
+Gap filling gives a locality layer to countries outside the table as well.
 Gaps are counted per country because a level means different things on either side of a border.
 They are not counted per chain, because one sparsely mapped region would then classify differently from its neighbours, which is how a relative-depth scheme goes wrong.
 Counting the whole level keeps neighbouring boundaries of one level in one layer.
@@ -818,6 +821,9 @@ Japan puts cities, towns, villages and Tokyo's special wards at level 7, tagging
 An Australian extract has every suburb at level 9 and nothing at 8, so 9 becomes the locality layer that address queries match on, and without that an Australian Pack answers no structured query.
 A German extract fills 8, 9 and 10, so 8 keeps locality and 9 settles below it.
 The ACT has a district at 7 and suburbs at 9, and two spare levels in one country must take two layers.
+In Moldova, levels 3, 4 and 6 request region.
+Level 4 moves to subregion, then level 6 shares region with level 3 because subregion is held, while level 7 keeps district.
+In the Netherlands, level 3 shares country with level 2 because level 4 requests region, so the provinces keep region.
 
 ### An area can hold more than one tier, but only when its tag contradicts its level
 
