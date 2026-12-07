@@ -2161,12 +2161,7 @@ fn assign_layers_by_containment(
         let Some(level) = candidate.boundary.admin_level else {
             continue;
         };
-        let country = country_ids[index];
-        let level_want = wanted[&country][&level].layer;
-        if let Some(layer) = verdicts[index]
-            .filter(|&layer| Some(layer) != level_want)
-            .or_else(|| assigned.get(&(country, level)).copied())
-        {
+        if let Some(&layer) = assigned.get(&(country_ids[index], level)) {
             candidate.boundary.layer = layer;
         }
     }
@@ -2386,6 +2381,13 @@ fn compare_boundary(
     right: &AcceptedBoundary,
     source_context: &SourceContext<'_>,
 ) -> Ordering {
+    let source_value = source_value_for_layer(layer, source_context);
+    let left_match = source_value.is_some_and(|value| same_text(value, &left.name));
+    let right_match = source_value.is_some_and(|value| same_text(value, &right.name));
+    let source_order = right_match.cmp(&left_match);
+    if source_order != Ordering::Equal {
+        return source_order;
+    }
     if left.layer == layer
         && right.layer == layer
         && let (Some(left), Some(right)) = (left.admin_level, right.admin_level)
@@ -2393,13 +2395,9 @@ fn compare_boundary(
     {
         return left.cmp(&right);
     }
-    let source_value = source_value_for_layer(layer, source_context);
-    let left_match = source_value.is_some_and(|value| same_text(value, &left.name));
-    let right_match = source_value.is_some_and(|value| same_text(value, &right.name));
-
-    right_match
-        .cmp(&left_match)
-        .then_with(|| left.admin_level.is_none().cmp(&right.admin_level.is_none()))
+    left.admin_level
+        .is_none()
+        .cmp(&right.admin_level.is_none())
         .then_with(|| {
             left.area
                 .partial_cmp(&right.area)
@@ -3182,6 +3180,54 @@ mod tests {
 
     #[test]
     fn shared_admin_layers_keep_the_shallower_context_when_the_next_tier_is_reserved() {
+        let (set, record_ids) = dutch_shared_tier_boundaries();
+        assert_eq!(
+            set.country_codes(&record_ids, &HashMap::new())
+                .get(&2_323_309),
+            CountryCode::parse("NL").as_ref()
+        );
+        let index = set.into_index(&record_ids, &HashMap::new());
+        let tuple = index
+            .context_for_point(0.0, 0.0, &SourceContext::default())
+            .admin_context;
+        assert_eq!(tuple.get(PlaceLayer::Country), Some(2_323_309));
+        assert_eq!(tuple.get(PlaceLayer::Region), Some(47654));
+        assert_eq!(tuple.get(PlaceLayer::Locality), Some(47811));
+        assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(271_110));
+        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), None);
+    }
+
+    #[test]
+    fn one_admin_level_takes_one_layer_even_with_a_table_override() {
+        let (set, record_ids) = dutch_shared_tier_boundaries();
+        let index = set.into_index(&record_ids, &HashMap::new());
+        let tuple = index
+            .context_for_point(1.0, 0.0, &SourceContext::default())
+            .admin_context;
+        assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(9_010_001));
+        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), None);
+    }
+
+    #[test]
+    fn an_address_name_picks_the_deeper_level_in_a_shared_tier() {
+        let outer = square_boundary(20, "Outer", PlaceLayer::Locality, -2.0, -2.0, 2.0, 2.0);
+        let mut inner = square_boundary(21, "Inner", PlaceLayer::Locality, -1.0, -1.0, 1.0, 1.0);
+        inner.admin_level = Some(9);
+        let index = test_index(vec![outer, inner]);
+        let unnamed = index.context_for_point(0.0, 0.0, &SourceContext::default());
+        assert_eq!(unnamed.admin_context.get(PlaceLayer::Locality), Some(20));
+        let named = index.context_for_point(
+            0.0,
+            0.0,
+            &SourceContext {
+                locality: Some("Inner"),
+                ..SourceContext::default()
+            },
+        );
+        assert_eq!(named.admin_context.get(PlaceLayer::Locality), Some(21));
+    }
+
+    fn dutch_shared_tier_boundaries() -> (BoundarySet, Vec<RowIndex>) {
         let inputs = [
             (2_323_309, "2", "Kingdom", 8.0, 0.0),
             (47796, "3", "Nederland", 6.0, 0.0),
@@ -3238,24 +3284,7 @@ mod tests {
             .iter()
             .map(|candidate| candidate.source_object_id as RowIndex)
             .collect::<Vec<_>>();
-        assert_eq!(
-            set.country_codes(&record_ids, &HashMap::new())
-                .get(&2_323_309),
-            CountryCode::parse("NL").as_ref()
-        );
-        let index = set.into_index(&record_ids, &HashMap::new());
-        let tuple = index
-            .context_for_point(0.0, 0.0, &SourceContext::default())
-            .admin_context;
-        assert_eq!(tuple.get(PlaceLayer::Country), Some(2_323_309));
-        assert_eq!(tuple.get(PlaceLayer::Region), Some(47654));
-        assert_eq!(tuple.get(PlaceLayer::Locality), Some(47811));
-        assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(271_110));
-        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), None);
-        let tuple = index
-            .context_for_point(1.0, 0.0, &SourceContext::default())
-            .admin_context;
-        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), Some(9_010_001));
+        (set, record_ids)
     }
 
     #[test]
@@ -3416,20 +3445,43 @@ mod tests {
     }
 
     #[test]
-    fn no_country_drops_a_level() {
-        let mut dropped = Vec::new();
+    fn every_country_keeps_its_levels_and_shares_only_reserved_tiers() {
+        let mut invalid = Vec::new();
         for (country, levels) in admin_levels().levels_by_country() {
             let layers = layers_for_levels_in(Some(&country), &levels);
             if !layers.keys().copied().eq(levels.iter().copied()) {
-                dropped.push(format!("{country} {levels:?} -> {layers:?}"));
+                invalid.push(format!("{country} drops a level: {levels:?} -> {layers:?}"));
+            }
+            let mut occupied = TierSet::default();
+            for (&level, &layer) in &layers {
+                if occupied.contains(layer)
+                    && let Some(next) = ADMIN_LAYER_ORDER
+                        .windows(2)
+                        .find(|tiers| tiers[0] == layer)
+                        .map(|tiers| tiers[1])
+                {
+                    let reserved = levels.iter().any(|&deeper| {
+                        deeper > level
+                            && admin_levels().verdict(
+                                admin_levels::Boundary {
+                                    object: (ObjectType::Relation, 0),
+                                    country: Some(&country),
+                                    admin_level: Some(deeper),
+                                    designation: None,
+                                },
+                                |_| false,
+                            ) == Some(Some(next))
+                    });
+                    if !occupied.contains(next) && !reserved {
+                        invalid.push(format!(
+                            "{country} level {level} shares {layer:?} with {next:?} free: {layers:?}"
+                        ));
+                    }
+                }
+                occupied.insert(layer);
             }
         }
-        assert!(
-            dropped.is_empty(),
-            "{} countries drop a level:\n  {}",
-            dropped.len(),
-            dropped.join("\n  ")
-        );
+        assert!(invalid.is_empty(), "{}", invalid.join("\n"));
     }
 
     fn layers_for_levels(levels: &[u8]) -> BTreeMap<u8, PlaceLayer> {
