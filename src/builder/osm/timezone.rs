@@ -128,6 +128,7 @@ impl Timezones {
                 [west, south],
             ],
             &[5],
+            &[0],
             &mut rectangle,
         );
         self.of_area(&rectangle, bounds)

@@ -3590,7 +3590,7 @@ mod tests {
         let outer = square_boundary(20, "Outer", PlaceLayer::Locality, -2.0, -2.0, 2.0, 2.0);
         let mut inner = square_boundary(21, "Inner", PlaceLayer::Locality, -1.0, -1.0, 1.0, 1.0);
         inner.admin_level = Some(9);
-        let index = test_index(vec![outer, inner]);
+        let index = test_index(vec![outer, inner], [0.0, 0.0]);
         let unnamed = index.context_for_point(0.0, 0.0, &SourceContext::default());
         assert_eq!(unnamed.admin_context.get(PlaceLayer::Locality), Some(20));
         let named = index.context_for_point(
