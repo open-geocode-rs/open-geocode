@@ -416,6 +416,32 @@ pub(super) fn fixed_edges_between(
     })
 }
 
+type SourceEdge = ((usize, usize), [[i32; 2]; 2]);
+
+pub(super) fn source_edges_at(
+    bytes: &[u8],
+    latitude: f64,
+) -> (bool, impl Iterator<Item = SourceEdge> + '_) {
+    let block = Block::of(bytes);
+    let edges = block.edges_between(latitude, latitude).map(move |edge| {
+        let ring = if block.rings == 1 {
+            0
+        } else {
+            block.ring_index(edge)
+        };
+        let shell = if block.rings == 1 {
+            0
+        } else {
+            block.shell(ring)
+        };
+        (
+            (shell, ring),
+            [block.fixed_vertex(edge), block.fixed_vertex(edge + 1)],
+        )
+    });
+    (block.rings == 1, edges)
+}
+
 pub(super) fn sampled_edge(bytes: &[u8], draw: u64) -> [[i32; 2]; 2] {
     let block = Block::of(bytes);
     let count = block.u32_at(0);
