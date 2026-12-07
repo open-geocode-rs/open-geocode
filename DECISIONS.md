@@ -2892,8 +2892,6 @@ The official benchmark returned 1,144 of 1,144 correct countries on both Packs, 
 The source-outline benchmark returned 1,144 of 1,144 countries and localities on both Packs, 0 to 1,144 regions, and 785 to 1,144 neighbourhoods.
 The municipality difference comes from choosing a smaller named outline at 17 official fixture points where the register expects Enschede.
 The house, street and postcode grades did not change.
-The Pack builder now interprets an outline tagged `place=locality` as a named place.
-The administrative tier of an area with that tag still comes from its administrative level.
 The production-asset Dutch rebuild scored 1,144 of 1,144 official municipalities and OSM-outline localities with the benchmark at `7066e02`.
 All 17 estate points returned Enschede as locality.
 Official postcode stayed at 763 of 1,143, and OSM-outline neighbourhood stayed at 1,144 of 1,144.
@@ -2952,12 +2950,8 @@ The Wacker Drive address returns Cook County, Illinois and United States forward
 The three Basel tripoint probes return Switzerland, France and Germany in order.
 Every retained geometry frame passed byte comparison.
 
-An OSM-only build skips the OpenAddresses footprint vote.
 Label merges charge the growth of enclosing-area rows separately from the
 compressed geometry reservation and its cache.
-
-Four API behavior fixtures use their own lookup deadline when other builds share the machine.
-The short-deadline fixtures continue to assert the timeout contract.
 
 The final OSM-only planet comparison used the 2026-10-26 input and typed-query archive, 12 workers, a 16,000 MiB memory budget and a 150,000 MiB scratch budget on the same machine.
 Main `67109f8` produced a 15,369,047,751 B Pack with 244,822,244 records.

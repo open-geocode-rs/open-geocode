@@ -1955,12 +1955,8 @@ pub(crate) mod router_tests {
     }
 
     fn king_router(name: &str) -> (TempDir, Router) {
-        king_router_with(name, Limits::DEFAULT)
-    }
-
-    fn king_router_with(name: &str, limits: Limits) -> (TempDir, Router) {
         let jobs = TempDir::new(name);
-        let router = build_router(king_state(&jobs, limits), None, None);
+        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
         (jobs, router)
     }
 
@@ -4381,7 +4377,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn jobs_stream_a_csv_back_with_each_rows_answer() {
-        let (_jobs, router) = king_router_with("jobs-csv", Limits::DEFAULT);
+        let (_jobs, router) = king_router("jobs-csv");
 
         let body = "ref,street,town,zip\n\
                     a,10 King Street,,M5V 1A1\n\
@@ -5782,7 +5778,7 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn every_text_parameter_missing_empty_or_filled_answers_by_the_rules() {
-        let (_jobs, router) = king_router_with("param-matrix", Limits::DEFAULT);
+        let (_jobs, router) = king_router("param-matrix");
         for rules in rules() {
             let mut stated = rules
                 .fixed
