@@ -1807,6 +1807,9 @@ The text writer renders completed address groups in parallel while preserving on
 It renders on its own thread when the caller is already on a Rayon worker, since the caller may use a separate pool.
 The last address group of a batch stays open so the next batch can extend it.
 Merging the text index's segments is most of sealing and runs on one thread, so it starts at once beside the parts sealed before it.
+The sealing checkpoint waits for the text parts to commit and release their writers, then syncs those immutable directories while the merge writes its own directory.
+Record sealing goes on while the merge runs, and the Pack still receives the record store, text and spatial sections in order.
+A checkpoint includes the merged directory only after it is complete, so a resumed build can reuse committed input parts and replace any partial merge.
 
 Rejected.
 

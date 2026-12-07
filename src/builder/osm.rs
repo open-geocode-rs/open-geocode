@@ -2418,13 +2418,14 @@ impl<'a> Run<'a> {
             }
             None => None,
         };
-        let sealing = match saved.sealing {
+        let (sealing, checkpoint_directory) = match saved.sealing {
             Some(sealing) => {
                 let state = sealing.state()?;
                 files.extend(sealing.files());
-                Some(state)
+                let directory = sealing.checkpoint_directory(&state);
+                (Some(state), directory)
             }
-            None => None,
+            None => (None, None),
         };
         for state in geometry.iter().chain(&town_votes) {
             files.extend(state.files(&scratch));
@@ -2502,7 +2503,7 @@ impl<'a> Run<'a> {
         };
         let bytes = serde_json::to_vec(&manifest);
         self.footprints = manifest.state.footprints;
-        scratch.commit(&files, &bytes?)?;
+        scratch.commit_with_directory(&files, checkpoint_directory.as_ref(), &bytes?)?;
         self.checkpoints.wall_ms += started.elapsed().as_millis() as u64;
         Ok(())
     }

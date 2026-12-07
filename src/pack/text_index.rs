@@ -99,6 +99,18 @@ pub struct WriterState {
     merged: bool,
 }
 
+impl WriterState {
+    pub(super) fn durable_directories(&self, path: &Path) -> Vec<PathBuf> {
+        let mut directories = (0..self.parts)
+            .map(|part| path.join(part_dir(part)))
+            .collect::<Vec<_>>();
+        if self.merged {
+            directories.push(path.join(MERGED_DIR));
+        }
+        directories
+    }
+}
+
 pub struct Writer {
     writers: Option<(Vec<IndexWriter>, Reservation)>,
     budget: Arc<Budget>,
@@ -340,11 +352,15 @@ impl Writer {
             }
             self.committed = self.document_count;
         }
-        Ok(WriterState {
+        Ok(self.snapshot())
+    }
+
+    fn snapshot(&self) -> WriterState {
+        WriterState {
             document_count: self.document_count,
             parts: self.parts.len(),
             merged: self.merged,
-        })
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -535,48 +551,71 @@ impl Writer {
                 segments.len()
             )));
         }
-        let built = context_postings::build(segments.first(), self.fields.context_text)?;
-        if let Some(segment) = index.searchable_segments()?.first() {
-            let source = open_directory(merged)?;
-            let target = ManagedDirectory::wrap(Box::new(open_directory(compact)?))?;
-            for component in [
-                SegmentComponent::Postings,
-                SegmentComponent::Terms,
-                SegmentComponent::Positions,
-            ] {
-                context_postings::drop_field(
-                    &source,
-                    &target,
-                    &segment.relative_path(component),
-                    self.fields.context_text,
-                )?;
-            }
-        }
-        Ok(built)
+        let field = self.fields.context_text;
+        std::thread::scope(|scope| {
+            let strip = scope.spawn(|| -> Result<()> {
+                if let Some(segment) = index.searchable_segments()?.first() {
+                    let source = open_directory(merged)?;
+                    let target = ManagedDirectory::wrap(Box::new(open_directory(compact)?))?;
+                    for component in [
+                        SegmentComponent::Postings,
+                        SegmentComponent::Terms,
+                        SegmentComponent::Positions,
+                    ] {
+                        context_postings::drop_field(
+                            &source,
+                            &target,
+                            &segment.relative_path(component),
+                            field,
+                        )?;
+                    }
+                }
+                Ok(())
+            });
+            let built = context_postings::build(segments.first(), field);
+            let stripped = strip
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let built = built?;
+            stripped?;
+            Ok(built)
+        })
     }
 
     pub fn merge(&mut self) -> Result<()> {
+        self.merge_with_checkpoint(|_| {})
+    }
+
+    pub(super) fn merge_with_checkpoint(
+        &mut self,
+        parts_ready: impl FnOnce(WriterState),
+    ) -> Result<()> {
         if self.merged {
+            parts_ready(self.snapshot());
             return Ok(());
         }
         self.close_group()?;
-        let mut writers = std::mem::take(self.writers()?);
-        std::thread::scope(|scope| {
-            let commits = writers
-                .iter_mut()
-                .map(|writer| scope.spawn(move || writer.commit()))
-                .collect::<Vec<_>>();
-            commits.into_iter().try_for_each(|commit| {
-                commit
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    .map(|_| ())
-            })
-        })?;
-        for writer in writers {
-            writer.wait_merging_threads()?;
+        if self.writers.is_some() || self.document_count == 0 {
+            let mut writers = std::mem::take(self.writers()?);
+            std::thread::scope(|scope| {
+                let commits = writers
+                    .iter_mut()
+                    .map(|writer| scope.spawn(move || writer.commit()))
+                    .collect::<Vec<_>>();
+                commits.into_iter().try_for_each(|commit| {
+                    commit
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                        .map(|_| ())
+                })
+            })?;
+            for writer in writers {
+                writer.wait_merging_threads()?;
+            }
         }
         self.writers = None;
+        self.committed = self.document_count;
+        parts_ready(self.snapshot());
         let merged = self.path.join(MERGED_DIR);
         if merged.exists() {
             self.scratch.remove_dir(&merged)?;

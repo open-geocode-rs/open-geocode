@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -19,7 +19,7 @@ use crate::{
     container::{self, Container},
     context::TupleWriter,
     enclosing::AreaTags,
-    extsort::Scratch,
+    extsort::{CheckpointDirectory, Scratch},
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES},
     parse::lattice::dictionary::{Builder, RecordNames},
     record::labels,
@@ -1083,31 +1083,60 @@ struct Merging {
 
 #[derive(Debug)]
 enum MergeState {
-    Running(std::thread::JoinHandle<(text_index::Writer, Result<()>)>),
+    Running {
+        task: std::thread::JoinHandle<Result<text_index::Writer>>,
+        ready: Mutex<std::sync::mpsc::Receiver<text_index::WriterState>>,
+        snapshot: Option<text_index::WriterState>,
+    },
     Done(Box<text_index::Writer>),
     Failed,
 }
 
 impl Merging {
     fn start(mut text: text_index::Writer) -> Self {
+        let (parts_ready, ready) = std::sync::mpsc::sync_channel(1);
         Self {
             path: text.path().to_path_buf(),
-            state: MergeState::Running(std::thread::spawn(move || {
-                let merged = text.merge();
-                (text, merged)
-            })),
+            state: MergeState::Running {
+                task: std::thread::spawn(move || {
+                    text.merge_with_checkpoint(|state| {
+                        let _ = parts_ready.send(state);
+                    })?;
+                    Ok(text)
+                }),
+                ready: Mutex::new(ready),
+                snapshot: None,
+            },
         }
     }
 
+    fn checkpoint(&mut self) -> Result<text_index::WriterState> {
+        if let MergeState::Running {
+            task,
+            ready,
+            snapshot,
+        } = &mut self.state
+            && !task.is_finished()
+        {
+            if let Some(snapshot) = snapshot {
+                return Ok(snapshot.clone());
+            }
+            if let Ok(state) = ready.get_mut().expect("text checkpoint receiver").recv() {
+                *snapshot = Some(state.clone());
+                return Ok(state);
+            }
+        }
+        self.writer()?.state()
+    }
+
     fn writer(&mut self) -> Result<&mut text_index::Writer> {
-        if matches!(self.state, MergeState::Running(_))
-            && let MergeState::Running(merging) =
+        if matches!(self.state, MergeState::Running { .. })
+            && let MergeState::Running { task, .. } =
                 std::mem::replace(&mut self.state, MergeState::Failed)
         {
-            let (text, merged) = merging
+            let text = task
                 .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            merged?;
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
             self.state = MergeState::Done(Box::new(text));
         }
         match &mut self.state {
@@ -1129,9 +1158,10 @@ impl Merging {
 
 impl Drop for Merging {
     fn drop(&mut self) {
-        if let MergeState::Running(merging) = std::mem::replace(&mut self.state, MergeState::Failed)
+        if let MergeState::Running { task, .. } =
+            std::mem::replace(&mut self.state, MergeState::Failed)
         {
-            let _ = merging.join();
+            let _ = task.join();
         }
     }
 }
@@ -1182,7 +1212,7 @@ impl Sealing {
                 .map(records::Writer::state)
                 .transpose()?,
             text: match &mut self.text {
-                Some(text) => Some(text.writer()?.state()?),
+                Some(text) => Some(text.checkpoint()?),
                 None => None,
             },
             spatial: match &mut self.spatial {
@@ -1205,6 +1235,14 @@ impl Sealing {
             files.extend(spatial.files());
         }
         files
+    }
+
+    pub(crate) fn checkpoint_directory(&self, state: &SealingState) -> Option<CheckpointDirectory> {
+        let path = &self.text.as_ref()?.path;
+        Some(CheckpointDirectory {
+            path: path.clone(),
+            durable: state.text.as_ref()?.durable_directories(path),
+        })
     }
 
     pub fn restore(
@@ -2189,6 +2227,67 @@ mod tests {
             ids,
             ["osm:node:7", "osm:node:3", "osm:node:8", "osm:node:2"]
         );
+    }
+
+    #[test]
+    fn a_text_checkpoint_resumes_from_the_parts_during_a_merge() {
+        let dir = TempDir::new("text-checkpoint");
+        let scratch_path = dir.join("scratch");
+        let scratch = Scratch::create(&scratch_path).expect("scratch");
+        let budget = Budget::new(32 << 20);
+        let mut text = text_index::Writer::create(&scratch, &budget, 16 << 20).expect("text");
+        let document = text.fields().prepare(
+            0,
+            &address_record(1, "10", "King Street"),
+            &[],
+            &PostcodeAreas::default(),
+            None,
+        );
+        text.add_batch(vec![document], false).expect("add document");
+        let path = text.path().to_path_buf();
+        let (parts_ready, ready) = std::sync::mpsc::sync_channel(1);
+        let (resume, paused) = std::sync::mpsc::channel();
+        let mut merging = Merging {
+            path: path.clone(),
+            state: MergeState::Running {
+                task: std::thread::spawn(move || {
+                    text.merge_with_checkpoint(|state| {
+                        parts_ready.send(state).expect("the owner is waiting");
+                        paused
+                            .recv_timeout(std::time::Duration::from_secs(10))
+                            .expect("resume the merge after taking the checkpoint");
+                    })?;
+                    Ok(text)
+                }),
+                ready: Mutex::new(ready),
+                snapshot: None,
+            },
+        };
+        let state = merging.checkpoint().expect("parts are ready");
+        let durable = state.durable_directories(&path);
+        assert_eq!(durable, [path.join("part-0")]);
+        let manifest = serde_json::to_vec(&state).expect("serialize text state");
+        let directory = CheckpointDirectory {
+            path: path.clone(),
+            durable,
+        };
+        let files = [path.clone()];
+        scratch
+            .commit_with_directory(&files, Some(&directory), &manifest)
+            .expect("save the parts");
+        resume.send(()).expect("resume original merge");
+        drop(merging.into_writer().expect("initial merge"));
+        fs::write(path.join("merged/meta.json"), b"incomplete").expect("partial merge");
+        let state = serde_json::from_slice(&manifest).expect("read checkpoint");
+        drop(scratch);
+        let scratch = Scratch::reopen(scratch_path, &files, 0).expect("reopen scratch");
+        let restored =
+            text_index::Writer::restore(&scratch, &budget, 16 << 20, &state).expect("restore text");
+        let mut pack = container::Writer::create(dir.join("pack.ogp")).expect("pack writer");
+        let commit = restored
+            .finish(&mut pack)
+            .expect("finish text after resume");
+        assert_eq!(commit.document_count, 1);
     }
 
     #[test]

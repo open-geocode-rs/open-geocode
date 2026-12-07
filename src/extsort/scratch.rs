@@ -57,6 +57,11 @@ struct Pins {
     voided: Option<String>,
 }
 
+pub(crate) struct CheckpointDirectory {
+    pub path: PathBuf,
+    pub durable: Vec<PathBuf>,
+}
+
 #[derive(Debug, Default)]
 struct DiskProbe {
     free: Option<u64>,
@@ -458,12 +463,32 @@ impl Scratch {
     }
 
     pub fn commit(&self, files: &[PathBuf], manifest: &[u8]) -> Result<()> {
+        self.commit_with_directory(files, None, manifest)
+    }
+
+    pub(crate) fn commit_with_directory(
+        &self,
+        files: &[PathBuf],
+        directory: Option<&CheckpointDirectory>,
+        manifest: &[u8],
+    ) -> Result<()> {
         let synced = self.pins.lock().expect("pins lock").synced.clone();
         let mut newly = Vec::new();
-        for path in files {
+        let mut sync = |path: &Path| -> Result<()> {
             if !synced.contains(path) {
                 sync_path(path)?;
-                newly.push(path.clone());
+                newly.push(path.to_path_buf());
+            }
+            Ok(())
+        };
+        for path in files {
+            if let Some(directory) = directory.filter(|directory| directory.path == *path) {
+                for child in &directory.durable {
+                    sync(child)?;
+                }
+                sync_directory(path);
+            } else {
+                sync(path)?;
             }
         }
         let pending = self.path.join(format!("{MANIFEST_FILE}.pending"));

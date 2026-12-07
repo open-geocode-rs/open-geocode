@@ -29,10 +29,10 @@ use block::{
     BLOCK_BYTES, Block, Cursor, Failure, Frame, MIN_BLOCK_BYTES, Prefetch, Run, RunWriter, Stream,
 };
 pub use merge::Merge;
+pub(crate) use scratch::{CheckpointDirectory, file_name, flushed};
 pub use scratch::{
     IoTimes, Ledger, MANIFEST_FILE, Owner, Scratch, ScratchFile, Shortfall, Traffic,
 };
-pub(crate) use scratch::{file_name, flushed};
 
 const IO_BUFFER_BYTES: usize = 1 << 20;
 const MIN_RUN_FRACTION: usize = 16;
