@@ -855,6 +855,7 @@ Without a table or tag preference, a level uses the convention for its number or
 When candidates at one level prefer different layers, the shallower preference wins.
 A level whose preferred layer is held can move to the next deeper layer when it is free and no deeper level requests it.
 Otherwise the level shares its preferred layer and both boundaries remain available.
+When a broader country-region grouping takes Region from the official state level, the state keeps Region and the grouping uses Subregion.
 When both boundaries occupy that layer, the address's own matching place name ranks first, then the shallower level.
 Gap filling gives a locality layer to countries outside the table as well.
 Gaps are counted per country because a level means different things on either side of a border.

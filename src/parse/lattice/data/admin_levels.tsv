@@ -503,7 +503,7 @@ gb	within	relation:175342 8	city_district
 gb	within	relation:57517 6	city
 gd	level	2	country
 ge	level	2	country
-ge	level	3	state
+ge	level	3	country_region
 ge	level	4	state
 ge	level	6	state_district
 ge	level	8	city

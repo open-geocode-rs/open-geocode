@@ -9,9 +9,21 @@ const TABLE: &str = include_str!("../../parse/lattice/data/admin_levels.tsv");
 
 pub(super) type Verdict = Option<PlaceLayer>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RegionRole {
+    CountryRegion,
+    State,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LevelRule {
+    verdict: Verdict,
+    region_role: Option<RegionRole>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct AdminLevels {
-    levels: HashMap<(String, u8), Verdict>,
+    levels: HashMap<(String, u8), LevelRule>,
     designations: HashMap<(String, String), Verdict>,
     ids: HashMap<(ObjectType, i64), (String, Verdict)>,
     within: Vec<(String, (ObjectType, i64), u8, Verdict)>,
@@ -36,7 +48,18 @@ impl AdminLevels {
             match kind {
                 "level" => {
                     if let Ok(level) = key.parse() {
-                        table.levels.insert((country, level), verdict);
+                        let region_role = match component {
+                            "country_region" => Some(RegionRole::CountryRegion),
+                            "state" => Some(RegionRole::State),
+                            _ => None,
+                        };
+                        table.levels.insert(
+                            (country, level),
+                            LevelRule {
+                                verdict,
+                                region_role,
+                            },
+                        );
                     }
                 }
                 "designation" => {
@@ -65,8 +88,8 @@ impl AdminLevels {
     #[cfg(test)]
     pub(super) fn levels_by_country(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
         let mut by: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
-        for ((country, level), verdict) in &self.levels {
-            if verdict.is_some() {
+        for ((country, level), rule) in &self.levels {
+            if rule.verdict.is_some() {
                 by.entry(country.clone()).or_default().push(*level);
             }
         }
@@ -80,7 +103,13 @@ impl AdminLevels {
     pub(super) fn names_a_locality(&self, country: &str) -> bool {
         self.levels
             .iter()
-            .any(|((at, _), verdict)| at == country && *verdict == Some(PlaceLayer::Locality))
+            .any(|((at, _), rule)| at == country && rule.verdict == Some(PlaceLayer::Locality))
+    }
+
+    pub(super) fn region_role(&self, country: &str, level: u8) -> Option<RegionRole> {
+        self.levels
+            .get(&(country.to_string(), level))
+            .and_then(|rule| rule.region_role)
     }
 
     pub(super) fn verdict(
@@ -107,7 +136,9 @@ impl AdminLevels {
         {
             return Some(*verdict);
         }
-        self.levels.get(&(country.to_string(), level)).copied()
+        self.levels
+            .get(&(country.to_string(), level))
+            .map(|rule| rule.verdict)
     }
 
     pub(super) fn within_objects<'a>(
