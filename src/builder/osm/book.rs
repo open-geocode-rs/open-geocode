@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     error::{Error, Result},
-    extsort::{IndexedSpool, IndexedSpoolFile, IndexedState, Scratch, Spill},
+    extsort::{IndexedSpool, IndexedSpoolFile, IndexedSpoolReader, IndexedState, Scratch, Spill},
     memory::Budget,
     util::codec::{get_u64, put_u64},
 };
@@ -157,28 +157,42 @@ impl<T: Entry + Send + Sync> BookFile<T> {
     pub(crate) fn lookup(&self, mut positions: Vec<u64>) -> Result<Lookup<T>> {
         positions.sort_unstable();
         positions.dedup();
+        let same_chunk = |left: &u64, right: &u64| chunk_of(*left) == chunk_of(*right);
         let rows = positions
-            .par_chunk_by(|left, right| chunk_of(*left) == chunk_of(*right))
+            .par_chunk_by(same_chunk)
             .map_init(
                 || self.file.reader(),
-                |reader, requested| {
-                    let index = chunk_of(requested[0]);
-                    let chunk = usize::try_from(index)
-                        .ok()
-                        .filter(|&chunk| chunk < self.file.len())
-                        .ok_or(Error::Decode("book position is past its end"))?;
-                    let items = reader.get(chunk)?.0;
-                    let start = index * CHUNK_ITEMS as u64;
-                    let mut requested = requested.iter().copied().peekable();
-                    Ok(items
-                        .into_iter()
-                        .zip(start..)
-                        .filter_map(|(item, at)| requested.next_if_eq(&at).map(|at| (at, item)))
-                        .collect::<Vec<_>>())
-                },
+                |reader, requested| self.lookup_chunk(reader, requested),
             )
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Result<Vec<_>>>();
+        let rows = match rows {
+            Err(Error::OutOfResources(_)) => positions
+                .chunk_by(same_chunk)
+                .map(|requested| self.lookup_chunk(&mut self.file.reader(), requested))
+                .collect::<Result<Vec<_>>>()?,
+            rows => rows?,
+        };
         Ok(Lookup(rows.into_iter().flatten().collect()))
+    }
+
+    fn lookup_chunk(
+        &self,
+        reader: &mut IndexedSpoolReader<'_, Chunk<T>>,
+        requested: &[u64],
+    ) -> Result<Vec<(u64, T)>> {
+        let index = chunk_of(requested[0]);
+        let chunk = usize::try_from(index)
+            .ok()
+            .filter(|&chunk| chunk < self.file.len())
+            .ok_or(Error::Decode("book position is past its end"))?;
+        let items = reader.get(chunk)?.0;
+        let start = index * CHUNK_ITEMS as u64;
+        let mut requested = requested.iter().copied().peekable();
+        Ok(items
+            .into_iter()
+            .zip(start..)
+            .filter_map(|(item, at)| requested.next_if_eq(&at).map(|at| (at, item)))
+            .collect())
     }
 
     pub(crate) fn map_items<R: Send>(
@@ -330,6 +344,72 @@ mod tests {
         assert!(matches!(
             lookup.get(boundary + 1),
             Err(Error::Decode("book position is past its chunk"))
+        ));
+    }
+
+    #[test]
+    fn positioned_lookup_reuses_headroom_for_large_chunks() {
+        const PADDING: usize = 32 << 10;
+
+        struct Padded(u64);
+
+        impl Spill for Padded {
+            fn encode(&self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.0.to_le_bytes());
+                out.resize(out.len() + PADDING, 0);
+            }
+
+            fn decode(input: &mut &[u8]) -> Result<Self> {
+                let (value, rest) = input
+                    .split_at_checked(8 + PADDING)
+                    .ok_or(Error::Decode("padded address is truncated"))?;
+                *input = rest;
+                Ok(Self(u64::from_le_bytes(
+                    value[..8].try_into().expect("eight bytes"),
+                )))
+            }
+        }
+
+        impl Entry for Padded {}
+
+        let dir = TempDir::new("book-positioned-contention");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
+        let mut book = Book::create(&scratch, "book").expect("book");
+        for at in 0..4 * CHUNK_ITEMS {
+            book.push(Padded(at as u64)).expect("write book");
+        }
+        let mut book = book.finish().expect("finish");
+        let budget = Budget::new(1_600_000);
+        book.use_positioned_reads(&budget);
+
+        let mut held = book.file.reader();
+        let mut waiting = book.file.reader();
+        assert_eq!(held.get(0).expect("first chunk").0[0].0, 0);
+        assert!(matches!(waiting.get(1), Err(Error::OutOfResources(_))));
+        drop(held);
+        assert_eq!(
+            waiting.get(1).expect("second chunk with headroom").0[0].0,
+            CHUNK_ITEMS as u64
+        );
+        drop(waiting);
+
+        let positions =
+            [0, 1, CHUNK_ITEMS, 2 * CHUNK_ITEMS, 4 * CHUNK_ITEMS - 1].map(|at| at as u64);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("build pool");
+        let lookup = pool
+            .install(|| book.lookup(positions.to_vec()))
+            .expect("large chunks fit in turn");
+        assert_eq!(
+            positions.map(|at| lookup.get(at).expect("requested row").0),
+            positions
+        );
+        let _held = crate::memory::Reservation::forced(&budget, budget.limit());
+        assert!(matches!(
+            pool.install(|| book.lookup(positions.to_vec())),
+            Err(Error::OutOfResources(_))
         ));
     }
 
