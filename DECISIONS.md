@@ -1676,6 +1676,11 @@ The node pass keeps only the coordinates of marked nodes, appended in id order, 
 Marked ids the input lacks are unmarked as the pass goes so ranks stay dense.
 This costs 8 B per needed node plus 0.13 B per id of the id space, and og needs about one node in seven.
 Coordinates are memory-mapped from scratch when the budget cannot hold them.
+After the mapped node pass clears missing ids, sparse bitmap chunks become sorted 16-bit offsets wherever the offsets and their directory use less memory than the bitmap.
+The bitmap serves concurrent marking, so the memory savings begin after the node pass finds the needed coordinates.
+The dense rank path remains in use for dense chunks and for coordinates held in memory.
+A checkpoint still stores the same bitmap words, and mapped restore builds the compact directory as it reads those words.
+The number of restored ids must match the saved coordinate slot count.
 
 Rejected.
 
@@ -1686,6 +1691,8 @@ Evidence.
 
 8 B per needed node plus 0.13 B per id, against 21 B per reference written twice by the sort approach.
 About one node in seven is needed.
+The IWT squeeze with a 256 MiB builder budget reached its 1,690 MiB cgroup limit during ways assembly on `67109f8`.
+The baseline retained a 837 MiB node bitmap for 84.5 MiB of mapped coordinate slots, and the capped run read 89.8 GiB while the way input barely advanced.
 
 ### Import Overture Places through DuckDB and resolve matches against OSM
 
