@@ -7953,12 +7953,13 @@ mod tests {
     }
 
     #[test]
-    fn the_smaller_named_outline_wins_the_region_tier_inside_its_border() {
+    fn an_informal_state_outline_stays_below_the_official_region() {
         assert_eq!(
             ADMIN.tiers("small state house"),
             named(&[
                 (PlaceLayer::Country, "United States"),
-                (PlaceLayer::Region, "Small State"),
+                (PlaceLayer::Region, "Border State"),
+                (PlaceLayer::Place, "Small State"),
             ])
         );
         assert_eq!(
