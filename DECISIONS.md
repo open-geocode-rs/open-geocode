@@ -1057,6 +1057,7 @@ The footprint reuses the structured index grid with latitude rows 0.009 degrees 
 It keeps the occupied input cells that intersect the extract bounds declared by its PBF header.
 Without declared bounds it keeps every occupied cell.
 Block downloads and OpenAddresses source selection use this same footprint.
+An OSM-only build skips the OpenAddresses footprint vote.
 Cells around one kilometre wide record data near an area's interior while keeping boundary roads separate from the interior of an adjoining jurisdiction.
 A country or subdivision whose representative point falls in an occupied cell anchors its input.
 An anchored country without a qualifying subdivision takes the subdivision whose atoms touch the most occupied cells.
