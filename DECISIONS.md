@@ -798,11 +798,14 @@ Rejected.
 Where. `src/builder/osm/areas.rs` and `src/builder/osm/areas/`.
 
 An atom is a connected face of the overlay with a constant chain of covering areas.
-The producer assigns tiers and overlays the repaired source polygons on the structured index grid.
+Pinned osmium assembles the producer's outlines from the filtered snapshot.
+The producer preserves the original 1e-7 degree coordinate grid, assigns tiers, and overlays the repaired source polygons on the structured index grid.
 Each outer shell contributes its covered surface after subtracting its own holes.
 The area covers the union of those surfaces.
 A shared edge or vertex contributes all its incident chains.
-The producer omits unresolved open rings and explicitly linear relations and records their source IDs and causes.
+The producer compares the exported polygons with a census of the filtered snapshot.
+It records omitted IDs, identifies missing member ways, and retains osmium geometry diagnostics in the report.
+It verifies all country representative points against the stored atoms.
 
 The index locates 64 by 256 cell blocks.
 Each block stores an area table and independent geometry frames of 8 by 32 cells.
@@ -817,6 +820,7 @@ The producer decodes the stored frames before comparing lookups with the repaire
 
 Rejected.
 
+- **Join the producer's member ways in og.** The October 26 r2 asset omitted two countries, including Russia, 22 regions and two subregions when the stitcher could not close their rings.
 - **Store and fetch one outline per area.** The per-area October 26 prototype repeated 254,041,484 of its 452,511,417 source segment occurrences.
   Its data used 2,028,430,443 bytes with eight delta lanes and 2,621,402,978 with plain Zstandard.
 - **Filter atom bytes into eight delta lanes.** The clipped atom comparison used 6,180,782,464 data bytes with delta lanes and 2,290,489,467 with plain Zstandard.

@@ -9,9 +9,9 @@ use super::{
         containment::fixed,
         test_pbf::{TestElement, node, relation, way, write_pbf, write_pbf_with_relation_members},
     },
-    AtomBlock, Index,
+    AtomBlock, Index, Layout, Report, Scratch,
     block::block_of,
-    build, build_verified, fs, read_atom_block,
+    build, build_verified, fs, read_atom_block, write_asset,
 };
 
 const STEM: &str = "admin-areas-2026-10-26";
@@ -84,6 +84,71 @@ fn ring(
     }
     refs.push(refs[0]);
     way(id, &refs, tags)
+}
+
+fn build_assembled(
+    output: &std::path::Path,
+    kind: crate::record::ObjectType,
+    id: i64,
+    tags: &[(&str, &str)],
+    outer: &[&[(f64, f64)]],
+    inner: &[&[(f64, f64)]],
+    verify_points: u64,
+) {
+    use super::super::{
+        address::collect_clean_tags,
+        boundary::{AssetIssues, AssetOutline, BoundaryBuilder, Vertex},
+    };
+
+    fs::create_dir_all(output).expect("output directory");
+    let scratch = Scratch::create(output.join("scratch")).expect("scratch directory");
+    let mut builder = BoundaryBuilder::new(&scratch).expect("boundary builder");
+    let mut issues = AssetIssues::default();
+    let rings = |outlines: &[&[(f64, f64)]]| {
+        outlines
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .map(|&(lon, lat)| Vertex {
+                        node_id: 0,
+                        lon,
+                        lat,
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    builder
+        .add_asset_outlines(
+            vec![AssetOutline {
+                kind,
+                id,
+                label: None,
+                tags: collect_clean_tags(tags.iter().copied()),
+                outer: rings(outer),
+                inner: rings(inner),
+            }],
+            &mut issues,
+        )
+        .expect("repair assembled outlines");
+    let (candidates, shapes) = builder.into_parts().expect("area shapes");
+    write_asset(
+        output,
+        DATE,
+        &candidates,
+        &shapes,
+        &scratch,
+        Layout {
+            verify_points,
+            ..Layout::default()
+        },
+        Report {
+            repairs: issues.repairs,
+            omitted: issues.rejected,
+            ..Report::default()
+        },
+    )
+    .expect("write assembled asset");
 }
 
 fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock> {
@@ -201,30 +266,19 @@ fn every_sample_gets_the_areas_its_source_polygons_cover() {
 #[test]
 fn a_covered_hole_does_not_cut_through_a_second_outer_shell() {
     let temp = TempDir::new("atom-overlapping-shells");
-    let input = temp.join("areas.osm.pbf");
     let output = temp.join("asset");
-    let mut nodes = Vec::new();
-    let first = ring(
-        &mut nodes,
-        101,
-        &rectangle([-0.010, -0.009, 0.004, 0.009])[..4],
-        &[],
+    let first = rectangle([-0.010, -0.009, 0.004, 0.009]);
+    let second = rectangle([0.0, -0.008, 0.009, 0.008]);
+    let hole = rectangle([-0.004, -0.003, 0.003, 0.003]);
+    build_assembled(
+        &output,
+        crate::record::ObjectType::Relation,
+        201,
+        TOWN,
+        &[&first, &second],
+        &[&hole],
+        2_048,
     );
-    let second = ring(
-        &mut nodes,
-        102,
-        &rectangle([0.0, -0.008, 0.009, 0.008])[..4],
-        &[],
-    );
-    let hole = ring(
-        &mut nodes,
-        103,
-        &rectangle([-0.004, -0.003, 0.003, 0.003])[..4],
-        &[],
-    );
-    let area = relation(201, &[(101, "outer"), (102, "outer"), (103, "inner")], TOWN);
-    write_pbf(&input, &[nodes, vec![first, second, hole, area]]);
-    build_verified(&input, &output, Some(DATE), 2_048).expect("produce a verified area");
     let blocks = read_assets(&output);
     assert!(lookup(&blocks, -0.002, 0.0).is_empty());
     assert_eq!(lookup(&blocks, 0.001, 0.0), [201]);
@@ -267,10 +321,8 @@ fn an_open_relation_is_omitted_even_when_it_has_a_closed_shell() {
 #[test]
 fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
     let temp = TempDir::new("atom-repair");
-    let input = temp.join("world.osm.pbf");
     let first = temp.join("first");
     let second = temp.join("second");
-    let mut nodes = Vec::new();
     let outline = [
         (-0.003, -0.003),
         (0.003, 0.003),
@@ -293,26 +345,17 @@ fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
             })
         })
         .collect::<Vec<_>>();
-    let broken = ring(&mut nodes, 101, &outline, TOWN);
-    nodes.extend([
-        node(1101, -0.001, 0.001, &[]),
-        node(1102, 0.0, 0.003, &[]),
-        node(1103, 0.001, 0.001, &[]),
-    ]);
-    let border = way(102, &[1101, 1102, 1103], &[]);
-    let linear = relation(
-        201,
-        &[(102, "outer")],
-        &[
-            ("name", "Border"),
-            ("boundary", "administrative"),
-            ("admin_level", "2"),
-            ("type", "multilinestring"),
-        ],
-    );
-    write_pbf(&input, &[nodes, vec![broken, border, linear]]);
-    build(&input, &first, Some(DATE)).expect("repaired world");
-    build(&input, &second, Some(DATE)).expect("repaired world rebuilt");
+    for output in [&first, &second] {
+        build_assembled(
+            output,
+            crate::record::ObjectType::Way,
+            101,
+            TOWN,
+            &[&outline],
+            &[],
+            0,
+        );
+    }
     for entry in fs::read_dir(&first).expect("asset files") {
         let entry = entry.expect("asset entry");
         let other = second.join(entry.file_name());
@@ -328,10 +371,6 @@ fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
     assert_eq!(
         report["repairs"]["way:101"],
         serde_json::json!(["split a self-intersecting ring by even-odd coverage"])
-    );
-    assert_eq!(
-        report["omitted"]["relation:201"],
-        "explicitly linear relation has no area"
     );
     let blocks = read_assets(&first);
     let area = blocks
@@ -366,7 +405,7 @@ fn named_linear_places_and_areas_without_geometry_ways_are_reported() {
             ("type", "linestring"),
         ],
     );
-    let no_geometry = relation(202, &[(101, "label")], TOWN);
+    let no_geometry = relation(202, &[], TOWN);
     write_pbf(&input, &[nodes, vec![closed, linear_place, no_geometry]]);
     build(&input, &out, Some(DATE)).expect("asset with omitted relations");
     let report: serde_json::Value = serde_json::from_slice(
@@ -654,7 +693,6 @@ fn a_recovery_never_reuses_a_symlink_to_a_matching_part() {
 #[test]
 fn a_retraced_segment_is_outside_the_repaired_area() {
     let temp = TempDir::new("atom-retraced-ring");
-    let input = temp.join("world.osm.pbf");
     let output = temp.join("release");
     let [lon, lat] = [-47.2504568, -47.1002504];
     let tags = &[("name", "Annex"), ("place", "suburb")];
@@ -662,25 +700,26 @@ fn a_retraced_segment_is_outside_the_repaired_area() {
     let east = lon - 0.00001;
     let south = lat - 0.00003;
     let north = lat + 0.00003;
-    let mut nodes = Vec::new();
-    let boundary = ring(
-        &mut nodes,
+    let ring = [
+        (lon + 0.00002, lat),
+        (east, lat),
+        (east, north),
+        (west, north),
+        (west, south),
+        (east, south),
+        (east, lat),
+        (lon + 0.00001, lat),
+        (lon + 0.00002, lat),
+    ];
+    build_assembled(
+        &output,
+        crate::record::ObjectType::Way,
         10,
-        &[
-            (lon + 0.00002, lat),
-            (east, lat),
-            (east, north),
-            (west, north),
-            (west, south),
-            (east, south),
-            (east, lat),
-            (lon + 0.00001, lat),
-        ],
         tags,
+        &[&ring],
+        &[],
+        1,
     );
-    write_pbf(&input, &[nodes, vec![boundary]]);
-
-    build_verified(&input, &output, Some(DATE), 1).expect("validate the repaired outline");
     let report: serde_json::Value = serde_json::from_slice(
         &fs::read(output.join(format!("{STEM}.report.json"))).expect("producer report file"),
     )
