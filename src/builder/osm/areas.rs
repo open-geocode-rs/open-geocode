@@ -463,7 +463,7 @@ impl Continuity {
         }
         for (id, expected) in &self.require {
             let actual = current.get(id).map(|candidate| candidate.layer().as_str());
-            if !actual.is_some_and(|tier| expected.as_ref().is_none_or(|value| tier == value)) {
+            if actual.is_none_or(|tier| expected.as_ref().is_some_and(|value| tier != value)) {
                 delta.missing_major.insert(
                     id.clone(),
                     format!("required area tier {expected:?}, found {actual:?}"),
