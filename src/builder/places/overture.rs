@@ -5,7 +5,7 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
         Arc, LazyLock,
         mpsc::{self, RecvTimeoutError},
@@ -42,6 +42,7 @@ const SHARED_PIN_MIN_ROWS: u32 = 25;
 const DUCKDB_MIB_PER_WORKER: usize = 64;
 const DUCKDB_MIN_MIB: usize = 256;
 const DUCKDB_MAX_MIB: usize = 2_048;
+const DUCKDB_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const VERIFIED_PIN_TOLERANCE_M: f64 = 15.0;
 
 #[derive(Debug, Clone, Default, serde::Serialize, Deserialize, PartialEq, Eq)]
@@ -344,7 +345,7 @@ fn read_places(
         let result: Result<()> = (|| {
             loop {
                 check()?;
-                match received.recv_timeout(Duration::from_millis(200)) {
+                match received.recv_timeout(DUCKDB_POLL_INTERVAL) {
                     Ok(line) => row(&line?)?,
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -353,12 +354,7 @@ fn read_places(
             Ok(())
         })();
         drop(received);
-        if result.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait();
-        result?;
-        let status = status?;
+        let status = wait_for_duckdb(&mut child, result, check)?;
         if !status.success() {
             return Err(Error::BadInput(format!(
                 "DuckDB failed reading Overture Places ({status})"
@@ -366,6 +362,27 @@ fn read_places(
         }
         Ok(())
     })
+}
+
+fn wait_for_duckdb(
+    child: &mut Child,
+    reading: Result<()>,
+    check: &impl Fn() -> Result<()>,
+) -> Result<ExitStatus> {
+    let outcome = reading.and_then(|()| {
+        loop {
+            check()?;
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(DUCKDB_POLL_INTERVAL);
+        }
+    });
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    outcome
 }
 
 fn cutline_polygons(json: &Value) -> Option<Vec<&Value>> {
@@ -1159,6 +1176,44 @@ mod tests {
 
     const BOUNDS: [[f64; 4]; 1] = [[-123.0, 47.0, -122.0, 48.0]];
     const GERS: &str = "99003ee6-e75b-4dd6-8a8a-53a5a716c50d";
+
+    #[cfg(unix)]
+    #[test]
+    fn duckdb_is_reaped_when_cancelled_after_stdout_closes() {
+        use std::{cell::Cell, io::Read};
+
+        struct DirectChild(Child);
+
+        impl Drop for DirectChild {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut child = DirectChild(
+            Command::new("sh")
+                .args(["-c", "exec 1>&-; exec sleep 10"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("direct child"),
+        );
+        let stdout = child.0.stdout.as_mut().expect("child stdout");
+        assert_eq!(stdout.read(&mut [0]).expect("read until EOF"), 0);
+        assert!(child.0.try_wait().expect("poll child").is_none());
+
+        let waited = Cell::new(false);
+        let result = wait_for_duckdb(&mut child.0, Ok(()), &|| {
+            if waited.replace(true) {
+                Err(Error::Cancelled)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(result, Err(Error::Cancelled)));
+        let status = child.0.try_wait().expect("wait status").expect("reaped");
+        assert!(!status.success());
+    }
 
     fn feature() -> Value {
         json!({
