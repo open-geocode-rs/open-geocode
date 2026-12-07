@@ -103,6 +103,7 @@ pub struct ExternalSorter<T> {
     budget: Arc<Budget>,
     owner: Arc<Owner>,
     share_bytes: usize,
+    merge_bytes: usize,
     reservation: Spillable,
     buffer: Vec<T>,
     runs: Vec<Run>,
@@ -127,11 +128,13 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         budget: &Arc<Budget>,
         share_bytes: usize,
     ) -> Self {
+        let share_bytes = share_bytes.max(1);
         Self {
             scratch: Arc::clone(scratch),
             budget: Arc::clone(budget),
             owner,
-            share_bytes: share_bytes.max(1),
+            share_bytes,
+            merge_bytes: share_bytes,
             reservation: Spillable::new(budget),
             buffer: Vec::new(),
             runs: Vec::new(),
@@ -139,6 +142,12 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
             items: 0,
             runs_written: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    #[must_use]
+    pub fn merge_within(mut self, bytes: usize) -> Self {
+        self.merge_bytes = bytes.max(1);
+        self
     }
 
     pub fn push(&mut self, item: T) -> Result<()> {
@@ -246,7 +255,7 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         if let Some(spiller) = self.spiller.take() {
             runs.extend(spiller.join()?);
         }
-        let share = self.reservation.share(self.share_bytes);
+        let share = self.reservation.share(self.merge_bytes);
         let fan_in = merge::fan_in(&runs, share);
         let runs = merge::premerge::<T>(&self.scratch, &self.owner, &self.budget, runs, fan_in)?;
         let passes = runs.iter().map(|run| run.depth).max().unwrap_or(0) + 1;
