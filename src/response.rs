@@ -1377,12 +1377,9 @@ fn atom_context(
 pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<ReverseCollection> {
     let mut contexts = Contexts::new(pack);
     let mut features = Vec::new();
-    let mut point_context = Context::default();
-    let mut primary_record_id = None;
     if let Some(result) = &response.result
         && let Some(record_id) = result.primary_record_id
     {
-        primary_record_id = Some(record_id);
         let mut summary = pack.record_summary(record_id)?;
         let own_point = summary
             .point
@@ -1439,8 +1436,16 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             summary.layer.clone_from(layer);
         }
         summary.label.clone_from(&result.label);
-        let (context, area_evidence) = atom_context(&mut contexts, &result.evidence.atom_areas)?;
-        point_context = context.clone();
+        let (mut context, area_evidence) =
+            atom_context(&mut contexts, &result.evidence.atom_areas)?;
+        features.reserve(result.evidence.context_record_ids.len() + 1);
+        append_reverse_areas(
+            &mut contexts,
+            &mut features,
+            result,
+            &mut context,
+            record_id,
+        )?;
         let mut common = common(&mut contexts, record_id, summary, accuracy, Some(context))?;
         name_stated_parts(&mut contexts, &mut common)?;
         let properties = ReverseProperties {
@@ -1448,17 +1453,7 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             distance_m: result.distance_m,
             area_evidence,
         };
-        features.push(ReverseFeature::new(lon, lat, properties));
-    }
-
-    if let Some(result) = &response.result {
-        append_reverse_areas(
-            &mut contexts,
-            &mut features,
-            result,
-            point_context,
-            primary_record_id,
-        )?;
+        features.insert(0, ReverseFeature::new(lon, lat, properties));
     }
 
     let attribution = attribution(
@@ -1483,13 +1478,13 @@ fn append_reverse_areas(
     contexts: &mut Contexts<'_>,
     features: &mut Vec<ReverseFeature>,
     result: &reverse::GeocodeResult,
-    mut point_context: Context,
-    primary_record_id: Option<RowIndex>,
+    point_context: &mut Context,
+    primary_record_id: RowIndex,
 ) -> Result<()> {
     let tiers = PlaceLayer::ALL.into_iter().zip(&result.evidence.atom_areas);
     let mut areas = Vec::new();
     for &record_id in &result.evidence.context_record_ids {
-        if Some(record_id) == primary_record_id || areas.iter().any(|(id, _, _)| *id == record_id) {
+        if record_id == primary_record_id || areas.iter().any(|(id, _, _)| *id == record_id) {
             continue;
         }
         let tier = tiers.clone().rev().find_map(|(layer, hit)| {

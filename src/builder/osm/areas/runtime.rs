@@ -543,20 +543,28 @@ impl Reader {
             }
         }
         let nearby = ring(center);
-        let mut cells = nearby.clone();
-        if let Some(radius) = accuracy {
-            cells.extend(accuracy_cells(lon, lat, radius));
+        let widened = accuracy.map(|radius| {
+            let mut cells = accuracy_cells(lon, lat, radius);
+            cells.extend_from_slice(&nearby);
             cells.sort_unstable();
             cells.dedup();
-        }
-        let mut frames = BTreeMap::from([(center_key, block)]);
-        for cell in cells {
+            cells
+        });
+        let cells = widened.as_deref().map_or(nearby.as_slice(), |cells| cells);
+        let mut adjacent = BTreeMap::new();
+        for &cell in cells {
             crate::stop::check()?;
-            let in_ring = nearby.binary_search(&cell).is_ok();
+            let in_ring = accuracy.is_none() || nearby.binary_search(&cell).is_ok();
             let key = frame_key(cell);
-            let block = match frames.entry(key) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(self.block(key)?),
+            let block = if key == center_key {
+                &block
+            } else {
+                match adjacent.entry(key) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        entry.insert(self.block(key)?)
+                    }
+                }
             };
             let Some(block) = block else { continue };
             block.geometry.edges(cell, |edge, bounds, left, right| {
