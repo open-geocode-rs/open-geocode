@@ -1236,6 +1236,21 @@ Rejected.
 - **Join all ways of a name across the country.** One name is many streets across a country.
 - **Join only within a ward.** A street in a city's ward must be named by the city and join across the wards.
 
+### Prepare joined street geometry in the name groups
+
+Where. `join_streets` in `src/builder/osm.rs`.
+
+Each name group prepares the joined street records on workers, including the geometry round trip used for records that stay in memory.
+The build assigns sequence numbers and pushes records into the sorter in the original group order so ties keep their order.
+
+Evidence.
+
+The USA build at `84bc155d` used 28 workers and a derived memory budget of 29,960 MiB.
+The main thread had 394 samples in geometry encoding in the first 50 seconds of `join streets`.
+Street containment and joining already ran across workers, as did zstd compression.
+The named-record encoder first appeared at 49.7 seconds near the end of street work, and the POI resolver appeared at 53.0 seconds.
+The captured street work called for moving geometry preparation into the existing groups.
+
 ### Judge an import source by its first rows, not by open rings
 
 Where. `import_addresses` in `src/builder/osm.rs`; `SAMPLE_ROWS` and `first_points` in `src/builder/addresses/mod.rs`.

@@ -3525,6 +3525,11 @@ fn join_streets(
         area: Option<RowIndex>,
     }
 
+    struct JoinedStreet {
+        representative_point: [f64; 2],
+        body: Body,
+    }
+
     let mut count = 0;
     let mut flush = |runs: &mut Vec<Vec<StreetWay>>| -> Result<()> {
         let mut queries = runs.iter_mut().flatten().collect::<Vec<_>>();
@@ -3564,14 +3569,17 @@ fn join_streets(
                         })
                 })
             })
+            .map(|street| JoinedStreet {
+                representative_point: street.representative_point,
+                body: Record::Street(street).into(),
+            })
             .collect::<Vec<_>>();
-        for street in joined {
-            records.push(PendingRecord::next(
-                street.representative_point,
-                seq,
-                None,
-                Record::Street(street).into(),
-            )?)?;
+        for JoinedStreet {
+            representative_point,
+            body,
+        } in joined
+        {
+            records.push(PendingRecord::next(representative_point, seq, None, body)?)?;
             count += 1;
         }
         Ok(())
@@ -7108,6 +7116,43 @@ mod tests {
         assert_eq!(found(6703), ["osm:way:6703"], "the far road stays its own");
         assert_eq!(found(6711), ["osm:way:6710"]);
         assert!(found(6720).is_empty(), "a platform is no street");
+    }
+
+    #[test]
+    fn the_pack_keeps_joined_street_coordinates_in_record_order() {
+        let reader = Reader::open(MERGED_PLACES.pack()).expect("reader");
+        let geometry = |id: &str, coordinates| (id.to_string(), coordinates);
+        let expected = [
+            geometry(
+                "osm:way:6710",
+                serde_json::json!([[[60.7, 0.7], [60.701, 0.7]], [[60.701, 0.7], [60.702, 0.7]],]),
+            ),
+            geometry(
+                "osm:way:6703",
+                serde_json::json!([[60.3, 0.3], [60.301, 0.3]]),
+            ),
+            geometry(
+                "osm:way:6700",
+                serde_json::json!([
+                    [[60.2, 0.2], [60.201, 0.2]],
+                    [[60.201, 0.2], [60.202, 0.2]],
+                    [[60.202, 0.2], [60.203, 0.2005]],
+                ]),
+            ),
+        ];
+        let streets = reader
+            .records_json_by_layer("street", 0)
+            .expect("streets")
+            .into_iter()
+            .filter_map(|street| {
+                let id = street["id"].as_str().expect("id");
+                expected
+                    .iter()
+                    .any(|(expected, _)| expected == id)
+                    .then(|| geometry(id, street["geometry"]["coordinates"].clone()))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(streets, expected);
     }
 
     fn communes() -> Vec<Vec<TestElement>> {
