@@ -1217,11 +1217,21 @@ impl<'a> Run<'a> {
                 self.import_overture(&mut with.bounded.sorters.places)?;
                 Stage::WithOverture(with)
             }
-            Stage::WithOverture(with) => Stage::Placed(self.order_contexts(with)?),
-            Stage::Placed(unjoined) => Stage::Streets(self.join_streets(unjoined)?),
-            Stage::Streets(joined) => Stage::Book(self.write_address_book(joined)?),
-            Stage::Book(booked) => Stage::Houses(self.find_repeated_houses(booked)?),
-            Stage::Houses(judged) => Stage::Addresses(self.place_addresses(judged)?),
+            Stage::WithOverture(with) => {
+                Stage::Placed(self.measure_step(Step::Contexts, |run| run.order_contexts(with))?)
+            }
+            Stage::Placed(unjoined) => {
+                Stage::Streets(self.measure_step(Step::Streets, |run| run.join_streets(unjoined))?)
+            }
+            Stage::Streets(joined) => Stage::Book(
+                self.measure_step(Step::AddressBook, |run| run.write_address_book(joined))?,
+            ),
+            Stage::Book(booked) => Stage::Houses(
+                self.measure_step(Step::Houses, |run| run.find_repeated_houses(booked))?,
+            ),
+            Stage::Houses(judged) => Stage::Addresses(
+                self.measure_step(Step::Addresses, |run| run.place_addresses(judged))?,
+            ),
             Stage::Addresses(addressed) => {
                 Stage::Sealing(Box::new(self.write_records(addressed, generation)?))
             }
@@ -1232,6 +1242,18 @@ impl<'a> Run<'a> {
             Stage::Sealing(indexing) => Stage::Sealed(Box::new(self.seal(*indexing)?)),
             Stage::Sealed(finished) => Stage::Sealed(finished),
         })
+    }
+
+    fn measure_step<T>(
+        &mut self,
+        step: Step,
+        build: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let stage = step.stage();
+        self.progress.start(stage, None)?;
+        let output = build(self)?;
+        self.progress.finish(stage);
+        Ok(output)
     }
 
     fn scan(&mut self, mut gathered: Gathered, index: usize) -> Result<MarkedInput> {
@@ -2136,6 +2158,8 @@ impl<'a> Run<'a> {
             region_groups,
             ..
         } = contexts;
+        self.progress
+            .start(BuildStage::ContextRecords, Some(ordered.len()))?;
         let mut writer = Writer::create_in(
             generation,
             Arc::clone(&self.scratch),
@@ -2164,7 +2188,6 @@ impl<'a> Run<'a> {
         writer.set_extents(extents);
         writer.set_region_groups(region_groups);
         let mut sample = Sampler::default();
-        let context_count = ordered.len();
         let qrank = match &self.options.qrank {
             Some(path) => Some(QRank::load(path, &self.memory)?),
             None => None,
@@ -2189,32 +2212,30 @@ impl<'a> Run<'a> {
             writer,
             &mut sample,
             ordered.into_reader(),
-            context_count,
             &index,
             None,
             qrank.as_ref(),
             zoning.as_ref(),
             &self.progress,
-            BuildStage::ContextRecords,
         )?;
+        self.progress.finish(BuildStage::ContextRecords);
+        self.progress
+            .start(BuildStage::Records, Some(records.stats().items))?;
         let points = postcodes
             .into_reader()
             .map(|point| point.map(|NamedPoint { name, point }| (name, point)))
             .collect::<Result<Vec<_>>>()?;
         writer.set_postcode_areas(PostcodeAreas::new(points));
         let records = sorted(&mut self.sorted, "records", records);
-        let items = records.stats().items;
         let (writer, ranked) = write_ordered(
             writer,
             &mut sample,
             records.finish()?,
-            items,
             &index,
             Some(&books),
             qrank.as_ref(),
             zoning.as_ref(),
             &self.progress,
-            BuildStage::Records,
         )?;
         if let (Some(path), Some(zoning)) = (&self.options.timezones, &zoning) {
             let metadata = fs::metadata(path)?;
@@ -2257,6 +2278,7 @@ impl<'a> Run<'a> {
             || self.progress.check(),
         )?;
         drop((index, books, files));
+        self.progress.finish(BuildStage::Records);
         self.build.report.phases.record_write_ms = phase.elapsed().as_millis();
         self.build.report.scratch.peak_tracked_bytes = self.memory.peak() as u64;
         self.progress.start(BuildStage::Indexes, None)?;
@@ -4053,17 +4075,14 @@ fn write_ordered(
     writer: Writer,
     sample: &mut Sampler,
     records: impl Iterator<Item = Result<PendingRecord>> + Send,
-    total: u64,
     index: &BoundaryIndex,
     book: Option<&AddressBook>,
     qrank: Option<&QRank>,
     zoning: Option<&Zoning>,
     progress: &Progress,
-    stage: BuildStage,
 ) -> Result<(Writer, u64)> {
     let ranked = AtomicU64::new(0);
     let ranked_ref = &ranked;
-    progress.start(stage, Some(total))?;
     let mut preparer = writer.preparer();
     let writer = std::thread::scope(|scope| -> Result<Writer> {
         let mut writer = writer;
@@ -4164,7 +4183,6 @@ fn write_ordered(
         }
         Ok(writer)
     })?;
-    progress.finish(stage);
     Ok((writer, ranked.into_inner()))
 }
 
@@ -7256,6 +7274,30 @@ mod tests {
                 .and_then(|(_, _, total)| *total),
             Some(fs::metadata(&TOWN.inputs[0]).expect("input").len()),
             "the scan is measured in bytes of the input"
+        );
+    }
+
+    #[test]
+    fn reports_each_step_from_importing_places_to_writing_records() {
+        let stages = &TOWN_IMPORTS.built.report.stages;
+        let measured = stages
+            .iter()
+            .skip_while(|stage| stage.stage != "import Overture Places")
+            .take_while(|stage| stage.stage != "finish Pack indexes")
+            .map(|stage| stage.stage.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            measured,
+            [
+                "import Overture Places",
+                "order context records",
+                "join streets",
+                "write the address book",
+                "find repeated houses",
+                "place addresses",
+                "write context records",
+                "write records",
+            ]
         );
     }
 

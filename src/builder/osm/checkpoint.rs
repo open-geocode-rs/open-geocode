@@ -85,9 +85,11 @@ impl Step {
             Self::Boundaries => BuildStage::Boundaries,
             Self::ImportAddresses => BuildStage::ImportAddresses,
             Self::ImportOverture => BuildStage::ImportOverture,
-            Self::Contexts | Self::Streets | Self::AddressBook | Self::Houses | Self::Addresses => {
-                BuildStage::ContextRecords
-            }
+            Self::Contexts => BuildStage::Contexts,
+            Self::Streets => BuildStage::Streets,
+            Self::AddressBook => BuildStage::AddressBook,
+            Self::Houses => BuildStage::Houses,
+            Self::Addresses => BuildStage::Addresses,
             Self::Records => BuildStage::Records,
             Self::Seal(_) | Self::Sealed => BuildStage::Indexes,
         }
@@ -100,11 +102,6 @@ impl Step {
                 self.stage().description(),
                 index + 1
             ),
-            Self::Contexts => "order context records".to_string(),
-            Self::Streets => "join streets".to_string(),
-            Self::AddressBook => "write the address book".to_string(),
-            Self::Houses => "find repeated houses".to_string(),
-            Self::Addresses => "place addresses".to_string(),
             Self::Records => "write records and in-memory Pack sections".to_string(),
             Self::Seal(part) => format!("copy part {part} of {SEALED_PARTS} into the Pack"),
             Self::Sealed => "seal the Pack".to_string(),
