@@ -153,6 +153,33 @@ jobs:
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Install pinned osmium for producer tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libboost-program-options-dev libbz2-dev libexpat1-dev liblz4-dev nlohmann-json3-dev zlib1g-dev
+          python3 scripts/install_test_osmium.py "$RUNNER_TEMP/osmium"
+
+      - name: Install pinned osmium for producer tests (macOS)
+        if: runner.os == 'macOS'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install boost nlohmann-json
+          python3 scripts/install_test_osmium.py "$RUNNER_TEMP/osmium" "-DCMAKE_PREFIX_PATH=$(brew --prefix)"
+
+      - name: Install pinned osmium for producer tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install boost-program-options:x64-windows bzip2:x64-windows expat:x64-windows lz4:x64-windows nlohmann-json:x64-windows zlib:x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/install_test_osmium.py "$env:RUNNER_TEMP/osmium" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_TARGET_TRIPLET=x64-windows"
+
       - name: Run tests
         # Concurrent Pack builds can exhaust the HTTP deadline on Windows debug runners.
         run: cargo test --all-features ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
