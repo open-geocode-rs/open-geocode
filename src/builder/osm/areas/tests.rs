@@ -24,6 +24,7 @@ const COUNTRY: &[(&str, &str)] = &[
 ];
 const WEST: &[(&str, &str)] = &[
     ("name", "West"),
+    ("type", "boundary"),
     ("boundary", "administrative"),
     ("admin_level", "4"),
 ];
@@ -34,6 +35,7 @@ const EAST: &[(&str, &str)] = &[
 ];
 const TOWN: &[(&str, &str)] = &[
     ("name", "Town"),
+    ("type", "boundary"),
     ("boundary", "administrative"),
     ("admin_level", "8"),
 ];
@@ -257,7 +259,7 @@ fn an_open_relation_is_omitted_even_when_it_has_a_closed_shell() {
     .expect("producer report");
     assert_eq!(
         report["omitted"]["relation:201"],
-        "boundary member ways do not form closed rings"
+        "osmium did not emit a polygon for this object"
     );
     assert_eq!(report["included_areas"], 0);
 }
@@ -375,7 +377,7 @@ fn named_linear_places_and_areas_without_geometry_ways_are_reported() {
         report["omitted"],
         serde_json::json!({
             "relation:201": "explicitly linear relation has no area",
-            "relation:202": "no direct way members with geometry roles",
+            "relation:202": "osmium requires direct member ways for a polygon relation",
         })
     );
     assert!(read_assets(&out).is_empty());
@@ -446,7 +448,7 @@ fn reports_nested_geometry_members_without_changing_direct_geometry() {
     );
     assert_eq!(
         report["omitted"],
-        serde_json::json!({"relation:202": "no direct way members with geometry roles"})
+        serde_json::json!({"relation:202": "osmium requires direct member ways for a polygon relation"})
     );
     for name in [format!("{STEM}.index"), super::part_name(STEM, 0)] {
         assert_eq!(

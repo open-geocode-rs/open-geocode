@@ -1,0 +1,496 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::{self, File},
+    io::{BufRead, BufReader, Write as _},
+    path::Path,
+    process::Command,
+    time::UNIX_EPOCH,
+};
+
+use osmpbf::RelMemberType;
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::value::RawValue;
+
+use crate::{
+    builder::progress::{BuildStage, Progress},
+    error::{Error, IoPathExt, Result},
+    extsort::Scratch,
+    record::{ObjectType, PlaceLayer},
+};
+
+use super::super::{
+    address::collect_clean_tags,
+    admin_levels::object_key,
+    boundary::{AssetIssues, AssetOutline, BoundaryBuilder, BoundaryCandidate, Vertex, area_layer},
+    containment::{Shapes, fixed},
+    locations::degrees,
+    pbf::for_each_block,
+};
+
+pub(super) const VERSION: &str = "1.19.0";
+pub(super) const LIB_VERSION: &str = "2.23.0";
+const FILTERED: &str = "candidate.osm.pbf";
+const OUTLINES: &str = "outlines.geojsonseq";
+const ERRORS: &str = "export.log";
+const CONFIG: &str = "export.json";
+const RECEIPT: &str = "source.json";
+const EXPORT_CONFIG: &str =
+    r#"{"attributes":{"type":"@type","id":"@id"},"linear_tags":false,"area_tags":true}"#;
+const BATCH_VERTICES: usize = 2 << 20;
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Source {
+    path: std::path::PathBuf,
+    bytes: u64,
+    modified_ns: String,
+    osmium: String,
+    libosmium: String,
+}
+
+fn source(input: &Path) -> Result<Source> {
+    let required = format!("install osmium {VERSION} with libosmium {LIB_VERSION}");
+    let version = Command::new("osmium")
+        .arg("--version")
+        .output()
+        .map_err(|error| Error::BadInput(format!("cannot run osmium. {required}. {error}")))?;
+    let reported = String::from_utf8_lossy(&version.stdout);
+    let mut lines = reported.lines();
+    if !version.status.success()
+        || lines.next() != Some(&format!("osmium version {VERSION}"))
+        || lines.next() != Some(&format!("libosmium version {LIB_VERSION}"))
+    {
+        return Err(Error::BadInput(format!(
+            "unsupported osmium. {required}. Found {}",
+            reported.lines().take(2).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    let metadata = fs::metadata(input).at("failed to inspect", input)?;
+    let modified_ns = metadata
+        .modified()
+        .at("failed to inspect", input)?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::BadInput("the PBF modification date predates 1970".into()))?
+        .as_nanos()
+        .to_string();
+    Ok(Source {
+        path: input.canonicalize().at("failed to resolve", input)?,
+        bytes: metadata.len(),
+        modified_ns,
+        osmium: VERSION.into(),
+        libosmium: LIB_VERSION.into(),
+    })
+}
+
+pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
+    let input = source(input)?;
+    fs::create_dir_all(directory).at("failed to create", directory)?;
+    let receipt = directory.join(RECEIPT);
+    if receipt.try_exists().at("failed to check", &receipt)? {
+        let old: Source = serde_json::from_reader(BufReader::new(
+            File::open(&receipt).at("failed to open", &receipt)?,
+        ))?;
+        if input != old {
+            return Err(Error::BadInput(format!(
+                "osmium work directory {} belongs to another PBF or osmium version",
+                directory.display()
+            )));
+        }
+        for name in [FILTERED, OUTLINES, ERRORS] {
+            let path = directory.join(name);
+            File::open(&path).at("failed to open", &path)?;
+        }
+        return Ok(());
+    }
+    let config = directory.join(CONFIG);
+    File::create_new(&config)
+        .at("failed to create", &config)?
+        .write_all(EXPORT_CONFIG.as_bytes())
+        .at("failed to write", &config)?;
+    let filtered = directory.join(FILTERED);
+    let outlines = directory.join(OUTLINES);
+    let errors = directory.join(ERRORS);
+    run(Command::new("osmium")
+        .args(["tags-filter", "--no-progress", "--remove-tags"])
+        .arg(&input.path)
+        .args(["ar/boundary", "ar/place", "-o"])
+        .arg(&filtered))?;
+    let diagnostics = File::create_new(&errors).at("failed to create", &errors)?;
+    run(Command::new("osmium")
+        .args([
+            "export",
+            "--no-progress",
+            "--show-errors",
+            "--geometry-types=polygon",
+            "--config",
+        ])
+        .arg(&config)
+        .args(["-f", "geojsonseq", "-o"])
+        .arg(&outlines)
+        .arg(&filtered)
+        .stdout(diagnostics.try_clone().at("failed to duplicate", &errors)?)
+        .stderr(diagnostics))?;
+    let mut pending =
+        tempfile::NamedTempFile::new_in(directory).at("failed to create receipt in", directory)?;
+    serde_json::to_writer(&mut pending, &input)?;
+    pending
+        .persist_noclobber(&receipt)
+        .map_err(|error| Error::io_path("failed to save", &receipt, error.error))?;
+    Ok(())
+}
+
+fn run(command: &mut Command) -> Result<()> {
+    let status = command
+        .status()
+        .map_err(|error| Error::BadInput(format!("could not start osmium {VERSION}. {error}")))?;
+    if !status.success() {
+        return Err(Error::BadGeometry(format!("osmium exited with {status}")));
+    }
+    Ok(())
+}
+
+type Key = (ObjectType, i64);
+
+struct Expected {
+    key: Key,
+    tier: PlaceLayer,
+    label: Option<i64>,
+    members: Vec<i64>,
+    nested: Vec<i64>,
+    unsupported_type: Option<String>,
+}
+
+fn census(input: &Path, progress: &Progress) -> Result<(BTreeMap<Key, Expected>, HashSet<i64>)> {
+    let mut candidates = BTreeMap::new();
+    let mut way_ids = HashSet::new();
+    for_each_block(
+        input,
+        progress,
+        BuildStage::Scan,
+        None,
+        |_, block| {
+            let mut areas = Vec::new();
+            let mut ways = Vec::new();
+            for group in block.groups() {
+                for way in group.ways() {
+                    ways.push(way.id());
+                    let mut refs = way.refs();
+                    let first = refs.next();
+                    if refs.len() < 3
+                        || refs.last() != first
+                        || !way
+                            .tags()
+                            .any(|(key, _)| matches!(key, "boundary" | "place"))
+                    {
+                        continue;
+                    }
+                    let tags = collect_clean_tags(way.tags());
+                    if let Some(tier) = area_layer(&tags) {
+                        areas.push(Expected {
+                            key: (ObjectType::Way, way.id()),
+                            tier,
+                            label: None,
+                            members: Vec::new(),
+                            nested: Vec::new(),
+                            unsupported_type: None,
+                        });
+                    }
+                }
+                for relation in group.relations() {
+                    if !relation
+                        .tags()
+                        .any(|(key, _)| matches!(key, "boundary" | "place"))
+                    {
+                        continue;
+                    }
+                    let tags = collect_clean_tags(relation.tags());
+                    let Some(tier) = area_layer(&tags) else {
+                        continue;
+                    };
+                    let unsupported_type = match tags.get("type").map(String::as_str) {
+                        Some("multipolygon" | "boundary") => None,
+                        Some("linestring" | "multilinestring") => {
+                            Some("explicitly linear relation has no area".into())
+                        }
+                        Some(kind) => {
+                            Some(format!("osmium does not assemble type={kind} relations"))
+                        }
+                        None => Some(
+                            "osmium requires a relation type of multipolygon or boundary".into(),
+                        ),
+                    };
+                    let mut label = None;
+                    let mut members = Vec::new();
+                    let mut nested = Vec::new();
+                    for member in relation.members() {
+                        let role = member.role().unwrap_or_default();
+                        match member.member_type {
+                            RelMemberType::Way
+                                if super::super::boundary::relation_member_role(role).is_some() =>
+                            {
+                                members.push(member.member_id)
+                            }
+                            RelMemberType::Relation
+                                if super::super::boundary::relation_member_role(role).is_some() =>
+                            {
+                                nested.push(member.member_id)
+                            }
+                            RelMemberType::Node
+                                if label.is_none()
+                                    && member
+                                        .role()
+                                        .is_ok_and(super::super::boundary::is_label_role) =>
+                            {
+                                label = Some(member.member_id)
+                            }
+                            _ => {}
+                        }
+                    }
+                    nested.sort_unstable();
+                    nested.dedup();
+                    areas.push(Expected {
+                        key: (ObjectType::Relation, relation.id()),
+                        tier,
+                        label,
+                        members,
+                        nested,
+                        unsupported_type,
+                    });
+                }
+            }
+            Ok((areas, ways))
+        },
+        |(areas, ways)| {
+            way_ids.extend(ways);
+            for area in areas {
+                if candidates.insert(area.key, area).is_some() {
+                    return Err(Error::Decode("duplicate area in the filtered OSM snapshot"));
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok((candidates, way_ids))
+}
+
+#[derive(Deserialize)]
+struct Feature {
+    properties: Properties,
+    geometry: Geometry,
+}
+
+#[derive(Deserialize)]
+struct Properties {
+    #[serde(rename = "@type")]
+    kind: ObjectType,
+    #[serde(rename = "@id")]
+    id: i64,
+    #[serde(flatten)]
+    tags: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Geometry {
+    #[serde(rename = "type")]
+    kind: GeometryKind,
+    coordinates: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+enum GeometryKind {
+    Polygon,
+    MultiPolygon,
+}
+
+type Ring = Vec<[Grid; 2]>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Grid(i32);
+
+impl<'de> Deserialize<'de> for Grid {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> std::result::Result<Self, D::Error> {
+        let raw = <&RawValue>::deserialize(input)?;
+        let value = raw.get();
+        let (negative, digits) = value
+            .strip_prefix('-')
+            .map_or((false, value), |digits| (true, digits));
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        let error = || D::Error::custom("osmium coordinate is outside the exact E7 grid");
+        let fraction_digits = u32::try_from(fraction.len()).map_err(|_| error())?;
+        if fraction_digits > 7 || !fraction.bytes().all(|digit| digit.is_ascii_digit()) {
+            return Err(error());
+        }
+        let whole = whole.parse::<i32>().map_err(|_| error())?;
+        let fraction = if fraction.is_empty() {
+            0
+        } else {
+            fraction.parse::<i32>().map_err(|_| error())? * 10_i32.pow(7 - fraction_digits)
+        };
+        let grid = whole
+            .checked_mul(10_000_000)
+            .and_then(|base| base.checked_add(fraction))
+            .ok_or_else(error)?;
+        let grid = if negative { -grid } else { grid };
+        if fixed(degrees(grid)) != grid {
+            return Err(error());
+        }
+        Ok(Self(grid))
+    }
+}
+
+fn vertices(ring: Ring) -> Result<Vec<Vertex>> {
+    if ring.len() < 4 || ring.first() != ring.last() {
+        return Err(Error::Decode("osmium exported an unclosed polygon ring"));
+    }
+    ring.into_iter()
+        .map(|[Grid(lon), Grid(lat)]| {
+            if !(-1_800_000_000..=1_800_000_000).contains(&lon)
+                || !(-900_000_000..=900_000_000).contains(&lat)
+            {
+                return Err(Error::Decode("osmium exported a coordinate outside WGS84"));
+            }
+            Ok(Vertex {
+                node_id: 0,
+                lon: degrees(lon),
+                lat: degrees(lat),
+            })
+        })
+        .collect()
+}
+
+pub(super) struct Gathered {
+    pub(super) candidates: Vec<BoundaryCandidate>,
+    pub(super) shapes: Shapes,
+    pub(super) issues: AssetIssues,
+    pub(super) counts: BTreeMap<&'static str, usize>,
+    pub(super) diagnostics: Vec<String>,
+    pub(super) missing_major: BTreeMap<String, String>,
+}
+
+pub(super) fn gather(
+    input: &Path,
+    work: &Path,
+    scratch: &std::sync::Arc<Scratch>,
+    progress: &Progress,
+) -> Result<Gathered> {
+    prepare(input, work)?;
+    let (mut expected, way_ids) = census(&work.join(FILTERED), progress)?;
+    let mut counts = BTreeMap::new();
+    for row in expected.values() {
+        *counts.entry(row.tier.as_str()).or_default() += 1;
+    }
+    let path = work.join(OUTLINES);
+    let mut reader = BufReader::new(File::open(&path).at("failed to open", &path)?);
+    progress.start(BuildStage::Boundaries, None)?;
+    let mut builder = BoundaryBuilder::new(scratch)?;
+    let mut issues = AssetIssues::default();
+    for row in expected.values().filter(|row| !row.nested.is_empty()) {
+        issues.repairs.insert(
+            object_key(row.key),
+            row.nested
+                .iter()
+                .map(|id| format!("ignored nested geometry member relation:{id}"))
+                .collect(),
+        );
+    }
+    let mut line = Vec::new();
+    let mut batch = Vec::new();
+    let mut vertex_count = 0;
+    while reader
+        .read_until(b'\n', &mut line)
+        .at("failed to read", &path)?
+        > 0
+    {
+        let record = line.strip_prefix(&[0x1e]).unwrap_or(&line);
+        if record.iter().all(u8::is_ascii_whitespace) {
+            line.clear();
+            continue;
+        }
+        let feature: Feature = serde_json::from_slice(record)?;
+        line.clear();
+        let key = (feature.properties.kind, feature.properties.id);
+        let Some(expected_area) = expected.remove(&key) else {
+            continue;
+        };
+        let coords = feature.geometry.coordinates.get();
+        let polygons = match feature.geometry.kind {
+            GeometryKind::Polygon => vec![serde_json::from_str::<Vec<Ring>>(coords)?],
+            GeometryKind::MultiPolygon => serde_json::from_str(coords)?,
+        };
+        let (mut outer, mut inner) = (Vec::new(), Vec::new());
+        for polygon in polygons {
+            let mut rings = polygon.into_iter();
+            let Some(shell) = rings.next() else {
+                return Err(Error::Decode("osmium exported a polygon without a shell"));
+            };
+            vertex_count += shell.len();
+            outer.push(vertices(shell)?);
+            for hole in rings {
+                vertex_count += hole.len();
+                inner.push(vertices(hole)?);
+            }
+        }
+        let tags = collect_clean_tags(
+            feature
+                .properties
+                .tags
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+        );
+        batch.push(AssetOutline {
+            kind: key.0,
+            id: key.1,
+            label: expected_area.label,
+            tags,
+            outer,
+            inner,
+        });
+        if vertex_count >= BATCH_VERTICES {
+            builder.add_asset_outlines(std::mem::take(&mut batch), &mut issues)?;
+            vertex_count = 0;
+        }
+    }
+    builder.add_asset_outlines(batch, &mut issues)?;
+    // Pinned osmium emits geometry errors without object IDs. Keep the original diagnostics.
+    let errors = work.join(ERRORS);
+    let mut diagnostics = std::collections::BTreeSet::new();
+    for line in BufReader::new(File::open(&errors).at("failed to open", &errors)?).lines() {
+        let line = line.at("failed to read", &errors)?;
+        if line.starts_with("Geometry error:") {
+            diagnostics.insert(line);
+        }
+    }
+    let mut missing_major = BTreeMap::new();
+    for (key, row) in expected {
+        let eligible = row.unsupported_type.is_none();
+        let cause = if let Some(reason) = row.unsupported_type {
+            reason
+        } else if let Some(&way) = row.members.iter().find(|way| !way_ids.contains(way)) {
+            format!("missing planet member way:{way}")
+        } else if key.0 == ObjectType::Relation && row.members.is_empty() {
+            "osmium requires direct member ways for a polygon relation".to_owned()
+        } else {
+            "osmium did not emit a polygon for this object".to_owned()
+        };
+        let id = object_key(key);
+        if eligible
+            && matches!(
+                row.tier,
+                PlaceLayer::Country | PlaceLayer::Region | PlaceLayer::SubRegion
+            )
+            && !cause.starts_with("missing planet member way:")
+        {
+            missing_major.insert(id.clone(), cause.clone());
+        }
+        issues.rejected.insert(id, cause);
+    }
+    progress.finish(BuildStage::Boundaries);
+    let (candidates, shapes) = builder.into_parts()?;
+    Ok(Gathered {
+        candidates,
+        shapes,
+        issues,
+        counts,
+        diagnostics: diagnostics.into_iter().collect(),
+        missing_major,
+    })
+}
