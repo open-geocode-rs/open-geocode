@@ -289,7 +289,6 @@ struct Expected {
     official_outline: bool,
     has_subdivision_code: bool,
     collection_tags: Option<BTreeMap<String, String>>,
-    inferred_type: bool,
 }
 
 #[derive(Default)]
@@ -297,6 +296,7 @@ struct Census {
     candidates: BTreeMap<Key, Expected>,
     way_ids: HashSet<i64>,
     children: BTreeMap<i64, Vec<i64>>,
+    inferred_types: HashSet<i64>,
 }
 
 fn census(input: &Path, progress: &Progress) -> Result<Census> {
@@ -310,6 +310,7 @@ fn census(input: &Path, progress: &Progress) -> Result<Census> {
             let mut areas = Vec::new();
             let mut ways = Vec::new();
             let mut children = Vec::new();
+            let mut inferred_types = Vec::new();
             for group in block.groups() {
                 for way in group.ways() {
                     ways.push(way.id());
@@ -336,7 +337,6 @@ fn census(input: &Path, progress: &Progress) -> Result<Census> {
                             official_outline: administrative,
                             has_subdivision_code: tags.contains_key("ISO3166-2"),
                             collection_tags: None,
-                            inferred_type: false,
                         });
                     }
                 }
@@ -361,12 +361,26 @@ fn census(input: &Path, progress: &Progress) -> Result<Census> {
                     {
                         continue;
                     }
+                    let mut relation_type = None;
+                    let mut administrative_tag = false;
+                    for (key, value) in relation.tags() {
+                        match key {
+                            "boundary" => administrative_tag = value == "administrative",
+                            "type" => relation_type = Some(value),
+                            _ => {}
+                        }
+                    }
+                    let inferred_type = administrative_tag
+                        && !matches!(relation_type, Some("multipolygon" | "boundary"));
+                    if inferred_type {
+                        inferred_types.push(relation.id());
+                    }
                     let tags = collect_clean_tags(relation.tags());
                     let Some((tier, administrative)) = area_census(&tags) else {
                         continue;
                     };
-                    let relation_type = tags.get("type").map(String::as_str);
                     let unavailable = match relation_type {
+                        _ if inferred_type => None,
                         Some("multipolygon" | "boundary") => None,
                         Some("linestring" | "multilinestring") => {
                             Some("explicitly linear relation has no area".into())
@@ -403,10 +417,10 @@ fn census(input: &Path, progress: &Progress) -> Result<Census> {
                     }
                     nested.sort_unstable();
                     nested.dedup();
-                    let official_outline = administrative && !members.is_empty();
+                    let official_outline = administrative
+                        && !members.is_empty()
+                        && matches!(relation_type, None | Some("multipolygon" | "boundary"));
                     let collection = administrative && members.is_empty() && has_children;
-                    let inferred_type = administrative
-                        && !matches!(relation_type, Some("multipolygon" | "boundary"));
                     areas.push(Expected {
                         key: (ObjectType::Relation, relation.id()),
                         tier,
@@ -417,15 +431,15 @@ fn census(input: &Path, progress: &Progress) -> Result<Census> {
                         official_outline,
                         has_subdivision_code: tags.contains_key("ISO3166-2"),
                         collection_tags: collection.then_some(tags),
-                        inferred_type,
                     });
                 }
             }
-            Ok((areas, ways, children))
+            Ok((areas, ways, children, inferred_types))
         },
-        |(areas, ways, children)| {
+        |(areas, ways, children, inferred_types)| {
             census.way_ids.extend(ways);
             census.children.extend(children);
+            census.inferred_types.extend(inferred_types);
             for area in areas {
                 if census.candidates.insert(area.key, area).is_some() {
                     return Err(Error::Decode("duplicate area in the filtered OSM snapshot"));
@@ -692,6 +706,8 @@ pub(super) struct Gathered {
     pub(super) counts: BTreeMap<&'static str, usize>,
     pub(super) diagnostics: Vec<String>,
     pub(super) missing_major: BTreeMap<String, String>,
+    pub(super) normalized_relations: usize,
+    pub(super) normalized_outlines: usize,
     pub(super) official_outlines: BTreeSet<String>,
 }
 
@@ -707,6 +723,7 @@ pub(super) fn gather(
         candidates: mut expected,
         way_ids,
         children,
+        inferred_types,
     } = census(&input, progress)?;
     let roots = expected
         .values()
@@ -718,7 +735,7 @@ pub(super) fn gather(
         false
     });
     let mut member_outlines = BTreeMap::new();
-    let mut inferred_types = BTreeSet::new();
+    let mut normalized_outlines = BTreeSet::new();
     let mut counts = BTreeMap::new();
     let mut required = BTreeSet::new();
     let mut official_outlines = BTreeSet::new();
@@ -749,6 +766,10 @@ pub(super) fn gather(
     let mut vertex_count = 0;
     read_features(&path, |feature| {
         let key = (feature.properties.kind, feature.properties.id);
+        let normalized = key.0 == ObjectType::Relation && inferred_types.contains(&key.1);
+        if normalized {
+            normalized_outlines.insert(key.1);
+        }
         let expected_area = expected.remove(&key);
         let member = key.0 == ObjectType::Relation && members.contains(&key.1);
         if expected_area.is_none() && !member {
@@ -759,8 +780,7 @@ pub(super) fn gather(
             member_outlines.insert(key.1, polygons.clone());
         }
         if let Some(expected_area) = expected_area {
-            if expected_area.inferred_type {
-                inferred_types.insert(key.1);
+            if normalized {
                 issues
                     .repairs
                     .entry(object_key(key))
@@ -835,7 +855,7 @@ pub(super) fn gather(
         provenance.extend(
             leaves
                 .iter()
-                .filter(|leaf| inferred_types.contains(leaf))
+                .filter(|leaf| normalized_outlines.contains(leaf))
                 .map(|leaf| {
                     format!("osmium assembled relation:{leaf} with an inferred boundary type")
                 }),
@@ -912,6 +932,8 @@ pub(super) fn gather(
         counts,
         diagnostics: diagnostics.into_iter().collect(),
         missing_major,
+        normalized_relations: inferred_types.len(),
+        normalized_outlines: normalized_outlines.len(),
         official_outlines,
     })
 }
