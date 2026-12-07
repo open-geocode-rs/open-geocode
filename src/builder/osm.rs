@@ -2198,7 +2198,7 @@ impl<'a> Run<'a> {
                     imports,
                     records,
                 },
-            books,
+            mut books,
             postcodes,
         } = addressed;
         let Contexts {
@@ -2276,6 +2276,7 @@ impl<'a> Run<'a> {
             &self.progress,
         )?;
         self.progress.finish(BuildStage::ContextRecords);
+        let book_mappings = books.reserve_mappings(&self.memory);
         self.progress
             .start(BuildStage::Records, Some(records.stats().items))?;
         let points = postcodes
@@ -2326,6 +2327,7 @@ impl<'a> Run<'a> {
             });
         }
         drop(qrank);
+        drop((books, book_mappings));
         let atoms = index.write_reverse_atoms(
             &self.scratch,
             &self.memory,
@@ -2334,7 +2336,7 @@ impl<'a> Run<'a> {
             &self.options.pack.join(areas::CACHE),
             || self.progress.check(),
         )?;
-        drop((index, books, files));
+        drop((index, files));
         self.progress.finish(BuildStage::Records);
         self.build.report.phases.record_write_ms = phase.elapsed().as_millis();
         self.build.report.scratch.peak_tracked_bytes = self.memory.peak() as u64;
@@ -3501,6 +3503,22 @@ struct AddressBook {
 }
 
 impl AddressBook {
+    fn reserve_mappings(&mut self, budget: &Arc<Budget>) -> Reservation {
+        let mut memory = Reservation::empty(budget);
+        let room = (budget.limit() / 2).saturating_sub(budget.used());
+        let mapped = self
+            .addresses
+            .bytes()
+            .checked_add(self.lent.bytes())
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .is_some_and(|bytes| bytes <= room && memory.try_grow(bytes));
+        if !mapped {
+            self.addresses.use_positioned_reads(budget);
+            self.lent.use_positioned_reads(budget);
+        }
+        memory
+    }
+
     fn lookup(&self, batch: &[PendingRecord]) -> Result<BookLookup<'_>> {
         let mut addresses = Vec::new();
         let mut lending = Vec::new();

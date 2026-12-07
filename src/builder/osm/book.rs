@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 use crate::{
     error::{Error, Result},
     extsort::{IndexedSpool, IndexedSpoolFile, IndexedState, Scratch, Spill},
+    memory::Budget,
     util::codec::{get_u64, put_u64},
 };
 
@@ -115,6 +116,14 @@ pub(crate) struct BookFile<T> {
 }
 
 impl<T> BookFile<T> {
+    pub(crate) fn bytes(&self) -> u64 {
+        self.file.bytes()
+    }
+
+    pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<Budget>) {
+        self.file.use_positioned_reads(memory);
+    }
+
     pub(crate) fn state(&mut self, scratch: &Arc<Scratch>) -> Result<IndexedState> {
         self.file.state(scratch)
     }
@@ -127,15 +136,6 @@ impl<T> BookFile<T> {
         Ok(Self {
             file: IndexedSpoolFile::restore(scratch, state)?,
         })
-    }
-}
-
-impl<T: Entry> BookFile<T> {
-    fn chunk(&self, index: usize) -> Result<Vec<T>> {
-        if index >= self.file.len() {
-            return Err(Error::Decode("book position is past its end"));
-        }
-        Ok(self.file.get(index)?.0)
     }
 }
 
@@ -159,20 +159,24 @@ impl<T: Entry + Send + Sync> BookFile<T> {
         positions.dedup();
         let rows = positions
             .par_chunk_by(|left, right| chunk_of(*left) == chunk_of(*right))
-            .map(|requested| {
-                let index = chunk_of(requested[0]);
-                let items = self.chunk(
-                    usize::try_from(index)
-                        .map_err(|_| Error::Decode("book position is past its end"))?,
-                )?;
-                let start = index * CHUNK_ITEMS as u64;
-                let mut requested = requested.iter().copied().peekable();
-                Ok(items
-                    .into_iter()
-                    .zip(start..)
-                    .filter_map(|(item, at)| requested.next_if_eq(&at).map(|at| (at, item)))
-                    .collect::<Vec<_>>())
-            })
+            .map_init(
+                || self.file.reader(),
+                |reader, requested| {
+                    let index = chunk_of(requested[0]);
+                    let chunk = usize::try_from(index)
+                        .ok()
+                        .filter(|&chunk| chunk < self.file.len())
+                        .ok_or(Error::Decode("book position is past its end"))?;
+                    let items = reader.get(chunk)?.0;
+                    let start = index * CHUNK_ITEMS as u64;
+                    let mut requested = requested.iter().copied().peekable();
+                    Ok(items
+                        .into_iter()
+                        .zip(start..)
+                        .filter_map(|(item, at)| requested.next_if_eq(&at).map(|at| (at, item)))
+                        .collect::<Vec<_>>())
+                },
+            )
             .collect::<Result<Vec<_>>>()?;
         Ok(Lookup(rows.into_iter().flatten().collect()))
     }
@@ -188,7 +192,7 @@ impl<T: Entry + Send + Sync> BookFile<T> {
         for first in (0..chunks).step_by(batch) {
             let decoded = (first..first.saturating_add(batch).min(chunks))
                 .into_par_iter()
-                .map(|index| self.chunk(index))
+                .map(|index| self.file.get(index).map(|chunk| chunk.0))
                 .collect::<Vec<_>>();
             let positioned = decoded
                 .into_iter()
@@ -305,6 +309,28 @@ mod tests {
                 .map(|value| Number(value * 7))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn positioned_lookup_reads_the_requested_rows_across_chunks() {
+        let dir = TempDir::new("book-positioned");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
+        let mut book = Book::create(&scratch, "book").expect("book");
+        let boundary = CHUNK_ITEMS as u64;
+        let last = 2 * boundary + 2;
+        for at in 0..=last {
+            book.push(Number(at * 7)).expect("write book");
+        }
+        let mut book = book.finish().expect("finish");
+        book.use_positioned_reads(&Budget::unlimited());
+        let positions = [last, boundary, 0, boundary + 2, boundary];
+        let lookup = book.lookup(positions.to_vec()).expect("lookup");
+        let values = positions.map(|at| lookup.get(at).expect("requested row").0);
+        assert_eq!(values, positions.map(|at| at * 7));
+        assert!(matches!(
+            lookup.get(boundary + 1),
+            Err(Error::Decode("book position is past its chunk"))
+        ));
     }
 
     #[test]

@@ -4,7 +4,7 @@ mod scratch;
 
 use std::{
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     marker::PhantomData,
     sync::{
         Arc,
@@ -899,11 +899,17 @@ impl<T: Spill> IndexedSpool<T> {
 
 #[derive(Debug)]
 pub struct IndexedSpoolFile<T> {
-    map: Option<memmap2::Mmap>,
+    access: IndexedAccess,
     file: ScratchFile,
     offsets: Vec<u64>,
     saved: Option<ScratchFile>,
     _marker: PhantomData<T>,
+}
+
+#[derive(Debug)]
+enum IndexedAccess {
+    Mapped(memmap2::Mmap),
+    Positioned(Arc<Budget>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -921,7 +927,7 @@ impl<T> IndexedSpoolFile<T> {
         // again while mapped.
         let map = unsafe { memmap2::Mmap::map(&read) }.at("failed to map scratch file", &path)?;
         Ok(Self {
-            map: Some(map),
+            access: IndexedAccess::Mapped(map),
             file,
             offsets,
             saved,
@@ -967,6 +973,21 @@ impl<T> IndexedSpoolFile<T> {
             .collect();
         Self::map(file, offsets, Some(saved))
     }
+
+    pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<Budget>) {
+        self.access = IndexedAccess::Positioned(Arc::clone(memory));
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.file.bytes()
+    }
+
+    fn truncated(&self) -> Error {
+        Error::BadScratch {
+            path: self.file.path().to_path_buf(),
+            detail: "truncated",
+        }
+    }
 }
 
 impl<T: Spill> IndexedSpoolFile<T> {
@@ -978,23 +999,18 @@ impl<T: Spill> IndexedSpoolFile<T> {
         self.offsets.is_empty()
     }
 
-    pub fn bytes(&self) -> u64 {
-        self.map.as_ref().map_or(0, |map| map.len() as u64)
+    pub fn get(&self, index: usize) -> Result<T> {
+        self.reader().get(index)
     }
 
-    pub fn get(&self, index: usize) -> Result<T> {
-        let bytes = self.map.as_deref().unwrap_or_default();
-        let truncated = || Error::BadScratch {
-            path: self.file.path().to_path_buf(),
-            detail: "truncated",
-        };
-        let mut input = usize::try_from(self.offsets[index])
-            .ok()
-            .and_then(|offset| bytes.get(offset..))
-            .ok_or_else(truncated)?;
-        let len = usize::try_from(get_u64(&mut input)?)
-            .map_err(|_| Error::Decode("scratch item too large"))?;
-        let mut item = input.get(..len).ok_or_else(truncated)?;
+    pub(crate) fn reader(&self) -> IndexedSpoolReader<'_, T> {
+        IndexedSpoolReader {
+            spool: self,
+            positioned: None,
+        }
+    }
+
+    fn decode(&self, mut item: &[u8]) -> Result<T> {
         let value = T::decode(&mut item)?;
         if !item.is_empty() {
             return Err(Error::BadScratch {
@@ -1006,10 +1022,87 @@ impl<T: Spill> IndexedSpoolFile<T> {
     }
 }
 
-impl<T> Drop for IndexedSpoolFile<T> {
-    fn drop(&mut self) {
-        drop(self.map.take());
+pub(crate) struct IndexedSpoolReader<'a, T> {
+    spool: &'a IndexedSpoolFile<T>,
+    positioned: Option<PositionedSpoolReader>,
+}
+
+struct PositionedSpoolReader {
+    file: File,
+    bytes: Vec<u8>,
+    memory: Reservation,
+}
+
+impl<T: Spill> IndexedSpoolReader<'_, T> {
+    pub(crate) fn get(&mut self, index: usize) -> Result<T> {
+        let spool = self.spool;
+        let start = *spool.offsets.get(index).ok_or_else(|| spool.truncated())?;
+        let memory = match &spool.access {
+            IndexedAccess::Mapped(map) => {
+                let mut input = usize::try_from(start)
+                    .ok()
+                    .and_then(|offset| map.get(offset..))
+                    .ok_or_else(|| spool.truncated())?;
+                let len = indexed_item_len(&mut input)?;
+                return spool.decode(input.get(..len).ok_or_else(|| spool.truncated())?);
+            }
+            IndexedAccess::Positioned(memory) => memory,
+        };
+
+        let end = spool
+            .offsets
+            .get(index + 1)
+            .copied()
+            .unwrap_or_else(|| spool.bytes());
+        let span = end
+            .checked_sub(start)
+            .filter(|span| *span > 0 && end <= spool.bytes())
+            .ok_or_else(|| spool.truncated())?;
+        let path = spool.file.path();
+        if self.positioned.is_none() {
+            self.positioned = Some(PositionedSpoolReader {
+                file: File::open(path).at("failed to open scratch file", path)?,
+                bytes: Vec::new(),
+                memory: Reservation::empty(memory),
+            });
+        }
+        let PositionedSpoolReader {
+            file,
+            bytes,
+            memory,
+        } = self.positioned.as_mut().expect("positioned reader opened");
+        file.seek(SeekFrom::Start(start))
+            .at("failed to seek scratch file", path)?;
+        let mut prefix = [0; 10];
+        let prefix_bytes = usize::try_from(span.min(prefix.len() as u64))?;
+        file.read_exact(&mut prefix[..prefix_bytes])
+            .at("failed to read scratch item length", path)?;
+        let mut input = &prefix[..prefix_bytes];
+        let len = indexed_item_len(&mut input)?;
+        let used = u64::try_from(prefix_bytes - input.len())?;
+        if used.checked_add(u64::try_from(len)?) != Some(span) {
+            return Err(spool.truncated());
+        }
+        if len > bytes.capacity() {
+            let capacity = bytes.capacity();
+            bytes.try_reserve_exact(len - bytes.len()).map_err(|_| {
+                Error::OutOfResources(format!(
+                    "cannot allocate {len} bytes to read {}",
+                    path.display()
+                ))
+            })?;
+            memory.force_grow(bytes.capacity() - capacity);
+        }
+        bytes.resize(len, 0);
+        bytes[..input.len()].copy_from_slice(input);
+        file.read_exact(&mut bytes[input.len()..])
+            .at("failed to read scratch item", path)?;
+        spool.decode(bytes)
     }
+}
+
+fn indexed_item_len(input: &mut &[u8]) -> Result<usize> {
+    usize::try_from(get_u64(input)?).map_err(|_| Error::Decode("scratch item too large"))
 }
 
 macro_rules! spill_tuple_of_unsigned {
@@ -1459,6 +1552,24 @@ mod tests {
         drop(file);
         assert_eq!(scratch.live_bytes(), 0);
         assert_eq!(files(&scratch), 0);
+    }
+
+    #[test]
+    fn a_positioned_spool_read_rejects_an_item_past_its_extent() {
+        let (_dir, scratch) = scratch("indexed-extent");
+        let mut spool = IndexedSpool::create(&scratch, "indexed").expect("spool");
+        spool.write(&(15_u64, 4_u64)).expect("first item");
+        spool.write(&(10_u64, 3_u64)).expect("second item");
+        let mut file = spool.finish().expect("finish");
+        file.use_positioned_reads(&Budget::unlimited());
+        file.offsets[1] -= 1;
+        assert!(matches!(
+            file.get(0),
+            Err(Error::BadScratch {
+                detail: "truncated",
+                ..
+            })
+        ));
     }
 
     #[test]
