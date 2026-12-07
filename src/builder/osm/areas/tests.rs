@@ -291,32 +291,29 @@ fn an_open_relation_is_omitted_even_when_it_has_a_closed_shell() {
     let temp = TempDir::new("atom-open-ring");
     let input = temp.join("areas.osm.pbf");
     let output = temp.join("asset");
-    let mut nodes = vec![
-        node(1, 0.0, 0.0, &[]),
-        node(2, 0.0, 0.004, &[]),
-        node(3, 0.004, 0.004, &[]),
-        node(4, 0.004, 0.0, &[]),
-    ];
-    let closed = ring(
-        &mut nodes,
-        102,
-        &rectangle([0.005, 0.005, 0.009, 0.009])[..4],
-        &[],
-    );
-    let open = way(101, &[1, 2, 3, 4], &[]);
-    let with_area = |tags: &[(&'static str, &'static str)]| {
+    let write_relation = |path: &std::path::Path, tags: &[(&'static str, &'static str)]| {
+        let mut nodes = vec![
+            node(1, 0.0, 0.0, &[]),
+            node(2, 0.0, 0.004, &[]),
+            node(3, 0.004, 0.004, &[]),
+            node(4, 0.004, 0.0, &[]),
+        ];
+        let closed = ring(
+            &mut nodes,
+            102,
+            &rectangle([0.005, 0.005, 0.009, 0.009])[..4],
+            &[],
+        );
+        let open = way(101, &[1, 2, 3, 4], &[]);
         let area = relation(201, &[(101, "outer"), (102, "outer")], tags);
-        vec![open.clone(), closed.clone(), area]
+        write_pbf(path, &[nodes, vec![open, closed, area]]);
     };
-    write_pbf(
+    write_relation(
         &input,
         &[
-            nodes.clone(),
-            with_area(&[
-                ("name", "Informal region"),
-                ("place", "region"),
-                ("type", "boundary"),
-            ]),
+            ("name", "Informal region"),
+            ("place", "region"),
+            ("type", "boundary"),
         ],
     );
     build_verified(&input, &output, Some(DATE), 128).expect("produce an empty verified asset");
@@ -332,7 +329,7 @@ fn an_open_relation_is_omitted_even_when_it_has_a_closed_shell() {
     assert_eq!(report["missing_major"], serde_json::json!({}));
 
     let official = temp.join("official.osm.pbf");
-    write_pbf(&official, &[nodes, with_area(WEST)]);
+    write_relation(&official, WEST);
     let error = build(&official, &temp.join("official"), Some(DATE))
         .expect_err("an open official region fails the completeness gate");
     assert!(
