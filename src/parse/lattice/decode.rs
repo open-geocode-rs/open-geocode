@@ -73,11 +73,8 @@ impl Lattice {
         use std::mem::size_of;
         let tokens = &self.units.tokens;
         size_of::<Self>()
-            + tokens
-                .words
-                .iter()
-                .map(|word| size_of::<String>() + word.capacity())
-                .sum::<usize>()
+            + tokens.words.capacity() * size_of::<String>()
+            + tokens.words.iter().map(String::capacity).sum::<usize>()
             + tokens.breaks.capacity()
             + tokens.joiners.capacity() * size_of::<Option<char>>()
             + self.units.token_of.capacity() * size_of::<usize>()
@@ -97,6 +94,12 @@ impl Lattice {
                 .places
                 .iter()
                 .map(|place| place.2.capacity() * size_of::<u32>())
+                .sum::<usize>()
+            + self.corrections.capacity() * size_of::<(usize, usize, Label, String)>()
+            + self
+                .corrections
+                .iter()
+                .map(|(_, _, _, name)| name.capacity())
                 .sum::<usize>()
             + self.by_end.capacity() * size_of::<Vec<usize>>()
             + self

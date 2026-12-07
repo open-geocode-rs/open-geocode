@@ -24,6 +24,7 @@ use crate::parse::lattice::{
 use crate::util::random::SplitMix64;
 use crate::{
     address_template::{self, Piece},
+    builder::plan::BASE_UNTRACKED_BYTES,
     extsort::{ExternalSorter, IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
     memory::{Budget, Reservation, Spillable},
     pack::{Reader, RowIndex},
@@ -58,6 +59,8 @@ const OVERSAMPLE: f64 = 1.25;
 const SHUFFLE_WINDOW: usize = 1 << 16;
 const READ_AHEAD_BATCH: usize = 8;
 const LATTICE_BATCH: usize = 1 << 10;
+const LATTICE_HEADROOM_PERCENT: usize = 20;
+const MAX_LATTICE_HEADROOM_BYTES: u64 = 8 << 30;
 const EVALUATE_BATCH: usize = 1 << 12;
 
 const SHARES: [(Draw, f64); 11] = [
@@ -437,10 +440,23 @@ pub(crate) fn train_with(
     }
 
     let at = Instant::now();
+    let budget_above_reserve = memory
+        .limit()
+        .saturating_sub(usize::try_from(BASE_UNTRACKED_BYTES).unwrap_or(usize::MAX));
+    let headroom = (budget_above_reserve / 100 * LATTICE_HEADROOM_PERCENT)
+        .min(usize::try_from(MAX_LATTICE_HEADROOM_BYTES).unwrap_or(usize::MAX));
+    let lattice_limit = memory.limit() - headroom;
     let mut caches = parts
         .iter()
-        .map(|_| LatticeCache::new(scratch, memory))
-        .collect::<Vec<_>>();
+        .map(|part| {
+            Ok(LatticeCache::new(
+                scratch,
+                memory,
+                lattice_limit,
+                usize::try_from(part.len())?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
     for (part, cache) in parts.iter().zip(&mut caches) {
         let mut rows = part.reader()?;
         loop {
@@ -487,23 +503,7 @@ pub(crate) fn train_with(
     let results = caches
         .par_iter()
         .enumerate()
-        .map(|(shard, cache)| -> Result<_> {
-            let mut order = SplitMix64(SEED ^ shard as u64);
-            let mut model = Model::from_weights(Weights::zero());
-            let at = Instant::now();
-            for (seen, index) in shuffled_order(cache.len(), &mut order)
-                .into_iter()
-                .enumerate()
-            {
-                if seen % LATTICE_BATCH == 0 {
-                    scratch.check_cancelled()?;
-                }
-                cache.visit(index as usize, |row| {
-                    model.learn(&row.lattice, &row.gold, &row.free, row.country);
-                })?;
-            }
-            Ok((model.averaged(), at.elapsed().as_secs_f64()))
-        })
+        .map(|(shard, cache)| cache.learn(shard, scratch))
         .collect::<Result<Vec<_>>>()?;
     drop(caches);
     report.learn_seconds = results.iter().map(|(_, seconds)| seconds).sum::<f64>() / shards as f64;
@@ -590,13 +590,19 @@ impl Spill for Learned {
     }
 
     fn resident_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + self.gold.capacity() + self.lattice.resident_bytes()
+        std::mem::size_of::<Self>()
+            + self.gold.capacity() * std::mem::size_of::<Label>()
+            + self.free.capacity()
+            + self.lattice.resident_bytes()
             - std::mem::size_of::<TrainingLattice>()
     }
 }
 
-struct LatticeCache {
+struct LatticeCache<'a> {
     scratch: Arc<Scratch>,
+    budget: &'a Budget,
+    limit: usize,
+    row_count: usize,
     reservation: Spillable,
     rows: Vec<Learned>,
     file: Option<IndexedSpool<Learned>>,
@@ -607,11 +613,19 @@ enum Lattices {
     File(Box<IndexedSpoolFile<Learned>>),
 }
 
-impl LatticeCache {
-    fn new(scratch: &Arc<Scratch>, memory: &Arc<Budget>) -> Self {
+impl<'a> LatticeCache<'a> {
+    fn new(
+        scratch: &Arc<Scratch>,
+        budget: &'a Arc<Budget>,
+        limit: usize,
+        row_count: usize,
+    ) -> Self {
         Self {
             scratch: Arc::clone(scratch),
-            reservation: Spillable::new(memory),
+            budget,
+            limit,
+            row_count,
+            reservation: Spillable::new(budget),
             rows: Vec::new(),
             file: None,
         }
@@ -621,13 +635,29 @@ impl LatticeCache {
         if let Some(file) = &mut self.file {
             return file.write(&row);
         }
-        let bytes = row.resident_bytes();
-        let fits = self.reservation.bytes() + bytes <= self.reservation.share(usize::MAX)
-            && self.reservation.reservation().try_grow(bytes)
-            && self.rows.try_reserve(1).is_ok();
-        if fits {
-            self.rows.push(row);
-            return Ok(());
+        let slot_bytes = std::mem::size_of::<Learned>();
+        let slots = if self.rows.capacity() == 0 {
+            self.row_count
+        } else {
+            0
+        };
+        let needed =
+            (row.resident_bytes() - slot_bytes).saturating_add(slots.saturating_mul(slot_bytes));
+        let total_room = self.limit.saturating_sub(self.budget.used());
+        let shard_room = self
+            .reservation
+            .share(usize::MAX)
+            .saturating_sub(self.reservation.bytes());
+        let reservation = self.reservation.reservation();
+        if (slots != 0 || self.rows.len() < self.rows.capacity())
+            && needed <= total_room.min(shard_room)
+            && reservation.try_grow(needed)
+        {
+            if self.rows.try_reserve_exact(slots).is_ok() {
+                self.rows.push(row);
+                return Ok(());
+            }
+            reservation.shrink(needed);
         }
         let mut file = IndexedSpool::create(&self.scratch, "parse-lattices")?;
         for held in self.rows.drain(..) {
@@ -662,6 +692,24 @@ impl Lattices {
             Self::File(file) => visit(&file.get(index)?),
         }
         Ok(())
+    }
+
+    fn learn(&self, shard: usize, scratch: &Scratch) -> Result<(Weights, f64)> {
+        let mut order = SplitMix64(SEED ^ shard as u64);
+        let mut model = Model::from_weights(Weights::zero());
+        let at = Instant::now();
+        for (seen, index) in shuffled_order(self.len(), &mut order)
+            .into_iter()
+            .enumerate()
+        {
+            if seen % LATTICE_BATCH == 0 {
+                scratch.check_cancelled()?;
+            }
+            self.visit(index as usize, |row| {
+                model.learn(&row.lattice, &row.gold, &row.free, row.country);
+            })?;
+        }
+        Ok((model.averaged(), at.elapsed().as_secs_f64()))
     }
 }
 
@@ -2570,8 +2618,15 @@ mod tests {
         .collect::<Vec<_>>();
         let dir = TempDir::new("lattices");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        for (budget, in_memory) in [(Budget::unlimited(), true), (Budget::new(1), false)] {
-            let mut cache = LatticeCache::new(&scratch, &budget);
+        let mut resident_weights = None;
+        let first_row_and_slots =
+            rows[0].clone().resident_bytes() + (rows.len() - 1) * std::mem::size_of::<Learned>();
+        for (budget, limit, in_memory) in [
+            (Budget::unlimited(), usize::MAX, true),
+            (Budget::new(1), 1, false),
+            (Budget::unlimited(), first_row_and_slots, false),
+        ] {
+            let mut cache = LatticeCache::new(&scratch, &budget, limit, rows.len());
             for row in &rows {
                 cache.push(row.clone()).expect("push");
             }
@@ -2583,6 +2638,44 @@ mod tests {
                     .visit(index, |row| assert_eq!(row, &rows[index]))
                     .expect("visit");
             }
+            let (weights, _) = cache.learn(0, &scratch).expect("learn shard");
+            let bytes = weights.to_bytes();
+            if let Some(expected) = &resident_weights {
+                assert_eq!(&bytes, expected);
+            } else {
+                resident_weights = Some(bytes);
+            }
         }
+    }
+
+    #[test]
+    fn lattices_spill_later_shards_at_the_shared_training_ceiling() {
+        let dir = TempDir::new("lattice-ceiling");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
+        let tagger = LatticeTagger::new(Dictionaries::empty(), Weights::zero());
+        let tokens = Tokens::new("670 King Street");
+        let row = Learned {
+            gold: vec![Label::HouseNumber, Label::Street, Label::Street],
+            free: Vec::new(),
+            country: None,
+            lattice: TrainingLattice::for_training(&tagger, &tokens, &Suppression::default()),
+        };
+        let budget = Budget::unlimited();
+        let resident = row.clone();
+        let limit = resident.resident_bytes();
+        let mut first = LatticeCache::new(&scratch, &budget, limit, 1);
+        let mut later = LatticeCache::new(&scratch, &budget, limit, 1);
+        first.push(resident).expect("cache first shard");
+        later.push(row.clone()).expect("write second shard");
+        let first = first.finish().expect("first shard");
+        let later = later.finish().expect("second shard");
+        assert!(matches!(first, Lattices::Memory(..)));
+        assert!(matches!(later, Lattices::File(..)));
+        later
+            .visit(0, |found| assert_eq!(found, &row))
+            .expect("read the spill");
+        assert_eq!(budget.used(), limit);
+        drop(first);
+        assert_eq!(budget.used(), 0);
     }
 }

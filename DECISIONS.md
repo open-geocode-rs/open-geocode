@@ -217,6 +217,12 @@ Query phrases and house number markers are grouped by script once, keeping their
 Training runs four shards in parallel and averages their weights after the single epoch.
 More shards leave fewer rows for each model to learn from before averaging.
 The count is fixed instead of read from the core count so a build trains the same weights on every machine.
+A shared training ceiling leaves a fifth of the build budget above the fixed 512 MiB process reserve, capped at 8 GiB, outside resident lattice caches.
+Small builds already have the fixed reserve for untracked work, and Delaware at 256 MiB kept 238,866,253 lattice bytes resident without spilling.
+The caches reserve the known number of row slots for each shard and account for fuzzy corrections and free labels before admitting another row.
+A shard that crosses the ceiling goes to the existing indexed scratch file and replays the same shuffle.
+The historical planet training peak was 43,620 MiB RSS against 37,807 MiB tracked.
+At its 40,000 MiB budget the ceiling leaves about 7,898 MiB for that difference and transient work.
 A Pack that renders fewer than 1,000 rows skips training and parses with the built-in hand-set weights, because too few rows teach a model less than those weights already know.
 
 Rejected.
