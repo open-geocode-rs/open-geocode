@@ -988,7 +988,6 @@ impl<'a> Run<'a> {
         build: Build,
     ) -> Self {
         let budget = usize::try_from(plan.sorter_bytes).unwrap_or(usize::MAX);
-        scratch.cancel_on(Arc::clone(&options.cancel));
         scratch.set_cache_bytes(
             plan.resources
                 .available_memory_bytes
@@ -1046,6 +1045,8 @@ impl<'a> Run<'a> {
         let mut generation = Generation::create(&options.pack)?;
         let scratch = generation
             .create_scratch(options.scratch_dir.as_deref(), options.scratch_budget_bytes)?;
+        scratch.cancel_on(Arc::clone(&options.cancel));
+        scratch.choose_initial_level(input_bytes, rayon::current_num_threads())?;
         let pointer = generation.path().join(SCRATCH_POINTER_FILE);
         File::create(&pointer)
             .and_then(|mut file| {
@@ -1127,6 +1128,8 @@ impl<'a> Run<'a> {
         let scratch = Scratch::reopen(&found.scratch, &files, state.next_file)?;
         scratch.set_budget(options.scratch_budget_bytes);
         scratch.seed(&state.ledger);
+        scratch.cancel_on(Arc::clone(&options.cancel));
+        scratch.choose_initial_level(plan.input_bytes, rayon::current_num_threads())?;
         let mut generation = Generation::reopen(&options.pack, &found.generation);
         generation.attach(&scratch);
         let memory = budget_of(&plan);

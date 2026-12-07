@@ -1165,6 +1165,20 @@ Evidence.
 
 The 28-worker USA run spent 2m57.6s writing the address book with one saturated reader decoding rows and parsing fields.
 
+### Scratch compression starts from measured throughput
+
+Where. `Scratch::choose_initial_level` in `src/extsort/scratch.rs`.
+
+Large Linux builds sample the scratch filesystem before opening any sorter run.
+The timed write includes syncing the sample, and the read frees the sample's cached pages first.
+Start at level 3 when either measured rate is below 32 MiB/s per worker, capped at 16 workers.
+The existing scratch pressure rule still increases compression when necessary.
+A failed measurement leaves the starting level unchanged.
+
+On saved spill frames for addresses and places, level 3 stored about 2 and 5 percentage points less of the raw bytes than level 1.
+The measured compression rate was 572 and 375 MiB/s per worker at level 1 and 382 and 249 MiB/s at level 3.
+These rates put the estimated break-even point for a write and read above 32 MiB/s per worker on both samples.
+
 ### External sorter spill rules
 
 Where. `ExternalSorter`, `MIN_RUN_FRACTION` and `Spiller` in `src/extsort/mod.rs`.
