@@ -1639,6 +1639,13 @@ Where. `current_release`, `query`, and `RawPlace::place` in `src/builder/places/
 
 `--overture` reads the current supported Places release through DuckDB. The query projects the fields OG uses and prunes by the footprint's bounding boxes. `Footprint` clips the points to the supplied polygons. Regional builds publish compressed candidate rows only after a complete query, keyed by release and footprint so the same inputs can be replayed when admission rules or POI matching change. OG admits only reviewed provider and licence combinations and carries the notices and original GERS IDs in the Pack.
 
+The query engine takes up to 64 MiB per build worker from the available budget, with a 256 MiB minimum and a 2 GiB ceiling.
+A smaller allowance reduces the query thread count.
+The reservation lasts until the query process exits, and cached rows need no reservation.
+The shared-pin aggregate can use several workers because the order of its coordinate groups has no effect on the join.
+The final scan uses one worker and disables read-ahead to keep the row order used to break ties during the build.
+A trial with parallel workers in both parts returned the same raw row set for Washington DC in a different order.
+
 The raw confidence floor is 0.80 with a 0.77 Foursquare exception. A 16-area sample of release 2026-11-18.0 found 34,468 eligible Foursquare-rooted POIs at exactly 0.77. Seattle kept 69% of eligible Foursquare-rooted candidates at 0.80, while each sampled area outside the US kept none. A release-specific review must confirm the normalized name and pin within 15 meters, or the record must come from an AllThePlaces store locator with an address and a POI name containing its brand. The Seattle sample included unbranded municipal inventory such as maintenance sites classified as parks and branch records with only a neighbourhood as a name. Other contributing datasets can appear only as field provenance and may share upstream records, so their presence cannot establish an independent confirmation.
 
 An exact coordinate with 25 or more rows of differing names requires individual review. The check covers the raw rows, including those removed by the category and confidence filters. This catches registered-office piles even when some entries resemble restaurants or reach high confidence. Reviews can admit genuine co-located places individually. The Pack build report counts records rejected for shared pins and missing corroboration.

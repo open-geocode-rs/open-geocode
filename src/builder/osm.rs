@@ -1921,11 +1921,14 @@ impl<'a> Run<'a> {
             .as_deref()
             .unwrap_or(&default_cache);
         let report = overture::import(
-            release,
-            &footprint,
-            self.scratch.path(),
-            cache,
-            &verified,
+            &overture::ImportOptions {
+                release,
+                footprint: &footprint,
+                scratch: self.scratch.path(),
+                cache,
+                verified: &verified,
+                memory: &self.memory,
+            },
             || progress.check(),
             |place| {
                 build.push_place(places, place)?;
