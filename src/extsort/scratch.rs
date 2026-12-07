@@ -381,7 +381,11 @@ impl Scratch {
         }
     }
 
-    fn try_reserve(&self, owner: &Owner, bytes: u64) -> std::result::Result<(), Shortfall> {
+    pub(crate) fn try_reserve(
+        &self,
+        owner: &Owner,
+        bytes: u64,
+    ) -> std::result::Result<(), Shortfall> {
         let cap = self.cap(bytes);
         let mut live = self.live.load(Ordering::Relaxed);
         let next = loop {
@@ -729,6 +733,12 @@ impl Scratch {
     pub(super) fn count_written(&self, bytes: u64) {
         self.written.fetch_add(bytes, Ordering::Relaxed);
     }
+
+    pub(crate) fn record_file_write(&self, owner: &Owner, bytes: u64, elapsed: Duration) {
+        self.add_write_time(elapsed);
+        owner.wrote(0, bytes, bytes);
+        self.count_written(bytes);
+    }
 }
 
 impl Drop for Scratch {
@@ -932,12 +942,11 @@ impl Write for ScratchFile {
             .as_mut()
             .expect("open until dropped")
             .write(buffer);
-        self.scratch.add_write_time(started.elapsed());
         let done = written.as_ref().map_or(0, |written| *written as u64);
         self.scratch.release(&self.owner, asked - done);
         self.bytes += done;
-        self.owner.wrote(0, done, done);
-        self.scratch.count_written(done);
+        self.scratch
+            .record_file_write(&self.owner, done, started.elapsed());
         written
     }
 

@@ -117,6 +117,7 @@ use spill::{
 use timezone::Timezones;
 
 const WRITE_BATCH_RECORDS: usize = 16_384;
+const OVERTURE_SCRATCH_HEADROOM_PERCENT: u64 = 5;
 
 #[derive(Clone)]
 pub struct BuildOsmOptions {
@@ -333,6 +334,7 @@ fn build_in_current_pool(options: &BuildOsmOptions, plan: BuildPlan) -> Result<B
 }
 
 struct Run<'a> {
+    early_overture: Option<overture::EarlyQuery>,
     options: &'a BuildOsmOptions,
     plan: BuildPlan,
     budget: usize,
@@ -951,7 +953,7 @@ impl<'a> Run<'a> {
             .as_deref()
             .map(crate::builder::resume::FileStamp::of)
             .transpose()?;
-        if let Some(found) = leftover {
+        let mut building = if let Some(found) = leftover {
             Self::resume(options, plan, fingerprint, typed_queries, &found)
         } else {
             if options.leftover == Leftover::Resume {
@@ -961,7 +963,20 @@ impl<'a> Run<'a> {
                 ));
             }
             Self::fresh(options, plan, fingerprint, typed_queries)
+        }?;
+        let ((run, stage), _) = building.split_mut();
+        if matches!(
+            stage,
+            Stage::Inputs { .. }
+                | Stage::Scanned(_)
+                | Stage::Membered(_)
+                | Stage::Located(_)
+                | Stage::Bounded(_)
+                | Stage::WithAddresses(_)
+        ) {
+            run.early_overture = run.start_overture();
         }
+        Ok(building)
     }
 
     fn new(
@@ -985,6 +1000,7 @@ impl<'a> Run<'a> {
             .metered(&scratch, &memory);
         let footprint_memory = Reservation::empty(&memory);
         Self {
+            early_overture: None,
             options,
             plan,
             budget,
@@ -1879,28 +1895,60 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    fn overture_cache(&self) -> PathBuf {
+        self.options
+            .overture_cache
+            .clone()
+            .unwrap_or_else(|| self.options.pack.join("overture-cache"))
+    }
+
+    fn start_overture(&self) -> Option<overture::EarlyQuery> {
+        let release = self.fingerprint.overture.clone()?;
+        let free = crate::resources::free_disk(self.scratch.path())? / 10 * 9;
+        let plan_need = if crate::resources::same_volume(self.scratch.path(), &self.plan.output_dir)
+        {
+            self.plan.shared_disk_needed_bytes
+        } else {
+            self.plan.scratch_disk_needed_bytes
+        };
+        let disk_room = free.saturating_sub(plan_need.saturating_sub(self.plan.held_scratch_bytes));
+        let cap_room = self.scratch.budget().map_or(disk_room, |cap| {
+            let margin = cap / 100 * OVERTURE_SCRATCH_HEADROOM_PERCENT;
+            cap.saturating_sub(self.plan.scratch_disk_needed_bytes.saturating_add(margin))
+        });
+        let locations = if self.plan.locations_in_memory {
+            self.plan.items.needed_nodes.saturating_mul(NODE_SLOT_BYTES)
+        } else {
+            0
+        };
+        let reserve = self
+            .plan
+            .budget_needed_bytes
+            .saturating_add(locations)
+            .max(self.plan.memory_budget_bytes / 2);
+        let footprint =
+            overture_footprint(&self.options.inputs, &self.fingerprint.overture_boundaries).ok()?;
+        overture::EarlyQuery::start(
+            release,
+            self.overture_cache(),
+            &self.scratch,
+            &self.memory,
+            overture::EarlyAllowance {
+                workers: rayon::current_num_threads(),
+                build_memory: usize::try_from(reserve).unwrap_or(usize::MAX),
+                scratch_bytes: disk_room.min(cap_room),
+            },
+            footprint,
+        )
+    }
+
     fn read_overture(
         &mut self,
         release: &str,
         places: &mut ExternalSorter<PendingNamed>,
     ) -> Result<()> {
-        let boundaries = &self.fingerprint.overture_boundaries;
-        let mut inputs = Vec::with_capacity(self.options.inputs.len());
-        for (index, input) in self.options.inputs.iter().enumerate() {
-            let path = boundaries
-                .get(index)
-                .and_then(Option::as_ref)
-                .map(|stamp| stamp.path.as_path());
-            inputs.push((pbf::overture_bounds(input)?, path));
-        }
-        let footprint = overture::Footprint::load(&inputs)?;
-        for stamp in boundaries.iter().flatten() {
-            if *stamp != FileStamp::of(&stamp.path)? {
-                return Err(Error::BadInput(
-                    "an Overture boundary changed during the build".into(),
-                ));
-            }
-        }
+        let footprint =
+            overture_footprint(&self.options.inputs, &self.fingerprint.overture_boundaries)?;
         let verified = if let Some(stamp) = &self.fingerprint.overture_verified {
             let verified = overture::VerifiedPlaces::load(&stamp.path, release)?;
             if *stamp != crate::builder::resume::FileStamp::of(&stamp.path)? {
@@ -1912,23 +1960,19 @@ impl<'a> Run<'a> {
         } else {
             overture::VerifiedPlaces::default()
         };
+        let cache = self.overture_cache();
         let progress = &self.progress;
         let build = &mut self.build;
-        let default_cache = self.options.pack.join("overture-cache");
-        let cache = self
-            .options
-            .overture_cache
-            .as_deref()
-            .unwrap_or(&default_cache);
         let report = overture::import(
             &overture::ImportOptions {
                 release,
                 footprint: &footprint,
                 scratch: self.scratch.path(),
-                cache,
+                cache: &cache,
                 verified: &verified,
                 memory: &self.memory,
             },
+            self.early_overture.take(),
             || progress.check(),
             |place| {
                 build.push_place(places, place)?;
@@ -3021,6 +3065,32 @@ fn budget_of(plan: &BuildPlan) -> Arc<Budget> {
     memory.limit_heap(usize::try_from(plan.heap_limit_bytes()).unwrap_or(usize::MAX));
     memory.sample(&plan.resources);
     memory
+}
+
+fn overture_footprint(
+    inputs: &[PathBuf],
+    boundaries: &[Option<FileStamp>],
+) -> Result<overture::Footprint> {
+    let covers = inputs
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let path = boundaries
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(|stamp| stamp.path.as_path());
+            Ok((pbf::overture_bounds(input)?, path))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let footprint = overture::Footprint::load(&covers)?;
+    for stamp in boundaries.iter().flatten() {
+        if *stamp != FileStamp::of(&stamp.path)? {
+            return Err(Error::BadInput(
+                "an Overture boundary changed during the build".into(),
+            ));
+        }
+    }
+    Ok(footprint)
 }
 
 fn sorter_report<T: Spill + Ord + Send + Sync + 'static>(

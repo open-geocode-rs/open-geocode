@@ -1681,6 +1681,18 @@ The shared-pin aggregate can use several workers because the order of its coordi
 The final scan uses one worker and disables read-ahead to keep the row order used to break ties during the build.
 A trial with parallel workers in both parts returned the same raw row set for Washington DC in a different order.
 
+On a cold build, the Overture query starts before the OSM passes when the existing shared build budget and scratch forecast leave room.
+Regional builds write the same temporary zstd candidate file in the cache directory and account for that volume's free space.
+The file becomes the regional cache only after the import stage has used the rows successfully.
+A worldwide build counts the new temporary file against scratch and removes it as soon as replay finishes.
+The import stage checks the footprint and verification stamps again, applies publication policy and assigns the normal record sequence in query order.
+It reports a query error after using any earlier rows, as with a synchronous query.
+Temporary files are excluded from the checkpoint, so a resume before import checks the published cache and starts another query when needed.
+A warm cache leaves the engine unreserved.
+If the background file reaches its allowance, the import stage runs the query in place with its usual resource limits.
+
+The 28-worker cold USA build spent 10m22s in Overture after 8m04s in earlier work.
+
 The raw confidence floor is 0.80 with a 0.77 Foursquare exception. A 16-area sample of release 2026-11-18.0 found 34,468 eligible Foursquare-rooted POIs at exactly 0.77. Seattle kept 69% of eligible Foursquare-rooted candidates at 0.80, while each sampled area outside the US kept none. A release-specific review must confirm the normalized name and pin within 15 meters, or the record must come from an AllThePlaces store locator with an address and a POI name containing its brand. The Seattle sample included unbranded municipal inventory such as maintenance sites classified as parks and branch records with only a neighbourhood as a name. Other contributing datasets can appear only as field provenance and may share upstream records, so their presence cannot establish an independent confirmation.
 
 An exact coordinate with 25 or more rows of differing names requires individual review. The check covers the raw rows, including those removed by the category and confidence filters. This catches registered-office piles even when some entries resemble restaurants or reach high confidence. Reviews can admit genuine co-located places individually. The Pack build report counts records rejected for shared pins and missing corroboration.
