@@ -11,10 +11,12 @@ use crate::correctness::{self, CORRECT_M, Score};
 use crate::engine::{Abort, Engine, Image, NotConfigurable};
 use crate::geo::LonLat;
 use crate::host::{self, BoxSize, Evicted, Noise, SutMemory, mib_label};
+use crate::levels::{self, FixtureScore};
 use crate::log;
 use crate::oha::{Oha, OhaRun, Shape};
 use crate::queries::{Forward, Reverse};
 use crate::search::{self, CeilingSearch, MemorySearch};
+use crate::truth::{self, Fixture};
 
 pub(crate) const STEAL_LIMIT: f64 = 0.01;
 pub(crate) const MAX_RETRIES: usize = 2;
@@ -194,6 +196,8 @@ pub(crate) struct MeasureRecord {
     pub cold_start_s: Timed<f64>,
     pub evicted: Evicted,
     pub correctness: PerDirection<Score>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<FixtureScore>,
     pub service: PerDirection<Timed<OhaRun>>,
     pub memory: SutMemory,
     pub disk: Disk,
@@ -271,6 +275,7 @@ pub(crate) struct Ctx {
     pub profile: Profile,
     pub forward: Vec<Forward>,
     pub reverse: Vec<Reverse>,
+    pub truth: Vec<Fixture>,
     pub oha: Oha,
     pub http: ureq::Agent,
     pub load_limit: Option<f64>,
@@ -301,6 +306,7 @@ impl Ctx {
         oha_bin: PathBuf,
     ) -> Result<Ctx> {
         let (forward, reverse) = crate::queries::load(&bench_dir.join("data/queries"))?;
+        let truth = truth::load_all(&truth::fixture_paths(&bench_dir.join("data/truth"))?)?;
         let results = OpenOptions::new()
             .create(true)
             .append(true)
@@ -318,6 +324,7 @@ impl Ctx {
             profile,
             forward,
             reverse,
+            truth,
             http,
             load_limit: None,
             results: Mutex::new(results),
@@ -376,8 +383,8 @@ impl Ctx {
                 .iter()
                 .take(n)
                 .map(|q| LonLat {
-                    lon: q.truth_lon,
-                    lat: q.truth_lat,
+                    lon: q.expected.lon,
+                    lat: q.expected.lat,
                 })
                 .collect(),
         }
@@ -580,7 +587,7 @@ pub(crate) fn session(
     let urls = ctx.urls(engine)?;
     let s = Session::start(ctx, engine, b, &urls.forward[0])?;
 
-    let correctness = if measure {
+    let measurements = if measure {
         let dir = ctx.out.join("correctness");
         std::fs::create_dir_all(&dir)?;
         let score = |d: Direction| -> Result<_> {
@@ -600,10 +607,38 @@ pub(crate) fn session(
             ));
             Ok(sc)
         };
-        Some(PerDirection {
+        let correctness = PerDirection {
             forward: score(Direction::Forward)?,
             reverse: score(Direction::Reverse)?,
-        })
+        };
+        let levels = ctx
+            .truth
+            .iter()
+            .map(|f| {
+                let path = dir.join(format!(
+                    "{name}-{}-r{repeat}-reverse-{}-v{}.jsonl",
+                    b.label(),
+                    f.meta.name,
+                    f.meta.version
+                ));
+                let score = levels::score(
+                    &ctx.http,
+                    engine,
+                    engine.spec.port,
+                    f,
+                    ctx.profile.queries,
+                    &path,
+                )?;
+                log(&format!(
+                    "{name} reverse against {}: {} points, {} failed",
+                    score.label(),
+                    score.points,
+                    score.failed
+                ));
+                Ok(score)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Some((correctness, levels))
     } else {
         None
     };
@@ -614,7 +649,7 @@ pub(crate) fn session(
         reverse: service_time(ctx, engine, b, &urls, Direction::Reverse)?,
     };
 
-    if let Some(correctness) = correctness {
+    if let Some((correctness, levels)) = measurements {
         let memory = host::sut_memory()?;
         let images = engine.images()?;
         let data_bytes = engine.data_bytes()?;
@@ -626,6 +661,7 @@ pub(crate) fn session(
             cold_start_s: s.cold_start.clone(),
             evicted: s.evicted.clone(),
             correctness,
+            levels,
             service: service.clone(),
             memory,
             disk: Disk {

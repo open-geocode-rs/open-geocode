@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use crate::answer::Format;
 use crate::geo::{coords_at, encode_component};
 use crate::host::{self, BoxSize};
 
@@ -20,6 +22,7 @@ pub(crate) struct EngineToml {
     pub forward: String,
     pub reverse: String,
     pub coords: String,
+    pub answers: Format,
     pub data: Vec<PathBuf>,
     #[serde(default)]
     pub images: Vec<String>,
@@ -131,8 +134,12 @@ impl Engine {
     }
 
     pub(crate) fn reverse_url(&self, lat: f64, lon: f64) -> String {
+        self.reverse_url_on(self.spec.port, lat, lon)
+    }
+
+    pub(crate) fn reverse_url_on(&self, port: u16, lat: f64, lon: f64) -> String {
         render(
-            self.spec.port,
+            port,
             &self.spec.reverse,
             &[("{lat}", &lat.to_string()), ("{lon}", &lon.to_string())],
         )
@@ -340,18 +347,20 @@ fn render(port: u16, template: &str, vars: &[(&str, &str)]) -> String {
     format!("http://127.0.0.1:{port}{path}")
 }
 
+pub(crate) fn get_json(http: &ureq::Agent, url: &str) -> Result<(u16, Option<Value>)> {
+    let mut resp = http.get(url).call()?;
+    let status = resp.status().as_u16();
+    let body = resp.body_mut().read_to_string()?;
+    Ok((status, serde_json::from_str(&body).ok()))
+}
+
 pub(crate) fn probe(
     http: &ureq::Agent,
     url: &str,
     pointer: &str,
 ) -> Result<(u16, Option<(f64, f64)>)> {
-    let mut resp = http.get(url).call()?;
-    let status = resp.status().as_u16();
-    let body = resp.body_mut().read_to_string()?;
-    let coords = serde_json::from_str(&body)
-        .ok()
-        .and_then(|v| coords_at(&v, pointer));
-    Ok((status, coords))
+    let (status, body) = get_json(http, url)?;
+    Ok((status, body.and_then(|v| coords_at(&v, pointer))))
 }
 
 fn compose(dir: &Path, args: &[&str]) -> Result<()> {
@@ -420,6 +429,7 @@ mod tests {
             forward = "/geocode?q={q}&limit=1"
             reverse = "/reverse?lat={lat}&lon={lon}"
             coords = "/features/0/geometry/coordinates"
+            answers = "og"
             data = ["/srv/og"]
             images = ["og@sha256:abc"]
         "#;

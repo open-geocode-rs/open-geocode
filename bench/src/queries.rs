@@ -30,8 +30,16 @@ pub(crate) struct Forward {
 pub(crate) struct Reverse {
     pub lat: f64,
     pub lon: f64,
-    pub truth_lon: f64,
-    pub truth_lat: f64,
+    #[serde(flatten)]
+    pub expected: ExpectedPosition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ExpectedPosition {
+    #[serde(rename = "truth_lon")]
+    pub lon: f64,
+    #[serde(rename = "truth_lat")]
+    pub lat: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -119,8 +127,10 @@ pub(crate) fn make(pbf: &Path, work: &Path, out: &Path) -> Result<Meta> {
         let q = Reverse {
             lat: round_to_osm_precision(lat),
             lon: round_to_osm_precision(lon),
-            truth_lon: a.lon,
-            truth_lat: a.lat,
+            expected: ExpectedPosition {
+                lon: a.lon,
+                lat: a.lat,
+            },
         };
         writeln!(rw, "{}", serde_json::to_string(&q)?)?;
     }
@@ -263,6 +273,20 @@ mod tests {
 
     fn close(a: [f64; 2], b: [f64; 2]) -> bool {
         (a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12
+    }
+
+    #[test]
+    fn reverse_queries_keep_the_unjittered_point() {
+        let row = serde_json::json!({
+            "lat": 52.001,
+            "lon": 4.001,
+            "truth_lon": 4.0,
+            "truth_lat": 52.0,
+        });
+        let reverse: Reverse = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!((reverse.lon, reverse.lat), (4.001, 52.001));
+        assert_eq!((reverse.expected.lon, reverse.expected.lat), (4.0, 52.0));
+        assert_eq!(serde_json::to_value(reverse).unwrap(), row);
     }
 
     #[test]

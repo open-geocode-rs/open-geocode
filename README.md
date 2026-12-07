@@ -112,6 +112,8 @@ The Netherlands: every address in OpenStreetMap (2026-11-01), each engine alone 
 
 How it was measured, and how to run it again: [bench/](bench/).
 
+The [reverse benchmark](bench/README.md#reverse-correctness) grades levels separately against official Dutch data and OSM areas.
+
 ## Quickstart
 
 [Install `og`](https://opengeocode.com/docs/installation/) for Linux, macOS, or Windows. Build and serve the Ontario Pack.

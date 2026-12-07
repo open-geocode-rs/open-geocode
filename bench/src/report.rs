@@ -8,7 +8,9 @@ use serde_json::Value;
 
 use crate::engine::NAMES;
 use crate::host::{BoxSize, mib_label};
+use crate::levels::{FixtureScore, Row};
 use crate::run::{Direction, ErrorRecord, FloorRecord, GIB, Record, SCALE_CPUS};
+use crate::truth::{Group, Level};
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Stat {
@@ -64,6 +66,73 @@ struct DirectionSummary {
     ceiling: Ceiling,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct LevelStat {
+    fixture: String,
+    level: Level,
+    group: Group,
+    precision: Option<Stat>,
+    precision_lower: Option<Stat>,
+    recall: Option<Stat>,
+    coverage: Option<Stat>,
+    precision_at_target: Option<Stat>,
+    coverage_at_target: Option<Stat>,
+}
+
+pub(crate) fn level_stats<'a>(scores: impl Iterator<Item = &'a FixtureScore>) -> Vec<LevelStat> {
+    let mut rows: BTreeMap<(String, Level, Group), Vec<&Row>> = BTreeMap::new();
+    for score in scores {
+        for row in &score.rows {
+            rows.entry((score.label(), row.level, row.group))
+                .or_default()
+                .push(row);
+        }
+    }
+    rows.into_iter()
+        .map(|((fixture, level, group), rows)| {
+            let col = |f: fn(&Row) -> Option<f64>| stat(rows.iter().filter_map(|r| f(r)).collect());
+            LevelStat {
+                fixture,
+                level,
+                group,
+                precision: col(|r| r.precision),
+                precision_lower: col(|r| r.precision_lower),
+                recall: col(|r| r.recall),
+                coverage: col(|r| r.coverage),
+                precision_at_target: col(|r| r.precision_at_target),
+                coverage_at_target: col(|r| r.coverage_at_target),
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn levels_table(o: &mut String, stats: &[LevelStat]) {
+    let mut fixture = None;
+    for st in stats {
+        if fixture != Some(&st.fixture) {
+            fixture = Some(&st.fixture);
+            let _ = writeln!(o, "\n#### {}\n", st.fixture);
+            let _ = writeln!(
+                o,
+                "| Level | Group | Precision | 95% low | Recall | Coverage | Precision at target | Coverage at target |"
+            );
+            let _ = writeln!(o, "|---|---|---|---|---|---|---|---|");
+        }
+        let _ = writeln!(
+            o,
+            "| {} | {} | {} | {} | {} | {} | {} | {} |",
+            st.level.name(),
+            st.group.name(),
+            show(st.precision.as_ref(), pct),
+            show(st.precision_lower.as_ref(), pct),
+            show(st.recall.as_ref(), pct),
+            show(st.coverage.as_ref(), pct),
+            show(st.precision_at_target.as_ref(), pct),
+            show(st.coverage_at_target.as_ref(), pct),
+        );
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 struct Ceiling {
     rps: Option<Stat>,
@@ -77,6 +146,7 @@ struct EngineSummary {
     footprint: Footprint,
     equal_box: BTreeMap<Direction, DirectionSummary>,
     floor: BTreeMap<Direction, FloorRecord>,
+    levels: Vec<LevelStat>,
     scale: BTreeMap<Direction, BTreeMap<u32, Ceiling>>,
 }
 
@@ -200,6 +270,7 @@ fn summarize(run: &str, records: Vec<Record>) -> Summary {
             image_bytes: col(&|m| Some(m.disk.image_bytes as f64)),
             disk_total_bytes: col(&|m| Some(m.disk.total_bytes as f64)),
         };
+        e.levels = level_stats(ms.iter().flat_map(|m| &m.levels));
         for d in Direction::BOTH {
             let sv = |f: &dyn Fn(&crate::oha::OhaRun) -> Option<f64>| {
                 col(&|m| f(&m.service.get(d).value))
@@ -258,6 +329,8 @@ pub(crate) fn write(out: &Path) -> Result<()> {
     std::fs::write(out.join("report.md"), render(&summary, &manifest))?;
     Ok(())
 }
+
+pub(crate) const LEVELS_NOTE: &str = "Each level of the first answer is graded against the truth fixture: right, wrong, or not given. Precision is the share of levels given that are right, with its 95% Wilson lower bound. Recall is the share of true levels given and right. Coverage is the share of true levels given. At target, each geographic fold keeps only the answers a monotone fit on the other folds trusts to the precision target, so coverage at target cannot be won by leaving levels out.";
 
 fn bytes(b: f64) -> String {
     if b >= GIB {
@@ -431,6 +504,20 @@ fn render(s: &Summary, m: &Value) -> String {
                 show(ds.share_within_100m.as_ref(), pct),
                 show(ds.share_any_result.as_ref(), pct),
             );
+        }
+    }
+
+    let levels: Vec<(&String, &Vec<LevelStat>)> = names
+        .iter()
+        .map(|n| (*n, &s.engines[*n].levels))
+        .filter(|(_, l)| !l.is_empty())
+        .collect();
+    if !levels.is_empty() {
+        let _ = writeln!(o, "\n## Reverse answers level by level, {reps}\n");
+        let _ = writeln!(o, "{LEVELS_NOTE}");
+        for (n, l) in levels {
+            let _ = writeln!(o, "\n### {n}");
+            levels_table(&mut o, l);
         }
     }
 
