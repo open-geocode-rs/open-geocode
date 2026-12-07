@@ -1333,7 +1333,7 @@ fn atom_context(
     let mut context = Context::default();
     let mut evidence = BTreeMap::new();
     for (layer, hit) in PlaceLayer::ALL.into_iter().zip(hits) {
-        let area = contexts.area(hit.row)?;
+        let area = contexts.area(hit.row.or(hit.settlement))?;
         if area.is_none() && !hit.ambiguous {
             continue;
         }
@@ -1350,6 +1350,9 @@ fn atom_context(
             PlaceLayer::Place => &mut context.place,
         };
         *target = area;
+        if hit.row.is_none() && !hit.ambiguous {
+            continue;
+        }
         let alternatives = hit
             .alternatives
             .iter()
@@ -1432,13 +1435,8 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             summary.layer.clone_from(layer);
         }
         summary.label.clone_from(&result.label);
-        let (context, area_evidence) = if let Some(hits) = &result.evidence.atom_areas {
-            let (context, evidence) = atom_context(&mut contexts, hits)?;
-            (Some(context), evidence)
-        } else {
-            (None, BTreeMap::new())
-        };
-        let mut common = common(&mut contexts, record_id, summary, accuracy, context)?;
+        let (context, area_evidence) = atom_context(&mut contexts, &result.evidence.atom_areas)?;
+        let mut common = common(&mut contexts, record_id, summary, accuracy, Some(context))?;
         name_stated_parts(&mut contexts, &mut common)?;
         let properties = ReverseProperties {
             common,
@@ -1465,14 +1463,13 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             Error::Inconsistent(format!("context record {record_id} has no point"))
         })?;
         let accuracy = Accuracy::of(point.precision, &summary.source);
-        let mut common = common(&mut contexts, record_id, summary, accuracy, None)?;
-        if response
-            .result
-            .as_ref()
-            .is_some_and(|result| result.evidence.atom_areas.is_some())
-        {
-            common.context = Context::default();
-        }
+        let common = common(
+            &mut contexts,
+            record_id,
+            summary,
+            accuracy,
+            Some(Context::default()),
+        )?;
         let properties = ReverseProperties {
             common,
             distance_m: None,

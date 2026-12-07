@@ -47,10 +47,11 @@ type PackedBlock = Arc<Prepared>;
 
 struct Prepared {
     geometry: AtomBlock<Option<Area>>,
-    by_chain: Vec<[Option<RowIndex>; PlaceLayer::ALL.len()]>,
+    by_chain: Vec<RowSelection>,
 }
 
 type Selections = [Option<Area>; PlaceLayer::ALL.len()];
+type RowSelection = [Option<RowIndex>; PlaceLayer::ALL.len()];
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Area {
@@ -95,6 +96,7 @@ pub(in crate::builder::osm) fn write(
             .saturating_mul(size_of::<Source>())
             .saturating_add(WRITE_BUFFER_BYTES),
         forced,
+        "Exporting reverse atoms",
     )?;
     let stage = ScratchFile::create(scratch, STAGED_LABEL, STAGED)?;
     let path = stage.path().to_path_buf();
@@ -127,7 +129,7 @@ pub(in crate::builder::osm) fn write(
         if needed > entries.capacity() {
             let capacity = needed.max(entries.capacity().saturating_mul(2));
             let mut grown = Reservation::empty(memory);
-            reserve(&mut grown, capacity, forced)?;
+            reserve(&mut grown, capacity, forced, "Exporting reverse atoms")?;
             entries
                 .try_reserve_exact(capacity - entries.len())
                 .map_err(|_| {
@@ -139,7 +141,12 @@ pub(in crate::builder::osm) fn write(
         }
         let mapping = position;
         let mapping_capacity = rows.len().saturating_add(1).saturating_mul(VARINT_BYTES);
-        reserve(&mut working, mapping_capacity, forced)?;
+        reserve(
+            &mut working,
+            mapping_capacity,
+            forced,
+            "Exporting reverse atoms",
+        )?;
         let mut row_ids = Vec::with_capacity(mapping_capacity);
         put_u64(&mut row_ids, rows.len() as u64);
         for row in rows {
@@ -209,29 +216,44 @@ impl CacheShard {
 struct InFlight<'a> {
     shard: &'a CacheShard,
     key: Key,
+    published: bool,
+}
+
+impl InFlight<'_> {
+    fn publish(mut self, block: &PackedBlock, bytes: usize) -> Result<()> {
+        let mut cache = self.shard.lock()?;
+        cache.store(self.key, block, bytes)?;
+        self.published = true;
+        self.shard.decoded.notify_all();
+        Ok(())
+    }
 }
 
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
-        if let Ok(mut cache) = self.shard.cache.lock() {
-            if matches!(cache.entries.get(&self.key), Some(CacheEntry::Decoding)) {
-                cache.entries.remove(&self.key);
-            }
+        if !self.published
+            && let Ok(mut cache) = self.shard.lock()
+        {
+            cache.entries.remove(&self.key);
             self.shard.decoded.notify_all();
         }
     }
 }
 
 impl Cache {
-    fn store(&mut self, key: Key, block: &PackedBlock, bytes: usize) {
+    fn store(&mut self, key: Key, block: &PackedBlock, bytes: usize) -> Result<()> {
         let capacity = CACHE_BYTES / CACHE_SHARDS;
         if bytes > capacity {
-            return;
+            self.entries.remove(&key);
+            return Ok(());
         }
         while self.bytes > capacity - bytes {
-            let oldest = self.eviction.pop_front().expect("resident frames are queued");
+            let oldest = self
+                .eviction
+                .pop_front()
+                .ok_or(Error::Decode("missing cached Pack atom frame"))?;
             let Some(CacheEntry::Ready(frame)) = self.entries.get_mut(&oldest) else {
-                unreachable!("the eviction queue contains only resident frames");
+                return Err(Error::Decode("missing cached Pack atom frame"));
             };
             if std::mem::take(&mut frame.recent) {
                 self.eviction.push_back(oldest);
@@ -250,6 +272,7 @@ impl Cache {
         );
         self.eviction.push_back(key);
         self.bytes += bytes;
+        Ok(())
     }
 }
 
@@ -446,7 +469,7 @@ impl Reader {
         };
         let shard = &self.cache[super::reader::shard(key)];
         let mut cache = shard.lock()?;
-        let _flight = loop {
+        let flight = loop {
             crate::stop::check()?;
             match cache.entries.get_mut(&key) {
                 Some(CacheEntry::Ready(frame)) => {
@@ -462,7 +485,11 @@ impl Reader {
                 None => {
                     cache.entries.insert(key, CacheEntry::Decoding);
                     drop(cache);
-                    break InFlight { shard, key };
+                    break InFlight {
+                        shard,
+                        key,
+                        published: false,
+                    };
                 }
             }
         };
@@ -484,9 +511,9 @@ impl Reader {
             })
             .collect::<Vec<_>>();
         let bytes = super::reader::geometry_bytes(&geometry)
-            + by_chain.capacity() * std::mem::size_of::<Selections>();
+            + by_chain.capacity() * std::mem::size_of::<RowSelection>();
         let block = Arc::new(Prepared { geometry, by_chain });
-        shard.lock()?.store(key, &block, bytes);
+        flight.publish(&block, bytes)?;
         Ok(Some(block))
     }
 
@@ -506,13 +533,10 @@ impl Reader {
             return Ok(hits);
         }
         if let Some(block) = &block {
+            let ids = block.geometry.containing_area_ids(x, y).unwrap_or_default();
             let selection = select(
-                block
-                    .geometry
-                    .containing_areas(x, y)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|area| *area),
+                ids.iter()
+                    .filter_map(|&id| block.geometry.areas()[id as usize]),
             );
             for (hit, area) in hits.iter_mut().zip(selection) {
                 hit.row = area.map(|area| area.row);

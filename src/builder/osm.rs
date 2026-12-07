@@ -7776,6 +7776,16 @@ mod tests {
             .collect()
     }
 
+    fn reverse_at(lon: f64, lat: f64) -> crate::response::ReverseCollection {
+        let pack = std::sync::Arc::new(ADMIN.pack());
+        let geocoder = crate::reverse::PackReverseGeocoder::from_pack(std::sync::Arc::clone(&pack))
+            .expect("reverse reader");
+        let response = geocoder
+            .reverse(crate::reverse::GeocodeOptions::at(lon, lat))
+            .expect("reverse lookup");
+        crate::response::reverse_collection(&pack, &response).expect("render reverse")
+    }
+
     fn named(tiers: &[(PlaceLayer, &str)]) -> Vec<(PlaceLayer, String)> {
         tiers
             .iter()
@@ -7828,7 +7838,14 @@ mod tests {
                 ("addr:city", "London"),
             ],
         );
-        let downing = house(map, 51.5034, -0.1276);
+        let downing = map.point(
+            51.5034,
+            -0.1276,
+            &[
+                ("addr:housenumber", "10"),
+                ("addr:street", "Downing Street"),
+            ],
+        );
         map.keep("downing", downing);
     }
 
@@ -7844,6 +7861,24 @@ mod tests {
                 (PlaceLayer::SubLocality, "City of Westminster"),
             ])
         );
+        let answer = reverse_at(-0.1276, 51.5034);
+        let properties = &answer.features[0].properties;
+        assert_eq!(properties.common.address.housenumber.as_deref(), Some("10"));
+        assert_eq!(
+            properties.common.address.street.as_deref(),
+            Some("Downing Street")
+        );
+        assert_eq!(
+            properties
+                .common
+                .context
+                .locality
+                .as_ref()
+                .expect("locality")
+                .name,
+            "London"
+        );
+        assert!(!properties.area_evidence.contains_key("locality"));
     }
 
     fn villages(map: &mut Map) {
@@ -7955,6 +7990,13 @@ mod tests {
                 (PlaceLayer::Locality, "München"),
                 (PlaceLayer::SubLocality, "Altstadt-Lehel"),
             ])
+        );
+        let answer = reverse_at(11.5755, 48.1374);
+        let context = &answer.features[0].properties.common.context;
+        assert_eq!(context.locality.as_ref().expect("locality").name, "München");
+        assert_eq!(
+            context.sublocality.as_ref().expect("sublocality").name,
+            "Altstadt-Lehel"
         );
     }
 
@@ -8310,6 +8352,16 @@ mod tests {
                 (PlaceLayer::Locality, "Kluisbergen"),
                 (PlaceLayer::SubLocality, "Kwaremont"),
             ])
+        );
+        let answer = reverse_at(3.526, 50.756);
+        let context = &answer.features[0].properties.common.context;
+        assert_eq!(
+            context.locality.as_ref().expect("locality").name,
+            "Kluisbergen"
+        );
+        assert_eq!(
+            context.sublocality.as_ref().expect("sublocality").name,
+            "Kwaremont"
         );
     }
 

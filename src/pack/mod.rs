@@ -624,16 +624,18 @@ impl InGeneration<Writer> {
     }
 
     pub fn seal(self) -> Result<(InGeneration<SealedPack>, BuildStats)> {
+        use crate::builder::osm::areas::runtime;
+
         let mut stats = BuildStats::default();
         let sealed = self.map(|writer, _| {
             let mut sealing = writer.into_sealing()?;
             while sealing.seal_part()?.is_some() {}
             let (mut sealed, mut sealed_stats) = sealing.finish()?;
-            use crate::builder::osm::areas::runtime;
             sealed.add_section(runtime::SECTION, runtime::VERSION, &runtime::EMPTY)?;
-            sealed_stats
-                .sections
-                .insert(runtime::SECTION.to_string(), runtime::EMPTY.len() as u64);
+            sealed_stats.sections.insert(
+                runtime::SECTION.to_string(),
+                u64::try_from(runtime::EMPTY.len())?,
+            );
             sealed_stats.bytes = sealed.bytes();
             stats = sealed_stats;
             Ok(sealed)

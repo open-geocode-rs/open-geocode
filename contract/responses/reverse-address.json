@@ -19,25 +19,10 @@
             "type": "Street"
           }
         },
-        "address_lines": [
-          "10 King Street",
-          "Toronto, ON M5V 1A1",
-          "Canada"
-        ],
         "context": {
-          "country": {
-            "code": "CA",
-            "id": "osm:relation:1",
-            "name": "Canada"
-          },
           "locality": {
             "id": "osm:relation:3",
             "name": "Toronto"
-          },
-          "region": {
-            "code": "CA-ON",
-            "id": "osm:relation:2",
-            "name": "Ontario"
           }
         },
         "distance_m": 0.0,
@@ -76,60 +61,6 @@
           "dataset": "osm"
         },
         "timezone": "America/Toronto"
-      },
-      "type": "Feature"
-    },
-    {
-      "geometry": {
-        "coordinates": [
-          -79.0,
-          43.0
-        ],
-        "type": "Point"
-      },
-      "properties": {
-        "accuracy": "centroid",
-        "bbox": [
-          -95.1537,
-          41.6765,
-          -74.3199,
-          56.8593
-        ],
-        "code": "CA-ON",
-        "id": "osm:relation:2",
-        "label": "Ontario",
-        "layer": "region",
-        "name": "Ontario",
-        "source": {
-          "dataset": "osm"
-        }
-      },
-      "type": "Feature"
-    },
-    {
-      "geometry": {
-        "coordinates": [
-          -79.0,
-          43.0
-        ],
-        "type": "Point"
-      },
-      "properties": {
-        "accuracy": "centroid",
-        "bbox": [
-          -141.0027,
-          41.6765,
-          -52.3231,
-          83.3362
-        ],
-        "code": "CA",
-        "id": "osm:relation:1",
-        "label": "Canada",
-        "layer": "country",
-        "name": "Canada",
-        "source": {
-          "dataset": "osm"
-        }
       },
       "type": "Feature"
     }

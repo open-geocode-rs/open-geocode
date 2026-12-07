@@ -232,7 +232,7 @@ async fn a_circle_can_reach_a_town_outside_the_cell_coverage() {
     let properties = &response["features"][0]["properties"];
     assert_eq!(properties["layer"], "address");
     assert_eq!(properties["address"]["housenumber"], "50");
-    assert!(properties["context"].get("locality").is_none());
+    assert_eq!(properties["context"]["locality"]["name"], "Seam Village");
     assert_eq!(
         properties["area_evidence"]["locality"],
         json!({
@@ -384,7 +384,7 @@ async fn responses_match_the_committed_examples() {
         .iter()
         .map(|feature| feature["properties"]["layer"].as_str().expect("layer"))
         .collect::<Vec<_>>();
-    assert_eq!(layers, ["address", "locality", "region", "country"]);
+    assert_eq!(layers, ["address", "locality"]);
     assert_eq!(features[0]["properties"]["id"], "osm:node:10");
     assert!(features[0]["properties"].get("record_id").is_none());
     assert_eq!(
@@ -415,7 +415,9 @@ async fn responses_match_the_committed_examples() {
     assert_eq!(features.len(), 1);
     assert_eq!(features[0]["properties"]["layer"], "street");
 
-    let context_only = get(&router, "/reverse?lon=-79.2&lat=43.2").await;
+    let area_jobs = TempDir::new("contract-reverse-areas");
+    let areas = served(crate::reverse::atom_tests::border_pack(), &area_jobs);
+    let context_only = get(&areas, "/reverse?lon=0.002&lat=0.003").await;
     assert_example("reverse-areas", &context_only);
 
     let nothing = get(&router, "/reverse?lon=10.0&lat=10.0").await;

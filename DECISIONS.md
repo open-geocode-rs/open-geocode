@@ -2722,18 +2722,19 @@ Rejected.
 
 Where. `builder/osm/areas/runtime.rs`, `PackReverseGeocoder` and `response::reverse_collection`.
 
-Pack schema 13 adds `areas/atoms` to builds with the area asset.
+Pack schema 13 stores administrative outlines in `areas/atoms`.
 The nearest-address and street searches still choose address and street evidence.
-All area tiers in a reverse answer come from the query point's atom. A point
-can have area context with no nearby address or street. Packs from before the
-section use their existing reverse context. The postcode search also retains
-its spatial context tree and postcode evidence until postcode polygons exist.
+The query point's atom supplies area tiers in a reverse answer, even with
+no nearby address or street. A missing settlement tier can use the selected
+record's assigned settlement. Postcodes still use spatial point lookup.
 
 The asset and the Pack use the same compressed geometry frames. The Pack
 writes its area references once per source block and copies the frames
 verbatim. The builder's point-in-area lookup keeps the exact crossing
 predicates in memory and discards decoded endpoints. Reverse reads the
 endpoints from the frames and caches them in degrees for boundary distances.
+Each frame key belongs to one cache shard. Requests for the same absent frame
+share one in-flight decode.
 The export admits one verified block at a time under the memory budget and reserves the frame directory separately.
 The staged section belongs to the configured scratch directory and remains accounted for across a checkpoint.
 Sealing saves the Pack state after appending the section, so resume retains its directory entry and bytes.
@@ -2746,7 +2747,7 @@ Among administrative outlines in one tier, the shallower level takes
 precedence. The remaining administrative and named outlines compete by area,
 with the Pack row as a stable tie key. This applies to every country and tier.
 An area with two roles uses one row and stores its secondary tier in the upper four bits of the tier byte.
-Atom section version 3 uses the same row width and frame encoding, and the runtime reads older version 2 sections with a single tier.
+Schema 13 requires atom section version 3. Export rejects an area with three or more tiers.
 An unoutlined place point cannot provide containment evidence.
 The London fixture therefore returns Greater London as
 district and Westminster as sublocality. The Munich fixture returns its
@@ -2760,10 +2761,9 @@ areas it reaches.
 Both endpoints move by the same longitude rotation, so a circle spanning a polar row measures the original edge.
 Runtime decompression checks both declared sizes and grows the output buffer from bytes produced by the decoder.
 The circle can also reach a named area in a tier absent at the exact center, including across a retained frame edge.
-That tier gets evidence on the first feature without a center area or margin.
+The first feature carries the alternatives without a margin.
 A native same-Pack replay matched all 1,144 Dutch center-only bodies and 55 of 58 accuracy bodies.
 The other three added Amsterdam place evidence for absent center tiers and preserved the existing selections and evidence.
-All 24 schema-12 controls matched byte for byte.
 
 On the earlier matched Dutch input used by the reverse benchmark, the atom
 section was 10,513,593 bytes. It retained 307 of 392 source frames byte for

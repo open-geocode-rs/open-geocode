@@ -31,12 +31,16 @@ pub(super) fn quadrants([west, south, east, north]: Bounds) -> Option<[Bounds; 4
     let mid = |lo, hi| i32::try_from((i64::from(lo) + i64::from(hi)).div_euclid(2)).ok();
     let x = mid(west, east)?;
     let y = mid(south, north)?;
-    (west < x && south < y).then_some([
+    (west < x && south < y).then(|| quarters([west, south, east, north], [x, y]))
+}
+
+fn quarters([west, south, east, north]: Bounds, [x, y]: [i32; 2]) -> [Bounds; 4] {
+    [
         [west, south, x, y],
         [x, south, east, y],
         [west, y, x, north],
         [x, y, east, north],
-    ])
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -176,7 +180,10 @@ pub(super) enum Cell {
         east: Vec<(i32, u32)>,
         edges: Vec<u32>,
     },
-    Split(Box<[Cell; 4]>),
+    Split {
+        pivot: [i32; 2],
+        children: Box<[Cell; 4]>,
+    },
 }
 
 pub(super) struct Span {
@@ -1014,10 +1021,8 @@ impl Cell {
         match self {
             Self::Interior(_) => Ok(()),
             Self::Border { edges, .. } => edges.iter().try_for_each(|&id| visit(id, bounds)),
-            Self::Split(children) => {
-                let children_bounds =
-                    quadrants(bounds).ok_or(Error::Decode("an atom cell cannot subdivide"))?;
-                for (child, bounds) in children.iter().zip(children_bounds) {
+            Self::Split { pivot, children } => {
+                for (child, bounds) in children.iter().zip(quarters(bounds, *pivot)) {
                     child.visit_edges(bounds, visit)?;
                 }
                 Ok(())
@@ -1037,7 +1042,7 @@ impl Cell {
                     atoms.extend([edge.left, edge.right]);
                 }
             }
-            Self::Split(children) => {
+            Self::Split { children, .. } => {
                 for child in children.as_ref() {
                     child.atoms(geometry, atoms);
                 }
@@ -1053,7 +1058,7 @@ impl Cell {
                     *atom = id(*atom);
                 }
             }
-            Self::Split(children) => {
+            Self::Split { children, .. } => {
                 for child in children.as_mut() {
                     child.remap_atoms(id);
                 }
@@ -1069,7 +1074,7 @@ impl Cell {
                     *edge = id(*edge);
                 }
             }
-            Self::Split(children) => {
+            Self::Split { children, .. } => {
                 for child in children.as_mut() {
                     child.remap_edges(id);
                 }
@@ -1131,12 +1136,11 @@ impl Cell {
                     Located::Touching(touching)
                 }
             }
-            Self::Split(children) => {
-                let quarters = quadrants(bounds).expect("validated atom cell subdivision");
-                let east = usize::from(point[0] >= quarters[1][0]);
-                let north = usize::from(point[1] >= quarters[2][1]);
+            Self::Split { pivot, children } => {
+                let east = usize::from(point[0] >= pivot[0]);
+                let north = usize::from(point[1] >= pivot[1]);
                 let quadrant = north * 2 + east;
-                children[quadrant].locate(geometry, quarters[quadrant], point)
+                children[quadrant].locate(geometry, quarters(bounds, *pivot)[quadrant], point)
             }
         }
     }
@@ -1160,7 +1164,7 @@ impl Cell {
                     *next_edge += u32::from(edge == *next_edge);
                 }
             }
-            Self::Split(children) => {
+            Self::Split { children, .. } => {
                 out.push(2);
                 for child in children.as_ref() {
                     child.encode(out, next_edge);
@@ -1208,12 +1212,15 @@ impl Cell {
                     quadrants(bounds).ok_or(Error::Decode("an atom cell cannot subdivide"))?;
                 let mut decode =
                     |bounds| Self::decode(input, atoms, geometry, next_edge, bounds, depth + 1);
-                Ok(Self::Split(Box::new([
-                    decode(bounds[0])?,
-                    decode(bounds[1])?,
-                    decode(bounds[2])?,
-                    decode(bounds[3])?,
-                ])))
+                Ok(Self::Split {
+                    pivot: [bounds[1][0], bounds[2][1]],
+                    children: Box::new([
+                        decode(bounds[0])?,
+                        decode(bounds[1])?,
+                        decode(bounds[2])?,
+                        decode(bounds[3])?,
+                    ]),
+                })
             }
             _ => Err(Error::Decode("unknown or excessively nested atom cell")),
         }

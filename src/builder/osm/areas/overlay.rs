@@ -66,7 +66,10 @@ enum Leaf {
         faces: Faces,
         vertices: Vec<([i32; 2], Vec<u32>)>,
     },
-    Split(Box<[Leaf; 4]>),
+    Split {
+        pivot: [i32; 2],
+        children: Box<[Leaf; 4]>,
+    },
 }
 
 struct RowSpan {
@@ -218,7 +221,7 @@ fn count(cell: &Cell, counts: &mut Counts) {
             counts.edges += edges.len() as u64;
             counts.max_leaf_edges = counts.max_leaf_edges.max(edges.len());
         }
-        Cell::Split(children) => {
+        Cell::Split { children, .. } => {
             for child in children.as_ref() {
                 count(child, counts);
             }
@@ -311,7 +314,10 @@ fn partition(index: &RTree<Area<'_>>, bounds: Bounds, segments: &[Segment]) -> R
         .collect::<Vec<_>>();
     let split = |parts: [Bounds; 4]| {
         let [a, b, c, d] = parts.map(|part| partition(index, part, &selected));
-        Ok(Leaf::Split(Box::new([a?, b?, c?, d?])))
+        Ok(Leaf::Split {
+            pivot: [parts[1][0], parts[2][1]],
+            children: Box::new([a?, b?, c?, d?]),
+        })
     };
     if selected.len() > MAX_BORDER_CELL_EDGES
         && let Some(parts) = quadrants(bounds)
@@ -548,14 +554,17 @@ impl Assembly {
                     Ok(Cell::Border { east, edges })
                 }
             }
-            Leaf::Split(children) => {
+            Leaf::Split { pivot, children } => {
                 let [sw, se, nw, ne] = *children;
-                Ok(Cell::Split(Box::new([
-                    self.finish_leaf(sw, global, key)?,
-                    self.finish_leaf(se, global, key)?,
-                    self.finish_leaf(nw, global, key)?,
-                    self.finish_leaf(ne, global, key)?,
-                ])))
+                Ok(Cell::Split {
+                    pivot,
+                    children: Box::new([
+                        self.finish_leaf(sw, global, key)?,
+                        self.finish_leaf(se, global, key)?,
+                        self.finish_leaf(nw, global, key)?,
+                        self.finish_leaf(ne, global, key)?,
+                    ]),
+                })
             }
         }
     }

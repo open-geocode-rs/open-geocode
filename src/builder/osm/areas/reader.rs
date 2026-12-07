@@ -528,7 +528,7 @@ pub(super) fn geometry_bytes<A>(block: &AtomBlock<A>) -> usize {
     fn cell_bytes(cell: &Cell) -> usize {
         match cell {
             Cell::Interior(_) => 0,
-            Cell::Split(children) => {
+            Cell::Split { children, .. } => {
                 std::mem::size_of_val(children.as_ref())
                     + children.iter().map(cell_bytes).sum::<usize>()
             }

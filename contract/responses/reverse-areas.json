@@ -3,51 +3,55 @@
     {
       "geometry": {
         "coordinates": [
-          -79.0,
-          43.0
+          0.002,
+          0.003
         ],
         "type": "Point"
       },
       "properties": {
         "accuracy": "centroid",
-        "bbox": [
-          -79.6392727,
-          43.5796082,
-          -79.1132193,
-          43.8554425
-        ],
-        "id": "osm:relation:3",
-        "label": "Toronto, Ontario, Canada",
-        "layer": "locality",
-        "name": "Toronto",
-        "source": {
-          "dataset": "osm"
+        "area_evidence": {
+          "country": {
+            "ambiguous": false,
+            "margin_m": null,
+            "source": "atom"
+          },
+          "locality": {
+            "ambiguous": false,
+            "margin_m": 222.39016016221825,
+            "source": "atom"
+          },
+          "neighbourhood": {
+            "ambiguous": false,
+            "margin_m": 111.19508008110913,
+            "source": "atom"
+          }
         },
-        "timezone": "America/Toronto"
-      },
-      "type": "Feature"
-    },
-    {
-      "geometry": {
-        "coordinates": [
-          -79.0,
-          43.0
-        ],
-        "type": "Point"
-      },
-      "properties": {
-        "accuracy": "centroid",
         "bbox": [
-          -95.1537,
-          41.6765,
-          -74.3199,
-          56.8593
+          0.001,
+          0.002,
+          0.003,
+          0.004
         ],
-        "code": "CA-ON",
-        "id": "osm:relation:2",
-        "label": "Ontario",
-        "layer": "region",
-        "name": "Ontario",
+        "context": {
+          "country": {
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland"
+          },
+          "locality": {
+            "id": "osm:way:30",
+            "name": "East Town"
+          },
+          "neighbourhood": {
+            "id": "osm:way:40",
+            "name": "Garden Quarter"
+          }
+        },
+        "id": "osm:way:40",
+        "label": "Garden Quarter, East Town, Testland",
+        "layer": "neighbourhood",
+        "name": "Garden Quarter",
         "source": {
           "dataset": "osm"
         }
@@ -57,24 +61,50 @@
     {
       "geometry": {
         "coordinates": [
-          -79.0,
-          43.0
+          0.01,
+          0.0
         ],
         "type": "Point"
       },
       "properties": {
         "accuracy": "centroid",
         "bbox": [
-          -141.0027,
-          41.6765,
-          -52.3231,
-          83.3362
+          0.0,
+          -0.02,
+          0.02,
+          0.02
         ],
-        "code": "CA",
-        "id": "osm:relation:1",
-        "label": "Canada",
+        "id": "osm:way:30",
+        "label": "East Town",
+        "layer": "locality",
+        "name": "East Town",
+        "source": {
+          "dataset": "osm"
+        }
+      },
+      "type": "Feature"
+    },
+    {
+      "geometry": {
+        "coordinates": [
+          0.0,
+          0.0
+        ],
+        "type": "Point"
+      },
+      "properties": {
+        "accuracy": "centroid",
+        "bbox": [
+          -0.03,
+          -0.03,
+          0.03,
+          0.03
+        ],
+        "code": "NL",
+        "id": "osm:way:10",
+        "label": "Testland",
         "layer": "country",
-        "name": "Canada",
+        "name": "Testland",
         "source": {
           "dataset": "osm"
         }
@@ -88,16 +118,11 @@
         "licence": "ODbL 1.0",
         "text": "© OpenStreetMap contributors",
         "url": "https://www.openstreetmap.org/copyright"
-      },
-      {
-        "licence": "ODbL 1.0",
-        "text": "Timezone boundaries © OpenStreetMap contributors",
-        "url": "https://github.com/evansiroky/timezone-boundary-builder"
       }
     ],
     "point": {
-      "lat": 43.2,
-      "lon": -79.2
+      "lat": 0.003,
+      "lon": 0.002
     },
     "version": "1"
   },
