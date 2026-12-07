@@ -1271,6 +1271,22 @@ Street containment and joining already ran across workers, as did zstd compressi
 The named-record encoder first appeared at 49.7 seconds near the end of street work, and the POI resolver appeared at 53.0 seconds.
 The captured street work called for moving geometry preparation into the existing groups.
 
+### Compare structured keys by prefix and finish independent files together
+
+Where. `Entry` and `merge` in `src/search/structured.rs`.
+
+Both sorts compare a cached big-endian prefix before looking at the rest of the key.
+When the prefix ties, the remaining bytes and any short key length preserve byte order, then the document or cell id breaks ties.
+The complete key remains the input to the FST and the scratch encoding.
+The by-cell file can finish beside the street and gazetteer files after the merge assigns all name ordinals and releases the shared list table.
+The Pack appends the finished files in section order.
+
+Evidence.
+
+The 28-worker USA build at `84bc155d` spent 7,112 of 26,858 samples in `memcmp` during the first structured-index window.
+The capture sampled both the chunk sort and the external merge.
+The structured key sorter wrote 379,869,711 entries across the stage.
+
 ### Judge an import source by its first rows, not by open rings
 
 Where. `import_addresses` in `src/builder/osm.rs`; `SAMPLE_ROWS` and `first_points` in `src/builder/addresses/mod.rs`.
