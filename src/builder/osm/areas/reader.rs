@@ -40,6 +40,7 @@ pub(in super::super) struct CachedBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in super::super) struct AtomFiles {
     pub(super) blocks: Vec<CachedBlock>,
+    pub(super) footprint_frames: BTreeSet<[u32; 2]>,
 }
 
 impl CachedBlock {
@@ -548,6 +549,11 @@ pub(super) fn geometry_bytes<A>(block: &AtomBlock<A>) -> usize {
         + block.atoms.capacity() * std::mem::size_of::<super::block::Atom>()
         + block.vertices.capacity() * std::mem::size_of::<([i32; 2], u32)>()
         + block.edges.capacity() * std::mem::size_of::<super::block::Edge>()
+        + block
+            .edges
+            .iter()
+            .map(super::block::Edge::coordinate_bytes)
+            .sum::<usize>()
         + block.cells.capacity() * std::mem::size_of::<super::block::Span>()
         + block
             .cells

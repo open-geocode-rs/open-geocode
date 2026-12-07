@@ -292,7 +292,9 @@ pub struct Common {
     /// Address parts stated by the source record.
     #[serde(skip_serializing_if = "Address::is_empty")]
     pub address: Address,
-    /// Administrative areas containing the result.
+    /// Areas containing the result for forward geocoding.
+    /// Reverse geocoding reports areas containing the query point when the
+    /// Pack includes reverse area geometry. Older Packs use the result's areas.
     #[serde(skip_serializing_if = "Context::is_empty")]
     pub context: Context,
     pub source: Source,
@@ -361,6 +363,25 @@ pub struct ReverseProperties {
     /// address or street result, not on areas.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub distance_m: Option<f64>,
+    /// Containment evidence keyed by area level, present on the first result.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub area_evidence: BTreeMap<String, ReverseAreaEvidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AreaEvidenceSource {
+    Atom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct ReverseAreaEvidence {
+    pub source: AreaEvidenceSource,
+    /// Distance in metres to the nearest edge in the surrounding cells where this level changes.
+    pub margin_m: Option<f64>,
+    pub ambiguous: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<ContextArea>,
 }
 
 impl Accuracy {
@@ -514,6 +535,7 @@ impl Context {
     /// ```
     pub fn areas(&self) -> impl Iterator<Item = &ContextArea> {
         [
+            &self.subneighbourhood,
             &self.neighbourhood,
             &self.sublocality,
             &self.locality,
@@ -530,6 +552,7 @@ impl Context {
 
     fn areas_mut(&mut self) -> impl Iterator<Item = &mut ContextArea> {
         [
+            &mut self.subneighbourhood,
             &mut self.neighbourhood,
             &mut self.sublocality,
             &mut self.locality,
@@ -620,6 +643,7 @@ impl<'a> Contexts<'a> {
         };
         let tuple = &context.admin_context;
         Ok(Context {
+            subneighbourhood: None,
             neighbourhood: self.area(tuple.get(PlaceLayer::Neighbourhood))?,
             sublocality: self.area(tuple.get(PlaceLayer::SubLocality))?,
             locality: self.area(tuple.get(PlaceLayer::Locality))?,
@@ -821,6 +845,17 @@ fn localize_names(
     *translations = (!found.is_empty()).then_some(found);
 }
 
+fn localize_area(pack: &Reader, area: &mut ContextArea, languages: &Languages) {
+    localize_names(
+        pack,
+        area.record_id,
+        languages,
+        &mut area.name,
+        &mut area.local_name,
+        &mut area.translations,
+    );
+}
+
 fn localize_common(
     pack: &Reader,
     common: &mut Common,
@@ -843,14 +878,7 @@ fn localize_common(
     }
     let context = &mut common.context;
     for area in context.areas_mut() {
-        localize_names(
-            pack,
-            area.record_id,
-            languages,
-            &mut area.name,
-            &mut area.local_name,
-            &mut area.translations,
-        );
+        localize_area(pack, area, languages);
     }
     for part in common.address.area_names_mut() {
         if let Some(area) = context
@@ -1255,6 +1283,11 @@ fn place_label(common: &Common, county: bool) -> Option<String> {
 pub fn localize_reverse(pack: &Reader, collection: &mut ReverseCollection, languages: &Languages) {
     for feature in &mut collection.features {
         localize_common(pack, &mut feature.properties.common, languages, false);
+        for evidence in feature.properties.area_evidence.values_mut() {
+            for area in &mut evidence.alternatives {
+                localize_area(pack, area, languages);
+            }
+        }
     }
 }
 
@@ -1275,7 +1308,7 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
         .point
         .ok_or_else(|| Error::Inconsistent(format!("search hit {} has no point", hit.record.id)))?;
     let accuracy = Accuracy::of(point.precision, &hit.record.source);
-    let mut common = common(contexts, hit.record_id, hit.record, accuracy)?;
+    let mut common = common(contexts, hit.record_id, hit.record, accuracy, None)?;
     let mut highlights = hit.highlights;
     let moved = name_stated_parts(contexts, &mut common)?;
     if !moved.is_empty() {
@@ -1291,6 +1324,48 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
         highlights,
     };
     Ok(ForwardFeature::new(point.lon, point.lat, properties))
+}
+
+fn atom_context(
+    contexts: &mut Contexts<'_>,
+    hits: &[crate::builder::osm::areas::runtime::Hit; PlaceLayer::ALL.len()],
+) -> Result<(Context, BTreeMap<String, ReverseAreaEvidence>)> {
+    let mut context = Context::default();
+    let mut evidence = BTreeMap::new();
+    for (layer, hit) in PlaceLayer::ALL.into_iter().zip(hits) {
+        let area = contexts.area(hit.row)?;
+        if area.is_none() && !hit.ambiguous {
+            continue;
+        }
+        let target = match layer {
+            PlaceLayer::SubNeighbourhood => &mut context.subneighbourhood,
+            PlaceLayer::Neighbourhood => &mut context.neighbourhood,
+            PlaceLayer::SubLocality => &mut context.sublocality,
+            PlaceLayer::Locality => &mut context.locality,
+            PlaceLayer::SubDistrict => &mut context.subdistrict,
+            PlaceLayer::District => &mut context.district,
+            PlaceLayer::SubRegion => &mut context.subregion,
+            PlaceLayer::Region => &mut context.region,
+            PlaceLayer::Country => &mut context.country,
+            PlaceLayer::Place => &mut context.place,
+        };
+        *target = area;
+        let alternatives = hit
+            .alternatives
+            .iter()
+            .filter_map(|&row| contexts.area(Some(row)).transpose())
+            .collect::<Result<Vec<_>>>()?;
+        evidence.insert(
+            layer.as_str().to_string(),
+            ReverseAreaEvidence {
+                source: AreaEvidenceSource::Atom,
+                margin_m: hit.margin_m,
+                ambiguous: hit.ambiguous,
+                alternatives,
+            },
+        );
+    }
+    Ok((context, evidence))
 }
 
 pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<ReverseCollection> {
@@ -1357,11 +1432,18 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             summary.layer.clone_from(layer);
         }
         summary.label.clone_from(&result.label);
-        let mut common = common(&mut contexts, record_id, summary, accuracy)?;
+        let (context, area_evidence) = if let Some(hits) = &result.evidence.atom_areas {
+            let (context, evidence) = atom_context(&mut contexts, hits)?;
+            (Some(context), evidence)
+        } else {
+            (None, BTreeMap::new())
+        };
+        let mut common = common(&mut contexts, record_id, summary, accuracy, context)?;
         name_stated_parts(&mut contexts, &mut common)?;
         let properties = ReverseProperties {
             common,
             distance_m: result.distance_m,
+            area_evidence,
         };
         features.push(ReverseFeature::new(lon, lat, properties));
     }
@@ -1383,9 +1465,18 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             Error::Inconsistent(format!("context record {record_id} has no point"))
         })?;
         let accuracy = Accuracy::of(point.precision, &summary.source);
+        let mut common = common(&mut contexts, record_id, summary, accuracy, None)?;
+        if response
+            .result
+            .as_ref()
+            .is_some_and(|result| result.evidence.atom_areas.is_some())
+        {
+            common.context = Context::default();
+        }
         let properties = ReverseProperties {
-            common: common(&mut contexts, record_id, summary, accuracy)?,
+            common,
             distance_m: None,
+            area_evidence: BTreeMap::new(),
         };
         features.push(ReverseFeature::new(point.lon, point.lat, properties));
     }
@@ -1429,6 +1520,7 @@ fn common(
     record_id: RowIndex,
     summary: Summary,
     accuracy: Accuracy,
+    context: Option<Context>,
 ) -> Result<Common> {
     let layer = Layer::parse(&summary.layer).ok_or_else(|| {
         Error::Inconsistent(format!(
@@ -1454,7 +1546,10 @@ fn common(
         None
     };
     let address = summary.address.with_parts();
-    let context = contexts.of(record_id)?;
+    let context = match context {
+        Some(context) => context,
+        None => contexts.of(record_id)?,
+    };
     let stored_address = layer == Layer::Address
         && !summary.id.starts_with("derived:")
         && accuracy != Accuracy::Interpolated;

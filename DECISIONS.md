@@ -1255,16 +1255,15 @@ Evidence.
 
 Tests cover a ring ending at 180 with one starting at -180 (one area), islands either side of the antimeridian, and two equal gaps.
 
-### Nine admin tiers, with one tier reserved for each level still to come
+### Nine admin tiers reserve deeper preferences
 
 Where. `assign_layers_by_containment` and `ADMIN_LAYER_ORDER` in `src/builder/osm/boundary.rs`.
 
-Admin boundaries rank into nine layers, a sub-tier under each conventional tier, so no level competes for a slot and none is dropped.
-Each country's levels get a tier outermost first and never go back up.
-While placing a level the code keeps one tier for every level still to come, so an outer level's preference cannot eat the ladder and strand the rest at the innermost tier.
-A level that wants a tier already passed goes to the sub-tier instead.
-A level wanted by several deeper levels yields a tier so the innermost keeps the shared one.
-A country deeper than the nine tiers ends with its innermost levels sharing the last tier, and the chain keeps the outermost of the pair rather than dropping it.
+Admin boundaries rank into nine layers, with a sub-tier under each conventional tier.
+The assignment cursor leaves room for deeper levels as it places levels with free preferences.
+A level whose preferred slot is held can move one tier deeper if that slot is free and no later level requests it.
+Otherwise it shares its preferred tier, and the shallower level supplies the shown context.
+A country with more levels than slots can also share the last tier.
 
 Rejected.
 
@@ -2718,6 +2717,274 @@ Rejected.
 
 - **Fit the confidence model on rows the Pack was built from.** Such a row is found as itself, so a model fit to it rates every answer too high.
 - **Use the normal search time budget during calibration.** Results would depend on how loaded the machine was.
+
+### Reverse areas come from the query point
+
+Where. `builder/osm/areas/runtime.rs`, `PackReverseGeocoder` and `response::reverse_collection`.
+
+Pack schema 13 adds `areas/atoms` to builds with the area asset.
+The nearest-address and street searches still choose address and street evidence.
+All area tiers in a reverse answer come from the query point's atom. A point
+can have area context with no nearby address or street. Packs from before the
+section use their existing reverse context. The postcode search also retains
+its spatial context tree and postcode evidence until postcode polygons exist.
+
+The asset and the Pack use the same compressed geometry frames. The Pack
+writes its area references once per source block and copies the frames
+verbatim. The builder's point-in-area lookup keeps the exact crossing
+predicates in memory and discards decoded endpoints. Reverse reads the
+endpoints from the frames and caches them in degrees for boundary distances.
+The export admits one verified block at a time under the memory budget and reserves the frame directory separately.
+The staged section belongs to the configured scratch directory and remains accounted for across a checkpoint.
+Sealing saves the Pack state after appending the section, so resume retains its directory entry and bytes.
+The integer line coefficients fit in i64. A source edge spans at most 3.6
+billion longitude and 1.8 billion latitude units, which bounds the intercept
+by 6.48 quintillion. The decoder stores the coefficients compactly and uses
+i128 for the crossing products and comparisons.
+
+Among administrative outlines in one tier, the shallower level takes
+precedence. The remaining administrative and named outlines compete by area,
+with the Pack row as a stable tie key. This applies to every country and tier.
+An area with two roles uses one row and stores its secondary tier in the upper four bits of the tier byte.
+Atom section version 3 uses the same row width and frame encoding, and the runtime reads older version 2 sections with a single tier.
+An unoutlined place point cannot provide containment evidence.
+The London fixture therefore returns Greater London as
+district and Westminster as sublocality. The Munich fixture returns its
+München outline as district and Altstadt-Lehel as sublocality. The address
+builder's separate settlement-point rules supply the locality in both cases.
+
+The nearest edge that changes a selected level supplies its margin in metres
+within the surrounding cells. `accuracy_m` describes up to 1,000 metres of point
+uncertainty. Its circle can make a tier ambiguous and return the other named
+areas it reaches.
+Both endpoints move by the same longitude rotation, so a circle spanning a polar row measures the original edge.
+Runtime decompression checks both declared sizes and grows the output buffer from bytes produced by the decoder.
+The circle can also reach a named area in a tier absent at the exact center, including across a retained frame edge.
+That tier gets evidence on the first feature without a center area or margin.
+A native same-Pack replay matched all 1,144 Dutch center-only bodies and 55 of 58 accuracy bodies.
+The other three added Amsterdam place evidence for absent center tiers and preserved the existing selections and evidence.
+All 24 schema-12 controls matched byte for byte.
+
+On the earlier matched Dutch input used by the reverse benchmark, the atom
+section was 10,513,593 bytes. It retained 307 of 392 source frames byte for
+byte. The Pack was 303,691,522 bytes, up 10,595,104 B from PR 2 and 3,345,353 B
+from main (1.11%).
+The same 1,144 queries improved from
+1,140 to 1,144 correct official municipality answers and from 140 to 299
+correct official neighbourhood answers. Counting the OSM outlines under the
+fixed tier assignment, correct neighbourhood answers rose from 1,062 to 1,144.
+
+Packs copy each frame that contains a cell from the same footprint used for
+asset downloads and OpenAddresses coverage. The footprint keeps occupied
+input cells and clips them to the declared bounds when present.
+The serving lookup can use the rest of a copied frame for open land.
+Margins and accuracy alternatives use retained frames, so an area beyond
+the retained geometry can be absent even where the accuracy circle reaches it.
+
+In an earlier pass using declared bounds with an accuracy halo, matched
+OSM-only city Packs added 12,765 B in Monaco (0.68%),
+165,491 B in Brussels (1.29%), 102,736 B in Berlin (0.86%) and 257,652 B in
+Paris (1.67%). Brussels went from 72 copied frames to seven, Berlin from 48
+to two and Paris from 261 to three. These builds use region-built assets and
+every retained frame matches its source bytes.
+
+The matched planet-backed extracts have more complete outlines and different
+area records. They used the same input flags as main. Pack sizes and the cold
+build times were as follows.
+
+| Extract | Main Pack | Atom Pack | Atom section | Main time | Atom time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Illinois | 80,005,335 B | 146,439,947 B | 7,099,468 B | 23.1 s | 55.7 s |
+| Delaware | 17,387,891 B | 18,824,155 B | 1,153,907 B | 10.3 s | 13.6 s |
+| Monaco | 1,879,897 B | 2,407,066 B | 382,914 B | 1.1 s | 5.2 s |
+
+Illinois accepted 4,752,345 OpenAddresses rows after the coverage change.
+The same archive supplied zero accepted rows on main. Delaware's 596,490
+accepted rows were identical between builds. All embedded frames matched the
+planet source bytes. The atom runs fetched 21,219,815 B for Illinois,
+8,054,919 B for Delaware and 7,168,399 B for Monaco on an empty cache. The
+three warm builds made zero requests.
+
+The first cold Utrecht profile spent 95.2 ms parsing geometry, 0.55 ms in
+Zstandard and 0.42 ms searching edges. The first shared decoder revision
+reduced parsing to 49.4 ms across the same two frames. A detailed trace spent
+13.2 ms constructing fractional line predicates in a 32.2 ms parse. The
+decoder now constructs integer predicates without rational allocation and
+normalizes the fractional slope once. Before and after decoding the same
+Pack, 1,202 response bodies matched byte for byte, including 58 accuracy
+circle requests. The median first Utrecht response over eight fresh servers
+per binary fell from 32.21 ms to 26.38 ms on the shared host.
+In an alternating trace of eight fresh servers per binary, median time for
+the same two frame parses fell from 26.46 ms to 11.70 ms.
+On the same Pack, eight first sweeps per binary gave thread CPU p99 of
+0.396 ms before and 0.393 ms after, including lookup, hydration and JSON.
+
+The earlier warm benchmark used 41,184 timed requests per Pack, with an
+untimed warmup on each run. Thread CPU p50/p99, including lookup, response
+hydration, and JSON serialization, was 124/333 µs on main and 125/341 µs on
+the atom Pack. Per-run p99 pairs were 338/340, 332/340, and 328/345 µs.
+Eight alternating HTTP trials with that Dutch Pack measured cold p50/p99
+of 0.337/0.976 ms on main and 0.317/2.379 ms on the atom Pack. Warm HTTP
+p50/p99 was 0.335/0.856 ms on main and 0.309/0.815 ms on the atom Pack.
+In a second run with CPU affinity, pooled cold p99 was 1.375 ms on main,
+0.656 ms before the final decoder, and 3.580 ms with it. The planet builds
+were active throughout. Median warm p99 across its runs was 0.530 ms on
+main and 0.552 ms on the final Pack. HTTP tail latency varied across trials.
+
+Encoding the 16,062 verified planet blocks from 2026-10-26 at full coverage
+produced 117,366 frames and a section of 1,979,636,744 B for 1,279,648 areas.
+The compressed frames used 1,952,847,352 B and the directory and deduplicated
+area references used 26,789,392 B. The source atom asset's compressed blocks
+used 2,290,489,467 B. This measurement encodes the section independently of
+rebuilding the planet's address and search indexes.
+
+On the same 2026-10-26 OSM-only planet input, main built a 15,369,047,751 B
+Pack and the earlier clipped-frame build produced 17,273,104,308 B. The net increase
+was 1,904,056,557 B (12.39%). The 1,977,639,414 B atom section held 114,985
+byte-identical source frames from 13,744 blocks. Geometry in those frames
+used 1,944,122,214 B. Area references and the directory used 33,517,200 B.
+Other sections shrank by a net 73,582,857 B, led by the text index, text
+context postings, and gazetteer cells. All 59 main and 60 candidate Pack
+section checksums passed. Direct reverse queries returned Nieuwegracht-Oost
+in Utrecht and Cook County, Illinois, at 233 South Wacker Drive.
+
+The local measurement harness ran out of memory entering context-record
+writing. Compacting each in-memory edge from 96 to 64 bytes let the build
+resume after street joining. For the remaining index and training work, the
+production CLI resumed from the saved Pack sections with its normal
+allocator and finished sealing the Pack.
+
+The builder keeps verified compressed geometry and its area rows in memory.
+It checks every frame as its block arrives, then discards the decoded geometry
+until a lookup needs it. A sharded cache decodes one fine frame on a miss and
+reserves space for the largest frame and decode workspace in each shard. Cell
+coverage also checks vertices in adjoining frames of the same block when they
+share the cell's edge. Containment uses the same exact predicates and returns
+area rows from the verified input, which outlive decoded geometry.
+
+Settlement and street containment work groups queries by cache shard and fine
+frame. Record order sent settlement queries back to evicted geometry. Global
+street-name order scattered points even more widely. Each shard now works
+through its frames in order. Town names and dots keep their original row
+order, and street joining still processes the original name runs.
+
+The builder keeps every decoded frame when the whole selected geometry fits its cache allowance.
+An earlier coarse-block cache exposed the impact of shard capacity on regional builds.
+An even allowance per shard had evicted blocks from a small Dutch working set despite spare capacity in other shards.
+Edge decoding, integer predicate setup, varints and decompression took about 41% of the samples in the affected stage.
+With aggregate sizing and concurrent read hits, no atom decoder or decompression symbol exceeded 0.8% in a repeat profile.
+The eight-worker first attempt still had not reached context-record writing at 11 minutes 32 seconds.
+The repeat reached that stage at 4 minutes, including 73.1 seconds of town-reach and other context work after import.
+The lookup mechanism and Pack sections use the same predicates and data.
+
+On 96 dispersed verified planet blocks, 4,000 four-worker debug lookups
+took 116.867 s with coarse-block decoding and 2.686 s with fine-frame
+decoding. The same byte-budget test reserved 302,333,541 B and 143,952,484 B,
+respectively. All 6,375 point and 10,560 inclusive cell checks across the
+debug comparisons returned the same areas.
+
+Final fixed-frame evidence.
+
+The Dutch Pack was 302,204,688 B against 300,346,169 B for main, an increase of 1,858,519 B or 0.62%.
+Its atom section used 8,732,325 B, and all 438 retained frames matched the producer bytes.
+All 1,202 recorded HTTP responses, including 58 accuracy requests, matched the preceding build after grouping the builder lookups.
+The official benchmark returned 1,144 of 1,144 correct countries on both Packs, 0 to 1,144 correct regions, 1,140 to 1,127 correct municipalities, and 28 to 299 correct neighbourhoods.
+The source-outline benchmark returned 1,144 of 1,144 countries and localities on both Packs, 0 to 1,144 regions, and 785 to 1,144 neighbourhoods.
+The municipality difference comes from choosing a smaller named outline at 17 official fixture points where the register expects Enschede.
+The house, street and postcode grades did not change.
+The Pack builder now interprets an outline tagged `place=locality` as a named place.
+The administrative tier of an area with that tag still comes from its administrative level.
+The production-asset Dutch rebuild scored 1,144 of 1,144 official municipalities and OSM-outline localities with the benchmark at `7066e02`.
+All 17 estate points returned Enschede as locality.
+Official postcode stayed at 763 of 1,143, and OSM-outline neighbourhood stayed at 1,144 of 1,144.
+A context-only reverse ranks each atom feature by its most specific occupied tier before choosing the primary feature.
+The reviewed production-pin Dutch Pack was 308,142,075 B, up 2.60% from main.
+All 60 sections verified, and the 615 retained frames in its 13,182,307 B atom section matched the release byte for byte.
+With 12 alternating trials on CPUs 24–25 and 1,144 queries per phase and trial, warm HTTP p50/p99 was 0.286/0.582 ms on main and 0.311/0.592 ms on the Pack rebuilt with the published release.
+Cold p50/p99 was 0.287/0.715 ms and 0.317/0.883 ms in the same session.
+A separate run on the same version 2 Pack compared the two reverse readers.
+Cold p50/p99 was 0.317/0.727 ms before review and 0.313/0.741 ms afterward.
+Warm p50/p99 was 0.311/0.574 ms and 0.319/0.587 ms respectively.
+Dam Square returns Amsterdam, Noord-Holland and Netherlands. Main returned
+Nederland in both the region and country tiers at that point.
+The Utrecht probe returns Nieuwegracht-Oost.
+
+In the controlled final HTTP session, twelve rotating trials measured 13,728
+requests per Pack and phase. Main to exact reverse cold p50/p99 was
+0.291/0.713 ms to 0.301/0.653 ms. Warm p50/p99 was 0.282/0.534 ms to
+0.299/0.537 ms. This session used the accuracy-reviewed reader on the same
+Packs. An earlier session during the planet build kept the builder off the
+benchmark CPUs and measured cold p50/p99 of 0.303/0.618 ms to 0.310/0.703 ms
+and warm p50/p99 of 0.300/0.571 ms to 0.311/0.553 ms.
+A preceding isolated comparison measured cold
+p99 of 1.030 ms on main and 1.444 ms with atoms, and warm p99 of 1.145 ms and
+0.774 ms. With shared load and no such isolation, the earlier eight-trial
+warm p99 was 2.932 ms on main and 3.568 ms on the atom Pack.
+The warm thread-CPU check took 0.373 ms on main and 0.360 ms with atoms at p99
+across 54,912 requests per Pack.
+With the final frame reader, cold p99.9 thread CPU fell from 18.777 ms on
+compact clipped frames to 5.725 ms, and first-request median fell from
+10.841 to 3.688 ms.
+
+The four city controls used matched OSM-only extracts, four workers and an 8,000 MiB build budget.
+The candidate copied only source frames selected from the occupied cells clipped to the PBF bounds.
+
+| Extract | Main Pack | Exact reverse Pack | Increase | Retained frames |
+| --- | ---: | ---: | ---: | ---: |
+| Monaco | 1,879,900 B | 1,890,489 B | 0.56% | 7 |
+| Brussels | 12,811,081 B | 12,948,513 B | 1.07% | 4 |
+| Berlin | 11,900,305 B | 12,005,094 B | 0.88% | 6 |
+| Paris | 15,464,444 B | 15,580,346 B | 0.75% | 5 |
+
+The next pairs used the planet asset, eight workers and an 8,192 MiB budget.
+Illinois and Delaware used their respective OpenAddresses archives, and Monaco was OSM-only.
+The paired builds shared a disk with the planet jobs.
+
+| Extract | Main Pack | Exact reverse Pack | Main build | Cold build | Cold asset bytes | Warm requests |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Illinois | 80,005,336 B | 144,132,721 B | 22.943 s | 90.730 s | 12,050,489 | 0 |
+| Delaware | 17,387,892 B | 18,296,362 B | 10.775 s | 14.083 s | 7,567,129 | 0 |
+| Monaco | 1,879,899 B | 2,114,952 B | 1.176 s | 5.295 s | 6,813,162 | 0 |
+
+Illinois used 79 Illinois sources and accepted 4,752,345 rows.
+Delaware used six Delaware sources and accepted 596,490 rows.
+The Wacker Drive address returns Cook County, Illinois and United States forward and in reverse.
+The three Basel tripoint probes return Switzerland, France and Germany in order.
+Every retained geometry frame passed byte comparison.
+
+An OSM-only build skips the OpenAddresses footprint vote.
+Label merges charge the growth of enclosing-area rows separately from the
+compressed geometry reservation and its cache.
+
+Four API behavior fixtures use their own lookup deadline when other builds share the machine.
+The short-deadline fixtures continue to assert the timeout contract.
+
+The final OSM-only planet comparison used the 2026-10-26 input and typed-query archive, 12 workers, a 16,000 MiB memory budget and a 150,000 MiB scratch budget on the same machine.
+Main `67109f8` produced a 15,369,047,751 B Pack with 244,822,244 records.
+The final builder and reverse code at `046a2f0` produced 17,142,695,319 B and 244,777,489 records.
+The Pack grew by 1,773,647,568 B (11.54%).
+The 1,799,227,655 B atom section contains 602,345 source-identical frames from 13,531 blocks.
+The compressed geometry takes 1,747,496,843 B and its directory and references to existing records take 51,730,812 B.
+All other sections and the container differ by a net decrease of 25,580,087 B.
+All 59 main and 60 candidate section checksums passed.
+The sealed planet Pack passed Dam Square, Utrecht, both Wacker Drive directions and all three Basel probes.
+The final accuracy reader passed the same world queries with a 10-second lookup deadline after a cold Wacker forward query timed out under the default one-second deadline.
+Two later pairs used the production one-second deadline, fresh servers on CPUs 24–25 and zero cached Pack pages before launch.
+Both Packs timed out on their first Wacker query and on the immediate repeat, with the run order reversed for the second pair.
+The first request read 419,672,064 B and 210,345,984 B from disk on main and 339,185,664 B and 453,459,968 B on atoms.
+
+Peak process RSS was 24,515,100 KiB on main and 22,705,708 KiB across the candidate checkpoint processes, down 7.38%.
+Every stage that stayed within the 16,000 MiB RSS threshold on main also stayed within it on the candidate.
+Context-record writing peaked at 12,149 MiB on main and 10,258 MiB on the candidate.
+Record writing peaked at 14,528 MiB and 15,443 MiB, respectively.
+The resumed process's whole-run high water was 17,477,592 KiB, including the final generation verification outside the stage samples.
+That peak fits the budget plus its 1,280 MiB overhead allowance.
+
+Recorded build time was 1 h 49 m 27 s on main and 2 h 36 m 34 s on the candidate.
+The candidate reused the scan, way assembly and ordered-context checkpoints and ran the last segment in 1 h 30 m 15 s.
+The reported time includes work represented by those checkpoints and excludes discarded attempts.
+Street and place joining took 600.3 s on main and 1,345.4 s on the candidate.
+Record writing fell from 1,110.9 s to 906.8 s.
 
 ### Coordinate benchmark is separate from the equality benchmark
 

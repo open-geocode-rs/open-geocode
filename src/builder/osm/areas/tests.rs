@@ -10,8 +10,8 @@ use super::{
         test_pbf::{TestElement, node, relation, way, write_pbf, write_pbf_with_relation_members},
     },
     AtomBlock, Index, Layout, Report, Scratch,
-    block::block_of,
-    build, build_verified, fs, read_atom_block, write_asset,
+    block::{CoordinateUse, block_of},
+    build, build_verified, frame, fs, read_atom_block, write_asset,
 };
 
 const STEM: &str = "admin-areas-2026-10-26";
@@ -153,7 +153,7 @@ fn build_assembled(
     .expect("write assembled asset");
 }
 
-fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock> {
+fn encoded_blocks(output: &std::path::Path) -> Vec<(Vec<u8>, u64)> {
     let index: Index = serde_json::from_slice(
         &fs::read(output.join(format!("{STEM}.index"))).expect("index file"),
     )
@@ -167,8 +167,16 @@ fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock> {
         .map(|block| {
             let start = block.offset as usize;
             let end = start + block.bytes as usize;
-            let parsed = read_atom_block(&parts[block.part][start..end], block.decoded_bytes)
-                .expect("atom block");
+            (parts[block.part][start..end].to_vec(), block.decoded_bytes)
+        })
+        .collect()
+}
+
+fn read_assets(output: &std::path::Path) -> BTreeMap<[u32; 2], AtomBlock> {
+    encoded_blocks(output)
+        .into_iter()
+        .map(|(bytes, size)| {
+            let parsed = read_atom_block(&bytes, size).expect("atom block");
             (parsed.key, parsed)
         })
         .collect()
@@ -185,7 +193,7 @@ fn lookup(blocks: &BTreeMap<[u32; 2], AtomBlock>, lon: f64, lat: f64) -> Vec<i64
         .collect()
 }
 
-static WORLD: LazyLock<BTreeMap<[u32; 2], AtomBlock>> = LazyLock::new(|| {
+static WORLD_ASSET: LazyLock<TempDir> = LazyLock::new(|| {
     let temp = TempDir::new("atoms-world");
     let input = temp.join("world.osm.pbf");
     let out = temp.join("asset");
@@ -199,8 +207,45 @@ static WORLD: LazyLock<BTreeMap<[u32; 2], AtomBlock>> = LazyLock::new(|| {
     }
     write_pbf(&input, &[nodes, ways]);
     build_verified(&input, &out, Some(DATE), 512).expect("world asset");
-    read_assets(&out)
+    temp
 });
+
+static WORLD: LazyLock<BTreeMap<[u32; 2], AtomBlock>> =
+    LazyLock::new(|| read_assets(&WORLD_ASSET.join("asset")));
+
+#[test]
+fn pack_frames_preserve_memberships_across_cell_spans_and_block_seams() {
+    let mut split = BTreeMap::new();
+    for (bytes, size) in encoded_blocks(&WORLD_ASSET.join("asset")) {
+        let (areas, frames) = frame::open(&bytes, size).expect("open producer block");
+        let ids = areas
+            .iter()
+            .map(|area| area.atom_source().1)
+            .collect::<Vec<_>>();
+        for frame in frames {
+            let decoded =
+                frame::decode_frame(frame.bytes, frame.decoded).expect("uncompress frame");
+            split.insert(
+                frame.key,
+                AtomBlock::decode_geometry(&decoded, ids.clone(), CoordinateUse::Crossing)
+                    .expect("read frame"),
+            );
+        }
+    }
+    for x in (-100_000..=100_000).step_by(3_901).chain([-1, 0, 1]) {
+        for y in (-100_000..=100_000).step_by(3_907).chain([-1, 0, 1]) {
+            let expected = lookup(&WORLD, f64::from(x) * 1e-7, f64::from(y) * 1e-7);
+            let actual = split
+                .get(&super::frame::frame_key(cell(x, y)))
+                .and_then(|block| block.containing_areas(x, y))
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{x}, {y}");
+        }
+    }
+}
 
 #[test]
 fn every_sample_gets_the_areas_its_source_polygons_cover() {

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -868,6 +868,24 @@ impl ScratchFile {
 
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    pub(crate) fn overwrite(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
+        if offset > self.bytes || bytes.len() as u64 > self.bytes - offset {
+            return Err(Error::BadScratch {
+                path: self.path.clone(),
+                detail: "an overwrite exceeds the scratch file length",
+            });
+        }
+        let file = self.file.as_mut().expect("open until dropped");
+        let started = Instant::now();
+        file.seek(SeekFrom::Start(offset)).at("seek", &self.path)?;
+        file.write_all(bytes).at("write", &self.path)?;
+        file.seek(SeekFrom::End(0)).at("seek", &self.path)?;
+        self.scratch.add_write_time(started.elapsed());
+        self.owner.wrote(0, bytes.len() as u64, bytes.len() as u64);
+        self.scratch.count_written(bytes.len() as u64);
+        Ok(())
     }
 }
 

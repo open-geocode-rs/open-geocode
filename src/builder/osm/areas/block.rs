@@ -4,7 +4,7 @@ use std::{
 };
 
 use num_bigint::BigInt;
-use num_rational::BigRational;
+use num_rational::{BigRational, Ratio};
 use num_traits::{ToPrimitive, Zero};
 use rustc_hash::FxHashMap;
 
@@ -43,27 +43,125 @@ pub(super) fn quadrants([west, south, east, north]: Bounds) -> Option<[Bounds; 4
 pub(super) enum CoordinateUse {
     Exact,
     Crossing,
+    Distance,
 }
 
-impl CoordinateUse {
-    fn rational(self, points: [Point; 2]) -> Option<Box<[Point; 2]>> {
-        match self {
-            Self::Exact => Some(Box::new(points)),
-            Self::Crossing => None,
+#[derive(Clone)]
+enum Coordinates {
+    Exact(Box<[Point; 2]>),
+    Distance(DistancePoints),
+}
+
+#[derive(Clone)]
+struct DistancePoints {
+    degrees: [[f64; 2]; 2],
+    extent: Bounds,
+}
+
+impl DistancePoints {
+    fn from_ratios<T: ToPrimitive>(points: &[[Ratio<T>; 2]; 2], extent: Bounds) -> Self {
+        Self {
+            degrees: points
+                .each_ref()
+                .map(|point| point.each_ref().map(ratio_degrees)),
+            extent,
         }
     }
 
-    fn integer(self, points: [[i32; 2]; 2]) -> Option<Box<[Point; 2]>> {
+    fn clip(&self, line: [i64; 3], [west, south, east, north]: Bounds) -> Option<[[f64; 2]; 2]> {
+        let [lo_lon, lo_lat, hi_lon, hi_lat] = self.extent;
+        let [dx, dy, intercept] = line.map(i128::from);
+        let longitude = [west, east];
+        let outside_lon = [lo_lon < west, hi_lon > east];
+        let latitude = [south, north];
+        let outside_lat = [lo_lat < south, hi_lat > north];
+        let mut clipped = self.degrees;
+        for (end, point) in clipped.iter_mut().enumerate() {
+            let lat_end = if dy < 0 { 1 - end } else { end };
+            let x = longitude[end];
+            let y = latitude[lat_end];
+            if outside_lon[end] {
+                if dx == 0 {
+                    return None;
+                }
+                let latitude_at_x = dy * i128::from(x) - intercept;
+                let bound = dx * i128::from(y);
+                let past_bound = if lat_end == 0 {
+                    latitude_at_x >= bound
+                } else {
+                    latitude_at_x <= bound
+                };
+                if !outside_lat[lat_end] || past_bound {
+                    *point = [
+                        f64::from(x) * 1e-7,
+                        ratio_degrees(&Ratio::new(latitude_at_x, dx)),
+                    ];
+                    continue;
+                }
+            }
+            if outside_lat[lat_end] {
+                if dy == 0 {
+                    return None;
+                }
+                let longitude_at_y = intercept + dx * i128::from(y);
+                *point = [
+                    ratio_degrees(&Ratio::new(longitude_at_y, dy)),
+                    f64::from(y) * 1e-7,
+                ];
+            }
+        }
+        Some(clipped)
+    }
+}
+
+fn ratio_degrees<T: ToPrimitive>(value: &Ratio<T>) -> f64 {
+    value.numer().to_f64().unwrap_or_default() / value.denom().to_f64().unwrap_or(1.0) * 1e-7
+}
+
+impl CoordinateUse {
+    fn rational(self, points: [Point; 2]) -> Result<Option<Box<Coordinates>>> {
         match self {
-            Self::Exact => self.rational(points.map(|point| point.map(integer))),
+            Self::Exact => Ok(Some(Box::new(Coordinates::Exact(Box::new(points))))),
+            Self::Crossing => Ok(None),
+            Self::Distance => {
+                let [a, b] = &points;
+                let low = std::cmp::min(&a[1], &b[1]);
+                let high = std::cmp::max(&a[1], &b[1]);
+                let rounded = |value: BigRational| {
+                    value
+                        .to_i32()
+                        .ok_or(Error::Decode("atom edge coordinate out of range"))
+                };
+                let extent = [
+                    rounded(a[0].floor())?,
+                    rounded(low.floor())?,
+                    rounded(b[0].ceil())?,
+                    rounded(high.ceil())?,
+                ];
+                Ok(Some(Box::new(Coordinates::Distance(
+                    DistancePoints::from_ratios(&points, extent),
+                ))))
+            }
+        }
+    }
+
+    fn integer(self, points: [[i32; 2]; 2], extent: Bounds) -> Option<Box<Coordinates>> {
+        match self {
+            Self::Exact => Some(Box::new(Coordinates::Exact(Box::new(
+                points.map(|point| point.map(integer)),
+            )))),
             Self::Crossing => None,
+            Self::Distance => Some(Box::new(Coordinates::Distance(DistancePoints {
+                degrees: points.map(|point| point.map(|coordinate| f64::from(coordinate) * 1e-7)),
+                extent,
+            }))),
         }
     }
 }
 
 #[derive(Clone)]
 pub(super) struct Edge {
-    points: Option<Box<[Point; 2]>>,
+    points: Option<Box<Coordinates>>,
     left: u32,
     right: u32,
     line: [i64; 3],
@@ -182,6 +280,22 @@ impl<A> AtomBlock<A> {
             .map(|area| &self.areas()[area as usize])
             .collect(),
         )
+    }
+
+    pub(super) fn edges(
+        &self,
+        key: u32,
+        mut visit: impl FnMut(&Edge, Bounds, usize, usize),
+    ) -> Result<()> {
+        let Some(span) = self.span(key) else {
+            return Ok(());
+        };
+        let chain = |atom: u32| self.atoms[atom as usize].chain as usize;
+        span.cell.visit_edges(cell_box(key), &mut |id, bounds| {
+            let edge = &self.edges[id as usize];
+            visit(edge, bounds, chain(edge.left), chain(edge.right));
+            Ok(())
+        })
     }
 
     fn span(&self, key: u32) -> Option<&Span> {
@@ -481,7 +595,9 @@ impl<A> AtomBlock<A> {
         }
         Ok(result)
     }
+}
 
+impl AtomBlock {
     pub(super) fn split_frames(&self) -> Result<BTreeMap<[u32; 2], AtomBlock<()>>> {
         const COLUMNS: u32 = super::frame::FRAME_COLUMNS;
         let mut groups: BTreeMap<_, FrameParts<'_>> = BTreeMap::new();
@@ -511,9 +627,9 @@ impl<A> AtomBlock<A> {
     fn frame_part(&self, parts: FrameParts<'_>) -> Result<AtomBlock<()>> {
         let mut used_atoms = BTreeSet::new();
         let mut edges = FrameEdges::default();
-        for (_, _, cell) in &parts.spans {
+        for &(first, _, cell) in &parts.spans {
             cell.atoms(&self.edges, &mut used_atoms);
-            cell.visit_edges(&mut |id| edges.index(id))?;
+            cell.visit_edges(cell_box(first), &mut |id, _| edges.index(id))?;
         }
         edges.merge(&self.edges)?;
         let used_chains = used_atoms
@@ -614,6 +730,25 @@ impl<A> AtomBlock<A> {
 }
 
 impl Edge {
+    pub(super) fn coordinate_bytes(&self) -> usize {
+        match self.points.as_deref() {
+            Some(Coordinates::Exact(_)) => {
+                std::mem::size_of::<Coordinates>()
+                    + std::mem::size_of::<[Point; 2]>()
+                    + 16 * std::mem::size_of::<u64>()
+            }
+            Some(Coordinates::Distance(_)) => std::mem::size_of::<Coordinates>(),
+            None => 0,
+        }
+    }
+
+    pub(super) fn distance_in_leaf(&self, bounds: Bounds) -> Option<[[f64; 2]; 2]> {
+        match self.points.as_deref() {
+            Some(Coordinates::Distance(points)) => points.clip(self.line, bounds),
+            _ => None,
+        }
+    }
+
     fn intersects(&self, [west, south, east, north]: Bounds) -> bool {
         let [left, bottom, right, top] = self.touch;
         if west > right || east < left || south > top || north < bottom {
@@ -628,6 +763,10 @@ impl Edge {
     fn exact_points(&self) -> &[Point; 2] {
         self.points
             .as_deref()
+            .and_then(|points| match points {
+                Coordinates::Exact(points) => Some(points.as_ref()),
+                Coordinates::Distance(_) => None,
+            })
             .expect("producer keeps exact edge endpoints")
     }
 
@@ -655,6 +794,9 @@ impl Edge {
                 return Err(Error::Decode("an atom edge has unordered endpoints"));
             }
             return Self::integer(points, left, right, coordinates);
+        }
+        if let Some(edge) = Self::fractional_word(&points, left, right, coordinates) {
+            return Ok(edge);
         }
         let points = points.map(|point| point.map(EncodedCoordinate::rational));
         if points[0] >= points[1] {
@@ -688,7 +830,7 @@ impl Edge {
         let y = i64::from(b) - i64::from(a);
         let (dx, dy) = if x == 0 {
             (0, 1)
-        } else {
+        } else if matches!(coordinates, CoordinateUse::Exact) {
             let mut divisor = x.abs();
             let mut other = y.abs();
             while other != 0 {
@@ -696,11 +838,14 @@ impl Edge {
             }
             let signed = divisor * x.signum();
             (x / signed, y / signed)
+        } else {
+            (x.abs(), y * x.signum())
         };
         let (south, north) = (a.min(b), a.max(b));
+        let extent = [west, south, east, north];
         let intercept = i128::from(dy) * i128::from(west) - i128::from(dx) * i128::from(a);
         Ok(Self {
-            points: coordinates.integer([[west, a], [east, b]]),
+            points: coordinates.integer([[west, a], [east, b]], extent),
             left,
             right,
             line: [
@@ -709,7 +854,7 @@ impl Edge {
                 i64::try_from(intercept)
                     .map_err(|_| Error::Decode("atom edge intercept overflows"))?,
             ],
-            touch: [west, south, east, north],
+            touch: extent,
             north_ceil: north,
         })
     }
@@ -775,7 +920,7 @@ impl Edge {
             rounded(north.floor())?,
         ];
         Ok(Self {
-            points: coordinates.rational(points),
+            points: coordinates.rational(points)?,
             left,
             right,
             line: [dx, dy, intercept],
@@ -783,16 +928,100 @@ impl Edge {
             north_ceil,
         })
     }
+
+    fn fractional_word(
+        points: &[[EncodedCoordinate; 2]; 2],
+        left: u32,
+        right: u32,
+        coordinates: CoordinateUse,
+    ) -> Option<Self> {
+        if matches!(coordinates, CoordinateUse::Exact) {
+            return None;
+        }
+        let [a, b] = points;
+        let ratios = |point: &[EncodedCoordinate; 2]| {
+            Some([point[0].ratio_in_word()?, point[1].ratio_in_word()?])
+        };
+        let [start, end] = [ratios(a)?, ratios(b)?];
+        let diff = |axis: usize| {
+            let [a, b] = [&start[axis], &end[axis]];
+            let (a_num, a_den) = (i128::from(*a.numer()), i128::from(*a.denom()));
+            let (b_num, b_den) = (i128::from(*b.numer()), i128::from(*b.denom()));
+            (b_num * a_den - a_num * b_den, a_den * b_den)
+        };
+        let (x, x_den) = diff(0);
+        let (y, y_den) = diff(1);
+        if (x, y) <= (0, 0) {
+            return None;
+        }
+        let (dx, dy) = if x == 0 {
+            (0, 1)
+        } else {
+            let numerator = y.checked_mul(x_den)?;
+            let slope = Ratio::new(numerator.checked_abs()?, x.checked_mul(y_den)?);
+            let delta = |value: i128| {
+                i64::try_from(value)
+                    .ok()
+                    .filter(|&value| value <= 3_600_000_000)
+            };
+            (
+                delta(*slope.denom())?,
+                delta(*slope.numer())? * if numerator < 0 { -1 } else { 1 },
+            )
+        };
+        let [lon, lat] = &start;
+        let numerator = i128::from(*lon.numer()) * i128::from(dy) * i128::from(*lat.denom())
+            - i128::from(*lat.numer()) * i128::from(dx) * i128::from(*lon.denom());
+        let denominator = i128::from(*lon.denom()) * i128::from(*lat.denom());
+        if numerator % denominator != 0 {
+            return None;
+        }
+        let intercept = i64::try_from(numerator / denominator).ok()?;
+        let [ay, by] = [&a[1], &b[1]];
+        let lat_floor = ay.whole.min(by.whole);
+        let lat_ceil = ay.ceil()?.max(by.ceil()?);
+        let points = match coordinates {
+            CoordinateUse::Distance => Some(Box::new(Coordinates::Distance(
+                DistancePoints::from_ratios(
+                    &[start, end],
+                    [a[0].whole, lat_floor, b[0].ceil()?, lat_ceil],
+                ),
+            ))),
+            CoordinateUse::Exact | CoordinateUse::Crossing => None,
+        };
+        Some(Self {
+            points,
+            left,
+            right,
+            line: [dx, dy, intercept],
+            touch: [
+                a[0].ceil()?,
+                ay.ceil()?.min(by.ceil()?),
+                b[0].whole,
+                ay.whole.max(by.whole),
+            ],
+            north_ceil: lat_ceil,
+        })
+    }
 }
 
 impl Cell {
-    fn visit_edges(&self, visit: &mut impl FnMut(u32) -> Result<()>) -> Result<()> {
+    fn visit_edges(
+        &self,
+        bounds: Bounds,
+        visit: &mut impl FnMut(u32, Bounds) -> Result<()>,
+    ) -> Result<()> {
         match self {
             Self::Interior(_) => Ok(()),
-            Self::Border { edges, .. } => edges.iter().copied().try_for_each(visit),
-            Self::Split(children) => children
-                .iter()
-                .try_for_each(|child| child.visit_edges(visit)),
+            Self::Border { edges, .. } => edges.iter().try_for_each(|&id| visit(id, bounds)),
+            Self::Split(children) => {
+                let children_bounds =
+                    quadrants(bounds).ok_or(Error::Decode("an atom cell cannot subdivide"))?;
+                for (child, bounds) in children.iter().zip(children_bounds) {
+                    child.visit_edges(bounds, visit)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -1060,6 +1289,23 @@ struct EncodedCoordinate {
 }
 
 impl EncodedCoordinate {
+    fn ceil(&self) -> Option<i32> {
+        self.whole.checked_add(i32::from(self.fraction.is_some()))
+    }
+
+    fn ratio_in_word(&self) -> Option<Ratio<i64>> {
+        let Some((remainder, denominator)) = self.fraction else {
+            return Some(Ratio::from_integer(i64::from(self.whole)));
+        };
+        let denominator = i64::from(i32::try_from(denominator).ok()?);
+        let remainder = i64::try_from(remainder).ok()?;
+        let reduced = Ratio::new(remainder, denominator);
+        Some(Ratio::new_raw(
+            i64::from(self.whole) * reduced.denom() + reduced.numer(),
+            *reduced.denom(),
+        ))
+    }
+
     fn decode(input: &mut &[u8], previous: i32) -> Result<Self> {
         let flag = get_i64(input)?;
         let whole = i32::try_from(i64::from(previous).saturating_add(flag >> 1))

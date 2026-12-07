@@ -174,10 +174,12 @@ pub struct StreetParts {
     pub suffix: Option<String>,
 }
 
-/// Areas containing the result, one per tier, most specific first. A tier
-/// the country does not map is absent.
+/// Containing areas, one per tier, most specific first. A tier the country
+/// does not map is absent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Context {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subneighbourhood: Option<ContextArea>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub neighbourhood: Option<ContextArea>,
     #[serde(skip_serializing_if = "Option::is_none")]

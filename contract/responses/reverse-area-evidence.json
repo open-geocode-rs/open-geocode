@@ -1,0 +1,170 @@
+{
+  "features": [
+    {
+      "geometry": {
+        "coordinates": [
+          -0.00005,
+          0.001
+        ],
+        "type": "Point"
+      },
+      "properties": {
+        "accuracy": "rooftop",
+        "address": {
+          "housenumber": "8",
+          "street": "Border Road",
+          "street_parts": {
+            "name": "Border",
+            "type": "Road"
+          }
+        },
+        "address_lines": [
+          "Border Road 8",
+          "East Town",
+          "Testland"
+        ],
+        "area_evidence": {
+          "country": {
+            "ambiguous": false,
+            "margin_m": null,
+            "source": "atom"
+          },
+          "locality": {
+            "alternatives": [
+              {
+                "id": "osm:way:20",
+                "name": "West Town"
+              }
+            ],
+            "ambiguous": true,
+            "margin_m": 11.119508021659694,
+            "source": "atom"
+          },
+          "place": {
+            "ambiguous": true,
+            "margin_m": 8.895606417327752,
+            "source": "atom"
+          }
+        },
+        "context": {
+          "country": {
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland"
+          },
+          "locality": {
+            "id": "osm:way:30",
+            "name": "East Town"
+          },
+          "place": {
+            "id": "osm:way:50",
+            "name": "Garden Estate"
+          }
+        },
+        "distance_m": 16.679262032489543,
+        "id": "osm:node:1",
+        "label": "8 Border Road",
+        "layer": "address",
+        "name": "8 Border Road",
+        "source": {
+          "dataset": "osm"
+        }
+      },
+      "type": "Feature"
+    },
+    {
+      "geometry": {
+        "coordinates": [
+          0.01,
+          0.0
+        ],
+        "type": "Point"
+      },
+      "properties": {
+        "accuracy": "centroid",
+        "bbox": [
+          0.0,
+          -0.02,
+          0.02,
+          0.02
+        ],
+        "id": "osm:way:30",
+        "label": "East Town",
+        "layer": "locality",
+        "name": "East Town",
+        "source": {
+          "dataset": "osm"
+        }
+      },
+      "type": "Feature"
+    },
+    {
+      "geometry": {
+        "coordinates": [
+          0.0,
+          0.0
+        ],
+        "type": "Point"
+      },
+      "properties": {
+        "accuracy": "centroid",
+        "bbox": [
+          -0.03,
+          -0.03,
+          0.03,
+          0.03
+        ],
+        "code": "NL",
+        "id": "osm:way:10",
+        "label": "Testland",
+        "layer": "country",
+        "name": "Testland",
+        "source": {
+          "dataset": "osm"
+        }
+      },
+      "type": "Feature"
+    },
+    {
+      "geometry": {
+        "coordinates": [
+          0.000095,
+          0.001
+        ],
+        "type": "Point"
+      },
+      "properties": {
+        "accuracy": "centroid",
+        "bbox": [
+          0.00001,
+          0.0,
+          0.00018,
+          0.002
+        ],
+        "id": "osm:way:50",
+        "label": "Garden Estate",
+        "layer": "place",
+        "name": "Garden Estate",
+        "source": {
+          "dataset": "osm"
+        }
+      },
+      "type": "Feature"
+    }
+  ],
+  "geocoding": {
+    "attribution": [
+      {
+        "licence": "ODbL 1.0",
+        "text": "© OpenStreetMap contributors",
+        "url": "https://www.openstreetmap.org/copyright"
+      }
+    ],
+    "point": {
+      "lat": 0.001,
+      "lon": 0.0001
+    },
+    "version": "1"
+  },
+  "type": "FeatureCollection"
+}

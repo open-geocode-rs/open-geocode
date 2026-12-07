@@ -139,6 +139,8 @@ pub(super) struct State {
     #[serde(default)]
     pub town_votes: Vec<RunState>,
     pub sample: Option<(String, u64)>,
+    #[serde(default)]
+    pub atom_section: Option<u64>,
     pub sealing: Option<SealingState>,
     pub sealed: Option<SealedState>,
 }

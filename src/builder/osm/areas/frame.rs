@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use rayon::prelude::*;
 
 use crate::{
@@ -5,7 +7,10 @@ use crate::{
     util::codec::{get_u64, put_u64},
 };
 
-use super::block::{AtomBlock, CoordinateUse, block_of, number};
+use super::{
+    super::footprint::Footprint,
+    block::{AtomBlock, CoordinateUse, block_of, number},
+};
 
 const MAGIC: &[u8] = b"OGATOMS2";
 const FRAME_ROWS: u32 = 8;
@@ -18,6 +23,14 @@ pub(super) fn frame_key(cell: u32) -> [u32; 2] {
 
 pub(super) fn asset_key([row, column]: [u32; 2]) -> [u32; 2] {
     block_of(((row * FRAME_ROWS) << 16) | (column * FRAME_COLUMNS))
+}
+
+pub(super) fn footprint_frames(footprints: &[Footprint]) -> BTreeSet<[u32; 2]> {
+    footprints
+        .iter()
+        .flat_map(Footprint::cells)
+        .map(frame_key)
+        .collect()
 }
 
 pub(super) struct Frame<'a> {

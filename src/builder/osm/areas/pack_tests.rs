@@ -707,6 +707,67 @@ fn a_rebuild_uses_cached_ranges_and_skips_distant_blocks() {
     assert_eq!(rebuilt.geometry_passes.admin_areas_downloaded_bytes, 0);
 }
 
+#[test]
+fn a_resumed_build_reuses_the_atom_section_from_its_configured_scratch() {
+    let dir = TempDir::new("admin-areas-resume-seal");
+    let input = dir.join("town.osm.pbf");
+    write_pbf(
+        &input,
+        &[
+            vec![
+                node(1, 0.001, 0.001, &[]),
+                node(2, 0.001, 0.009, &[]),
+                node(3, 0.009, 0.009, &[]),
+                node(4, 0.009, 0.001, &[]),
+            ],
+            vec![way(
+                10,
+                &[1, 2, 3, 4, 1],
+                &[
+                    ("name", "Town"),
+                    ("boundary", "administrative"),
+                    ("admin_level", "8"),
+                ],
+            )],
+        ],
+    );
+    let pack = dir.join("pack");
+    let scratch = dir.join("elsewhere");
+    let options = test_options(
+        BuildOsmOptions {
+            inputs: vec![input.clone()],
+            pack: pack.clone(),
+            scratch_dir: Some(scratch.clone()),
+            leftover: Leftover::Resume,
+            ..BuildOsmOptions::default()
+        },
+        &[input],
+    );
+    FAIL_BEFORE_CHECKPOINT.set(Some(Step::Seal(1)));
+    let stopped = build_osm_pack(&options);
+    FAIL_BEFORE_CHECKPOINT.set(None);
+    assert!(matches!(
+        stopped.expect_err("stop after writing records"),
+        Error::Inconsistent(message)
+            if message == "injected failure before the checkpoint of Seal(1)"
+    ));
+    let found = resume::find(&pack).expect("find the checkpoint");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].scratch.starts_with(&scratch));
+    let staged = fs::read(found[0].scratch.join(runtime::STAGED)).expect("read staged atoms");
+
+    let report = build_osm_pack(&options).expect("resume the build");
+    let reader = Reader::open(pack).expect("open the resumed Pack");
+    let atoms = reader
+        .container()
+        .raw_section(runtime::SECTION)
+        .expect("read published atoms");
+    assert_eq!(atoms.as_slice(), staged);
+    let traffic = &report.scratch.spills[runtime::STAGED_LABEL];
+    assert_eq!(traffic.peak_bytes, staged.len() as u64);
+    assert_eq!(traffic.live_bytes, 0);
+}
+
 fn stop_before_checkpointing_addresses(options: &BuildOsmOptions) {
     FAIL_BEFORE_CHECKPOINT.set(Some(Step::ImportAddresses));
     let stopped = build_osm_pack(options);
