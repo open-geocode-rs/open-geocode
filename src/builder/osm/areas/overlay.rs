@@ -1,7 +1,10 @@
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering as AtomicOrdering},
+    },
 };
 
 use num_traits::ToPrimitive;
@@ -18,7 +21,7 @@ use crate::{
 use super::{
     super::{
         boundary::BoundaryCandidate,
-        containment::{Shapes, fixed, fixed_edges_between},
+        containment::{EdgeHit, OutlineHit, Shapes, fixed, fixed_edges_between, outline_contains},
         locations::degrees,
     },
     atom_block_key as block_of,
@@ -40,6 +43,7 @@ struct Area<'a> {
     source: (u8, i64),
     bounds: AABB<[f64; 2]>,
     shape: &'a [u8],
+    coverage_changed: AtomicBool,
 }
 
 impl RTreeObject for Area<'_> {
@@ -93,6 +97,7 @@ pub(super) fn blocks(
                     [rect.max().x, rect.max().y],
                 ),
                 shape: candidate.atom_shape(shapes)?,
+                coverage_changed: AtomicBool::new(false),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -113,6 +118,7 @@ pub(super) fn blocks(
         });
     let Some([south, north]) = rows else {
         return Ok(Totals {
+            coverage_changed: Vec::new(),
             atoms: 1,
             chains: 1,
             verification: verifier.finish(),
@@ -127,7 +133,7 @@ pub(super) fn blocks(
         let rows = (first_row..last_row)
             .into_par_iter()
             .map(|row| row_spans(&index, row))
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         let mut blocks = BTreeMap::<[u32; 2], Vec<RowSpan>>::new();
         for span in rows.into_iter().flatten() {
             blocks.entry(block_of(span.first)).or_default().push(span);
@@ -160,7 +166,10 @@ pub(super) fn blocks(
     eprintln!("Resolving atom ids across block boundaries");
     for staged in spool.into_reader()? {
         let mut block = super::frame::unstage(&staged?.0)?;
-        block.resolve_atoms(|id| global.unions.root(id as usize) as u32)?;
+        block.resolve_atoms(|id| {
+            u32::try_from(global.unions.root(id as usize))
+                .map_err(|_| Error::Decode("global atom id exceeds the atom format"))
+        })?;
         let mut counts = Counts::default();
         for span in &block.cells {
             count(&span.cell, &mut counts);
@@ -168,7 +177,14 @@ pub(super) fn blocks(
         let decoded = emit(block, counts)?;
         verifier.check(&decoded);
     }
+    let mut coverage_changed = index
+        .iter()
+        .filter(|area| area.coverage_changed.load(AtomicOrdering::Relaxed))
+        .map(|area| candidates[area.id as usize].atom_source_name())
+        .collect::<Vec<_>>();
+    coverage_changed.sort_unstable();
     Ok(Totals {
+        coverage_changed,
         atoms: global.unions.roots() as u64,
         chains: global.chains.len() as u64,
         verification: verifier.finish(),
@@ -176,6 +192,7 @@ pub(super) fn blocks(
 }
 
 pub(super) struct Totals {
+    pub(super) coverage_changed: Vec<String>,
     pub(super) atoms: u64,
     pub(super) chains: u64,
     pub(super) verification: verification::Report,
@@ -209,7 +226,7 @@ fn count(cell: &Cell, counts: &mut Counts) {
     }
 }
 
-fn row_spans(index: &RTree<Area<'_>>, row: u32) -> Vec<RowSpan> {
+fn row_spans(index: &RTree<Area<'_>>, row: u32) -> Result<Vec<RowSpan>> {
     let first_key = row << 16;
     let [_, south, _, north] = cell_box(first_key);
     let last_key = cell(EAST, south);
@@ -228,9 +245,13 @@ fn row_spans(index: &RTree<Area<'_>>, row: u32) -> Vec<RowSpan> {
             let Some([start, end]) = line.clip_closed(row_bounds) else {
                 continue;
             };
-            let xs = [start, end].map(|t| line.point(&t)[0].to_i32().unwrap_or(WEST));
-            let start_cell = cell(xs[0].saturating_sub(1), south);
-            let end_cell = cell(xs[1].saturating_add(1), south);
+            let longitude = |t| {
+                line.point(t)[0].to_i32().ok_or(Error::Decode(
+                    "clipped row edge longitude exceeds the atom grid",
+                ))
+            };
+            let start_cell = cell(longitude(&start)?.saturating_sub(1), south);
+            let end_cell = cell(longitude(&end)?.saturating_add(1), south);
             for key in start_cell..=end_cell {
                 clipped.entry(key).or_default().push(line);
             }
@@ -255,7 +276,7 @@ fn row_spans(index: &RTree<Area<'_>>, row: u32) -> Vec<RowSpan> {
     if start <= last_key {
         interior_spans(index, start, last_key, &mut spans);
     }
-    spans
+    Ok(spans)
 }
 
 fn interior_spans(index: &RTree<Area<'_>>, mut first: u32, last: u32, spans: &mut Vec<RowSpan>) {
@@ -339,7 +360,11 @@ fn chain_at(index: &RTree<Area<'_>>, point: &Point) -> Vec<u32> {
     );
     let mut chain = Vec::new();
     for area in index.locate_in_envelope_intersecting(envelope) {
-        if covers(area.shape, point, [x, y], lo, hi) {
+        let hit = covers(area.shape, point, [x, y], lo, hi);
+        if hit.covered != hit.odd {
+            area.coverage_changed.store(true, AtomicOrdering::Relaxed);
+        }
+        if hit.covered {
             chain.push(area.id);
         }
     }
@@ -347,9 +372,7 @@ fn chain_at(index: &RTree<Area<'_>>, point: &Point) -> Vec<u32> {
     chain
 }
 
-fn covers(shape: &[u8], point: &Point, approx: [f64; 2], lo: f64, hi: f64) -> bool {
-    let mut inside = false;
-    let mut seen = BTreeSet::new();
+fn covers(shape: &[u8], point: &Point, approx: [f64; 2], lo: f64, hi: f64) -> OutlineHit {
     let above = |lat| {
         let gap = f64::from(lat) - approx[1];
         if gap.abs() > 2.0 {
@@ -358,20 +381,22 @@ fn covers(shape: &[u8], point: &Point, approx: [f64; 2], lo: f64, hi: f64) -> bo
             integer(lat) > point[1]
         }
     };
-    for (edge, [a, b]) in fixed_edges_between(shape, lo, hi) {
+    outline_contains(shape, lo, hi, |[a, b]| {
         let above_a = above(a[1]);
         let above_b = above(b[1]);
-        if above_a != above_b && seen.insert(edge) {
-            let side = Segment(a, b).orientation_near(point, approx);
-            inside ^= side
+        if above_a != above_b
+            && Segment(a, b).orientation_near(point, approx)
                 == if above_b {
                     Ordering::Greater
                 } else {
                     Ordering::Less
-                };
+                }
+        {
+            EdgeHit::Cross
+        } else {
+            EdgeHit::Miss
         }
-    }
-    inside
+    })
 }
 
 fn assemble(
@@ -398,8 +423,12 @@ fn assemble(
     let remap = used
         .iter()
         .enumerate()
-        .map(|(local, &global)| (global, local as u32))
-        .collect::<BTreeMap<_, _>>();
+        .map(|(local, &global)| {
+            let id = u32::try_from(local)
+                .map_err(|_| Error::Decode("too many areas in an atom block"))?;
+            Ok((global, id))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let areas = used
         .into_iter()
         .map(|area| candidates[area as usize].clone())

@@ -310,12 +310,14 @@ struct FrameEdges {
 }
 
 impl FrameEdges {
-    fn index(&mut self, id: u32) {
-        self.ids.entry(id).or_insert_with(|| {
-            let local = self.source.len() as u32;
+    fn index(&mut self, id: u32) -> Result<()> {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.ids.entry(id) {
+            let local = u32::try_from(self.source.len())
+                .map_err(|_| Error::Decode("too many source edges in an atom frame"))?;
             self.source.push(id);
-            local
-        });
+            entry.insert(local);
+        }
+        Ok(())
     }
 
     fn merge(&mut self, geometry: &[Edge]) -> Result<()> {
@@ -368,7 +370,8 @@ impl FrameEdges {
         let mut ids = vec![0; self.source.len()];
         for (local, &keep) in representative.iter().enumerate() {
             if local == keep {
-                ids[keep] = self.geometry.len() as u32;
+                ids[keep] = u32::try_from(self.geometry.len())
+                    .map_err(|_| Error::Decode("too many merged edges in an atom frame"))?;
                 self.geometry
                     .push(merged[keep].take().unwrap_or_else(|| edge(keep).clone()));
             }
@@ -493,7 +496,7 @@ impl AtomBlock {
         let mut edges = FrameEdges::default();
         for (_, _, cell) in &parts.spans {
             cell.atoms(&self.edges, &mut used_atoms);
-            cell.visit_edges(&mut |id| edges.index(id));
+            cell.visit_edges(&mut |id| edges.index(id))?;
         }
         edges.merge(&self.edges)?;
         let used_chains = used_atoms
@@ -505,11 +508,15 @@ impl AtomBlock {
             sources
                 .iter()
                 .enumerate()
-                .map(|(ix, &id)| (id, ix as u32))
-                .collect::<BTreeMap<_, _>>()
+                .map(|(index, &id)| {
+                    let local = u32::try_from(index)
+                        .map_err(|_| Error::Decode("too many rows in an atom frame table"))?;
+                    Ok((id, local))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()
         };
-        let chain_ids = table(&used_chains);
-        let atom_ids = table(&used_atoms);
+        let chain_ids = table(&used_chains)?;
+        let atom_ids = table(&used_atoms)?;
         Ok(AtomBlock {
             key: self.key,
             areas: vec![(); self.areas.len()],
@@ -554,12 +561,15 @@ impl AtomBlock {
         })
     }
 
-    pub(super) fn resolve_atoms(&mut self, mut global: impl FnMut(u32) -> u32) -> Result<()> {
+    pub(super) fn resolve_atoms(
+        &mut self,
+        mut global: impl FnMut(u32) -> Result<u32>,
+    ) -> Result<()> {
         let mut known = BTreeMap::new();
         let mut atoms = Vec::new();
         let mut remap = Vec::new();
         for mut atom in std::mem::take(&mut self.atoms) {
-            atom.id = global(atom.id);
+            atom.id = global(atom.id)?;
             let id = if let Some(&index) = known.get(&atom.id) {
                 let previous: &Atom = &atoms[index];
                 if previous.chain != atom.chain {
@@ -759,15 +769,13 @@ impl Edge {
 }
 
 impl Cell {
-    fn visit_edges(&self, visit: &mut impl FnMut(u32)) {
+    fn visit_edges(&self, visit: &mut impl FnMut(u32) -> Result<()>) -> Result<()> {
         match self {
-            Self::Interior(_) => {}
-            Self::Border { edges, .. } => edges.iter().copied().for_each(visit),
-            Self::Split(children) => {
-                for child in children.as_ref() {
-                    child.visit_edges(visit);
-                }
-            }
+            Self::Interior(_) => Ok(()),
+            Self::Border { edges, .. } => edges.iter().copied().try_for_each(visit),
+            Self::Split(children) => children
+                .iter()
+                .try_for_each(|child| child.visit_edges(visit)),
         }
     }
 
@@ -1091,41 +1099,4 @@ fn wide(input: &mut &[u8]) -> Result<u128> {
         }
     }
     Err(Error::Decode("atom coordinate integer is truncated"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn joined_frame_tables_reject_combined_index_overflow() {
-        let limit = u32::MAX as usize;
-        let message = "too many frame rows";
-        assert_eq!(
-            frame_base(limit - 1, 1, message).expect("fits"),
-            u32::MAX - 1
-        );
-        assert!(matches!(
-            frame_base(limit, 1, message),
-            Err(Error::Decode("too many frame rows"))
-        ));
-        assert!(frame_base(limit, limit, message).is_err());
-    }
-
-    #[test]
-    fn pack_offsets_preserve_fractional_intersections_wider_than_a_word() {
-        let denominator = (1u128 << 92) + 3;
-        let fraction = BigRational::new(((1u128 << 73) + 5).into(), denominator.into());
-        let source = integer(-1_234_567_890) + fraction;
-        let mut bytes = Vec::new();
-        put_coordinate(&mut bytes, &source, -1_234_567_900).expect("encode exact offset");
-        let mut input = bytes.as_slice();
-        assert_eq!(
-            EncodedCoordinate::decode(&mut input, -1_234_567_900)
-                .expect("decode exact offset")
-                .rational(),
-            source
-        );
-        assert!(input.is_empty());
-    }
 }

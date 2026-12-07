@@ -379,7 +379,7 @@ fn encode_cutline(polygon: &Value) -> Option<([f64; 4], Vec<u8>)> {
         return None;
     }
     let mut shape = Vec::new();
-    containment::encode_rings(&vertices, &ends, &mut shape);
+    containment::encode_rings(&vertices, &ends, &vec![0; ends.len()], &mut shape)?;
     Some((bounds, shape))
 }
 

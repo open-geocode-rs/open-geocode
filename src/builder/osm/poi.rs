@@ -221,10 +221,10 @@ pub(crate) fn count_left_out(tags: &BTreeMap<String, String>, drawn: Drawn, out:
     }
 }
 
-pub(crate) fn outline(geometry: &MultiPolygon<f64>) -> Vec<u8> {
+pub(crate) fn outline(geometry: &MultiPolygon<f64>) -> Option<Vec<u8>> {
     let mut block = Vec::new();
-    containment::encode_shape(geometry, &mut block);
-    block
+    containment::encode_shape(geometry, &mut block)?;
+    Some(block)
 }
 
 #[cfg(test)]
@@ -857,10 +857,10 @@ mod tests {
         let id = place.record.source.object_id;
         place.record.source = SourceProvenance::osm(ObjectType::Way, id);
         place.record.location_precision = LocationPrecision::Centroid;
-        place.identity.outline = Some(outline(&MultiPolygon::new(vec![geo::Polygon::new(
+        place.identity.outline = outline(&MultiPolygon::new(vec![geo::Polygon::new(
             ring.into(),
             Vec::new(),
-        )])));
+        )]));
         place.identity.nodes = (0..4).map(|node| id * 10 + node).collect();
         place
     }
