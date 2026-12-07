@@ -2725,7 +2725,7 @@ impl Restore<'_> {
             || self.progress.check(),
         )?;
         let saved = SpoolFile::restore(self.scratch, saved)?;
-        let boundaries = BoundarySet::load(&saved, Arc::new(index))?;
+        let boundaries = BoundarySet::load(&saved, index)?;
         areas::reserve(
             &mut memory,
             boundaries.heap_bytes(),

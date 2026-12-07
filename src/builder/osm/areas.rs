@@ -299,7 +299,7 @@ pub(super) fn load(
             Ok(candidate.clone())
         })
         .collect::<Result<Vec<_>>>()?;
-    let boundaries = BoundarySet::from_atoms(candidates, Arc::new(atoms));
+    let boundaries = BoundarySet::from_atoms(candidates, atoms);
     if let Some(coverage) = address_coverage {
         *coverage = boundaries.coverage(footprints, &index.subdivisions);
     }

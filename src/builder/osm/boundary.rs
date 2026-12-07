@@ -95,7 +95,7 @@ pub(crate) struct BoundaryWay {
 #[derive(Debug)]
 pub(crate) struct BoundaryIndex {
     boundaries: Vec<AcceptedBoundary>,
-    atoms: Arc<AtomIndex>,
+    atoms: AtomIndex<Option<usize>>,
     dots: RTree<TownDot>,
     by_record: HashMap<RowIndex, usize>,
     by_source: HashMap<(u8, i64), usize>,
@@ -257,7 +257,7 @@ pub(crate) enum ContextOrigin {
 pub(crate) struct BoundarySet {
     candidates: Vec<BoundaryCandidate>,
     derived_countries: Vec<(String, PlaceRecord)>,
-    atoms: Arc<AtomIndex>,
+    atoms: AtomIndex,
 }
 
 struct Draft {
@@ -401,7 +401,7 @@ pub(super) struct AssetPolygon {
 }
 
 impl BoundarySet {
-    pub(super) fn from_atoms(candidates: Vec<BoundaryCandidate>, atoms: Arc<AtomIndex>) -> Self {
+    pub(super) fn from_atoms(candidates: Vec<BoundaryCandidate>, atoms: AtomIndex) -> Self {
         let derived_countries = derived_country_records(&candidates);
         Self {
             candidates,
@@ -724,9 +724,9 @@ impl BoundarySet {
 
     fn contains(&self, index: usize, point: [f64; 2]) -> bool {
         let id = self.candidates[index].atom_source();
-        self.atoms
-            .at(point)
-            .is_some_and(|rows| rows.iter().any(|row| row.atom_source() == id))
+        self.atoms.at(point, |mut rows| {
+            Iterator::any(&mut rows, |row| row.atom_source() == id)
+        }) == Some(true)
     }
 
     pub(crate) fn is_settled(&self, index: usize) -> bool {
@@ -816,8 +816,7 @@ impl BoundarySet {
                     return Some(false);
                 }
                 self.atoms
-                    .at([lon, lat])
-                    .map(|rows| rows.into_iter().any(matches))
+                    .at([lon, lat], |mut rows| Iterator::any(&mut rows, matches))
             },
         )
     }
@@ -1007,17 +1006,15 @@ impl BoundarySet {
             .filter_map(|candidate| {
                 let id = *regions.get(&candidate.atom_source())?;
                 let region = &candidate.boundary;
-                let groups = self
-                    .atoms
-                    .at(region.interior_point?)?
-                    .into_iter()
-                    .filter_map(|group| {
+                let groups = self.atoms.at(region.interior_point?, |rows| {
+                    rows.filter_map(|group| {
                         let id = *regions.get(&group.atom_source())?;
                         (group.boundary.area > region.area
                             && !same_text(&group.boundary.name, &region.name))
                         .then_some(id)
                     })
-                    .collect::<Vec<_>>();
+                    .collect::<Vec<_>>()
+                })?;
                 (!groups.is_empty()).then_some((id, groups))
             })
             .collect()
@@ -1153,7 +1150,7 @@ impl BoundaryIndex {
         (zoned, self.boundaries.len() as u64)
     }
 
-    fn new(boundaries: Vec<AcceptedBoundary>, atoms: Arc<AtomIndex>) -> Self {
+    fn new(boundaries: Vec<AcceptedBoundary>, atoms: AtomIndex) -> Self {
         let by_record = boundaries
             .iter()
             .enumerate()
@@ -1171,10 +1168,10 @@ impl BoundaryIndex {
                     at,
                 )
             })
-            .collect();
+            .collect::<HashMap<_, _>>();
         Self {
             boundaries,
-            atoms,
+            atoms: atoms.map_rows(|candidate| by_source.get(&candidate.atom_source()).copied()),
             dots: RTree::new(),
             by_record,
             by_source,
@@ -1339,12 +1336,11 @@ impl BoundaryIndex {
 
     fn covered(&self, lon: f64, lat: f64) -> Vec<&AcceptedBoundary> {
         self.atoms
-            .at([lon, lat])
-            .into_iter()
-            .flatten()
-            .filter_map(|area| self.by_source.get(&area.atom_source()))
-            .map(|&at| &self.boundaries[at])
-            .collect()
+            .at([lon, lat], |rows| {
+                rows.filter_map(|&area| area.map(|at| &self.boundaries[at]))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn covering(&self, lon: f64, lat: f64, source_context: &SourceContext<'_>) -> Covering<'_> {
@@ -1444,25 +1440,26 @@ impl BoundaryIndex {
 
     fn lies_inside(&self, inner: &AcceptedBoundary, outer: &AcceptedBoundary) -> bool {
         let covers = |area: &AcceptedBoundary, point: Option<[f64; 2]>| {
-            point.and_then(|point| self.atoms.at(point)).map(|rows| {
-                let source = (
-                    object_type_code(area.source_object_type),
-                    area.source_object_id,
-                );
-                rows.iter().any(|row| row.atom_source() == source)
+            let source = (
+                object_type_code(area.source_object_type),
+                area.source_object_id,
+            );
+            self.atoms.at(point?, |mut rows| {
+                Iterator::any(&mut rows, |index| {
+                    index.is_some_and(|index| {
+                        let held = &self.boundaries[index];
+                        (
+                            object_type_code(held.source_object_type),
+                            held.source_object_id,
+                        ) == source
+                    })
+                })
             })
         };
-        match (
-            covers(outer, inner.interior_point),
-            covers(inner, outer.interior_point),
-        ) {
-            (Some(outer_holds), Some(inner_holds)) => {
-                outer_holds
-                    && inner.area < outer.area
-                    && (!inner_holds || inner.area * 2.0 < outer.area)
-            }
-            _ => false,
-        }
+        inner.area < outer.area
+            && covers(outer, inner.interior_point) == Some(true)
+            && covers(inner, outer.interior_point)
+                .is_some_and(|inner_holds| !inner_holds || inner.area * 2.0 < outer.area)
     }
 
     fn around_town(
@@ -2930,7 +2927,7 @@ impl BoundarySet {
         spool.finish()
     }
 
-    pub(crate) fn load(saved: &SpoolFile<SetItem>, atoms: Arc<AtomIndex>) -> Result<Self> {
+    pub(crate) fn load(saved: &SpoolFile<SetItem>, atoms: AtomIndex) -> Result<Self> {
         let mut set = Self {
             candidates: Vec::new(),
             derived_countries: Vec::new(),
@@ -3199,7 +3196,7 @@ mod tests {
     }
 
     fn reaches(dot: TownDot, [lon, lat]: [f64; 2]) -> bool {
-        let mut index = BoundaryIndex::new(Vec::new(), Arc::new(AtomIndex::default()));
+        let mut index = BoundaryIndex::new(Vec::new(), AtomIndex::default());
         index.add_towns(Vec::new(), vec![dot]);
         index.dots_reaching(lon, lat, &Default::default()).count() == 1
     }

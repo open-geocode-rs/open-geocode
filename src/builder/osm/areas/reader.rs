@@ -166,7 +166,7 @@ impl AtomFiles {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let stored = StoredBlock {
-                rows,
+                rows: rows.into_boxed_slice(),
                 frames: packed,
                 row_count,
             };
@@ -229,13 +229,13 @@ struct Packed {
     resident: usize,
 }
 
-struct StoredBlock {
-    rows: Vec<BoundaryCandidate>,
+struct StoredBlock<A> {
+    rows: Box<[A]>,
     frames: Vec<Packed>,
     row_count: u32,
 }
 
-impl StoredBlock {
+impl<A> StoredBlock<A> {
     fn frame(&self, key: [u32; 2]) -> Option<&Packed> {
         let at = self
             .frames
@@ -243,7 +243,9 @@ impl StoredBlock {
             .ok()?;
         self.frames.get(at)
     }
+}
 
+impl StoredBlock<BoundaryCandidate> {
     fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self
@@ -367,13 +369,21 @@ impl CacheOrder {
     }
 }
 
-#[derive(Default)]
-pub(in super::super) struct AtomIndex {
-    blocks: BTreeMap<[u32; 2], StoredBlock>,
+pub(in super::super) struct AtomIndex<A = BoundaryCandidate> {
+    blocks: BTreeMap<[u32; 2], StoredBlock<A>>,
     cache: Vec<RwLock<Decoded>>,
 }
 
-impl std::fmt::Debug for AtomIndex {
+impl Default for AtomIndex {
+    fn default() -> Self {
+        Self {
+            blocks: BTreeMap::new(),
+            cache: Vec::new(),
+        }
+    }
+}
+
+impl<A> std::fmt::Debug for AtomIndex<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AtomIndex")
             .field("blocks", &self.blocks.len())
@@ -387,9 +397,35 @@ impl AtomIndex {
     }
 
     pub(super) fn rows(&self) -> impl Iterator<Item = &BoundaryCandidate> {
-        self.blocks.values().flat_map(|block| &block.rows)
+        self.blocks.values().flat_map(|block| block.rows.iter())
     }
 
+    pub(in super::super) fn map_rows<B>(
+        self,
+        mut map: impl FnMut(BoundaryCandidate) -> B,
+    ) -> AtomIndex<B> {
+        let blocks = self
+            .blocks
+            .into_iter()
+            .map(|(key, block)| {
+                (
+                    key,
+                    StoredBlock {
+                        rows: block.rows.into_iter().map(&mut map).collect(),
+                        frames: block.frames,
+                        row_count: block.row_count,
+                    },
+                )
+            })
+            .collect();
+        AtomIndex {
+            blocks,
+            cache: self.cache,
+        }
+    }
+}
+
+impl<A> AtomIndex<A> {
     fn with_frame<T>(
         cache: &RwLock<Decoded>,
         frame: &Packed,
@@ -405,7 +441,11 @@ impl AtomIndex {
         select(write.load(frame, rows))
     }
 
-    pub(in super::super) fn at(&self, [lon, lat]: [f64; 2]) -> Option<Vec<&BoundaryCandidate>> {
+    pub(in super::super) fn at<'a, T>(
+        &'a self,
+        [lon, lat]: [f64; 2],
+        select: impl FnOnce(&mut dyn Iterator<Item = &'a A>) -> T,
+    ) -> Option<T> {
         let [lon, lat] = [lon, lat].map(fixed);
         if !(-1_800_000_000..=1_800_000_000).contains(&lon)
             || !(-900_000_000..=900_000_000).contains(&lat)
@@ -418,19 +458,21 @@ impl AtomIndex {
             frame,
         } = CacheOrder::for_cell(cell(lon, lat));
         let source = self.blocks.get(&block)?;
-        Some(source.frame(frame).map_or_else(Vec::new, |frame| {
-            Self::with_frame(&self.cache[shard], frame, source.row_count, |shape| {
-                shape
-                    .containing_area_ids(lon, lat)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|&id| &source.rows[id as usize])
-                    .collect()
-            })
-        }))
+        let Some(frame) = source.frame(frame) else {
+            return Some(select(&mut std::iter::empty()));
+        };
+        Some(Self::with_frame(
+            &self.cache[shard],
+            frame,
+            source.row_count,
+            |shape| {
+                let ids = shape.containing_area_ids(lon, lat).unwrap_or_default();
+                select(&mut ids.iter().map(|&id| &source.rows[id as usize]))
+            },
+        ))
     }
 
-    pub(in super::super) fn in_cell(&self, key: u32) -> Vec<&BoundaryCandidate> {
+    pub(in super::super) fn in_cell(&self, key: u32) -> Vec<&A> {
         let CacheOrder {
             shard,
             block,
