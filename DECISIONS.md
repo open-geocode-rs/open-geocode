@@ -827,9 +827,10 @@ Rejected.
 
 Evidence.
 
-The published October 26 asset used 2,005,620,922 data bytes and a 3,792,669-byte index.
-Its 1,022,878 fixed frames stored 201,264,374 edges, with 1,774,165,463 compressed geometry bytes.
-The single build footprint fetched 12,050,489 bytes for Illinois, 7,567,129 for Delaware and 6,813,162 for Monaco, including the index.
+The October 26 r2 asset uses 1,997,161,034 data bytes in two parts and a 3,703,987-byte index.
+It contains 1,277,899 areas and 201,138,044 stored edges.
+The independent oracle matched all 100,000,000 decoded lookups.
+The first fixed-frame release measured 12,050,489 bytes for Illinois, 7,567,129 for Delaware and 6,813,162 for Monaco, including the index.
 Warm builds made zero requests.
 
 ### Admin levels get layers from tags and gap filling, per country
