@@ -41,7 +41,7 @@ use super::{
     scan::{is_area_relation, relation_members},
 };
 
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 const PART_BYTES: u64 = 1 << 30;
 const BATCH_VERTICES: usize = 2 << 20;
 
@@ -203,6 +203,7 @@ struct Report {
     atoms: u64,
     distinct_chains: u64,
     clipped_edges: u64,
+    stored_edges: u64,
     border_cells: u64,
     max_leaf_edges: usize,
     repeated_area_row_bytes: u64,
@@ -470,6 +471,7 @@ fn write_asset(
             used_areas.extend(block.areas().iter().map(BoundaryCandidate::atom_source));
             report.distinct_block_chains += block.chains.len() as u64;
             report.clipped_edges += counts.edges;
+            report.stored_edges += encoded.stored_edges as u64;
             report.border_cells += counts.border_cells;
             report.max_leaf_edges = report.max_leaf_edges.max(counts.max_leaf_edges);
             let compressed = encoded.bytes;
@@ -557,8 +559,7 @@ fn write_asset(
         if used_areas.contains(&candidate.atom_source()) {
             raw.clear();
             candidate.encode_atom_row(&mut raw);
-            report.repeated_area_row_bytes -=
-                raw.len() as u64 + u64::from(candidate.atom_coverage_centroid().is_some()) * 16;
+            report.repeated_area_row_bytes -= raw.len() as u64;
         } else {
             report.omitted.insert(
                 candidate.atom_source_name(),

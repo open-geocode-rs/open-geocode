@@ -798,8 +798,10 @@ Rejected.
 Where. `src/builder/osm/areas.rs` and `src/builder/osm/areas/`.
 
 The producer assigns levels once and overlays the source outlines on the structured index grid.
+A level whose wanted tier is already taken moves one tier deeper only when no deeper level of the same country wants that tier.
+Otherwise the levels share the tier.
 The overlay keeps all the areas that cover a face, including overlaps between areas of the same level.
-Edges entering a cell are clipped and split where they intersect.
+While building the overlay, edges entering a cell are clipped and split where they intersect.
 Source coordinates are integers in units of 1e-7 degree.
 Intersections are rational numbers because rounding a crossing would move the edges through points close to it.
 The integer predicates fit in 128 bits, while comparisons between rational constructions can need more bits.
@@ -812,14 +814,18 @@ Explicitly linear relations are reported as omissions because closing internatio
 It resolves crossing rings by even-odd coverage and records changed or omitted areas by source id.
 The ring repair check uses a spatial index to find edge pairs whose bounds meet, then tests intersections on the integer coordinates.
 The area row carries an interior representative point so a regional build can apply its footprint without rebuilding the outline.
-It also carries the full-outline centroid when that point belongs to the area, so the OpenAddresses coverage rule can still corroborate an occupied interior cell.
 
 The index locates coarse blocks by bounds.
-Blocks carry the local cell spans, clipped edges, atom ids, distinct chains, and the area rows those chains need.
+A block covers 64 rows by 256 columns and holds independently compressed frames of 8 rows by 32 columns.
+A frame stores each edge once and its border cells refer to that table.
+Contiguous pieces on the same line merge when they keep the same atoms on both sides.
+Fractional endpoints remain where the overlay changes or an edge reaches the frame seam.
 Interior spans share one atom and border cells refine above 64 edges.
 The regional and planet builds reached the cap, which bounds the edge scan in the reader.
-Blocks use plain zstd at level 19.
-The planet comparison kept the lane filter only if plain was more than 25 percent larger. Plain took 37.1 percent of the filtered size, so the index needs no codec field.
+Frames use plain zstd at level 19.
+The planet comparison kept the lane filter only if plain was more than 25 percent larger.
+Plain took 37.1 percent of the filtered size, so the index needs no codec field.
+Brotli 11 used 16.8 percent fewer bytes on a sample and took 2.5 times as long to decode.
 Each block has a SHA-256 checksum and fits inside one part below 1 GiB.
 
 Rejected.
@@ -875,7 +881,7 @@ Illinois used 4,939,361 data bytes with plain zstd against 12,921,373 bytes with
 The old producer omitted the open France–Monaco border, relation 90352, and retained Monaco's area, relation 1124039.
 The atom producer preserves that result by recognizing explicitly linear relations before repairing rings.
 
-The final shared-frame asset used 2,193,832,670 data bytes and a 3,789,585-byte
+The previous cell-clipped asset used 2,193,832,670 data bytes and a 3,789,585-byte
 index. Its 16,062 blocks contained 117,303 Zstandard geometry frames using
 1,945,146,335 bytes. The producer ran for 1 h 17 min 5 s with 20 workers and
 peaked at 14,966,864 KiB RSS, including verification. Every file and block
@@ -883,6 +889,28 @@ checksum matched. The decoded asset agreed with the repaired source polygons
 on 33,333,334 global, 33,333,333 per-area, and 33,333,333 near-border probes.
 The 1,279,648 source IDs match the earlier atom run exactly. All eight IDs
 absent from the per-area baseline are accounted for in the table above.
+
+An independent scan of that asset found 222,601,981 cell-clipped pieces and 3,575,114,991 uncompressed geometry bytes.
+Inside the 8 by 32 frame seams, 20,752,026 fractional joins account for 341,418,902 bytes of redundant piece records before compression.
+Another 271,644 collinear joins share an integer endpoint and account for 3,049,913 bytes.
+These include any redundant source vertices on a seam because the old asset cannot distinguish them from cuts.
+The scan also found 833 identical pieces at seams and 7,485 bytes for those duplicates.
+Across the asset the fractional remainders and denominators use 218,498,378 bytes before compression, including 193,123,540 at cell seams.
+These counts describe the old representation before coalescing and adding cell references.
+
+In a stratified comparison of 112 planet blocks, the geometry frame table reduced the population-weighted compressed bytes by 8.33 percent and aggregate cold decode time by 64.78 percent.
+Across 7,168 frame locations the median cold decode fell from 748.4 to 12.0 microseconds, and p99 from 32.80 to 4.11 milliseconds.
+Each sample pairs the same location with the old frame that previously covered it, with both readers preparing only the exact crossing predicates.
+
+Transcoding every verified planet block produced 2,005,620,922 data bytes and a 3,792,669-byte index.
+This removes 188,211,748 data bytes, or 8.58 percent, from the cell-clipped asset.
+The data is also 22,809,521 bytes smaller than the filtered per-area asset.
+The same transcode reproduced the independently produced index and data parts byte for byte in Monaco, Berlin, Paris and Brussels.
+
+The same old and candidate readers agreed on 12,967,100 points at cell seams and one input unit inside them across the sampled frames.
+The region-built assets went from 20,114 to 28,818 bytes in Monaco, 1,594,303 to 1,555,578 in Berlin, 3,213,475 to 3,825,216 in Paris, and 916,290 to 811,876 in Brussels.
+Small or sparse blocks can grow when their frames no longer share one compression stream.
+Each regional asset passed one million lookups against the repaired source outlines and kept the same number of source areas.
 
 With the shared asset, fresh Illinois and Delaware cache fills fetched
 21,219,815 and 8,054,919 bytes respectively. Both runs included the index.
@@ -2873,13 +2901,11 @@ Rejected.
 
 Where. `builder/osm/areas/frame.rs` and `builder/osm/areas/block.rs`.
 
-An asset block has one compressed table of area rows followed by compressed
-geometry frames. Each frame refers to the same table. Exact coordinates use
-whole offsets from the cell origin and the original fractional remainder and
-denominator. Large blocks split along existing cell seams. An ordinary point
-lookup still uses the same exact crossing predicates.
+An asset block has one compressed table of area rows followed by compressed geometry frames.
+Each frame refers to the same table and stores a border edge once.
+The cells refer to the edge table by first use, so a new edge uses a zero reference and a repeated one uses a backward reference.
+Exact endpoint coordinates use a signed whole delta from the previous coordinate on the same axis, followed by the fractional remainder and denominator when needed.
+Point containment applies the exact edge predicate within the selected leaf.
 
-The separate row table lets a Pack replace build-only area metadata with its own
-record references while copying compressed geometry frames verbatim. The
-producer's point gate reads the encoded frames back before comparing with
-repaired source rings, so the gate also checks the bytes readers receive.
+The separate row table lets a Pack replace build-only area metadata with its own record references while copying compressed geometry frames verbatim.
+The producer reads the encoded frames back before comparing with repaired source rings, so the point gate also checks the bytes that the readers receive.

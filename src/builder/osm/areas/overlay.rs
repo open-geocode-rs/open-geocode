@@ -415,6 +415,7 @@ fn assemble(
         chains: assembly.chains,
         atoms: assembly.atoms,
         vertices: assembly.vertices.into_iter().collect(),
+        edges: assembly.edges,
         cells,
     })
 }
@@ -425,6 +426,7 @@ struct Assembly {
     chains: Vec<Vec<u32>>,
     atoms: Vec<Atom>,
     vertices: BTreeMap<[i32; 2], u32>,
+    edges: Vec<Edge>,
 }
 
 impl Assembly {
@@ -492,7 +494,11 @@ impl Assembly {
                     let edges = edges
                         .into_iter()
                         .map(|(points, [left, right])| {
-                            Edge::new(points, resolve(left)?, resolve(right)?)
+                            let id = u32::try_from(self.edges.len())
+                                .map_err(|_| Error::Decode("too many edges in an atom block"))?;
+                            self.edges
+                                .push(Edge::new(points, resolve(left)?, resolve(right)?)?);
+                            Ok(id)
                         })
                         .collect::<Result<Vec<_>>>()?;
                     Ok(Cell::Border { east, edges })

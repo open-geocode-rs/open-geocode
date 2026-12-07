@@ -250,7 +250,6 @@ pub(crate) struct BoundaryCandidate {
     source_object_type: ObjectType,
     source_object_id: i64,
     label: Option<i64>,
-    atom_coverage_centroid: Option<[f64; 2]>,
     boundary: BuiltBoundary,
 }
 
@@ -305,7 +304,6 @@ impl BoundaryBuilder {
                         source_object_type: ObjectType::Way,
                         source_object_id: way.object_id,
                         label: None,
-                        atom_coverage_centroid: None,
                         boundary,
                     },
                     block,
@@ -329,7 +327,6 @@ impl BoundaryBuilder {
                             source_object_type: ObjectType::Relation,
                             source_object_id: stub.object_id,
                             label: stub.label,
-                            atom_coverage_centroid: None,
                             boundary,
                         },
                         block,
@@ -415,9 +412,6 @@ impl BoundaryBuilder {
                     .and_then(|geometry| built(parts, tags, &geometry, true))
                     .and_then(|(mut boundary, block)| {
                         let point = super::containment::repaired_interior_point(&block)?;
-                        let [lon, lat] = boundary.representative_point;
-                        let atom_coverage_centroid =
-                            super::containment::covers(&block, lon, lat).then_some([lon, lat]);
                         boundary.representative_point = point;
                         boundary.interior_point = Some(point);
                         Some(Draft {
@@ -425,7 +419,6 @@ impl BoundaryBuilder {
                                 source_object_type: kind,
                                 source_object_id: id,
                                 label,
-                                atom_coverage_centroid,
                                 boundary,
                             },
                             block,
@@ -514,14 +507,6 @@ fn shape_vertices(block: &[u8]) -> u32 {
 }
 
 impl BoundaryCandidate {
-    pub(super) fn atom_coverage_centroid(&self) -> Option<[f64; 2]> {
-        self.atom_coverage_centroid
-    }
-
-    pub(super) fn set_atom_coverage_centroid(&mut self, centroid: [f64; 2]) {
-        self.atom_coverage_centroid = Some(centroid);
-    }
-
     #[cfg(test)]
     pub(super) fn atom_representative(&self) -> [f64; 2] {
         self.boundary.representative_point
@@ -3052,7 +3037,6 @@ impl Spill for SetItem {
                     source_object_type,
                     source_object_id,
                     label,
-                    atom_coverage_centroid: None,
                     boundary: BuiltBoundary {
                         layer: boundary_layer,
                         admin_level,
@@ -3291,7 +3275,6 @@ mod tests {
                 source_object_type: ObjectType::Relation,
                 source_object_id: 60189,
                 label: None,
-                atom_coverage_centroid: None,
                 boundary,
             }))
             .encode(&mut bytes);
@@ -3313,7 +3296,6 @@ mod tests {
             source_object_type: ObjectType::Relation,
             source_object_id: 60189,
             label: None,
-            atom_coverage_centroid: None,
             boundary: test_boundary(PlaceLayer::Region),
         }))
         .encode(&mut bytes);
@@ -3798,7 +3780,6 @@ mod tests {
                 source_object_type: ObjectType::Relation,
                 source_object_id: index as i64 + 1,
                 label: None,
-                atom_coverage_centroid: None,
                 boundary: BuiltBoundary {
                     layer: provisional_admin_layer(level).expect("layer"),
                     admin_level: Some(level),

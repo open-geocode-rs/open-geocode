@@ -174,10 +174,7 @@ fn every_sample_gets_the_areas_its_source_polygons_cover() {
         .into_iter()
         .find(|area| area.atom_source().1 == 102)
         .expect("west area");
-    assert_eq!(
-        west.atom_coverage_centroid().map(|point| point.map(fixed)),
-        Some([-35_000, 0])
-    );
+    assert_eq!(west.atom_representative().map(fixed), [-35_000, 0]);
 }
 
 #[test]
