@@ -843,10 +843,11 @@ It contains 1,277,714 areas and 201,141,969 stored edges.
 The producer matched all 100,000,000 source-ring comparisons and all 396 country representative points.
 The export normalized the type of 2,009 administrative relations, assembled outlines for 1,590 of them, and 1,585 of those entered the asset.
 The October 26 r2 asset uses 1,997,161,034 data bytes in two parts and a 3,703,987-byte index.
-It contains 1,277,899 areas and 201,138,044 stored edges.
+It contains 1,277,899 areas and 998,622 frames with 201,138,044 stored edges.
+Its compressed geometry occupies 1,771,371,256 bytes.
 The independent oracle matched all 100,000,000 decoded lookups.
-The first fixed-frame release measured 12,050,489 bytes for Illinois, 7,567,129 for Delaware and 6,813,162 for Monaco, including the index.
-Warm builds made zero requests.
+An empty-cache Illinois build fetched 11,959,807 bytes from the published r2 release, including the index.
+Delaware selected 7,476,013 bytes and Monaco selected 6,724,455 bytes from checksummed local copies of r2, including the index.
 
 ### Admin levels get layers from tags and gap filling, per country
 
@@ -948,9 +949,9 @@ Rejected.
 
 Evidence.
 
-The previous release rebuilt 233 S Wacker Drive with Cook County, Illinois and United States in both directions.
-Its cold Illinois build fetched 12,050,489 bytes and its warm build opened zero network connections.
-Both verified all Pack sections and accepted 4,752,345 rows from 79 Illinois sources.
+The r2 build returned Cook County, Illinois and United States for 233 S Wacker Drive in both directions.
+The warm Illinois build opened zero network connections and downloaded zero bytes.
+Both builds verified all Pack sections and accepted 4,752,345 rows from 79 Illinois sources.
 
 ### Boundary shapes live in a mapped scratch file in bands, not on the heap
 
