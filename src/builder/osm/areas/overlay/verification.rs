@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::search::structured::cell;
 
 use super::{
-    super::super::containment::{EdgeHit, repaired_interior_point, sampled_edge},
+    super::super::containment::{EdgeHit, repaired_interior_point, sampled_edge, source_edges_at},
     Area, AtomBlock, block_of, degrees, fixed, outline_contains,
 };
 
@@ -69,7 +69,7 @@ impl<'a> Verifier<'a> {
                                 .mul_add(northeast[axis] - southwest[axis], southwest[axis]),
                         )
                     });
-                    contains(area.shape, point).then_some(point)
+                    source_covers(area.shape, point).then_some(point)
                 });
                 verifier.push(sampled.unwrap_or(reference), 1);
                 let [a, b] = sampled_edge(area.shape, seed.next());
@@ -167,7 +167,7 @@ fn oracle(index: &RTree<Area<'_>>, point: [i32; 2]) -> Vec<(u8, i64)> {
     let bounds = AABB::from_point(point.map(degrees));
     let mut result = index
         .locate_in_envelope_intersecting(bounds)
-        .filter(|area| contains(area.shape, point))
+        .filter(|area| source_covers(area.shape, point))
         .map(|area| area.source)
         .collect::<Vec<_>>();
     result.sort_unstable();
@@ -201,10 +201,67 @@ fn contains(shape: &[u8], [x, y]: [i32; 2]) -> bool {
     .covered
 }
 
+#[derive(Clone, Copy, Default)]
+struct SourceRingHit {
+    crossings: usize,
+    boundary: bool,
+}
+
+impl SourceRingHit {
+    fn add(&mut self, hit: Self) {
+        self.crossings += hit.crossings;
+        self.boundary |= hit.boundary;
+    }
+
+    fn interior(&self) -> bool {
+        !self.crossings.is_multiple_of(2) && !self.boundary
+    }
+}
+
+fn source_covers(shape: &[u8], [x, y]: [i32; 2]) -> bool {
+    let [px, py] = [x, y].map(i128::from);
+    let edge_hit = |[from, to]: [[i32; 2]; 2]| {
+        let [[ax, ay], [bx, by]] = [from, to].map(|point| point.map(i128::from));
+        let (dx, dy) = (bx - ax, by - ay);
+        let signed_distance = (px - ax) * dy - (py - ay) * dx;
+        SourceRingHit {
+            boundary: signed_distance == 0
+                && (ax.min(bx)..=ax.max(bx)).contains(&px)
+                && (ay.min(by)..=ay.max(by)).contains(&py),
+            crossings: usize::from(
+                (ay.min(by)..ay.max(by)).contains(&py) && signed_distance.signum() == -dy.signum(),
+            ),
+        }
+    };
+    let (single_ring, edges) = source_edges_at(shape, degrees(y));
+    if single_ring {
+        let hit = edges.fold(SourceRingHit::default(), |mut ring, (_, edge)| {
+            ring.add(edge_hit(edge));
+            ring
+        });
+        return hit.boundary || hit.interior();
+    }
+
+    let mut rings = BTreeMap::<_, SourceRingHit>::new();
+    for (id, edge) in edges {
+        let hit = edge_hit(edge);
+        if hit.boundary || hit.crossings != 0 {
+            rings.entry(id).or_default().add(hit);
+        }
+    }
+    rings.iter().any(|(&(shell, ring), hit)| {
+        ring == shell
+            && (hit.boundary || hit.interior())
+            && !rings
+                .range((shell, shell + 1)..=(shell, usize::MAX))
+                .any(|(_, hole)| hole.interior())
+    })
+}
+
 fn area_reference(shape: &[u8]) -> [i32; 2] {
     repaired_interior_point(shape)
         .map(|point| point.map(fixed))
-        .filter(|&point| contains(shape, point))
+        .filter(|&point| source_covers(shape, point))
         .unwrap_or_else(|| sampled_edge(shape, 0)[0])
 }
 
