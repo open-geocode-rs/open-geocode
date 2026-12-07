@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+use rayon::prelude::*;
 use ring::digest::{Context as Sha256, SHA256};
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +34,7 @@ pub(super) use geometry::ring_self_intersects;
 pub use samples::sample_truth;
 
 use super::{
-    boundary::{BoundaryCandidate, assign_layers_by_containment},
+    boundary::{BoundaryCandidate, assign_layers_by_containment, country_codes_for},
     containment::{Shapes, fixed},
     locations,
 };
@@ -249,7 +250,7 @@ fn build_with_options(
         ..Report::default()
     };
     if let Some(baseline) = &continuity {
-        report.continuity = Some(baseline.compare(&candidates, &report));
+        report.continuity = Some(baseline.compare(&candidates, &shapes, &report));
     }
     if let Some(reason) = report.completeness_refusal() {
         return reject_asset(output, &format!("admin-areas-{date}"), &report, &reason);
@@ -353,6 +354,8 @@ impl Report {
 struct Continuity {
     before: BTreeMap<String, String>,
     restore: BTreeMap<String, String>,
+    #[serde(default)]
+    require: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Default, Serialize)]
@@ -367,7 +370,17 @@ struct TierDelta {
 #[derive(Default, Serialize)]
 struct Delta {
     by_tier: BTreeMap<String, TierDelta>,
+    tier_changes_by_country: BTreeMap<String, Vec<TierChange>>,
+    required_tiers: BTreeMap<String, Option<String>>,
     missing_major: BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct TierChange {
+    source: String,
+    from: String,
+    to: &'static str,
+    official: bool,
 }
 
 fn major_tier(tier: &str) -> bool {
@@ -375,15 +388,16 @@ fn major_tier(tier: &str) -> bool {
 }
 
 impl Continuity {
-    fn compare(&self, current: &[BoundaryCandidate], report: &Report) -> Delta {
-        let current = current
+    fn compare(&self, candidates: &[BoundaryCandidate], shapes: &Shapes, report: &Report) -> Delta {
+        let current = candidates
             .iter()
-            .map(|candidate| (candidate.atom_source_name(), candidate.layer().as_str()))
+            .map(|candidate| (candidate.atom_source_name(), candidate))
             .filter(|(id, _)| !report.omitted.contains_key(id))
             .collect::<BTreeMap<_, _>>();
         let mut delta = Delta::default();
-        for (id, &now) in &current {
+        for (id, candidate) in &current {
             if !self.before.contains_key(id) {
+                let now = candidate.layer().as_str();
                 delta
                     .by_tier
                     .entry(now.to_owned())
@@ -392,12 +406,23 @@ impl Continuity {
                     .push(id.clone());
             }
         }
+        let mut changes = Vec::new();
         for (id, previous) in &self.before {
             let tier = delta.by_tier.entry(previous.clone()).or_default();
-            match current.get(id) {
-                Some(&now) if now == previous => tier.unchanged += 1,
-                Some(&now) => {
+            match current.get(id).copied() {
+                Some(candidate) if candidate.layer().as_str() == previous => tier.unchanged += 1,
+                Some(candidate) => {
+                    let now = candidate.layer().as_str();
                     tier.reclassified.insert(id.clone(), now.to_owned());
+                    changes.push((
+                        candidate,
+                        TierChange {
+                            source: id.clone(),
+                            from: previous.clone(),
+                            to: now,
+                            official: candidate.is_administrative(),
+                        },
+                    ));
                 }
                 None => {
                     let reason = report.omitted.get(id).cloned().unwrap_or_else(|| {
@@ -411,7 +436,8 @@ impl Continuity {
             }
         }
         for (id, expected) in &self.restore {
-            if let Some(&tier) = current.get(id) {
+            if let Some(candidate) = current.get(id) {
+                let tier = candidate.layer().as_str();
                 delta
                     .by_tier
                     .entry(tier.to_owned())
@@ -427,6 +453,29 @@ impl Continuity {
                     id.clone(),
                     format!("expected restored official {expected} area. {reason}"),
                 );
+            }
+        }
+        for (id, expected) in &self.require {
+            let actual = current.get(id).map(|candidate| candidate.layer().as_str());
+            if !actual.is_some_and(|tier| expected.as_ref().is_none_or(|value| tier == value)) {
+                delta.missing_major.insert(
+                    id.clone(),
+                    format!("required area tier {expected:?}, found {actual:?}"),
+                );
+            }
+            delta
+                .required_tiers
+                .insert(id.clone(), actual.map(str::to_owned));
+        }
+        if !changes.is_empty() {
+            let codes =
+                country_codes_for(candidates, changes.par_iter().map(|(row, _)| *row), shapes);
+            for ((_, change), country) in changes.into_iter().zip(codes) {
+                delta
+                    .tier_changes_by_country
+                    .entry(country.unwrap_or_else(|| "unknown".to_owned()))
+                    .or_default()
+                    .push(change);
             }
         }
         delta
@@ -636,7 +685,7 @@ fn write_asset(
         report.country_point_misses.push(country.atom_source_name());
     }
     if lost_during_overlay && let Some(continuity) = layout.continuity {
-        report.continuity = Some(continuity.compare(candidates, &report));
+        report.continuity = Some(continuity.compare(candidates, shapes, &report));
     }
     if let Some(reason) = report.refusal(layout.verify_points) {
         return reject_asset(output, &stem, &report, &reason);
