@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::error::Result;
+
 use super::geometry::{Bounds, Point, Scalar, corner, integer, midpoint};
 
 type Chain = Vec<u32>;
@@ -86,10 +88,10 @@ pub(super) fn interior(bounds: Bounds, chain: Chain) -> Faces {
 pub(super) fn arrange(
     bounds: Bounds,
     edges: Vec<([Point; 2], [Chain; 2])>,
-    chain_at: impl Fn(&Point) -> Chain,
-) -> Faces {
+    chain_at: impl Fn(&Point) -> Result<Chain>,
+) -> Result<Faces> {
     if edges.is_empty() {
-        return interior(bounds, chain_at(&corner(bounds)));
+        return Ok(interior(bounds, chain_at(&corner(bounds))?));
     }
     let west = integer(bounds[0]);
     let east = integer(bounds[2]);
@@ -144,13 +146,12 @@ pub(super) fn arrange(
         let top = [north.clone(), north.clone()];
         if bottom != top {
             let face = unions.add();
-            let chain = below.map_or_else(
-                || chain_at(&sample),
-                |id| {
-                    edge_faces[id][0].get_or_insert(face);
-                    edges[id].1[0].clone()
-                },
-            );
+            let chain = if let Some(id) = below {
+                edge_faces[id][0].get_or_insert(face);
+                edges[id].1[0].clone()
+            } else {
+                chain_at(&sample)?
+            };
             strips.push(Strip {
                 id: face,
                 lower: bottom,
@@ -269,13 +270,13 @@ pub(super) fn arrange(
             (points, [left, right])
         })
         .collect();
-    Faces {
+    Ok(Faces {
         chains,
         anchor,
         east,
         edges,
         seams,
-    }
+    })
 }
 
 fn extend_vertical(seams: &mut Vec<Seam>, strips: &[Strip], coordinate: i32, positive: bool) {

@@ -142,6 +142,15 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum AreasCommand {
+    /// Prepare the pinned osmium outlines and source census.
+    Prepare {
+        /// Whole planet PBF, sorted by type and id.
+        #[arg(long)]
+        input: PathBuf,
+        /// Directory for the filtered PBF and outlines.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Build the shared areas asset.
     Build {
         /// Whole planet PBF, sorted by type and id.
@@ -159,6 +168,14 @@ enum AreasCommand {
         /// Compare this many points with the repaired source rings.
         #[arg(long)]
         verify_points: Option<u64>,
+
+        /// Save or reuse the osmium output in this directory.
+        #[arg(long)]
+        osmium_work: Option<PathBuf>,
+
+        /// JSON listing prior source tiers and required restorations.
+        #[arg(long)]
+        continuity: Option<PathBuf>,
     },
 }
 
@@ -581,17 +598,25 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Areas(AreasCommand::Prepare { input, output }) => {
+            open_geocode::builder::osm::areas::prepare_outlines(&input, &output)?;
+            Ok(())
+        }
         Commands::Areas(AreasCommand::Build {
             input,
             output,
             date,
             verify_points,
+            osmium_work,
+            continuity,
         }) => {
-            open_geocode::builder::osm::areas::build_verified(
+            open_geocode::builder::osm::areas::build_from(
                 &input,
                 &output,
                 date.as_deref(),
                 verify_points.unwrap_or_default(),
+                osmium_work.as_deref(),
+                continuity.as_deref(),
             )?;
             Ok(())
         }

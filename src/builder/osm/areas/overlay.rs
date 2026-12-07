@@ -261,11 +261,11 @@ fn row_spans(index: &RTree<Area<'_>>, row: u32) -> Result<Vec<RowSpan>> {
     let mut start = first_key;
     for (key, mut edges) in clipped {
         if start < key {
-            interior_spans(index, start, key - 1, &mut spans);
+            interior_spans(index, start, key - 1, &mut spans)?;
         }
         edges.sort_unstable();
         edges.dedup();
-        let leaf = partition(index, cell_box(key), &edges);
+        let leaf = partition(index, cell_box(key), &edges)?;
         spans.push(RowSpan {
             first: key,
             last: key,
@@ -274,13 +274,18 @@ fn row_spans(index: &RTree<Area<'_>>, row: u32) -> Result<Vec<RowSpan>> {
         start = key + 1;
     }
     if start <= last_key {
-        interior_spans(index, start, last_key, &mut spans);
+        interior_spans(index, start, last_key, &mut spans)?;
     }
     Ok(spans)
 }
 
-fn interior_spans(index: &RTree<Area<'_>>, mut first: u32, last: u32, spans: &mut Vec<RowSpan>) {
-    let chain = chain_at(index, &corner(cell_box(first)));
+fn interior_spans(
+    index: &RTree<Area<'_>>,
+    mut first: u32,
+    last: u32,
+    spans: &mut Vec<RowSpan>,
+) -> Result<()> {
+    let chain = chain_at(index, &corner(cell_box(first)))?;
     while first <= last {
         let block_end = (first | (BLOCK_COLUMNS - 1)).min(last);
         let [west, south, _, north] = cell_box(first);
@@ -295,31 +300,33 @@ fn interior_spans(index: &RTree<Area<'_>>, mut first: u32, last: u32, spans: &mu
         });
         first = block_end + 1;
     }
+    Ok(())
 }
 
-fn partition(index: &RTree<Area<'_>>, bounds: Bounds, segments: &[Segment]) -> Leaf {
+fn partition(index: &RTree<Area<'_>>, bounds: Bounds, segments: &[Segment]) -> Result<Leaf> {
     let selected = segments
         .iter()
         .copied()
         .filter(|segment| segment.clip_closed(bounds).is_some())
         .collect::<Vec<_>>();
     let split = |parts: [Bounds; 4]| {
-        Leaf::Split(Box::new(
-            parts.map(|part| partition(index, part, &selected)),
-        ))
+        let [a, b, c, d] = parts.map(|part| partition(index, part, &selected));
+        Ok(Leaf::Split(Box::new([a?, b?, c?, d?])))
     };
     if selected.len() > MAX_BORDER_CELL_EDGES
         && let Some(parts) = quadrants(bounds)
     {
         return split(parts);
     }
-    let edges = node(&selected, bounds)
-        .into_iter()
-        .filter_map(|piece| {
-            let [left, right] = edge_sides(&piece).map(|point| chain_at(index, &point));
-            (left != right).then_some((piece.points, [left, right]))
-        })
-        .collect::<Vec<_>>();
+    let mut edges = Vec::new();
+    for piece in node(&selected, bounds) {
+        let [left, right] = edge_sides(&piece);
+        let left = chain_at(index, &left)?;
+        let right = chain_at(index, &right)?;
+        if left != right {
+            edges.push((piece.points, [left, right]));
+        }
+    }
     if edges.len() > MAX_BORDER_CELL_EDGES
         && let Some(parts) = quadrants(bounds)
     {
@@ -343,15 +350,23 @@ fn partition(index: &RTree<Area<'_>>, bounds: Bounds, segments: &[Segment]) -> L
         .into_iter()
         .map(|point| (point, verification::closed_chain(index, point)))
         .collect();
-    Leaf::Faces {
-        faces: faces::arrange(bounds, edges, |point| chain_at(index, point)),
+    Ok(Leaf::Faces {
+        faces: faces::arrange(bounds, edges, |point| chain_at(index, point))?,
         vertices,
-    }
+    })
 }
 
-fn chain_at(index: &RTree<Area<'_>>, point: &Point) -> Vec<u32> {
-    let x = point[0].to_f64().unwrap_or_default();
-    let y = point[1].to_f64().unwrap_or_default();
+fn chain_at(index: &RTree<Area<'_>>, point: &Point) -> Result<Vec<u32>> {
+    let convert = |coordinate: &Scalar| {
+        coordinate
+            .to_f64()
+            .filter(|value| value.is_finite())
+            .ok_or(Error::Decode(
+                "atom sample coordinate exceeds floating-point range",
+            ))
+    };
+    let x = convert(&point[0])?;
+    let y = convert(&point[1])?;
     let lo = degrees(fixed((y - 2.0) / 10_000_000.0));
     let hi = degrees(fixed((y + 2.0) / 10_000_000.0));
     let envelope = AABB::from_corners(
@@ -369,7 +384,7 @@ fn chain_at(index: &RTree<Area<'_>>, point: &Point) -> Vec<u32> {
         }
     }
     chain.sort_unstable();
-    chain
+    Ok(chain)
 }
 
 fn covers(shape: &[u8], point: &Point, approx: [f64; 2], lo: f64, hi: f64) -> OutlineHit {

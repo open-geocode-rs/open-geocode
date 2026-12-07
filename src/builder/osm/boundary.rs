@@ -337,97 +337,39 @@ impl BoundaryBuilder {
         self.write(drafts.into_iter().flatten().collect())
     }
 
-    pub(super) fn add_asset_ways(
+    pub(super) fn add_asset_outlines(
         &mut self,
-        ways: &[BoundaryWay],
+        outlines: Vec<AssetOutline>,
         issues: &mut AssetIssues,
     ) -> Result<()> {
-        let drafts = ways.par_iter().map(|way| {
-            let parts = area_parts(&way.tags);
-            let closed = ends(&way.vertices).is_some_and(|(first, last)| first == last);
-            (
-                ObjectType::Way,
-                way.object_id,
-                None,
-                &way.tags,
-                parts,
-                Some((vec![way.vertices.clone()], Vec::new(), closed)),
-            )
-        });
-        self.asset_drafts(drafts, issues)
-    }
-
-    pub(super) fn add_asset_relations(
-        &mut self,
-        relations: &[BoundaryRelationStub],
-        member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
-        issues: &mut AssetIssues,
-    ) -> Result<()> {
-        let rows = relations
-            .par_iter()
-            .map(|stub| {
-                let rings = member_lines(stub, &member_line)?.map(|lines| {
-                    let (outer, outer_closed) = stitch_rings(lines.outer);
-                    let (inner, inner_closed) = stitch_rings(lines.inner);
-                    (outer, inner, outer_closed && inner_closed)
-                });
-                Ok((
-                    ObjectType::Relation,
-                    stub.object_id,
-                    stub.label,
-                    &stub.tags,
-                    area_parts(&stub.tags),
-                    rings,
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.asset_drafts(rows.into_par_iter(), issues)
-    }
-
-    fn asset_drafts<'a>(
-        &mut self,
-        rows: impl ParallelIterator<Item = AssetRow<'a>>,
-        issues: &mut AssetIssues,
-    ) -> Result<()> {
-        let results = rows
-            .map(|(kind, id, label, tags, parts, rings)| {
-                let Some(parts) = parts else {
-                    return (kind, id, Vec::new(), Err("area tags are missing"));
-                };
-                let Some((outer, inner, closed)) = rings else {
-                    return (
-                        kind,
-                        id,
-                        Vec::new(),
-                        Err("missing boundary members or vertices"),
-                    );
-                };
-                if !closed {
-                    return (
-                        kind,
-                        id,
-                        Vec::new(),
-                        Err("boundary member ways do not form closed rings"),
-                    );
-                }
+        let results = outlines
+            .into_par_iter()
+            .map(|outline| {
+                let AssetOutline {
+                    kind,
+                    id,
+                    label,
+                    tags,
+                    outer,
+                    inner,
+                } = outline;
                 let mut repairs = Vec::new();
-                let draft = asset_geometry(outer, inner, &mut repairs)
-                    .and_then(|geometry| built(parts, tags, &geometry, true))
-                    .and_then(|(mut boundary, block)| {
-                        let point = super::containment::repaired_interior_point(&block)?;
-                        boundary.representative_point = point;
-                        boundary.interior_point = Some(point);
-                        Some(Draft {
-                            candidate: BoundaryCandidate {
-                                source_object_type: kind,
-                                source_object_id: id,
-                                label,
-                                boundary,
-                            },
-                            block,
-                        })
+                let draft = area_parts(&tags).and_then(|parts| {
+                    let geometry = asset_geometry(outer, inner, &mut repairs)?;
+                    let (mut boundary, block) = built(parts, &tags, &geometry, true)?;
+                    let point = super::containment::repaired_interior_point(&block)?;
+                    boundary.representative_point = point;
+                    boundary.interior_point = Some(point);
+                    Some(Draft {
+                        candidate: BoundaryCandidate {
+                            source_object_type: kind,
+                            source_object_id: id,
+                            label,
+                            boundary,
+                        },
+                        block,
                     })
-                    .ok_or("no interior remained after repairing the rings");
+                });
                 (kind, id, repairs, draft)
             })
             .collect::<Vec<_>>();
@@ -436,15 +378,17 @@ impl BoundaryBuilder {
             if !repairs.is_empty() {
                 issues
                     .repairs
-                    .insert(admin_levels::object_key((kind, id)), repairs);
+                    .entry(admin_levels::object_key((kind, id)))
+                    .or_default()
+                    .extend(repairs);
             }
-            match draft {
-                Ok(draft) => drafts.push(draft),
-                Err(cause) => {
-                    issues
-                        .rejected
-                        .insert(admin_levels::object_key((kind, id)), cause.to_string());
-                }
+            if let Some(draft) = draft {
+                drafts.push(draft);
+            } else {
+                issues.rejected.insert(
+                    admin_levels::object_key((kind, id)),
+                    "no interior remained after repairing the rings".to_owned(),
+                );
             }
         }
         self.write(drafts)
@@ -482,14 +426,14 @@ impl BoundaryBuilder {
     }
 }
 
-type AssetRow<'a> = (
-    ObjectType,
-    i64,
-    Option<i64>,
-    &'a BTreeMap<String, String>,
-    Option<AreaParts>,
-    Option<(Vec<Vec<Vertex>>, Vec<Vec<Vertex>>, bool)>,
-);
+pub(super) struct AssetOutline {
+    pub(super) kind: ObjectType,
+    pub(super) id: i64,
+    pub(super) label: Option<i64>,
+    pub(super) tags: BTreeMap<String, String>,
+    pub(super) outer: Vec<Vec<Vertex>>,
+    pub(super) inner: Vec<Vec<Vertex>>,
+}
 
 impl BoundarySet {
     pub(super) fn from_candidates(mut candidates: Vec<BoundaryCandidate>, shapes: Shapes) -> Self {
@@ -1727,6 +1671,10 @@ fn enclosing(
         .map(|boundary| boundary.record_id)
         .chain(derived_country)
         .collect()
+}
+
+pub(super) fn area_layer(tags: &BTreeMap<String, String>) -> Option<PlaceLayer> {
+    area_parts(tags).map(|parts| parts.layer)
 }
 
 pub(crate) fn has_area_tags(tags: &BTreeMap<String, String>) -> bool {

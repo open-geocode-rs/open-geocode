@@ -1,28 +1,28 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    fs,
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
 
-use osmpbf::RelMemberType;
 use ring::digest::{Context as Sha256, SHA256};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    builder::progress::{BuildStage, Progress, TerminalObserver},
+    builder::progress::{Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
-    memory::Budget,
     pinned,
-    search::structured::cell_box,
+    record::PlaceLayer,
+    search::structured::{cell, cell_box},
 };
 
 mod block;
 mod faces;
 mod frame;
 mod geometry;
+mod osmium;
 mod overlay;
 mod samples;
 #[cfg(test)]
@@ -33,21 +33,13 @@ pub(super) use geometry::ring_self_intersects;
 pub use samples::sample_truth;
 
 use super::{
-    address::collect_clean_tags,
-    boundary::{
-        AssetIssues, BoundaryBuilder, BoundaryCandidate, BoundaryRelationStub, BoundaryWay, Vertex,
-        assign_layers_by_containment, boundary_tags, has_area_tags, relation_member_role,
-        required_boundary_way_ids,
-    },
-    containment::Shapes,
-    locations::{self, NodeSet, Slots},
-    pbf::for_each_block,
-    scan::{is_area_relation, relation_members},
+    boundary::{BoundaryCandidate, assign_layers_by_containment},
+    containment::{Shapes, fixed},
+    locations,
 };
 
 const FORMAT_VERSION: u32 = 2;
 const PART_BYTES: u64 = 1 << 30;
-const BATCH_VERTICES: usize = 2 << 20;
 const MAX_VERIFY_POINTS: u64 = 100_000_000;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -117,12 +109,6 @@ fn part_name(stem: &str, number: usize) -> String {
     format!("{stem}.data.{number:03}")
 }
 
-struct Way {
-    id: i64,
-    refs: Vec<i64>,
-    tags: Option<BTreeMap<String, String>>,
-}
-
 pub fn build(input: &Path, output: &Path, date: Option<&str>) -> Result<()> {
     build_verified(input, output, date, 0)
 }
@@ -132,6 +118,17 @@ pub fn build_verified(
     output: &Path,
     date: Option<&str>,
     verify_points: u64,
+) -> Result<()> {
+    build_from(input, output, date, verify_points, None, None)
+}
+
+pub fn build_from(
+    input: &Path,
+    output: &Path,
+    date: Option<&str>,
+    verify_points: u64,
+    osmium_work: Option<&Path>,
+    continuity: Option<&Path>,
 ) -> Result<()> {
     if verify_points > MAX_VERIFY_POINTS {
         return Err(Error::BadInput(format!(
@@ -153,7 +150,7 @@ pub fn build_verified(
             .to_zoned(jiff::tz::TimeZone::UTC)
             .date()
     };
-    build_asset(
+    build_with_options(
         input,
         output,
         &date.to_string(),
@@ -161,21 +158,56 @@ pub fn build_verified(
             verify_points,
             ..Layout::default()
         },
+        osmium_work,
+        continuity,
     )
 }
 
-fn build_asset(input: &Path, output: &Path, date: &str, layout: Layout) -> Result<()> {
+pub fn prepare_outlines(input: &Path, work: &Path) -> Result<()> {
+    osmium::prepare(input, work)
+}
+
+fn build_with_options(
+    input: &Path,
+    output: &Path,
+    date: &str,
+    layout: Layout,
+    osmium_work: Option<&Path>,
+    continuity: Option<&Path>,
+) -> Result<()> {
     fs::create_dir_all(output).at("failed to create", output)?;
     let scratch = Scratch::create(output.join(format!(".areas-{}", uuid::Uuid::new_v4())))?;
+    let temporary;
+    let work = if let Some(work) = osmium_work {
+        work
+    } else {
+        temporary =
+            tempfile::tempdir_in(output).at("failed to create osmium work directory in", output)?;
+        temporary.path()
+    };
+    let continuity = continuity
+        .map(|path| {
+            File::open(path)
+                .at("failed to open", path)
+                .and_then(|file| serde_json::from_reader(BufReader::new(file)).map_err(Error::from))
+        })
+        .transpose()?;
     let progress = Progress::new(
         Arc::new(TerminalObserver::new()),
         Arc::new(AtomicBool::new(false)),
     );
-    let (mut candidates, shapes, issues) = gather(input, &scratch, &progress)?;
+    let osmium::Gathered {
+        mut candidates,
+        shapes,
+        issues,
+        counts,
+        diagnostics,
+        mut missing_major,
+    } = osmium::gather(input, work, &scratch, &progress)?;
     let original = candidates
         .iter()
-        .map(BoundaryCandidate::atom_source_name)
-        .collect::<BTreeSet<_>>();
+        .map(|candidate| (candidate.atom_source_name(), candidate.layer()))
+        .collect::<BTreeMap<_, _>>();
     let unmatched_levels = assign_layers_by_containment(&mut candidates, &shapes);
     for candidate in &mut candidates {
         candidate.finalize_atom_tiers();
@@ -186,11 +218,15 @@ fn build_asset(input: &Path, output: &Path, date: &str, layout: Layout) -> Resul
         .map(BoundaryCandidate::atom_source_name)
         .collect::<BTreeSet<_>>();
     let mut omitted = issues.rejected;
-    omitted.extend(
-        original
-            .difference(&kept)
-            .map(|id| (id.clone(), "excluded by the admin level table".to_string())),
-    );
+    for (id, tier) in original {
+        if !kept.contains(&id) {
+            let cause = "excluded by the admin level table".to_string();
+            if major_tier(tier.as_str()) {
+                missing_major.insert(id.clone(), cause.clone());
+            }
+            omitted.insert(id, cause);
+        }
+    }
     write_asset(
         output,
         date,
@@ -199,16 +235,30 @@ fn build_asset(input: &Path, output: &Path, date: &str, layout: Layout) -> Resul
         &scratch,
         layout,
         Report {
+            osmium: osmium::VERSION,
+            libosmium: osmium::LIB_VERSION,
+            census: counts,
+            osmium_diagnostics: diagnostics,
+            missing_major,
             omitted,
             repairs: issues.repairs,
             unmatched_levels,
             ..Report::default()
         },
+        continuity,
     )
 }
 
 #[derive(Default, Serialize)]
 struct Report {
+    osmium: &'static str,
+    libosmium: &'static str,
+    census: BTreeMap<&'static str, usize>,
+    osmium_diagnostics: Vec<String>,
+    missing_major: BTreeMap<String, String>,
+    country_points: usize,
+    country_point_misses: Vec<String>,
+    continuity: Option<Delta>,
     omitted: BTreeMap<String, String>,
     repairs: BTreeMap<String, Vec<String>>,
     unmatched_levels: Vec<String>,
@@ -227,6 +277,31 @@ struct Report {
 
 impl Report {
     fn refusal(&self, verify_points: u64) -> Option<String> {
+        if !self.census.is_empty()
+            && self.census.values().sum::<usize>() != self.included_areas + self.omitted.len()
+        {
+            return Some("the osmium source census does not account for every area".into());
+        }
+        if !self.country_point_misses.is_empty() {
+            return Some(format!(
+                "{} country representative points did not return their country",
+                self.country_point_misses.len()
+            ));
+        }
+        if !self.missing_major.is_empty() {
+            return Some(format!(
+                "{} major source areas were omitted",
+                self.missing_major.len()
+            ));
+        }
+        if let Some(delta) = &self.continuity
+            && !delta.missing_major.is_empty()
+        {
+            return Some(format!(
+                "{} major areas failed the continuity gate",
+                delta.missing_major.len()
+            ));
+        }
         if self.max_leaf_edges > overlay::MAX_BORDER_CELL_EDGES {
             return Some(format!(
                 "atom cell holds {} edges at the grid limit, above {}",
@@ -246,235 +321,90 @@ impl Report {
     }
 }
 
-pub(super) fn read_atom_block(compressed: &[u8], decoded_bytes: u64) -> Result<AtomBlock> {
-    frame::decode(compressed, decoded_bytes)
+#[derive(Deserialize)]
+struct Continuity {
+    before: BTreeMap<String, String>,
+    restore: BTreeMap<String, String>,
 }
 
-fn gather(
-    input: &Path,
-    scratch: &Arc<Scratch>,
-    progress: &Progress,
-) -> Result<(Vec<BoundaryCandidate>, Shapes, AssetIssues)> {
-    let mut node_blobs = Vec::new();
-    let mut way_blobs = Vec::new();
-    let mut relations = Vec::new();
-    let mut issues = AssetIssues::default();
-    let mut nested_repairs = BTreeMap::new();
-    for_each_block(
-        input,
-        progress,
-        BuildStage::Scan,
-        None,
-        |offset, block| {
-            let nodes = block.groups().any(|group| {
-                group.dense_nodes().next().is_some() || group.nodes().next().is_some()
-            });
-            let ways = block.groups().any(|group| group.ways().next().is_some());
-            let mut relation_issues = AssetIssues::default();
-            let areas = block
-                .groups()
-                .flat_map(|group| group.relations())
-                .filter(|relation| {
-                    relation
-                        .tags()
-                        .any(|(key, _)| matches!(key, "boundary" | "place"))
-                })
-                .filter_map(|relation| {
-                    let tags = collect_clean_tags(relation.tags());
-                    if !has_area_tags(&tags) {
-                        return None;
-                    }
-                    let id = relation.id();
-                    if matches!(
-                        tags.get("type").map(String::as_str),
-                        Some("linestring" | "multilinestring")
-                    ) {
-                        relation_issues.rejected.insert(
-                            format!("relation:{id}"),
-                            "explicitly linear relation has no area".to_string(),
-                        );
-                        return None;
-                    }
-                    if !is_area_relation(&tags) {
-                        return None;
-                    }
-                    let mut nested_geometry = relation
-                        .members()
-                        .filter(|member| {
-                            member.member_type == RelMemberType::Relation
-                                && member
-                                    .role()
-                                    .is_ok_and(|role| relation_member_role(role).is_some())
-                        })
-                        .map(|member| member.member_id)
-                        .collect::<Vec<_>>();
-                    if !nested_geometry.is_empty() {
-                        nested_geometry.sort_unstable();
-                        nested_geometry.dedup();
-                        relation_issues.repairs.insert(
-                            format!("relation:{id}"),
-                            nested_geometry
-                                .into_iter()
-                                .map(|member| {
-                                    format!("ignored nested geometry member relation:{member}")
-                                })
-                                .collect(),
-                        );
-                    }
-                    let (members, label) = relation_members(&relation);
-                    if members.is_empty() {
-                        relation_issues.rejected.insert(
-                            format!("relation:{id}"),
-                            "no direct way members with geometry roles".to_string(),
-                        );
-                        return None;
-                    }
-                    Some(BoundaryRelationStub {
-                        object_id: id,
-                        members,
-                        label,
-                        tags: boundary_tags(&tags),
-                    })
-                })
-                .collect::<Vec<_>>();
-            Ok((offset, nodes, ways, areas, relation_issues))
-        },
-        |(offset, nodes, ways, areas, relation_issues)| {
-            if nodes {
-                node_blobs.push(offset);
+#[derive(Default, Serialize)]
+struct TierDelta {
+    unchanged: usize,
+    added: Vec<String>,
+    lost: BTreeMap<String, String>,
+    reclassified: BTreeMap<String, String>,
+    restored: Vec<String>,
+}
+
+#[derive(Default, Serialize)]
+struct Delta {
+    by_tier: BTreeMap<String, TierDelta>,
+    missing_major: BTreeMap<String, String>,
+}
+
+fn major_tier(tier: &str) -> bool {
+    matches!(tier, "country" | "region" | "subregion")
+}
+
+impl Continuity {
+    fn compare(
+        self,
+        current: &BTreeMap<String, &str>,
+        omitted: &BTreeMap<String, String>,
+    ) -> Delta {
+        let mut delta = Delta::default();
+        for (id, &now) in current {
+            if !self.before.contains_key(id) {
+                delta
+                    .by_tier
+                    .entry(now.to_owned())
+                    .or_default()
+                    .added
+                    .push(id.clone());
             }
-            if ways {
-                way_blobs.push(offset);
-            }
-            relations.extend(areas);
-            issues.rejected.extend(relation_issues.rejected);
-            nested_repairs.extend(relation_issues.repairs);
-            Ok(())
-        },
-    )?;
-    let members: HashSet<_> = required_boundary_way_ids(&relations);
-    let memory = Budget::unlimited();
-    let needed = NodeSet::new(&memory);
-    let mut ways = Vec::new();
-    for_each_block(
-        input,
-        progress,
-        BuildStage::BoundaryMembers,
-        Some(&way_blobs),
-        |_, block| {
-            block
-                .groups()
-                .flat_map(|group| group.ways())
-                .filter_map(|way| {
-                    let tags = way
-                        .tags()
-                        .any(|(key, _)| matches!(key, "boundary" | "place"))
-                        .then(|| collect_clean_tags(way.tags()))
-                        .filter(has_area_tags);
-                    let member = members.contains(&way.id());
-                    if !member && tags.is_none() {
-                        return None;
+        }
+        for (id, previous) in self.before {
+            let tier = delta.by_tier.entry(previous.clone()).or_default();
+            match current.get(&id) {
+                Some(&now) if now == previous => tier.unchanged += 1,
+                Some(&now) => {
+                    tier.reclassified.insert(id, now.to_owned());
+                }
+                None => {
+                    let reason = omitted.get(&id).cloned().unwrap_or_else(|| {
+                        "source absent from the filtered PBF census".to_string()
+                    });
+                    if major_tier(&previous) {
+                        delta.missing_major.insert(id.clone(), reason.clone());
                     }
-                    let refs = way.refs().collect::<Vec<_>>();
-                    let tags = tags
-                        .filter(|_| refs.len() >= 4 && refs.first() == refs.last())
-                        .map(|tags| boundary_tags(&tags));
-                    (member || tags.is_some()).then_some(Way {
-                        id: way.id(),
-                        refs,
-                        tags,
-                    })
-                })
-                .map(|way| {
-                    needed.mark(&way.refs)?;
-                    Ok(way)
-                })
-                .collect::<Result<Vec<_>>>()
-        },
-        |block| {
-            ways.extend(block);
-            Ok(())
-        },
-    )?;
-    drop(members);
-    let slots = Slots::new(needed.len(), true, &memory, scratch)?;
-    let (locations, _) = locations::load(input, &node_blobs, needed, &[], slots, progress)?;
-    ways.sort_unstable_by_key(|way| way.id);
-    let find = |id| {
-        ways.binary_search_by_key(&id, |way| way.id)
-            .ok()
-            .map(|at| &ways[at])
-    };
-    let line = |way: &Way| {
-        way.refs
-            .iter()
-            .map(|&node_id| {
-                let location = locations.get(node_id)?;
-                Some(Vertex {
-                    node_id,
-                    lon: location.lon(),
-                    lat: location.lat(),
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-    };
-    progress.start(BuildStage::Boundaries, None)?;
-    let mut builder = BoundaryBuilder::new(scratch)?;
-    let mut batch = Vec::new();
-    let mut vertices = 0;
-    for way in &ways {
-        if let Some(tags) = &way.tags {
-            let Some(line) = line(way) else {
-                issues.rejected.insert(
-                    format!("way:{}", way.id),
-                    "missing boundary vertices".to_string(),
+                    tier.lost.insert(id, reason);
+                }
+            }
+        }
+        for (id, expected) in &self.restore {
+            if current.get(id).copied() == Some(expected) {
+                delta
+                    .by_tier
+                    .entry(expected.clone())
+                    .or_default()
+                    .restored
+                    .push(id.clone());
+            } else {
+                delta.missing_major.insert(
+                    id.clone(),
+                    format!(
+                        "expected restored {expected} area, found {:?}",
+                        current.get(id)
+                    ),
                 );
-                continue;
-            };
-            vertices += line.len();
-            batch.push(BoundaryWay {
-                object_id: way.id,
-                tags: tags.clone(),
-                vertices: line,
-            });
-            if vertices >= BATCH_VERTICES {
-                builder.add_asset_ways(&batch, &mut issues)?;
-                batch.clear();
-                vertices = 0;
             }
         }
+        delta
     }
-    builder.add_asset_ways(&batch, &mut issues)?;
-    let mut start = 0;
-    let mut vertices = 0;
-    for (at, relation) in relations.iter().enumerate() {
-        vertices += relation
-            .members
-            .iter()
-            .filter_map(|member| find(member.way_id))
-            .map(|way| way.refs.len())
-            .sum::<usize>();
-        if vertices >= BATCH_VERTICES {
-            builder.add_asset_relations(
-                &relations[start..=at],
-                |id| Ok(find(id).and_then(line)),
-                &mut issues,
-            )?;
-            start = at + 1;
-            vertices = 0;
-        }
-    }
-    builder.add_asset_relations(
-        &relations[start..],
-        |id| Ok(find(id).and_then(line)),
-        &mut issues,
-    )?;
-    for (id, repairs) in nested_repairs {
-        issues.repairs.entry(id).or_default().extend(repairs);
-    }
-    progress.finish(BuildStage::Boundaries);
-    let (candidates, shapes) = builder.into_parts()?;
-    Ok((candidates, shapes, issues))
+}
+
+pub(super) fn read_atom_block(compressed: &[u8], decoded_bytes: u64) -> Result<AtomBlock> {
+    frame::decode(compressed, decoded_bytes)
 }
 
 fn write_asset(
@@ -485,6 +415,7 @@ fn write_asset(
     scratch: &Arc<Scratch>,
     layout: Layout,
     mut report: Report,
+    continuity: Option<Continuity>,
 ) -> Result<()> {
     let stem = format!("admin-areas-{date}");
     let index_name = format!("{stem}.index");
@@ -534,6 +465,17 @@ fn write_asset(
     let mut parts = Vec::new();
     let mut part: Option<Part> = None;
     let mut used_areas = BTreeSet::new();
+    let mut countries = BTreeMap::<_, Vec<_>>::new();
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.layer() == PlaceLayer::Country)
+    {
+        let point = candidate.representative().map(fixed);
+        countries
+            .entry(atom_block_key(cell(point[0], point[1])))
+            .or_default()
+            .push((point, candidate));
+    }
     let mut raw = Vec::new();
     let totals = overlay::blocks(
         candidates,
@@ -582,6 +524,17 @@ fn write_asset(
                     != source_ids(block.areas_in_cell(first))
             {
                 return Err(Error::Decode("atom block lookup changed during encoding"));
+            }
+            for ([x, y], country) in countries.remove(&decoded.key()).into_iter().flatten() {
+                report.country_points += 1;
+                if decoded
+                    .containing_areas(x, y)
+                    .into_iter()
+                    .flatten()
+                    .all(|area| area.atom_source() != country.atom_source())
+                {
+                    report.country_point_misses.push(country.atom_source_name());
+                }
             }
             let bytes = compressed.len() as u64;
             if bytes >= layout.part_bytes {
@@ -637,11 +590,25 @@ fn write_asset(
             candidate.encode_atom_row(&mut raw);
             report.repeated_area_row_bytes -= raw.len() as u64;
         } else {
-            report.omitted.insert(
-                candidate.atom_source_name(),
-                "the repaired outline covers no atom".to_string(),
-            );
+            let id = candidate.atom_source_name();
+            let cause = "the repaired outline covers no atom".to_string();
+            if major_tier(candidate.layer().as_str()) {
+                report.missing_major.insert(id.clone(), cause.clone());
+            }
+            report.omitted.insert(id, cause);
         }
+    }
+    for (_, country) in countries.into_values().flatten() {
+        report.country_points += 1;
+        report.country_point_misses.push(country.atom_source_name());
+    }
+    if let Some(continuity) = continuity {
+        let current = candidates
+            .iter()
+            .filter(|candidate| used_areas.contains(&candidate.atom_source()))
+            .map(|candidate| (candidate.atom_source_name(), candidate.layer().as_str()))
+            .collect::<BTreeMap<_, _>>();
+        report.continuity = Some(continuity.compare(&current, &report.omitted));
     }
     if let Some(reason) = report.refusal(layout.verify_points) {
         let mut diagnostic = tempfile::Builder::new()
