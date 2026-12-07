@@ -1101,48 +1101,16 @@ Rejected.
 - **Retain decoded geometry for every downloaded block.** A build may use only a few frames from a block, and planet builds cannot keep all decoded geometry resident.
 - **Read the pinned JSON index a byte at a time from an unbuffered file.** Parsing the verified bytes in memory avoids those reads and authenticates the data used by range selection.
 
-#### Warm build work after verifying the pinned index buffer
+Evidence.
 
-Main was `67109f8`.
-PR 2 used `44b097e` with the fine-frame reader integration and verified index buffer.
-That binary wrote schema 12 Packs.
-The separate reviewed PR 3 binary at `4b264ad` wrote schema 13 Packs with `areas/atoms`.
-The PR 2 source patch has SHA-256 `c7a6ca158f4408f44585508a7acfb7bd3282fdb731d60394fbe8e50565d33f6b`.
-The tested binary has SHA-256 `8bf71278065715564b697dc26ff50ab5d919fe183be3bea8cbea0cc765cf5976`.
-The same AMD EPYC-Milan host ran `open-geocode pack build --input <extract> --pack <output> --memory-budget-mb 8192` with `RAYON_NUM_THREADS=8` and Linux CPU affinity 8–15.
-Illinois was the 2026-11-11 extract with `--openaddresses-zip cached-us-il.zip`.
-Delaware and Monaco were the 2026-12-05 extracts, and Delaware used `--openaddresses-zip cached-us-de.zip`.
-Monaco and the Illinois OA-off controls used OSM only.
-QRank, TIGER, timezones, Overture Places and Japan Chiban were absent.
-All builds started with the pinned typed-query file and, for the atom readers, the warm 2026-10-26 release index and required blocks.
+The initial reader verified the index, then reopened it as an unbuffered file for JSON parsing.
+In the Monaco area-load sample, 48 of 68 user-CPU stacks passed through byte-at-a-time reads.
+Parsing the verified buffer reduced warm area-read time from 5.745 to 2.274 s in Illinois, 2.508 to 0.472 s in Delaware, and 3.007 to 0.153 s in Monaco.
 
-| Extract | Main warm | PR 2 warm | PR 2 Pack bytes |
-| --- | ---: | ---: | ---: |
-| Illinois | 27.766 s | 139.709 s | 139,213,587 |
-| Delaware | 22.375 s | 14.245 s | 17,657,869 |
-| Monaco | 1.599 s | 3.298 s | 2,013,164 |
-
-Every warm run transferred zero area bytes.
-These are internal build wall times and the shared-host load varied across runs, especially during Delaware main and both PR 2 Illinois builds.
-The earlier same-host archive recorded main at 22.943 s for Illinois, 10.775 s for Delaware and 1.176 s for Monaco under the same build flags without CPU pinning.
-
-The previous load reopened the 3.79 MB index as an unbuffered `File` and fed it to `serde_json::from_reader`.
-In the Monaco area-load sample, 48 of 68 user-CPU stacks passed through byte-at-a-time `Bytes<File>` reads.
-The loader now parses the same byte buffer it verifies against the pinned SHA-256 and preserves transfer accounting.
-Warm area-read time fell from 5.745 to 2.274 s in Illinois, 2.508 to 0.472 s in Delaware, and 3.007 to 0.153 s in Monaco.
-Illinois OA-on area reads used 2.782 CPU s before the fix and 0.641 CPU s with PR 2.
-
-Illinois accepted 4,752,345 OpenAddresses rows on PR 2 and zero on main.
-Direct import in the contended PR 2 run took 26.901 s wall and 23.512 CPU s.
-Turning on the same Illinois archive with the reviewed PR 3 binary added 31.369 s wall, including 10.620 s ordering and 11.444 s writing records.
-The PR 2 on/off comparison used 112.58 additional process CPU seconds with the archive enabled.
-Monaco trains on 48,549 typed rows with the restored French coverage versus 13,964 on main.
-Its training stage used 12.778 CPU s versus 2.745 CPU s on main.
-Illinois trains on 20,371 typed rows with restored United States coverage versus zero on main, including with OpenAddresses omitted.
-In the Illinois PR 2 OA-off control, record writing, parser training and the structured index used 13.181, 16.705 and 8.442 more CPU s than main.
-Structured-index raw spills grew from 8.7 MB to 168.2 MB with 7.60 million spill entries on PR 2.
-A separate Illinois PR 3 structured-index sample placed 68% of user-CPU samples in the perfect-hash table builder.
-Delaware processed 596,490 OpenAddresses rows on both builds and used 27.61 CPU s on main and 27.56 CPU s on PR 2 for parser training.
+The r2 Illinois OSM-only build measured 30.527 s against 23.753 s on main across three alternating warm runs with eight workers on CPUs 16–23 and an 8,192 MiB memory budget.
+The restored United States context enabled 20,371 typed training rows and parser time rose from 3.776 to 6.107 s.
+Compact structured keys and in-chunk deduplication reduced the observed structured-index scratch traffic from approximately 168 MB to 9 MB.
+Structured indexing took 3.177 s with r2 and 1.387 s on main.
 
 ### Dropped imported rows find their file by dataset id
 
