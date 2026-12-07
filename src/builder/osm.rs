@@ -92,7 +92,7 @@ use crate::{
     text_index::PostcodeAreas,
     util::geo::{EARTH_RADIUS_M, haversine_m, point_lon_lat},
 };
-use book::{Book, BookFile};
+use book::{Book, BookFile, Lookup};
 use boundary::{
     BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, SourceContext,
     TownDot, Vertex, record_context,
@@ -3414,66 +3414,54 @@ struct AddressBook {
 }
 
 impl AddressBook {
-    fn records(&self, batch: Vec<PendingRecord>) -> Result<Vec<(Record, Option<ContextOrigin>)>> {
-        let mut address_chunks = Vec::new();
-        let mut lending_chunks = Vec::new();
-        for pending in &batch {
+    fn lookup(&self, batch: &[PendingRecord]) -> Result<BookLookup<'_>> {
+        let mut addresses = Vec::new();
+        let mut lending = Vec::new();
+        for pending in batch {
             if let Body::Address(placed) = &pending.body {
-                address_chunks.push(BookFile::<PendingAddress>::chunk_of(placed.at));
-                lending_chunks.extend(placed.lent.map(BookFile::<Lent>::chunk_of));
+                addresses.push(placed.at);
+                lending.extend(placed.lent);
             }
         }
-        let addresses = read_chunks(&self.addresses, address_chunks)?;
-        let lending = read_chunks(&self.lent, lending_chunks)?;
-        batch
-            .into_par_iter()
-            .map(|pending| {
-                let record = match pending.body {
-                    Body::Record(record) => *record,
-                    Body::Address(placed) => {
-                        let chunk = &addresses[&BookFile::<PendingAddress>::chunk_of(placed.at)];
-                        let mut record =
-                            BookFile::pick(chunk, placed.at)?.record(&self.datasets)?;
-                        record.disputed = placed.disputed;
-                        if let Some(at) = placed.lent {
-                            let chunk = &lending[&BookFile::<Lent>::chunk_of(at)];
-                            let lent = BookFile::pick(chunk, at)?;
-                            if record.address.postcode.is_none() {
-                                record.street_postcodes.clone_from(&lent.postcodes);
-                            }
-                            if let Some(street) = record.address.street.as_mut()
-                                && !lent.spellings.is_empty()
-                                && spill::in_capitals(street)
-                            {
-                                let lowercase = street.to_lowercase();
-                                if let Some(spelling) = lent
-                                    .spellings
-                                    .iter()
-                                    .find(|spelling| spelling.to_lowercase() == lowercase)
-                                {
-                                    street.clone_from(spelling);
-                                }
-                            }
-                        }
-                        Record::Address(record)
-                    }
-                };
-                Ok((record, pending.origin))
-            })
-            .collect()
+        Ok(BookLookup {
+            addresses: self.addresses.lookup(addresses)?,
+            lending: self.lent.lookup(lending)?,
+            datasets: &self.datasets,
+        })
     }
 }
 
-fn read_chunks<T: book::Entry + Send + Sync>(
-    book: &BookFile<T>,
-    mut chunks: Vec<usize>,
-) -> Result<HashMap<usize, Vec<T>>> {
-    chunks.sort_unstable();
-    chunks.dedup();
-    chunks
-        .into_par_iter()
-        .map(|index| Ok((index, book.chunk(index)?)))
-        .collect()
+struct BookLookup<'a> {
+    addresses: Lookup<PendingAddress>,
+    lending: Lookup<Lent>,
+    datasets: &'a Datasets,
+}
+
+impl BookLookup<'_> {
+    fn resolve(&self, placed: PlacedAddress) -> Result<Record> {
+        let mut record = self.addresses.get(placed.at)?.record(self.datasets)?;
+        record.disputed = placed.disputed;
+        if let Some(at) = placed.lent {
+            let lent = self.lending.get(at)?;
+            if record.address.postcode.is_none() {
+                record.street_postcodes.clone_from(&lent.postcodes);
+            }
+            if let Some(street) = record.address.street.as_mut()
+                && !lent.spellings.is_empty()
+                && spill::in_capitals(street)
+            {
+                let lowercase = street.to_lowercase();
+                if let Some(spelling) = lent
+                    .spellings
+                    .iter()
+                    .find(|spelling| spelling.to_lowercase() == lowercase)
+                {
+                    street.clone_from(spelling);
+                }
+            }
+        }
+        Ok(Record::Address(record))
+    }
 }
 
 #[inline(never)]
@@ -3637,23 +3625,25 @@ fn replay_address_book(
     runs: &mut AddressRuns,
 ) -> Result<()> {
     let mut verdicts = verdicts.peekable();
-    for (at, address) in book.items().enumerate() {
-        let (address, at) = (address?, at as u64);
-        let (mut dropped, mut disputed) = (false, false);
-        while let Some(verdict) =
-            verdicts.next_if(|verdict| !matches!(verdict, Ok((position, _)) if *position != at))
-        {
-            match verdict?.1 {
-                DROPPED => dropped = true,
-                DISPUTED => disputed = true,
-                _ => return Err(Error::Decode("unknown house verdict")),
+    book.map_items(
+        |at, address| (at, address),
+        |(at, address)| {
+            let (mut dropped, mut disputed) = (false, false);
+            while let Some(verdict) =
+                verdicts.next_if(|verdict| !matches!(verdict, Ok((position, _)) if *position != at))
+            {
+                match verdict?.1 {
+                    DROPPED => dropped = true,
+                    DISPUTED => disputed = true,
+                    _ => return Err(Error::Decode("unknown house verdict")),
+                }
             }
-        }
-        if !dropped {
-            runs.push(address, Some((at, disputed)))?;
-        }
-    }
-    Ok(())
+            if !dropped {
+                runs.push(address, Some((at, disputed)))?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn dataset_metadata(
@@ -3824,18 +3814,16 @@ fn find_repeated_houses(
                 .merge_within(budget)
         })
         .collect::<Vec<_>>();
-    for (at, address) in book.items().enumerate() {
-        if at % HOUSE_VERDICT_BATCH == 0 {
-            scratch.check_cancelled()?;
-        }
-        let address = address?;
-        let house = address.house(
-            u64::try_from(at)?,
-            is_parcel(&parcels, address.source.dataset),
-        );
-        let part = (house.key >> 64) as u64 % parts as u64;
-        houses[usize::try_from(part)?].push(house)?;
-    }
+    book.map_items(
+        |at, address| address.house(at, is_parcel(&parcels, address.source.dataset)),
+        |house| {
+            if house.at % HOUSE_VERDICT_BATCH as u64 == 0 {
+                scratch.check_cancelled()?;
+            }
+            let part = (house.key >> 64) as u64 % parts as u64;
+            houses[usize::try_from(part)?].push(house)
+        },
+    )?;
     let mut pending = houses
         .into_iter()
         .map(ExternalSorter::prepare_merge)
@@ -4310,62 +4298,58 @@ fn write_ordered(
         let (send, receive) = std::sync::mpsc::sync_channel(0);
         scope.spawn(move || {
             for batch in pulled {
-                let prepared = batch
-                    .and_then(|batch| match book {
-                        Some(book) => book.records(batch),
-                        None => batch
-                            .into_iter()
-                            .map(|pending| match pending.body {
-                                Body::Record(record) => Ok((*record, pending.origin)),
-                                Body::Address(_) => Err(Error::Decode(
-                                    "a placed address is written without its address book",
-                                )),
-                            })
-                            .collect(),
-                    })
-                    .and_then(|batch| {
-                        preparer.prepare_with(batch, |(mut record, origin)| {
-                            let known = match &mut record {
-                                Record::Poi(poi) => Some((&mut poi.prominence, poi.wikidata)),
-                                Record::Place(_, place) => {
-                                    Some((&mut place.prominence, place.wikidata))
-                                }
-                                _ => None,
-                            };
-                            if let (Some(qrank), Some((prominence, Some(item)))) = (qrank, known) {
-                                prominence.importance = qrank.importance(item);
-                                if prominence.importance > 0 {
-                                    ranked_ref.fetch_add(1, Ordering::Relaxed);
-                                }
-                            }
-                            let own = match &origin {
-                                Some(ContextOrigin::Boundary(boundary)) => {
-                                    index.own_area(*boundary)
-                                }
-                                _ => None,
-                            };
-                            let located = record_context(index, &record, own);
-                            let country = located
+                let prepared = batch.and_then(|batch| {
+                    let lookup = book.map(|book| book.lookup(&batch)).transpose()?;
+                    preparer.prepare_with(batch, |pending| {
+                        let mut record = match pending.body {
+                            Body::Record(record) => *record,
+                            Body::Address(placed) => lookup
                                 .as_ref()
-                                .and_then(|context| context.admin_context.country_record_id());
-                            let mut context = match origin {
-                                Some(ContextOrigin::DerivedCountry(_)) => None,
-                                Some(ContextOrigin::Boundary(_)) => located.and_then(|located| {
-                                    let Record::Place(tier, place) = &record else {
-                                        return Some(located);
-                                    };
-                                    index.area_context(*tier, &record, &place.source, own, located)
-                                }),
-                                None => located,
-                            };
-                            if let (Some(zoning), Some(context)) = (zoning, &mut context)
-                                && !matches!(record, Record::Place(..))
-                            {
-                                zoning.stamp(&record, context);
+                                .ok_or(Error::Decode(
+                                    "a placed address is written without its address book",
+                                ))?
+                                .resolve(placed)?,
+                        };
+                        let origin = pending.origin;
+                        let known = match &mut record {
+                            Record::Poi(poi) => Some((&mut poi.prominence, poi.wikidata)),
+                            Record::Place(_, place) => {
+                                Some((&mut place.prominence, place.wikidata))
                             }
-                            Ok((record, context, country))
-                        })
-                    });
+                            _ => None,
+                        };
+                        if let (Some(qrank), Some((prominence, Some(item)))) = (qrank, known) {
+                            prominence.importance = qrank.importance(item);
+                            if prominence.importance > 0 {
+                                ranked_ref.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        let own = match &origin {
+                            Some(ContextOrigin::Boundary(boundary)) => index.own_area(*boundary),
+                            _ => None,
+                        };
+                        let located = record_context(index, &record, own);
+                        let country = located
+                            .as_ref()
+                            .and_then(|context| context.admin_context.country_record_id());
+                        let mut context = match origin {
+                            Some(ContextOrigin::DerivedCountry(_)) => None,
+                            Some(ContextOrigin::Boundary(_)) => located.and_then(|located| {
+                                let Record::Place(tier, place) = &record else {
+                                    return Some(located);
+                                };
+                                index.area_context(*tier, &record, &place.source, own, located)
+                            }),
+                            None => located,
+                        };
+                        if let (Some(zoning), Some(context)) = (zoning, &mut context)
+                            && !matches!(record, Record::Place(..))
+                        {
+                            zoning.stamp(&record, context);
+                        }
+                        Ok((record, context, country))
+                    })
+                });
                 let failed = prepared.is_err();
                 if send.send(prepared).is_err() || failed {
                     break;

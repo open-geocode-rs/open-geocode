@@ -1129,6 +1129,19 @@ Evidence.
 A planet build drops 332 million rows from 3,141 files.
 Scanning names per row costs 3.2e11 string comparisons on this one thread.
 
+### The address book retains only requested rows in a lookup
+
+Where. `BookFile::lookup`, `BookFile::map_items` and `BookLookup` in `src/builder/osm/book.rs` and `src/builder/osm.rs`.
+
+A record batch decodes each address or lending chunk it touches once and keeps just the requested rows while preparing records.
+House collection and address placement decode sequential book chunks on several workers and deliver rows in book order.
+They hold four chunks per worker at a time so a consumer that spills never leaves a large stretch of decoded rows waiting in memory.
+
+Rejected.
+
+- **Keep every decoded row from every touched chunk.** A record batch asking for one row per chunk could hold 64 times as many addresses as it uses.
+- **Report any decode failure before delivering a wave.** A failure in the consumer of an earlier row must still surface first.
+
 ### External sorter spill rules
 
 Where. `ExternalSorter`, `MIN_RUN_FRACTION` and `Spiller` in `src/extsort/mod.rs`.
