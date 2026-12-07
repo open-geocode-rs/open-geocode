@@ -88,6 +88,13 @@
           0.02,
           0.02
         ],
+        "context": {
+          "country": {
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland"
+          }
+        },
         "id": "osm:way:30",
         "label": "East Town",
         "layer": "locality",
@@ -141,6 +148,17 @@
           0.00018,
           0.002
         ],
+        "context": {
+          "country": {
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland"
+          },
+          "locality": {
+            "id": "osm:way:30",
+            "name": "East Town"
+          }
+        },
         "id": "osm:way:50",
         "label": "Garden Estate",
         "layer": "place",

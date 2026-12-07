@@ -384,7 +384,7 @@ async fn responses_match_the_committed_examples() {
         .iter()
         .map(|feature| feature["properties"]["layer"].as_str().expect("layer"))
         .collect::<Vec<_>>();
-    assert_eq!(layers, ["address", "locality"]);
+    assert_eq!(layers, ["address", "locality", "region", "country"]);
     assert_eq!(features[0]["properties"]["id"], "osm:node:10");
     assert!(features[0]["properties"].get("record_id").is_none());
     assert_eq!(

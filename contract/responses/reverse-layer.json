@@ -17,14 +17,24 @@
           43.001
         ],
         "context": {
+          "country": {
+            "code": "CA",
+            "id": "osm:relation:1",
+            "name": "Canada"
+          },
           "locality": {
             "id": "osm:relation:3",
             "name": "Toronto"
+          },
+          "region": {
+            "code": "CA-ON",
+            "id": "osm:relation:2",
+            "name": "Ontario"
           }
         },
         "distance_m": 0.0,
         "id": "osm:way:12",
-        "label": "King Street, Toronto",
+        "label": "King Street, Toronto, Ontario, Canada",
         "layer": "street",
         "name": "King Street",
         "road_class": "residential",

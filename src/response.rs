@@ -509,6 +509,21 @@ impl Context {
         *self == Self::default()
     }
 
+    fn tier_mut(&mut self, layer: PlaceLayer) -> &mut Option<ContextArea> {
+        match layer {
+            PlaceLayer::SubNeighbourhood => &mut self.subneighbourhood,
+            PlaceLayer::Neighbourhood => &mut self.neighbourhood,
+            PlaceLayer::SubLocality => &mut self.sublocality,
+            PlaceLayer::Locality => &mut self.locality,
+            PlaceLayer::SubDistrict => &mut self.subdistrict,
+            PlaceLayer::District => &mut self.district,
+            PlaceLayer::SubRegion => &mut self.subregion,
+            PlaceLayer::Region => &mut self.region,
+            PlaceLayer::Country => &mut self.country,
+            PlaceLayer::Place => &mut self.place,
+        }
+    }
+
     /// Its areas, smallest first.
     ///
     /// ```
@@ -1337,19 +1352,7 @@ fn atom_context(
         if area.is_none() && !hit.ambiguous {
             continue;
         }
-        let target = match layer {
-            PlaceLayer::SubNeighbourhood => &mut context.subneighbourhood,
-            PlaceLayer::Neighbourhood => &mut context.neighbourhood,
-            PlaceLayer::SubLocality => &mut context.sublocality,
-            PlaceLayer::Locality => &mut context.locality,
-            PlaceLayer::SubDistrict => &mut context.subdistrict,
-            PlaceLayer::District => &mut context.district,
-            PlaceLayer::SubRegion => &mut context.subregion,
-            PlaceLayer::Region => &mut context.region,
-            PlaceLayer::Country => &mut context.country,
-            PlaceLayer::Place => &mut context.place,
-        };
-        *target = area;
+        *context.tier_mut(layer) = area;
         if hit.row.is_none() && !hit.ambiguous {
             continue;
         }
@@ -1374,6 +1377,7 @@ fn atom_context(
 pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<ReverseCollection> {
     let mut contexts = Contexts::new(pack);
     let mut features = Vec::new();
+    let mut point_context = Context::default();
     let mut primary_record_id = None;
     if let Some(result) = &response.result
         && let Some(record_id) = result.primary_record_id
@@ -1436,6 +1440,7 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
         }
         summary.label.clone_from(&result.label);
         let (context, area_evidence) = atom_context(&mut contexts, &result.evidence.atom_areas)?;
+        point_context = context.clone();
         let mut common = common(&mut contexts, record_id, summary, accuracy, Some(context))?;
         name_stated_parts(&mut contexts, &mut common)?;
         let properties = ReverseProperties {
@@ -1446,36 +1451,14 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
         features.push(ReverseFeature::new(lon, lat, properties));
     }
 
-    let mut areas = Vec::new();
-    for &record_id in response
-        .result
-        .iter()
-        .flat_map(|result| &result.evidence.context_record_ids)
-    {
-        if Some(record_id) == primary_record_id || areas.iter().any(|(id, _)| *id == record_id) {
-            continue;
-        }
-        areas.push((record_id, pack.record_summary(record_id)?));
-    }
-    areas.sort_by_key(|(_, summary)| breadth(&summary.layer));
-    for (record_id, summary) in areas {
-        let point = summary.point.ok_or_else(|| {
-            Error::Inconsistent(format!("context record {record_id} has no point"))
-        })?;
-        let accuracy = Accuracy::of(point.precision, &summary.source);
-        let common = common(
+    if let Some(result) = &response.result {
+        append_reverse_areas(
             &mut contexts,
-            record_id,
-            summary,
-            accuracy,
-            Some(Context::default()),
+            &mut features,
+            result,
+            point_context,
+            primary_record_id,
         )?;
-        let properties = ReverseProperties {
-            common,
-            distance_m: None,
-            area_evidence: BTreeMap::new(),
-        };
-        features.push(ReverseFeature::new(point.lon, point.lat, properties));
     }
 
     let attribution = attribution(
@@ -1494,6 +1477,55 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
         },
         features,
     })
+}
+
+fn append_reverse_areas(
+    contexts: &mut Contexts<'_>,
+    features: &mut Vec<ReverseFeature>,
+    result: &reverse::GeocodeResult,
+    mut point_context: Context,
+    primary_record_id: Option<RowIndex>,
+) -> Result<()> {
+    let tiers = PlaceLayer::ALL.into_iter().zip(&result.evidence.atom_areas);
+    let mut areas = Vec::new();
+    for &record_id in &result.evidence.context_record_ids {
+        if Some(record_id) == primary_record_id || areas.iter().any(|(id, _, _)| *id == record_id) {
+            continue;
+        }
+        let tier = tiers.clone().rev().find_map(|(layer, hit)| {
+            (hit.row.or(hit.settlement) == Some(record_id)).then_some(layer)
+        });
+        areas.push((record_id, contexts.pack.record_summary(record_id)?, tier));
+    }
+    areas.sort_by_key(|(_, summary, tier)| (breadth(&summary.layer), std::cmp::Reverse(*tier)));
+    for (record_id, summary, tier) in areas {
+        let point = summary.point.ok_or_else(|| {
+            Error::Inconsistent(format!("context record {record_id} has no point"))
+        })?;
+        let accuracy = Accuracy::of(point.precision, &summary.source);
+        let mut context = Context::default();
+        for layer in PlaceLayer::ALL
+            .into_iter()
+            .take_while(|&layer| tier.is_none_or(|tier| layer < tier))
+        {
+            let area = point_context.tier_mut(layer);
+            if area
+                .as_ref()
+                .is_some_and(|area| area.record_id != record_id)
+            {
+                context.tier_mut(layer).clone_from(area);
+            }
+        }
+        let common = common(contexts, record_id, summary, accuracy, Some(context))?;
+        let properties = ReverseProperties {
+            common,
+            distance_m: None,
+            area_evidence: BTreeMap::new(),
+        };
+        features.push(ReverseFeature::new(point.lon, point.lat, properties));
+    }
+
+    Ok(())
 }
 
 fn breadth(layer: &str) -> usize {

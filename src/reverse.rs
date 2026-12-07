@@ -936,9 +936,7 @@ impl PackReverseGeocoder {
 
     fn enrich_record_context(&self, record_id: RowIndex, located: &mut AtomContext) -> Result<()> {
         let tiers = PlaceLayer::ALL.into_iter().zip(&mut located.hits);
-        let mut missing = tiers
-            .filter(|(tier, hit)| *tier >= PlaceLayer::Locality && hit.row.is_none())
-            .peekable();
+        let mut missing = tiers.filter(|(_, hit)| hit.row.is_none()).peekable();
         if missing.peek().is_none() {
             return Ok(());
         }

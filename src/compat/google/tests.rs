@@ -853,14 +853,14 @@ async fn reverse_geocode_by_path_and_by_fields_with_filters() {
         &format!("/compat/google/v4/geocode/location/43.0,-79.0?types=locality&{mask}"),
     )
     .await;
-    assert_eq!(
-        localities.body,
-        json!({"results": [{
-            "placeId": encode_parts("osm:relation:6", Some(Layer::Locality), ""),
+    let expected = [6, 5].map(|id| {
+        json!({
+            "placeId": encode_parts(&format!("osm:relation:{id}"), Some(Layer::Locality), ""),
             "granularity": "GEOMETRIC_CENTER",
             "types": ["locality", "political"],
-        }]})
-    );
+        })
+    });
+    assert_eq!(localities.body, json!({"results": expected}));
     let rooftop = get(
         router,
         &format!("/compat/google/v4/geocode/location/43.0,-79.0?granularity=ROOFTOP&{mask}"),
