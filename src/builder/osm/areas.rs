@@ -206,6 +206,8 @@ fn build_with_options(
         counts,
         diagnostics,
         mut missing_major,
+        normalized_relations,
+        normalized_outlines,
         official_outlines,
     } = osmium::gather(input, work, &scratch, &progress)?;
     let original = candidates
@@ -240,6 +242,8 @@ fn build_with_options(
         osmium: osmium::VERSION,
         libosmium: osmium::LIB_VERSION,
         census: counts,
+        normalized_relations,
+        normalized_outlines,
         osmium_diagnostics: diagnostics,
         missing_major,
         official_outlines,
@@ -274,6 +278,8 @@ struct Report {
     osmium: &'static str,
     libosmium: &'static str,
     census: BTreeMap<&'static str, usize>,
+    normalized_relations: usize,
+    normalized_outlines: usize,
     osmium_diagnostics: Vec<String>,
     missing_major: BTreeMap<String, String>,
     #[serde(skip)]
