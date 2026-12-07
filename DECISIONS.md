@@ -2909,3 +2909,29 @@ Point containment applies the exact edge predicate within the selected leaf.
 
 The separate row table lets a Pack replace build-only area metadata with its own record references while copying compressed geometry frames verbatim.
 The producer reads the encoded frames back before comparing with repaired source rings, so the point gate also checks the bytes that the readers receive.
+
+The independent producer at `e6c3161` ran on the October 26, 2026 planet with 16 workers.
+It finished in 1:08:43 with 14,878,392 KiB peak RSS, 35,978.4 user CPU seconds and 1,534.7 system CPU seconds.
+It matched the repaired polygons at all 33,333,334 global, 33,333,333 per-area and 33,333,333 near-border probes.
+All 1,279,648 sorted source IDs match the verified clipped-format asset.
+The block and file checksums passed independently and both data parts and the index match the earlier transcode byte for byte.
+
+The 1,022,878 fixed frames store 201,264,374 edges and 1,774,165,463 compressed geometry bytes.
+Compressed area rows use 224,342,425 bytes and the block and frame directories use 7,113,034 bytes.
+The earlier geometry held 117,303 frames with 222,601,981 pieces and 1,945,146,335 compressed geometry bytes.
+Fractional coordinate payload fell from 218,498,378 to 42,528,258 bytes before compression.
+Of the remaining fractional payload, 17,158,254 bytes lie on fixed-frame seams.
+The remaining 25,370,004 bytes are inside frames, including exact outline intersections.
+
+A repeated parse sample used the producer's Zstandard version and a thread CPU clock.
+It paired both readers at the same 7,168 locations and used their exact crossing mode.
+Cold median was 568.2 µs for the clipped frames and 12.4 µs for shared frame edges.
+Cold p99 was 28.18 and 4.19 ms respectively.
+Population-weighted aggregate CPU across all frames was 63.51 percent lower.
+
+| Release file | Size | SHA-256 |
+| --- | ---: | --- |
+| `admin-areas-2026-10-26.data.000` | 1,072,774,817 B | `580dd3b1235664888c378485df957473c274275647e852763947bc25e6731742` |
+| `admin-areas-2026-10-26.data.001` | 932,846,105 B | `c81d9b5e81849b9dc1efbbb96062bb596e7b2c9a97f436a74063d87125cfa167` |
+| `admin-areas-2026-10-26.index` | 3,792,669 B | `99fc38954c2df7b4232dd04cef4567934b188cf9b17f2b2a5bf4a3971e83a238` |
+| `SHA256SUMS` | 291 B | `c8ec01c2fafb32c52dc50ec964df1bde6d68b0bb027d006e3d2910188aff7d9d` |
