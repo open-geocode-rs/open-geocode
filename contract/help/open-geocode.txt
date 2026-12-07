@@ -220,10 +220,26 @@ Manage shared admin and place areas
 Usage: open-geocode areas <COMMAND>
 
 Commands:
-  build  Build the shared areas asset
-  help   Print this message or the help of the given subcommand(s)
+  prepare  Prepare the pinned osmium outlines and source census
+  build    Build the shared areas asset
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
+  -h, --help
+          Print help
+
+$ open-geocode areas prepare --help
+Prepare the pinned osmium outlines and source census
+
+Usage: open-geocode areas prepare --input <INPUT> --output <OUTPUT>
+
+Options:
+      --input <INPUT>
+          Whole planet PBF, sorted by type and id
+
+      --output <OUTPUT>
+          Directory for the filtered PBF and outlines
+
   -h, --help
           Print help
 
@@ -244,6 +260,12 @@ Options:
 
       --verify-points <VERIFY_POINTS>
           Compare this many points with the repaired source rings
+
+      --osmium-work <OSMIUM_WORK>
+          Save or reuse the osmium output in this directory
+
+      --continuity <CONTINUITY>
+          JSON listing prior source tiers and required restorations
 
   -h, --help
           Print help
