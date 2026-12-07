@@ -1236,12 +1236,18 @@ The chord between two points is no longer than the arc between them, and each co
 The grid checks every cell intersecting the query's coordinate ranges out to the radius divided by the Earth's radius, with a small margin for rounding.
 The distance test still measures the arc, and candidates are tested in insertion order so the first kept house wins a distance tie.
 House keys are partitioned across workers before sorting, so one worker still judges all rows for one key in the same order.
+Partitioned House runs start at zstd level 3 because smaller runs with the same rows can occupy more disk at level 1.
+They still use a higher level when the scratch ledger has raised it.
 Collection is capped per part, and completed parts release their collection registrations before asking for merge buffers from the shared budget.
 A part that can reserve all its run buffers merges directly, and several such parts may run together.
 When no waiting part fits, one part takes the available merge budget and one worker's remaining reserve on its own.
 A part that fits that allowance merges directly without rewriting its runs.
 Each merge on that path checks its read buffers against the remaining budget and one worker's reserve, with bytes already held charged first.
 One sorter restores address book order to the verdicts from all workers.
+
+At 2,000 MiB and 12 workers on Illinois, Wisconsin and Tokyo, both builds wrote 367,424,610 raw House bytes for 7,183,956 items at zstd level 1.
+The partitioned build wrote 28 runs and peaked at 250,002,040 compressed bytes.
+The baseline wrote three runs and peaked at 247,342,053 compressed bytes, with one merge pass in both builds.
 
 Rejected.
 

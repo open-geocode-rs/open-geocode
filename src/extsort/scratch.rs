@@ -74,6 +74,7 @@ struct DiskProbe {
 #[derive(Debug, Default)]
 pub struct Owner {
     label: String,
+    compression_floor: AtomicI32,
     items_written: AtomicU64,
     raw_written: AtomicU64,
     written: AtomicU64,
@@ -91,6 +92,10 @@ pub struct Owner {
 impl Owner {
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    pub(crate) fn compress_at_least(&self, level: i32) {
+        self.compression_floor.fetch_max(level, Ordering::Relaxed);
     }
 
     pub(super) fn wrote(&self, items: u64, raw: u64, bytes: u64) {
@@ -318,6 +323,11 @@ impl Scratch {
 
     pub fn level(&self) -> i32 {
         self.level.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn level_for(&self, owner: &Owner) -> i32 {
+        self.level()
+            .max(owner.compression_floor.load(Ordering::Relaxed))
     }
 
     pub(crate) fn choose_initial_level(&self, input_bytes: u64, workers: usize) -> Result<()> {

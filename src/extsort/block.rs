@@ -397,7 +397,7 @@ impl RunWriter {
                     if !scratch.raise_level(frame.level) {
                         return Err(Failure::Full(shortfall));
                     }
-                    frame.recompress(scratch.level())?;
+                    frame.recompress(scratch.level_for(&self.run.owner))?;
                 }
             }
         };
@@ -464,7 +464,7 @@ impl RunWriter {
         self.file = None;
         self.run.owner.add_run();
         if self.run.level == i32::MAX {
-            self.run.level = self.run.scratch.level();
+            self.run.level = self.run.scratch.level_for(&self.run.owner);
         }
         self.run
     }
@@ -521,7 +521,7 @@ impl<T: Spill> Stream<T> {
     }
 
     fn flush(&mut self) -> std::result::Result<(), Failure> {
-        let level = self.writer.run.scratch.level();
+        let level = self.writer.run.scratch.level_for(&self.writer.run.owner);
         let frames = std::mem::take(&mut self.batch)
             .into_par_iter()
             .map(|(raw, items)| Frame::compress(raw, items, level))

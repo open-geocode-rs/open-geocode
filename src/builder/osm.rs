@@ -3717,6 +3717,7 @@ pub(crate) const DISPUTED_HOUSE_RADIUS_M: f64 = 1_000.0;
 const DROPPED: u64 = 0;
 const DISPUTED: u64 = 1;
 const MAX_HOUSE_PARTS: usize = 16;
+const PARTITIONED_HOUSE_MIN_COMPRESSION_LEVEL: i32 = 3;
 const HOUSE_VERDICT_BATCH: usize = 4_096;
 const ADDRESS_BOOK_BATCH_BYTES: usize = 2 << 20;
 const ADDRESS_PAYLOAD_DECODE_GROWTH: usize = 2 * size_of::<crate::geo::Entrance>().div_ceil(3) + 4;
@@ -4004,6 +4005,11 @@ fn find_repeated_houses(
         })
         .collect::<Vec<_>>();
     let parts = rayon::current_num_threads().clamp(1, MAX_HOUSE_PARTS);
+    if parts > 1 {
+        scratch
+            .owner("houses")
+            .compress_at_least(PARTITIONED_HOUSE_MIN_COMPRESSION_LEVEL);
+    }
     let mut houses = (0..parts)
         .map(|_| {
             ExternalSorter::<House>::new(scratch, "houses", memory, budget / parts)

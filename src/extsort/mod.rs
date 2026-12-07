@@ -606,7 +606,7 @@ impl RunSpill {
                     return Ok(());
                 }
                 Err(Failure::Full(shortfall)) => {
-                    let level = self.scratch.level();
+                    let level = self.scratch.level_for(&self.owner);
                     let (mut older, kept): (Vec<_>, Vec<_>) = std::mem::take(runs)
                         .into_iter()
                         .partition(|run| run.level < level);
@@ -646,7 +646,7 @@ fn write_run<T: Spill + Sync>(
     let mut position = 0;
     while position < items.len() {
         let end = items.len().min(position + per_block * wave);
-        let level = scratch.level();
+        let level = scratch.level_for(owner);
         let frames = items[position..end]
             .par_chunks(per_block)
             .map(|chunk| {
@@ -1196,6 +1196,36 @@ mod tests {
 
     fn files(scratch: &Scratch) -> usize {
         fs::read_dir(scratch.path()).expect("scratch").count()
+    }
+
+    #[test]
+    fn an_owner_compression_floor_applies_to_spills_and_merges() {
+        let (_dir, scratch) = scratch("compression-floor");
+        let budget = Budget::unlimited();
+        let houses = scratch.owner("houses");
+        houses.compress_at_least(3);
+        let streets = scratch.owner("streets");
+        let rows = [(1_u64, 1_u64), (3, 3)];
+        let control = write_run(&scratch, &streets, &rows, BLOCK_BYTES, 1).expect("street run");
+        assert_eq!(control.level, 1);
+        let first = write_run(&scratch, &houses, &rows, BLOCK_BYTES, 1).expect("first house run");
+        let second = write_run(&scratch, &houses, &[(2_u64, 2_u64)], BLOCK_BYTES, 1)
+            .expect("second house run");
+        assert_eq!((first.level, second.level), (3, 3));
+        let merged =
+            merge::merge_into::<(u64, u64)>(&scratch, &houses, &budget, vec![first, second])
+                .expect("merged houses");
+        assert_eq!(merged.level, 3);
+        let decoded = Merge::<(u64, u64)>::open(&scratch, vec![merged], &budget)
+            .expect("open merged houses")
+            .collect::<Result<Vec<_>>>()
+            .expect("read merged houses");
+        assert_eq!(decoded, [(1, 1), (2, 2), (3, 3)]);
+        assert_eq!(scratch.level(), 1);
+
+        assert!(scratch.raise_level(3));
+        let stronger = write_run(&scratch, &houses, &rows, BLOCK_BYTES, 1).expect("pressure run");
+        assert_eq!(stronger.level, 6);
     }
 
     #[test]
