@@ -37,6 +37,7 @@ use std::{
     fmt,
     fs::{self, File},
     io::{BufWriter, Seek, SeekFrom, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -50,6 +51,7 @@ use super::training::{
 };
 use crate::error::{Error, IoPathExt, Result};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 use crate::country::CountryCode;
 use crate::geo::Extent;
@@ -86,7 +88,7 @@ use crate::{
     record::{ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord, StreetRecord},
     resources::Resources,
     text_index::PostcodeAreas,
-    util::geo::point_lon_lat,
+    util::geo::{EARTH_RADIUS_M, haversine_m, point_lon_lat},
 };
 use book::{Book, BookFile};
 use boundary::{
@@ -3707,6 +3709,84 @@ fn dataset_metadata(
         .collect())
 }
 
+const KEPT_HOUSE_REACH: f64 = DISPUTED_HOUSE_RADIUS_M * 1.001 / EARTH_RADIUS_M;
+const KEPT_HOUSE_CELL: f64 = 2.0 * KEPT_HOUSE_REACH;
+const KEPT_HOUSE_CELLS_RETAINED: usize = 1 << 12;
+
+#[derive(Default)]
+struct KeptHouses {
+    houses: Vec<KeptHouse>,
+    heads: FxHashMap<[i32; 3], NonZeroUsize>,
+    candidates: Vec<usize>,
+}
+
+struct KeptHouse {
+    house: House,
+    next: Option<NonZeroUsize>,
+}
+
+impl KeptHouses {
+    fn start_key(&mut self, key: u128) {
+        if self
+            .houses
+            .first()
+            .is_none_or(|first| first.house.key == key)
+        {
+            return;
+        }
+        self.houses.clear();
+        if self.heads.capacity() > KEPT_HOUSE_CELLS_RETAINED {
+            self.heads = FxHashMap::default();
+        } else {
+            self.heads.clear();
+        }
+    }
+
+    fn push(&mut self, house: House, unit: [f64; 3]) {
+        let cell = unit.map(kept_house_cell);
+        let position =
+            NonZeroUsize::new(self.houses.len() + 1).expect("house positions are one-based");
+        let next = self.heads.insert(cell, position);
+        self.houses.push(KeptHouse { house, next });
+    }
+
+    fn near(&mut self, unit: [f64; 3]) -> impl Iterator<Item = &House> + Clone {
+        self.candidates.clear();
+        if !self.houses.is_empty() {
+            let [xs, ys, zs] = unit.map(|axis| {
+                kept_house_cell(axis - KEPT_HOUSE_REACH)..=kept_house_cell(axis + KEPT_HOUSE_REACH)
+            });
+            for x in xs {
+                for y in ys.clone() {
+                    for z in zs.clone() {
+                        let mut next = self.heads.get(&[x, y, z]).copied();
+                        while let Some(position) = next {
+                            let index = position.get() - 1;
+                            self.candidates.push(index);
+                            next = self.houses[index].next;
+                        }
+                    }
+                }
+            }
+            self.candidates.sort_unstable();
+        }
+        let houses = &self.houses;
+        self.candidates
+            .iter()
+            .map(move |&index| &houses[index].house)
+    }
+}
+
+fn kept_house_cell(axis: f64) -> i32 {
+    (axis / KEPT_HOUSE_CELL).floor() as i32
+}
+
+fn kept_house_unit([lon, lat]: [f64; 2]) -> [f64; 3] {
+    let (sin_lon, cos_lon) = lon.to_radians().sin_cos();
+    let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+    [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
+}
+
 fn find_repeated_houses(
     book: &BookFile<PendingAddress>,
     scratch: &Arc<Scratch>,
@@ -3740,24 +3820,23 @@ fn find_repeated_houses(
         houses.push(address.house(at as u64, is_parcel(address.source.dataset)))?;
     }
     let mut verdicts = ExternalSorter::new(scratch, "house-verdicts", memory, budget);
-    let mut kept: Vec<House> = Vec::new();
+    let mut kept = KeptHouses::default();
     for house in houses.finish()? {
         let house = house?;
-        if kept.first().is_some_and(|first| first.key != house.key) {
-            kept.clear();
+        kept.start_key(house.key);
+        let unit = kept_house_unit(house.point);
+        if !house.imported {
+            kept.push(house, unit);
+            continue;
         }
         let kind = is_parcel(house.dataset);
         let distance = |kept: &House| {
-            crate::util::geo::haversine_m(
-                kept.point[0],
-                kept.point[1],
-                house.point[0],
-                house.point[1],
-            )
+            haversine_m(kept.point[0], kept.point[1], house.point[0], house.point[1])
         };
-        let repeated = house.imported
-            && kept
-                .iter()
+        let (repeated, disputed) = {
+            let near = kept.near(unit);
+            let repeated = near
+                .clone()
                 .filter(|kept| is_parcel(kept.dataset) == kind)
                 .any(|kept| {
                     distance(kept) <= REPEATED_HOUSE_RADIUS_M
@@ -3765,20 +3844,21 @@ fn find_repeated_houses(
                             && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
                             && !kept.other_house(&house))
                 });
-        let disputed = if house.imported && !repeated {
-            kept.iter()
-                .filter(|kept| {
+            let disputed = if repeated {
+                None
+            } else {
+                near.filter(|kept| {
                     is_parcel(kept.dataset) == kind
                         && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
                         && !kept.other_house(&house)
                 })
                 .min_by(|left, right| distance(left).total_cmp(&distance(right)))
                 .map(|kept| kept.at)
-        } else {
-            None
+            };
+            (repeated, disputed)
         };
         if !repeated && disputed.is_none() {
-            kept.push(house);
+            kept.push(house, unit);
             continue;
         }
         if let Some(at) = disputed {
@@ -7522,6 +7602,158 @@ mod tests {
                 "{unlent}: the row stating 3020 repeats OSM's 7 Tui Road"
             );
         }
+    }
+
+    #[test]
+    fn kept_houses_find_every_house_within_the_disputed_radius() {
+        const SAMPLES_PER_REGION: u32 = 256;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut sample = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for [lon, lat] in [
+            [0.0, 0.0],
+            [179.995, 51.0],
+            [-179.995, -12.0],
+            [13.4, 89.99],
+            [-70.0, -89.995],
+        ] {
+            let mut kept = KeptHouses::default();
+            let mut points = Vec::<[f64; 2]>::new();
+            for index in 0..SAMPLES_PER_REGION {
+                let point = [
+                    (lon + (sample() - 0.5) * 0.08 + 540.0) % 360.0 - 180.0,
+                    lat + (sample() - 0.5) * 0.04,
+                ];
+                let [lon, lat] = point;
+                let point = [lon, lat.clamp(-90.0, 90.0)];
+                let within = |[other_lon, other_lat]: [f64; 2]| {
+                    haversine_m(other_lon, other_lat, point[0], point[1]) <= DISPUTED_HOUSE_RADIUS_M
+                };
+                let unit = kept_house_unit(point);
+                let nearby = kept
+                    .near(unit)
+                    .filter(|house| within(house.point))
+                    .map(|house| house.at)
+                    .collect::<Vec<_>>();
+                let expected = points
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, point)| within(**point))
+                    .map(|(index, _)| u64::try_from(index).expect("sample index"))
+                    .collect::<Vec<_>>();
+                assert_eq!(nearby, expected, "houses near {point:?}");
+                let index = u64::from(index);
+                kept.push(
+                    House {
+                        key: 1,
+                        imported: true,
+                        seq: index,
+                        point,
+                        at: index,
+                        dataset: 0,
+                        postcode: None,
+                        locality: None,
+                        areas: None,
+                    },
+                    unit,
+                );
+                points.push(point);
+            }
+        }
+    }
+
+    #[test]
+    fn imported_houses_across_a_wide_area_keep_the_nearest_dispute() {
+        const GROUPS: u32 = 128;
+        const REGISTER: &str = "openaddresses:wide-register";
+        const CHECK: &str = "openaddresses:wide-check";
+        let register_tie = [0.006, -0.006].as_slice();
+        let check_tie = [0.0].as_slice();
+        let dir = temp_dir("wide-houses");
+        let input = dir.join("wide.osm.pbf");
+        write_pbf(
+            &input,
+            &[vec![node(
+                1,
+                20.0,
+                -4.0,
+                &[("addr:housenumber", "17"), ("addr:street", "Anchor Road")],
+            )]],
+        );
+        let files = [
+            (REGISTER, [0.012, 0.0], register_tie),
+            (CHECK, [0.004, 0.0122], check_tie),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(file, (dataset, offsets, tie))| {
+            let path = dir.join(format!("houses-{file}.csv"));
+            let mut csv = BufWriter::new(File::create(&path).expect("address file"));
+            writeln!(csv, "LON,LAT,NUMBER,STREET").expect("header");
+            for group in 0..GROUPS {
+                for offset in offsets {
+                    let lon = -4.0 + 0.04 * f64::from(group) + offset;
+                    writeln!(csv, "{lon:.4},20,7,Common Road").expect("address");
+                }
+            }
+            for lon in tie {
+                writeln!(csv, "{lon},21,7,Common Road").expect("address");
+            }
+            csv.flush().expect("address file flushed");
+            addresses::AddressFile {
+                dataset: dataset.to_string(),
+                path,
+                entry: None,
+                area: None,
+                meta: None,
+            }
+        })
+        .collect();
+        let pack = dir.join("pack");
+        let report = build_osm_pack(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: pack.clone(),
+            addresses: Some(Arc::new(addresses::AddressFiles(files))),
+            ..BuildOsmOptions::default()
+        })
+        .expect("build");
+        assert_eq!(
+            report
+                .imports
+                .iter()
+                .map(|import| (import.dataset.as_str(), import.duplicates, import.disputes))
+                .collect::<Vec<_>>(),
+            [
+                (REGISTER, 0, 0),
+                (CHECK, u64::from(GROUPS), u64::from(GROUPS) + 1)
+            ],
+        );
+        let reader = Reader::open(&pack).expect("pack");
+        let retained = (0..reader.manifest().record_count)
+            .filter_map(|id| match reader.records().record(id).expect("record") {
+                Record::Address(address) if address.source.object_type == ObjectType::Row => {
+                    Some((
+                        address.source.dataset,
+                        address.source.object_id,
+                        address.disputed,
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let last_group_row = 2 * i64::from(GROUPS);
+        let expected = (1..=last_group_row)
+            .map(|row| (REGISTER.to_string(), row, row % 2 == 0))
+            .chain([
+                (REGISTER.to_string(), last_group_row + 1, true),
+                (REGISTER.to_string(), last_group_row + 2, false),
+            ])
+            .collect::<BTreeSet<_>>();
+        assert_eq!(retained, expected);
     }
 
     #[test]

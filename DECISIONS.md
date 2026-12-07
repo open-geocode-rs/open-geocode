@@ -1167,7 +1167,7 @@ Evidence.
 
 ### Imported address rows repeat, dispute or stand alone by distance
 
-Where. `find_repeated_houses`, `REPEATED_HOUSE_RADIUS_M` and `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
+Where. `find_repeated_houses`, `KeptHouses`, `REPEATED_HOUSE_RADIUS_M` and `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
 
 One record answers for one house.
 An imported row within 100 m of a kept address of its house agrees with it and is dropped.
@@ -1177,6 +1177,10 @@ If it came from the row's own source nothing disagrees, because one source place
 A row farther still, or stating another postcode, locality or area than every kept address near it, is a house of its own.
 The 1 km limit stays below half the 2 km street-group cell, so it never joins what the cell grid keeps apart as two runs of one street, and far below the spacing of the places a street name repeats in.
 Where two houses of one street name and number lie closer, the postcode or the locality tells them apart.
+Kept houses of one key are indexed by cubic cells on the unit sphere, so the same lookup works at the date line and the poles.
+The chord between two points is no longer than the arc between them, and each component of the chord is no longer than the chord itself.
+The grid checks every cell intersecting the query's coordinate ranges out to the radius divided by the Earth's radius, with a small margin for rounding.
+The distance test still measures the arc, and candidates are tested in insertion order so the first kept house wins a distance tie.
 
 Rejected.
 
@@ -1184,11 +1188,16 @@ Rejected.
 - **A radius larger than 1 km.** It would merge two villages' Hauptstrasse, or a rural road crossing a county line where the numbers start over, and join street runs the cell grid keeps apart.
 - **Call a same-source second point a dispute.** Japan's land ministry places a block or lot cut by a road or a river at several points and flags one representative in a column OpenAddresses drops.
   Nothing disagrees, the row only repeats the house.
+- **Compare with every house already kept for a key.** The number of comparisons grows quadratically when the same street and number repeat across widely separated places.
+  The grid visits only the cells near each point.
 
 Evidence.
 
 A row geocoded to the wrong end of a street or to another town lies beyond the radius and is kept as the house it says it is.
 Examples are two villages' Hauptstrasse and Japan's lots cut by a road or river.
+In a planet build before the grid, one Houses worker accounted for 99.3% of samples in the profile window and spent 73.1% of its samples in trigonometric functions.
+The worker held approximately one full core for 13m40s of the 15m42s stage.
+The wide-area Pack test checks the exact kept and disputed rows from 515 imports sharing a key across more than 500 km, including a distance tie.
 
 ### Join street ways within the locality, not per way
 
