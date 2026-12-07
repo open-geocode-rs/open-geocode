@@ -1,12 +1,12 @@
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
 use geo::{
     Area, BoundingRect, Centroid, Contains, Coord, InteriorPoint, Intersects, LineString,
-    MultiPolygon, Polygon, Rect,
+    MultiPolygon, Polygon, PreparedGeometry, Rect, Relate,
 };
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
@@ -278,6 +278,12 @@ pub(crate) struct BoundaryBuilder {
     vertices: u64,
 }
 
+#[derive(Default)]
+pub(super) struct AssetIssues {
+    pub(super) repairs: BTreeMap<String, Vec<String>>,
+    pub(super) rejected: BTreeMap<String, String>,
+}
+
 impl BoundaryBuilder {
     pub(crate) fn new(scratch: &Arc<Scratch>) -> Result<Self> {
         Ok(Self {
@@ -331,6 +337,116 @@ impl BoundaryBuilder {
         self.write(drafts.into_iter().flatten().collect())
     }
 
+    pub(super) fn add_asset_ways(
+        &mut self,
+        ways: &[BoundaryWay],
+        issues: &mut AssetIssues,
+    ) -> Result<()> {
+        let drafts = ways.par_iter().map(|way| {
+            let parts = area_parts(&way.tags);
+            let closed = ends(&way.vertices).is_some_and(|(first, last)| first == last);
+            (
+                ObjectType::Way,
+                way.object_id,
+                None,
+                &way.tags,
+                parts,
+                Some((vec![way.vertices.clone()], Vec::new(), closed)),
+            )
+        });
+        self.asset_drafts(drafts, issues)
+    }
+
+    pub(super) fn add_asset_relations(
+        &mut self,
+        relations: &[BoundaryRelationStub],
+        member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
+        issues: &mut AssetIssues,
+    ) -> Result<()> {
+        let rows = relations
+            .par_iter()
+            .map(|stub| {
+                let rings = member_lines(stub, &member_line)?.map(|lines| {
+                    let (outer, outer_closed) = stitch_rings_with(lines.outer, true);
+                    let (inner, inner_closed) = stitch_rings_with(lines.inner, true);
+                    (outer, inner, outer_closed && inner_closed)
+                });
+                Ok((
+                    ObjectType::Relation,
+                    stub.object_id,
+                    stub.label,
+                    &stub.tags,
+                    area_parts(&stub.tags),
+                    rings,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.asset_drafts(rows.into_par_iter(), issues)
+    }
+
+    fn asset_drafts<'a>(
+        &mut self,
+        rows: impl ParallelIterator<Item = AssetRow<'a>>,
+        issues: &mut AssetIssues,
+    ) -> Result<()> {
+        let results = rows
+            .map(|(kind, id, label, tags, parts, rings)| {
+                let Some(parts) = parts else {
+                    return (kind, id, Vec::new(), Err("area tags are missing"));
+                };
+                let Some((outer, inner, closed)) = rings else {
+                    return (
+                        kind,
+                        id,
+                        Vec::new(),
+                        Err("missing boundary members or vertices"),
+                    );
+                };
+                let mut repairs = Vec::new();
+                if !closed {
+                    repairs.push(
+                        "closed unclosed ring fragments with three or more vertices".to_string(),
+                    );
+                }
+                let draft = asset_geometry(outer, inner, &mut repairs)
+                    .and_then(|geometry| built(parts, tags, &geometry, true))
+                    .and_then(|(mut boundary, block)| {
+                        let point = super::containment::repaired_interior_point(&block)?;
+                        boundary.representative_point = point;
+                        boundary.interior_point = Some(point);
+                        Some(Draft {
+                            candidate: BoundaryCandidate {
+                                source_object_type: kind,
+                                source_object_id: id,
+                                label,
+                                boundary,
+                            },
+                            block,
+                        })
+                    })
+                    .ok_or("no interior remained after repairing the rings");
+                (kind, id, repairs, draft)
+            })
+            .collect::<Vec<_>>();
+        let mut drafts = Vec::new();
+        for (kind, id, repairs, draft) in results {
+            if !repairs.is_empty() {
+                issues
+                    .repairs
+                    .insert(admin_levels::object_key((kind, id)), repairs);
+            }
+            match draft {
+                Ok(draft) => drafts.push(draft),
+                Err(cause) => {
+                    issues
+                        .rejected
+                        .insert(admin_levels::object_key((kind, id)), cause.to_string());
+                }
+            }
+        }
+        self.write(drafts)
+    }
+
     fn write(&mut self, drafts: Vec<Draft>) -> Result<()> {
         for Draft {
             mut candidate,
@@ -354,16 +470,35 @@ impl BoundaryBuilder {
     }
 
     pub(crate) fn finish(self) -> Result<BoundarySet> {
-        let shapes = Arc::new(self.shapes.finish()?);
-        let mut candidates = self.candidates;
+        let (candidates, shapes) = self.into_parts()?;
+        Ok(BoundarySet::from_candidates(candidates, shapes))
+    }
+
+    pub(super) fn into_parts(self) -> Result<(Vec<BoundaryCandidate>, Shapes)> {
+        Ok((self.candidates, self.shapes.finish()?))
+    }
+}
+
+type AssetRow<'a> = (
+    ObjectType,
+    i64,
+    Option<i64>,
+    &'a BTreeMap<String, String>,
+    Option<AreaParts>,
+    Option<(Vec<Vec<Vertex>>, Vec<Vec<Vertex>>, bool)>,
+);
+
+impl BoundarySet {
+    pub(super) fn from_candidates(mut candidates: Vec<BoundaryCandidate>, shapes: Shapes) -> Self {
+        let shapes = Arc::new(shapes);
         let unmatched_admin_ids = assign_layers_by_containment(&mut candidates, &shapes);
         let derived_countries = derived_country_records(&candidates);
-        Ok(BoundarySet {
+        Self {
             candidates,
             derived_countries,
             unmatched_admin_ids,
             shapes,
-        })
+        }
     }
 }
 
@@ -372,6 +507,56 @@ fn shape_vertices(block: &[u8]) -> u32 {
 }
 
 impl BoundaryCandidate {
+    #[cfg(test)]
+    pub(super) fn atom_representative(&self) -> [f64; 2] {
+        self.boundary.representative_point
+    }
+
+    #[cfg(test)]
+    pub(super) fn atom_layer(&self) -> PlaceLayer {
+        self.boundary.layer
+    }
+
+    pub(super) fn atom_source(&self) -> (u8, i64) {
+        (
+            object_type_code(self.source_object_type),
+            self.source_object_id,
+        )
+    }
+
+    pub(super) fn atom_source_name(&self) -> String {
+        admin_levels::object_key((self.source_object_type, self.source_object_id))
+    }
+
+    pub(super) fn atom_shape<'a>(&self, shapes: &'a Shapes) -> Result<&'a [u8]> {
+        shapes
+            .block(self.boundary.shape)
+            .ok_or(Error::Decode("an admin area's shape is missing"))
+    }
+
+    pub(super) fn encode_atom_row(&self, output: &mut Vec<u8>) {
+        let mut row = self.clone();
+        row.boundary.shape = ShapeRef::default();
+        SetItem::Candidate(Box::new(row)).encode(output);
+    }
+
+    pub(super) fn decode_atom_row(input: &mut &[u8]) -> Result<Self> {
+        match SetItem::decode(input)? {
+            SetItem::Candidate(candidate) if candidate.boundary.shape == ShapeRef::default() => {
+                Ok(*candidate)
+            }
+            _ => Err(Error::Decode("invalid atom area row")),
+        }
+    }
+
+    pub(super) fn subdivision_code(&self) -> Option<&str> {
+        self.boundary.subdivision_code.as_deref()
+    }
+
+    pub(super) fn bounds(&self) -> Rect<f64> {
+        self.boundary.bounds
+    }
+
     fn heap_bytes(&self) -> usize {
         let boundary = &self.boundary;
         let text = |value: &Option<String>| value.as_ref().map_or(0, String::capacity);
@@ -1815,7 +2000,14 @@ fn ring_line_string(ring: &[Vertex]) -> LineString<f64> {
     )
 }
 
-fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
+fn stitch_rings(segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
+    stitch_rings_with(segments, false)
+}
+
+fn stitch_rings_with(
+    mut segments: Vec<Vec<Vertex>>,
+    close_fragments: bool,
+) -> (Vec<Vec<Vertex>>, bool) {
     segments.retain(|segment| segment.len() >= 2);
     let mut rings = Vec::new();
     let mut closed = true;
@@ -1829,6 +2021,10 @@ fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
 
             let Some(index) = segments.iter().position(|segment| can_join(&ring, segment)) else {
                 closed = false;
+                if close_fragments && ring.len() >= 3 {
+                    ring.push(ring[0]);
+                    rings.push(ring);
+                }
                 break;
             };
             let segment = segments.swap_remove(index);
@@ -1837,6 +2033,151 @@ fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
     }
 
     (rings, closed)
+}
+
+fn asset_geometry(
+    outer: Vec<Vec<Vertex>>,
+    inner: Vec<Vec<Vertex>>,
+    repairs: &mut Vec<String>,
+) -> Option<MultiPolygon<f64>> {
+    let mut shells = outer
+        .into_iter()
+        .filter_map(|ring| repaired_ring(ring, true, repairs))
+        .map(|ring| (Polygon::new(ring, Vec::new()), Vec::new(), None))
+        .collect::<Vec<_>>();
+    for ring in inner
+        .into_iter()
+        .filter_map(|ring| repaired_ring(ring, false, repairs))
+        .collect::<Vec<_>>()
+    {
+        let hole = Polygon::new(ring.clone(), Vec::new());
+        let bounds = hole.bounding_rect()?;
+        let selected = shells
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, (shell, _, prepared))| {
+                let shell_bounds = shell.bounding_rect()?;
+                if !shell_bounds.contains(&bounds) {
+                    return None;
+                }
+                let prepared =
+                    prepared.get_or_insert_with(|| PreparedGeometry::from(shell.clone()));
+                prepared
+                    .relate(&hole)
+                    .is_covers()
+                    .then(|| (index, shell.unsigned_area()))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b));
+        if let Some((index, _)) = selected {
+            shells[index].1.push(ring);
+        } else {
+            repairs.push("dropped an inner ring outside its shell".to_string());
+        }
+    }
+    let polygons = shells
+        .into_iter()
+        .map(|(shell, holes, _)| Polygon::new(shell.exterior().clone(), holes))
+        .collect::<Vec<_>>();
+    (!polygons.is_empty()).then_some(MultiPolygon(polygons))
+}
+
+fn repaired_ring(
+    mut vertices: Vec<Vertex>,
+    exterior: bool,
+    repairs: &mut Vec<String>,
+) -> Option<LineString<f64>> {
+    let original = vertices.len();
+    vertices.dedup_by_key(|vertex| {
+        [
+            super::containment::fixed(vertex.lon),
+            super::containment::fixed(vertex.lat),
+        ]
+    });
+    if vertices.len() != original {
+        repairs.push("removed consecutive duplicate vertices".to_string());
+    }
+    if vertices.len() < 3 {
+        return None;
+    }
+    let mut ring = ring_line_string(&vertices);
+    ring.close();
+    let mut fixed_ring = ring
+        .0
+        .iter()
+        .map(|point| [point.x, point.y].map(super::containment::fixed))
+        .collect::<Vec<_>>();
+    if let Some(kept) = trim_retraced_segments(&fixed_ring) {
+        repairs.push("removed retraced ring segments".to_string());
+        if kept.len() < 3 {
+            return None;
+        }
+        let closed = kept.iter().chain(kept.front()).copied();
+        ring = LineString::new(closed.clone().map(|index| ring.0[index]).collect());
+        fixed_ring = closed.map(|index| fixed_ring[index]).collect();
+    }
+    if super::areas::ring_self_intersects(&fixed_ring) {
+        repairs.push("split a self-intersecting ring by even-odd coverage".to_string());
+    }
+    let signed = fixed_ring
+        .windows(2)
+        .map(|edge| {
+            let [a, b] = edge[0].map(i128::from);
+            let [c, d] = edge[1].map(i128::from);
+            a * d - b * c
+        })
+        .sum::<i128>();
+    if signed != 0 && (signed > 0) != exterior {
+        ring.0.reverse();
+        repairs.push("reoriented a ring".to_string());
+    }
+    Some(ring)
+}
+
+fn trim_retraced_segments(ring: &[[i32; 2]]) -> Option<VecDeque<usize>> {
+    let (_, vertices) = ring.split_last()?;
+    let last = vertices.len().checked_sub(1)?;
+    let retraces = |a: usize, b: usize, c: usize| {
+        let [a, b, c] = [a, b, c].map(|index| vertices[index].map(i128::from));
+        let [ax, ay] = [a[0] - b[0], a[1] - b[1]];
+        let [cx, cy] = [c[0] - b[0], c[1] - b[1]];
+        ax * cy == ay * cx && ax * cx + ay * cy > 0
+    };
+    if last < 2
+        || !(retraces(last - 1, last, 0)
+            || retraces(last, 0, 1)
+            || (1..last).any(|index| retraces(index - 1, index, index + 1)))
+    {
+        return None;
+    }
+
+    let mut kept = VecDeque::with_capacity(vertices.len());
+    for index in 0..vertices.len() {
+        while kept.len() >= 2 {
+            let len = kept.len();
+            if !retraces(kept[len - 2], kept[len - 1], index) {
+                break;
+            }
+            kept.pop_back();
+        }
+        if kept
+            .back()
+            .is_none_or(|&last| vertices[last] != vertices[index])
+        {
+            kept.push_back(index);
+        }
+    }
+    while kept.len() >= 3 {
+        let len = kept.len();
+        let (first, last) = (kept[0], kept[len - 1]);
+        if vertices[first] == vertices[last] || retraces(kept[len - 2], last, first) {
+            kept.pop_back();
+        } else if retraces(last, first, kept[1]) {
+            kept.pop_front();
+        } else {
+            break;
+        }
+    }
+    Some(kept)
 }
 
 fn ends(line: &[Vertex]) -> Option<(i64, i64)> {
@@ -2034,7 +2375,7 @@ const ADMIN_LAYER_ORDER: [PlaceLayer; 9] = PlaceLayer::ADMIN;
 const MIN_PLACE_TAGGED_BOUNDARIES: usize = 10;
 const PLACE_TAG_AGREEMENT: f64 = 0.8;
 
-fn assign_layers_by_containment(
+pub(super) fn assign_layers_by_containment(
     candidates: &mut Vec<BoundaryCandidate>,
     shapes: &Shapes,
 ) -> Vec<String> {
@@ -2596,6 +2937,13 @@ impl Spill for SetItem {
                 out.push(0);
                 out.push(object_type_code(candidate.source_object_type));
                 put_i64(out, candidate.source_object_id);
+                match candidate.label {
+                    Some(label) => {
+                        out.push(1);
+                        put_i64(out, label);
+                    }
+                    None => out.push(0),
+                }
                 let boundary = &candidate.boundary;
                 out.push(boundary.layer as u8);
                 out.push(
@@ -2674,6 +3022,11 @@ impl Spill for SetItem {
             0 => {
                 let source_object_type = object_type_of(get_u8(input)?)?;
                 let source_object_id = get_i64(input)?;
+                let label = match get_u8(input)? {
+                    0 => None,
+                    1 => Some(get_i64(input)?),
+                    _ => return Err(Error::Decode("invalid saved boundary label flag")),
+                };
                 let boundary_layer = layer(get_u8(input)?)?;
                 let admin_level = get_u8(input)?.checked_sub(1);
                 let place_type = get_opt_string(input)?;
@@ -2737,7 +3090,7 @@ impl Spill for SetItem {
                 Self::Candidate(Box::new(BoundaryCandidate {
                     source_object_type,
                     source_object_id,
-                    label: None,
+                    label,
                     boundary: BuiltBoundary {
                         layer: boundary_layer,
                         admin_level,

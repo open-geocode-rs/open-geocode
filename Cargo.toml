@@ -168,6 +168,9 @@ memmap2 = "0.9"
 # long-deployed line: the crate's default, version 3, crashed a Germany build
 # with a null read in its arena bitmap (`mi_bitmap_try_find_and_claim`).
 mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
+num-bigint = "0.4"
+num-rational = "0.4"
+num-traits = "0.2"
 osmpbf = "0.3"
 # The interactive `og` interface, drawn inline below the prompt.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }

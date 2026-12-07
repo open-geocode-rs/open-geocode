@@ -100,6 +100,16 @@ pub(crate) fn moved(blocks: Vec<Vec<TestElement>>, north: f64, east: f64) -> Vec
 }
 
 pub(crate) fn write_pbf(path: &Path, blocks: &[Vec<TestElement>]) {
+    write_pbf_with_relation_members(path, blocks, &[]);
+}
+
+type NestedMembers<'a> = &'a [(i64, &'a [(i64, &'a str)])];
+
+pub(crate) fn write_pbf_with_relation_members(
+    path: &Path,
+    blocks: &[Vec<TestElement>],
+    nested: NestedMembers<'_>,
+) {
     let mut file = Vec::new();
     let mut header = Vec::new();
     for feature in ["OsmSchema-V0.6", "DenseNodes"] {
@@ -107,7 +117,7 @@ pub(crate) fn write_pbf(path: &Path, blocks: &[Vec<TestElement>]) {
     }
     blob(&mut file, "OSMHeader", &header);
     for elements in blocks {
-        blob(&mut file, "OSMData", &primitive_block(elements));
+        blob(&mut file, "OSMData", &primitive_block(elements, nested));
     }
     std::fs::write(path, file).expect("write test PBF");
 }
@@ -124,7 +134,7 @@ fn blob(file: &mut Vec<u8>, kind: &str, data: &[u8]) {
     file.extend_from_slice(&blob);
 }
 
-fn primitive_block(elements: &[TestElement]) -> Vec<u8> {
+fn primitive_block(elements: &[TestElement], nested: NestedMembers<'_>) -> Vec<u8> {
     let mut strings = StringTable::default();
     let mut dense_ids = Vec::new();
     let mut dense_lats = Vec::new();
@@ -160,7 +170,15 @@ fn primitive_block(elements: &[TestElement]) -> Vec<u8> {
                 let mut relation = Vec::new();
                 varint_field(&mut relation, 1, *id as u64);
                 tag_fields(&mut relation, &mut strings, tags);
-                let all = nodes.iter().chain(members).collect::<Vec<_>>();
+                let nested = nested
+                    .iter()
+                    .find_map(|(parent, members)| (parent == id).then_some(*members))
+                    .unwrap_or_default();
+                let all = nodes
+                    .iter()
+                    .chain(members)
+                    .chain(nested)
+                    .collect::<Vec<_>>();
                 let roles = all
                     .iter()
                     .map(|(_, role)| u64::from(strings.id(role)))
@@ -174,6 +192,7 @@ fn primitive_block(elements: &[TestElement]) -> Vec<u8> {
                 );
                 let types = std::iter::repeat_n(0, nodes.len())
                     .chain(std::iter::repeat_n(1, members.len()))
+                    .chain(std::iter::repeat_n(2, nested.len()))
                     .collect::<Vec<_>>();
                 packed_field(&mut relation, 10, &types);
                 relations.push(relation);

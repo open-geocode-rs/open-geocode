@@ -90,26 +90,7 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
                 if !may_matter(relation.tags().map(|(key, _)| key)) {
                     continue;
                 }
-                let mut label = None;
-                let members = relation
-                    .members()
-                    .filter_map(|member| {
-                        let role = member.role().unwrap_or_default();
-                        match member.member_type {
-                            RelMemberType::Way => Some(BoundaryRelationMember {
-                                way_id: member.member_id,
-                                role: relation_member_role(role)?,
-                            }),
-                            RelMemberType::Node => {
-                                if label.is_none() && is_label_role(role) {
-                                    label = Some(member.member_id);
-                                }
-                                None
-                            }
-                            RelMemberType::Relation => None,
-                        }
-                    })
-                    .collect();
+                let (members, label) = relation_members(&relation);
                 scan_relation(
                     &mut output,
                     relation.id(),
@@ -361,12 +342,38 @@ fn scan_way<'a>(
     ways.push(feature(kind, tags));
 }
 
-fn is_area_relation(tags: &BTreeMap<String, String>) -> bool {
+pub(super) fn is_area_relation(tags: &BTreeMap<String, String>) -> bool {
     tags.get("boundary").map(String::as_str) == Some("administrative")
         || matches!(
             tags.get("type").map(String::as_str),
             None | Some("multipolygon" | "boundary")
         )
+}
+
+pub(super) fn relation_members(
+    relation: &osmpbf::Relation<'_>,
+) -> (Vec<BoundaryRelationMember>, Option<i64>) {
+    let mut label = None;
+    let members = relation
+        .members()
+        .filter_map(|member| {
+            let role = member.role().unwrap_or_default();
+            match member.member_type {
+                RelMemberType::Way => Some(BoundaryRelationMember {
+                    way_id: member.member_id,
+                    role: relation_member_role(role)?,
+                }),
+                RelMemberType::Node => {
+                    if label.is_none() && is_label_role(role) {
+                        label = Some(member.member_id);
+                    }
+                    None
+                }
+                RelMemberType::Relation => None,
+            }
+        })
+        .collect();
+    (members, label)
 }
 
 fn scan_relation(

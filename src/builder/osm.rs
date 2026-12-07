@@ -1,4 +1,5 @@
 mod address;
+pub mod areas;
 pub(crate) use address::LOCALITY_KEYS;
 mod admin_levels;
 mod book;
