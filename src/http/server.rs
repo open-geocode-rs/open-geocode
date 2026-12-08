@@ -17,13 +17,14 @@ use axum::{
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::Deserialize;
-use tokio::{sync::Semaphore, task};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
     categories,
     http::{
+        admission::{Class, Lookups, QueueCaps},
         batch::{self, Lookup},
         bounds, health, house,
         jobs::{self, JobStore},
@@ -45,12 +46,9 @@ use crate::{
         autocomplete_tokens, category_typo, effective_autocomplete_limit, effective_limit,
         name_starts_as, suggest, typed_highlights,
     },
-    stop::{self, CancelOnDrop, Stop},
     util::geo::haversine_m,
     util::{fold::search_key, hilbert::hilbert_key},
 };
-
-const LOOKUP_RETRY_AFTER_SECONDS: u32 = 1;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -67,7 +65,7 @@ pub(crate) struct AppState {
     here_upload_slot: Arc<Semaphore>,
     jobs: Arc<JobStore>,
     limits: Limits,
-    lookup_slots: Arc<Semaphore>,
+    lookups: Arc<Lookups>,
     spec: Arc<str>,
     hook_hosts: Arc<[String]>,
     public_url: Option<Arc<str>>,
@@ -122,6 +120,11 @@ impl AppState {
             .start_handler(|_| crate::resources::lower_this_thread())
             .build()
             .map_err(std::io::Error::other)?;
+        let lookups = Lookups::new(
+            resources.usable_cpus,
+            QueueCaps::DEFAULT,
+            limits.lookup_timeout(),
+        )?;
         Ok(Self {
             pack,
             places: Arc::new(searcher.places()),
@@ -135,11 +138,7 @@ impl AppState {
             batch_slots: Arc::new(Semaphore::new(resources.usable_cpus)),
             here_upload_slot: Arc::new(Semaphore::new(1)),
             jobs: Arc::new(JobStore::open(jobs.to_path_buf(), limits.job_retention())?),
-            lookup_slots: Arc::new(Semaphore::new(
-                limits
-                    .max_concurrent_lookups(resources.usable_cpus)
-                    .min(Semaphore::MAX_PERMITS),
-            )),
+            lookups: Arc::new(lookups),
             spec: openapi::document(&limits)?.into(),
             limits,
             hook_hosts: Arc::from([]),
@@ -429,30 +428,15 @@ async fn batch_method_not_allowed() -> Problem {
     Problem::method_not_allowed(batch::METHODS)
 }
 
+#[cfg(test)]
 async fn blocking<T, F>(work: F) -> Result<T, Problem>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T> + Send + 'static,
 {
-    task::spawn_blocking(work).await?.map_err(Problem::from)
-}
-
-async fn lookup<T, F>(state: &AppState, work: F) -> Result<T, Problem>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T> + Send + 'static,
-{
-    let Ok(permit) = Arc::clone(&state.lookup_slots).try_acquire_owned() else {
-        return Err(Problem::busy(LOOKUP_RETRY_AFTER_SECONDS));
-    };
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _cancel = CancelOnDrop(Arc::clone(&cancel));
-    let stop = Stop::new(state.limits.lookup_timeout(), cancel);
-    blocking(move || {
-        let _permit = permit;
-        stop::within(stop, work)
-    })
-    .await
+    tokio::task::spawn_blocking(work)
+        .await?
+        .map_err(Problem::from)
 }
 
 fn malformed_parameters(_: QueryRejection) -> Problem {
@@ -538,7 +522,10 @@ pub(crate) async fn places(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (PLACES.prepare)(&state, params)?;
     let worker = state.clone();
-    let collection = lookup(&state, move || (PLACES.answer)(&worker, request)).await?;
+    let collection = state
+        .lookups
+        .run(Class::Standard, move || (PLACES.answer)(&worker, request))
+        .await?;
     Ok(Json(collection))
 }
 
@@ -889,7 +876,12 @@ pub(crate) async fn autocomplete_lookup(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (AUTOCOMPLETE.prepare)(&state, params)?;
     let worker = state.clone();
-    lookup(&state, move || (AUTOCOMPLETE.answer)(&worker, request)).await
+    state
+        .lookups
+        .run(Class::Interactive, move || {
+            (AUTOCOMPLETE.answer)(&worker, request)
+        })
+        .await
 }
 
 pub(crate) type AutocompleteRequest = Named<(TextAutocompleteOptions, Option<Layer>)>;
@@ -1249,14 +1241,16 @@ pub(crate) async fn of_categories(
     let around = focus.map(|point| (point, params.radius.unwrap_or(BIAS_RADIUS_M)));
 
     let worker = state.clone();
-    let collection = lookup(&state, move || {
-        let hits = pois_of_categories(&worker, &categories, around, limit, &countries, bbox)?;
-        let mut collection = api::forward_collection(&worker.pack, String::new(), hits)?;
-        api::measure_from(&mut collection, focus);
-        api::localize_forward(&worker.pack, &mut collection, &languages);
-        Ok(collection)
-    })
-    .await?;
+    let collection = state
+        .lookups
+        .run(Class::Standard, move || {
+            let hits = pois_of_categories(&worker, &categories, around, limit, &countries, bbox)?;
+            let mut collection = api::forward_collection(&worker.pack, String::new(), hits)?;
+            api::measure_from(&mut collection, focus);
+            api::localize_forward(&worker.pack, &mut collection, &languages);
+            Ok(collection)
+        })
+        .await?;
 
     Ok(Json(collection))
 }
@@ -1572,7 +1566,10 @@ pub(crate) async fn geocode(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (GEOCODE.prepare)(&state, params)?;
     let worker = state.clone();
-    let collection = lookup(&state, move || (GEOCODE.answer)(&worker, request)).await?;
+    let collection = state
+        .lookups
+        .run(Class::Standard, move || (GEOCODE.answer)(&worker, request))
+        .await?;
     Ok(Json(collection))
 }
 
@@ -1842,7 +1839,12 @@ pub(crate) async fn reverse(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (REVERSE.prepare)(&state, params)?;
     let worker = state.clone();
-    let collection = lookup(&state, move || (REVERSE.answer)(&worker, request)).await?;
+    let collection = state
+        .lookups
+        .run(Class::Interactive, move || {
+            (REVERSE.answer)(&worker, request)
+        })
+        .await?;
     Ok(Json(collection))
 }
 
@@ -1995,16 +1997,18 @@ pub(crate) async fn reverse_addresses_where(
     let Query(query) = query.map_err(malformed_parameters)?;
     let request = reverse_request(state, query)?;
     let worker = state.clone();
-    lookup(state, move || {
-        let nearest = worker.reverse_geocoder.reverse_addresses_where(
-            request.options,
-            request.accuracy_m,
-            request.limit,
-            |id| accept(&worker, id),
-        )?;
-        nearest_collection(&worker, request.options, &nearest)
-    })
-    .await
+    state
+        .lookups
+        .run(Class::Interactive, move || {
+            let nearest = worker.reverse_geocoder.reverse_addresses_where(
+                request.options,
+                request.accuracy_m,
+                request.limit,
+                |id| accept(&worker, id),
+            )?;
+            nearest_collection(&worker, request.options, &nearest)
+        })
+        .await
 }
 
 fn nearest_collection(
@@ -2051,6 +2055,8 @@ pub(crate) mod router_tests {
     use std::sync::LazyLock;
     use std::time::Duration;
 
+    use tokio::task;
+
     use super::*;
     use crate::error::Error;
     use crate::geo::point_geometry;
@@ -2058,6 +2064,7 @@ pub(crate) mod router_tests {
     use crate::http::test_records::{address, house, place, poi};
     use crate::http::test_reply::{Reply, get_ok, send};
     use crate::pack::fixture::PackFixture;
+    use crate::stop;
 
     #[test]
     fn a_kind_word_of_one_or_two_letters_does_not_lead() {
@@ -5223,12 +5230,14 @@ pub(crate) mod router_tests {
             .route(
                 "/slow",
                 axum::routing::get(|State(state): State<AppState>| async move {
-                    lookup(&state, || -> Result<&'static str> {
-                        std::thread::sleep(Duration::from_millis(20));
-                        stop::check()?;
-                        Ok("answered")
-                    })
-                    .await
+                    state
+                        .lookups
+                        .run(Class::Standard, || -> Result<&'static str> {
+                            std::thread::sleep(Duration::from_millis(20));
+                            stop::check()?;
+                            Ok("answered")
+                        })
+                        .await
                 }),
             )
             .with_state(king_state(&jobs, limits));
@@ -5245,19 +5254,72 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
-    async fn a_lookup_is_refused_while_every_lookup_slot_is_taken() {
+    async fn a_panicking_lookup_answers_an_internal_error_and_the_pool_serves_on() {
+        let jobs = TempDir::new("lookup-panic");
+        let state = king_state(&jobs, Limits::DEFAULT);
+        let problem = state
+            .lookups
+            .run(Class::Standard, || -> Result<()> {
+                panic!("label {} out of range", 7)
+            })
+            .await
+            .expect_err("the lookup panicked");
+        assert_eq!(problem.status(), 500);
+        assert_eq!(
+            problem.error_code(),
+            crate::http::problem::ErrorCode::InternalError
+        );
+        assert_eq!(
+            problem.cause().map(ToString::to_string).as_deref(),
+            Some("blocking task panicked: label 7 out of range")
+        );
+        for at in 0..2 * Resources::probe().usable_cpus {
+            assert_eq!(
+                state
+                    .lookups
+                    .run(Class::Interactive, move || Ok(at))
+                    .await
+                    .ok(),
+                Some(at)
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_lookup_route_answers_busy_while_the_workers_stay_taken() {
         let jobs = TempDir::new("lookup-busy");
-        let limits = limits_with(|limits| limits.max_concurrent_lookups = Some(NonZeroUsize::MIN));
-        let state = king_state(&jobs, limits);
-        let taken = Arc::clone(&state.lookup_slots)
-            .try_acquire_owned()
-            .expect("take the slot");
+        let state = king_state(&jobs, Limits::DEFAULT);
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(std::sync::Mutex::new(gate));
+        let (started, mut start) = tokio::sync::mpsc::unbounded_channel();
+        let workers = Resources::probe().usable_cpus;
+        let held = (0..workers)
+            .map(|_| {
+                let state = state.clone();
+                let gate = Arc::clone(&gate);
+                let started = started.clone();
+                tokio::spawn(async move {
+                    state
+                        .lookups
+                        .run(Class::Standard, move || {
+                            let _ = started.send(());
+                            let _ = gate.lock().expect("gate").recv();
+                            Ok(())
+                        })
+                        .await
+                })
+            })
+            .collect::<Vec<_>>();
+        for _ in 0..workers {
+            start.recv().await.expect("a worker took a held lookup");
+        }
         let router = build_router(state, None, None);
 
         for route in [
             "/geocode?q=10%20King%20Street",
-            "/autocomplete?q=10%20King",
             "/geocode?address=10%20King%20Street",
+            "/places?q=King",
+            "/autocomplete?q=10%20King",
             "/reverse?lon=-79&lat=43",
         ] {
             let reply = send(&router, request("GET", route)).await;
@@ -5266,7 +5328,12 @@ pub(crate) mod router_tests {
             assert_eq!(reply.header("retry-after"), Some("1"), "{route}");
         }
 
-        drop(taken);
+        for _ in 0..workers {
+            release.send(()).expect("release");
+        }
+        for lookup in held {
+            assert!(lookup.await.expect("joined").is_ok());
+        }
         let reply = send(
             &router,
             request("GET", "/geocode?address=10%20King%20Street"),

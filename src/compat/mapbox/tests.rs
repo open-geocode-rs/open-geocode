@@ -1166,15 +1166,9 @@ async fn search_box_forward_keeps_location_qualifiers_behind_the_place() {
 }
 
 #[tokio::test]
-async fn search_box_forward_keeps_places_with_one_lookup_slot() {
+async fn search_box_forward_answers_places() {
     let pack = write_pack();
-    let router = router_with(
-        &pack,
-        Limits {
-            max_concurrent_lookups: NonZeroUsize::new(1),
-            ..Limits::DEFAULT
-        },
-    );
+    let router = router(&pack);
     let body = ok(
         &router,
         "/compat/mapbox/search/searchbox/v1/forward?q=Queen%20Cafe",

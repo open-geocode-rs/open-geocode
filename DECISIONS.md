@@ -2156,30 +2156,37 @@ Rejected.
 
 - **Allow more concurrent batches than cores.** It only slows each one down.
 
-### Job directory is per port and lookups run several per CPU
+### Job directory is per port
 
-Where. `default_dir` in `src/http/jobs.rs`; `LOOKUPS_PER_CPU` in `src/http/limits.rs`.
+Where. `default_dir` in `src/http/jobs.rs`.
 
 Each server keeps its jobs in its own directory under the system temp directory, one per port, because a server starting up fails the jobs it finds running and two servers sharing one directory would fail each other's.
-Single lookups default to 4 per CPU, because a lookup on a Pack larger than memory waits on page faults and the core is free meanwhile.
 
 Rejected.
 
 - **One shared jobs directory.** Two servers would fail each other's running jobs on startup.
-- **One lookup per CPU.** Cores idle while a lookup waits on page faults.
 
-### Lookup slot is held by the work, and a timeout has no Retry-After
+### Lookups queue by class, refuse past a queue cap, and a timeout has no Retry-After
 
-Where. `lookup` in `src/http/server.rs`; `timed_out` in `src/http/problem.rs`.
+Where. `Lookups`, `QueueCaps` and `reap` in `src/http/admission.rs`; `timed_out` in `src/http/problem.rs`.
 
-The work holds the lookup slot, not the future, so a lookup whose client left holds it until it stops at its next check.
+Autocomplete and reverse are interactive, every other single lookup is standard.
+A free worker takes the oldest interactive lookup before any standard one, so a burst of forward geocodes cannot hold the workers away from a keystroke.
+A lookup still waiting 50 ms (interactive) or 300 ms (standard) after it arrived is refused 503 busy with Retry-After 1, before any work, so a client never holds a connection longer than that for a refusal.
+Every standard lookup is either taken or refused by its cap, so none waits forever.
+Each lookup also puts one token on the rayon lookup pool, and a token runs whichever waiting lookup comes first by class, so the pool keeps its own wake and idle handling and priority is decided at the moment a worker frees.
+The work deadline is the lookup timeout for both classes and starts when a worker takes the lookup.
 A lookup past the timeout is answered 503 timeout with no Retry-After because the same lookup takes as long the next time.
-A refused lookup says retry after 1 second because lookups take milliseconds.
-Busy is refused at once and not queued, so a client learns to come back and does not hold a connection open.
+The queue is bounded by time, so it holds at most one cap window of arrivals and needs no count limit.
 
 Rejected.
 
-- **Queue lookups when all slots are taken.** A client would hold a connection open and not learn to come back.
+- **A fixed count of lookup slots shared by every endpoint.** A burst of slow lookups took every slot and cheap lookups were refused at once.
+- **Class work deadlines of 50 and 300 ms.** About 0.1 to 1 percent of autocomplete and forward answers on US+CA take longer and would become timeouts.
+- **Start the work deadline at arrival.** Time in the queue would cut the time to answer and change answers under load.
+- **Own worker threads that park on the queue.** At 16 concurrent reverse lookups they answered 7 to 11 percent fewer a second than the same queue served by tokens on the rayon pool.
+- **A timer per waiting lookup.** It cost about 3 percent of the CPU of a reverse lookup, where one reaper thread wakes only while every worker is busy.
+- **Refuse at once instead of queueing.** A worker frees about every millisecond under load, so a short queue answers requests a refusal would lose.
 - **Send Retry-After on a timeout.** Retrying would take as long again.
 
 ### Missing, empty and valued parameters are told apart once
