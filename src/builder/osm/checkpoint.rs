@@ -17,9 +17,9 @@ use crate::{
 };
 
 use super::{
-    boundary::{
-        BoundaryMemberRole, BoundaryRelationMember, BoundaryRelationStub, BoundaryWay, Vertex,
-    },
+    areas::AtomFiles,
+    boundary::{BoundaryMemberRole, BoundaryRelationMember, PolygonRelation, Vertex},
+    footprint::Footprint,
     locations::{LocationsState, degrees},
 };
 
@@ -42,7 +42,7 @@ pub(super) enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(super) enum Pass {
     Scan,
-    Members,
+    PoiMembers,
     Nodes,
     Ways,
 }
@@ -54,7 +54,7 @@ impl Step {
     pub(super) fn all(inputs: usize) -> Vec<Self> {
         let mut steps = Vec::new();
         for index in 0..inputs {
-            for pass in [Pass::Scan, Pass::Members, Pass::Nodes, Pass::Ways] {
+            for pass in [Pass::Scan, Pass::PoiMembers, Pass::Nodes, Pass::Ways] {
                 steps.push(Self::Input { index, pass });
             }
         }
@@ -78,7 +78,7 @@ impl Step {
         match self {
             Self::Input { pass, .. } => match pass {
                 Pass::Scan => BuildStage::Scan,
-                Pass::Members => BuildStage::BoundaryMembers,
+                Pass::PoiMembers => BuildStage::PoiMembers,
                 Pass::Nodes => BuildStage::NodeJoin,
                 Pass::Ways => BuildStage::AssembleWays,
             },
@@ -126,11 +126,13 @@ pub(super) struct State {
     pub next_file: u64,
     pub ledger: Ledger,
     pub scanned: Option<ScanCounts>,
+    pub footprints: Vec<Footprint>,
+    pub coverage: crate::builder::addresses::Coverage,
     pub geometry: Vec<RunState>,
     pub input: Option<InputState>,
     pub boundaries: Option<RunState>,
     #[serde(default)]
-    pub boundary_shapes: Option<(String, u64)>,
+    pub atom_blocks: Option<AtomFiles>,
     pub imports: Option<Vec<AddressFile>>,
     pub contexts: Option<ContextState>,
     pub postcodes: Option<RunState>,
@@ -239,9 +241,7 @@ impl Spill for NamedPoint {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum GeometryItem {
-    Relation(BoundaryRelationStub),
-    Feature(i64),
-    Way(BoundaryWay),
+    Relation(PolygonRelation),
     Member(i64, Option<Vec<Vertex>>),
     Entrance(i64, String),
 }
@@ -268,16 +268,6 @@ impl Spill for GeometryItem {
                     None => out.push(0),
                 }
                 put_tags(out, &relation.tags);
-            }
-            Self::Feature(way_id) => {
-                out.push(1);
-                put_i64(out, *way_id);
-            }
-            Self::Way(way) => {
-                out.push(2);
-                put_i64(out, way.object_id);
-                put_tags(out, &way.tags);
-                put_vertices(out, &way.vertices);
             }
             Self::Member(way_id, vertices) => {
                 out.push(3);
@@ -318,21 +308,11 @@ impl Spill for GeometryItem {
                     1 => Some(get_i64(input)?),
                     _ => return Err(Error::Decode("a saved relation's label flag is not 0 or 1")),
                 };
-                Self::Relation(BoundaryRelationStub {
+                Self::Relation(PolygonRelation {
                     object_id,
                     members,
                     label,
                     tags: get_tags(input)?,
-                })
-            }
-            1 => Self::Feature(get_i64(input)?),
-            2 => {
-                let object_id = get_i64(input)?;
-                let tags = get_tags(input)?;
-                Self::Way(BoundaryWay {
-                    object_id,
-                    tags,
-                    vertices: get_vertices(input)?,
                 })
             }
             3 => {
@@ -356,8 +336,6 @@ impl Spill for GeometryItem {
                     relation.members.len() * std::mem::size_of::<BoundaryRelationMember>()
                         + tags_bytes(&relation.tags)
                 }
-                Self::Feature(_) => 0,
-                Self::Way(way) => tags_bytes(&way.tags) + vertices(&way.vertices),
                 Self::Member(_, line) => line.as_deref().map_or(0, vertices),
                 Self::Entrance(_, kind) => kind.len(),
             }
@@ -479,7 +457,7 @@ mod tests {
             lon: degrees(lon_e7),
         };
         round_trip(&[
-            GeometryItem::Relation(BoundaryRelationStub {
+            GeometryItem::Relation(PolygonRelation {
                 object_id: 900,
                 members: vec![
                     BoundaryRelationMember {
@@ -494,7 +472,7 @@ mod tests {
                 label: Some(29_546_940),
                 tags: tag_map(&[("name", "Toronto")]),
             }),
-            GeometryItem::Relation(BoundaryRelationStub {
+            GeometryItem::Relation(PolygonRelation {
                 object_id: 901,
                 members: vec![BoundaryRelationMember {
                     way_id: 502,
@@ -503,11 +481,9 @@ mod tests {
                 label: None,
                 tags: BTreeMap::new(),
             }),
-            GeometryItem::Feature(605),
-            GeometryItem::Way(BoundaryWay {
-                object_id: 605,
-                tags: BTreeMap::new(),
-                vertices: vec![
+            GeometryItem::Member(
+                605,
+                Some(vec![
                     vertex(30, 436_200_000, -794_300_000),
                     vertex(31, 436_200_000, -794_298_000),
                     Vertex {
@@ -516,8 +492,8 @@ mod tests {
                         lon: -180.0,
                     },
                     vertex(i64::MAX, i32::MIN + 1, i32::MAX),
-                ],
-            }),
+                ]),
+            ),
             GeometryItem::Member(500, None),
             GeometryItem::Member(501, Some(vec![vertex(1, -1, 1)])),
         ]);
@@ -536,11 +512,11 @@ mod tests {
             steps[..8],
             [
                 input(0, Pass::Scan),
-                input(0, Pass::Members),
+                input(0, Pass::PoiMembers),
                 input(0, Pass::Nodes),
                 input(0, Pass::Ways),
                 input(1, Pass::Scan),
-                input(1, Pass::Members),
+                input(1, Pass::PoiMembers),
                 input(1, Pass::Nodes),
                 input(1, Pass::Ways),
             ]

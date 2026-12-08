@@ -34,7 +34,6 @@ pub(crate) enum WayKind {
     Address,
     Street,
     Interpolation,
-    Boundary,
     Poi,
 }
 

@@ -42,7 +42,7 @@ Usage: open-geocode pack build [OPTIONS] --input <INPUTS> --pack <PACK>
 
 Options:
       --input <INPUTS>
-          Input .osm.pbf file, sorted by type and id (the standard layout). Repeat it to build one Pack covering several extracts; they should be from the same date, as an older copy of a shared boundary would otherwise win over a newer one
+          Input .osm.pbf file, sorted by type and id (the standard layout). Repeat it to build one Pack covering several extracts
 
       --pack <PACK>
           Output Pack directory. The new build is published atomically

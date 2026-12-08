@@ -24,7 +24,7 @@ const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuildStage {
     Scan,
-    BoundaryMembers,
+    PoiMembers,
     NodeJoin,
     AssembleWays,
     Boundaries,
@@ -48,7 +48,7 @@ pub enum StageUnit {
 impl BuildStage {
     pub const ALL: [BuildStage; 12] = [
         BuildStage::Scan,
-        BuildStage::BoundaryMembers,
+        BuildStage::PoiMembers,
         BuildStage::NodeJoin,
         BuildStage::AssembleWays,
         BuildStage::Boundaries,
@@ -73,7 +73,7 @@ impl BuildStage {
     pub const fn unit(self) -> StageUnit {
         match self {
             Self::Scan | Self::ImportAddresses => StageUnit::Bytes,
-            Self::BoundaryMembers | Self::NodeJoin | Self::AssembleWays => StageUnit::Blocks,
+            Self::PoiMembers | Self::NodeJoin | Self::AssembleWays => StageUnit::Blocks,
             Self::ImportOverture | Self::ContextRecords | Self::Records => StageUnit::Records,
             Self::Boundaries | Self::Indexes | Self::Parser | Self::StructuredIndex => {
                 StageUnit::None
@@ -93,10 +93,10 @@ impl BuildStage {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Scan => "scan OSM objects",
-            Self::BoundaryMembers => "read boundary member ways",
+            Self::PoiMembers => "read multipolygon POI member ways",
             Self::NodeJoin => "store node coordinates",
             Self::AssembleWays => "assemble ways",
-            Self::Boundaries => "build admin boundaries",
+            Self::Boundaries => "read admin and place areas",
             Self::ImportAddresses => "import addresses",
             Self::ImportOverture => "import Overture Places",
             Self::ContextRecords => "write context records",

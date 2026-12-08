@@ -27,7 +27,6 @@ use crate::{
         Prominence, Record, SourceProvenance, place_rank,
     },
     util::{
-        codec::read_u32_le,
         geo::{EARTH_RADIUS_M, point_lon_lat},
         text::normalize_for_compare,
     },
@@ -35,31 +34,17 @@ use crate::{
 
 use super::{
     admin_levels::{self, RegionRole, admin_levels},
+    areas::AtomIndex,
     containment::{SHAPES_LABEL, ShapeRef, ShapeWriter, Shapes, encode_shape, narrowest_extent},
     place::place_layer,
     poi::{PoiCandidate, outline},
     street::is_settlement,
-    tags::{OsmTags, alternate_names, item, language_names, name_tags, prominence},
+    tags::{OsmTags, alternate_names, item, language_names, prominence},
     timezone::Timezones,
 };
 
-const BOUNDARY_TAG_KEYS: [&str; 12] = [
-    "ISO3166-1:alpha2",
-    "ISO3166-1:alpha3",
-    "ISO3166-2",
-    "admin_level",
-    "boundary",
-    "country_code",
-    "default_language",
-    "designation",
-    "license_plate_code",
-    "place",
-    "wikidata",
-    "wikipedia",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BoundaryRelationStub {
+pub(crate) struct PolygonRelation {
     pub object_id: i64,
     pub members: Vec<BoundaryRelationMember>,
     pub label: Option<i64>,
@@ -85,21 +70,13 @@ pub(crate) struct Vertex {
     pub lon: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct BoundaryWay {
-    pub object_id: i64,
-    pub tags: BTreeMap<String, String>,
-    pub vertices: Vec<Vertex>,
-}
-
 #[derive(Debug)]
 pub(crate) struct BoundaryIndex {
     boundaries: Vec<AcceptedBoundary>,
-    tree: RTree<BoundaryBox>,
-    shapes: Arc<Shapes>,
+    atoms: AtomIndex<Option<usize>>,
     dots: RTree<TownDot>,
     by_record: HashMap<RowIndex, usize>,
-    by_source: HashMap<(ObjectType, i64), usize>,
+    by_source: HashMap<(u8, i64), usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -207,16 +184,9 @@ struct AcceptedBoundary {
     source_object_type: ObjectType,
     source_object_id: i64,
     bounds: Rect<f64>,
-    shape: ShapeRef,
     area: f64,
     interior_point: Option<[f64; 2]>,
     town: Option<Settlement>,
-}
-
-#[derive(Debug, Clone)]
-struct BoundaryBox {
-    envelope: AABB<[f64; 2]>,
-    boundary_id: usize,
 }
 
 #[derive(Clone)]
@@ -265,8 +235,7 @@ pub(crate) enum ContextOrigin {
 pub(crate) struct BoundarySet {
     candidates: Vec<BoundaryCandidate>,
     derived_countries: Vec<(String, PlaceRecord)>,
-    unmatched_admin_ids: Vec<String>,
-    shapes: Arc<Shapes>,
+    atoms: AtomIndex,
 }
 
 struct Draft {
@@ -277,8 +246,6 @@ struct Draft {
 pub(crate) struct BoundaryBuilder {
     candidates: Vec<BoundaryCandidate>,
     shapes: ShapeWriter,
-    heap_bytes: usize,
-    vertices: u64,
 }
 
 #[derive(Default)]
@@ -292,52 +259,7 @@ impl BoundaryBuilder {
         Ok(Self {
             candidates: Vec::new(),
             shapes: ShapeWriter::create(scratch, SHAPES_LABEL)?,
-            heap_bytes: 0,
-            vertices: 0,
         })
-    }
-
-    pub(crate) fn add_ways(&mut self, ways: &[BoundaryWay]) -> Result<()> {
-        let drafts = ways
-            .par_iter()
-            .filter_map(|way| {
-                let (boundary, block) = boundary_from_way(way)?;
-                Some(Draft {
-                    candidate: BoundaryCandidate {
-                        source_object_type: ObjectType::Way,
-                        source_object_id: way.object_id,
-                        label: None,
-                        boundary,
-                    },
-                    block,
-                })
-            })
-            .collect::<Vec<_>>();
-        self.write(drafts)
-    }
-
-    pub(crate) fn add_relations(
-        &mut self,
-        relations: &[BoundaryRelationStub],
-        member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
-    ) -> Result<()> {
-        let drafts = relations
-            .par_iter()
-            .map(|stub| {
-                Ok(
-                    boundary_from_relation(stub, &member_line)?.map(|(boundary, block)| Draft {
-                        candidate: BoundaryCandidate {
-                            source_object_type: ObjectType::Relation,
-                            source_object_id: stub.object_id,
-                            label: stub.label,
-                            boundary,
-                        },
-                        block,
-                    }),
-                )
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.write(drafts.into_iter().flatten().collect())
     }
 
     pub(super) fn add_asset_outlines(
@@ -424,24 +346,9 @@ impl BoundaryBuilder {
         } in drafts
         {
             candidate.boundary.shape = self.shapes.write(&block)?;
-            self.vertices += u64::from(shape_vertices(&block));
-            self.heap_bytes += candidate.heap_bytes();
             self.candidates.push(candidate);
         }
         Ok(())
-    }
-
-    pub(crate) fn heap_bytes(&self) -> usize {
-        self.heap_bytes
-    }
-
-    pub(crate) fn vertices(&self) -> u64 {
-        self.vertices
-    }
-
-    pub(crate) fn finish(self) -> Result<BoundarySet> {
-        let (candidates, shapes) = self.into_parts()?;
-        Ok(BoundarySet::from_candidates(candidates, shapes))
     }
 
     pub(super) fn into_parts(self) -> Result<(Vec<BoundaryCandidate>, Shapes)> {
@@ -472,21 +379,14 @@ pub(super) struct AssetPolygon {
 }
 
 impl BoundarySet {
-    pub(super) fn from_candidates(mut candidates: Vec<BoundaryCandidate>, shapes: Shapes) -> Self {
-        let shapes = Arc::new(shapes);
-        let unmatched_admin_ids = assign_layers_by_containment(&mut candidates, &shapes);
+    pub(super) fn from_atoms(candidates: Vec<BoundaryCandidate>, atoms: AtomIndex) -> Self {
         let derived_countries = derived_country_records(&candidates);
         Self {
             candidates,
             derived_countries,
-            unmatched_admin_ids,
-            shapes,
+            atoms,
         }
     }
-}
-
-fn shape_vertices(block: &[u8]) -> u32 {
-    read_u32_le(block, 0).unwrap_or(0)
 }
 
 impl BoundaryCandidate {
@@ -573,7 +473,7 @@ impl BoundaryCandidate {
         self.boundary.bounds
     }
 
-    fn heap_bytes(&self) -> usize {
+    pub(super) fn heap_bytes(&self) -> usize {
         let boundary = &self.boundary;
         let text = |value: &Option<String>| value.as_ref().map_or(0, String::capacity);
         std::mem::size_of::<Self>()
@@ -608,24 +508,12 @@ impl BoundaryCandidate {
     }
 }
 
-fn covers_point(shapes: &Shapes, boundary: &BuiltBoundary, [lon, lat]: [f64; 2]) -> bool {
-    boundary.bounds.intersects(&Coord { x: lon, y: lat }) && shapes.covers(boundary.shape, lon, lat)
-}
-
 impl BoundarySet {
     pub(crate) fn heap_bytes(&self) -> usize {
         self.candidates
             .iter()
             .map(BoundaryCandidate::heap_bytes)
             .sum()
-    }
-
-    pub(crate) fn shapes(&self) -> &Arc<Shapes> {
-        &self.shapes
-    }
-
-    pub(crate) fn unmatched_admin_ids(&self) -> &[String] {
-        &self.unmatched_admin_ids
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -723,7 +611,7 @@ impl BoundarySet {
             layer,
             place,
             |index, point| self.holds(index, point),
-            |index, point| covers_point(&self.shapes, &self.candidates[index].boundary, point),
+            |index, point| self.contains(index, point),
         );
         match (found, place.wikidata) {
             (Some((index, link)), item) => {
@@ -808,9 +696,15 @@ impl BoundarySet {
 
     fn holds(&self, index: usize, [lon, lat]: [f64; 2]) -> bool {
         self.candidates[index]
-            .boundary
-            .bounds
+            .bounds()
             .intersects(&Coord { x: lon, y: lat })
+    }
+
+    fn contains(&self, index: usize, point: [f64; 2]) -> bool {
+        let id = self.candidates[index].atom_source();
+        self.atoms.at(point, |mut rows| {
+            Iterator::any(&mut rows, |row| row.atom_source() == id)
+        }) == Some(true)
     }
 
     pub(crate) fn is_settled(&self, index: usize) -> bool {
@@ -866,56 +760,154 @@ impl BoundarySet {
             .collect()
     }
 
-    pub(crate) fn coverage(&self) -> crate::builder::addresses::Coverage {
-        let mut coverage = crate::builder::addresses::Coverage::default();
-        for candidate in &self.candidates {
+    pub(crate) fn area<'a>(
+        &'a self,
+        code: &'a str,
+    ) -> Option<impl Fn([f64; 2]) -> Option<bool> + 'a> {
+        let subdivision = code.contains('-');
+        let matches = move |candidate: &BoundaryCandidate| {
             let boundary = &candidate.boundary;
-            if boundary.layer == PlaceLayer::Country
-                && let Some(code) = &boundary.inferred_country_code
-            {
-                coverage.countries.insert(code.to_ascii_uppercase());
+            if subdivision {
+                boundary
+                    .subdivision_code
+                    .as_deref()
+                    .is_some_and(|held| held.eq_ignore_ascii_case(code))
+            } else {
+                boundary.layer == PlaceLayer::Country
+                    && boundary
+                        .inferred_country_code
+                        .as_deref()
+                        .is_some_and(|held| held.eq_ignore_ascii_case(code))
             }
-            if let Some(code) = &boundary.subdivision_code {
-                coverage.subdivisions.insert(code.clone());
+        };
+        let areas = self
+            .candidates
+            .iter()
+            .filter(|candidate| matches(candidate))
+            .collect::<Vec<_>>();
+        (!areas.is_empty() && areas.iter().all(|area| area.boundary.rings_closed)).then_some(
+            move |[lon, lat]: [f64; 2]| {
+                if !areas
+                    .iter()
+                    .any(|area| area.bounds().intersects(&Coord { x: lon, y: lat }))
+                {
+                    return Some(false);
+                }
+                self.atoms
+                    .at([lon, lat], |mut rows| Iterator::any(&mut rows, matches))
+            },
+        )
+    }
+
+    pub(super) fn coverage(
+        &self,
+        footprints: &[super::footprint::Footprint],
+        subdivision_totals: &BTreeMap<String, usize>,
+    ) -> crate::builder::addresses::Coverage {
+        let mut coverage = crate::builder::addresses::Coverage::default();
+        let mut countries = BTreeSet::new();
+        for footprint in footprints {
+            self.cover_footprint(footprint, subdivision_totals, &mut coverage, &mut countries);
+        }
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for code in &coverage.subdivisions {
+            if let Some((country, _)) = code.split_once('-') {
+                *counts.entry(country).or_default() += 1;
             }
         }
-        let whole = coverage.countries.clone();
+        for country in countries {
+            if let Some(&total) = subdivision_totals.get(country)
+                && counts.get(country) == Some(&total)
+            {
+                coverage.countries.insert(country.to_owned());
+            }
+        }
         coverage.subdivisions.retain(|code| {
             !code
-                .split('-')
-                .next()
-                .is_some_and(|country| whole.contains(country))
+                .split_once('-')
+                .is_some_and(|(country, _)| coverage.countries.contains(country))
         });
         coverage
     }
 
-    pub(crate) fn area(&self, code: &str) -> Option<impl Fn([f64; 2]) -> bool + '_> {
-        let region = code.contains('-');
-        let boundaries = self
-            .candidates
-            .iter()
-            .map(|candidate| &candidate.boundary)
-            .filter(|boundary| {
-                if region {
-                    boundary
-                        .subdivision_code
-                        .as_deref()
-                        .is_some_and(|held| held.eq_ignore_ascii_case(code))
-                } else {
-                    boundary.layer == PlaceLayer::Country
-                        && boundary
-                            .inferred_country_code
-                            .as_deref()
-                            .is_some_and(|held| held.eq_ignore_ascii_case(code))
+    fn cover_footprint<'a>(
+        &'a self,
+        footprint: &super::footprint::Footprint,
+        subdivision_totals: &BTreeMap<String, usize>,
+        coverage: &mut crate::builder::addresses::Coverage,
+        countries: &mut BTreeSet<&'a str>,
+    ) {
+        struct Subdivision<'a> {
+            country: &'a str,
+            code: &'a str,
+            id: (u8, i64),
+        }
+        struct Overlap<'a> {
+            cells: usize,
+            code: &'a str,
+        }
+        let mut anchors = BTreeSet::new();
+        let mut anchored_subdivisions = BTreeSet::new();
+        let mut subdivisions = Vec::new();
+        for candidate in &self.candidates {
+            let boundary = &candidate.boundary;
+            let area_covered = boundary
+                .interior_point
+                .is_some_and(|point| footprint.contains(point));
+            if boundary.layer == PlaceLayer::Country
+                && let Some(code) = boundary.inferred_country_code.as_deref()
+            {
+                countries.insert(code);
+                if area_covered {
+                    anchors.insert(code);
+                    if !subdivision_totals.contains_key(code) {
+                        coverage.countries.insert(code.to_owned());
+                    }
                 }
-            })
-            .collect::<Vec<_>>();
-        let closed = boundaries.iter().all(|boundary| boundary.rings_closed);
-        (!boundaries.is_empty() && closed).then_some(move |point| {
-            boundaries
-                .iter()
-                .any(|boundary| covers_point(&self.shapes, boundary, point))
-        })
+            }
+            if let Some(code) = boundary.subdivision_code.as_deref()
+                && let Some((country, _)) = code.split_once('-')
+            {
+                subdivisions.push(Subdivision {
+                    country,
+                    code,
+                    id: candidate.atom_source(),
+                });
+                if area_covered {
+                    coverage.subdivisions.insert(code.to_owned());
+                    anchors.insert(country);
+                    anchored_subdivisions.insert(country);
+                }
+            }
+        }
+        let mut occupied = HashMap::new();
+        for cell in footprint.cells() {
+            for row in self.atoms.in_cell(cell) {
+                if row.subdivision_code().is_some() {
+                    *occupied.entry(row.atom_source()).or_default() += 1;
+                }
+            }
+        }
+        let mut most_covered = BTreeMap::<&str, Overlap<'_>>::new();
+        for Subdivision { country, code, id } in subdivisions {
+            if anchored_subdivisions.contains(country)
+                || (!anchors.is_empty() && !anchors.contains(country))
+            {
+                continue;
+            }
+            let cells = occupied.get(&id).copied().unwrap_or(0);
+            if cells > 0 {
+                let best = most_covered
+                    .entry(country)
+                    .or_insert(Overlap { cells, code });
+                if cells > best.cells || (cells == best.cells && code < best.code) {
+                    *best = Overlap { cells, code };
+                }
+            }
+        }
+        coverage
+            .subdivisions
+            .extend(most_covered.values().map(|best| best.code.to_owned()));
     }
 
     pub(crate) fn country_codes(
@@ -985,23 +977,23 @@ impl BoundarySet {
             .iter()
             .zip(boundary_record_ids)
             .filter(|(candidate, _)| pairs_by_tier_group(&candidate.boundary))
-            .map(|(candidate, record_id)| {
-                (&candidate.boundary, candidate.boundary.area, *record_id)
-            })
-            .collect::<Vec<_>>();
-        regions
+            .map(|(candidate, id)| (candidate.atom_source(), *id))
+            .collect::<HashMap<_, _>>();
+        self.candidates
             .par_iter()
-            .filter_map(|(region, area, record_id)| {
-                let groups = regions
-                    .iter()
-                    .filter(|(group, group_area, _)| {
-                        group_area > area
-                            && !same_text(&group.name, &region.name)
-                            && covers_point(&self.shapes, group, region.representative_point)
+            .filter_map(|candidate| {
+                let id = *regions.get(&candidate.atom_source())?;
+                let region = &candidate.boundary;
+                let groups = self.atoms.at(region.interior_point?, |rows| {
+                    rows.filter_map(|group| {
+                        let id = *regions.get(&group.atom_source())?;
+                        (group.boundary.area > region.area
+                            && !same_text(&group.boundary.name, &region.name))
+                        .then_some(id)
                     })
-                    .map(|(_, _, group_id)| *group_id)
-                    .collect::<Vec<_>>();
-                (!groups.is_empty()).then_some((*record_id, groups))
+                    .collect::<Vec<_>>()
+                })?;
+                (!groups.is_empty()).then_some((id, groups))
             })
             .collect()
     }
@@ -1044,11 +1036,10 @@ impl BoundarySet {
                     admin_level: boundary.admin_level,
                     source_object_type: candidate.source_object_type,
                     source_object_id: candidate.source_object_id,
-                    shape: boundary.shape,
                 }
             })
             .collect();
-        BoundaryIndex::new(accepted, self.shapes)
+        BoundaryIndex::new(accepted, self.atoms)
     }
 }
 
@@ -1079,22 +1070,6 @@ pub(crate) fn record_context(
         Record::Street(_) | Record::Postcode(_) => SourceContext::default(),
     };
     Some(index.context_around(lon, lat, &source, own))
-}
-
-pub(crate) fn boundary_tags(tags: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    BOUNDARY_TAG_KEYS
-        .into_iter()
-        .filter_map(|key| Some((key.to_string(), tags.get(key)?.clone())))
-        .chain(name_tags(tags))
-        .collect()
-}
-
-impl RTreeObject for BoundaryBox {
-    type Envelope = AABB<[f64; 2]>;
-
-    fn envelope(&self) -> Self::Envelope {
-        self.envelope
-    }
 }
 
 impl BoundaryIndex {
@@ -1140,23 +1115,12 @@ impl BoundaryIndex {
         let zoned = self
             .boundaries
             .par_iter()
-            .filter_map(|boundary| {
-                let block = self.shapes.block(boundary.shape)?;
-                Some((boundary.record_id, zones.of_area(block, boundary.bounds)?))
-            })
+            .filter_map(|boundary| Some((boundary.record_id, zones.of_bounds(boundary.bounds)?)))
             .collect();
         (zoned, self.boundaries.len() as u64)
     }
 
-    fn new(boundaries: Vec<AcceptedBoundary>, shapes: Arc<Shapes>) -> Self {
-        let boxes = boundaries
-            .iter()
-            .enumerate()
-            .map(|(boundary_id, boundary)| BoundaryBox {
-                envelope: envelope_from_rect(boundary.bounds),
-                boundary_id,
-            })
-            .collect::<Vec<_>>();
+    fn new(boundaries: Vec<AcceptedBoundary>, atoms: AtomIndex) -> Self {
         let by_record = boundaries
             .iter()
             .enumerate()
@@ -1165,12 +1129,19 @@ impl BoundaryIndex {
         let by_source = boundaries
             .iter()
             .enumerate()
-            .map(|(at, boundary)| ((boundary.source_object_type, boundary.source_object_id), at))
-            .collect();
+            .map(|(at, boundary)| {
+                (
+                    (
+                        object_type_code(boundary.source_object_type),
+                        boundary.source_object_id,
+                    ),
+                    at,
+                )
+            })
+            .collect::<HashMap<_, _>>();
         Self {
             boundaries,
-            tree: RTree::bulk_load(boxes),
-            shapes,
+            atoms: atoms.map_rows(|candidate| by_source.get(&candidate.atom_source()).copied()),
             dots: RTree::new(),
             by_record,
             by_source,
@@ -1260,7 +1231,7 @@ impl BoundaryIndex {
         let [lon, lat] = record.display_point()?;
         let own = self
             .by_source
-            .get(&(source.object_type, source.object_id))
+            .get(&(object_type_code(source.object_type), source.object_id))
             .map_or_else(
                 || Rect::new((lon, lat), (lon, lat)),
                 |&at| self.boundaries[at].bounds,
@@ -1334,12 +1305,12 @@ impl BoundaryIndex {
     }
 
     fn covered(&self, lon: f64, lat: f64) -> Vec<&AcceptedBoundary> {
-        let envelope = AABB::from_point([lon, lat]);
-        self.tree
-            .locate_in_envelope_intersecting(envelope)
-            .map(|boundary_box| &self.boundaries[boundary_box.boundary_id])
-            .filter(|boundary| self.shapes.covers(boundary.shape, lon, lat))
-            .collect()
+        self.atoms
+            .at([lon, lat], |rows| {
+                rows.filter_map(|&area| area.map(|at| &self.boundaries[at]))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn covering(&self, lon: f64, lat: f64, source_context: &SourceContext<'_>) -> Covering<'_> {
@@ -1439,19 +1410,26 @@ impl BoundaryIndex {
 
     fn lies_inside(&self, inner: &AcceptedBoundary, outer: &AcceptedBoundary) -> bool {
         let covers = |area: &AcceptedBoundary, point: Option<[f64; 2]>| {
-            point.map(|[lon, lat]| self.shapes.covers(area.shape, lon, lat))
+            let source = (
+                object_type_code(area.source_object_type),
+                area.source_object_id,
+            );
+            self.atoms.at(point?, |mut rows| {
+                Iterator::any(&mut rows, |index| {
+                    index.is_some_and(|index| {
+                        let held = &self.boundaries[index];
+                        (
+                            object_type_code(held.source_object_type),
+                            held.source_object_id,
+                        ) == source
+                    })
+                })
+            })
         };
-        match (
-            covers(outer, inner.interior_point),
-            covers(inner, outer.interior_point),
-        ) {
-            (Some(outer_holds), Some(inner_holds)) => {
-                outer_holds
-                    && inner.area < outer.area
-                    && (!inner_holds || inner.area * 2.0 < outer.area)
-            }
-            _ => inner.area < outer.area,
-        }
+        inner.area < outer.area
+            && covers(outer, inner.interior_point) == Some(true)
+            && covers(inner, outer.interior_point)
+                .is_some_and(|inner_holds| !inner_holds || inner.area * 2.0 < outer.area)
     }
 
     fn around_town(
@@ -1622,7 +1600,12 @@ impl<'a> TierCandidates<'a> {
     ) -> Option<&'a AcceptedBoundary> {
         match (self.admin, self.place) {
             (Some(admin), Some(place)) => Some(
-                if compare_boundary(tier, admin, place, source_context).is_lt() {
+                if admin
+                    .area
+                    .total_cmp(&place.area)
+                    .then_with(|| compare_boundary(tier, admin, place, source_context))
+                    .is_lt()
+                {
                     admin
                 } else {
                     place
@@ -1743,7 +1726,7 @@ pub(crate) fn is_label_role(value: &str) -> bool {
     normalize_for_compare(value) == "label"
 }
 
-pub(crate) fn required_boundary_way_ids(relations: &[BoundaryRelationStub]) -> HashSet<i64> {
+pub(crate) fn relation_way_ids(relations: &[PolygonRelation]) -> HashSet<i64> {
     relations
         .iter()
         .flat_map(|relation| relation.members.iter().map(|member| member.way_id))
@@ -1802,40 +1785,8 @@ fn derived_country_records(candidates: &[BoundaryCandidate]) -> Vec<(String, Pla
     sources.into_iter().collect()
 }
 
-pub(crate) fn may_be_area(way: &BoundaryWay) -> bool {
-    way.vertices.len() >= 4
-        && ends(&way.vertices).is_some_and(|(first, last)| first == last)
-        && has_area_tags(&way.tags)
-}
-
-fn boundary_from_way(way: &BoundaryWay) -> Option<(BuiltBoundary, Vec<u8>)> {
-    if !may_be_area(way) {
-        return None;
-    }
-    let parts = area_parts(&way.tags)?;
-    let polygon = Polygon::new(ring_line_string(&way.vertices), Vec::new());
-    if polygon.unsigned_area() <= f64::EPSILON {
-        return None;
-    }
-    built(parts, &way.tags, &MultiPolygon::new(vec![polygon]), true)
-}
-
-fn boundary_from_relation(
-    stub: &BoundaryRelationStub,
-    member_line: &impl Fn(i64) -> Result<Option<Vec<Vertex>>>,
-) -> Result<Option<(BuiltBoundary, Vec<u8>)>> {
-    let Some(parts) = area_parts(&stub.tags) else {
-        return Ok(None);
-    };
-    let Some((geometry, rings_closed)) = member_lines(stub, member_line)?.and_then(rings_geometry)
-    else {
-        return Ok(None);
-    };
-    Ok(built(parts, &stub.tags, &geometry, rings_closed))
-}
-
 pub(crate) fn place_relations(
-    relations: &[BoundaryRelationStub],
+    relations: &[PolygonRelation],
     member_line: impl Fn(i64) -> Result<Option<Vec<Vertex>>> + Sync,
     entrances: &HashMap<i64, String>,
 ) -> Result<Vec<PoiCandidate>> {
@@ -1893,7 +1844,7 @@ struct MemberLines {
 }
 
 fn member_lines(
-    stub: &BoundaryRelationStub,
+    stub: &PolygonRelation,
     member_line: &impl Fn(i64) -> Result<Option<Vec<Vertex>>>,
 ) -> Result<Option<MemberLines>> {
     let mut outer_segments = Vec::new();
@@ -2383,6 +2334,14 @@ const ADMIN_LAYER_ORDER: [PlaceLayer; 9] = PlaceLayer::ADMIN;
 const MIN_PLACE_TAGGED_BOUNDARIES: usize = 10;
 const PLACE_TAG_AGREEMENT: f64 = 0.8;
 
+fn contains_for_level_assignment(
+    shapes: &Shapes,
+    area: &BuiltBoundary,
+    [lon, lat]: [f64; 2],
+) -> bool {
+    area.bounds.intersects(&Coord { x: lon, y: lat }) && shapes.covers(area.shape, lon, lat)
+}
+
 pub(super) fn assign_layers_by_containment(
     candidates: &mut Vec<BoundaryCandidate>,
     shapes: &Shapes,
@@ -2585,9 +2544,9 @@ fn table_layers(
             };
             let point = candidate.representative();
             table.verdict(boundary, |object| {
-                by_object
-                    .get(&object)
-                    .is_some_and(|index| covers_point(shapes, &candidates[*index].boundary, point))
+                by_object.get(&object).is_some_and(|index| {
+                    contains_for_level_assignment(shapes, &candidates[*index].boundary, point)
+                })
             })
         })
         .collect();
@@ -2688,7 +2647,7 @@ pub(super) fn country_codes_for<'a>(
             let point = candidate.representative();
             country_boundaries
                 .iter()
-                .find(|(country, _)| covers_point(shapes, country, point))
+                .find(|(country, _)| contains_for_level_assignment(shapes, country, point))
                 .map(|(_, code)| code.clone())
         })
         .collect()
@@ -2921,7 +2880,6 @@ impl PlaceLinks {
 pub(crate) enum SetItem {
     Candidate(Box<BoundaryCandidate>),
     DerivedCountry(String, Box<PlaceRecord>),
-    Unmatched(String),
 }
 
 impl BoundarySet {
@@ -2936,18 +2894,14 @@ impl BoundarySet {
                 Box::new(record.clone()),
             ))?;
         }
-        for id in &self.unmatched_admin_ids {
-            spool.write(&SetItem::Unmatched(id.clone()))?;
-        }
         spool.finish()
     }
 
-    pub(crate) fn load(saved: &SpoolFile<SetItem>, shapes: Arc<Shapes>) -> Result<Self> {
+    pub(crate) fn load(saved: &SpoolFile<SetItem>, atoms: AtomIndex) -> Result<Self> {
         let mut set = Self {
             candidates: Vec::new(),
             derived_countries: Vec::new(),
-            unmatched_admin_ids: Vec::new(),
-            shapes,
+            atoms,
         };
         for item in saved.reader()? {
             match item? {
@@ -2955,18 +2909,7 @@ impl BoundarySet {
                 SetItem::DerivedCountry(code, record) => {
                     set.derived_countries.push((code, *record));
                 }
-                SetItem::Unmatched(id) => set.unmatched_admin_ids.push(id),
             }
-        }
-        let shapes = set
-            .candidates
-            .iter()
-            .map(|candidate| candidate.boundary.shape);
-        if !set.shapes.holds(shapes) {
-            return Err(Error::BadScratch {
-                path: set.shapes.path().to_path_buf(),
-                detail: "a saved boundary's shape lies past the end of the shape file",
-            });
         }
         Ok(set)
     }
@@ -3044,10 +2987,6 @@ impl Spill for SetItem {
                     out,
                     &Record::Place(PlaceLayer::Country, (**record).clone()),
                 );
-            }
-            Self::Unmatched(id) => {
-                out.push(2);
-                put_str(out, id);
             }
         }
     }
@@ -3171,7 +3110,6 @@ impl Spill for SetItem {
                     _ => return Err(Error::Decode("a saved derived country is not a place")),
                 }
             }
-            2 => Self::Unmatched(get_string(input)?),
             _ => return Err(Error::Decode("unknown saved boundary item")),
         })
     }
@@ -3181,7 +3119,6 @@ impl Spill for SetItem {
             + match self {
                 Self::Candidate(candidate) => candidate.heap_bytes(),
                 Self::DerivedCountry(code, record) => code.len() + record.name.len() + 256,
-                Self::Unmatched(id) => id.len(),
             }
     }
 }
@@ -3207,8 +3144,11 @@ fn object_type_of(code: u8) -> Result<ObjectType> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{
+        areas::pack_tests::load_fixture,
+        test_pbf::{TestElement, node, relation, tag_map, way},
+    };
     use super::*;
-    use crate::builder::osm::test_pbf::tag_map;
     use crate::test_support::TempDir;
 
     fn dot_with_reach(point: [f64; 2], reach_m: f64) -> TownDot {
@@ -3226,7 +3166,7 @@ mod tests {
     }
 
     fn reaches(dot: TownDot, [lon, lat]: [f64; 2]) -> bool {
-        let mut index = test_index(Vec::new());
+        let mut index = BoundaryIndex::new(Vec::new(), AtomIndex::default());
         index.add_towns(Vec::new(), vec![dot]);
         index.dots_reaching(lon, lat, &Default::default()).count() == 1
     }
@@ -3268,7 +3208,7 @@ mod tests {
             -79.0,
             43.0,
         );
-        let index = test_index(vec![toronto, oakville]);
+        let index = test_index(vec![toronto, oakville], [-79.5, 43.5]);
 
         let assignment = index.context_for_point(-79.5, 43.5, &SourceContext::default());
 
@@ -3280,7 +3220,7 @@ mod tests {
     fn shared_edge_sets_ambiguous_flag_and_chooses_stable_boundary() {
         let left = square_boundary(10, "Left", PlaceLayer::Locality, -1.0, -1.0, 0.0, 1.0);
         let right = square_boundary(11, "Right", PlaceLayer::Locality, 0.0, -1.0, 1.0, 1.0);
-        let index = test_index(vec![right, left]);
+        let index = test_index(vec![right, left], [0.0, 0.0]);
 
         let assignment = index.context_for_point(0.0, 0.0, &SourceContext::default());
 
@@ -3300,7 +3240,7 @@ mod tests {
             let mid = square_boundary(3, "Mid", PlaceLayer::Locality, -1.5, -1.5, 1.5, 1.5);
             vec![mid, small, big]
         }] {
-            let index = test_index(order);
+            let index = test_index(order, [0.0, 0.0]);
             let assignment = index.context_for_point(0.0, 0.0, &SourceContext::default());
             assert_eq!(
                 assignment.admin_context.locality_record_id(),
@@ -3318,7 +3258,7 @@ mod tests {
         berlin.tiers = [PlaceLayer::Region, PlaceLayer::Locality]
             .into_iter()
             .collect();
-        let index = test_index(vec![germany, berlin]);
+        let index = test_index(vec![germany, berlin], [0.0, 0.0]);
 
         let assignment = index.context_for_point(0.0, 0.0, &SourceContext::default());
 
@@ -3408,35 +3348,20 @@ mod tests {
 
     #[test]
     fn a_merged_points_names_are_the_records_not_the_areas() {
-        let (_dir, scratch) = test_scratch();
-        let mut builder = BoundaryBuilder::new(&scratch).expect("builder");
-        let vertex = |node_id, lon, lat| Vertex { node_id, lat, lon };
-        let ring = vec![
-            vertex(1, 0.0, 0.0),
-            vertex(2, 1.0, 0.0),
-            vertex(3, 1.0, 1.0),
-            vertex(4, 0.0, 1.0),
-            vertex(1, 0.0, 0.0),
-        ];
-        builder
-            .add_relations(
-                &[BoundaryRelationStub {
-                    object_id: 900,
-                    members: vec![BoundaryRelationMember {
-                        way_id: 500,
-                        role: BoundaryMemberRole::Outer,
-                    }],
-                    label: Some(10),
-                    tags: boundary_tags(&tag_map(&[
-                        ("boundary", "administrative"),
-                        ("admin_level", "8"),
-                        ("name", "Seattle"),
-                    ])),
-                }],
-                |_| Ok(Some(ring.clone())),
-            )
-            .expect("relations");
-        let mut set = builder.finish().expect("boundaries");
+        let (nodes, way) = square_way(1, [0.0, 0.0], [1.0, 1.0], &[]);
+        let mut area = relation(
+            900,
+            &[(1, "outer")],
+            &[
+                ("boundary", "administrative"),
+                ("admin_level", "8"),
+                ("name", "Seattle"),
+            ],
+        );
+        if let TestElement::Relation { nodes, .. } = &mut area {
+            nodes.push((10, "label"));
+        }
+        let mut set = load_fixture(&[nodes, vec![way], vec![area]], &[[0.3, 0.2]]);
         let mut links = set.place_links();
         let point = PlaceRecord {
             name: "Seattle".to_string(),
@@ -3513,7 +3438,7 @@ mod tests {
             1.0,
         );
         let suburb = square_boundary(2, "Dickson", PlaceLayer::SubLocality, -0.5, -0.5, 0.5, 0.5);
-        let index = test_index(vec![district, suburb]);
+        let index = test_index(vec![district, suburb], [0.0, 0.0]);
 
         let assignment = index.context_for_point(0.0, 0.0, &SourceContext::default());
 
@@ -3521,6 +3446,28 @@ mod tests {
         assert_eq!(tuple.get(PlaceLayer::Locality), Some(1), "the district");
         assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(2), "the suburb");
         assert_eq!(tuple.entries().len(), 2, "both, not one: {tuple:?}");
+    }
+
+    #[test]
+    fn an_extract_does_not_rank_overlapping_areas_by_size_without_their_interiors() {
+        let layer = PlaceLayer::Locality;
+        let mut town = square_boundary(1, "Town", layer, -3.0, -3.0, 3.0, 3.0);
+        town.town = Some(Settlement {
+            rank: town_rank("town").expect("town rank"),
+            prominence: Prominence::default(),
+        });
+        let mut west = square_boundary(2, "West", layer, -1.9, -1.9, 0.3, 0.3);
+        west.interior_point = Some([-0.8, -0.8]);
+        let mut east = square_boundary(3, "East", layer, -0.3, -0.3, 2.4, 2.4);
+        east.interior_point = Some([1.05, 1.05]);
+        let index = test_index(vec![town, west, east], [0.0, 0.0]);
+
+        let tuple = index
+            .context_for_point(0.0, 0.0, &SourceContext::default())
+            .admin_context;
+        assert_eq!(tuple.get(layer), Some(1));
+        assert!(matches!(tuple.get(PlaceLayer::SubLocality), Some(2 | 3)));
+        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), None);
     }
 
     #[test]
@@ -3599,7 +3546,7 @@ mod tests {
         let (set, record_ids) = dutch_shared_tier_boundaries();
         let index = set.into_index(&record_ids, &HashMap::new());
         let tuple = index
-            .context_for_point(1.0, 0.0, &SourceContext::default())
+            .context_for_point(0.01, 0.0, &SourceContext::default())
             .admin_context;
         assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(9_010_001));
         assert_eq!(tuple.get(PlaceLayer::Neighbourhood), None);
@@ -3610,7 +3557,7 @@ mod tests {
         let outer = square_boundary(20, "Outer", PlaceLayer::Locality, -2.0, -2.0, 2.0, 2.0);
         let mut inner = square_boundary(21, "Inner", PlaceLayer::Locality, -1.0, -1.0, 1.0, 1.0);
         inner.admin_level = Some(9);
-        let index = test_index(vec![outer, inner]);
+        let index = test_index(vec![outer, inner], [0.0, 0.0]);
         let unnamed = index.context_for_point(0.0, 0.0, &SourceContext::default());
         assert_eq!(unnamed.admin_context.get(PlaceLayer::Locality), Some(20));
         let named = index.context_for_point(
@@ -3625,57 +3572,35 @@ mod tests {
     }
 
     fn dutch_shared_tier_boundaries() -> (BoundarySet, Vec<RowIndex>) {
-        let inputs = [
-            (2_323_309, "2", "Kingdom", 8.0, 0.0),
-            (47796, "3", "Nederland", 6.0, 0.0),
-            (47654, "4", "Noord-Holland", 5.0, 0.0),
-            (47811, "8", "Amsterdam", 4.0, 0.0),
-            (271_110, "10", "Amsterdam core", 3.0, 0.0),
-            (1_411_101, "10", "Peer with higher id", 3.0, 0.0),
-            (9_010_001, "10", "Neighbourhood", 0.25, 1.0),
+        let mut inputs = [
+            (2_323_309, "2", "Kingdom", 0.08, 0.0),
+            (47796, "3", "Nederland", 0.06, 0.0),
+            (47654, "4", "Noord-Holland", 0.05, 0.0),
+            (47811, "8", "Amsterdam", 0.04, 0.0),
+            (271_110, "10", "Amsterdam core", 0.03, 0.0),
+            (1_411_101, "10", "Peer with higher id", 0.03, 0.0),
+            (9_010_001, "10", "Neighbourhood", 0.0025, 0.01),
         ];
-        let relations = inputs.map(|(id, level, name, _, _)| {
-            let mut tags = tag_map(&[
+        inputs.sort_unstable_by_key(|&(id, ..)| id);
+        let mut nodes = Vec::new();
+        let mut ways = Vec::new();
+        let mut relations = Vec::new();
+        for (way_id, (id, level, name, span, center)) in (1..).zip(inputs) {
+            let (corners, outline) =
+                square_way(way_id, [center - span, -span], [center + span, span], &[]);
+            nodes.extend(corners);
+            ways.push(outline);
+            let mut tags = vec![
                 ("boundary", "administrative"),
                 ("admin_level", level),
                 ("name", name),
-            ]);
+            ];
             if level == "2" {
-                tags.insert("ISO3166-1:alpha2".to_string(), "NL".to_string());
+                tags.push(("ISO3166-1:alpha2", "NL"));
             }
-            BoundaryRelationStub {
-                object_id: id,
-                tags: boundary_tags(&tags),
-                members: vec![BoundaryRelationMember {
-                    way_id: id,
-                    role: BoundaryMemberRole::Outer,
-                }],
-                label: None,
-            }
-        });
-        let (_dir, scratch) = test_scratch();
-        let mut builder = BoundaryBuilder::new(&scratch).expect("builder");
-        builder
-            .add_relations(&relations, |id| {
-                let &(_, _, _, span, center) = inputs
-                    .iter()
-                    .find(|(source, ..)| *source == id)
-                    .expect("relation outline");
-                let point = |node_id, x, lat| Vertex {
-                    node_id,
-                    lon: center + x,
-                    lat,
-                };
-                Ok(Some(vec![
-                    point(1, -span, -span),
-                    point(2, span, -span),
-                    point(3, span, span),
-                    point(4, -span, span),
-                    point(1, -span, -span),
-                ]))
-            })
-            .expect("relations");
-        let set = builder.finish().expect("boundaries");
+            relations.push(relation(id, &[(way_id, "outer")], &tags));
+        }
+        let set = load_fixture(&[nodes, ways, relations], &[[0.0, 0.0], [0.01, 0.0]]);
         let record_ids = set
             .candidates
             .iter()
@@ -4003,7 +3928,7 @@ mod tests {
         let mut region =
             square_boundary(20, "Ontario", PlaceLayer::Region, -90.0, 40.0, -70.0, 50.0);
         region.inferred_country_record_id = Some(7);
-        let index = test_index(vec![region]);
+        let index = test_index(vec![region], [-79.0, 43.0]);
 
         let assignment = index.context_for_point(-79.0, 43.0, &SourceContext::default());
 
@@ -4013,106 +3938,87 @@ mod tests {
 
     #[test]
     fn a_region_lies_in_the_larger_regions_covering_it() {
-        let square = |object_id, level: &str, name: &str, iso: Option<&str>, size: f64| {
-            let vertex = |node_id, lon, lat| Vertex { node_id, lat, lon };
-            let base = object_id * 10;
-            let mut tags = BTreeMap::from([
-                ("boundary".to_string(), "administrative".to_string()),
-                ("admin_level".to_string(), level.to_string()),
-                ("name".to_string(), name.to_string()),
-            ]);
-            if let Some(iso) = iso {
-                tags.insert("ISO3166-1:alpha2".to_string(), iso.to_string());
-            }
-            BoundaryWay {
-                object_id,
-                tags,
-                vertices: vec![
-                    vertex(base, 140.0, 35.0),
-                    vertex(base + 1, 140.0 + size, 35.0),
-                    vertex(base + 2, 140.0 + size, 35.0 + size),
-                    vertex(base + 3, 140.0, 35.0 + size),
-                    vertex(base, 140.0, 35.0),
+        let (nodes, ways) = [
+            square_way(
+                1,
+                [140.0, 35.0],
+                [148.0, 43.0],
+                &[
+                    ("boundary", "administrative"),
+                    ("admin_level", "2"),
+                    ("name", "日本"),
+                    ("ISO3166-1:alpha2", "JP"),
                 ],
-            }
-        };
-        let ways = [
-            square(1, "2", "日本", Some("JP"), 8.0),
-            square(2, "3", "関東地方", None, 4.0),
-            square(3, "4", "千葉県", None, 1.0),
-        ];
-        let (_dir, scratch) = test_scratch();
-        let mut builder = BoundaryBuilder::new(&scratch).expect("builder");
-        builder.add_ways(&ways).expect("ways");
-        let set = builder.finish().expect("boundaries");
+            ),
+            square_way(
+                2,
+                [140.0, 35.0],
+                [144.0, 39.0],
+                &[
+                    ("boundary", "administrative"),
+                    ("admin_level", "3"),
+                    ("name", "関東地方"),
+                ],
+            ),
+            square_way(
+                3,
+                [140.0, 35.0],
+                [141.0, 36.0],
+                &[
+                    ("boundary", "administrative"),
+                    ("admin_level", "4"),
+                    ("name", "千葉県"),
+                ],
+            ),
+        ]
+        .into_iter()
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+        let set = load_fixture(
+            &[nodes.into_iter().flatten().collect(), ways],
+            &[[140.5, 35.5]],
+        );
         let groups = set.region_groups(&[100, 101, 102]);
         assert_eq!(groups, HashMap::from([(102, vec![101])]));
     }
 
     #[test]
     fn builds_relation_polygons_from_stitched_member_ways_and_derives_countries() {
-        let vertex = |node_id, lon, lat| Vertex { node_id, lat, lon };
-        let member_lines = HashMap::from([
-            (
-                1,
-                Some(vec![
-                    vertex(10, -80.0, 40.0),
-                    vertex(11, -70.0, 40.0),
-                    vertex(12, -70.0, 50.0),
-                ]),
-            ),
-            (
-                2,
-                Some(vec![
-                    vertex(10, -80.0, 40.0),
-                    vertex(13, -80.0, 50.0),
-                    vertex(12, -70.0, 50.0),
-                ]),
-            ),
-            (3, None),
-        ]);
-        let tags = |name: &str, iso: &str| {
-            boundary_tags(&BTreeMap::from([
-                ("boundary".to_string(), "administrative".to_string()),
-                ("admin_level".to_string(), "4".to_string()),
-                ("name".to_string(), name.to_string()),
-                ("name:fr".to_string(), name.to_string()),
-                ("ISO3166-2".to_string(), iso.to_string()),
-                ("wikidata".to_string(), "Q1904".to_string()),
-                ("wikipedia".to_string(), format!("en:{name}")),
-                ("source".to_string(), "survey".to_string()),
-            ]))
+        let tags = |name: &'static str, iso: &'static str, wiki: &'static str| {
+            [
+                ("boundary", "administrative"),
+                ("admin_level", "4"),
+                ("name", name),
+                ("name:fr", name),
+                ("ISO3166-2", iso),
+                ("wikidata", "Q1904"),
+                ("wikipedia", wiki),
+                ("source", "survey"),
+            ]
         };
-        let members = |ids: &[i64]| {
-            ids.iter()
-                .map(|way_id| BoundaryRelationMember {
-                    way_id: *way_id,
-                    role: BoundaryMemberRole::Outer,
-                })
-                .collect()
-        };
-        let relations = [
-            BoundaryRelationStub {
-                object_id: 100,
-                members: members(&[1, 2]),
-                label: None,
-                tags: tags("Ontario", "CA-ON"),
-            },
-            BoundaryRelationStub {
-                object_id: 101,
-                members: members(&[1, 3]),
-                label: None,
-                tags: tags("Broken", "CA-QC"),
-            },
-        ];
-
-        let member_line = |way_id: i64| Ok(member_lines.get(&way_id).cloned().flatten());
-        let (_dir, scratch) = test_scratch();
-        let mut builder = BoundaryBuilder::new(&scratch).expect("builder");
-        builder
-            .add_relations(&relations, member_line)
-            .expect("relations");
-        let set = builder.finish().expect("boundaries");
+        let set = load_fixture(
+            &[
+                vec![
+                    node(10, 40.0, -80.0, &[]),
+                    node(11, 40.0, -70.0, &[]),
+                    node(12, 50.0, -70.0, &[]),
+                    node(13, 50.0, -80.0, &[]),
+                ],
+                vec![way(1, &[10, 11, 12], &[]), way(2, &[10, 13, 12], &[])],
+                vec![
+                    relation(
+                        100,
+                        &[(1, "outer"), (2, "outer")],
+                        &tags("Ontario", "CA-ON", "en:Ontario"),
+                    ),
+                    relation(
+                        101,
+                        &[(1, "outer"), (3, "outer")],
+                        &tags("Broken", "CA-QC", "en:Broken"),
+                    ),
+                ],
+            ],
+            &[[-75.0, 45.0]],
+        );
         assert_eq!(
             set.len(),
             1,
@@ -4178,7 +4084,6 @@ mod tests {
             interior_point: None,
             town: None,
             bounds: geometry.bounding_rect().expect("bounds"),
-            shape: ShapeRef::default(),
         }
     }
 
@@ -4201,13 +4106,44 @@ mod tests {
         )
     }
 
-    fn test_index(mut boundaries: Vec<AcceptedBoundary>) -> BoundaryIndex {
-        let (_dir, scratch) = test_scratch();
-        let mut shapes = ShapeWriter::create(&scratch, SHAPES_LABEL).expect("shape file");
-        for boundary in &mut boundaries {
-            let square = MultiPolygon::new(vec![boundary.bounds.to_polygon()]);
-            boundary.shape = with_shape(&mut shapes, &square).0;
+    fn square_way(
+        id: i64,
+        [west, south]: [f64; 2],
+        [east, north]: [f64; 2],
+        tags: &[(&'static str, &'static str)],
+    ) -> (Vec<TestElement>, TestElement) {
+        let first = id * 10;
+        let nodes = vec![
+            node(first, south, west, &[]),
+            node(first + 1, south, east, &[]),
+            node(first + 2, north, east, &[]),
+            node(first + 3, north, west, &[]),
+        ];
+        (
+            nodes,
+            way(id, &[first, first + 1, first + 2, first + 3, first], tags),
+        )
+    }
+
+    fn test_index(boundaries: Vec<AcceptedBoundary>, point: [f64; 2]) -> BoundaryIndex {
+        let mut nodes = Vec::new();
+        let mut ways = Vec::new();
+        let mut relations = Vec::new();
+        let mut source_order = boundaries.iter().collect::<Vec<_>>();
+        source_order.sort_unstable_by_key(|boundary| boundary.source_object_id);
+        for boundary in source_order {
+            let id = boundary.source_object_id;
+            let bounds = boundary.bounds;
+            let (corners, outline) = square_way(id, bounds.min().into(), bounds.max().into(), &[]);
+            nodes.extend(corners);
+            ways.push(outline);
+            relations.push(relation(
+                id,
+                &[(id, "outer")],
+                &[("name", "Fixture"), ("place", "town")],
+            ));
         }
-        BoundaryIndex::new(boundaries, Arc::new(shapes.finish().expect("shapes")))
+        let set = load_fixture(&[nodes, ways, relations], &[point]);
+        BoundaryIndex::new(boundaries, set.atoms)
     }
 }

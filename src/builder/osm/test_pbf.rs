@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path};
+use std::{borrow::Cow, collections::BTreeMap, path::Path};
 
 use crate::util::codec::{put_bytes, put_u64, zigzag};
 
@@ -100,7 +100,15 @@ pub(crate) fn moved(blocks: Vec<Vec<TestElement>>, north: f64, east: f64) -> Vec
 }
 
 pub(crate) fn write_pbf(path: &Path, blocks: &[Vec<TestElement>]) {
-    write_pbf_with_relation_members(path, blocks, &[]);
+    write_pbf_with_bounds(path, blocks, None);
+}
+
+pub(crate) fn write_pbf_with_bounds(
+    path: &Path,
+    blocks: &[Vec<TestElement>],
+    bounds: Option<[f64; 4]>,
+) {
+    write_pbf_fixture(path, blocks, bounds, &[]);
 }
 
 type NestedMembers<'a> = &'a [(i64, &'a [(i64, &'a str)])];
@@ -110,8 +118,24 @@ pub(crate) fn write_pbf_with_relation_members(
     blocks: &[Vec<TestElement>],
     nested: NestedMembers<'_>,
 ) {
+    write_pbf_fixture(path, blocks, None, nested);
+}
+
+fn write_pbf_fixture(
+    path: &Path,
+    blocks: &[Vec<TestElement>],
+    bounds: Option<[f64; 4]>,
+    nested: NestedMembers<'_>,
+) {
     let mut file = Vec::new();
     let mut header = Vec::new();
+    if let Some([west, south, east, north]) = bounds {
+        let mut bbox = Vec::new();
+        for (field, coordinate) in [(1, west), (2, east), (3, north), (4, south)] {
+            varint_field(&mut bbox, field, zigzag((coordinate * 1e9).round() as i64));
+        }
+        bytes_field(&mut header, 1, &bbox);
+    }
     for feature in ["OsmSchema-V0.6", "DenseNodes"] {
         bytes_field(&mut header, 4, feature.as_bytes());
     }
@@ -169,7 +193,15 @@ fn primitive_block(elements: &[TestElement], nested: NestedMembers<'_>) -> Vec<u
             } => {
                 let mut relation = Vec::new();
                 varint_field(&mut relation, 1, *id as u64);
-                tag_fields(&mut relation, &mut strings, tags);
+                let mut tags = Cow::Borrowed(tags.as_slice());
+                if !tags.iter().any(|(key, _)| *key == "type") {
+                    if tags.contains(&("boundary", "administrative")) {
+                        tags.to_mut().push(("type", "boundary"));
+                    } else if !members.is_empty() && tags.iter().any(|(key, _)| *key == "place") {
+                        tags.to_mut().push(("type", "multipolygon"));
+                    }
+                }
+                tag_fields(&mut relation, &mut strings, &tags);
                 let nested = nested
                     .iter()
                     .find_map(|(parent, members)| (parent == id).then_some(*members))

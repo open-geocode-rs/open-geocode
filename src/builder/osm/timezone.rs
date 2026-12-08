@@ -110,6 +110,30 @@ impl Timezones {
         found
     }
 
+    pub(crate) fn of_bounds(&self, bounds: Rect<f64>) -> Option<u16> {
+        let [west, south, east, north] = [
+            bounds.min().x,
+            bounds.min().y,
+            bounds.max().x,
+            bounds.max().y,
+        ]
+        .map(fixed);
+        let mut rectangle = Vec::new();
+        encode_rings(
+            &[
+                [west, south],
+                [east, south],
+                [east, north],
+                [west, north],
+                [west, south],
+            ],
+            &[5],
+            &[0],
+            &mut rectangle,
+        );
+        self.of_area(&rectangle, bounds)
+    }
+
     pub(crate) fn of_area(&self, block: &[u8], bounds: Rect<f64>) -> Option<u16> {
         let [lon, lat] = interior_point(block)?;
         let reach = AABB::from_corners(

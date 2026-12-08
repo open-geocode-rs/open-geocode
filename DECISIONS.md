@@ -843,10 +843,11 @@ It contains 1,277,714 areas and 201,141,969 stored edges.
 The producer matched all 100,000,000 source-ring comparisons and all 396 country representative points.
 The export normalized the type of 2,009 administrative relations, assembled outlines for 1,590 of them, and 1,585 of those entered the asset.
 The October 26 r2 asset uses 1,997,161,034 data bytes in two parts and a 3,703,987-byte index.
-It contains 1,277,899 areas and 201,138,044 stored edges.
+It contains 1,277,899 areas and 998,622 frames with 201,138,044 stored edges.
+Its compressed geometry occupies 1,771,371,256 bytes.
 The independent oracle matched all 100,000,000 decoded lookups.
-The first fixed-frame release measured 12,050,489 bytes for Illinois, 7,567,129 for Delaware and 6,813,162 for Monaco, including the index.
-Warm builds made zero requests.
+An empty-cache Illinois build fetched 11,959,807 bytes from the published r2 release, including the index.
+Delaware selected 7,476,013 bytes and Monaco selected 6,724,455 bytes from checksummed local copies of r2, including the index.
 
 ### Admin levels get layers from tags and gap filling, per country
 
@@ -905,10 +906,52 @@ Tokyo is a city and a prefecture, Singapore a city and a country, Washington DC 
 Where. `best_of_each_tier` in `src/builder/osm/boundary.rs`.
 
 One pass over the covering boundaries keeps the best of each tier and flags a tier wanted by two as ambiguous.
+Between administrative levels assigned to the same tier, the shallower level wins.
+Between the chosen administrative outline and named-place outline in a tier, the smaller area wins.
+The address's stated names break equal-area ties in that comparison.
+Settlement links still select and place towns relative to their enclosing areas.
 
 Rejected.
 
 - **One filtering pass per tier.** This runs for every record of the build, and a pass per tier allocated a vector for each of the ten tiers even though all but two or three are empty.
+
+### Pack builds get enclosing areas from atoms
+
+Where. `src/builder/osm/areas/reader.rs` and `BoundaryIndex::covered` in `src/builder/osm/boundary.rs`.
+
+An extract can omit member ways outside its outline.
+A Pack build selects blocks using the input footprint and verifies each downloaded block before caching it.
+It reads the assigned layers from area rows and matches label nodes from the input.
+Each record's point looks up its enclosing areas on the overlay.
+This lookup keeps the tier rules for choosing among the returned areas.
+Settlements represented by an area keep their points in the neighbouring-settlement and name tests used to measure a town dot's reach.
+A vote whose closest settlement of the stated name already has an area does not extend a different town's dot.
+A checkpoint names the selected blocks by checksum and restores them from the verified cache.
+An atom block exists only while building a Pack.
+
+The OpenAddresses source check uses membership when the point lies in a loaded block.
+For points outside those blocks, the input extent and the area bounds can still reject a row.
+A source sample weighs known membership against known non-membership.
+
+An area supplies a shared timezone when its bounds lie wholly in one zone.
+Other records in the area use their own point for timezone lookup.
+The bounds proof avoids giving the whole area a timezone when its unselected blocks may reach another zone.
+The area timezone is also used by records under that area, so a zone at the representative point alone cannot establish a shared zone.
+The October 26 measurement build with the 2026f timezone input omitted the zone for 15 of 2,927 area IDs shared with the Illinois main Pack, where their bounds cross a zone boundary.
+Of 121 area IDs shared with the Delaware main Pack, all kept their timezone.
+No common area in either Pack switched from one timezone name to another.
+
+Rejected.
+
+- **Close the extract's cut outlines.** The result would invent borders and discard areas on the far side of the cut.
+- **Fetch missing ways for each build as in #268.** Default builds would still depend on an external repair service for context.
+- **Publish an asset per region.** Each update would duplicate data, and custom inputs would have no matching asset.
+
+Evidence.
+
+The r2 build returned Cook County, Illinois and United States for 233 S Wacker Drive in both directions.
+The warm Illinois build opened zero network connections and downloaded zero bytes.
+Both builds verified all Pack sections and accepted 4,752,345 rows from 79 Illinois sources.
 
 ### Boundary shapes live in a mapped scratch file in bands, not on the heap
 
@@ -932,7 +975,7 @@ A coastline of a million vertices costs a few dozen edge tests.
 
 ### Build plan costs are per item, from measured Germany and planet numbers
 
-Where. `plan_build`, `BuildPlan::refine`, `ADDRESS_SPILL_BYTES`, `BASE_UNTRACKED_BYTES`, `BOUNDARY_HEAP_BYTES_PER_REF`, `BOUNDARY_SHAPE_BYTES_PER_REF`, `PACK_BYTES_PER_RECORD` and `derived_budget` in `src/builder/plan.rs`.
+Where. `plan_build`, `BuildPlan::refine`, `ADDRESS_SPILL_BYTES`, `BASE_UNTRACKED_BYTES`, `PACK_BYTES_PER_RECORD` and `derived_budget` in `src/builder/plan.rs`.
 
 A build is planned twice, before any work from the machine and input sizes, then again after each scan when items are counted.
 Every cost is per item, not per PBF byte, because a PBF byte of Germany holds four times the node references of a byte of Canada so no byte ratio fits both.
@@ -942,16 +985,11 @@ An address in the sorter is 88 B because New Zealand's spill measured 146 B with
 Address book 33 B (32.8 measured), placed address 20 B (19.5), house sorter 50 B (49.6).
 Pack bytes per record is 102 (Germany 2,666,692,193 B for 26,131,991 records).
 Untracked heap is 256 MB base plus workers because Germany held 1.6 GB beyond its tracked peak with 24 workers, which take 1.5 GB of it, and the base doubles the rest.
-Boundary heap is 4 B per vertex because the planet held 409 MB of descriptions for 203.6 million vertices (2.0 B each) and twice that leaves room for the line index.
-Boundary shape scratch is 30 B per vertex because the planet's was 6.05 GB for 203.6 million vertices (29.7 B each).
-Boundary vertices per input byte was never measured and comes from the spill study's upper estimate of 15 GB at 64 B a vertex over 95.4 GB of PBF.
-The derived memory budget does not set aside boundary heap, since before the scan it is a guess and the budget's heap ceiling makes tracked buffers spill as it grows.
 Before a scan, needs only warn, and only a count stops the build.
 
 Rejected.
 
 - **One cost ratio per PBF input byte.** Item density differs by a factor of four between Germany and Canada, so no ratio fits both.
-- **Reserve boundary heap out of the derived budget.** Before the scan the boundary heap is only a guess, and the heap ceiling already makes tracked buffers spill as it grows.
 - **Keep a copy of the record beside the address key in the sorter.** New Zealand's spill measured 146 B per address that way against 87.7 B with the key alone.
 
 Evidence.
@@ -1010,16 +1048,70 @@ Rejected.
 
 - **Key the maps on a String code.** It meant cloning a code per boundary per lookup, with hundreds of thousands of boundaries across a handful of countries.
 
-### Country coverage counts only countries whose boundary is whole
+### Address source coverage follows occupied cells
 
-Where. `BoundarySet::coverage` in `src/builder/osm/boundary.rs`.
+Where. `Footprint` in `src/builder/osm/footprint.rs` and `BoundarySet::coverage` in `src/builder/osm/boundary.rs`.
 
-Coverage lists the countries whose own boundary is whole, and the subdivisions of the others.
-Subdivisions inside a whole country are dropped.
+An extract keeps whole ways that cross its cut line, and its bounding rectangle includes areas with no input data.
+The footprint reuses the structured index grid with latitude rows 0.009 degrees high and longitude columns sized by latitude.
+It keeps the occupied input cells that intersect the extract bounds declared by its PBF header.
+Without declared bounds it keeps every occupied cell.
+Block downloads and OpenAddresses source selection use this same footprint.
+An OSM-only build skips the OpenAddresses footprint vote.
+Cells around one kilometre wide record data near an area's interior while keeping boundary roads separate from the interior of an adjoining jurisdiction.
+A country or subdivision whose representative point falls in an occupied cell anchors its input.
+An anchored country without a qualifying subdivision takes the subdivision whose atoms touch the most occupied cells.
+When any country anchors an input, a second country needs its own anchor before the subdivision fallback can include it.
+This keeps a crossing way from selecting another country's sources.
+When no country or subdivision anchors an input, each country with a subdivision touching occupied cells takes its strongest subdivision.
+Both choices break ties by subdivision code.
+Each input is evaluated on its own footprint, then the results are combined.
+The scan reserves 32 bytes per distinct occupied cell and 128 bytes per nonempty input set before insertion.
+The reservation follows the clipped cells until area loading completes.
+Checkpoint writes charge the serialized footprint and reuse the existing sets during serialization.
+Resume charges the restored sets before refining the build plan.
+The index counts distinct subdivisions across the whole planet so a partial download cannot make a country appear whole.
+A country replaces its subdivisions when all of them qualify.
+A country with no subdivisions qualifies through its own interior point.
 
 Rejected.
 
-- **Assume an extract has its country.** A country boundary assembles only from every one of its ways, so an extract of one province has the province but not its country.
+- **Count every subdivision that intersects the input's bounding box.** Illinois asked for five neighbouring states and imported addresses from their sources outside Illinois.
+- **Use an outline's centroid as the representative point.** Maryland has a node in the District of Columbia's centroid cell with no nodes at its interior point.
+- **Let crossing ways add other countries to an anchored extract.** The Norway extract touches more than thirteen thousand cells on the Swedish side of its cut line without any interior anchor there.
+
+Evidence.
+
+With per-area blocks, Illinois selected `US-IL`, Delaware selected `US-DE`, Northern California selected `US-CA`, Nunavut selected `CA-NU`, and Maryland selected `US-MD`.
+Norway selected `NO` after all of its subdivisions qualified.
+
+### Builds use one bounded reader for admin areas
+
+Where. `AtomFiles::open` and `AtomIndex` in `src/builder/osm/areas/reader.rs`.
+
+The builder verifies each cached block and validates its frames one at a time.
+It retains the shared row table and compressed frames, then decodes the requested frame on a cache miss.
+Town and street lookups run in frame order within each cache shard to reuse decoded geometry.
+Each shard charges its retained geometry and decoder workspace to the build budget.
+An unavailable interior point supplies no evidence that two overlapping areas are nested.
+An OpenAddresses source is rejected as outside only when a strict majority of its sampled points are known to be outside.
+Unknown coverage stays eligible for row-by-row checks.
+
+Rejected.
+
+- **Retain decoded geometry for every downloaded block.** A build may use only a few frames from a block, and planet builds cannot keep all decoded geometry resident.
+- **Read the pinned JSON index a byte at a time from an unbuffered file.** Parsing the verified bytes in memory avoids those reads and authenticates the data used by range selection.
+
+Evidence.
+
+The initial reader verified the index, then reopened it as an unbuffered file for JSON parsing.
+In the Monaco area-load sample, 48 of 68 user-CPU stacks passed through byte-at-a-time reads.
+Parsing the verified buffer reduced warm area-read time from 5.745 to 2.274 s in Illinois, 2.508 to 0.472 s in Delaware, and 3.007 to 0.153 s in Monaco.
+
+The r2 Illinois OSM-only build measured 30.527 s against 23.753 s on main across three alternating warm runs with eight workers on CPUs 16–23 and an 8,192 MiB memory budget.
+The restored United States context enabled 20,371 typed training rows and parser time rose from 3.776 to 6.107 s.
+Compact structured keys and in-chunk deduplication reduced the observed structured-index scratch traffic from approximately 168 MB to 9 MB.
+Structured indexing took 3.177 s with r2 and 1.387 s on main.
 
 ### Dropped imported rows find their file by dataset id
 
@@ -1495,7 +1587,7 @@ The prefixes tested are disused, abandoned, was, demolished and razed, with a pu
 
 Where. `NodeSet` and `Locations` in `src/builder/osm/locations.rs`.
 
-The scan marks every node a kept way or boundary member references in a bitmap over the id space.
+The scan marks every node a kept way or multipolygon POI references in a bitmap over the id space.
 The node pass keeps only the coordinates of marked nodes, appended in id order, and a node's slot is its rank (the number of marked ids below it), answered by a popcount index in a few word reads.
 Marked ids the input lacks are unmarked as the pass goes so ranks stay dense.
 This costs 8 B per needed node plus 0.13 B per id of the id space, and og needs about one node in seven.
@@ -2705,8 +2797,6 @@ Where. The estimate constants in `src/builder/plan.rs`.
 
 The estimate before the scan reads item counts from input bytes at the densest input measured, and caps them at the planet's counts, as no input holds more.
 A planet newer than the one counted is larger, at about the same density.
-The boundary heap is sized at 4.0 B per boundary vertex, twice the 2.0 B measured on the planet (409 MB of descriptions for 203.6 million vertices), to leave room for the index of the ways' lines.
-Boundary vertices per input byte was never measured. It comes from the spill study's upper estimate of 15 GB over 95.4 GB of PBF at 64 B a vertex, and the refined plan replaces it with the real count.
 
 Rejected.
 

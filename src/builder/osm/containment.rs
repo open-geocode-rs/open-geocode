@@ -771,7 +771,7 @@ impl ShapeWriter {
 #[derive(Debug)]
 pub(crate) struct Shapes {
     map: Option<Mmap>,
-    file: ScratchFile,
+    _file: ScratchFile,
 }
 
 impl Shapes {
@@ -785,7 +785,7 @@ impl Shapes {
             // written again while mapped.
             Some(unsafe { Mmap::map(&read) }.at("failed to map boundary shape file", &path)?)
         };
-        Ok(Self { map, file })
+        Ok(Self { map, _file: file })
     }
 
     pub(crate) fn block(&self, shape: ShapeRef) -> Option<&[u8]> {
@@ -797,32 +797,6 @@ impl Shapes {
     pub(crate) fn covers(&self, shape: ShapeRef, lon: f64, lat: f64) -> bool {
         self.block(shape)
             .is_some_and(|block| covers(block, lon, lat))
-    }
-
-    pub(crate) fn bytes(&self) -> u64 {
-        self.file.bytes()
-    }
-
-    pub(crate) fn state(&self) -> (String, u64) {
-        (self.file.name(), self.file.bytes())
-    }
-
-    pub(crate) fn path(&self) -> &std::path::Path {
-        self.file.path()
-    }
-
-    pub(crate) fn restore(scratch: &Arc<Scratch>, (name, bytes): &(String, u64)) -> Result<Self> {
-        Self::map(ScratchFile::reopen(scratch, SHAPES_LABEL, name, *bytes)?)
-    }
-
-    pub(crate) fn holds(&self, shapes: impl IntoIterator<Item = ShapeRef>) -> bool {
-        let len = self.file.bytes();
-        shapes.into_iter().all(|shape| {
-            shape
-                .offset
-                .checked_add(shape.bytes)
-                .is_some_and(|end| end <= len)
-        })
     }
 }
 
@@ -1088,7 +1062,7 @@ mod tests {
             writer.write(&block).expect("write")
         });
         let shapes = writer.finish().expect("finish");
-        assert!(shapes.holds(refs));
+        assert!(refs.into_iter().all(|shape| shapes.block(shape).is_some()));
         assert!(shapes.covers(refs[0], 0.9, 0.5));
         assert!(!shapes.covers(refs[0], 5.9, 0.5));
         assert!(shapes.covers(refs[1], 5.9, 0.5));

@@ -11,9 +11,11 @@ use ring::digest::{Context as Sha256, SHA256};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    builder::addresses::Coverage,
     builder::progress::{Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
+    memory::{Budget, Reservation},
     pinned,
     record::PlaceLayer,
     search::structured::{cell, cell_box},
@@ -25,7 +27,12 @@ mod frame;
 mod geometry;
 mod osmium;
 mod overlay;
+mod reader;
 mod samples;
+use reader::CachedBlock;
+pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
+#[cfg(test)]
+pub(crate) mod pack_tests;
 #[cfg(test)]
 mod tests;
 
@@ -34,7 +41,7 @@ pub(super) use geometry::ring_self_intersects;
 pub use samples::sample_truth;
 
 use super::{
-    boundary::{BoundaryCandidate, assign_layers_by_containment, country_codes_for},
+    boundary::{BoundaryCandidate, BoundarySet, assign_layers_by_containment, country_codes_for},
     containment::{Shapes, fixed},
     locations,
 };
@@ -44,7 +51,7 @@ const PART_BYTES: u64 = 1 << 30;
 const MAX_VERIFY_POINTS: u64 = 100_000_000;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
-struct Bounds {
+pub(super) struct Bounds {
     west: f64,
     south: f64,
     east: f64,
@@ -52,6 +59,19 @@ struct Bounds {
 }
 
 impl Bounds {
+    fn of(rect: geo::Rect<f64>) -> Self {
+        Self {
+            west: rect.min().x,
+            south: rect.min().y,
+            east: rect.max().x,
+            north: rect.max().y,
+        }
+    }
+
+    pub(super) fn array(self) -> [f64; 4] {
+        [self.west, self.south, self.east, self.north]
+    }
+
     fn union(self, other: Self) -> Self {
         Self {
             west: self.west.min(other.west),
@@ -110,6 +130,216 @@ impl Default for Layout<'_> {
 
 fn part_name(stem: &str, number: usize) -> String {
     format!("{stem}.data.{number:03}")
+}
+
+pub(super) const CACHE: &str = "admin-areas";
+
+#[derive(Debug, Clone)]
+pub struct Pin {
+    pub release: String,
+    pub stem: String,
+    pub index_sha: String,
+    pub index_bytes: u64,
+    pub parts: Vec<u64>,
+    pub release_base: String,
+}
+
+impl Pin {
+    fn validate(&self) -> Result<()> {
+        let date = self.stem.strip_prefix("admin-areas-");
+        if date.is_none_or(|date| date.len() != 10 || date.parse::<jiff::civil::Date>().is_err())
+            || !self
+                .release
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || !self
+                .release
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            || self.index_bytes == 0
+            || self.index_bytes >= PART_BYTES
+            || self.index_sha.len() != 64
+            || !self.index_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || self
+                .parts
+                .iter()
+                .any(|&bytes| bytes == 0 || bytes >= PART_BYTES)
+        {
+            return Err(Error::BadInput("the admin areas pin is invalid. Supply the release name, index size and SHA-256, and data part sizes from one release".into()));
+        }
+        Ok(())
+    }
+
+    fn url(&self, name: &str) -> String {
+        pinned::release_url(&self.release_base, &self.release, name)
+    }
+
+    fn index_name(&self) -> String {
+        format!("{}.index", self.stem)
+    }
+}
+
+pub(super) struct Loaded {
+    pub boundaries: BoundarySet,
+    pub memory: Reservation,
+    pub transferred: u64,
+    pub files: AtomFiles,
+}
+
+pub(super) fn load(
+    cache: &Path,
+    footprints: &[super::footprint::Footprint],
+    pin: &Pin,
+    budget: &Arc<Budget>,
+    progress: &Progress,
+    forced: bool,
+    address_coverage: Option<&mut Coverage>,
+) -> Result<Loaded> {
+    pin.validate()?;
+    let index_name = pin.index_name();
+    let descriptor = pinned::Asset {
+        release: &pin.release,
+        name: &index_name,
+        bytes: pin.index_bytes,
+        sha256: &pin.index_sha,
+    };
+    let (index, mut transferred) = {
+        let (bytes, transferred) = pinned::read_from(cache, &descriptor, &pin.url(&index_name))
+            .map_err(|error| offline_asset_help(error, cache))?;
+        (serde_json::from_slice::<Index>(&bytes)?, transferred)
+    };
+    let mut ends = vec![0; pin.parts.len()];
+    if index.version != FORMAT_VERSION
+        || index.parts != pin.parts
+        || index.blocks.iter().any(|block| {
+            let Some(end) = ends.get_mut(block.part) else {
+                return true;
+            };
+            if block.offset != *end || block.bytes == 0 || block.decoded_bytes == 0 {
+                return true;
+            }
+            let Some(next) = end.checked_add(block.bytes) else {
+                return true;
+            };
+            *end = next;
+            false
+        })
+        || ends != pin.parts
+    {
+        return Err(Error::Decode("invalid pinned admin areas index"));
+    }
+    let intersects = |bounds| {
+        footprints
+            .iter()
+            .any(|footprint| footprint.intersects(bounds))
+    };
+    let mut selected = vec![Vec::new(); pin.parts.len()];
+    for block in &index.blocks {
+        if intersects(block.bounds) {
+            selected[block.part].push(block);
+        }
+    }
+    let agent = pinned::agent(Some(pinned::RANGE_READ_TIMEOUT));
+    for (number, blocks) in selected
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| !part.is_empty())
+    {
+        let name = part_name(&pin.stem, number);
+        let ranges = blocks
+            .iter()
+            .map(|block| pinned::Block {
+                offset: block.offset,
+                bytes: block.bytes,
+                sha256: &block.sha256,
+            })
+            .collect::<Vec<_>>();
+        transferred += pinned::cache_blocks(
+            &agent,
+            &cache.join(&name),
+            &pin.url(&name),
+            &name,
+            pin.parts[number],
+            &ranges,
+            || progress.check(),
+        )
+        .map_err(|error| offline_asset_help(error, cache))?;
+    }
+
+    let files = AtomFiles {
+        blocks: selected
+            .into_iter()
+            .flatten()
+            .map(|block| CachedBlock {
+                sha256: block.sha256.clone(),
+                decoded_bytes: block.decoded_bytes,
+            })
+            .collect(),
+    };
+    let (atoms, mut memory) = files.open(cache, budget, forced, || progress.check())?;
+    let mut candidates = BTreeMap::new();
+    for candidate in atoms
+        .rows()
+        .filter(|row| intersects(Bounds::of(row.bounds())))
+    {
+        candidates
+            .entry(candidate.atom_source())
+            .or_insert(candidate);
+    }
+    let candidates = candidates
+        .into_values()
+        .map(|candidate| {
+            reserve(
+                &mut memory,
+                candidate.heap_bytes(),
+                forced,
+                "reading admin areas",
+            )?;
+            Ok(candidate.clone())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let boundaries = BoundarySet::from_atoms(candidates, atoms);
+    if let Some(coverage) = address_coverage {
+        *coverage = boundaries.coverage(footprints, &index.subdivisions);
+    }
+    Ok(Loaded {
+        boundaries,
+        memory,
+        transferred,
+        files,
+    })
+}
+
+fn offline_asset_help(error: Error, cache: &Path) -> Error {
+    let Error::Fetch { url, message } = error else {
+        return error;
+    };
+    Error::Fetch {
+        url,
+        message: format!(
+            "{message}. Install the pinned index and data parts in {}. Use `open-geocode areas build` to produce the asset from the original planet snapshot",
+            cache.display()
+        ),
+    }
+}
+
+pub(super) fn reserve(
+    memory: &mut Reservation,
+    bytes: usize,
+    forced: bool,
+    action: &str,
+) -> Result<()> {
+    if bytes == 0 || memory.try_grow(bytes) {
+        return Ok(());
+    }
+    if forced {
+        memory.force_grow(bytes);
+        return Ok(());
+    }
+    Err(Error::OutOfResources(format!(
+        "{action} needs {bytes} more bytes. Raise --memory-budget-mb or pass --force"
+    )))
 }
 
 pub fn build(input: &Path, output: &Path, date: Option<&str>) -> Result<()> {

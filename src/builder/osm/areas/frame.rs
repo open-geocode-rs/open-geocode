@@ -154,11 +154,19 @@ pub(super) fn open(
 
 pub(super) fn decode(bytes: &[u8], decoded: u64) -> Result<AtomBlock> {
     let (rows, frames) = open(bytes, decoded)?;
-    if let [only] = frames.as_slice() {
+    decode_geometry(rows, &frames, CoordinateUse::Crossing)
+}
+
+pub(super) fn decode_geometry<A>(
+    rows: Vec<A>,
+    frames: &[Frame<'_>],
+    coordinates: CoordinateUse,
+) -> Result<AtomBlock<A>> {
+    if let [only] = frames {
         let block = AtomBlock::decode_geometry(
             &decode_frame(only.bytes, only.decoded)?,
             rows,
-            CoordinateUse::Crossing,
+            coordinates,
         )?;
         if block.key() != asset_key(only.key) {
             return Err(Error::Decode("atom frame key mismatch"));
@@ -166,12 +174,12 @@ pub(super) fn decode(bytes: &[u8], decoded: u64) -> Result<AtomBlock> {
         return Ok(block);
     }
     let shapes = frames
-        .into_iter()
+        .iter()
         .map(|frame| {
             let block = AtomBlock::decode_geometry(
                 &decode_frame(frame.bytes, frame.decoded)?,
                 vec![(); rows.len()],
-                CoordinateUse::Crossing,
+                coordinates,
             )?;
             if block.key() != asset_key(frame.key) {
                 return Err(Error::Decode("atom frame key mismatch"));

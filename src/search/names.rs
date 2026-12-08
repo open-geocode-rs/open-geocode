@@ -1214,7 +1214,8 @@ mod tests {
         builder::{
             addresses::AddressFile,
             osm::{
-                BuildOsmOptions, build_osm_pack,
+                BuildOsmOptions,
+                areas::pack_tests::build_with_test_areas as build_osm_pack,
                 test_pbf::{TestElement, node, relation, way, write_pbf},
             },
         },

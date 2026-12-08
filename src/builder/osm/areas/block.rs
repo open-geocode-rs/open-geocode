@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
@@ -89,6 +92,11 @@ pub(super) struct Atom {
     pub(super) chain: u32,
 }
 
+enum Located {
+    One(u32),
+    Touching(BTreeSet<u32>),
+}
+
 pub(crate) struct AtomBlock<A = BoundaryCandidate> {
     pub(super) key: [u32; 2],
     pub(super) areas: Vec<A>,
@@ -109,6 +117,11 @@ impl<A> AtomBlock<A> {
     }
 
     pub(in super::super) fn containing_areas(&self, lon_e7: i32, lat_e7: i32) -> Option<Vec<&A>> {
+        self.containing_area_ids(lon_e7, lat_e7)
+            .map(|ids| ids.iter().map(|&area| &self.areas[area as usize]).collect())
+    }
+
+    pub(super) fn containing_area_ids(&self, lon_e7: i32, lat_e7: i32) -> Option<Cow<'_, [u32]>> {
         if !(-1_800_000_000..=1_800_000_000).contains(&lon_e7)
             || !(-900_000_000..=900_000_000).contains(&lat_e7)
         {
@@ -123,20 +136,25 @@ impl<A> AtomBlock<A> {
             .binary_search_by_key(&[lon_e7, lat_e7], |&(point, _)| point)
         {
             let chain = self.vertices[vertex].1;
-            return Some(
-                self.chains[chain as usize]
-                    .iter()
-                    .map(|&area| &self.areas[area as usize])
-                    .collect(),
-            );
+            return Some(Cow::Borrowed(&self.chains[chain as usize]));
         }
         let Some(span) = self.span(key) else {
-            return Some(Vec::new());
+            return Some(Cow::Borrowed(&[]));
         };
-        let ids = span
-            .cell
-            .locate(&self.edges, cell_box(key), [lon_e7, lat_e7]);
-        Some(self.areas_for(ids.into_iter().map(|atom| self.atoms[atom as usize].chain)))
+        let chain = |atom: u32| self.atoms[atom as usize].chain;
+        Some(
+            match span
+                .cell
+                .locate(&self.edges, cell_box(key), [lon_e7, lat_e7])
+            {
+                Located::One(atom) => Cow::Borrowed(&self.chains[chain(atom) as usize]),
+                Located::Touching(atoms) => Cow::Owned(
+                    self.area_ids_for(atoms.into_iter().map(chain))
+                        .into_iter()
+                        .collect(),
+                ),
+            },
+        )
     }
 
     pub(in super::super) fn areas_in_cell(&self, key: u32) -> Option<Vec<&A>> {
@@ -154,12 +172,15 @@ impl<A> AtomBlock<A> {
             .iter()
             .filter_map(|&([_, lat], chain)| (south..=north).contains(&lat).then_some(chain));
         Some(
-            self.areas_for(
+            self.area_ids_for(
                 atoms
                     .into_iter()
                     .map(|atom| self.atoms[atom as usize].chain)
                     .chain(vertices),
-            ),
+            )
+            .into_iter()
+            .map(|area| &self.areas()[area as usize])
+            .collect(),
         )
     }
 
@@ -168,13 +189,10 @@ impl<A> AtomBlock<A> {
         self.cells.get(at).filter(|span| key >= span.first)
     }
 
-    fn areas_for(&self, chains: impl Iterator<Item = u32>) -> Vec<&A> {
+    fn area_ids_for(&self, chains: impl Iterator<Item = u32>) -> BTreeSet<u32> {
         chains
             .flat_map(|id| &self.chains[id as usize])
             .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|area| &self.areas()[area as usize])
             .collect()
     }
 
@@ -398,11 +416,10 @@ impl AtomBlock {
         }
         Ok(areas)
     }
+}
 
-    pub(super) fn join_frames(
-        areas: Vec<BoundaryCandidate>,
-        frames: Vec<AtomBlock<()>>,
-    ) -> Result<Self> {
+impl<A> AtomBlock<A> {
+    pub(super) fn join_frames(areas: Vec<A>, frames: Vec<AtomBlock<()>>) -> Result<Self> {
         let key = frames
             .first()
             .ok_or(Error::Decode("atom block has no frames"))?
@@ -831,9 +848,9 @@ impl Cell {
         }
     }
 
-    fn locate(&self, geometry: &[Edge], bounds: Bounds, point: [i32; 2]) -> BTreeSet<u32> {
+    fn locate(&self, geometry: &[Edge], bounds: Bounds, point: [i32; 2]) -> Located {
         match self {
-            Self::Interior(chain) => BTreeSet::from([*chain]),
+            Self::Interior(atom) => Located::One(*atom),
             Self::Border { east, edges } => {
                 let [lon, lat] = point;
                 let mut touching = BTreeSet::new();
@@ -880,9 +897,10 @@ impl Cell {
                         },
                         |(_, _, _, atom)| atom,
                     );
-                    touching.insert(atom);
+                    Located::One(atom)
+                } else {
+                    Located::Touching(touching)
                 }
-                touching
             }
             Self::Split(children) => {
                 let quarters = quadrants(bounds).expect("validated atom cell subdivision");

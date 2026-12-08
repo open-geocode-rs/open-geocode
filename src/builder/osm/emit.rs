@@ -11,7 +11,7 @@ use crate::{
 
 use super::{
     address::{AddressCandidate, collect_clean_tags, emit_address},
-    boundary::{BoundaryWay, Vertex},
+    boundary::Vertex,
     emitted::Emitted,
     geometry::{centroid, closed_way_polygon},
     interpolation::{InterpolationNode, emit_interpolation},
@@ -21,12 +21,6 @@ use super::{
     spill::{WayFeature, WayKind},
     street::emit_street,
 };
-
-#[derive(Debug, Default)]
-pub(crate) struct FeatureOutput {
-    pub emitted: Emitted,
-    pub boundary_ways: Vec<BoundaryWay>,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WayNode {
@@ -38,7 +32,7 @@ pub(crate) struct WayNode {
 
 #[derive(Debug, Default)]
 pub(crate) struct Assembled {
-    pub output: FeatureOutput,
+    pub emitted: Emitted,
     pub members: Vec<(i64, Option<Vec<Vertex>>, u64)>,
     pub resolved: u64,
     pub entrances: Vec<(i64, String)>,
@@ -108,7 +102,7 @@ pub(crate) fn assemble(
                     matches!(feature.kind, WayKind::Address | WayKind::Poi),
                 );
                 assembled.resolved += found;
-                emit_feature(feature, nodes, &mut assembled.output);
+                emit_feature(feature, nodes, &mut assembled.emitted);
             }
         }
         if members.contains(&way.id()) {
@@ -134,12 +128,7 @@ fn vertex(node: &WayNode) -> Vertex {
     }
 }
 
-pub(crate) fn emit_feature(
-    feature: WayFeature,
-    nodes: Option<Vec<WayNode>>,
-    output: &mut FeatureOutput,
-) {
-    let out = &mut output.emitted;
+pub(crate) fn emit_feature(feature: WayFeature, nodes: Option<Vec<WayNode>>, out: &mut Emitted) {
     let points = |nodes: &[WayNode]| {
         nodes
             .iter()
@@ -231,15 +220,6 @@ pub(crate) fn emit_feature(
                     .collect::<Vec<_>>()
             });
             emit_interpolation(feature.way_id, &feature.tags, nodes.as_deref(), out);
-        }
-        WayKind::Boundary => {
-            if let Some(nodes) = nodes {
-                output.boundary_ways.push(BoundaryWay {
-                    object_id: feature.way_id,
-                    tags: feature.tags,
-                    vertices: nodes.iter().map(vertex).collect(),
-                });
-            }
         }
     }
 }

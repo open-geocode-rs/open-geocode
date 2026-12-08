@@ -5,8 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     builder::osm::{
-        MIN_BOUNDARY_BATCH_BYTES, NODE_SET_CHUNK_BYTES, NODE_SET_CHUNK_IDS, NODE_SET_TABLE_BYTES,
-        NODE_SLOT_BYTES,
+        NODE_SET_CHUNK_BYTES, NODE_SET_CHUNK_IDS, NODE_SET_TABLE_BYTES, NODE_SLOT_BYTES,
     },
     error::{Error, Result},
     memory::{MAX_DERIVED_BUDGET_BYTES, MIN_BUDGET_BYTES},
@@ -25,7 +24,6 @@ const PLANET_KEPT_WAYS: f64 = 156_619_174.0;
 const PLANET_RECORDS: f64 = 269_486_139.0;
 const PLANET_ADDRESSES: f64 = 173_821_696.0;
 const PLANET_STREETS: f64 = 56_214_445.0;
-const BOUNDARY_REFS_PER_INPUT_BYTE: f64 = 0.0025;
 const NODE_ID_SPACE: u64 = 14_300_000_000;
 
 const RECORD_SPILL_BYTES: f64 = 200.0;
@@ -39,8 +37,6 @@ const PACK_BYTES_PER_IMPORTED_ROW: f64 = 25.0;
 
 pub const WORKER_BYTES: u64 = 64 << 20;
 pub const BASE_UNTRACKED_BYTES: u64 = 512 << 20;
-const BOUNDARY_HEAP_BYTES_PER_REF: f64 = 4.0;
-const BOUNDARY_SHAPE_BYTES_PER_REF: f64 = 30.0;
 const BUDGET_PERCENT: u64 = 75;
 const WARN_SHARE: f64 = 0.1;
 
@@ -52,7 +48,6 @@ pub struct ItemCounts {
     pub records: u64,
     pub addresses: u64,
     pub streets: u64,
-    pub boundary_refs: u64,
     pub imported_rows: u64,
 }
 
@@ -72,7 +67,6 @@ impl ItemCounts {
             records: at(GERMANY_RECORDS, PLANET_RECORDS),
             addresses: at(GERMANY_ADDRESSES, PLANET_ADDRESSES),
             streets: at(GERMANY_STREETS, PLANET_STREETS),
-            boundary_refs: (input_bytes as f64 * BOUNDARY_REFS_PER_INPUT_BYTE) as u64,
             imported_rows,
         }
     }
@@ -87,7 +81,6 @@ impl ItemCounts {
             addresses: scale(self.addresses),
             streets: scale(self.streets),
             kept_ways: scale(self.kept_ways),
-            boundary_refs: scale(self.boundary_refs),
             ..self.clone()
         }
     }
@@ -190,21 +183,20 @@ impl BuildPlan {
         self.measured_untracked_bytes = scanned
             .heap_bytes
             .map_or(0, |heap| heap.saturating_sub(scanned.tracked_bytes));
-        let boundary = boundary_heap_bytes(self.items.boundary_refs);
         self.untracked_bytes = self
             .measured_untracked_bytes
-            .max(untracked_beside_boundaries(self.threads));
+            .max(untracked_build_bytes(self.threads));
         let locations = self.items.needed_nodes * NODE_SLOT_BYTES;
         let available = scanned.resources.available_memory_bytes;
         self.locations_in_memory = scanned.tracked_bytes + locations <= self.memory_budget_bytes
-            && locations + boundary <= available / 10 * 9;
+            && locations <= available / 10 * 9;
         self.memory_free_bytes = available + scanned.heap_bytes.unwrap_or(scanned.tracked_bytes);
         self.size();
         self.check()
     }
 
     pub fn heap_limit_bytes(&self) -> u64 {
-        self.memory_budget_bytes + untracked_beside_boundaries(self.threads)
+        self.memory_budget_bytes + untracked_build_bytes(self.threads)
     }
 
     fn size(&mut self) {
@@ -215,10 +207,7 @@ impl BuildPlan {
             self.memory_budget_bytes
         };
         self.memory_needed_bytes = least_budget + self.untracked_bytes;
-        self.budget_needed_bytes = items.node_set_bytes
-            + boundary_heap_bytes(items.boundary_refs)
-            + MIN_BOUNDARY_BATCH_BYTES as u64
-            + MIN_BUDGET_BYTES as u64;
+        self.budget_needed_bytes = items.node_set_bytes + MIN_BUDGET_BYTES as u64;
         let records = (items.records + items.imported_rows) as f64;
         let addresses = (items.addresses + items.imported_rows) as f64;
         let streets = items.streets as f64;
@@ -236,11 +225,9 @@ impl BuildPlan {
             0 => 0.0,
             _ => book + addresses * HOUSE_SPILL_BYTES,
         };
-        let shapes = items.boundary_refs as f64 * BOUNDARY_SHAPE_BYTES_PER_REF;
-        let placement = shapes
-            + others
-            + (addresses * (ADDRESS_SPILL_BYTES + PLACED_ADDRESS_BYTES) + book).max(houses);
-        let write = shapes + others + addresses * PLACED_ADDRESS_BYTES + book + pack;
+        let placement =
+            others + (addresses * (ADDRESS_SPILL_BYTES + PLACED_ADDRESS_BYTES) + book).max(houses);
+        let write = others + addresses * PLACED_ADDRESS_BYTES + book + pack;
         let scratch = ways.max(placement).max(write);
         self.scratch_disk_needed_bytes = scratch as u64;
         self.shared_disk_needed_bytes = scratch.max(2.0 * pack) as u64;
@@ -304,7 +291,7 @@ impl BuildPlan {
             ));
         }
         let budget_need = (
-            format!("memory budget for the node set and boundary shapes ({counted})"),
+            format!("memory budget for the node set and sorters ({counted})"),
             self.budget_needed_bytes,
             Some(self.memory_budget_bytes),
             "raise --memory-budget-mb",
@@ -349,18 +336,14 @@ impl BuildPlan {
     }
 }
 
-fn boundary_heap_bytes(refs: u64) -> u64 {
-    (refs as f64 * BOUNDARY_HEAP_BYTES_PER_REF) as u64
-}
-
-fn untracked_beside_boundaries(threads: usize) -> u64 {
+fn untracked_build_bytes(threads: usize) -> u64 {
     BASE_UNTRACKED_BYTES + threads as u64 * WORKER_BYTES
 }
 
 fn derived_budget(resources: &Resources, threads: usize) -> u64 {
     let usable = resources
         .available_memory_bytes
-        .saturating_sub(untracked_beside_boundaries(threads));
+        .saturating_sub(untracked_build_bytes(threads));
     u64::try_from(u128::from(usable) * u128::from(BUDGET_PERCENT) / 100)
         .unwrap_or(u64::MAX)
         .max(MIN_BUDGET_BYTES as u64)
@@ -395,7 +378,7 @@ fn preflight(
         locations_in_memory: items.node_set_bytes + items.needed_nodes * NODE_SLOT_BYTES
             <= memory_budget_bytes,
         memory_free_bytes: resources.available_memory_bytes,
-        untracked_bytes: untracked_beside_boundaries(threads),
+        untracked_bytes: untracked_build_bytes(threads),
         items,
         input_bytes,
         resources,
@@ -476,18 +459,20 @@ mod tests {
     #[test]
     fn a_build_that_cannot_fit_stops_unless_forced() {
         let scratch = std::env::temp_dir();
-        let error = plan_build(u64::MAX / 8, 0, &scratch, &scratch, None, None, false).unwrap_err();
+        let budget = Some(MIN_BUDGET_BYTES);
+        let error =
+            plan_build(u64::MAX / 8, 0, &scratch, &scratch, budget, None, false).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("--force"), "{message}");
         assert!(message.contains("disk"), "{message}");
         let plan =
-            plan_build(u64::MAX / 8, 0, &scratch, &scratch, None, None, true).expect("forced");
+            plan_build(u64::MAX / 8, 0, &scratch, &scratch, budget, None, true).expect("forced");
         assert!(plan.forced);
         assert_eq!(plan.shortfalls.len(), 1, "{:?}", plan.shortfalls);
         assert!(
             plan.warnings
                 .iter()
-                .any(|warning| warning.contains("node set and boundary shapes")),
+                .any(|warning| warning.contains("node set and sorters")),
             "{:?}",
             plan.warnings
         );
@@ -552,7 +537,6 @@ mod tests {
             records: 280_000_000,
             addresses: 190_000_000,
             streets: 56_400_000,
-            boundary_refs: 150_000_000,
             imported_rows: 0,
         };
         counted.locations_in_memory = true;

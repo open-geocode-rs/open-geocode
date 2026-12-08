@@ -1,4 +1,7 @@
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, HashSet},
+};
 
 use osmpbf::{Element, PrimitiveBlock, RelMemberType};
 
@@ -14,10 +17,10 @@ use super::{
         validate_address_tags,
     },
     boundary::{
-        BoundaryRelationMember, BoundaryRelationStub, boundary_tags, has_area_tags, is_label_role,
-        relation_member_role,
+        BoundaryRelationMember, PolygonRelation, has_area_tags, is_label_role, relation_member_role,
     },
     emitted::Emitted,
+    footprint::Footprint,
     interpolation::has_interpolation_tag,
     place::{emit_place_node, has_place_tag},
     poi::{Drawn, PoiCandidate, count_left_out, emit_poi, is_place_key, is_poi, poi_tags},
@@ -43,8 +46,8 @@ pub(crate) fn may_matter<'a>(keys: impl Iterator<Item = &'a str>) -> bool {
 pub(crate) struct ScanOutput {
     pub emitted: Emitted,
     pub ways: Vec<(WayFeature, Vec<i64>)>,
-    pub relations: Vec<BoundaryRelationStub>,
-    pub has_nodes: bool,
+    pub relations: Vec<PolygonRelation>,
+    pub cells: HashSet<u32>,
     pub has_ways: bool,
 }
 
@@ -54,13 +57,13 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
         match element {
             Element::DenseNode(node) => {
                 output.emitted.report.scanned.dense_nodes += 1;
-                scan_tagged_node(&mut output, node.id(), node.lat(), node.lon(), || {
+                scan_occupied_node(&mut output, node.id(), node.lat(), node.lon(), || {
                     node.tags()
                 });
             }
             Element::Node(node) => {
                 output.emitted.report.scanned.nodes += 1;
-                scan_tagged_node(&mut output, node.id(), node.lat(), node.lon(), || {
+                scan_occupied_node(&mut output, node.id(), node.lat(), node.lon(), || {
                     node.tags()
                 });
             }
@@ -90,28 +93,21 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
                 if !may_matter(relation.tags().map(|(key, _)| key)) {
                     continue;
                 }
-                let (members, label) = relation_members(&relation);
-                scan_relation(
-                    &mut output,
-                    relation.id(),
-                    &collect_clean_tags(relation.tags()),
-                    members,
-                    label,
-                );
+                scan_relation(&mut output, &relation, &collect_clean_tags(relation.tags()));
             }
         }
     }
     output
 }
 
-fn scan_tagged_node<'a, I: Iterator<Item = (&'a str, &'a str)>>(
+fn scan_occupied_node<'a, I: Iterator<Item = (&'a str, &'a str)>>(
     output: &mut ScanOutput,
     object_id: i64,
     lat: f64,
     lon: f64,
     tags: impl Fn() -> I,
 ) {
-    output.has_nodes = true;
+    output.cells.insert(Footprint::cell(lon, lat));
     if may_matter(tags().map(|(key, _)| key)) {
         scan_node(output, object_id, lat, lon, &collect_clean_tags(tags()));
     }
@@ -234,10 +230,6 @@ fn scan_way<'a>(
             refs().to_vec(),
         )
     };
-
-    if has_area_tags(all_tags) && !refs().is_empty() {
-        ways.push(feature(WayKind::Boundary, boundary_tags(all_tags)));
-    }
 
     if has_highway_tag(all_tags) && !is_street(all_tags) {
         if let Some(out) = out.as_deref_mut() {
@@ -378,28 +370,20 @@ pub(super) fn relation_members(
 
 fn scan_relation(
     output: &mut ScanOutput,
-    object_id: i64,
+    relation: &osmpbf::Relation<'_>,
     all_tags: &BTreeMap<String, String>,
-    members: Vec<BoundaryRelationMember>,
-    label: Option<i64>,
 ) {
+    let object_id = relation.id();
     if has_area_tags(all_tags) && is_area_relation(all_tags) {
-        if !members.is_empty() {
-            output.relations.push(BoundaryRelationStub {
-                object_id,
-                members,
-                label,
-                tags: boundary_tags(all_tags),
-            });
-        }
         return;
     }
     if is_area_relation(all_tags) && is_poi(all_tags, Drawn::Area) {
+        let (members, _) = relation_members(relation);
         if !members.is_empty() {
             let address = collect_addr_tags_from_map(all_tags);
             let address =
                 (!address.is_empty() && validate_address_tags(&address).is_ok()).then_some(address);
-            output.relations.push(BoundaryRelationStub {
+            output.relations.push(PolygonRelation {
                 object_id,
                 members,
                 label: None,
