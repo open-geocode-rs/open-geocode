@@ -19,14 +19,26 @@ use crate::{
     util::text::collapse_whitespace,
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Coverage {
-    pub countries: BTreeSet<String>,
-    pub subdivisions: BTreeSet<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Coverage {
+    World,
+    Codes(BTreeSet<String>),
+}
+
+impl Coverage {
+    pub fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Codes(mut codes), Self::Codes(more)) => {
+                codes.extend(more);
+                Self::Codes(codes)
+            }
+            _ => Self::World,
+        }
+    }
 }
 
 pub trait AddressSource: Send + Sync + fmt::Debug {
-    fn pick(&self, coverage: &Coverage) -> Result<Picked>;
+    fn pick(&self) -> Result<Picked>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -157,7 +169,7 @@ fn zip_entry(path: &Path, entry: &str) -> Result<ZipEntry> {
 pub struct AddressFiles(pub Vec<AddressFile>);
 
 impl AddressSource for AddressFiles {
-    fn pick(&self, _coverage: &Coverage) -> Result<Picked> {
+    fn pick(&self) -> Result<Picked> {
         Ok(Picked {
             files: self.0.clone(),
             left_out: Vec::new(),
@@ -169,10 +181,10 @@ impl AddressSource for AddressFiles {
 pub struct AddressSources(pub Vec<std::sync::Arc<dyn AddressSource>>);
 
 impl AddressSource for AddressSources {
-    fn pick(&self, coverage: &Coverage) -> Result<Picked> {
+    fn pick(&self) -> Result<Picked> {
         let mut picked = Picked::default();
         for source in &self.0 {
-            let one = source.pick(coverage)?;
+            let one = source.pick()?;
             picked.files.extend(one.files);
             picked.left_out.extend(one.left_out);
         }

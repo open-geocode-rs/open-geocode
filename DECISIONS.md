@@ -1057,42 +1057,38 @@ Rejected.
 
 - **Key the maps on a String code.** It meant cloning a code per boundary per lookup, with hundreds of thousands of boundaries across a handful of countries.
 
-### Address source coverage follows occupied cells
+### Admin area downloads follow occupied cells
 
-Where. `Footprint` in `src/builder/osm/footprint.rs` and `BoundarySet::coverage` in `src/builder/osm/boundary.rs`.
+Where. `Footprint` in `src/builder/osm/footprint.rs`.
 
 An extract keeps whole ways that cross its cut line, and its bounding rectangle includes areas with no input data.
 The footprint reuses the structured index grid with latitude rows 0.009 degrees high and longitude columns sized by latitude.
 It keeps the occupied input cells that intersect the extract bounds declared by its PBF header.
 Without declared bounds it keeps every occupied cell.
-Block downloads and OpenAddresses source selection use this same footprint.
-An OSM-only build skips the OpenAddresses footprint vote.
-Cells around one kilometre wide record data near an area's interior while keeping boundary roads separate from the interior of an adjoining jurisdiction.
-A country or subdivision whose representative point falls in an occupied cell anchors its input.
-An anchored country without a qualifying subdivision takes the subdivision whose atoms touch the most occupied cells.
-When any country anchors an input, a second country needs its own anchor before the subdivision fallback can include it.
-This keeps a crossing way from selecting another country's sources.
-When no country or subdivision anchors an input, each country with a subdivision touching occupied cells takes its strongest subdivision.
-Both choices break ties by subdivision code.
-Each input is evaluated on its own footprint, then the results are combined.
+Admin area block downloads use this footprint.
 The scan reserves 32 bytes per distinct occupied cell and 128 bytes per nonempty input set before insertion.
 The reservation follows the clipped cells until area loading completes.
 Checkpoint writes charge the serialized footprint and reuse the existing sets during serialization.
 Resume charges the restored sets before refining the build plan.
-The index counts distinct subdivisions across the whole planet so a partial download cannot make a country appear whole.
-A country replaces its subdivisions when all of them qualify.
-A country with no subdivisions qualifies through its own interior point.
+
+### OpenAddresses sources follow the areas a build names
+
+Where. `select` and `area_of` in `src/builder/addresses/openaddresses.rs`, `Tree::coverage` in `src/regions.rs`, `--covers` in `src/main.rs` and `oa_sets` in `catalog/catalog.py`.
+
+The region catalog is the ground truth for which OpenAddresses sources a region holds, so a build takes its sources from the areas it names and never guesses them from its input data.
+`og build --region` names the region it downloads.
+`open-geocode pack build --openaddresses` and `--openaddresses-zip` need `--covers`, once for each area, given as a catalog region id or an ISO 3166 code, and refuse to start without it.
+A region with ISO codes names them.
+A continent names the codes of its countries.
+A region without codes names what its nearest coded ancestor or continent names.
+The planet names every source.
+A source is taken when its code equals or lies below a named code, or when it is the country-wide source of a named subdivision.
+`catalog.py` counts each region's sources with the same rule, and `each_catalog_region_takes_the_sources_the_catalog_counts_for_it` holds the two together over every region.
 
 Rejected.
 
-- **Count every subdivision that intersects the input's bounding box.** Illinois asked for five neighbouring states and imported addresses from their sources outside Illinois.
-- **Use an outline's centroid as the representative point.** Maryland has a node in the District of Columbia's centroid cell with no nodes at its interior point.
-- **Let crossing ways add other countries to an anchored extract.** The Norway extract touches more than thirteen thousand cells on the Swedish side of its cut line without any interior anchor there.
-
-Evidence.
-
-With per-area blocks, Illinois selected `US-IL`, Delaware selected `US-DE`, Northern California selected `US-CA`, Nunavut selected `CA-NU`, and Maryland selected `US-MD`.
-Norway selected `NO` after all of its subdivisions qualified.
+- **Guess the covered areas from the cells the input occupies.** A country counted only when every one of its subdivisions had a node in the cell of its interior point, and that point often lies on a border or in water. A US and Canada build lost 256 data sets with 31.4 million rows from Connecticut, Hawaii, Kansas, Nebraska, Rhode Island, South Dakota, Tennessee, Alberta, Manitoba, the Northwest Territories, Prince Edward Island and Yukon, and with them the Canadian country-wide source. A Norway extract lost Finnmark and the Norwegian country-wide source the same way.
+- **Count a subdivision as covered when the input holds most of its occupied cells.** It needs the planet's occupied cells for every area, which the admin areas asset does not carry, and a share of map cells alone cannot tell a sparse region from a cut line, since a whole Norway extract fills 13% of Svalbard's cells while a Maryland extract fills 15% of Delaware's.
 
 ### Builds use one bounded reader for admin areas
 
@@ -1528,21 +1524,22 @@ The code builds one tree per rank of towns of that kind and every bigger kind.
 
 ### Which OpenAddresses sources a country or region takes
 
-Where. `select`, `dataset_of` and `licensed` in `src/builder/addresses/openaddresses.rs`.
+Where. `select`, `area_of`, `dataset_of` and `licensed` in `src/builder/addresses/openaddresses.rs`.
 
 A country covered whole takes every source under its path, countrywide and the others alike, because they come from different publishers and need not cover the same addresses, and the build drops a row repeating an address another source has.
-A region covered in part takes only the sources under its path (CA-ON takes the ones under ca/on/).
+A region takes the sources under its path (CA-ON takes the ones under ca/on/) and the country-wide sources of its country, whose rows it keeps only inside the region and the extract bounds.
+A source keeps its rows inside the one named area that took it, or inside its country when several named areas took it.
 A data set listed twice is taken once, at its latest job.
 Dataset names are computed from every needed source before licence filtering, so leaving a source out for its licence never renames another's records.
 
 Rejected.
 
-- **Take the countrywide source for a region.** It would bring in the rest of the country.
+- **Leave the country-wide source out of a region.** A region then misses every address that only the country-wide source holds.
 - **Take only the countrywide source for a whole country.** Other sources come from different publishers and cover addresses it lacks.
 
 Evidence.
 
-CA-ON maps to sources under ca/on/.
+CA-ON maps to the sources under ca/on/ and to ca/countrywide, kept inside Ontario.
 Datasets look like openaddresses:nz/countrywide.
 
 ### Only admin levels 2 to 11 are areas of a Pack

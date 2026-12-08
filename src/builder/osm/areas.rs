@@ -11,7 +11,6 @@ use ring::digest::{Context as Sha256, SHA256};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    builder::addresses::Coverage,
     builder::progress::{Progress, TerminalObserver},
     error::{Error, IoPathExt, Result},
     extsort::Scratch,
@@ -108,7 +107,6 @@ struct Index {
     version: u32,
     entries: usize,
     parts: Vec<u64>,
-    subdivisions: BTreeMap<String, usize>,
     blocks: Vec<Block>,
 }
 
@@ -195,7 +193,6 @@ pub(super) fn load(
     budget: &Arc<Budget>,
     progress: &Progress,
     forced: bool,
-    address_coverage: Option<&mut Coverage>,
 ) -> Result<Loaded> {
     pin.validate()?;
     let index_name = pin.index_name();
@@ -302,9 +299,6 @@ pub(super) fn load(
         })
         .collect::<Result<Vec<_>>>()?;
     let boundaries = BoundarySet::from_atoms(candidates, atoms);
-    if let Some(coverage) = address_coverage {
-        *coverage = boundaries.coverage(footprints, &index.subdivisions);
-    }
     Ok(Loaded {
         boundaries,
         memory,
@@ -719,26 +713,10 @@ fn write_asset(
     let mut index_file = create(&index_path)?;
     let mut sums_file = create(&sums_path)?;
     let mut report_file = create(&report_path)?;
-    let mut subdivisions = BTreeMap::<String, BTreeSet<&str>>::new();
-    for code in candidates
-        .iter()
-        .filter_map(BoundaryCandidate::subdivision_code)
-    {
-        if let Some((country, _)) = code.split_once('-') {
-            subdivisions
-                .entry(country.to_owned())
-                .or_default()
-                .insert(code);
-        }
-    }
     let mut index = Index {
         version: FORMAT_VERSION,
         entries: candidates.len(),
         parts: Vec::new(),
-        subdivisions: subdivisions
-            .into_iter()
-            .map(|(country, codes)| (country, codes.len()))
-            .collect(),
         blocks: Vec::new(),
     };
     let mut parts = Vec::new();

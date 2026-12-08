@@ -53,10 +53,6 @@ impl Footprint {
         cell(fixed(lon), fixed(lat))
     }
 
-    pub(super) fn contains(&self, [lon, lat]: [f64; 2]) -> bool {
-        self.0.contains(&Self::cell(lon, lat))
-    }
-
     pub(super) fn clip(&mut self, bounds: [f64; 4]) {
         if bounds == [-180.0, -90.0, 180.0, 90.0] {
             return;

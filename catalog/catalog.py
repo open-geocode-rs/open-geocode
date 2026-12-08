@@ -713,7 +713,13 @@ def build(geofabrik, openaddresses, overture, curation, lock):
 
     # OpenAddresses: a data set is within a region when its code equals or is
     # below one of the region's codes, partial when it is above one.
-    datasets = openaddresses["datasets"] if openaddresses else []
+    # One data set per source and name, at its latest job, as the Pack builder takes them.
+    latest = {}
+    for d in openaddresses["datasets"] if openaddresses else []:
+        key = (d["source"], d["name"])
+        if key not in latest or d["job"] > latest[key]["job"]:
+            latest[key] = d
+    datasets = list(latest.values())
     codes_of = [oa_code(d["source"]) for d in datasets]
     children = {}
     for ours, reg in regions.items():
@@ -771,10 +777,12 @@ def build(geofabrik, openaddresses, overture, curation, lock):
                 ov_counts[ids[rid]] = pair
         ov_counts["planet"] = overture["planet"]
 
-    def entry(ours, name, kind, parent, iso, aliases, osm):
+    def entry(ours, name, kind, parent, iso, codes, aliases, osm):
         out = dict(id=ours, name=name, kind=kind, parent=parent)
         if iso:
             out["iso"] = iso
+        if codes:
+            out["codes"] = codes
         out["aliases"] = aliases
         out["osm"] = osm
         block = oa_block(ours)
@@ -786,11 +794,11 @@ def build(geofabrik, openaddresses, overture, curation, lock):
         return out
 
     planet = geofabrik["planet"]
-    out = [entry("planet", curation.planet_name, "world", None, None, curation.planet_aliases,
+    out = [entry("planet", curation.planet_name, "world", None, None, [], curation.planet_aliases,
                  dict(url=planet["url"], bytes=planet["bytes"], updated=planet["updated"]))]
     for ours in sorted(regions):
         reg, r = regions[ours], regions[ours]["up"]
-        out.append(entry(ours, reg["name"], reg["kind"], reg["parent"], reg["iso"], reg["aliases"],
+        out.append(entry(ours, reg["name"], reg["kind"], reg["parent"], reg["iso"], reg["codes"], reg["aliases"],
                          dict(id=r["id"], url=r["pbf"], bytes=r["bytes"], updated=r["updated"])))
 
     pins = dict(geofabrik=lock["geofabrik"]["fetched"][:10])

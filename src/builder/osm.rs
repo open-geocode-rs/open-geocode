@@ -350,7 +350,6 @@ struct Run<'a> {
     scanned: Option<ScanCounts>,
     footprints: Vec<footprint::Footprint>,
     footprint_memory: Reservation,
-    coverage: addresses::Coverage,
     typed_queries: TypedQueriesCorpus,
     checkpoints: CheckpointReport,
 }
@@ -1015,7 +1014,6 @@ impl<'a> Run<'a> {
             scanned: None,
             footprints: Vec::new(),
             footprint_memory,
-            coverage: addresses::Coverage::default(),
             typed_queries,
             checkpoints: CheckpointReport::default(),
         }
@@ -1179,7 +1177,6 @@ impl<'a> Run<'a> {
         run.scanned.clone_from(&state.scanned);
         run.footprints = std::mem::take(&mut state.footprints);
         run.footprint_memory = footprint_memory;
-        run.coverage = state.coverage.clone();
         run.checkpoints = run.build.report.checkpoints.clone();
         let stage = Restore {
             state: &state,
@@ -1601,7 +1598,6 @@ impl<'a> Run<'a> {
             &self.memory,
             &self.progress,
             self.options.force,
-            self.options.addresses.as_ref().map(|_| &mut self.coverage),
         );
         drop(footprints);
         self.footprint_memory.release_all();
@@ -1696,7 +1692,7 @@ impl<'a> Run<'a> {
             ..
         } = &mut bounded;
         let picked = match &self.options.addresses {
-            Some(source) => source.pick(&self.coverage)?,
+            Some(source) => source.pick()?,
             None => addresses::Picked::default(),
         };
         for why in &picked.left_out {
@@ -2529,7 +2525,6 @@ impl<'a> Run<'a> {
             ledger: scratch.ledger(),
             scanned: self.scanned.clone(),
             footprints: std::mem::take(&mut self.footprints),
-            coverage: self.coverage.clone(),
             geometry,
             input,
             boundaries,
@@ -4987,12 +4982,13 @@ mod tests {
     #[derive(Debug, Default)]
     struct RecordingSource {
         files: Vec<addresses::AddressFile>,
-        asked: std::sync::Mutex<Vec<addresses::Coverage>>,
+        picks: std::sync::atomic::AtomicUsize,
     }
 
     impl AddressSource for RecordingSource {
-        fn pick(&self, coverage: &addresses::Coverage) -> Result<addresses::Picked> {
-            self.asked.lock().expect("lock").push(coverage.clone());
+        fn pick(&self) -> Result<addresses::Picked> {
+            self.picks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(addresses::Picked {
                 files: self.files.clone(),
                 left_out: Vec::new(),
@@ -5388,12 +5384,12 @@ mod tests {
     #[test]
     fn imports_addresses_and_leaves_out_the_ones_osm_has() {
         assert_eq!(
-            *TOWN_IMPORTS.source.asked.lock().expect("lock"),
-            vec![addresses::Coverage {
-                countries: Default::default(),
-                subdivisions: std::collections::BTreeSet::from(["CA-ON".to_string()]),
-            }],
-            "asked once, for the province: the extract has no Canada boundary"
+            TOWN_IMPORTS
+                .source
+                .picks
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "asked once"
         );
         let [imported] = imports_of("test")[..] else {
             panic!("one file");

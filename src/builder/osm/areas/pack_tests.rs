@@ -10,7 +10,7 @@ use std::{
 use crate::{
     builder::{
         BuildOsmOptions,
-        addresses::openaddresses::Collection,
+        addresses::{Coverage, openaddresses::Collection},
         build_osm_pack,
         report::BuilderReport,
         resume::{self, FORMAT_VERSION, Leftover},
@@ -122,7 +122,6 @@ pub(in super::super) fn load_fixture(
         &Budget::unlimited(),
         &Progress::new(options.observer, options.cancel),
         false,
-        None,
     )
     .expect("read offline fixture asset");
     assert_eq!(loaded.transferred, 0);
@@ -137,7 +136,6 @@ struct World {
     _directory: TempDir,
     planet: PathBuf,
     extract: PathBuf,
-    edge: PathBuf,
     asset: PathBuf,
     collection: PathBuf,
     footprint: Footprint,
@@ -280,16 +278,6 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
     ));
     write_pbf(&extract, &blocks);
     let footprint = fixture_footprint(&blocks);
-    let edge = directory.join("edge.osm.pbf");
-    write_pbf(
-        &edge,
-        &[vec![node(
-            1,
-            39.04,
-            -88.0,
-            &[("addr:street", "Main Street"), ("addr:housenumber", "10")],
-        )]],
-    );
     let asset = build_fixture_asset(std::slice::from_ref(&planet), &directory, Layout::default());
     let collection = directory.join("collection.zip");
     let mut zip = zip::ZipWriter::new(fs::File::create(&collection).expect("collection"));
@@ -297,6 +285,7 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
         (1, "us/il/county", -88.01, 40.0),
         (2, "us/wi/county", -88.02, 41.005),
         (3, "ca/on/province", -86.995, 40.1),
+        (4, "us/countrywide", -87.5, 39.5),
     ] {
         let name = format!("{source}.geojson");
         let options = zip::write::SimpleFileOptions::default();
@@ -326,7 +315,6 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
         _directory: directory,
         planet,
         extract,
-        edge,
         asset,
         collection,
         footprint,
@@ -345,7 +333,10 @@ static REGION: LazyLock<RegionalPack> = LazyLock::new(|| {
     let pack = directory.join("pack");
     let pin = install_asset(&WORLD.asset, &pack);
     let report = build_osm_pack(&BuildOsmOptions {
-        addresses: Some(Arc::new(Collection::new(&WORLD.collection))),
+        addresses: Some(Arc::new(Collection::new(
+            &WORLD.collection,
+            covering(&["US-IL"]),
+        ))),
         ..regional_options(pack.clone(), pin)
     })
     .expect("build cut extract");
@@ -355,6 +346,10 @@ static REGION: LazyLock<RegionalPack> = LazyLock::new(|| {
         report,
     }
 });
+
+fn covering(codes: &[&str]) -> Coverage {
+    Coverage::Codes(codes.iter().map(ToString::to_string).collect())
+}
 
 fn regional_options(pack: PathBuf, pin: Pin) -> BuildOsmOptions {
     BuildOsmOptions {
@@ -423,70 +418,39 @@ fn openaddresses_does_not_select_a_neighbour_across_the_border() {
             .iter()
             .map(|source| (source.dataset.as_str(), source.accepted))
             .collect::<Vec<_>>(),
-        [("openaddresses:us/il/county", 1)],
+        [
+            ("openaddresses:us/countrywide", 1),
+            ("openaddresses:us/il/county", 1)
+        ],
     );
 }
 
 #[test]
-fn a_subdivision_with_no_nodes_near_its_interior_still_gets_its_addresses() {
-    let directory = TempDir::new("admin-areas-sparse");
+fn a_build_covering_a_whole_country_takes_its_countrywide_and_every_subdivision() {
+    let directory = TempDir::new("admin-areas-whole-country");
     let pack = directory.join("pack");
     let pin = install_asset(&WORLD.asset, &pack);
     let report = build_osm_pack(&BuildOsmOptions {
-        inputs: vec![WORLD.edge.clone()],
-        addresses: Some(Arc::new(Collection::new(&WORLD.collection))),
+        inputs: vec![WORLD.planet.clone()],
+        addresses: Some(Arc::new(Collection::new(
+            &WORLD.collection,
+            covering(&["US"]),
+        ))),
         ..regional_options(pack, pin)
     })
-    .expect("build sparse extract");
+    .expect("build the whole country");
     assert_eq!(
         report
             .imports
             .iter()
             .map(|source| (source.dataset.as_str(), source.accepted))
             .collect::<Vec<_>>(),
-        [("openaddresses:us/il/county", 1)],
-    );
-}
-
-#[test]
-fn a_sparse_extract_across_countries_takes_one_subdivision_from_each() {
-    let directory = TempDir::new("admin-areas-sparse-countries");
-    let extract = directory.join("border.osm.pbf");
-    write_pbf(
-        &extract,
-        &[vec![
-            node(
-                1,
-                39.04,
-                -88.0,
-                &[("addr:street", "Main Street"), ("addr:housenumber", "10")],
-            ),
-            node(
-                2,
-                40.1,
-                -86.98,
-                &[("addr:street", "Pine Street"), ("addr:housenumber", "30")],
-            ),
-        ]],
-    );
-    let pack = directory.join("pack");
-    let pin = install_asset(&WORLD.asset, &pack);
-    let report = build_osm_pack(&BuildOsmOptions {
-        inputs: vec![extract],
-        addresses: Some(Arc::new(Collection::new(&WORLD.collection))),
-        ..regional_options(pack, pin)
-    })
-    .expect("build sparse extract across the border");
-    assert_eq!(
-        report
-            .imports
-            .iter()
-            .map(|source| (source.dataset.as_str(), source.accepted))
-            .collect::<BTreeMap<_, _>>(),
-        BTreeMap::from([
-            ("openaddresses:ca/on/province", 1),
-            ("openaddresses:us/il/county", 1)
-        ]),
+        [
+            ("openaddresses:us/countrywide", 1),
+            ("openaddresses:us/il/county", 1),
+            ("openaddresses:us/wi/county", 1)
+        ],
+        "Wisconsin too, though no node lies near its interior point"
     );
 }
 
@@ -846,7 +810,6 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
     let defaults = BuildOsmOptions::default();
     let progress = Progress::new(defaults.observer, defaults.cancel);
     let footprints = [footprint];
-    let mut reference_coverage = Coverage::default();
     let reference = load(
         &cache,
         &footprints,
@@ -854,23 +817,12 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
         &Budget::unlimited(),
         &progress,
         false,
-        Some(&mut reference_coverage),
     )
     .expect("load the reference area geometry");
     let workspace = usize::try_from(2 * block.decoded_bytes + block.bytes).expect("workspace");
     let budget = Budget::new(workspace.max(reference.memory.bytes()));
-    let mut coverage = Coverage::default();
-    load(
-        &cache,
-        &footprints,
-        &pin,
-        &budget,
-        &progress,
-        false,
-        Some(&mut coverage),
-    )
-    .expect("workspace and retained geometry fit at their separate stages");
-    assert_eq!(coverage, reference_coverage);
+    load(&cache, &footprints, &pin, &budget, &progress, false)
+        .expect("workspace and retained geometry fit at their separate stages");
 }
 
 #[test]
@@ -899,7 +851,10 @@ fn declared_extract_bounds_exclude_distant_way_nodes_from_downloads_and_addresse
     );
     let report = build_osm_pack(&BuildOsmOptions {
         inputs: vec![extract],
-        addresses: Some(Arc::new(Collection::new(&WORLD.collection))),
+        addresses: Some(Arc::new(Collection::new(
+            &WORLD.collection,
+            covering(&["US"]),
+        ))),
         ..regional_options(directory.join("pack"), server.pin.clone())
     })
     .expect("build declared extract");
@@ -918,7 +873,11 @@ fn declared_extract_bounds_exclude_distant_way_nodes_from_downloads_and_addresse
             .iter()
             .map(|source| (source.dataset.as_str(), source.accepted))
             .collect::<Vec<_>>(),
-        [("openaddresses:us/il/county", 1)],
+        [
+            ("openaddresses:us/countrywide", 0),
+            ("openaddresses:us/il/county", 1),
+            ("openaddresses:us/wi/county", 0)
+        ],
     );
 }
 

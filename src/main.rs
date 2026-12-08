@@ -26,7 +26,7 @@ use open_geocode::{
     builder::{
         BuildOsmOptions, Leftover,
         addresses::{
-            AddressFile, AddressFiles, AddressSource, AddressSources, address_file_meta,
+            AddressFile, AddressFiles, AddressSource, AddressSources, Coverage, address_file_meta,
             japan_chiban::JapanChiban,
         },
         build_planned_osm_pack, plan_osm_build,
@@ -39,7 +39,7 @@ use open_geocode::{
     pack::{Reader, RowIndex},
     parse::lattice::LatticeTagger,
     record::Layer,
-    resources,
+    regions, resources,
     reverse::{self, PackReverseGeocoder},
     runtime::{DEFAULT_SHUTDOWN_TIMEOUT_SECS, ServeOptions, serve},
     search::{TextSearchOptions, TextSearcher},
@@ -180,6 +180,39 @@ enum AreasCommand {
 }
 
 #[derive(Debug, Args)]
+struct OpenAddressesArgs {
+    /// Add the OpenAddresses points of the areas --covers names,
+    /// leaving out the ones OSM already has. Downloading needs an
+    /// OpenAddresses API token in `OA_TOKEN`; the files are kept in
+    /// <PACK>/openaddresses for the next build.
+    #[arg(long)]
+    openaddresses: bool,
+
+    /// Add the OpenAddresses points of the areas --covers names,
+    /// as --openaddresses does, read from a collection archive
+    /// downloaded from batch.openaddresses.io (`collection-global.zip`)
+    /// instead: no token, and nothing unpacked.
+    #[arg(long, value_name = "ZIP", conflicts_with = "openaddresses")]
+    openaddresses_zip: Option<PathBuf>,
+
+    /// Also take the OpenAddresses data sets whose licence forbids
+    /// commercial use, such as CC BY-NC. The Pack is then for
+    /// non-commercial use only. Data sets whose licence forbids serving
+    /// them at all stay out.
+    #[arg(long)]
+    openaddresses_non_commercial: bool,
+
+    /// What the input covers, which decides the OpenAddresses data sets
+    /// the Pack takes: a region id from the catalog, such as us, canada
+    /// or planet, or an ISO 3166 code, such as US or CA-ON. Repeat it for
+    /// each area. A region takes the data sets filed under it and the
+    /// country-wide ones of the country it lies in, and keeps their rows
+    /// inside it. --openaddresses and --openaddresses-zip need it.
+    #[arg(long, value_name = "AREA", value_parser = covered_area)]
+    covers: Vec<Coverage>,
+}
+
+#[derive(Debug, Args)]
 struct OvertureArgs {
     /// Add openly licensed Overture Maps places. Needs duckdb on PATH.
     #[arg(long)]
@@ -255,26 +288,8 @@ enum PackCommand {
         #[arg(long)]
         fresh: bool,
 
-        /// Add the OpenAddresses points of the countries the Pack covers,
-        /// leaving out the ones OSM already has. Downloading needs an
-        /// OpenAddresses API token in OA_TOKEN; the files are kept in
-        /// <PACK>/openaddresses for the next build.
-        #[arg(long)]
-        openaddresses: bool,
-
-        /// Add the OpenAddresses points of the countries the Pack covers,
-        /// as --openaddresses does, read from a collection archive
-        /// downloaded from batch.openaddresses.io (`collection-global.zip`)
-        /// instead: no token, and nothing unpacked.
-        #[arg(long, value_name = "ZIP", conflicts_with = "openaddresses")]
-        openaddresses_zip: Option<PathBuf>,
-
-        /// Also take the OpenAddresses data sets whose licence forbids
-        /// commercial use, such as CC BY-NC. The Pack is then for
-        /// non-commercial use only. Data sets whose licence forbids serving
-        /// them at all stay out.
-        #[arg(long)]
-        openaddresses_non_commercial: bool,
+        #[command(flatten)]
+        openaddresses: Box<OpenAddressesArgs>,
 
         #[command(flatten)]
         overture: Box<OvertureArgs>,
@@ -628,8 +643,6 @@ async fn main() -> Result<()> {
             resume,
             fresh,
             openaddresses,
-            openaddresses_zip,
-            openaddresses_non_commercial,
             overture,
             tiger,
             japan_chiban,
@@ -639,14 +652,7 @@ async fn main() -> Result<()> {
         }) => {
             resources::opt_out_of_power_throttling();
             resources::yield_to_interactive_programs();
-            let addresses = address_sources(
-                &pack,
-                openaddresses,
-                openaddresses_zip.as_deref(),
-                openaddresses_non_commercial,
-                japan_chiban,
-                &address_files,
-            )?;
+            let addresses = address_sources(&pack, *openaddresses, japan_chiban, &address_files)?;
             let OvertureArgs {
                 overture,
                 overture_verified,
@@ -831,24 +837,47 @@ fn health(bind: SocketAddr) -> Result<()> {
     Ok(())
 }
 
+fn covered_area(value: &str) -> std::result::Result<Coverage, String> {
+    regions::tree().coverage_named(value).ok_or_else(|| {
+        format!(
+            "{value} is neither a catalog region id, such as us, canada or planet, nor an ISO 3166 code, such as US or CA-ON"
+        )
+    })
+}
+
 fn address_sources(
     pack: &Path,
-    openaddresses: bool,
-    collection: Option<&Path>,
-    non_commercial: bool,
+    openaddresses: OpenAddressesArgs,
     japan_chiban: bool,
     files: &[String],
 ) -> Result<Option<Arc<dyn AddressSource>>> {
+    let OpenAddressesArgs {
+        openaddresses: download,
+        openaddresses_zip: collection,
+        openaddresses_non_commercial: non_commercial,
+        covers,
+    } = openaddresses;
     let mut sources: Vec<Arc<dyn AddressSource>> = Vec::new();
-    if openaddresses {
-        sources.push(Arc::new(
-            OpenAddresses::from_env(pack.join("openaddresses"))?.non_commercial(non_commercial),
-        ));
-    }
-    if let Some(collection) = collection {
-        sources.push(Arc::new(
-            Collection::new(collection).non_commercial(non_commercial),
-        ));
+    if download || collection.is_some() {
+        let flag = if download {
+            "--openaddresses"
+        } else {
+            "--openaddresses-zip"
+        };
+        let coverage = covers.into_iter().reduce(Coverage::join).with_context(|| {
+            format!(
+                "{flag} needs --covers to name what the input covers: a catalog region id, such as us or planet, or an ISO 3166 code, such as US or CA-ON. Repeat it for each area, as in --covers us --covers canada"
+            )
+        })?;
+        sources.push(match collection {
+            Some(collection) => {
+                Arc::new(Collection::new(collection, coverage).non_commercial(non_commercial))
+            }
+            None => Arc::new(
+                OpenAddresses::from_env(pack.join("openaddresses"), coverage)?
+                    .non_commercial(non_commercial),
+            ),
+        });
     }
     let files = address_files_of(files)?;
     if japan_chiban {
@@ -1299,6 +1328,25 @@ mod tests {
         zip.finish().expect("finish");
     }
 
+    fn address_sources_of(extra: &[&str]) -> Result<Option<Arc<dyn AddressSource>>> {
+        let mut args = vec![
+            "open-geocode",
+            "pack",
+            "build",
+            "--input",
+            "in.osm.pbf",
+            "--pack",
+            "pack",
+        ];
+        args.extend(extra);
+        let Commands::Pack(PackCommand::Build { openaddresses, .. }) =
+            Cli::try_parse_from(args)?.command
+        else {
+            unreachable!("parsed a build command")
+        };
+        address_sources(Path::new("pack"), *openaddresses, false, &[])
+    }
+
     #[test]
     fn the_non_commercial_flag_reaches_the_openaddresses_source() {
         let dir = crate::test_support::TempDir::new("flag");
@@ -1306,43 +1354,19 @@ mod tests {
         non_commercial_collection(&archive);
         let picked = |extra: &[&str]| {
             let mut args = vec![
-                "open-geocode",
-                "pack",
-                "build",
-                "--input",
-                "in.osm.pbf",
-                "--pack",
-                "pack",
                 "--openaddresses-zip",
                 archive.to_str().expect("utf-8 path"),
+                "--covers",
+                "US",
             ];
             args.extend(extra);
-            let Commands::Pack(PackCommand::Build {
-                openaddresses_zip,
-                openaddresses_non_commercial,
-                ..
-            }) = Cli::try_parse_from(args).expect("parsed").command
-            else {
-                unreachable!("parsed a build command")
-            };
-            let coverage = open_geocode::builder::addresses::Coverage {
-                countries: std::collections::BTreeSet::from(["US".to_string()]),
-                ..Default::default()
-            };
-            let picked = address_sources(
-                Path::new("pack"),
-                false,
-                openaddresses_zip.as_deref(),
-                openaddresses_non_commercial,
-                false,
-                &[],
-            )
-            .expect("sources")
-            .expect("a collection")
-            .pick(&coverage)
-            .expect("picked");
+            let picked = address_sources_of(&args)
+                .expect("sources")
+                .expect("a collection")
+                .pick()
+                .expect("picked");
             (
-                openaddresses_non_commercial,
+                args.contains(&"--openaddresses-non-commercial"),
                 picked
                     .files
                     .into_iter()
@@ -1370,6 +1394,33 @@ mod tests {
                 vec!["openaddresses:us/wa/spokane".to_string()],
                 Vec::new()
             )
+        );
+    }
+
+    #[test]
+    fn openaddresses_without_an_area_named_is_refused() {
+        let refused = |args: &[&str]| {
+            address_sources_of(args)
+                .map(|_| ())
+                .expect_err("refused")
+                .to_string()
+        };
+        assert_eq!(
+            refused(&["--openaddresses"]),
+            "--openaddresses needs --covers to name what the input covers: a catalog region id, such as us or planet, or an ISO 3166 code, such as US or CA-ON. Repeat it for each area, as in --covers us --covers canada"
+        );
+        assert_eq!(
+            refused(&["--openaddresses-zip", "collection.zip"]),
+            "--openaddresses-zip needs --covers to name what the input covers: a catalog region id, such as us or planet, or an ISO 3166 code, such as US or CA-ON. Repeat it for each area, as in --covers us --covers canada"
+        );
+        assert_eq!(
+            refused(&[
+                "--openaddresses-zip",
+                "collection.zip",
+                "--covers",
+                "atlantis"
+            ]),
+            "error: invalid value 'atlantis' for '--covers <AREA>': atlantis is neither a catalog region id, such as us, canada or planet, nor an ISO 3166 code, such as US or CA-ON\n\nFor more information, try '--help'.\n"
         );
     }
 

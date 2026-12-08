@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{AddressFile, AddressSource, Coverage, Picked, address_file_meta};
+use super::{AddressFile, AddressSource, Picked, address_file_meta};
 use crate::{
     error::Result,
     pinned::{self, Asset},
@@ -22,7 +22,7 @@ impl JapanChiban {
 }
 
 impl AddressSource for JapanChiban {
-    fn pick(&self, _coverage: &Coverage) -> Result<Picked> {
+    fn pick(&self) -> Result<Picked> {
         let path = cached_csv(&self.cache)?;
         Ok(Picked {
             files: vec![AddressFile {

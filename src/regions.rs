@@ -1,6 +1,6 @@
 use std::sync::OnceLock;
 
-use crate::licences::OSM_DATASET;
+use crate::{builder::addresses::Coverage, licences::OSM_DATASET};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -25,6 +25,8 @@ struct Entry {
     name: String,
     kind: Kind,
     parent: Option<String>,
+    #[serde(default)]
+    codes: Vec<String>,
     #[serde(default)]
     aliases: Vec<String>,
     osm: Osm,
@@ -56,6 +58,7 @@ pub struct Region {
     pub kind: Kind,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
+    pub codes: Vec<String>,
     pub aliases: Vec<String>,
     pub osm: Osm,
     pub openaddresses: Option<OpenAddresses>,
@@ -121,6 +124,53 @@ impl Tree {
             .join(" · ")
     }
 
+    pub fn coverage(&self, region: &Region) -> Coverage {
+        if region.is_world() {
+            return Coverage::World;
+        }
+        if !region.codes.is_empty() {
+            return Coverage::Codes(region.codes.iter().cloned().collect());
+        }
+        if region.kind == Kind::Continent {
+            let codes = region
+                .children
+                .iter()
+                .flat_map(|&child| &self.regions[child].codes)
+                .cloned()
+                .collect();
+            return Coverage::Codes(codes);
+        }
+        match self
+            .ancestors(region)
+            .into_iter()
+            .rev()
+            .map(|index| &self.regions[index])
+            .find(|ancestor| !ancestor.codes.is_empty() || ancestor.kind == Kind::Continent)
+        {
+            Some(ancestor) => self.coverage(ancestor),
+            None => Coverage::Codes(Default::default()),
+        }
+    }
+
+    pub fn coverage_named(&self, name: &str) -> Option<Coverage> {
+        if let Some(region) = self.get(name) {
+            return Some(self.coverage(region));
+        }
+        let country_code =
+            |code: &str| code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_uppercase());
+        let iso = match name.split_once('-') {
+            None => country_code(name),
+            Some((country, subdivision)) => {
+                country_code(country)
+                    && (1..=3).contains(&subdivision.len())
+                    && subdivision
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            }
+        };
+        iso.then(|| Coverage::Codes([name.to_owned()].into()))
+    }
+
     pub fn ancestors(&self, region: &Region) -> Vec<usize> {
         let mut chain = Vec::new();
         let mut next = region.parent;
@@ -174,6 +224,7 @@ fn load(text: &str) -> Tree {
             kind: entry.kind,
             parent: entry.parent.as_deref().and_then(index_of),
             children: Vec::new(),
+            codes: entry.codes.clone(),
             aliases: entry.aliases.clone(),
             osm: entry.osm.clone(),
             openaddresses: entry.openaddresses,
