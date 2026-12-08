@@ -1,0 +1,722 @@
+{
+  "date": "2026-12-06",
+  "bbox": {
+    "amsterdam": [
+      4.881,
+      52.367,
+      4.902,
+      52.381
+    ],
+    "rotterdam": [
+      4.461,
+      51.91,
+      4.49,
+      51.926
+    ],
+    "utrecht": [
+      5.107,
+      52.079,
+      5.13,
+      52.097
+    ],
+    "maastricht-border": [
+      5.681,
+      50.809,
+      5.708,
+      50.831
+    ],
+    "enschede-border": [
+      6.931,
+      52.212,
+      6.961,
+      52.231
+    ],
+    "drenthe-countryside": [
+      6.677,
+      52.906,
+      6.719,
+      52.93
+    ],
+    "veluwe-open-land": [
+      5.74,
+      52.085,
+      5.787,
+      52.118
+    ]
+  },
+  "files": [
+    {
+      "file": "amsterdam/bag-adres.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 27898,
+      "sha256": "39fedbbf4ea1c927a266978b8332d2a0570cfcd5bd689ca034a1c262dc966008"
+    },
+    {
+      "file": "amsterdam/bag-pand.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/pand/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 7111,
+      "sha256": "d473311b8ed3386bf0a4894ff3e0e147c71cf5abe5ffe0bc5987175eb72c314f"
+    },
+    {
+      "file": "amsterdam/bag-vbo.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 27228,
+      "sha256": "0476bc1162ce7c3cd195d65f4698a4ee95abb7b33662b56ebea900e054135ef6"
+    },
+    {
+      "file": "amsterdam/bgt-terrein.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/begroeidterreindeel/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 212,
+      "sha256": "74c200085ad2742047af3af050f7adba3472c84221879213cf5deb85fb31d5d4"
+    },
+    {
+      "file": "amsterdam/bgt-wegdeel.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 10083,
+      "sha256": "84dad02994c30ea572ed6aba88f1489e59f55163fb8ce478ce56a8a33043315a"
+    },
+    {
+      "file": "amsterdam/cbs-buurten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/buurten/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 35,
+      "sha256": "4fb8c08b44e5ff9110af36f0c7da1b0a22c84f65f825267701ccac5f9863d3f4"
+    },
+    {
+      "file": "amsterdam/cbs-gemeenten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/gemeenten/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "63438dfff990553b9ad112cba1605af6319011ca2f8e5b9d21f8f5bb5d62a7e2"
+    },
+    {
+      "file": "amsterdam/cbs-postcode6.geojson",
+      "source": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0",
+      "request": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeNames=postcode6%3Apostcode6&outputFormat=application%2Fjson&bbox=52.367%2C4.881%2C52.381%2C4.902%2CEPSG%3A4326&srsName=EPSG%3A4326",
+      "licence": "CC BY 3.0 NL",
+      "features": 965,
+      "sha256": "be511df44f89092f3c9ffefd76452ecfd2ce6dd4fa967dc90597ab2894a18b5d"
+    },
+    {
+      "file": "amsterdam/cbs-wijken.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/wijken/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 7,
+      "sha256": "a57dfde7efd281ad9c10a16083b6c4cb8beaa5846d0bed37ffe9c0bc540af4fe"
+    },
+    {
+      "file": "amsterdam/kad-land.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/landgebied/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "dcf44ad3c479f3cf5d0fe3f86dbde578326ee0a04dce74203f72a57cacd96907"
+    },
+    {
+      "file": "amsterdam/kad-provincie.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/provinciegebied/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "a32822e909467ab9ebd34cd2f32b405307b6aaf19c62a5e980e4ecf0edab6188"
+    },
+    {
+      "file": "amsterdam/nwb-wegvakken.geojson",
+      "source": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/",
+      "request": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/collections/wegvakken/items?f=json&bbox=4.881%2C52.367%2C4.902%2C52.381&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 1287,
+      "sha256": "42713ea73f86914ef8976d80f326f251ced6638fa9505a5701618042fda73793"
+    },
+    {
+      "file": "drenthe-countryside/bag-adres.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 341,
+      "sha256": "021725ef04a6b651789917eac19042b7730238f200108db11b618a474a6f562a"
+    },
+    {
+      "file": "drenthe-countryside/bag-pand.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/pand/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 831,
+      "sha256": "86d168396a0a4f746f2779ec2e826e5a39764215a0807973970ebf8d4368ce12"
+    },
+    {
+      "file": "drenthe-countryside/bag-vbo.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 341,
+      "sha256": "c73105d7d6e5de0dfadf9c6cedd12f7ea93bbc4323962996850cdb17c7e9e7ad"
+    },
+    {
+      "file": "drenthe-countryside/bgt-terrein.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/begroeidterreindeel/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 977,
+      "sha256": "e54f27ddedc432962dfab8ad1a65bffbb120c7bf93c17b26a40b4cee6b629465"
+    },
+    {
+      "file": "drenthe-countryside/bgt-wegdeel.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 718,
+      "sha256": "aed052ac7d286e83a16317c69776ce9e2b2772c457eceb66aa409b255718f374"
+    },
+    {
+      "file": "drenthe-countryside/cbs-buurten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/buurten/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 2,
+      "sha256": "e3aee917dd914a3976db206e81e8e7f8b0c5d8ffe765d8ca30743bec745fd7d1"
+    },
+    {
+      "file": "drenthe-countryside/cbs-gemeenten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/gemeenten/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "b79ea665797c925dc41a43a2c7b34e04e84fe08e7f0926880927b7ef50661841"
+    },
+    {
+      "file": "drenthe-countryside/cbs-postcode6.geojson",
+      "source": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0",
+      "request": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeNames=postcode6%3Apostcode6&outputFormat=application%2Fjson&bbox=52.906%2C6.677%2C52.93%2C6.719%2CEPSG%3A4326&srsName=EPSG%3A4326",
+      "licence": "CC BY 3.0 NL",
+      "features": 13,
+      "sha256": "7510fa8b5847f967d6ecfaeb3c76e172d750fe5a0663df729f2227763f08723c"
+    },
+    {
+      "file": "drenthe-countryside/cbs-wijken.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/wijken/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "f1e4aad701b9892b7be31236d55534a584cbec10b5d5bf344c5fd41835c51ed4"
+    },
+    {
+      "file": "drenthe-countryside/kad-land.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/landgebied/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "dcf44ad3c479f3cf5d0fe3f86dbde578326ee0a04dce74203f72a57cacd96907"
+    },
+    {
+      "file": "drenthe-countryside/kad-provincie.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/provinciegebied/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "9a5a693032abf37b06a26382cf33850c7127bef1d74ceb58a633dff28a137f8d"
+    },
+    {
+      "file": "drenthe-countryside/nwb-wegvakken.geojson",
+      "source": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/",
+      "request": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/collections/wegvakken/items?f=json&bbox=6.677%2C52.906%2C6.719%2C52.93&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 89,
+      "sha256": "53353fb9cd57c0020a32b2d6a23602d8389e055e30e571a6cdcc364a4d3fb1fb"
+    },
+    {
+      "file": "enschede-border/bag-adres.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 2880,
+      "sha256": "6221e15a22a3bb5545d1de6ed8ee3147ae315028fd4e29a74f5066f779930618"
+    },
+    {
+      "file": "enschede-border/bag-pand.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/pand/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 4023,
+      "sha256": "80afd4190fa1bd47d020125180893b13c40c19072dc7f306e9e6592d8b25aa05"
+    },
+    {
+      "file": "enschede-border/bag-vbo.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 2838,
+      "sha256": "c05e1e1ac58f1d837c47a49ce685965a2e4543bc1b2a463c8d08d6a90d2ba772"
+    },
+    {
+      "file": "enschede-border/bgt-terrein.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/begroeidterreindeel/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 9265,
+      "sha256": "0d805dd9f437c6266500496ebc74920178d9733b9a70f810a67ac2c162b15e7b"
+    },
+    {
+      "file": "enschede-border/bgt-wegdeel.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 7796,
+      "sha256": "98e02b651207066d60449b173fa04093dc97cd2a72de446293eadbe5c8f1c92c"
+    },
+    {
+      "file": "enschede-border/cbs-buurten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/buurten/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 12,
+      "sha256": "7a8e6c8cc8606fbee78e6e4bdeaf59b78dfe7ef4555f569ed20c588f67a57e20"
+    },
+    {
+      "file": "enschede-border/cbs-gemeenten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/gemeenten/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "e5bc73c6fec75195470882fcf16f887aaa543fef0813ae19a3740330ad9496fe"
+    },
+    {
+      "file": "enschede-border/cbs-postcode6.geojson",
+      "source": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0",
+      "request": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeNames=postcode6%3Apostcode6&outputFormat=application%2Fjson&bbox=52.212%2C6.931%2C52.231%2C6.961%2CEPSG%3A4326&srsName=EPSG%3A4326",
+      "licence": "CC BY 3.0 NL",
+      "features": 120,
+      "sha256": "f8ff593e2bb793d9c5dfd6a67a5d92359ac57606421f63f8f356ec4fc427ba78"
+    },
+    {
+      "file": "enschede-border/cbs-wijken.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/wijken/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 3,
+      "sha256": "240ae3b4070f25b34b659b72e218b2d72969063d88db7f9275a41c6b211d5499"
+    },
+    {
+      "file": "enschede-border/kad-land.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/landgebied/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "dcf44ad3c479f3cf5d0fe3f86dbde578326ee0a04dce74203f72a57cacd96907"
+    },
+    {
+      "file": "enschede-border/kad-provincie.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/provinciegebied/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "72dc2f547e5c2da4979e85d8b0ecd0fc5411679e6a17686cd13cf668e6de26bb"
+    },
+    {
+      "file": "enschede-border/nwb-wegvakken.geojson",
+      "source": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/",
+      "request": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/collections/wegvakken/items?f=json&bbox=6.931%2C52.212%2C6.961%2C52.231&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 632,
+      "sha256": "ccb3dc71bf052379058741a476e2a7e9f1362269f3bd0e543f5b9b159758528b"
+    },
+    {
+      "file": "maastricht-border/bag-adres.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 1417,
+      "sha256": "d709b6f667328283a91a4b71ff19c1a13801bf084b2523bf4d11de2e7c876fc1"
+    },
+    {
+      "file": "maastricht-border/bag-pand.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/pand/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 1666,
+      "sha256": "ebda28999fc457824a3eb9996665ee198f047eb52fac53dc991f1a8847871193"
+    },
+    {
+      "file": "maastricht-border/bag-vbo.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 1389,
+      "sha256": "3129a99b714cb9c1d9d793e4e283f488e748890f2f8872c731effb252b9d525a"
+    },
+    {
+      "file": "maastricht-border/bgt-terrein.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/begroeidterreindeel/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 2076,
+      "sha256": "78f9ab354a558f040cb8464fc4de42b6f02ca5794a626ce290ba79042141c1cc"
+    },
+    {
+      "file": "maastricht-border/bgt-wegdeel.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 1759,
+      "sha256": "c14a880a0a74c5997d937540c18b03d852464e5a3a29d006def0b5631180ffad"
+    },
+    {
+      "file": "maastricht-border/cbs-buurten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/buurten/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 5,
+      "sha256": "5aabcf619a04f8f18d9b8c71cb4faa421bab15020ba98a8fdd77b9eed2820811"
+    },
+    {
+      "file": "maastricht-border/cbs-gemeenten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/gemeenten/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 2,
+      "sha256": "99ba36afad17d85e5996c7cc2f5a3214068bbedde599560b58045ea1609365e1"
+    },
+    {
+      "file": "maastricht-border/cbs-postcode6.geojson",
+      "source": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0",
+      "request": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeNames=postcode6%3Apostcode6&outputFormat=application%2Fjson&bbox=50.809%2C5.681%2C50.831%2C5.708%2CEPSG%3A4326&srsName=EPSG%3A4326",
+      "licence": "CC BY 3.0 NL",
+      "features": 74,
+      "sha256": "4a13ad1618c0237d9ff961dd28fb35915c132c2368280efa28fe56bbfff7de4b"
+    },
+    {
+      "file": "maastricht-border/cbs-wijken.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/wijken/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 3,
+      "sha256": "67748c83b5c61efefe4ab3e5191f1c2c1ba0c97e6c89f9bc8fc341be2bde87b6"
+    },
+    {
+      "file": "maastricht-border/kad-land.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/landgebied/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "dcf44ad3c479f3cf5d0fe3f86dbde578326ee0a04dce74203f72a57cacd96907"
+    },
+    {
+      "file": "maastricht-border/kad-provincie.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/provinciegebied/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "95d53d873571dff719a7cf40686e6d72f0af525937c8843b0f91bdc2dd619dfa"
+    },
+    {
+      "file": "maastricht-border/nwb-wegvakken.geojson",
+      "source": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/",
+      "request": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/collections/wegvakken/items?f=json&bbox=5.681%2C50.809%2C5.708%2C50.831&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 234,
+      "sha256": "05769bc637aec19003de1915df0017a18b029fcbc59bfe79ea4e024038b97bfd"
+    },
+    {
+      "file": "rotterdam/bag-adres.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 37928,
+      "sha256": "f53bdb45ff3432ec87151735d96701c2b02528f496e2a1ef0257b3f69f6affb0"
+    },
+    {
+      "file": "rotterdam/bag-pand.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/pand/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 4677,
+      "sha256": "26f6d63b0a88046c6ebbe3c82398d3c8a22768f0f18f42b0cd6ea96bb727b401"
+    },
+    {
+      "file": "rotterdam/bag-vbo.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 35797,
+      "sha256": "2813b74b040d6032f8bb41bf86102152b0b07325a31a7dd2c6e2747dcd14e293"
+    },
+    {
+      "file": "rotterdam/bgt-terrein.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/begroeidterreindeel/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 8724,
+      "sha256": "51feeea0c2cb41f6485436de5587943cacdd33f2578654f010ca33d3b95437e8"
+    },
+    {
+      "file": "rotterdam/bgt-wegdeel.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 22739,
+      "sha256": "d2eb69f1a3b921cca7e6166d1816044304ea50bee25738bbcf687961bcc93ff2"
+    },
+    {
+      "file": "rotterdam/cbs-buurten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/buurten/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 14,
+      "sha256": "ee8fbcccc390931351fd02a9c1ebed093855d0cdaf2550f25af7ff6715fd7fcf"
+    },
+    {
+      "file": "rotterdam/cbs-gemeenten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/gemeenten/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "82095b0f2cffe9fa946bb751475b30d3850c9605821b9de6103fed033525bd62"
+    },
+    {
+      "file": "rotterdam/cbs-postcode6.geojson",
+      "source": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0",
+      "request": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeNames=postcode6%3Apostcode6&outputFormat=application%2Fjson&bbox=51.91%2C4.461%2C51.926%2C4.49%2CEPSG%3A4326&srsName=EPSG%3A4326",
+      "licence": "CC BY 3.0 NL",
+      "features": 950,
+      "sha256": "5fefe63a36a18a05583b5974c38406df1f8e75f573d7de911797f3f92f0e150d"
+    },
+    {
+      "file": "rotterdam/cbs-wijken.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/wijken/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 5,
+      "sha256": "e12903c92fd9b309387e22d32552ad6ba579050136faf1a4fb69f812aae7b1d3"
+    },
+    {
+      "file": "rotterdam/kad-land.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/landgebied/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "dcf44ad3c479f3cf5d0fe3f86dbde578326ee0a04dce74203f72a57cacd96907"
+    },
+    {
+      "file": "rotterdam/kad-provincie.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/provinciegebied/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "a16f27b48bb78b3c7f703b8b69abd3d9d6c6fcae20efec937818fd023cf09da0"
+    },
+    {
+      "file": "rotterdam/nwb-wegvakken.geojson",
+      "source": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/",
+      "request": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/collections/wegvakken/items?f=json&bbox=4.461%2C51.91%2C4.49%2C51.926&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 1877,
+      "sha256": "6fdc91ef6837d7a142bdf41db3e8aeca9bc822c04a650ca43e624fac8c3fcfd9"
+    },
+    {
+      "file": "utrecht/bag-adres.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 22373,
+      "sha256": "689203646be4e7d1a5769fc77828873dd6d9da3589ccd78ad3ab780232f440a1"
+    },
+    {
+      "file": "utrecht/bag-pand.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/pand/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 9381,
+      "sha256": "61006fa891c1c2b1c51861ad2703f39aa851a5574814f16139efb0dffbf52d7c"
+    },
+    {
+      "file": "utrecht/bag-vbo.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 21902,
+      "sha256": "60fcfc7f2c8ca2c1679409180e5f086a53790a817574af478a6ee1689a740195"
+    },
+    {
+      "file": "utrecht/bgt-terrein.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/begroeidterreindeel/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 7897,
+      "sha256": "000ef0a451cc72be6d25ee5050c60a58da64ca91c6ca6d87d74d261815b4765d"
+    },
+    {
+      "file": "utrecht/bgt-wegdeel.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 21039,
+      "sha256": "80fb8bf2069720b3485b5d9195da9d05b450b3f647c857db02e2ea3a27a520d0"
+    },
+    {
+      "file": "utrecht/cbs-buurten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/buurten/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 23,
+      "sha256": "d07ae67757f0e3aeb88301755dcff26c9e0e737b442e46a5aa35244a7cb4a966"
+    },
+    {
+      "file": "utrecht/cbs-gemeenten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/gemeenten/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "b65df7ea439e07c1144d71b079002913edf62ff83dd2278dc7cbc606d9ec2e83"
+    },
+    {
+      "file": "utrecht/cbs-postcode6.geojson",
+      "source": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0",
+      "request": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeNames=postcode6%3Apostcode6&outputFormat=application%2Fjson&bbox=52.079%2C5.107%2C52.097%2C5.13%2CEPSG%3A4326&srsName=EPSG%3A4326",
+      "licence": "CC BY 3.0 NL",
+      "features": 961,
+      "sha256": "8df2e7481456c79933de6cb4ba5334a7989929dedff85a85383c757ae4cabe90"
+    },
+    {
+      "file": "utrecht/cbs-wijken.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/wijken/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 6,
+      "sha256": "d689f6e3203e799bf4babde77eee6d50d8d2785e40d5246ec2b1302c90ab4f74"
+    },
+    {
+      "file": "utrecht/kad-land.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/landgebied/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "dcf44ad3c479f3cf5d0fe3f86dbde578326ee0a04dce74203f72a57cacd96907"
+    },
+    {
+      "file": "utrecht/kad-provincie.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/provinciegebied/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "cc797c4a23b336ae0ec83c245768b5f137cad7c94e4df0ba4352d31e50837d4c"
+    },
+    {
+      "file": "utrecht/nwb-wegvakken.geojson",
+      "source": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/",
+      "request": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/collections/wegvakken/items?f=json&bbox=5.107%2C52.079%2C5.13%2C52.097&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 1983,
+      "sha256": "1f8c455e679b80c1f776921e286b069da27f0f878e83e99e44074500437afd9f"
+    },
+    {
+      "file": "veluwe-open-land/bag-adres.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/adres/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 3020,
+      "sha256": "2c951dff5b5fc252a5393a19cd8eb87e8871038a0c2e3b8cf80982efa17a931b"
+    },
+    {
+      "file": "veluwe-open-land/bag-pand.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/pand/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 4752,
+      "sha256": "b76ec140dc94ca4ca335dd10900b1a660cf15bb126fe4b2f654ab1924e70a3aa"
+    },
+    {
+      "file": "veluwe-open-land/bag-vbo.geojson",
+      "source": "https://api.pdok.nl/kadaster/bag/ogc/v2/",
+      "request": "https://api.pdok.nl/kadaster/bag/ogc/v2/collections/verblijfsobject/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "Public Domain Mark 1.0",
+      "features": 3020,
+      "sha256": "a5092cec09b3cc3cf4f29897f09e6ac74c83b21837a59981a789b93d692d9c70"
+    },
+    {
+      "file": "veluwe-open-land/bgt-terrein.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/begroeidterreindeel/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 3235,
+      "sha256": "9e0a699e8a26c6e90a6d6fd4ce637df5eddfb87d4a3801a9bd2551da44b37037"
+    },
+    {
+      "file": "veluwe-open-land/bgt-wegdeel.geojson",
+      "source": "https://api.pdok.nl/kadaster/bgt/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bgt/ogc/v1/collections/wegdeel/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 5186,
+      "sha256": "362e3626975906f2457859707ec098bb656da642510f81301adbce9774d664a2"
+    },
+    {
+      "file": "veluwe-open-land/cbs-buurten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/buurten/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 7,
+      "sha256": "aeca643e97d5d18d519929b318f8e490a60674cc30f95d60c159b2f096e41926"
+    },
+    {
+      "file": "veluwe-open-land/cbs-gemeenten.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/gemeenten/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "466e4d63bb47aeec7661c6aae93fc4bfdb75e8ad2e5b24c0adea2def3484369c"
+    },
+    {
+      "file": "veluwe-open-land/cbs-postcode6.geojson",
+      "source": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0",
+      "request": "https://service.pdok.nl/cbs/postcode6/2024/wfs/v1_0?service=WFS&version=2.0.0&request=GetFeature&typeNames=postcode6%3Apostcode6&outputFormat=application%2Fjson&bbox=52.085%2C5.74%2C52.118%2C5.787%2CEPSG%3A4326&srsName=EPSG%3A4326",
+      "licence": "CC BY 3.0 NL",
+      "features": 92,
+      "sha256": "ada17386903bd63ed68cfe25a21a7f1b07153ecbbaaa2c5d691f968645c65925"
+    },
+    {
+      "file": "veluwe-open-land/cbs-wijken.geojson",
+      "source": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/",
+      "request": "https://api.pdok.nl/cbs/wijken-en-buurten-2026/ogc/v1/collections/wijken/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 3,
+      "sha256": "854b41c78b77cf41efa9f924aba83fea8384c60a5953760eb6316c6b5356cbcd"
+    },
+    {
+      "file": "veluwe-open-land/kad-land.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/landgebied/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "dcf44ad3c479f3cf5d0fe3f86dbde578326ee0a04dce74203f72a57cacd96907"
+    },
+    {
+      "file": "veluwe-open-land/kad-provincie.geojson",
+      "source": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/",
+      "request": "https://api.pdok.nl/kadaster/bestuurlijkegebieden/ogc/v1/collections/provinciegebied/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC BY 4.0",
+      "features": 1,
+      "sha256": "97ab524d273fd2076fc725f2ebb4813f5677e6498239362f03ccff1286268935"
+    },
+    {
+      "file": "veluwe-open-land/nwb-wegvakken.geojson",
+      "source": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/",
+      "request": "https://api.pdok.nl/rws/nationaal-wegenbestand-wegen/ogc/v1/collections/wegvakken/items?f=json&bbox=5.74%2C52.085%2C5.787%2C52.118&limit=1000",
+      "licence": "CC0 1.0",
+      "features": 416,
+      "sha256": "402a90222db90f18e9cbced4e5580e8dbbaec049698a16c0fffc29ecb55c6bb9"
+    }
+  ],
+  "failed": []
+}

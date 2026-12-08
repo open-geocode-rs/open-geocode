@@ -3,6 +3,7 @@ port = 7300
 forward = "/v1/search?text={q}&size=1"
 reverse = "/v1/reverse?point.lat={lat}&point.lon={lon}&size=1"
 coords = "/features/0/geometry/coordinates"   # JSON pointer to [lon, lat] of the first result
+answers = "pelias"
 data = [
   "/home/ubuntu/og-bench/data/pelias/elasticsearch",
   "/home/ubuntu/og-bench/data/pelias/placeholder",

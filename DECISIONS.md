@@ -2645,6 +2645,28 @@ Evidence.
 
 Geohash agreement is checked at precision 6 as an absolute grid that cannot be retuned.
 
+### Reverse correctness is scored by level
+
+Where. `bench/src/levels.rs` and `bench/truth/prepare_nl.py`.
+
+A reverse answer can be right at one level and wrong at another. Each area is
+right when its outline contains the point. Locality means municipality where
+the official hierarchy defines one. In the Netherlands the BAG postal town
+(`woonplaats`) and municipality can differ, such as Vleuten and Utrecht.
+[Utrecht's naming history](https://www.utrecht.nl/fileadmin/uploads/documenten/9.digitaalloket/Wijken/boek-Altijd-zoekend-naar-de-juiste-naam-Bettina-van-Santen.pdf#page=65)
+
+A house is right inside the address's building or parcel. In a street, yard or
+open land, any address on the facing block side is right. The street is right
+when the point is on it or the block side faces it. Evidence from a licensed
+official register that og does not ingest is used for the independent grade.
+The OSM atoms asset provides a second grade for area lookup.
+
+Each omitted true level lowers coverage and recall; an answer at an omitted
+level does not count against precision. Precision counts right among given.
+Recall counts right among true. Coverage counts given among true. Postcode is
+reported separately. Precision and coverage at the 95% target come from
+thresholds fitted on other geographic folds, with Wilson bounds in the report.
+
 ### POI benchmark only expects names that are unique within their area
 
 Where. `sample_poi_fixture` in `src/bench/pack.rs`.

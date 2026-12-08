@@ -1,14 +1,20 @@
+mod answer;
+mod calibrate;
 mod correctness;
 mod engine;
 mod geo;
 mod host;
+mod levels;
 mod manifest;
 mod oha;
 mod queries;
 mod report;
 mod run;
 mod search;
+#[cfg(test)]
+mod test_support;
 mod trivial;
+mod truth;
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -54,6 +60,9 @@ enum Cmd {
     /// engines: 500 queries, 5 s steps, two rates per ceiling, two boxes per
     /// floor, og's scale at 1 and 16 CPUs.
     Smoke(RunArgs),
+    /// Score the reverse answers of an engine already running on this machine
+    /// against truth fixtures, level by level.
+    Levels(LevelsArgs),
     /// Rebuild summary.json and report.md for a run.
     Report {
         #[arg(long)]
@@ -77,6 +86,24 @@ struct QueriesArgs {
     /// ~/og-bench/data/queries-work.
     #[arg(long)]
     work: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct LevelsArgs {
+    /// og, photon or pelias: whose reverse URL and answer format to use.
+    #[arg(long, default_value = "og")]
+    engine: String,
+    /// The port the engine listens on. Defaults to the port in its
+    /// engine.toml.
+    #[arg(long)]
+    port: Option<u16>,
+    /// A truth fixture. Repeat for several. Defaults to every fixture in
+    /// bench/data/truth.
+    #[arg(long)]
+    truth: Vec<PathBuf>,
+    /// Defaults to bench/results/levels-<UTC date-time>.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -119,6 +146,7 @@ fn main() {
         Cmd::Scale(a) => run_mode(Mode::Scale, a),
         Cmd::All(a) => run_mode(Mode::All, a),
         Cmd::Smoke(a) => run_mode(Mode::Smoke, a),
+        Cmd::Levels(a) => score_levels(a),
         Cmd::Report { out } => {
             report::write(&out).map(|()| println!("{}", out.join("report.md").display()))
         }
@@ -157,6 +185,75 @@ fn make_queries(a: QueriesArgs) -> Result<()> {
         meta.eligible_addresses,
         out.display()
     );
+    Ok(())
+}
+
+fn score_levels(a: LevelsArgs) -> Result<()> {
+    let dir = bench_dir();
+    let [name] = selected(&a.engine)?[..] else {
+        bail!("levels scores one engine: pass og, photon or pelias");
+    };
+    let engine = Engine::load(&dir, name)?;
+    let port = a.port.unwrap_or(engine.spec.port);
+    let paths = if a.truth.is_empty() {
+        truth::fixture_paths(&dir.join("data/truth"))?
+    } else {
+        a.truth
+    };
+    if paths.is_empty() {
+        bail!(
+            "no truth fixtures in {}: pass --truth <fixture.json>",
+            dir.join("data/truth").display()
+        );
+    }
+    let fixtures = truth::load_all(&paths)?;
+    let out = a
+        .out
+        .unwrap_or_else(|| dir.join("results").join(format!("levels-{}", utc_stamp())));
+    std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
+    let http: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .proxy(None)
+        .build()
+        .into();
+    let mut scores = Vec::new();
+    let mut inputs = Vec::new();
+    for (path, f) in paths.iter().zip(&fixtures) {
+        let outcomes = out.join(format!("reverse-{}-v{}.jsonl", f.meta.name, f.meta.version));
+        let score = levels::score(&http, &engine, port, f, usize::MAX, &outcomes)?;
+        log(&format!(
+            "{name} reverse against {}: {} points, {} failed",
+            score.label(),
+            score.points,
+            score.failed
+        ));
+        inputs.push(serde_json::json!({
+            "fixture": score.label(),
+            "path": path,
+            "sha256": manifest::sha256(path)?,
+        }));
+        scores.push(score);
+    }
+    write_pretty_json(
+        out.join("levels.json"),
+        &serde_json::json!({
+            "date_utc": utc_stamp(),
+            "command": std::env::args().collect::<Vec<_>>(),
+            "engine": name,
+            "port": port,
+            "fixtures": inputs,
+            "scores": scores,
+        }),
+    )?;
+    let stats = report::level_stats(scores.iter());
+    let mut md = format!(
+        "# Reverse answers level by level, {name}\n\n{}\n",
+        report::LEVELS_NOTE
+    );
+    report::levels_table(&mut md, &stats);
+    std::fs::write(out.join("levels.md"), md)?;
+    println!("{}", out.join("levels.md").display());
     Ok(())
 }
 
