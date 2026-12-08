@@ -1,11 +1,11 @@
 use std::sync::OnceLock;
 
-use open_geocode::licences::OSM_DATASET;
+use crate::licences::OSM_DATASET;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
+pub enum Kind {
     World,
     Continent,
     Country,
@@ -33,21 +33,22 @@ struct Entry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Osm {
+pub struct Osm {
     pub id: Option<String>,
     pub url: String,
     pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
-pub(crate) struct OpenAddresses {
+pub struct OpenAddresses {
     pub rows: u64,
     pub bytes: u64,
 }
 
 const SCHEMA: u32 = 1;
 
-pub(crate) struct Region {
+#[derive(Debug)]
+pub struct Region {
     pub index: usize,
     pub id: String,
     pub name: String,
@@ -61,15 +62,15 @@ pub(crate) struct Region {
 }
 
 impl Region {
-    pub(crate) fn slug(&self) -> String {
+    pub fn slug(&self) -> String {
         self.id.replace('/', "-")
     }
 
-    pub(crate) fn is_world(&self) -> bool {
+    pub fn is_world(&self) -> bool {
         self.kind == Kind::World
     }
 
-    pub(crate) fn geofabrik_state_url(&self) -> Option<String> {
+    pub fn geofabrik_state_url(&self) -> Option<String> {
         self.osm
             .url
             .strip_suffix("-latest.osm.pbf")
@@ -77,7 +78,7 @@ impl Region {
             .map(|base| format!("{base}-updates/state.txt"))
     }
 
-    pub(crate) fn unit(&self) -> &'static str {
+    pub fn unit(&self) -> &'static str {
         match self.kind {
             Kind::World => "continents",
             Kind::Continent => "countries",
@@ -86,31 +87,32 @@ impl Region {
     }
 }
 
-pub(crate) struct Tree {
+#[derive(Debug)]
+pub struct Tree {
     regions: Vec<Region>,
     root: usize,
 }
 
 impl Tree {
-    pub(crate) fn root(&self) -> &Region {
+    pub fn root(&self) -> &Region {
         &self.regions[self.root]
     }
 
-    pub(crate) fn get(&self, id: &str) -> Option<&Region> {
+    pub fn get(&self, id: &str) -> Option<&Region> {
         self.regions.iter().find(|region| region.id == id)
     }
 
-    pub(crate) fn at(&self, index: usize) -> &Region {
+    pub fn at(&self, index: usize) -> &Region {
         &self.regions[index]
     }
 
-    pub(crate) fn searchable(&self) -> impl Iterator<Item = &Region> {
+    pub fn searchable(&self) -> impl Iterator<Item = &Region> {
         self.regions
             .iter()
             .filter(|region| !matches!(region.kind, Kind::World | Kind::Group))
     }
 
-    pub(crate) fn trail(&self, region: &Region) -> String {
+    pub fn trail(&self, region: &Region) -> String {
         self.ancestors(region)
             .iter()
             .rev()
@@ -119,7 +121,7 @@ impl Tree {
             .join(" · ")
     }
 
-    pub(crate) fn ancestors(&self, region: &Region) -> Vec<usize> {
+    pub fn ancestors(&self, region: &Region) -> Vec<usize> {
         let mut chain = Vec::new();
         let mut next = region.parent;
         while let Some(index) = next {
@@ -133,22 +135,22 @@ impl Tree {
     }
 }
 
-pub(crate) fn overlaps(tree: &Tree, one: &Region, other: &Region) -> bool {
+pub fn overlaps(tree: &Tree, one: &Region, other: &Region) -> bool {
     one.index == other.index
         || tree.ancestors(one).contains(&other.index)
         || tree.ancestors(other).contains(&one.index)
 }
 
-pub(crate) fn dataset_name(id: &str) -> &str {
+pub fn dataset_name(id: &str) -> &str {
     match id {
         OSM_DATASET => "OpenStreetMap",
         other => other,
     }
 }
 
-pub(crate) fn tree() -> &'static Tree {
+pub fn tree() -> &'static Tree {
     static TREE: OnceLock<Tree> = OnceLock::new();
-    TREE.get_or_init(|| load(include_str!("../../../catalog/regions.json")))
+    TREE.get_or_init(|| load(include_str!("../catalog/regions.json")))
 }
 
 fn load(text: &str) -> Tree {
