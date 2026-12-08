@@ -59,8 +59,6 @@ pub struct AddressFile {
     pub meta: Option<DatasetMeta>,
 }
 
-pub const SAMPLE_ROWS: usize = 1_000;
-
 impl AddressFile {
     pub fn bytes(&self) -> Result<u64> {
         match &self.entry {
@@ -241,7 +239,7 @@ pub fn read_file(
     file: &AddressFile,
     accept: impl FnMut(AddressRecord) -> Result<Option<&'static str>>,
 ) -> Result<ImportReport> {
-    read_rows(file, usize::MAX, |record| Ok(Ok(record)), accept)
+    read_rows(file, |record| Ok(Ok(record)), accept)
 }
 
 pub fn read_file_prepared<P: Send>(
@@ -249,21 +247,7 @@ pub fn read_file_prepared<P: Send>(
     prepare: impl Fn(AddressRecord) -> Result<std::result::Result<P, &'static str>> + Sync,
     accept: impl FnMut(P) -> Result<Option<&'static str>>,
 ) -> Result<ImportReport> {
-    read_rows(file, usize::MAX, prepare, accept)
-}
-
-pub fn first_points(file: &AddressFile, rows: usize) -> Result<Vec<[f64; 2]>> {
-    let mut points = Vec::new();
-    read_rows(
-        file,
-        rows,
-        |record| Ok(Ok(record)),
-        |record| {
-            points.extend(crate::util::geo::point_lon_lat(&record.geometry));
-            Ok(None)
-        },
-    )?;
-    Ok(points)
+    read_rows(file, prepare, accept)
 }
 
 const ROW_BATCH: usize = 1 << 14;
@@ -275,7 +259,6 @@ enum Unparsed {
 
 fn read_rows<P: Send>(
     file: &AddressFile,
-    limit: usize,
     prepare: impl Fn(AddressRecord) -> Result<std::result::Result<P, &'static str>> + Sync,
     mut accept: impl FnMut(P) -> Result<Option<&'static str>>,
 ) -> Result<ImportReport> {
@@ -292,13 +275,11 @@ fn read_rows<P: Send>(
     };
     let describe = file.describe();
     let rows: Box<dyn Iterator<Item = Result<Unparsed>> + Send> = match layout(named)? {
-        Layout::GeoJson => Box::new(input.split(b'\n').take(limit).filter_map(
-            move |line| match line {
-                Ok(line) if line.trim_ascii().is_empty() => None,
-                Ok(line) => Some(Ok(Unparsed::Line(line))),
-                Err(source) => Some(Err(Error::io_path("failed to read", &describe, source))),
-            },
-        )),
+        Layout::GeoJson => Box::new(input.split(b'\n').filter_map(move |line| match line {
+            Ok(line) if line.trim_ascii().is_empty() => None,
+            Ok(line) => Some(Ok(Unparsed::Line(line))),
+            Err(source) => Some(Err(Error::io_path("failed to read", &describe, source))),
+        })),
         Layout::Csv => {
             let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(input);
             let headers = reader
@@ -318,7 +299,7 @@ fn read_rows<P: Send>(
             };
             let [unit, city, district, region, postcode, area] =
                 ["unit", "city", "district", "region", "postcode", "area"].map(column);
-            Box::new(reader.into_records().take(limit).map(move |record| {
+            Box::new(reader.into_records().map(move |record| {
                 let record = match record {
                     Ok(record) => record,
                     Err(error) => {

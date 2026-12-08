@@ -1725,26 +1725,12 @@ impl<'a> Run<'a> {
                 .area
                 .as_deref()
                 .and_then(|code| areas.get(code)?.as_ref());
-            let broken = match area {
-                Some(area) => {
-                    let points = addresses::first_points(file, addresses::SAMPLE_ROWS)?;
-                    let outside = points
-                        .iter()
-                        .filter(|&&point| area(point) == Some(false))
-                        .count();
-                    outside > points.len() / 2
-                }
-                None => false,
-            };
             let mut dataset = None;
             let parcels = file.meta.as_ref().is_some_and(|meta| meta.parcels);
             let imported = addresses::read_file_prepared(
                 file,
                 |record| {
                     progress.check()?;
-                    if broken {
-                        return Ok(Err("source_outside_area"));
-                    }
                     let Some(point) = point_lon_lat(&record.geometry) else {
                         return Ok(Err("outside_extract"));
                     };
@@ -5268,16 +5254,12 @@ mod tests {
                 again.dataset = "openaddresses:dropped-lots".to_string();
                 files.push(again);
                 let (inside, outside, swapped) = ("-79.43,43.66", "-78.50,43.66", "43.66,-79.43");
-                let sample = addresses::SAMPLE_ROWS;
+                let run = 10;
                 for (name, runs) in [
-                    ("cutoff", vec![(sample, inside), (1, outside)]),
-                    ("late", vec![(sample, swapped), (1, inside)]),
-                    ("half", vec![(sample / 2, outside), (sample / 2, inside)]),
-                    (
-                        "most",
-                        vec![(sample / 2 + 1, outside), (sample / 2 - 1, inside)],
-                    ),
-                    ("unplaced", vec![(sample, "0,0"), (1, inside)]),
+                    ("cutoff", vec![(run, inside), (1, outside)]),
+                    ("late", vec![(run, swapped), (1, inside)]),
+                    ("mixed", vec![(run, outside), (run, inside), (run, outside)]),
+                    ("unplaced", vec![(run, "0,0"), (1, inside)]),
                     ("empty", vec![]),
                 ] {
                     let mut text = String::from("LON,LAT,NUMBER,STREET\n");
@@ -5436,16 +5418,13 @@ mod tests {
         );
         assert_eq!(
             rejected("ca/on/swapped"),
-            (
-                3,
-                0,
-                BTreeMap::from([("source_outside_area".to_string(), 3)])
-            ),
-            "11 Bloor Street lies inside, in a source that cannot be trusted"
+            (3, 1, BTreeMap::from([("outside_area".to_string(), 2)])),
+            "11 Bloor Street lies inside, after two rows with swapped coordinates"
         );
         assert!(imported_address("openaddresses:ca/on/sound:row:1").is_some());
         assert!(imported_address("openaddresses:ca/on/sound:row:2").is_none());
-        assert!(imported_address("openaddresses:ca/on/swapped:row:3").is_none());
+        assert!(imported_address("openaddresses:ca/on/swapped:row:1").is_none());
+        assert!(imported_address("openaddresses:ca/on/swapped:row:3").is_some());
     }
 
     #[test]
@@ -5603,8 +5582,8 @@ mod tests {
     }
 
     #[test]
-    fn judges_a_source_by_its_first_rows_alone() {
-        let judged = ["cutoff", "late", "half", "most", "unplaced", "empty"]
+    fn keeps_each_row_inside_the_area_and_leaves_out_each_row_outside() {
+        let judged = ["cutoff", "late", "mixed", "unplaced", "empty"]
             .into_iter()
             .map(|name| {
                 let [import] = imports_of(&format!("ca/on/{name}"))[..] else {
@@ -5625,18 +5604,17 @@ mod tests {
         assert_eq!(
             judged,
             [
-                ("cutoff", 1001, 1000, vec![("outside_area", 1)]),
-                ("late", 1001, 0, vec![("source_outside_area", 1001)]),
-                ("half", 1000, 500, vec![("outside_area", 500)]),
-                ("most", 1000, 0, vec![("source_outside_area", 1000)]),
-                ("unplaced", 1001, 1, vec![("bad_coordinates", 1000)]),
+                ("cutoff", 11, 10, vec![("outside_area", 1)]),
+                ("late", 11, 1, vec![("outside_area", 10)]),
+                ("mixed", 30, 10, vec![("outside_area", 20)]),
+                ("unplaced", 11, 1, vec![("bad_coordinates", 10)]),
                 ("empty", 0, 0, vec![]),
             ]
         );
     }
 
     #[test]
-    fn a_source_with_most_sample_points_in_unloaded_blocks_keeps_its_rows() {
+    fn keeps_the_rows_of_a_source_that_fall_where_its_area_is_not_loaded() {
         let dir = TempDir::new("import-unknown-coverage");
         let world = dir.join("world.osm.pbf");
         write_pbf(&world, &town());

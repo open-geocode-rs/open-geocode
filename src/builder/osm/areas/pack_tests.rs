@@ -281,24 +281,33 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
     let asset = build_fixture_asset(std::slice::from_ref(&planet), &directory, Layout::default());
     let collection = directory.join("collection.zip");
     let mut zip = zip::ZipWriter::new(fs::File::create(&collection).expect("collection"));
-    for (id, source, lon, lat) in [
-        (1, "us/il/county", -88.01, 40.0),
-        (2, "us/wi/county", -88.02, 41.005),
-        (3, "ca/on/province", -86.995, 40.1),
-        (4, "us/countrywide", -87.5, 39.5),
-    ] {
+    let sources: [(u32, &str, &[[f64; 2]]); 5] = [
+        (1, "us/il/county", &[[-88.01, 40.0]]),
+        (2, "us/wi/county", &[[-88.02, 41.005]]),
+        (3, "ca/on/province", &[[-86.995, 40.1]]),
+        (4, "us/countrywide", &[[-87.5, 39.5]]),
+        (
+            5,
+            "ca/countrywide",
+            &[[-88.01, 40.0], [-88.0, 40.05], [-87.9, 40.1], [-86.0, 40.0]],
+        ),
+    ];
+    for (id, source, points) in sources {
         let name = format!("{source}.geojson");
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file(&name, options).expect("entry");
-        writeln!(
-            zip,
-            "{}",
-            serde_json::json!({
-                "type": "Feature", "properties": { "number": "20", "street": "Oak Street" },
-                "geometry": { "type": "Point", "coordinates": [lon, lat] },
-            })
-        )
-        .expect("source");
+        for (number, point) in (20..).zip(points) {
+            writeln!(
+                zip,
+                "{}",
+                serde_json::json!({
+                    "type": "Feature",
+                    "properties": { "number": number.to_string(), "street": "Oak Street" },
+                    "geometry": { "type": "Point", "coordinates": point },
+                })
+            )
+            .expect("source");
+        }
         zip.start_file(format!("{name}.meta"), options)
             .expect("metadata entry");
         write!(
@@ -451,6 +460,41 @@ fn a_build_covering_a_whole_country_takes_its_countrywide_and_every_subdivision(
             ("openaddresses:us/wi/county", 1)
         ],
         "Wisconsin too, though no node lies near its interior point"
+    );
+}
+
+#[test]
+fn a_source_keeps_its_rows_inside_the_area_however_many_rows_before_them_lie_outside() {
+    let directory = TempDir::new("admin-areas-province");
+    let pack = directory.join("pack");
+    let pin = install_asset(&WORLD.asset, &pack);
+    let report = build_osm_pack(&BuildOsmOptions {
+        inputs: vec![WORLD.planet.clone()],
+        addresses: Some(Arc::new(Collection::new(
+            &WORLD.collection,
+            covering(&["CA-ON"]),
+        ))),
+        ..regional_options(pack, pin)
+    })
+    .expect("build the province");
+    assert_eq!(
+        report
+            .imports
+            .iter()
+            .map(|source| (
+                source.dataset.as_str(),
+                source.accepted,
+                source.rejected.clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "openaddresses:ca/countrywide",
+                1,
+                BTreeMap::from([("outside_area".to_owned(), 3)])
+            ),
+            ("openaddresses:ca/on/province", 1, BTreeMap::new()),
+        ],
     );
 }
 

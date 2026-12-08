@@ -1317,23 +1317,19 @@ The 28-worker USA build at `84bc155d` spent 7,112 of 26,858 samples in `memcmp` 
 The capture sampled both the chunk sort and the external merge.
 The structured key sorter wrote 379,869,711 entries across the stage.
 
-### Judge an import source by its first rows, not by open rings
+### Judge each imported row against its source's area
 
-Where. `import_addresses` in `src/builder/osm.rs`; `SAMPLE_ROWS` and `first_points` in `src/builder/addresses/mod.rs`.
+Where. `import_addresses` in `src/builder/osm.rs`.
 
-The first 1,000 rows of a file are checked against its stated area, and the source is broken only when more than half of them lie outside.
-Half outside is not most, and a sample with no point judges nothing.
-Rows past the sample are judged one by one.
-A region with an open ring (Russia's mainland in the planet) keeps only the rings that closed, and a source is not judged by them, so its rows on the open part are kept.
+Each row of a file with a declared area is kept when it lies inside the area and left out, reported as outside_area, when it lies outside.
+No sample of rows decides for the whole file, so a source whose early rows lie outside still gives every row that lies inside.
+A region with an open ring (Russia's mainland in the planet) keeps only the rings that closed, and a row the closed rings cannot place is kept, so rows on the open part are kept.
 Rows outside every extract's stated bounds are left out, and an extract that states none keeps every row.
-For a file with a declared area, the first 1000 rows are read before any is taken.
-If more than half lie outside the area the source is broken and none of its rows is imported, reported as source_outside_area.
-The first rows tell, since a source is broken throughout or not at all.
 
 Rejected.
 
 - **Judge a source by an area whose ring did not close.** Rows on the open part would be dropped as outside the area although the source is sound.
-- **Drop only the rows that fall outside the area.** The few rows an error lands inside the area are as wrong as the rest, for example with longitude and latitude swapped.
+- **Drop a whole source when more than half of its first 1,000 rows lie outside its area.** A country-wide source sorted by region fills its first rows with one region, so a build of any other region in that country lost every row it should have kept. The Canadian country-wide source opens with 52,283 New Brunswick rows, so an Ontario build dropped all 6,245,417 of its Ontario rows. A row with swapped longitude and latitude that happens to land inside the area is kept, which costs one wrong row where the old check cost a whole province.
 
 Evidence.
 
