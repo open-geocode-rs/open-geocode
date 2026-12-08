@@ -1644,6 +1644,23 @@ Rejected.
 
 - **Fetch the national ZCTA polygons.** The county faces already carry the code, so a county build need not fetch them.
 
+### A TIGER build downloads its archives first, from the Census website or its FTP mirror
+
+Where. `fetch_archives`, `fetch_to_cache` and `download` in `src/builder/osm/tiger.rs`, and `Run::start` in `src/builder/osm.rs`.
+
+A TIGER build downloads its archives before it scans the map, so a download that fails stops the build in minutes instead of after its longest steps.
+It takes the address range and faces archives of every county whose outline overlaps the bounding box of an input, and the block archives of their states.
+The counties the build reads later are those with a street in the Pack, and those lie inside the inputs, so the build reads nothing it did not download.
+An archive in the cache that opens as a Zip archive is not downloaded again.
+Each archive is written to disk as it arrives and stored only once it opens as a Zip archive.
+The Census website answers some downloads with a rejection page and status 200, and its CDN serves that page for days, so the build fetches an archive from `ftp2.census.gov` whenever the website errors or sends anything else.
+The mirror holds the same tree and answers over IPv6 first, so the build uses extended passive mode, which works over IPv4 and IPv6.
+
+Rejected.
+
+- **Download each archive when its step reads it.** A refused archive stopped a US and Canada build after 28 minutes, and a planet build would stop hours in.
+- **Retry the website with a query string that misses the CDN cache.** The website's firewall refused the requests in the first place, and the mirror answered while it did.
+
 ### A chain's Wikidata item gives a place no importance
 
 Where. `brand` in `src/builder/osm/poi.rs`; `prominence` in `src/builder/osm/tags.rs`.

@@ -262,6 +262,15 @@ pub(crate) fn cancelled(error: &anyhow::Error) -> bool {
 
 fn build_step(stage: BuildStage) -> Step {
     let (did, doing, object, explain): (_, _, _, [&'static str; 2]) = match stage {
+        BuildStage::TigerArchives => (
+            "Downloaded",
+            "Downloading",
+            "TIGER archives",
+            [
+                "Fetching the Census street ranges, blocks and ZIP code areas first,",
+                "so a download that fails stops the build before the long steps.",
+            ],
+        ),
         BuildStage::Scan => (
             "Scanned",
             "Scanning",

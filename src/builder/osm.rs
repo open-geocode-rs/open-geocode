@@ -965,6 +965,12 @@ impl<'a> Run<'a> {
             Self::fresh(options, plan, fingerprint, typed_queries)
         }?;
         let ((run, stage), _) = building.split_mut();
+        run.progress
+            .start(BuildStage::TigerArchives, (!options.tiger).then_some(0))?;
+        if options.tiger {
+            tiger::fetch_archives(&options.pack, run.extracts()?.as_deref(), &run.progress)?;
+        }
+        run.progress.finish(BuildStage::TigerArchives);
         if matches!(
             stage,
             Stage::Inputs { .. }
@@ -7581,7 +7587,11 @@ mod tests {
                 .map(|stage| stage.description())
                 .collect::<Vec<_>>()
         );
-        let scan = &spilled.stages[0];
+        let scan = spilled
+            .stages
+            .iter()
+            .find(|stage| stage.stage == BuildStage::Scan.description())
+            .expect("the scan stage");
         assert_eq!(
             scan.inputs.values().map(|read| read.bytes).sum::<u64>(),
             spilled.input_bytes
