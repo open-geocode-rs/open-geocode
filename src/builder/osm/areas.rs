@@ -28,6 +28,7 @@ mod geometry;
 mod osmium;
 mod overlay;
 mod reader;
+pub(crate) mod runtime;
 mod samples;
 use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
@@ -268,6 +269,7 @@ pub(super) fn load(
     }
 
     let files = AtomFiles {
+        footprint_frames: frame::footprint_frames(footprints),
         blocks: selected
             .into_iter()
             .flatten()

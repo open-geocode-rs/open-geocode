@@ -19,7 +19,8 @@ use crate::{
     country::CountryCode,
     enclosing::AreaTags,
     error::{Error, Result},
-    extsort::{Scratch, Spill, Spool, SpoolFile},
+    extsort::{Scratch, ScratchFile, Spill, Spool, SpoolFile},
+    memory::Budget,
     pack::RowIndex,
     record::context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
     record::{
@@ -1073,6 +1074,44 @@ pub(crate) fn record_context(
 }
 
 impl BoundaryIndex {
+    pub(super) fn write_reverse_atoms(
+        &self,
+        scratch: &Arc<Scratch>,
+        memory: &Arc<Budget>,
+        forced: bool,
+        files: &super::areas::AtomFiles,
+        cache: &std::path::Path,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<ScratchFile> {
+        let areas = self
+            .boundaries
+            .iter()
+            .map(|area| {
+                let source = (
+                    object_type_code(area.source_object_type),
+                    area.source_object_id,
+                );
+                let mut additional = area.tiers.iter().filter(|&tier| tier != area.layer);
+                let secondary = additional.next();
+                if additional.next().is_some() {
+                    return Err(Error::Inconsistent(format!(
+                        "area {} has more than two tiers in the Pack atom section",
+                        area.record_id
+                    )));
+                }
+                let packed = super::areas::runtime::Area {
+                    row: area.record_id,
+                    layer: area.layer,
+                    secondary,
+                    size: area.area,
+                    admin_level: area.admin_level,
+                };
+                Ok((source, packed))
+            })
+            .collect::<Result<_>>()?;
+        super::areas::runtime::write(scratch, memory, forced, files, cache, areas, check)
+    }
+
     pub(super) fn census_codes(
         &self,
         subdivisions: &HashMap<RowIndex, String>,

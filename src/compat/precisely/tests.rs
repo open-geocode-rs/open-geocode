@@ -331,6 +331,9 @@ fn assert_carries(
     let or = |area: &Value, own: Value| if area.is_null() { own } else { area.clone() };
     let region = or(&context["region"], own("region"));
     let country = or(&context["country"], own("country"));
+    let district = or(&context["district"], own("district"));
+    let locality = or(&context["locality"], own("locality"));
+    let neighbourhood = or(&context["neighbourhood"], own("neighbourhood"));
     if properties["layer"] == "region" || properties["layer"] == "country" {
         slot("area code", &properties["code"]);
     }
@@ -340,16 +343,13 @@ fn assert_carries(
         (&address["unit"], &carried["unit"]),
         (&address["postcode"], &carried["postalCode"]),
         (&region["name"], &carried["admin1"]["longName"]),
-        (&context["locality"]["name"], &carried["city"]["longName"]),
-        (&context["district"]["name"], &carried["admin2"]["longName"]),
+        (&locality["name"], &carried["city"]["longName"]),
+        (&district["name"], &carried["admin2"]["longName"]),
         (
             &context["sublocality"]["name"],
             &carried["suburb"]["longName"],
         ),
-        (
-            &context["neighbourhood"]["name"],
-            &carried["neighborhood"]["longName"],
-        ),
+        (&neighbourhood["name"], &carried["neighborhood"]["longName"]),
         (&country["name"], &carried["country"]["name"]),
     ];
     for (og, precisely) in pairs {
@@ -638,7 +638,7 @@ async fn every_og_value_lands_in_its_precisely_slot() {
         features[0]["properties"]["distance_m"].as_f64() > Some(1.0),
         "{og}"
     );
-    assert_eq!(results.len(), 3, "{og}");
+    assert_eq!(results.len(), 7, "{og}");
     for result in results {
         let key = result["customFields"]["PB_KEY"].as_str().expect("PB_KEY");
         let id = decode_id(key).expect("og's key").id().to_string();
@@ -947,31 +947,24 @@ async fn reverse_geocode_answers_each_point() {
             {"addressId": "d", "status": "ZERO_RESULTS", "results": []},
         ]})
     );
-    let near = post(
-        &router,
-        "/v1/reverse-geocode",
-        &json!({"preferences": {"distance": {"value": 0.001, "distanceUnit": "METER"}},
-                "locations": [{"longitude": -79.3816, "latitude": 43.6494, "country": "CAN"}]}),
+    let area_jobs = TempDir::new("precisely-reverse-areas");
+    let area_state = AppState::open(
+        crate::reverse::atom_tests::border_pack(),
+        &area_jobs,
+        Limits::DEFAULT,
     )
-    .await;
-    let near = near.json();
-    let kinds = near["responses"][0]["results"]
-        .as_array()
-        .expect("results")
-        .iter()
-        .map(|result| result["explanation"]["addressMatch"]["type"].clone())
-        .collect::<Vec<_>>();
-    assert_eq!(kinds, [json!("ADMIN")], "{near}");
-
-    let far = |preferences: Value| {
-        let router = router.clone();
+    .expect("atom Pack");
+    let area_router = build_router(area_state, None, None);
+    let kind = |preferences: Value| {
+        let router = area_router.clone();
         async move {
             post(
                 &router,
                 "/v1/reverse-geocode",
-                &json!({"preferences": preferences,
-                        "locations": [{"longitude": -79.3817, "latitude": 43.6498,
-                                       "country": "CAN"}]}),
+                &json!({
+                    "preferences": preferences,
+                    "locations": [{"longitude": 0.0004, "latitude": 0.001, "country": "NLD"}],
+                }),
             )
             .await
             .json()["responses"][0]["results"][0]["explanation"]["addressMatch"]["type"]
@@ -979,10 +972,14 @@ async fn reverse_geocode_answers_each_point() {
         }
     };
     assert_eq!(
-        far(json!({"distance": {"value": 150, "distanceUnit": "METER"}})).await,
+        kind(json!({"distance": {"value": 0.001, "distanceUnit": "METER"}})).await,
+        "ADMIN"
+    );
+    assert_eq!(kind(json!({})).await, "ADMIN");
+    assert_eq!(
+        kind(json!({"distance": {"value": 150, "distanceUnit": "METER"}})).await,
         "ADDRESS"
     );
-    assert_eq!(far(json!({})).await, "ADMIN");
 }
 
 #[tokio::test]

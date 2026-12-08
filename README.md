@@ -190,8 +190,8 @@ cargo install --locked --path . --features tui --bin og --bin open-geocode
 
 ## Pack compatibility
 
-This version reads Pack schema 12. Deploy it with a schema-12 Pack built by
-this version. Existing schema-11 Packs require rebuilding before the upgrade.
+This version reads Pack schema 13. Deploy it with a schema-13 Pack built by
+this version. Existing schema-12 Packs require rebuilding before the upgrade.
 
 `GET /version` returns the server version, the Pack's content ID and schema version, and the version and build time recorded in the Pack.
 

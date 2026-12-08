@@ -80,6 +80,12 @@
         },
         "type": "object"
       },
+      "AreaEvidenceSource": {
+        "enum": [
+          "atom"
+        ],
+        "type": "string"
+      },
       "Attribution": {
         "description": "A data set an answer comes from and how its licence asks it to be\ncredited. OpenStreetMap is always first: every answer's areas and labels\ncome from it.",
         "properties": {
@@ -229,7 +235,7 @@
           },
           "context": {
             "$ref": "#/components/schemas/Context",
-            "description": "Administrative areas containing the result."
+            "description": "Areas containing the result for forward geocoding.\nReverse geocoding reports areas containing the query point when the\nPack includes reverse area geometry. Older Packs use the result's areas."
           },
           "cuisine": {
             "description": "The kinds of food a place serves, as OpenStreetMap's `cuisine` tag\nlists them, in lower case and in order. Absent on a result that\nstates none.",
@@ -322,7 +328,7 @@
         "type": "object"
       },
       "Context": {
-        "description": "Areas containing the result, one per tier, most specific first. A tier\nthe country does not map is absent.",
+        "description": "Containing areas, one per tier, most specific first. A tier the country\ndoes not map is absent.",
         "properties": {
           "country": {
             "$ref": "#/components/schemas/ContextArea"
@@ -347,6 +353,9 @@
             "$ref": "#/components/schemas/ContextArea"
           },
           "sublocality": {
+            "$ref": "#/components/schemas/ContextArea"
+          },
+          "subneighbourhood": {
             "$ref": "#/components/schemas/ContextArea"
           },
           "subregion": {
@@ -1015,6 +1024,32 @@
         },
         "type": "object"
       },
+      "ReverseAreaEvidence": {
+        "properties": {
+          "alternatives": {
+            "items": {
+              "$ref": "#/components/schemas/ContextArea"
+            },
+            "type": "array"
+          },
+          "ambiguous": {
+            "type": "boolean"
+          },
+          "margin_m": {
+            "description": "Distance in metres to the nearest edge in the surrounding cells where this level changes.",
+            "format": "double",
+            "type": "number"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AreaEvidenceSource"
+          }
+        },
+        "required": [
+          "source",
+          "ambiguous"
+        ],
+        "type": "object"
+      },
       "ReverseBatch": {
         "description": "A reverse batch's answer: one result per item, in input order.",
         "properties": {
@@ -1104,6 +1139,14 @@
       "ReverseItem": {
         "description": "One item of a `/reverse` batch: `GET /reverse`'s parameters and an `id`.\n\n`lon` and `lat` may come from the request's query string instead, for\nevery item.",
         "properties": {
+          "accuracy_m": {
+            "description": "Point uncertainty in metres used to report ambiguous areas.",
+            "example": 20,
+            "format": "double",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "number"
+          },
           "id": {
             "description": "Echoed in this item's result, to match it up.",
             "example": "row-1",
@@ -1145,6 +1188,16 @@
           },
           {
             "properties": {
+              "area_evidence": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ReverseAreaEvidence"
+                },
+                "description": "Containment evidence keyed by area level, present on the first result.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
               "distance_m": {
                 "description": "Distance from the queried point in meters. Present only on the\naddress or street result, not on areas.",
                 "format": "double",
@@ -3561,6 +3614,19 @@
             }
           },
           {
+            "description": "Point uncertainty in metres. A circle crossing an area boundary marks that level ambiguous and includes the adjacent names.",
+            "example": 20,
+            "in": "query",
+            "name": "accuracy_m",
+            "required": false,
+            "schema": {
+              "format": "double",
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          {
             "description": "Languages to name results and their areas in, as comma-separated language codes. The first names each result and area, falling back to its local name; each other one goes into `translations` where a name in it exists. Repeats count once. A malformed code, or more than 20 distinct codes, returns `400`.",
             "example": "fr,de",
             "in": "query",
@@ -3778,6 +3844,18 @@
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/Layer"
+            }
+          },
+          {
+            "description": "Point uncertainty in metres. Applies to every item; an item's own field overrides it.",
+            "in": "query",
+            "name": "accuracy_m",
+            "required": false,
+            "schema": {
+              "format": "double",
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "number"
             }
           }
         ],

@@ -224,7 +224,8 @@ pub(crate) fn estimate(
         .iter()
         .filter(|record| record.input_bytes > 0 && input_bytes > 0)
         .filter(|record| {
-            record.pack_format == open_geocode::pack::PACK_SCHEMA_VERSION
+            (open_geocode::pack::MIN_PACK_SCHEMA_VERSION..=open_geocode::pack::PACK_SCHEMA_VERSION)
+                .contains(&record.pack_format)
                 && record.openaddresses == openaddresses
                 && !record.overture
         })

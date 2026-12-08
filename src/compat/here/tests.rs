@@ -380,35 +380,6 @@ fn bakery(distance: Option<i64>) -> Value {
     item
 }
 
-fn slot_layer(slot: &str) -> &'static str {
-    match slot {
-        "district" => "neighbourhood",
-        "city" => "locality",
-        "county" => "district",
-        "state" => "region",
-        _ => "country",
-    }
-}
-
-fn area(id: &str, title: &str, kind: (&str, &str, &str), slot: &str) -> Value {
-    let (result_type, type_key, type_value) = kind;
-    let mut item = json!({
-        "title": title,
-        "id": encode_parts(id, Layer::parse(slot_layer(slot)), title),
-        "resultType": result_type,
-        "address": {"label": title},
-        "position": {"lat": 43.0, "lng": -79.0},
-    });
-    item[type_key] = type_value.into();
-    item["address"][slot] = title.into();
-    item
-}
-
-fn coded(mut item: Value, slot: &str, code: &str) -> Value {
-    item["address"][slot] = code.into();
-    item
-}
-
 #[track_caller]
 fn assert_here_error(
     reply: &Reply,
@@ -602,31 +573,56 @@ async fn revgeocode_answers_the_nearest_first() {
         "/compat/here/v1/revgeocode?at=43.0,-79.0&types=area&limit=100",
     )
     .await;
-    let locality = |kind| ("locality", "localityType", kind);
-    let admin = |kind| ("administrativeArea", "administrativeAreaType", kind);
+    let items = reply.json()["items"].clone();
+    let labels = items
+        .as_array()
+        .expect("areas")
+        .iter()
+        .map(|item| item["title"].as_str().expect("title"))
+        .collect::<Vec<_>>();
     assert_eq!(
-        reply.json(),
-        json!({"items": [
-            area("osm:relation:6", "Entertainment District", locality("district"), "district"),
-            area("osm:relation:5", "Old Toronto", locality("city"), "city"),
-            area("osm:relation:4", "Toronto Division", admin("county"), "county"),
-            coded(area("osm:relation:2", "Ontario", admin("state"), "state"), "stateCode", "ON"),
-            coded(area("osm:relation:1", "Canada", admin("country"), "countryName"), "countryCode", "CAN"),
-        ]})
+        labels,
+        [
+            "Entertainment District",
+            "Old Toronto",
+            "Toronto",
+            "Toronto Division",
+            "Ontario",
+            "Canada"
+        ]
     );
+    assert_eq!(items[0]["address"]["city"], "Toronto");
+    assert_eq!(items[0]["address"]["district"], "Old Toronto");
+    assert_eq!(items[3]["address"]["county"], "Toronto Division");
+    assert_eq!(items[4]["address"]["stateCode"], "ON");
+    assert_eq!(items[5]["address"]["countryCode"], "CAN");
 
+    assert_eq!(items[0]["localityType"], "district");
+    assert_eq!(items[1]["localityType"], "city");
+    assert_eq!(items[3]["administrativeAreaType"], "county");
+    assert_eq!(items[4]["administrativeAreaType"], "state");
+    assert_eq!(items[5]["administrativeAreaType"], "country");
+
+    let area_jobs = TempDir::new("here-revgeocode-areas");
+    let area_state = AppState::open(
+        crate::reverse::atom_tests::border_pack(),
+        &area_jobs,
+        Limits::DEFAULT,
+    )
+    .expect("atom Pack");
+    let areas = build_router(area_state, None, None);
     let reply = get(
-        &router,
-        "/compat/here/v1/revgeocode?in=circle:43.0,-79.0001;r=5&limit=2",
+        &areas,
+        "/compat/here/v1/revgeocode?in=circle:0.001,0.0004;r=5&limit=2",
     )
     .await;
-    assert_eq!(
-        reply.json(),
-        json!({"items": [
-            area("osm:relation:6", "Entertainment District", locality("district"), "district"),
-            area("osm:relation:5", "Old Toronto", locality("city"), "city"),
-        ]})
-    );
+    let items = reply.json()["items"].clone();
+    assert_eq!(items.as_array().expect("areas").len(), 2);
+    assert_eq!(items[0]["title"], "East Town, Testland");
+    assert_eq!(items[0]["address"]["city"], "East Town");
+    assert_eq!(items[0]["resultType"], "locality");
+    assert_eq!(items[1]["title"], "Testland");
+    assert_eq!(items[1]["address"]["countryCode"], "NLD");
     let reply = get(
         &router,
         "/compat/here/v1/revgeocode?in=circle:43.0,-79.0001;r=9",
@@ -1969,8 +1965,8 @@ async fn a_revgeocode_batch_waits_for_its_start() {
             json!({"recId": "r1", "results": [king.clone()]}),
             json!({"recId": "r2", "results": [
                 king,
-                {"title": "Entertainment District", "address": {}},
-                {"title": "Old Toronto", "address": {"city": "Old Toronto"}},
+                {"title": "Entertainment District", "address": {"city": "Toronto"}},
+                {"title": "Old Toronto", "address": {"city": "Toronto"}},
             ]}),
         ]
     );
@@ -2476,7 +2472,13 @@ async fn a_job_holds_the_servers_row_limit() {
         let router = router.clone();
         async move {
             let body = Some(("text/plain", input));
-            send(&router, "POST", "/compat/here/v7/batch/jobs", body).await
+            send(
+                &router,
+                "POST",
+                "/compat/here/v7/batch/jobs?startJob=false",
+                body,
+            )
+            .await
         }
     };
 

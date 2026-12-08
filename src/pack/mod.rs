@@ -53,7 +53,8 @@ pub const PACK_FILE: &str = "pack.ogp";
 pub const AUDIT_DIR: &str = "audit";
 pub const REJECTIONS_FILE: &str = "rejections.jsonl";
 pub const BUILD_REPORT_FILE: &str = "build-report.json";
-pub const PACK_SCHEMA_VERSION: u32 = 12;
+pub const MIN_PACK_SCHEMA_VERSION: u32 = PACK_SCHEMA_VERSION;
+pub const PACK_SCHEMA_VERSION: u32 = 13;
 
 pub(crate) const OVERTURE_NOTICES_SECTION: &str = "overture/notices";
 const MANIFEST_SECTION: &str = "manifest";
@@ -623,11 +624,19 @@ impl InGeneration<Writer> {
     }
 
     pub fn seal(self) -> Result<(InGeneration<SealedPack>, BuildStats)> {
+        use crate::builder::osm::areas::runtime;
+
         let mut stats = BuildStats::default();
         let sealed = self.map(|writer, _| {
             let mut sealing = writer.into_sealing()?;
             while sealing.seal_part()?.is_some() {}
-            let (sealed, sealed_stats) = sealing.finish()?;
+            let (mut sealed, mut sealed_stats) = sealing.finish()?;
+            sealed.add_section(runtime::SECTION, runtime::VERSION, &runtime::EMPTY)?;
+            sealed_stats.sections.insert(
+                runtime::SECTION.to_string(),
+                u64::try_from(runtime::EMPTY.len())?,
+            );
+            sealed_stats.bytes = sealed.bytes();
             stats = sealed_stats;
             Ok(sealed)
         })?;
@@ -1256,7 +1265,9 @@ impl SealedPack {
         for (name, version, path) in sections {
             pack.add_file(name, *version, path)?;
         }
+        let state = pack.state()?;
         self.bytes = pack.finish()?;
+        self.sections = state;
         Ok(())
     }
 }
@@ -1301,7 +1312,7 @@ impl Reader {
         let container = Container::open(&path)?;
         let manifest: Manifest =
             serde_json::from_slice(&container.section(MANIFEST_SECTION, MANIFEST_VERSION)?)?;
-        if manifest.schema_version != PACK_SCHEMA_VERSION {
+        if !(MIN_PACK_SCHEMA_VERSION..=PACK_SCHEMA_VERSION).contains(&manifest.schema_version) {
             return Err(Error::UnsupportedFormat {
                 part: "schema".to_string(),
                 found: manifest.schema_version,

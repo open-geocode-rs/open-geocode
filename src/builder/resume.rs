@@ -20,7 +20,7 @@ use crate::{
     pack::{self, SCRATCH_POINTER_FILE},
 };
 
-pub const FORMAT_VERSION: u32 = 18;
+pub const FORMAT_VERSION: u32 = 19;
 const STAMP_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

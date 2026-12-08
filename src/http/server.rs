@@ -281,12 +281,14 @@ pub(crate) struct ReverseParams {
     #[serde(default)]
     limit: usize,
     radius: Option<f64>,
+    accuracy_m: Option<f64>,
     lang: Param,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReverseRequest {
     options: GeocodeOptions,
+    accuracy_m: Option<f64>,
     limit: usize,
 }
 
@@ -1667,6 +1669,9 @@ fn geocode_answer(state: &AppState, request: GeocodeRequest) -> Result<ForwardCo
                         metres, up to 1000. Default 30. Areas hold the point, so it \
                         does not bound them.",
          example = 150, minimum = 0.0, maximum = 1000.0),
+        ("accuracy_m" = Option<f64>, Query,
+         description = "Point uncertainty in metres. A circle crossing an area boundary marks that level ambiguous and includes the adjacent names.",
+         example = 20, minimum = 0.0, maximum = 1000.0),
         ("lang" = Option<String>, Query,
          description = "Languages to name results and their areas in, as \
                         comma-separated language codes. The first names each \
@@ -1727,6 +1732,9 @@ pub(crate) async fn reverse(
         ("layer" = Option<Layer>, Query,
          description = "Return only results of this layer. Applies to every item; an \
                         item's own field overrides it."),
+        ("accuracy_m" = Option<f64>, Query,
+         description = "Point uncertainty in metres. Applies to every item; an item's own field overrides it.",
+         minimum = 0.0, maximum = 1000.0),
     ),
     request_body(content = Vec<openapi::ReverseItem>, content_type = "application/json"),
     responses(
@@ -1774,6 +1782,7 @@ fn reverse_request(_: &AppState, params: ReverseParams) -> Result<ReverseRequest
         layer,
         limit,
         radius,
+        accuracy_m,
         lang: _,
     } = params;
     bounds::validate_coords(lon, lat)?;
@@ -1785,6 +1794,12 @@ fn reverse_request(_: &AppState, params: ReverseParams) -> Result<ReverseRequest
         );
         return Err(Problem::malformed_parameter(format!("radius {reason}"))
             .with_invalid_params(vec![InvalidParam::new("radius", &reason)]));
+    }
+    if accuracy_m.is_some_and(|accuracy| !(0.0..=crate::reverse::MAX_RADIUS_M).contains(&accuracy))
+    {
+        let reason = "must be a number of metres from 0 to 1000";
+        return Err(Problem::malformed_parameter(format!("accuracy_m {reason}"))
+            .with_invalid_params(vec![InvalidParam::new("accuracy_m", reason)]));
     }
     let layer = parse_layer(&layer)?;
     let limit = limit.max(1);
@@ -1801,6 +1816,7 @@ fn reverse_request(_: &AppState, params: ReverseParams) -> Result<ReverseRequest
             layer,
             radius_m,
         },
+        accuracy_m,
         limit,
     })
 }
@@ -1813,14 +1829,20 @@ fn reverse_place(options: &GeocodeOptions) -> u64 {
 }
 
 fn reverse_answer(state: &AppState, request: ReverseRequest) -> Result<ReverseCollection> {
-    let ReverseRequest { options, limit } = request;
+    let ReverseRequest {
+        options,
+        accuracy_m,
+        limit,
+    } = request;
     let Some(layer) = options.layer.filter(|_| limit > 1) else {
-        let response = state.reverse_geocoder.reverse(options)?;
+        let response = state
+            .reverse_geocoder
+            .reverse_with_accuracy(options, accuracy_m)?;
         return api::reverse_collection(&state.pack, &response);
     };
     let nearest = state
         .reverse_geocoder
-        .reverse_nearest(options, layer, limit)?;
+        .reverse_nearest_with_accuracy(options, layer, limit, accuracy_m)?;
     nearest_collection(state, options, &nearest)
 }
 
@@ -1835,6 +1857,7 @@ pub(crate) async fn reverse_addresses_where(
     lookup(state, move || {
         let nearest = worker.reverse_geocoder.reverse_addresses_where(
             request.options,
+            request.accuracy_m,
             request.limit,
             |id| accept(&worker, id),
         )?;
@@ -1860,6 +1883,9 @@ fn nearest_collection(
         collection
             .features
             .extend(api::reverse_collection(&state.pack, response)?.features);
+    }
+    for feature in collection.features.iter_mut().skip(1) {
+        feature.properties.area_evidence.clear();
     }
     collection.geocoding.attribution = api::attribution(
         &state.pack,
@@ -3017,7 +3043,8 @@ pub(crate) mod router_tests {
 
     #[tokio::test]
     async fn a_result_carries_its_timezone_on_every_route() {
-        let (_dir, router) = features_router("timezone");
+        let jobs = TempDir::new("timezone");
+        let router = build_router(open(&FEATURES, &jobs, Limits::DEFAULT), None, None);
         let osm = serde_json::json!({
             "text": "© OpenStreetMap contributors",
             "licence": "ODbL 1.0",
@@ -3093,6 +3120,11 @@ pub(crate) mod router_tests {
             for method in ["POST", "QUERY"] {
                 let results = batch_results(&router, method, route, body).await;
                 for (item, expected) in expected.into_iter().enumerate() {
+                    assert_eq!(
+                        results[item]["status"], 200,
+                        "{method} {route} item {item}: {}",
+                        results[item]
+                    );
                     assert_eq!(
                         &zoned(&results[item]["response"]),
                         expected,
@@ -4390,7 +4422,7 @@ pub(crate) mod router_tests {
         );
         assert_eq!(rows[1]["geocode_status"], "error");
         assert!(rows[1]["geocode_reason"].starts_with("invalid_query"));
-        assert_eq!(rows[2]["geocode_status"], "unresolved");
+        assert_eq!(rows[2]["geocode_status"], "unresolved", "{:?}", rows[2]);
         assert_eq!(rows[3]["geocode_lon"], rows[0]["geocode_lon"]);
 
         let status = send(&router, request("GET", &location)).await.json();
@@ -5734,6 +5766,7 @@ pub(crate) mod router_tests {
                     ("lat", "43"),
                     ("limit", "0"),
                     ("radius", "150"),
+                    ("accuracy_m", "20"),
                 ],
                 filled: &[("layer", "address"), ("lang", "fr,de")],
                 outcome_classes: &[&["layer"]],

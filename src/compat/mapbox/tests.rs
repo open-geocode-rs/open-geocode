@@ -1216,7 +1216,7 @@ fn write_block_address(writer: &mut PackFixture) {
 #[tokio::test]
 async fn search_box_forward_keeps_a_verified_block_address_without_country() {
     let pack = write_pack();
-    let router = router(&pack);
+    let router = router_with(&pack, Limits::DEFAULT);
     let base = "/compat/mapbox/search/searchbox/v1/forward";
     for (query, matches) in [
         ("10-1 丸の内一丁目", true),

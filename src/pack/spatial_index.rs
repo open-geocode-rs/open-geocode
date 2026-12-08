@@ -1430,14 +1430,19 @@ fn line_cache(parts: Vec<Vec<[i32; 2]>>) -> LineCache {
     LineCache { segments }
 }
 
-struct SegmentProjection {
+pub(crate) struct SegmentProjection {
     lon: f64,
     lat: f64,
     distance_m: f64,
-    t: f64,
+    pub(crate) t: f64,
 }
 
-fn project_to_segment_m(lon: f64, lat: f64, start: [f64; 2], end: [f64; 2]) -> SegmentProjection {
+pub(crate) fn project_to_segment_m(
+    lon: f64,
+    lat: f64,
+    start: [f64; 2],
+    end: [f64; 2],
+) -> SegmentProjection {
     let (sx, sy) = local_xy_m(start[0], start[1], lon, lat);
     let (ex, ey) = local_xy_m(end[0], end[1], lon, lat);
     let vx = ex - sx;

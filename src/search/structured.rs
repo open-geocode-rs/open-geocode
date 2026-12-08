@@ -67,10 +67,10 @@ pub(crate) const PLACE_CELLS: usize = 4096;
 pub(crate) const AREA_CELLS: usize = 1024;
 
 const ROW_E7: i64 = 90_000;
-const ROWS: u32 = 20_000;
+pub(crate) const ROWS: u32 = 20_000;
 const EQUATOR_COLUMNS: f64 = 40_000.0;
 
-fn columns(row: u32) -> u32 {
+pub(crate) fn columns(row: u32) -> u32 {
     static COLUMNS: OnceLock<Vec<u32>> = OnceLock::new();
     COLUMNS.get_or_init(|| {
         (0..ROWS)

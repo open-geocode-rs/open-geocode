@@ -27,7 +27,7 @@ use super::{
     reserve,
 };
 
-const CACHE_SHARDS: usize = 16;
+pub(super) const CACHE_SHARDS: usize = 16;
 const MAX_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 const CACHE_ENTRY_BYTES: usize = 3 * std::mem::size_of::<([u32; 2], CachedGeometry, usize)>();
 
@@ -40,6 +40,7 @@ pub(in super::super) struct CachedBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(in super::super) struct AtomFiles {
     pub(super) blocks: Vec<CachedBlock>,
+    pub(super) footprint_frames: BTreeSet<[u32; 2]>,
 }
 
 impl CachedBlock {
@@ -347,7 +348,7 @@ impl Decoded {
     }
 }
 
-fn shard([row, column]: [u32; 2]) -> usize {
+pub(super) fn shard([row, column]: [u32; 2]) -> usize {
     (row ^ column) as usize % CACHE_SHARDS
 }
 
@@ -527,7 +528,7 @@ pub(super) fn geometry_bytes<A>(block: &AtomBlock<A>) -> usize {
     fn cell_bytes(cell: &Cell) -> usize {
         match cell {
             Cell::Interior(_) => 0,
-            Cell::Split(children) => {
+            Cell::Split { children, .. } => {
                 std::mem::size_of_val(children.as_ref())
                     + children.iter().map(cell_bytes).sum::<usize>()
             }
@@ -548,6 +549,11 @@ pub(super) fn geometry_bytes<A>(block: &AtomBlock<A>) -> usize {
         + block.atoms.capacity() * std::mem::size_of::<super::block::Atom>()
         + block.vertices.capacity() * std::mem::size_of::<([i32; 2], u32)>()
         + block.edges.capacity() * std::mem::size_of::<super::block::Edge>()
+        + block
+            .edges
+            .iter()
+            .map(super::block::Edge::coordinate_bytes)
+            .sum::<usize>()
         + block.cells.capacity() * std::mem::size_of::<super::block::Span>()
         + block
             .cells

@@ -4,9 +4,10 @@ use crate::error::Result;
 use serde::Serialize;
 
 use crate::{
+    builder::osm::areas::runtime,
     pack::{self, ContextRecord, RowIndex},
-    record::labels,
-    record::{AddressComponents, AddressRecord, InterpolationAddressComponents, Layer, Record},
+    record::{AddressRecord, Layer, Record},
+    record::{PlaceLayer, labels},
     spatial_index,
 };
 
@@ -20,6 +21,7 @@ const POSTCODE_CANDIDATE_LIMIT: usize = 6;
 pub struct PackReverseGeocoder {
     pack: Arc<pack::Reader>,
     spatial: spatial_index::Reader,
+    atoms: runtime::Reader,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -113,9 +115,34 @@ pub struct Context {
     pub region: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub country: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subneighbourhood: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sublocality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subdistrict: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subregion: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+impl Context {
+    fn tier_mut(&mut self, tier: PlaceLayer) -> &mut Option<String> {
+        match tier {
+            PlaceLayer::Country => &mut self.country,
+            PlaceLayer::Region => &mut self.region,
+            PlaceLayer::SubRegion => &mut self.subregion,
+            PlaceLayer::District => &mut self.district,
+            PlaceLayer::SubDistrict => &mut self.subdistrict,
+            PlaceLayer::Locality => &mut self.locality,
+            PlaceLayer::SubLocality => &mut self.sublocality,
+            PlaceLayer::Neighbourhood => &mut self.neighbourhood,
+            PlaceLayer::SubNeighbourhood => &mut self.subneighbourhood,
+            PlaceLayer::Place => &mut self.place,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Evidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explicit_address_record_id: Option<RowIndex>,
@@ -125,6 +152,16 @@ pub struct Evidence {
     pub street_record_id: Option<RowIndex>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub context_record_ids: Vec<RowIndex>,
+    #[serde(skip)]
+    pub(crate) atom_areas: [runtime::Hit; PlaceLayer::ALL.len()],
+}
+
+#[derive(Clone)]
+struct AtomContext {
+    context: Context,
+    ids: Vec<RowIndex>,
+    postcode_row: Option<RowIndex>,
+    hits: [runtime::Hit; PlaceLayer::ALL.len()],
 }
 
 impl GeocodeResponse {
@@ -145,7 +182,12 @@ impl PackReverseGeocoder {
 
     pub fn from_pack(pack: Arc<pack::Reader>) -> Result<Self> {
         let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
-        Ok(Self { pack, spatial })
+        let atoms = runtime::Reader::open(pack.container(), pack.manifest().record_count)?;
+        Ok(Self {
+            pack,
+            spatial,
+            atoms,
+        })
     }
 
     pub fn nearest_pois(
@@ -171,13 +213,43 @@ impl PackReverseGeocoder {
             }))
     }
 
-    pub fn reverse(&self, options: GeocodeOptions) -> Result<GeocodeResponse> {
+    fn atom_context(
+        &self,
+        options: GeocodeOptions,
+        accuracy_m: Option<f64>,
+    ) -> Result<AtomContext> {
+        let hits = self.atoms.at(options.lon, options.lat, accuracy_m)?;
         let mut context = Context::default();
-        let mut context_record_ids = Vec::new();
+        let mut ids = Vec::new();
+        for (layer, hit) in PlaceLayer::ALL.into_iter().zip(&hits) {
+            if let Some(row) = hit.row
+                && let Some(record) = self.pack.context_record(row)?
+            {
+                *context.tier_mut(layer) = Some(record.name);
+                ids.push(row);
+            }
+        }
+        Ok(AtomContext {
+            context,
+            ids,
+            postcode_row: None,
+            hits,
+        })
+    }
+
+    pub fn reverse(&self, options: GeocodeOptions) -> Result<GeocodeResponse> {
+        self.reverse_with_accuracy(options, None)
+    }
+
+    pub(crate) fn reverse_with_accuracy(
+        &self,
+        options: GeocodeOptions,
+        accuracy_m: Option<f64>,
+    ) -> Result<GeocodeResponse> {
+        let mut located = self.atom_context(options, accuracy_m)?;
 
         if let Some(layer) = options.layer {
-            let mut result =
-                self.of_layer(layer, options, &mut context, &mut context_record_ids)?;
+            let mut result = self.of_layer(layer, options, &mut located)?;
             if let Some(result) = &mut result {
                 result.evidence.context_record_ids.clear();
             }
@@ -188,18 +260,18 @@ impl PackReverseGeocoder {
             });
         }
 
-        let mut result = self.explicit_address(options, &mut context, &mut context_record_ids)?;
+        let mut result = self.explicit_address(options, &mut located)?;
         if result.is_none() {
             crate::stop::check()?;
-            result = self.estimated_address(options, &mut context, &mut context_record_ids)?;
+            result = self.estimated_address(options, &mut located)?;
         }
         if result.is_none() {
             crate::stop::check()?;
-            result = self.nearest_street(options, &mut context, &mut context_record_ids)?;
+            result = self.nearest_street(options, &mut located)?;
         }
         if result.is_none() {
             crate::stop::check()?;
-            result = self.context_only(options, &mut context, &mut context_record_ids)?;
+            result = self.context_only(options, &mut located)?;
         }
 
         Ok(GeocodeResponse {
@@ -215,51 +287,48 @@ impl PackReverseGeocoder {
         layer: Layer,
         limit: usize,
     ) -> Result<Vec<GeocodeResponse>> {
+        self.reverse_nearest_with_accuracy(options, layer, limit, None)
+    }
+
+    pub(crate) fn reverse_nearest_with_accuracy(
+        &self,
+        options: GeocodeOptions,
+        layer: Layer,
+        limit: usize,
+        accuracy_m: Option<f64>,
+    ) -> Result<Vec<GeocodeResponse>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
         let (lon, lat) = (options.lon, options.lat);
-        let fresh = || (Context::default(), Vec::<RowIndex>::new());
+        let mut seeded = self.atom_context(options, accuracy_m)?;
         let found = match layer {
             Layer::Address => self
                 .house_candidates(lon, lat, options.radius_m, limit)?
                 .iter()
-                .map(|candidate| {
-                    let (mut context, mut ids) = fresh();
-                    self.address_at(options, candidate, &mut context, &mut ids)
-                })
+                .map(|candidate| self.address_at(options, candidate, &mut seeded.clone()))
                 .collect::<Result<Vec<_>>>()?,
             Layer::Poi => self
                 .spatial
                 .poi_candidates(lon, lat, options.radius_m, limit)?
                 .iter()
-                .map(|candidate| {
-                    let (mut context, mut ids) = fresh();
-                    self.poi_at(options, candidate, &mut context, &mut ids)
-                })
+                .map(|candidate| self.poi_at(options, candidate, &mut seeded.clone()))
                 .collect::<Result<Vec<_>>>()?,
             Layer::Street => self
                 .spatial
                 .segment_candidates(lon, lat, Layer::Street, options.radius_m, limit)?
                 .iter()
-                .map(|candidate| {
-                    let (mut context, mut ids) = fresh();
-                    self.street_at(options, candidate, &mut context, &mut ids)
-                })
+                .map(|candidate| self.street_at(options, candidate, &mut seeded.clone()))
                 .collect::<Result<Vec<_>>>()?,
             Layer::Interpolation => {
                 let mut found = self
                     .spatial
                     .segment_candidates(lon, lat, Layer::Interpolation, options.radius_m, limit)?
                     .iter()
-                    .map(|candidate| {
-                        let (mut context, mut ids) = fresh();
-                        self.estimated_at(options, candidate, &mut context, &mut ids)
-                    })
+                    .map(|candidate| self.estimated_at(options, candidate, &mut seeded.clone()))
                     .collect::<Result<Vec<_>>>()?;
                 if found.iter().all(Option::is_none) {
-                    let (mut context, mut ids) = fresh();
-                    found.push(self.tiger_estimate(options, &mut context, &mut ids)?);
+                    found.push(self.tiger_estimate(options, &mut seeded)?);
                 }
                 found
             }
@@ -275,7 +344,7 @@ impl PackReverseGeocoder {
                     ..options
                 };
                 return Ok(self
-                    .reverse(options)?
+                    .reverse_with_accuracy(options, accuracy_m)?
                     .result
                     .map(|result| GeocodeResponse::listed(lon, lat, result))
                     .into_iter()
@@ -292,15 +361,17 @@ impl PackReverseGeocoder {
     pub(crate) fn reverse_addresses_where(
         &self,
         options: GeocodeOptions,
+        accuracy_m: Option<f64>,
         limit: usize,
         accept: impl FnMut(RowIndex) -> Result<bool>,
     ) -> Result<Vec<GeocodeResponse>> {
         let (lon, lat) = (options.lon, options.lat);
+        let seeded = self.atom_context(options, accuracy_m)?;
         self.spatial
             .address_candidates_where(lon, lat, options.radius_m, limit, accept)?
             .iter()
             .filter_map(|point| {
-                self.address_at(options, point, &mut Context::default(), &mut Vec::new())
+                self.address_at(options, point, &mut seeded.clone())
                     .transpose()
             })
             .map(|found| found.map(|result| GeocodeResponse::listed(lon, lat, result)))
@@ -311,29 +382,27 @@ impl PackReverseGeocoder {
         &self,
         layer: Layer,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         match layer {
-            Layer::Address => self.explicit_address(options, context, context_record_ids),
-            Layer::Interpolation => self.estimated_address(options, context, context_record_ids),
-            Layer::Street => self.nearest_street(options, context, context_record_ids),
-            Layer::Poi => self.nearest_poi(options, context, context_record_ids),
+            Layer::Address => self.explicit_address(options, located),
+            Layer::Interpolation => self.estimated_address(options, located),
+            Layer::Street => self.nearest_street(options, located),
+            Layer::Poi => self.nearest_poi(options, located),
             Layer::Country
             | Layer::District
             | Layer::Locality
             | Layer::Neighbourhood
             | Layer::Place
             | Layer::Postcode
-            | Layer::Region => self.area(layer, options, context, context_record_ids),
+            | Layer::Region => self.area(layer, options, located),
         }
     }
 
     fn explicit_address(
         &self,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         let candidates = self.house_candidates(
             options.lon,
@@ -347,7 +416,7 @@ impl PackReverseGeocoder {
         let candidate = self
             .corroborated_zip(first, &candidates[1..])?
             .unwrap_or(first);
-        self.address_at(options, candidate, context, context_record_ids)
+        self.address_at(options, candidate, located)
     }
 
     fn house_candidates(
@@ -456,17 +525,20 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         candidate: &spatial_index::PointCandidate,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         let record = self.pack.records().record(candidate.record_id)?;
         let Record::Address(AddressRecord { address, .. }) = &record else {
             return Ok(None);
         };
 
-        self.enrich_record_context(candidate.record_id, context, context_record_ids)?;
-        apply_address_context(context, address);
-        self.enrich_context(options, context, context_record_ids)?;
+        self.enrich_record_context(candidate.record_id, located)?;
+        apply_stated_parts(
+            &mut located.context,
+            address.street.clone(),
+            address.postcode.clone(),
+        );
+        self.fill_postcode(options, located)?;
 
         Ok(Some(GeocodeResult {
             match_kind: MatchKind::ExplicitAddress,
@@ -481,10 +553,11 @@ impl PackReverseGeocoder {
                 precision: PointPrecision::Point,
             }),
             estimated_number: None,
-            context: context.clone(),
+            context: located.context.clone(),
             evidence: Evidence {
                 explicit_address_record_id: Some(candidate.record_id),
-                context_record_ids: context_record_ids.clone(),
+                context_record_ids: located.ids.clone(),
+                atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
         }))
@@ -493,8 +566,7 @@ impl PackReverseGeocoder {
     fn estimated_address(
         &self,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         for candidate in self.spatial.segment_candidates(
             options.lon,
@@ -504,20 +576,17 @@ impl PackReverseGeocoder {
             CANDIDATE_LIMIT,
         )? {
             crate::stop::check()?;
-            if let Some(result) =
-                self.estimated_at(options, &candidate, context, context_record_ids)?
-            {
+            if let Some(result) = self.estimated_at(options, &candidate, located)? {
                 return Ok(Some(result));
             }
         }
-        self.tiger_estimate(options, context, context_record_ids)
+        self.tiger_estimate(options, located)
     }
 
     fn tiger_estimate(
         &self,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         if self.pack.tiger_ranges.is_empty() {
             return Ok(None);
@@ -568,17 +637,17 @@ impl PackReverseGeocoder {
         if distance > radius {
             return Ok(None);
         }
-        self.enrich_record_context(candidate.record_id, context, context_record_ids)?;
-        context.street = Some(street.name.clone());
-        context.postcode = range.postcode().or_else(|| {
+        self.enrich_record_context(candidate.record_id, located)?;
+        located.context.street = Some(street.name.clone());
+        located.context.postcode = range.postcode().or_else(|| {
             self.pack
                 .tiger_side_zips
                 .postcode(range.side_key(range.side))
         });
-        self.enrich_context(options, context, context_record_ids)?;
+        self.fill_postcode(options, located)?;
         Ok(Some(GeocodeResult {
             match_kind: MatchKind::EstimatedAddress,
-            label: compose_label(&format!("{number} {}", street.name), context),
+            label: compose_label(&format!("{number} {}", street.name), &located.context),
             primary_record_id: Some(candidate.record_id),
             id: Some(range.id(number)),
             layer: Some(Layer::Interpolation.as_str().into()),
@@ -589,10 +658,11 @@ impl PackReverseGeocoder {
                 precision: PointPrecision::Estimated,
             }),
             estimated_number: Some(number),
-            context: context.clone(),
+            context: located.context.clone(),
             evidence: Evidence {
                 street_record_id: Some(candidate.record_id),
-                context_record_ids: context_record_ids.clone(),
+                context_record_ids: located.ids.clone(),
+                atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
         }))
@@ -602,22 +672,26 @@ impl PackReverseGeocoder {
         &self,
         options: GeocodeOptions,
         candidate: &spatial_index::SegmentCandidate,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         let Some(interpolation) = self.pack.interpolation(candidate.record_id)? else {
             return Ok(None);
         };
         let number = interpolation.interpolation.number_at(candidate.fraction);
-        self.enrich_record_context(candidate.record_id, context, context_record_ids)?;
-        apply_interpolation_context(context, &interpolation.address);
-        self.enrich_context(options, context, context_record_ids)?;
+        self.enrich_record_context(candidate.record_id, located)?;
+        let address = &interpolation.address;
+        apply_stated_parts(
+            &mut located.context,
+            address.street.clone(),
+            address.postcode.clone(),
+        );
+        self.fill_postcode(options, located)?;
         let primary = labels::estimated_address_name(number, &interpolation.address)
             .unwrap_or_else(|| format!("{} {}", number, interpolation.name()));
 
         Ok(Some(GeocodeResult {
             match_kind: MatchKind::EstimatedAddress,
-            label: compose_label(&primary, context),
+            label: compose_label(&primary, &located.context),
             primary_record_id: Some(candidate.record_id),
             id: Some(interpolation.id()),
             layer: Some("interpolation".to_string()),
@@ -628,10 +702,11 @@ impl PackReverseGeocoder {
                 precision: PointPrecision::Estimated,
             }),
             estimated_number: Some(number),
-            context: context.clone(),
+            context: located.context.clone(),
             evidence: Evidence {
                 interpolation_record_id: Some(candidate.record_id),
-                context_record_ids: context_record_ids.clone(),
+                context_record_ids: located.ids.clone(),
+                atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
         }))
@@ -640,8 +715,7 @@ impl PackReverseGeocoder {
     fn nearest_street(
         &self,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         let Some(candidate) = self
             .spatial
@@ -651,27 +725,26 @@ impl PackReverseGeocoder {
         else {
             return Ok(None);
         };
-        self.street_at(options, &candidate, context, context_record_ids)
+        self.street_at(options, &candidate, located)
     }
 
     fn street_at(
         &self,
         options: GeocodeOptions,
         candidate: &spatial_index::SegmentCandidate,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         let Some(street) = self.pack.street(candidate.record_id)? else {
             return Ok(None);
         };
 
-        set_if_missing(&mut context.street, street.name.clone());
-        self.enrich_record_context(candidate.record_id, context, context_record_ids)?;
-        self.enrich_context(options, context, context_record_ids)?;
+        set_if_missing(&mut located.context.street, street.name.clone());
+        self.enrich_record_context(candidate.record_id, located)?;
+        self.fill_postcode(options, located)?;
 
         Ok(Some(GeocodeResult {
             match_kind: MatchKind::NearestStreet,
-            label: compose_label(&street.name, context),
+            label: compose_label(&street.name, &located.context),
             primary_record_id: Some(candidate.record_id),
             id: Some(street.id()),
             layer: Some("street".to_string()),
@@ -682,10 +755,11 @@ impl PackReverseGeocoder {
                 precision: PointPrecision::Street,
             }),
             estimated_number: None,
-            context: context.clone(),
+            context: located.context.clone(),
             evidence: Evidence {
                 street_record_id: Some(candidate.record_id),
-                context_record_ids: context_record_ids.clone(),
+                context_record_ids: located.ids.clone(),
+                atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
         }))
@@ -694,8 +768,7 @@ impl PackReverseGeocoder {
     fn nearest_poi(
         &self,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         let Some(candidate) = self
             .spatial
@@ -705,30 +778,33 @@ impl PackReverseGeocoder {
         else {
             return Ok(None);
         };
-        self.poi_at(options, &candidate, context, context_record_ids)
+        self.poi_at(options, &candidate, located)
     }
 
     fn poi_at(
         &self,
         options: GeocodeOptions,
         candidate: &spatial_index::PointCandidate,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
         let record = self.pack.records().record(candidate.record_id)?;
         let Record::Poi(poi) = &record else {
             return Ok(None);
         };
 
-        self.enrich_record_context(candidate.record_id, context, context_record_ids)?;
+        self.enrich_record_context(candidate.record_id, located)?;
         if let Some(address) = &poi.address {
-            apply_address_context(context, address);
+            apply_stated_parts(
+                &mut located.context,
+                address.street.clone(),
+                address.postcode.clone(),
+            );
         }
-        self.enrich_context(options, context, context_record_ids)?;
+        self.fill_postcode(options, located)?;
 
         Ok(Some(GeocodeResult {
             match_kind: MatchKind::Poi,
-            label: compose_label(&poi.name, context),
+            label: compose_label(&poi.name, &located.context),
             primary_record_id: Some(candidate.record_id),
             id: Some(record.id()),
             layer: Some(Layer::Poi.as_str().to_string()),
@@ -739,9 +815,10 @@ impl PackReverseGeocoder {
                 precision: PointPrecision::Point,
             }),
             estimated_number: None,
-            context: context.clone(),
+            context: located.context.clone(),
             evidence: Evidence {
-                context_record_ids: context_record_ids.clone(),
+                context_record_ids: located.ids.clone(),
+                atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
         }))
@@ -751,29 +828,33 @@ impl PackReverseGeocoder {
         &self,
         layer: Layer,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
-        self.enrich_context(options, context, context_record_ids)?;
-        for &record_id in context_record_ids.iter() {
-            let Some(record) = self.pack.context_record(record_id)? else {
-                continue;
-            };
-            if record.layer != layer.as_str() {
-                continue;
-            }
+        self.fill_postcode(options, located)?;
+        let row = if layer == Layer::Postcode {
+            located.postcode_row
+        } else {
+            PlaceLayer::ALL
+                .into_iter()
+                .zip(&located.hits)
+                .find_map(|(tier, hit)| (tier.record_layer() == layer).then_some(hit.row).flatten())
+        };
+        if let Some(record_id) = row
+            && let Some(record) = self.pack.context_record(record_id)?
+        {
             return Ok(Some(GeocodeResult {
                 match_kind: MatchKind::ContextOnly,
-                label: compose_label(&record.name, context),
+                label: compose_label(&record.name, &located.context),
                 primary_record_id: Some(record_id),
                 id: Some(record.id),
-                layer: Some(record.layer),
+                layer: Some(layer.as_str().to_owned()),
                 distance_m: None,
                 point: record.point.map(context_point),
                 estimated_number: None,
-                context: context.clone(),
+                context: located.context.clone(),
                 evidence: Evidence {
-                    context_record_ids: context_record_ids.clone(),
+                    context_record_ids: located.ids.clone(),
+                    atom_areas: located.hits.clone(),
                     ..Evidence::default()
                 },
             }));
@@ -784,16 +865,24 @@ impl PackReverseGeocoder {
     fn context_only(
         &self,
         options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
+        located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
-        self.enrich_context(options, context, context_record_ids)?;
+        self.fill_postcode(options, located)?;
         let mut primary: Option<(usize, RowIndex, ContextRecord)> = None;
-        for &record_id in context_record_ids.iter() {
+        for &record_id in &located.ids {
             let Some(record) = self.pack.context_record(record_id)? else {
                 continue;
             };
-            let Some(rank) = LABEL_TIERS.iter().position(|tier| *tier == record.layer) else {
+            let atom_layer = PlaceLayer::ALL
+                .into_iter()
+                .zip(&located.hits)
+                .rev()
+                .find_map(|(layer, hit)| (hit.row == Some(record_id)).then_some(layer));
+            let layer = match atom_layer {
+                Some(layer) => layer.as_str(),
+                None => record.layer.as_str(),
+            };
+            let Some(rank) = LABEL_TIERS.iter().position(|tier| *tier == layer) else {
                 continue;
             };
             if primary.as_ref().is_none_or(|(best, ..)| rank < *best) {
@@ -803,7 +892,7 @@ impl PackReverseGeocoder {
         let Some((_, primary_record_id, record)) = primary else {
             return Ok(None);
         };
-        let label = context_only_label(context).unwrap_or_else(|| record.label.clone());
+        let label = context_only_label(&located.context).unwrap_or_else(|| record.label.clone());
 
         Ok(Some(GeocodeResult {
             match_kind: MatchKind::ContextOnly,
@@ -814,101 +903,74 @@ impl PackReverseGeocoder {
             distance_m: None,
             point: record.point.map(context_point),
             estimated_number: None,
-            context: context.clone(),
+            context: located.context.clone(),
             evidence: Evidence {
-                context_record_ids: context_record_ids.clone(),
+                context_record_ids: located.ids.clone(),
+                atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
         }))
     }
 
-    fn enrich_context(
-        &self,
-        options: GeocodeOptions,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
-    ) -> Result<()> {
-        let mut seen = context_record_ids.iter().copied().collect::<BTreeSet<_>>();
-        for candidate in self.spatial.context_candidates(
+    fn fill_postcode(&self, options: GeocodeOptions, located: &mut AtomContext) -> Result<()> {
+        if located.context.postcode.is_some() {
+            return Ok(());
+        }
+        for candidate in self.spatial.nearest_context_points(
             options.lon,
             options.lat,
             CONTEXT_RADIUS_M,
-            CANDIDATE_LIMIT,
+            POSTCODE_CANDIDATE_LIMIT,
+            |layer, _| Ok(layer == Layer::Postcode),
         )? {
-            crate::stop::check()?;
-            if !seen.insert(candidate.record_id) {
-                continue;
-            }
             if let Some(record) = self.pack.context_record(candidate.record_id)?
-                && apply_context_record(context, &record)
+                && set_option_if_missing(&mut located.context.postcode, record.postcode)
             {
-                context_record_ids.push(candidate.record_id);
+                located.postcode_row = Some(candidate.record_id);
+                located.ids.push(candidate.record_id);
+                break;
             }
         }
         Ok(())
     }
 
-    fn enrich_record_context(
-        &self,
-        record_id: RowIndex,
-        context: &mut Context,
-        context_record_ids: &mut Vec<RowIndex>,
-    ) -> Result<()> {
-        let Some(boundary_context) = self.pack.boundary_context(record_id)? else {
+    fn enrich_record_context(&self, record_id: RowIndex, located: &mut AtomContext) -> Result<()> {
+        let tiers = PlaceLayer::ALL.into_iter().zip(&mut located.hits);
+        let mut missing = tiers.filter(|(_, hit)| hit.row.is_none()).peekable();
+        if missing.peek().is_none() {
+            return Ok(());
+        }
+        let Some(own) = self.pack.boundary_context(record_id)? else {
             return Ok(());
         };
-        let mut seen = context_record_ids.iter().copied().collect::<BTreeSet<_>>();
-        for context_record_id in boundary_context.admin_context.parent_record_ids() {
-            if !seen.insert(context_record_id) {
-                continue;
-            }
-            if let Some(record) = self.pack.context_record(context_record_id)?
-                && apply_context_record(context, &record)
+        for (tier, hit) in missing {
+            if let Some(row) = own.admin_context.get(tier)
+                && let Some(record) = self.pack.context_record(row)?
             {
-                context_record_ids.push(context_record_id);
+                hit.settlement = Some(row);
+                *located.context.tier_mut(tier) = Some(record.name);
+                located.ids.push(row);
             }
         }
         Ok(())
     }
 }
 
-fn apply_address_context(context: &mut Context, address: &AddressComponents) {
-    set_option_if_missing(&mut context.street, address.street.clone());
-    set_option_if_missing(&mut context.place, address.place.clone());
-    set_option_if_missing(&mut context.postcode, address.postcode.clone());
-    set_option_if_missing(&mut context.locality, address.locality.clone());
-    set_option_if_missing(&mut context.region, address.region.clone());
-    set_option_if_missing(&mut context.country, address.country.clone());
-}
-
-fn apply_interpolation_context(context: &mut Context, address: &InterpolationAddressComponents) {
-    set_option_if_missing(&mut context.street, address.street.clone());
-    set_option_if_missing(&mut context.place, address.place.clone());
-    set_option_if_missing(&mut context.postcode, address.postcode.clone());
-    set_option_if_missing(&mut context.locality, address.locality.clone());
-    set_option_if_missing(&mut context.region, address.region.clone());
-    set_option_if_missing(&mut context.country, address.country.clone());
-}
-
-fn apply_context_record(context: &mut Context, record: &ContextRecord) -> bool {
-    match record.layer.as_str() {
-        "postcode" => set_option_if_missing(&mut context.postcode, record.postcode.clone()),
-        "neighbourhood" => set_if_missing(&mut context.neighbourhood, record.name.clone()),
-        "locality" => set_if_missing(&mut context.locality, record.name.clone()),
-        "district" => set_if_missing(&mut context.district, record.name.clone()),
-        "region" => set_if_missing(&mut context.region, record.name.clone()),
-        "country" => set_if_missing(&mut context.country, record.name.clone()),
-        "place" => set_if_missing(&mut context.place, record.name.clone()),
-        _ => false,
-    }
+fn apply_stated_parts(context: &mut Context, street: Option<String>, postcode: Option<String>) {
+    set_option_if_missing(&mut context.street, street);
+    set_option_if_missing(&mut context.postcode, postcode);
 }
 
 fn label_parts(context: &Context) -> impl Iterator<Item = &str> {
     [
         context.place.as_deref(),
+        context.subneighbourhood.as_deref(),
         context.neighbourhood.as_deref(),
+        context.sublocality.as_deref(),
         context.locality.as_deref(),
+        context.subdistrict.as_deref(),
         context.district.as_deref(),
+        context.subregion.as_deref(),
         context.region.as_deref(),
         context.postcode.as_deref(),
         context.country.as_deref(),
@@ -927,11 +989,15 @@ fn compose_label(primary: &str, context: &Context) -> String {
     parts.join(", ")
 }
 
-const LABEL_TIERS: [&str; 7] = [
+const LABEL_TIERS: [&str; 11] = [
     "place",
+    "subneighbourhood",
     "neighbourhood",
+    "sublocality",
     "locality",
+    "subdistrict",
     "district",
+    "subregion",
     "region",
     "postcode",
     "country",
@@ -980,8 +1046,9 @@ pub(crate) mod tests {
         pack::RecordContext,
         record::context::AdminContextTuple,
         record::{
-            InterpolationRange, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, PoiRecord,
-            SourceProvenance, StreetRecord,
+            AddressComponents, InterpolationAddressComponents, InterpolationRange,
+            LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, PoiRecord, SourceProvenance,
+            StreetRecord,
         },
         test_support::TempDir,
     };
@@ -993,7 +1060,6 @@ pub(crate) mod tests {
         interpolation: RowIndex,
         street: RowIndex,
         boundary_locality: RowIndex,
-        layer_locality: RowIndex,
     }
 
     const EXPLICIT: f64 = -79.0;
@@ -1112,7 +1178,7 @@ pub(crate) mod tests {
         address.source = SourceProvenance::osm(ObjectType::Way, 5041);
         writer.add(&address.into(), None).expect("address");
 
-        let layer_locality = writer
+        writer
             .add(
                 &Record::Place(PlaceLayer::Locality, place_record(LAYER, 6099)),
                 None,
@@ -1170,7 +1236,6 @@ pub(crate) mod tests {
             interpolation,
             street,
             boundary_locality,
-            layer_locality,
         }
     });
 
@@ -1256,7 +1321,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_layer_answers_with_its_nearest_record_and_lists_no_other_area() {
+    fn a_layer_answers_with_its_matching_record_and_lists_no_other_area() {
         let geocoder = geocoder();
         let at = |layer| {
             geocoder
@@ -1280,15 +1345,9 @@ pub(crate) mod tests {
         let poi = at(Layer::Poi).expect("poi");
         assert_eq!(poi.match_kind, MatchKind::Poi);
         assert_eq!(poi.id.as_deref(), Some("osm:node:6041"));
-        assert!(poi.label.starts_with("Queen Bakery, "), "{}", poi.label);
+        assert_eq!(poi.label, "Queen Bakery");
 
-        let locality = at(Layer::Locality).expect("locality");
-        assert_eq!(
-            locality.primary_record_id,
-            Some(REVERSE_SPOTS.layer_locality)
-        );
-        assert_eq!(locality.layer.as_deref(), Some("locality"));
-
+        assert!(at(Layer::Locality).is_none());
         assert!(at(Layer::Interpolation).is_none());
         assert!(at(Layer::Country).is_none());
     }
@@ -1369,5 +1428,308 @@ pub(crate) mod tests {
         Geometry::new(GeometryValue::LineString {
             coordinates: vec![vec![lon, 43.0].into(), vec![lon, 43.001].into()],
         })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod atom_tests {
+    use std::sync::LazyLock;
+
+    use crate::{
+        builder::{
+            BuildOsmOptions,
+            osm::{
+                areas::pack_tests::build_with_test_areas,
+                test_pbf::{node, way, write_pbf},
+            },
+        },
+        test_support::TempDir,
+    };
+
+    use super::*;
+
+    static BORDER: LazyLock<(TempDir, PackReverseGeocoder)> = LazyLock::new(|| {
+        let temp = TempDir::new("reverse-atoms-border");
+        let input = temp.join("border.osm.pbf");
+        let pack = temp.join("pack");
+        let rows = [
+            (10, -0.03, 0.03, -0.03, 0.03, "Testland", "2"),
+            (20, -0.02, 0.0, -0.02, 0.02, "West Town", "8"),
+            (30, 0.0, 0.02, -0.02, 0.02, "East Town", "8"),
+            (40, 0.001, 0.003, 0.002, 0.004, "Garden Quarter", "10"),
+        ];
+        let mut nodes = vec![
+            node(
+                1,
+                0.001,
+                -0.00005,
+                &[("addr:housenumber", "8"), ("addr:street", "Border Road")],
+            ),
+            node(
+                2,
+                0.001,
+                -0.0005,
+                &[("addr:housenumber", "10"), ("addr:street", "Border Road")],
+            ),
+        ];
+        let mut ways = Vec::new();
+        for (id, west, east, south, north, name, level) in rows {
+            nodes.extend([
+                node(id, south, west, &[]),
+                node(id + 1, south, east, &[]),
+                node(id + 2, north, east, &[]),
+                node(id + 3, north, west, &[]),
+            ]);
+            let mut tags = vec![
+                ("name", name),
+                ("boundary", "administrative"),
+                ("admin_level", level),
+            ];
+            if level == "2" {
+                tags.push(("ISO3166-1:alpha2", "NL"));
+            }
+            ways.push(way(id, &[id, id + 1, id + 2, id + 3, id], &tags));
+        }
+        nodes.extend([
+            node(50, 0.0, 0.00001, &[]),
+            node(51, 0.0, 0.00018, &[]),
+            node(52, 0.002, 0.00018, &[]),
+            node(53, 0.002, 0.00001, &[]),
+        ]);
+        ways.push(way(
+            50,
+            &[50, 51, 52, 53, 50],
+            &[("name", "Garden Estate"), ("place", "locality")],
+        ));
+        nodes.extend([
+            node(
+                60,
+                0.07193,
+                0.01,
+                &[("addr:housenumber", "50"), ("addr:street", "Seam Road")],
+            ),
+            node(61, 0.069, 0.009, &[]),
+            node(62, 0.069, 0.011, &[]),
+            node(63, 0.07199, 0.011, &[]),
+            node(64, 0.07199, 0.009, &[]),
+        ]);
+        ways.push(way(
+            60,
+            &[61, 62, 63, 64, 61],
+            &[("name", "Seam Village"), ("place", "village")],
+        ));
+        nodes.extend([
+            node(70, 0.010, 0.010, &[]),
+            node(71, 0.010, 0.012, &[]),
+            node(72, 0.012, 0.012, &[]),
+            node(73, 0.012, 0.010, &[]),
+        ]);
+        ways.push(way(
+            70,
+            &[70, 71, 72, 73, 70],
+            &[("name", "Garden Village"), ("place", "village")],
+        ));
+        for (id, low, high, name, level, extra) in [
+            (
+                100,
+                1.001,
+                1.040,
+                "Testland",
+                "2",
+                Some(("ISO3166-1:alpha2", "ZZ")),
+            ),
+            (110, 1.003, 1.036, "Outer Town", "8", None),
+            (120, 1.012, 1.024, "Inner Ward", "9", None),
+            (
+                200,
+                2.001,
+                2.040,
+                "Testland",
+                "2",
+                Some(("ISO3166-1:alpha2", "ZZ")),
+            ),
+            (
+                210,
+                2.012,
+                2.024,
+                "City State",
+                "4",
+                Some(("place", "city")),
+            ),
+        ] {
+            nodes.extend([
+                node(id, low, low, &[]),
+                node(id + 1, low, high, &[]),
+                node(id + 2, high, high, &[]),
+                node(id + 3, high, low, &[]),
+            ]);
+            let mut tags = vec![
+                ("name", name),
+                ("boundary", "administrative"),
+                ("admin_level", level),
+            ];
+            tags.extend(extra);
+            ways.push(way(id, &[id, id + 1, id + 2, id + 3, id], &tags));
+        }
+        nodes.extend([
+            node(
+                300,
+                89.99995,
+                -20.0,
+                &[("addr:housenumber", "1"), ("addr:street", "Polar Road")],
+            ),
+            node(301, 89.9988, 140.0, &[]),
+            node(302, 89.9988, 178.0, &[]),
+            node(303, 89.999, 178.0, &[]),
+            node(304, 89.999, 140.0, &[]),
+        ]);
+        ways.push(way(
+            300,
+            &[301, 302, 303, 304, 301],
+            &[("name", "Polar Village"), ("place", "village")],
+        ));
+        write_pbf(&input, &[nodes, ways]);
+        build_with_test_areas(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: pack.clone(),
+            ..BuildOsmOptions::default()
+        })
+        .expect("build with offline producer asset");
+        let reader = PackReverseGeocoder::open(pack).expect("open atom Pack");
+        (temp, reader)
+    });
+
+    pub(crate) fn border_pack() -> &'static std::path::Path {
+        BORDER.1.pack.path()
+    }
+
+    fn point_response(lon: f64, lat: f64, accuracy: Option<f64>) -> serde_json::Value {
+        let reader = &BORDER.1;
+        let response = reader
+            .reverse_with_accuracy(GeocodeOptions::at(lon, lat), accuracy)
+            .expect("reverse with areas from the query point");
+        serde_json::to_value(
+            crate::response::reverse_collection(&reader.pack, &response).expect("render answer"),
+        )
+        .expect("serialize answer")
+    }
+
+    #[test]
+    fn an_address_across_the_border_does_not_supply_the_town() {
+        let response = point_response(0.0002, 0.001, None);
+        let first = &response["features"][0]["properties"];
+        assert_eq!(first["layer"], "address");
+        assert_eq!(first["address"]["housenumber"], "8");
+        assert_eq!(first["context"]["locality"]["name"], "East Town");
+    }
+
+    #[test]
+    fn a_named_unpopulated_outline_keeps_the_municipality() {
+        let response = point_response(0.000045, 0.001, None);
+        let first = &response["features"][0]["properties"];
+        assert_eq!(first["context"]["locality"]["name"], "East Town");
+        assert_eq!(first["context"]["place"]["name"], "Garden Estate");
+    }
+
+    #[test]
+    fn the_smaller_settlement_outline_wins_a_mixed_tier() {
+        let response = point_response(0.011, 0.011, None);
+        let first = &response["features"][0]["properties"];
+        assert_eq!(first["context"]["locality"]["name"], "Garden Village");
+    }
+
+    #[test]
+    fn open_land_without_records_has_the_atom_chain() {
+        let response = point_response(0.002, 0.003, None);
+        let first = &response["features"][0]["properties"];
+        assert_eq!(first["context"]["country"]["name"], "Testland");
+        assert_eq!(first["context"]["locality"]["name"], "East Town");
+        assert_eq!(first["area_evidence"]["locality"]["source"], "atom");
+        assert!(first["distance_m"].is_null());
+    }
+
+    #[test]
+    fn a_context_only_result_uses_the_more_specific_atom_tier_as_its_primary() {
+        let reader = &BORDER.1;
+        let options = GeocodeOptions::at(1.016, 1.016);
+        let response = reader.reverse(options).expect("reverse the nested areas");
+        let collection = crate::response::reverse_collection(&reader.pack, &response)
+            .expect("render the nested areas");
+        let feature = &collection.features[0];
+        assert_eq!(feature.properties.common.id, "osm:way:120");
+        assert_eq!(feature.properties.common.name, "Inner Ward");
+        assert_eq!(
+            feature.properties.common.label,
+            "Inner Ward, Outer Town, Testland"
+        );
+        assert_eq!(feature.geometry.coordinates, [1.018, 1.018]);
+
+        let explicit = reader
+            .reverse(GeocodeOptions {
+                layer: Some(Layer::Locality),
+                ..options
+            })
+            .expect("reverse with an explicit locality layer");
+        assert_eq!(
+            explicit.result.expect("locality").id.as_deref(),
+            Some("osm:way:110")
+        );
+    }
+
+    #[test]
+    fn a_dual_role_boundary_supplies_both_reverse_tiers() {
+        let reader = &BORDER.1;
+        let response = reader
+            .reverse(GeocodeOptions::at(2.016, 2.016))
+            .expect("reverse the dual-role area");
+        let collection =
+            crate::response::reverse_collection(&reader.pack, &response).expect("render reverse");
+        let context = &collection.features[0].properties.common.context;
+        assert_eq!(context.region.as_ref().expect("region").id, "osm:way:210");
+        assert_eq!(
+            context.locality.as_ref().expect("locality").id,
+            "osm:way:210"
+        );
+    }
+
+    #[test]
+    fn a_margin_uses_the_edge_that_changes_the_level() {
+        let response = point_response(0.0001, -0.001, None);
+        let evidence = &response["features"][0]["properties"]["area_evidence"];
+        let margin = evidence["locality"]["margin_m"]
+            .as_f64()
+            .expect("town margin");
+        let expected = crate::util::geo::haversine_m(0.0001, -0.001, 0.0, -0.001);
+        assert!(
+            (margin - expected).abs() < 0.01,
+            "{margin}m versus {expected}m"
+        );
+        assert!(evidence["country"]["margin_m"].is_null());
+    }
+
+    #[test]
+    fn only_a_circle_that_reaches_the_border_offers_the_other_town() {
+        let answer = |accuracy| point_response(0.0001, -0.001, Some(accuracy));
+        let wide = answer(20.0);
+        let evidence = &wide["features"][0]["properties"]["area_evidence"];
+        assert_eq!(evidence["locality"]["ambiguous"], true);
+        assert_eq!(evidence["locality"]["alternatives"][0]["name"], "West Town");
+        assert_eq!(evidence["country"]["ambiguous"], false);
+        let narrow = answer(5.0);
+        assert_eq!(
+            narrow["features"][0]["properties"]["area_evidence"]["locality"]["ambiguous"],
+            false
+        );
+    }
+
+    #[test]
+    fn a_polar_circle_keeps_the_far_edge_on_its_longitude_segment() {
+        let evidence = |radius| {
+            point_response(-20.0, 89.99995, Some(radius))["features"][0]["properties"]
+                ["area_evidence"]["locality"]
+                .clone()
+        };
+        assert!(evidence(110.0).is_null());
+        assert_eq!(evidence(120.0)["alternatives"][0]["name"], "Polar Village");
     }
 }

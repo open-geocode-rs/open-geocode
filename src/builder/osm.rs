@@ -481,6 +481,7 @@ struct Sample {
 struct Indexing {
     sealing: Sealing,
     sample: Sample,
+    atoms: ScratchFile,
     started: Option<Instant>,
     parts: u8,
 }
@@ -513,6 +514,7 @@ struct Saved<'s> {
     books: Option<&'s mut AddressBook>,
     postcodes: Option<&'s SpoolFile<NamedPoint>>,
     sample: Option<&'s mut Sample>,
+    atoms: Option<&'s ScratchFile>,
     sealing: Option<&'s mut Sealing>,
     sealed: Option<(&'s SealedPack, &'s BuildStats)>,
 }
@@ -580,6 +582,7 @@ impl<'s> Saved<'s> {
             },
             Stage::Sealing(indexing) => Self {
                 sample: Some(&mut indexing.sample),
+                atoms: Some(&indexing.atoms),
                 sealing: Some(&mut indexing.sealing),
                 ..Self::default()
             },
@@ -2245,6 +2248,14 @@ impl<'a> Run<'a> {
             });
         }
         drop(qrank);
+        let atoms = index.write_reverse_atoms(
+            &self.scratch,
+            &self.memory,
+            self.options.force,
+            &files.atoms,
+            &self.options.pack.join(areas::CACHE),
+            || self.progress.check(),
+        )?;
         drop((index, books, files));
         self.build.report.phases.record_write_ms = phase.elapsed().as_millis();
         self.build.report.scratch.peak_tracked_bytes = self.memory.peak() as u64;
@@ -2252,6 +2263,7 @@ impl<'a> Run<'a> {
         let started = Instant::now();
         Ok(Indexing {
             sealing: writer.into_sealing()?,
+            atoms,
             sample: Sample {
                 sampler: sample,
                 saved: None,
@@ -2279,9 +2291,21 @@ impl<'a> Run<'a> {
     fn seal(&mut self, mut indexing: Indexing) -> Result<Finished> {
         let started = self.indexing_started(&mut indexing)?;
         let Indexing {
-            sealing, sample, ..
+            sealing,
+            sample,
+            atoms,
+            ..
         } = indexing;
-        let (sealed, stats) = sealing.finish()?;
+        let (mut sealed, mut stats) = sealing.finish()?;
+        sealed.add_section_files(&[(
+            areas::runtime::SECTION,
+            areas::runtime::VERSION,
+            atoms.path().to_path_buf(),
+        )])?;
+        stats
+            .sections
+            .insert(areas::runtime::SECTION.to_string(), atoms.bytes());
+        stats.bytes = sealed.bytes();
         self.progress.finish(BuildStage::Indexes);
         self.build.report.phases.pack_seal_ms += started.elapsed().as_millis();
         Ok(Finished {
@@ -2389,6 +2413,9 @@ impl<'a> Run<'a> {
         if let Some(file) = sample {
             files.push(file.path().to_path_buf());
         }
+        if let Some(file) = saved.atoms {
+            files.push(file.path().to_path_buf());
+        }
         let stage = step.describe(self.options.inputs.len());
         self.checkpoints.count += 1;
         self.checkpoints.last = Some(stage.clone());
@@ -2427,6 +2454,7 @@ impl<'a> Run<'a> {
             postcodes,
             town_votes,
             sample: sample.map(|file| (file.name(), file.bytes())),
+            atom_section: saved.atoms.map(ScratchFile::bytes),
             sealing,
             sealed: saved.sealed.map(|(sealed, stats)| sealed.state(stats)),
             report,
@@ -2910,6 +2938,9 @@ impl Restore<'_> {
                     .sealing
                     .as_ref()
                     .ok_or_else(|| self.lacks("its sealing"))?;
+                let atom_bytes = state
+                    .atom_section
+                    .ok_or_else(|| self.lacks("its staged reverse atoms"))?;
                 Stage::Sealing(Box::new(Indexing {
                     sealing: Sealing::restore(
                         generation,
@@ -2918,6 +2949,12 @@ impl Restore<'_> {
                         sealing,
                     )?,
                     sample: self.sample()?,
+                    atoms: ScratchFile::reopen(
+                        self.scratch,
+                        areas::runtime::STAGED_LABEL,
+                        areas::runtime::STAGED,
+                        atom_bytes,
+                    )?,
                     started: None,
                     parts: match state.step {
                         Step::Seal(parts) => parts,
@@ -6389,6 +6426,7 @@ mod tests {
     fn the_schema_moves_with_every_section() {
         let formats = section_formats(&TOWN.pack());
         let expected = [
+            ("areas/*", 3),
             ("context/*", 1),
             ("context/*", 4),
             ("country_codes", 1),
@@ -6417,7 +6455,7 @@ mod tests {
         .map(|(name, version)| (name.to_string(), version));
         assert_eq!(
             (crate::pack::PACK_SCHEMA_VERSION, formats),
-            (12, expected.to_vec())
+            (13, expected.to_vec())
         );
     }
 
@@ -7738,6 +7776,16 @@ mod tests {
             .collect()
     }
 
+    fn reverse_at(lon: f64, lat: f64) -> crate::response::ReverseCollection {
+        let pack = std::sync::Arc::new(ADMIN.pack());
+        let geocoder = crate::reverse::PackReverseGeocoder::from_pack(std::sync::Arc::clone(&pack))
+            .expect("reverse reader");
+        let response = geocoder
+            .reverse(crate::reverse::GeocodeOptions::at(lon, lat))
+            .expect("reverse lookup");
+        crate::response::reverse_collection(&pack, &response).expect("render reverse")
+    }
+
     fn named(tiers: &[(PlaceLayer, &str)]) -> Vec<(PlaceLayer, String)> {
         tiers
             .iter()
@@ -7790,7 +7838,14 @@ mod tests {
                 ("addr:city", "London"),
             ],
         );
-        let downing = house(map, 51.5034, -0.1276);
+        let downing = map.point(
+            51.5034,
+            -0.1276,
+            &[
+                ("addr:housenumber", "10"),
+                ("addr:street", "Downing Street"),
+            ],
+        );
         map.keep("downing", downing);
     }
 
@@ -7806,6 +7861,24 @@ mod tests {
                 (PlaceLayer::SubLocality, "City of Westminster"),
             ])
         );
+        let answer = reverse_at(-0.1276, 51.5034);
+        let properties = &answer.features[0].properties;
+        assert_eq!(properties.common.address.housenumber.as_deref(), Some("10"));
+        assert_eq!(
+            properties.common.address.street.as_deref(),
+            Some("Downing Street")
+        );
+        assert_eq!(
+            properties
+                .common
+                .context
+                .locality
+                .as_ref()
+                .expect("locality")
+                .name,
+            "London"
+        );
+        assert!(!properties.area_evidence.contains_key("locality"));
     }
 
     fn villages(map: &mut Map) {
@@ -7917,6 +7990,13 @@ mod tests {
                 (PlaceLayer::Locality, "München"),
                 (PlaceLayer::SubLocality, "Altstadt-Lehel"),
             ])
+        );
+        let answer = reverse_at(11.5755, 48.1374);
+        let context = &answer.features[0].properties.common.context;
+        assert_eq!(context.locality.as_ref().expect("locality").name, "München");
+        assert_eq!(
+            context.sublocality.as_ref().expect("sublocality").name,
+            "Altstadt-Lehel"
         );
     }
 
@@ -8273,6 +8353,16 @@ mod tests {
                 (PlaceLayer::SubLocality, "Kwaremont"),
             ])
         );
+        let answer = reverse_at(3.526, 50.756);
+        let context = &answer.features[0].properties.common.context;
+        assert_eq!(
+            context.locality.as_ref().expect("locality").name,
+            "Kluisbergen"
+        );
+        assert_eq!(
+            context.sublocality.as_ref().expect("sublocality").name,
+            "Kwaremont"
+        );
     }
 
     fn plate_codes(map: &mut Map) {
@@ -8414,6 +8504,15 @@ mod tests {
         assert_eq!(whole.checkpoints.count, steps.len() as u64);
         assert!(whole.resumes.is_empty());
         let expected = records_and_contexts(&run.join("whole"));
+        let atom_section = |pack: &Path| {
+            Reader::open(pack)
+                .expect("open the sealed Pack")
+                .container()
+                .raw_section(areas::runtime::SECTION)
+                .expect("reverse atom section")
+                .to_vec()
+        };
+        let expected_atoms = atom_section(&run.join("whole"));
         let with_access = expected
             .iter()
             .filter(|(record, _)| record["record"].get("access").is_some())
@@ -8483,6 +8582,7 @@ mod tests {
             "every checkpoint restored once"
         );
         assert_eq!(records_and_contexts(&pack), expected);
+        assert_eq!(atom_section(&pack), expected_atoms);
         assert_eq!(chained.checkpoints.count, whole.checkpoints.count);
         assert_eq!(
             chained.parser_training.trained,

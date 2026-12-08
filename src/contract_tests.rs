@@ -156,6 +156,95 @@ fn served(pack: &Path, jobs: &Path) -> Router {
 }
 
 #[tokio::test]
+async fn atom_reverse_matches_the_uncertainty_contract() {
+    let jobs = TempDir::new("contract-reverse-atom");
+    let router = served(crate::reverse::atom_tests::border_pack(), &jobs);
+    let response = get(&router, "/reverse?lon=0.0001&lat=0.001&accuracy_m=20").await;
+    assert_example("reverse-area-evidence", &response);
+    assert_eq!(
+        response["features"][0]["properties"]["area_evidence"]["locality"]["ambiguous"],
+        true
+    );
+    let (status, error) = get_error(&router, "/reverse?lon=0.0001&lat=0.001&accuracy_m=-1").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["invalid_params"][0]["name"], "accuracy_m");
+}
+
+#[tokio::test]
+async fn nearest_reverse_reports_area_evidence_once() {
+    let jobs = TempDir::new("contract-reverse-nearest-atom");
+    let router = served(crate::reverse::atom_tests::border_pack(), &jobs);
+    let response = get(
+        &router,
+        "/reverse?lon=0.0001&lat=0.001&layer=address&radius=100&limit=2&accuracy_m=20",
+    )
+    .await;
+    let features = response["features"].as_array().expect("features");
+    assert_eq!(features.len(), 2);
+    let first = &features[0]["properties"];
+    let second = &features[1]["properties"];
+    assert_eq!(first["id"], "osm:node:1");
+    assert_eq!(second["id"], "osm:node:2");
+    assert_eq!(first["context"]["locality"]["name"], "East Town");
+    assert_eq!(second["context"], first["context"]);
+    assert_eq!(first["area_evidence"]["locality"]["source"], "atom");
+    assert_eq!(first["area_evidence"]["locality"]["ambiguous"], true);
+    assert_eq!(second.get("area_evidence"), None);
+
+    let items =
+        r#"[{"lon":0.0001,"lat":0.001,"layer":"address","radius":100,"limit":2,"accuracy_m":20}]"#;
+    let (status, body) = send_raw(&router, "POST", "/reverse", Some(items)).await;
+    assert_eq!(status, StatusCode::OK);
+    let batch: Value = serde_json::from_slice(&body).expect("batch response body is JSON");
+    assert_eq!(batch["results"][0]["response"], response);
+}
+
+#[tokio::test]
+async fn a_circle_outside_a_town_can_reach_its_boundary() {
+    let jobs = TempDir::new("contract-reverse-outside-town");
+    let router = served(crate::reverse::atom_tests::border_pack(), &jobs);
+    let path = "/reverse?lon=0.01&lat=-0.0201&layer=country";
+    let wide = get(&router, &format!("{path}&accuracy_m=20")).await;
+    let properties = &wide["features"][0]["properties"];
+    assert_eq!(properties["context"]["country"]["name"], "Testland");
+    assert!(properties["context"].get("locality").is_none());
+    assert_eq!(
+        properties["area_evidence"]["locality"],
+        json!({
+            "source": "atom",
+            "margin_m": null,
+            "ambiguous": true,
+            "alternatives": [{"id": "osm:way:30", "name": "East Town"}]
+        })
+    );
+
+    let narrow = get(&router, &format!("{path}&accuracy_m=5")).await;
+    let properties = &narrow["features"][0]["properties"];
+    assert!(properties["context"].get("locality").is_none());
+    assert!(properties["area_evidence"].get("locality").is_none());
+}
+
+#[tokio::test]
+async fn a_circle_can_reach_a_town_outside_the_cell_coverage() {
+    let jobs = TempDir::new("contract-reverse-outside-coverage");
+    let router = served(crate::reverse::atom_tests::border_pack(), &jobs);
+    let response = get(&router, "/reverse?lon=0.01&lat=0.07203&accuracy_m=20").await;
+    let properties = &response["features"][0]["properties"];
+    assert_eq!(properties["layer"], "address");
+    assert_eq!(properties["address"]["housenumber"], "50");
+    assert_eq!(properties["context"]["locality"]["name"], "Seam Village");
+    assert_eq!(
+        properties["area_evidence"]["locality"],
+        json!({
+            "source": "atom",
+            "margin_m": null,
+            "ambiguous": true,
+            "alternatives": [{"id": "osm:way:60", "name": "Seam Village"}]
+        })
+    );
+}
+
+#[tokio::test]
 async fn responses_match_the_committed_examples() {
     let jobs = TempDir::new("contract-examples");
     let router = served(&CONTRACT, &jobs);
@@ -326,7 +415,9 @@ async fn responses_match_the_committed_examples() {
     assert_eq!(features.len(), 1);
     assert_eq!(features[0]["properties"]["layer"], "street");
 
-    let context_only = get(&router, "/reverse?lon=-79.2&lat=43.2").await;
+    let area_jobs = TempDir::new("contract-reverse-areas");
+    let areas = served(crate::reverse::atom_tests::border_pack(), &area_jobs);
+    let context_only = get(&areas, "/reverse?lon=0.002&lat=0.003").await;
     assert_example("reverse-areas", &context_only);
 
     let nothing = get(&router, "/reverse?lon=10.0&lat=10.0").await;

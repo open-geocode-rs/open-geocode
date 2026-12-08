@@ -268,6 +268,9 @@ pub(crate) struct ReverseItem {
     /// How far to look for the nearest address, street or place, in metres.
     #[schema(example = 150, minimum = 0.0, maximum = 1000.0)]
     pub radius: Option<f64>,
+    /// Point uncertainty in metres used to report ambiguous areas.
+    #[schema(example = 20, minimum = 0.0, maximum = 1000.0)]
+    pub accuracy_m: Option<f64>,
 }
 
 /// A forward batch's answer: one result per item, in input order.
