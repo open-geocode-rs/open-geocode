@@ -1315,25 +1315,41 @@ impl Reader {
     }
 
     pub fn point_along_line(&self, record_id: RowIndex, fraction: f64) -> Result<Option<[f64; 2]>> {
-        let Some(line) = self.records.line(record_id)?.map(line_cache) else {
+        let Some(parts) = self.records.line(record_id)? else {
             return Ok(None);
         };
-        let target = fraction.clamp(0.0, 1.0) * line.total();
-        let Some(segment) = line
-            .segments
-            .iter()
-            .find(|segment| target <= segment.end_length)
-            .or_else(|| line.segments.last())
-        else {
+        let segments = || {
+            parts.iter().flat_map(|part| {
+                part.windows(2).map(|pair| {
+                    let point = |[lon, lat]: [i32; 2]| [dequantize(lon), dequantize(lat)];
+                    (point(pair[0]), point(pair[1]))
+                })
+            })
+        };
+        let mut total = 0.0;
+        for (start, end) in segments() {
+            total += haversine_m(start[0], start[1], end[0], end[1]);
+        }
+        let target = fraction.clamp(0.0, 1.0) * total;
+        let mut found = None;
+        let mut start_length = 0.0;
+        for (start, end) in segments() {
+            let end_length = start_length + haversine_m(start[0], start[1], end[0], end[1]);
+            found = Some((start, end, start_length, end_length));
+            if target <= end_length {
+                break;
+            }
+            start_length = end_length;
+        }
+        let Some((start, end, start_length, end_length)) = found else {
             return Ok(None);
         };
-        let length = segment.end_length - segment.start_length;
+        let length = end_length - start_length;
         let t = if length <= f64::EPSILON {
             0.0
         } else {
-            (target - segment.start_length) / length
+            (target - start_length) / length
         };
-        let (start, end) = (segment.start, segment.end);
         Ok(Some([
             start[0] + t * (end[0] - start[0]),
             start[1] + t * (end[1] - start[1]),
