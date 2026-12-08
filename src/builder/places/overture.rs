@@ -1,11 +1,13 @@
+mod early;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        LazyLock,
+        Arc, LazyLock,
         mpsc::{self, RecvTimeoutError},
     },
     time::Duration,
@@ -20,6 +22,7 @@ use crate::{
     country::CountryCode,
     error::{Error, Result},
     licences,
+    memory::{Budget, Reservation},
     record::{
         AddressComponents, Brand, Contact, LocationPrecision, PoiDetails, PoiRecord,
         SourceProvenance,
@@ -28,6 +31,7 @@ use crate::{
 };
 
 use super::{Identity, Place, normalized_phone, normalized_website};
+pub(in crate::builder) use early::{EarlyAllowance, EarlyQuery};
 
 const STAC: &str = "https://stac.overturemaps.org/";
 const ASSETS: &str = "https://overturemaps-us-west-2.s3.us-west-2.amazonaws.com/";
@@ -35,6 +39,10 @@ const CALENDAR: &str = "https://docs.overturemaps.org/release-calendar.json";
 pub(in crate::builder) const PUBLICATION_POLICY: u8 = 5;
 const CACHE_VERSION: u8 = 3;
 const SHARED_PIN_MIN_ROWS: u32 = 25;
+const DUCKDB_MIB_PER_WORKER: usize = 64;
+const DUCKDB_MIN_MIB: usize = 256;
+const DUCKDB_MAX_MIB: usize = 2_048;
+const DUCKDB_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const VERIFIED_PIN_TOLERANCE_M: f64 = 15.0;
 
 #[derive(Debug, Clone, Default, serde::Serialize, Deserialize, PartialEq, Eq)]
@@ -227,7 +235,42 @@ fn assets(
     Ok(urls)
 }
 
-fn query(urls: &[String], bounds: &[[f64; 4]]) -> String {
+struct Engine {
+    threads: usize,
+    memory: Reservation,
+}
+
+impl Engine {
+    fn size(workers: usize, available: usize) -> (usize, usize) {
+        let workers = workers.max(1);
+        let available_mib = available >> 20;
+        let memory_mib = workers
+            .saturating_mul(DUCKDB_MIB_PER_WORKER)
+            .clamp(DUCKDB_MIN_MIB, DUCKDB_MAX_MIB)
+            .min(available_mib.max(DUCKDB_MIN_MIB));
+        (
+            workers.min(memory_mib / DUCKDB_MIB_PER_WORKER),
+            memory_mib << 20,
+        )
+    }
+
+    fn reserve(workers: usize, budget: &Arc<Budget>) -> Self {
+        let (threads, bytes) = Self::size(workers, budget.limit().saturating_sub(budget.used()));
+        Self {
+            threads,
+            memory: Reservation::forced(budget, bytes),
+        }
+    }
+
+    fn admit(workers: usize, budget: &Arc<Budget>, leave: usize) -> Option<Self> {
+        let available = budget.limit().saturating_sub(budget.used().max(leave));
+        let (threads, bytes) = Self::size(workers, available);
+        let mut memory = Reservation::empty(budget);
+        (bytes <= available && memory.try_grow(bytes)).then_some(Self { threads, memory })
+    }
+}
+
+fn query(urls: &[String], bounds: &[[f64; 4]], engine: &Engine) -> String {
     let urls = urls
         .iter()
         .map(|url| format!("'{url}'"))
@@ -237,24 +280,24 @@ fn query(urls: &[String], bounds: &[[f64; 4]]) -> String {
         format!("(bbox.xmax >= {west} AND bbox.xmin <= {east} AND bbox.ymax >= {south} AND bbox.ymin <= {north})")
     }).collect::<Vec<_>>().join(" OR ");
     format!(
-        "SET threads=1;
-         SET memory_limit='256MiB';
-         SET read_ahead_depth=0;
+        "SET threads={threads};
+         SET memory_limit='{memory_mib}MiB';
          SET enable_progress_bar=false;
          INSTALL httpfs;
          LOAD httpfs;
          SET http_timeout=30;
          INSTALL spatial;
          LOAD spatial;
+         CREATE TEMP TABLE shared_pins AS
+             SELECT bbox.xmin AS x, bbox.ymin AS y
+             FROM read_parquet([{urls}])
+             WHERE {filter}
+             GROUP BY x, y
+             HAVING count(*) >= {SHARED_PIN_MIN_ROWS}
+                AND min(hash(lower(trim(names.primary)))) <> max(hash(lower(trim(names.primary))));
+         SET threads=1;
+         SET read_ahead_depth=0;
          COPY (
-             WITH shared_pins AS (
-                 SELECT bbox.xmin AS x, bbox.ymin AS y
-                 FROM read_parquet([{urls}])
-                 WHERE {filter}
-                 GROUP BY x, y
-                 HAVING count(*) >= {SHARED_PIN_MIN_ROWS}
-                    AND min(hash(lower(trim(names.primary)))) <> max(hash(lower(trim(names.primary))))
-             )
              SELECT id, ST_X(geometry) AS lon, ST_Y(geometry) AS lat, names, basic_category,
                     confidence, operating_status, shared_pins.x IS NOT NULL AS shared_pin,
                     list_transform(sources, lambda source: {{
@@ -264,7 +307,9 @@ fn query(urls: &[String], bounds: &[[f64; 4]]) -> String {
              FROM read_parquet([{urls}]) AS places
              LEFT JOIN shared_pins ON places.bbox.xmin = shared_pins.x AND places.bbox.ymin = shared_pins.y
              WHERE {filter}
-         ) TO STDOUT (FORMAT JSON);"
+         ) TO STDOUT (FORMAT JSON);",
+        threads = engine.threads,
+        memory_mib = engine.memory.bytes() >> 20,
     )
 }
 
@@ -300,7 +345,7 @@ fn read_places(
         let result: Result<()> = (|| {
             loop {
                 check()?;
-                match received.recv_timeout(Duration::from_millis(200)) {
+                match received.recv_timeout(DUCKDB_POLL_INTERVAL) {
                     Ok(line) => row(&line?)?,
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
@@ -309,12 +354,7 @@ fn read_places(
             Ok(())
         })();
         drop(received);
-        if result.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait();
-        result?;
-        let status = status?;
+        let status = wait_for_duckdb(&mut child, result, check)?;
         if !status.success() {
             return Err(Error::BadInput(format!(
                 "DuckDB failed reading Overture Places ({status})"
@@ -322,6 +362,27 @@ fn read_places(
         }
         Ok(())
     })
+}
+
+fn wait_for_duckdb(
+    child: &mut Child,
+    reading: Result<()>,
+    check: &impl Fn() -> Result<()>,
+) -> Result<ExitStatus> {
+    let outcome = reading.and_then(|()| {
+        loop {
+            check()?;
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            std::thread::sleep(DUCKDB_POLL_INTERVAL);
+        }
+    });
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    outcome
 }
 
 fn cutline_polygons(json: &Value) -> Option<Vec<&Value>> {
@@ -497,15 +558,29 @@ impl Footprint {
     }
 }
 
+pub(in crate::builder) struct ImportOptions<'a> {
+    pub release: &'a str,
+    pub footprint: &'a Footprint,
+    pub scratch: &'a Path,
+    pub cache: &'a Path,
+    pub verified: &'a VerifiedPlaces,
+    pub memory: &'a Arc<Budget>,
+}
+
 pub(in crate::builder) fn import(
-    release: &str,
-    footprint: &Footprint,
-    scratch: &Path,
-    cache: &Path,
-    verified: &VerifiedPlaces,
+    options: &ImportOptions<'_>,
+    early: Option<EarlyQuery>,
     check: impl Fn() -> Result<()>,
     mut emit: impl FnMut(Place) -> Result<()>,
 ) -> Result<Report> {
+    let ImportOptions {
+        release,
+        footprint,
+        scratch,
+        cache,
+        verified,
+        memory,
+    } = *options;
     let mut report = Report {
         release: release.into(),
         ..Report::default()
@@ -521,27 +596,15 @@ pub(in crate::builder) fn import(
     if let Some(path) = &path {
         match File::open(path) {
             Ok(file) => {
-                let replay = || zstd::stream::read::Decoder::new(file);
-                let mut lines = match replay() {
-                    Ok(reader) => BufReader::new(reader).lines(),
-                    Err(error) => {
+                drop(early);
+                replay(
+                    file,
+                    &check,
+                    |row| visit(row, &mut report),
+                    || {
                         let _ = fs::remove_file(path);
-                        return Err(error.into());
-                    }
-                };
-                for line in &mut lines {
-                    check()?;
-                    let decoded = line
-                        .map_err(Error::from)
-                        .and_then(|line| serde_json::from_str(&line).map_err(Error::from));
-                    match decoded {
-                        Ok(row) => visit(row, &mut report)?,
-                        Err(error) => {
-                            let _ = fs::remove_file(path);
-                            return Err(error);
-                        }
-                    }
-                }
+                    },
+                )?;
                 report.cached = true;
                 return Ok(report);
             }
@@ -550,35 +613,96 @@ pub(in crate::builder) fn import(
         }
     }
 
+    if let Some(captured) = early.and_then(EarlyQuery::wait)
+        && captured.footprint == footprint.key
+    {
+        if captured.rows.is_some() && path.is_some() {
+            fs::create_dir_all(cache)?;
+        }
+        let pending = if let Some(rows) = captured.rows {
+            replay(
+                rows.file.reopen()?,
+                &check,
+                |row| visit(row, &mut report),
+                || {},
+            )?;
+            path.map(|path| (rows, path))
+        } else {
+            None
+        };
+        captured.query?;
+        if let Some((rows, path)) = pending {
+            publish_cache(rows.file, path)?;
+        }
+        return Ok(report);
+    }
+
     let urls = assets(release, &footprint.bounds, &check)?;
     let mut pending = path
         .as_ref()
         .map(|_| {
             fs::create_dir_all(cache)?;
-            let file = tempfile::NamedTempFile::new_in(cache)?;
-            let mut encoder = zstd::stream::write::Encoder::new(file, 3)?;
-            encoder.include_checksum(true)?;
-            Ok::<_, std::io::Error>(encoder)
+            encode_rows(tempfile::NamedTempFile::new_in(cache)?)
         })
         .transpose()?;
     if !urls.is_empty() {
-        read_places(&query(&urls, &footprint.bounds), scratch, &check, |line| {
-            let row = serde_json::from_str(line)?;
-            if footprint.includes(&row) {
-                if let Some(encoder) = &mut pending {
-                    writeln!(encoder, "{line}")?;
+        let engine = Engine::reserve(rayon::current_num_threads(), memory);
+        read_places(
+            &query(&urls, &footprint.bounds, &engine),
+            scratch,
+            &check,
+            |line| {
+                let row = serde_json::from_str(line)?;
+                if footprint.includes(&row) {
+                    if let Some(encoder) = &mut pending {
+                        writeln!(encoder, "{line}")?;
+                    }
+                    visit(row, &mut report)?;
                 }
-                visit(row, &mut report)?;
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
     }
     if let Some((encoder, path)) = pending.zip(path) {
-        let file = encoder.finish()?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|error| error.error)?;
+        publish_cache(encoder.finish()?, path)?;
     }
     Ok(report)
+}
+
+fn encode_rows<W: Write>(file: W) -> std::io::Result<zstd::stream::write::Encoder<'static, W>> {
+    let mut encoder = zstd::stream::write::Encoder::new(file, 3)?;
+    encoder.include_checksum(true)?;
+    Ok(encoder)
+}
+
+fn publish_cache(file: tempfile::NamedTempFile, path: PathBuf) -> Result<()> {
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn replay(
+    file: File,
+    check: &impl Fn() -> Result<()>,
+    mut visit: impl FnMut(RawPlace) -> Result<()>,
+    corrupt: impl Fn(),
+) -> Result<()> {
+    let failed = |error: Error| {
+        corrupt();
+        error
+    };
+    let reader = zstd::stream::read::Decoder::new(file)
+        .map_err(Error::from)
+        .map_err(&failed)?;
+    for line in BufReader::new(reader).lines() {
+        check()?;
+        let row = line
+            .map_err(Error::from)
+            .and_then(|line| serde_json::from_str(&line).map_err(Error::from))
+            .map_err(&failed)?;
+        visit(row)?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -1053,6 +1177,44 @@ mod tests {
     const BOUNDS: [[f64; 4]; 1] = [[-123.0, 47.0, -122.0, 48.0]];
     const GERS: &str = "99003ee6-e75b-4dd6-8a8a-53a5a716c50d";
 
+    #[cfg(unix)]
+    #[test]
+    fn duckdb_is_reaped_when_cancelled_after_stdout_closes() {
+        use std::{cell::Cell, io::Read};
+
+        struct DirectChild(Child);
+
+        impl Drop for DirectChild {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut child = DirectChild(
+            Command::new("sh")
+                .args(["-c", "exec 1>&-; exec sleep 10"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("direct child"),
+        );
+        let stdout = child.0.stdout.as_mut().expect("child stdout");
+        assert_eq!(stdout.read(&mut [0]).expect("read until EOF"), 0);
+        assert!(child.0.try_wait().expect("poll child").is_none());
+
+        let waited = Cell::new(false);
+        let result = wait_for_duckdb(&mut child.0, Ok(()), &|| {
+            if waited.replace(true) {
+                Err(Error::Cancelled)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(result, Err(Error::Cancelled)));
+        let status = child.0.try_wait().expect("wait status").expect("reaped");
+        assert!(!status.success());
+    }
+
     fn feature() -> Value {
         json!({
             "id": GERS,
@@ -1198,6 +1360,52 @@ mod tests {
     }
 
     #[test]
+    fn the_query_engine_uses_available_budget_and_releases_its_reservation() {
+        let budget = Budget::new(512 << 20);
+        let other_work = Reservation::forced(&budget, 128 << 20);
+        {
+            let engine = Engine::reserve(12, &budget);
+            assert_eq!(budget.used(), 512 << 20);
+            let sql = query(&["places.parquet".into()], &BOUNDS, &engine);
+            assert_eq!(
+                sql.lines()
+                    .map(str::trim)
+                    .filter(|line| {
+                        line.starts_with("SET threads=")
+                            || line.starts_with("SET memory_limit=")
+                            || line.starts_with("SET read_ahead_depth=")
+                            || line.starts_with("CREATE TEMP TABLE ")
+                            || line.starts_with("GROUP BY ")
+                            || line.starts_with("COPY (")
+                            || line.starts_with("LEFT JOIN ")
+                    })
+                    .collect::<Vec<_>>(),
+                [
+                    "SET threads=6;",
+                    "SET memory_limit='384MiB';",
+                    "CREATE TEMP TABLE shared_pins AS",
+                    "GROUP BY x, y",
+                    "SET threads=1;",
+                    "SET read_ahead_depth=0;",
+                    "COPY (",
+                    "LEFT JOIN shared_pins ON places.bbox.xmin = shared_pins.x AND places.bbox.ymin = shared_pins.y",
+                ],
+            );
+        }
+        assert_eq!(budget.used(), other_work.bytes());
+
+        for (workers, budget_mib, threads, memory_mib) in [
+            (1, 2_000, 1, 256),
+            (12, 128, 4, 256),
+            (64, 3_072, 32, 2_048),
+        ] {
+            let budget = Budget::new(budget_mib << 20);
+            let engine = Engine::reserve(workers, &budget);
+            assert_eq!((engine.threads, budget.used()), (threads, memory_mib << 20));
+        }
+    }
+
+    #[test]
     fn reuse_replays_quality_policy_and_discards_a_corrupt_cache() {
         let temp = TempDir::new("overture-cache");
         let footprint = Footprint::load(&[(BOUNDS.to_vec(), None)]).unwrap();
@@ -1208,13 +1416,18 @@ mod tests {
         let mut writer = zstd::Encoder::new(File::create(&path).unwrap(), 1).unwrap();
         writeln!(writer, "{}", feature()).unwrap();
         writer.finish().unwrap();
+        let memory = Budget::new(128 << 20);
         let run = |verification: &VerifiedPlaces, places: &mut Vec<Place>| {
             import(
-                release,
-                &footprint,
-                &root,
-                &root,
-                verification,
+                &ImportOptions {
+                    release,
+                    footprint: &footprint,
+                    scratch: &root,
+                    cache: &root,
+                    verified: verification,
+                    memory: &memory,
+                },
+                None,
                 || Ok(()),
                 |place| {
                     places.push(place);
@@ -1233,6 +1446,175 @@ mod tests {
         fs::write(&path, b"broken").unwrap();
         assert!(run(&reviewed(), &mut places).is_err());
         assert!(!path.exists());
+        assert_eq!(memory.peak(), 0);
+    }
+
+    #[test]
+    fn early_overture_applies_candidates_in_query_order_and_publishes_the_cache() {
+        let temp = TempDir::new("overture-early-cache");
+        let scratch = crate::extsort::Scratch::create(temp.join("scratch")).unwrap();
+        let footprint = Footprint::load(&[(BOUNDS.to_vec(), None)]).unwrap();
+        let cache = temp.join("cache");
+        let release = "2026-11-18.0";
+        let path = footprint.cache_path(&cache, release).unwrap();
+        let rows = ["second.example", "first.example"].map(|site| {
+            let mut row = feature();
+            row["website"] = json!(site);
+            row.to_string()
+        });
+        let early =
+            EarlyQuery::from_rows(&footprint, &scratch, Some(&cache), 1 << 20, &rows, Ok(()));
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+        assert_eq!(scratch.peak_bytes(), 0);
+        let mut sites = Vec::new();
+        let memory = Budget::new(1 << 30);
+        let options = ImportOptions {
+            release,
+            footprint: &footprint,
+            scratch: scratch.path(),
+            cache: &cache,
+            verified: &reviewed(),
+            memory: &memory,
+        };
+        let result = import(
+            &options,
+            Some(early),
+            || Ok(()),
+            |place| {
+                sites.extend(place.identity.websites);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(sites, ["second.example", "first.example"]);
+        assert_eq!((result.cached, result.admitted), (false, 2));
+        let file = File::open(&path).unwrap();
+        let reader = zstd::stream::read::Decoder::new(file).unwrap();
+        let found = BufReader::new(reader)
+            .lines()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(found, rows);
+        let early = EarlyQuery::start(
+            release.into(),
+            cache.clone(),
+            &scratch,
+            &memory,
+            EarlyAllowance {
+                workers: 4,
+                build_memory: 256 << 20,
+                scratch_bytes: 1 << 20,
+            },
+            footprint,
+        );
+        assert!(early.is_none());
+        assert_eq!(memory.peak(), 0);
+        assert_eq!(scratch.live_bytes(), 0);
+    }
+
+    #[test]
+    fn early_overture_reports_the_query_failure_after_its_rows() {
+        let temp = TempDir::new("overture-early-error");
+        let scratch = crate::extsort::Scratch::create(temp.join("scratch")).unwrap();
+        let footprint = Footprint::load(&[(BOUNDS.to_vec(), None)]).unwrap();
+        let cache = temp.join("cache");
+        let release = "2026-11-18.0";
+        let path = footprint.cache_path(&cache, release).unwrap();
+        let rows = [feature().to_string()];
+        let memory = Budget::new(1 << 30);
+        let options = ImportOptions {
+            release,
+            footprint: &footprint,
+            scratch: scratch.path(),
+            cache: &cache,
+            verified: &reviewed(),
+            memory: &memory,
+        };
+        for consumer_error in [false, true] {
+            let early = EarlyQuery::from_rows(
+                &footprint,
+                &scratch,
+                Some(&cache),
+                1 << 20,
+                &rows,
+                Err(Error::BadInput("test query failure".into())),
+            );
+            let mut seen = Vec::new();
+            let error = import(
+                &options,
+                Some(early),
+                || Ok(()),
+                |place| {
+                    seen.push(place.record.name);
+                    if consumer_error {
+                        return Err(Error::BadInput("test consumer failure".into()));
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+            let Error::BadInput(message) = error else {
+                panic!("unexpected error {error}");
+            };
+            assert_eq!(
+                message,
+                if consumer_error {
+                    "test consumer failure"
+                } else {
+                    "test query failure"
+                }
+            );
+            assert_eq!(seen, ["North Star Cafe"]);
+            assert!(!path.exists());
+            assert_eq!(scratch.live_bytes(), 0);
+        }
+        let early = EarlyQuery::from_rows(&footprint, &scratch, Some(&cache), 1, &rows, Ok(()));
+        assert!(early.wait().is_none());
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        assert_eq!(scratch.live_bytes(), 0);
+    }
+
+    #[test]
+    fn early_worldwide_rows_release_their_scratch_after_import() {
+        let temp = TempDir::new("overture-early-worldwide");
+        let scratch = crate::extsort::Scratch::create(temp.join("scratch")).unwrap();
+        let cache = temp.join("cache");
+        let memory = Budget::new(1 << 30);
+        let footprint = Footprint::load(&[(vec![[-180.0, -90.0, 180.0, 90.0]], None)]).unwrap();
+        let early = EarlyQuery::from_rows(
+            &footprint,
+            &scratch,
+            None,
+            1 << 20,
+            &[feature().to_string()],
+            Ok(()),
+        );
+        let owner = scratch.owner("overture-query");
+        assert!(owner.traffic().live_bytes > 0);
+        let mut seen = Vec::new();
+        let report = import(
+            &ImportOptions {
+                release: "2026-11-18.0",
+                footprint: &footprint,
+                scratch: scratch.path(),
+                cache: &cache,
+                verified: &reviewed(),
+                memory: &memory,
+            },
+            Some(early),
+            || Ok(()),
+            |place| {
+                seen.push(place.record.name);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, ["North Star Cafe"]);
+        assert_eq!((report.cached, report.admitted), (false, 1));
+        assert_eq!(owner.traffic().live_bytes, 0);
+        assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
+        assert!(!cache.exists());
     }
 
     #[test]

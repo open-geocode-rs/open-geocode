@@ -30,6 +30,11 @@ pub enum BuildStage {
     Boundaries,
     ImportAddresses,
     ImportOverture,
+    Contexts,
+    Streets,
+    AddressBook,
+    Houses,
+    Addresses,
     ContextRecords,
     Records,
     Indexes,
@@ -46,7 +51,7 @@ pub enum StageUnit {
 }
 
 impl BuildStage {
-    pub const ALL: [BuildStage; 12] = [
+    pub const ALL: [BuildStage; 17] = [
         BuildStage::Scan,
         BuildStage::PoiMembers,
         BuildStage::NodeJoin,
@@ -54,6 +59,11 @@ impl BuildStage {
         BuildStage::Boundaries,
         BuildStage::ImportAddresses,
         BuildStage::ImportOverture,
+        BuildStage::Contexts,
+        BuildStage::Streets,
+        BuildStage::AddressBook,
+        BuildStage::Houses,
+        BuildStage::Addresses,
         BuildStage::ContextRecords,
         BuildStage::Records,
         BuildStage::Indexes,
@@ -75,9 +85,15 @@ impl BuildStage {
             Self::Scan | Self::ImportAddresses => StageUnit::Bytes,
             Self::PoiMembers | Self::NodeJoin | Self::AssembleWays => StageUnit::Blocks,
             Self::ImportOverture | Self::ContextRecords | Self::Records => StageUnit::Records,
-            Self::Boundaries | Self::Indexes | Self::Parser | Self::StructuredIndex => {
-                StageUnit::None
-            }
+            Self::Boundaries
+            | Self::Contexts
+            | Self::Streets
+            | Self::AddressBook
+            | Self::Houses
+            | Self::Addresses
+            | Self::Indexes
+            | Self::Parser
+            | Self::StructuredIndex => StageUnit::None,
         }
     }
 
@@ -99,6 +115,11 @@ impl BuildStage {
             Self::Boundaries => "read admin and place areas",
             Self::ImportAddresses => "import addresses",
             Self::ImportOverture => "import Overture Places",
+            Self::Contexts => "order context records",
+            Self::Streets => "join streets",
+            Self::AddressBook => "write the address book",
+            Self::Houses => "find repeated houses",
+            Self::Addresses => "place addresses",
             Self::ContextRecords => "write context records",
             Self::Records => "write records",
             Self::Indexes => "finish Pack indexes",
@@ -279,12 +300,12 @@ pub(crate) struct Meter {
     peak_rss: AtomicU64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Snapshot {
     stage: BuildStage,
     started: Instant,
     cpu: Duration,
-    driver: Option<(Arc<resources::ThreadClock>, Duration)>,
+    driver: Option<(resources::ThreadClock, Duration)>,
     inputs: BTreeMap<String, InputRead>,
     traffic: BTreeMap<String, Traffic>,
     io: IoTimes,
@@ -324,6 +345,7 @@ impl Meter {
     }
 
     fn begin(&self, stage: BuildStage) {
+        let mut running = self.running.lock().expect("running lock");
         self.scratch.set_stage(stage.description());
         self.scratch.measure();
         self.scratch.reset_stage_peak();
@@ -335,8 +357,8 @@ impl Meter {
         let mut start = self.snapshot(stage);
         start.driver = resources::ThreadClock::current()
             .and_then(|clock| Some((clock.cpu_time()?, clock)))
-            .map(|(time, clock)| (Arc::new(clock), time));
-        *self.running.lock().expect("running lock") = Some(start);
+            .map(|(time, clock)| (clock, time));
+        *running = Some(start);
     }
 
     fn report(&self, start: &Snapshot) -> (StageReport, LiveStage) {
@@ -441,8 +463,8 @@ impl Meter {
 
     fn sample(&self) -> Option<LiveStage> {
         self.scratch.measure();
-        let start = self.running.lock().expect("running lock").clone()?;
-        Some(self.report(&start).1)
+        let running = self.running.lock().expect("running lock");
+        Some(self.report(running.as_ref()?).1)
     }
 }
 

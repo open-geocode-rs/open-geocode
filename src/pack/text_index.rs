@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::error::{Error, IoPathExt, Result};
+use rayon::prelude::*;
 use rstar::{RTree, primitives::GeomWithData};
 use tantivy::{
     Index, IndexWriter, ReloadPolicy, TantivyDocument,
@@ -98,6 +99,18 @@ pub struct WriterState {
     merged: bool,
 }
 
+impl WriterState {
+    pub(super) fn durable_directories(&self, path: &Path) -> Vec<PathBuf> {
+        let mut directories = (0..self.parts)
+            .map(|part| path.join(part_dir(part)))
+            .collect::<Vec<_>>();
+        if self.merged {
+            directories.push(path.join(MERGED_DIR));
+        }
+        directories
+    }
+}
+
 pub struct Writer {
     writers: Option<(Vec<IndexWriter>, Reservation)>,
     budget: Arc<Budget>,
@@ -109,7 +122,7 @@ pub struct Writer {
     chunk_documents: u64,
     document_count: u64,
     committed: u64,
-    group: Option<(Document, Numbers)>,
+    group: Option<(Box<Document>, Numbers)>,
     merged: bool,
 }
 
@@ -127,6 +140,13 @@ impl Prepared {
     pub fn mark_parcel(&mut self) {
         if let Prepared::Address(document, _) = self {
             document.layers.push(PARCEL_LAYER.to_string());
+        }
+    }
+
+    fn into_document(self, fields: &Fields) -> TantivyDocument {
+        match self {
+            Self::Document(document) => document,
+            Self::Address(document, numbers) => fields.to_tantivy_document(&document, numbers),
         }
     }
 }
@@ -332,11 +352,15 @@ impl Writer {
             }
             self.committed = self.document_count;
         }
-        Ok(WriterState {
+        Ok(self.snapshot())
+    }
+
+    fn snapshot(&self) -> WriterState {
+        WriterState {
             document_count: self.document_count,
             parts: self.parts.len(),
             merged: self.merged,
-        })
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -395,9 +419,47 @@ impl Writer {
         Ok(&mut self.writers.as_mut().expect("writers created").0)
     }
 
-    pub fn add(&mut self, document: TantivyDocument) -> Result<()> {
-        self.close_group()?;
-        self.add_document(document)
+    pub(crate) fn add_batch(&mut self, documents: Vec<Prepared>, parallel: bool) -> Result<()> {
+        let mut group = self.group.take();
+        let mut ready = Vec::with_capacity(documents.len() + usize::from(group.is_some()));
+        for document in documents {
+            match document {
+                Prepared::Document(document) => {
+                    if let Some((closed, numbers)) = group.take() {
+                        ready.push(Prepared::Address(closed, numbers));
+                    }
+                    ready.push(Prepared::Document(document));
+                }
+                Prepared::Address(document, numbers) => {
+                    if let Some((open, group_numbers)) = &mut group
+                        && open.record_id + open.record_count == document.record_id
+                        && open.record_count < MAX_GROUP_RECORDS
+                        && open.same_group(&document)
+                    {
+                        open.record_count += 1;
+                        open.extent = match (open.extent, document.extent) {
+                            (Some(group), Some(address)) => Some(group.union(address)),
+                            (group, address) => group.or(address),
+                        };
+                        group_numbers.join(numbers);
+                    } else if let Some((closed, numbers)) = group.replace((document, numbers)) {
+                        ready.push(Prepared::Address(closed, numbers));
+                    }
+                }
+            }
+        }
+        let fields = &self.fields;
+        let render = |document: Prepared| document.into_document(fields);
+        let converted: Vec<_> = if parallel && ready.len() > 1 {
+            ready.into_par_iter().map(render).collect()
+        } else {
+            ready.into_iter().map(render).collect()
+        };
+        for document in converted {
+            self.add_document(document)?;
+        }
+        self.group = group;
+        Ok(())
     }
 
     fn add_document(&mut self, document: TantivyDocument) -> Result<()> {
@@ -408,28 +470,9 @@ impl Writer {
         Ok(())
     }
 
-    pub fn add_address(&mut self, document: Box<Document>, numbers: Numbers) -> Result<()> {
-        if let Some((group, group_numbers)) = &mut self.group
-            && group.record_id + group.record_count == document.record_id
-            && group.record_count < MAX_GROUP_RECORDS
-            && group.same_group(&document)
-        {
-            group.record_count += 1;
-            group.extent = match (group.extent, document.extent) {
-                (Some(group), Some(address)) => Some(group.union(address)),
-                (group, address) => group.or(address),
-            };
-            group_numbers.join(numbers);
-            return Ok(());
-        }
-        self.close_group()?;
-        self.group = Some((*document, numbers));
-        Ok(())
-    }
-
     fn close_group(&mut self) -> Result<()> {
         if let Some((group, numbers)) = self.group.take() {
-            let document = self.fields.to_tantivy_document(&group, numbers);
+            let document = Prepared::Address(group, numbers).into_document(&self.fields);
             self.add_document(document)?;
         }
         Ok(())
@@ -508,48 +551,71 @@ impl Writer {
                 segments.len()
             )));
         }
-        let built = context_postings::build(segments.first(), self.fields.context_text)?;
-        if let Some(segment) = index.searchable_segments()?.first() {
-            let source = open_directory(merged)?;
-            let target = ManagedDirectory::wrap(Box::new(open_directory(compact)?))?;
-            for component in [
-                SegmentComponent::Postings,
-                SegmentComponent::Terms,
-                SegmentComponent::Positions,
-            ] {
-                context_postings::drop_field(
-                    &source,
-                    &target,
-                    &segment.relative_path(component),
-                    self.fields.context_text,
-                )?;
-            }
-        }
-        Ok(built)
+        let field = self.fields.context_text;
+        std::thread::scope(|scope| {
+            let strip = scope.spawn(|| -> Result<()> {
+                if let Some(segment) = index.searchable_segments()?.first() {
+                    let source = open_directory(merged)?;
+                    let target = ManagedDirectory::wrap(Box::new(open_directory(compact)?))?;
+                    for component in [
+                        SegmentComponent::Postings,
+                        SegmentComponent::Terms,
+                        SegmentComponent::Positions,
+                    ] {
+                        context_postings::drop_field(
+                            &source,
+                            &target,
+                            &segment.relative_path(component),
+                            field,
+                        )?;
+                    }
+                }
+                Ok(())
+            });
+            let built = context_postings::build(segments.first(), field);
+            let stripped = strip
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            let built = built?;
+            stripped?;
+            Ok(built)
+        })
     }
 
     pub fn merge(&mut self) -> Result<()> {
+        self.merge_with_checkpoint(|_| {})
+    }
+
+    pub(super) fn merge_with_checkpoint(
+        &mut self,
+        parts_ready: impl FnOnce(WriterState),
+    ) -> Result<()> {
         if self.merged {
+            parts_ready(self.snapshot());
             return Ok(());
         }
         self.close_group()?;
-        let mut writers = std::mem::take(self.writers()?);
-        std::thread::scope(|scope| {
-            let commits = writers
-                .iter_mut()
-                .map(|writer| scope.spawn(move || writer.commit()))
-                .collect::<Vec<_>>();
-            commits.into_iter().try_for_each(|commit| {
-                commit
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                    .map(|_| ())
-            })
-        })?;
-        for writer in writers {
-            writer.wait_merging_threads()?;
+        if self.writers.is_some() || self.document_count == 0 {
+            let mut writers = std::mem::take(self.writers()?);
+            std::thread::scope(|scope| {
+                let commits = writers
+                    .iter_mut()
+                    .map(|writer| scope.spawn(move || writer.commit()))
+                    .collect::<Vec<_>>();
+                commits.into_iter().try_for_each(|commit| {
+                    commit
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                        .map(|_| ())
+                })
+            })?;
+            for writer in writers {
+                writer.wait_merging_threads()?;
+            }
         }
         self.writers = None;
+        self.committed = self.document_count;
+        parts_ready(self.snapshot());
         let merged = self.path.join(MERGED_DIR);
         if merged.exists() {
             self.scratch.remove_dir(&merged)?;

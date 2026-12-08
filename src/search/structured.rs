@@ -3,14 +3,12 @@ mod packed;
 mod places;
 
 use std::{
+    cmp::Ordering,
     collections::HashSet,
     fs,
     io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, OnceLock},
 };
 
 use fst::{Automaton, IntoStreamer, Map, MapBuilder, Streamer};
@@ -522,13 +520,13 @@ fn key_chunk(
         for street in &keyed.streets {
             chunk
                 .entries
-                .push(Entry::new(STREET_TAG, street, country, doc));
+                .push(Entry::tagged(STREET_TAG, street, country, doc));
         }
         for street in &keyed.canonical {
             for cell in &keyed.cells {
                 chunk
                     .entries
-                    .push(Entry::new(CELL_TAG, country, street, *cell));
+                    .push(Entry::tagged(CELL_TAG, country, street, *cell));
             }
         }
         if keyed.cells.is_empty() || (keyed.areas.is_empty() && keyed.names.is_empty()) {
@@ -558,14 +556,14 @@ fn key_chunk(
         chunk.entries.extend(
             cells
                 .into_iter()
-                .map(|cell| Entry::new(PLACE_TAG, &name, &countries[index], cell)),
+                .map(|cell| Entry::tagged(PLACE_TAG, &name, &countries[index], cell)),
         );
     }
     for (area, cell, index) in area_cells {
         for name in areas.of(area) {
             chunk
                 .entries
-                .push(Entry::new(PLACE_TAG, name, &countries[index], cell));
+                .push(Entry::tagged(PLACE_TAG, name, &countries[index], cell));
         }
     }
     chunk.entries.sort_unstable();
@@ -616,7 +614,6 @@ fn build(
         max_doc,
         ..Meta::default()
     };
-    let second_keys = AtomicU64::new(0);
     let mut doc_cells =
         BufWriter::with_capacity(1 << 20, fs::File::create(out.join(DOC_CELLS_FILE))?);
     let round = CHUNK_DOCUMENTS * CHUNKS_PER_THREAD * rayon::current_num_threads() as u32;
@@ -627,18 +624,14 @@ fn build(
             .step_by(CHUNK_DOCUMENTS as usize)
             .collect::<Vec<_>>()
             .into_par_iter()
-            .map(|first| {
-                let chunk =
-                    key_chunk(&searcher, &areas, first, (first + CHUNK_DOCUMENTS).min(end))?;
-                second_keys.fetch_add(chunk.second_keys, Ordering::Relaxed);
-                Ok(chunk)
-            })
+            .map(|first| key_chunk(&searcher, &areas, first, (first + CHUNK_DOCUMENTS).min(end)))
             .collect::<Result<Vec<_>>>()?;
         for chunk in chunks {
             for cell in &chunk.cells {
                 doc_cells.write_all(&cell.to_le_bytes())?;
             }
             meta.keyed_documents += chunk.keyed;
+            meta.second_street_keys += chunk.second_keys;
             for entry in chunk.entries {
                 keys.push(entry)?;
             }
@@ -648,28 +641,64 @@ fn build(
     doc_cells.flush()?;
     drop(doc_cells);
     merge(keys.finish()?, cells, memory, out, &mut meta)?;
-    meta.second_street_keys = second_keys.load(Ordering::Relaxed);
     fs::write(out.join(META_FILE), serde_json::to_vec_pretty(&meta)?)?;
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq)]
 struct Entry {
-    key: Box<[u8]>,
+    prefix: u64,
     value: u32,
+    key: Box<[u8]>,
 }
 
 impl Entry {
-    fn new(tag: u8, first: &str, second: &str, value: u32) -> Self {
+    const PREFIX_BYTES: usize = size_of::<u64>();
+
+    fn new(key: Box<[u8]>, value: u32) -> Self {
+        let prefix = key.first_chunk().copied().unwrap_or_else(|| {
+            let mut prefix = [0; Self::PREFIX_BYTES];
+            prefix[..key.len()].copy_from_slice(&key);
+            prefix
+        });
+        Self {
+            prefix: u64::from_be_bytes(prefix),
+            value,
+            key,
+        }
+    }
+
+    fn tagged(tag: u8, first: &str, second: &str, value: u32) -> Self {
         let mut key = Vec::with_capacity(first.len() + second.len() + 2);
         key.push(tag);
-        key.extend(first.as_bytes());
+        key.extend_from_slice(first.as_bytes());
         key.push(SEPARATOR);
-        key.extend(second.as_bytes());
-        Self {
-            key: key.into_boxed_slice(),
-            value,
-        }
+        key.extend_from_slice(second.as_bytes());
+        Self::new(key.into_boxed_slice(), value)
+    }
+
+    fn cmp_key(&self, other: &Self) -> Ordering {
+        self.prefix.cmp(&other.prefix).then_with(|| {
+            match (
+                self.key.get(Self::PREFIX_BYTES..),
+                other.key.get(Self::PREFIX_BYTES..),
+            ) {
+                (Some(left), Some(right)) => left.cmp(right),
+                _ => self.key.len().cmp(&other.key.len()),
+            }
+        })
+    }
+}
+
+impl Ord for Entry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.cmp_key(other).then(self.value.cmp(&other.value))
+    }
+}
+
+impl PartialOrd for Entry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -680,10 +709,7 @@ impl Spill for Entry {
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        Ok(Self {
-            key: get_bytes(input)?.into(),
-            value: get_u32(input)?,
-        })
+        Ok(Self::new(get_bytes(input)?.into(), get_u32(input)?))
     }
 
     fn resident_bytes(&self) -> usize {
@@ -879,23 +905,26 @@ fn merge(
         sizes: Vec::new(),
         doc_cells: map_file(&out.join(DOC_CELLS_FILE))?,
     };
-    let mut current: Option<Box<[u8]>> = None;
+    let mut current: Option<Entry> = None;
     let mut docs = Vec::<DocId>::new();
     for entry in entries {
-        let Entry { key, value: doc } = entry?;
-        if current.as_deref() != Some(key.as_ref()) {
-            if let Some(held) = current.take() {
-                writers.flush(&held, &mut docs, meta)?;
+        let entry = entry?;
+        let doc = entry.value;
+        if current
+            .as_ref()
+            .is_none_or(|held| held.cmp_key(&entry) != Ordering::Equal)
+        {
+            if let Some(held) = current.replace(entry) {
+                writers.flush(&held.key, &mut docs, meta)?;
             }
-            current = Some(key);
         } else if docs.last() == Some(&doc) {
             continue;
         }
         meta.entries += 1;
         docs.push(doc);
     }
-    if let Some(held) = current.take() {
-        writers.flush(&held, &mut docs, meta)?;
+    if let Some(held) = current {
+        writers.flush(&held.key, &mut docs, meta)?;
     }
     let Writers {
         streets,
@@ -904,16 +933,36 @@ fn merge(
         place_table,
         mut place_cells,
         place_offset,
-        mut cell_streets,
+        cell_streets,
         cell_names,
-        sizes,
+        mut sizes,
         ..
     } = writers;
     meta.shared_street_lists = lists.finish()?;
-    place_table.finish(place_offset)?;
-    place_cells.flush()?;
-    streets.finish()?;
-    places.finish()?;
+    let (street_and_place, by_cell) = rayon::join(
+        || -> Result<()> {
+            place_table.finish(place_offset)?;
+            place_cells.flush()?;
+            streets.finish()?;
+            places.finish()?;
+            sizes.par_sort_unstable();
+            Ok(())
+        },
+        || finish_cell_streets(cell_streets, cell_names),
+    );
+    street_and_place?;
+    by_cell?;
+    if let Some(&largest) = sizes.last() {
+        let at = |share: f64| u64::from(sizes[((sizes.len() - 1) as f64 * share) as usize]);
+        meta.place_cells = [at(0.5), at(0.9), at(0.99), u64::from(largest)];
+    }
+    Ok(())
+}
+
+fn finish_cell_streets(
+    mut cell_streets: CellStreetsWriter,
+    cell_names: ExternalSorter<(u64, u64)>,
+) -> Result<()> {
     let mut cell = None;
     let mut names = Vec::new();
     for pair in cell_names.finish()? {
@@ -936,14 +985,7 @@ fn merge(
     if let Some(held) = cell {
         cell_streets.cell(held, &names)?;
     }
-    cell_streets.finish()?;
-    let mut sizes = sizes;
-    sizes.par_sort_unstable();
-    if let Some(&largest) = sizes.last() {
-        let at = |share: f64| u64::from(sizes[((sizes.len() - 1) as f64 * share) as usize]);
-        meta.place_cells = [at(0.5), at(0.9), at(0.99), u64::from(largest)];
-    }
-    Ok(())
+    cell_streets.finish()
 }
 
 const DIRECTION_WORDS: [&str; 16] = [
@@ -990,6 +1032,42 @@ fn direction_spellings(street: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structured_keys_keep_byte_order_and_value_ties_through_scratch() {
+        let mut expected: Vec<(&[u8], u32)> = vec![
+            (b"Zstra\xc3\x9fe\x1fde", 7),
+            (b"Cus\x1fElm Street", 9),
+            (b"Cus\x1fElm Place", 3),
+            (b"Cus\x1fElm Place", 2),
+            (b"Cus\x1fElm\0\0", 1),
+            (b"Cus\x1fElm\0", 4),
+            (b"Cus\x1fElm", 5),
+            (b"Cus\x1fElm\0\x01", 1),
+            (b"Pa\x1fus", 6),
+        ];
+        let mut entries = expected
+            .iter()
+            .map(|&(key, value)| Entry::new(key.into(), value))
+            .collect::<Vec<_>>();
+        let mut encoded = Vec::new();
+        for entry in &entries {
+            entry.encode(&mut encoded);
+        }
+        let mut input = encoded.as_slice();
+        let mut restored = (0..expected.len())
+            .map(|_| Entry::decode(&mut input).expect("key from scratch"))
+            .collect::<Vec<_>>();
+        expected.sort_unstable();
+        entries.sort_unstable();
+        restored.sort_unstable();
+        let actual = entries
+            .iter()
+            .map(|entry| (entry.key.as_ref(), entry.value))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        assert_eq!(restored, entries);
+    }
 
     #[test]
     fn a_ring_holds_its_cell_and_the_cells_around_it() {

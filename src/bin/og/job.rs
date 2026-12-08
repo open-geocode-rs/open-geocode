@@ -325,6 +325,51 @@ fn build_step(stage: BuildStage) -> Step {
                 "Keep the places that meet the import rules.",
             ],
         ),
+        BuildStage::Contexts => (
+            "Ordered",
+            "Ordering",
+            "context records",
+            [
+                "Putting places and admin areas in the order they will be written.",
+                "This assigns the record IDs that addresses and streets refer to.",
+            ],
+        ),
+        BuildStage::Streets => (
+            "Joined",
+            "Joining",
+            "streets",
+            [
+                "Joining mapped pieces of each street within its area.",
+                "Matching imported places to the places already mapped.",
+            ],
+        ),
+        BuildStage::AddressBook => (
+            "Wrote",
+            "Writing",
+            "the address book",
+            [
+                "Putting mapped and imported address rows in order.",
+                "This keeps rows for the same street and number together.",
+            ],
+        ),
+        BuildStage::Houses => (
+            "Checked",
+            "Checking",
+            "repeated houses",
+            [
+                "Checking which rows from different sources describe the same house.",
+                "When sources disagree, the kept address carries that information.",
+            ],
+        ),
+        BuildStage::Addresses => (
+            "Placed",
+            "Placing",
+            "addresses",
+            [
+                "Keeping the chosen addresses and finding their areas.",
+                "The addresses also supply postcode points and street postcodes.",
+            ],
+        ),
         BuildStage::ContextRecords => (
             "Wrote",
             "Writing",

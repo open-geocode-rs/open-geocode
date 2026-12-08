@@ -61,6 +61,36 @@ impl Chunk {
     fn word(&self, index: usize) -> u64 {
         self.words[index].load(Ordering::Relaxed)
     }
+
+    fn rank(&mut self) -> u64 {
+        let mut count = 0;
+        for block in 0..BLOCKS {
+            self.blocks[block] = count as u16;
+            count += (block * BLOCK_WORDS..(block + 1) * BLOCK_WORDS)
+                .map(|word| u64::from(self.word(word).count_ones()))
+                .sum::<u64>();
+        }
+        count
+    }
+
+    fn slot(&self, word: usize, bit: u32) -> Option<usize> {
+        let bits = self.word(word);
+        if bits & (1 << bit) == 0 {
+            return None;
+        }
+        let block = word / BLOCK_WORDS;
+        let before = (block * BLOCK_WORDS..word)
+            .map(|word| u64::from(self.word(word).count_ones()))
+            .sum::<u64>()
+            + u64::from((bits & ((1u64 << bit) - 1)).count_ones());
+        Some((self.base + u64::from(self.blocks[block]) + before) as usize)
+    }
+
+    fn restore_words(&self, words: Vec<u64>) {
+        for (word, bits) in self.words.iter().zip(words) {
+            word.store(bits, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -169,30 +199,37 @@ impl NodeSet {
     }
 
     pub(crate) fn save(&self, scratch: &Arc<Scratch>) -> Result<SpoolFile<ChunkBits>> {
+        self.save_ranked(scratch, &[])
+    }
+
+    fn save_ranked(
+        &self,
+        scratch: &Arc<Scratch>,
+        sparse: &[SparseChunk],
+    ) -> Result<SpoolFile<ChunkBits>> {
         let mut spool = Spool::create(scratch, "node-set")?;
+        let mut sparse = sparse.iter().peekable();
         for (index, chunk) in self.chunks.iter().enumerate() {
-            if let Some(chunk) = chunk.get() {
-                spool.write(&ChunkBits {
-                    index: index as u64,
-                    words: (0..WORDS).map(|word| chunk.word(word)).collect(),
-                })?;
-            }
+            let words = if let Some(chunk) = chunk.get() {
+                (0..WORDS).map(|word| chunk.word(word)).collect()
+            } else if let Some(chunk) = sparse.next_if(|chunk| chunk.index == index) {
+                chunk.words()
+            } else {
+                continue;
+            };
+            spool.write(&ChunkBits {
+                index: index as u64,
+                words,
+            })?;
         }
         spool.finish()
     }
 
     pub(crate) fn load(memory: &Arc<Budget>, saved: &SpoolFile<ChunkBits>) -> Result<Self> {
         let set = Self::new(memory);
-        for chunk in saved.reader()? {
-            let ChunkBits { index, words } = chunk?;
-            let index = usize::try_from(index)
-                .ok()
-                .filter(|index| *index < CHUNKS && words.len() == WORDS)
-                .ok_or(Error::Decode("node set chunk out of range"))?;
-            let chunk = set.chunk(index);
-            for (word, bits) in words.into_iter().enumerate() {
-                chunk.words[word].store(bits, Ordering::Relaxed);
-            }
+        for chunk in saved_chunks(saved)? {
+            let (index, words) = chunk?;
+            set.chunk(index).restore_words(words);
         }
         Ok(set)
     }
@@ -201,19 +238,7 @@ impl NodeSet {
         let counts = self
             .chunks
             .par_iter_mut()
-            .map(|slot| {
-                let Some(chunk) = slot.get_mut() else {
-                    return 0;
-                };
-                let mut count = 0u64;
-                for block in 0..BLOCKS {
-                    chunk.blocks[block] = count as u16;
-                    count += (block * BLOCK_WORDS..(block + 1) * BLOCK_WORDS)
-                        .map(|word| u64::from(chunk.word(word).count_ones()))
-                        .sum::<u64>();
-                }
-                count
-            })
+            .map(|slot| slot.get_mut().map_or(0, |chunk| chunk.rank()))
             .collect::<Vec<_>>();
         let mut base = 0;
         for (slot, count) in self.chunks.iter_mut().zip(counts) {
@@ -223,20 +248,180 @@ impl NodeSet {
             base += count;
         }
     }
+}
+
+#[derive(Debug)]
+struct RankedNodes {
+    sparse: Vec<SparseChunk>,
+    dense: NodeSet,
+}
+
+impl RankedNodes {
+    fn in_memory(mut dense: NodeSet) -> Self {
+        dense.rank();
+        Self {
+            sparse: Vec::new(),
+            dense,
+        }
+    }
+
+    fn mapped(mut dense: NodeSet) -> Result<Self> {
+        let memory = dense.reservation.get_mut().expect("node set reservation");
+        let mut sparse = Vec::new();
+        let mut base = 0;
+        for (index, slot) in dense.chunks.iter_mut().enumerate() {
+            let Some(chunk) = slot.get_mut() else {
+                continue;
+            };
+            let count = chunk.rank();
+            if count == 0 {
+                drop(slot.take());
+                memory.shrink(size_of::<Chunk>());
+            } else if SparseChunk::smaller_than_dense(count) {
+                SparseChunk::append(
+                    &mut sparse,
+                    memory,
+                    index,
+                    base,
+                    count,
+                    (0..WORDS).map(|word| chunk.word(word)),
+                )?;
+                drop(slot.take());
+                memory.shrink(size_of::<Chunk>());
+            } else {
+                chunk.base = base;
+            }
+            base += count;
+        }
+        Ok(Self { sparse, dense })
+    }
+
+    fn restore(memory: &Arc<Budget>, saved: &SpoolFile<ChunkBits>, len: usize) -> Result<Self> {
+        let _decoded_chunk = Reservation::forced(memory, WORDS * size_of::<u64>());
+        let mut dense = NodeSet::new(memory);
+        let mut sparse = Vec::new();
+        let mut base = 0;
+        for chunk in saved_chunks(saved)? {
+            let (index, words) = chunk?;
+            let count = words.iter().map(|word| u64::from(word.count_ones())).sum();
+            if count == 0 {
+                continue;
+            }
+            if SparseChunk::smaller_than_dense(count) {
+                SparseChunk::append(
+                    &mut sparse,
+                    dense.reservation.get_mut().expect("node set reservation"),
+                    index,
+                    base,
+                    count,
+                    words.into_iter(),
+                )?;
+            } else {
+                dense.chunk(index).restore_words(words);
+                let chunk = dense.chunks[index].get_mut().expect("restored node chunk");
+                chunk.rank();
+                chunk.base = base;
+            }
+            base += count;
+        }
+        if usize::try_from(base)? != len {
+            return Err(Error::Decode(
+                "node set does not match its coordinate slots",
+            ));
+        }
+        Ok(Self { sparse, dense })
+    }
+
+    fn save(&self, scratch: &Arc<Scratch>) -> Result<SpoolFile<ChunkBits>> {
+        self.dense.save_ranked(scratch, &self.sparse)
+    }
+
+    fn bytes(&self) -> u64 {
+        self.dense.bytes()
+    }
 
     fn slot(&self, id: i64) -> Option<usize> {
         let (chunk, word, bit) = position(id)?;
-        let chunk = self.chunks[chunk].get()?;
-        let bits = chunk.word(word);
-        if bits & (1 << bit) == 0 {
-            return None;
+        if let Some(chunk) = self.dense.chunks[chunk].get() {
+            return chunk.slot(word, bit);
         }
-        let block = word / BLOCK_WORDS;
-        let before = (block * BLOCK_WORDS..word)
-            .map(|word| u64::from(chunk.word(word).count_ones()))
-            .sum::<u64>()
-            + u64::from((bits & ((1u64 << bit) - 1)).count_ones());
-        Some((chunk.base + u64::from(chunk.blocks[block]) + before) as usize)
+        let at = self
+            .sparse
+            .binary_search_by_key(&chunk, |chunk| chunk.index)
+            .ok()?;
+        self.sparse[at].slot(word, bit)
+    }
+}
+
+#[derive(Debug)]
+struct SparseChunk {
+    index: usize,
+    base: u64,
+    ids: Box<[u16]>,
+}
+
+impl SparseChunk {
+    fn smaller_than_dense(count: u64) -> bool {
+        2 * size_of::<Self>() + count as usize * size_of::<u16>() < size_of::<Chunk>()
+    }
+
+    fn append(
+        chunks: &mut Vec<Self>,
+        memory: &mut Reservation,
+        index: usize,
+        base: u64,
+        count: u64,
+        words: impl Iterator<Item = u64>,
+    ) -> Result<()> {
+        if chunks.len() == chunks.capacity() {
+            let old = chunks.capacity();
+            let growth = old.max(1);
+            let reserved = (old + growth) * size_of::<Self>();
+            memory.force_grow(reserved);
+            chunks.try_reserve_exact(growth).map_err(|_| {
+                Error::OutOfResources("not enough memory for the sparse node directory".into())
+            })?;
+            memory.shrink(old * size_of::<Self>());
+            let actual = chunks.capacity() * size_of::<Self>();
+            memory.force_grow(actual.saturating_sub(reserved));
+            memory.shrink(reserved.saturating_sub(actual));
+        }
+        let count = count as usize;
+        memory.force_grow(count * size_of::<u16>());
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(count).map_err(|_| {
+            Error::OutOfResources("not enough memory for the sparse node IDs".into())
+        })?;
+        for (word, mut bits) in words.enumerate() {
+            while bits != 0 {
+                ids.push(Self::offset(word, bits.trailing_zeros()));
+                bits &= bits - 1;
+            }
+        }
+        chunks.push(Self {
+            index,
+            base,
+            ids: ids.into_boxed_slice(),
+        });
+        Ok(())
+    }
+
+    fn offset(word: usize, bit: u32) -> u16 {
+        (word * u64::BITS as usize + bit as usize) as u16
+    }
+
+    fn slot(&self, word: usize, bit: u32) -> Option<usize> {
+        let before = self.ids.binary_search(&Self::offset(word, bit)).ok()?;
+        Some(self.base as usize + before)
+    }
+
+    fn words(&self) -> Vec<u64> {
+        let mut words = vec![0; WORDS];
+        for &offset in &self.ids {
+            let offset = usize::from(offset);
+            words[offset / u64::BITS as usize] |= 1 << (offset % u64::BITS as usize);
+        }
+        words
     }
 }
 
@@ -244,6 +429,24 @@ impl NodeSet {
 pub(crate) struct ChunkBits {
     index: u64,
     words: Vec<u64>,
+}
+
+fn saved_chunks(
+    saved: &SpoolFile<ChunkBits>,
+) -> Result<impl Iterator<Item = Result<(usize, Vec<u64>)>>> {
+    let mut previous = None;
+    Ok(saved.reader()?.map(move |chunk| {
+        let ChunkBits { index, words } = chunk?;
+        let index = usize::try_from(index)
+            .ok()
+            .filter(|index| *index < CHUNKS && words.len() == WORDS)
+            .ok_or(Error::Decode("node set chunk out of range"))?;
+        if previous.is_some_and(|previous| previous >= index) {
+            return Err(Error::Decode("node set chunks are out of order"));
+        }
+        previous = Some(index);
+        Ok((index, words))
+    }))
 }
 
 impl Spill for ChunkBits {
@@ -383,7 +586,10 @@ impl MappedSlots {
             .open(&path)
             .map_err(failed)?;
         let bytes = file.metadata().map_err(failed)?.len();
-        if bytes < len as u64 * LOCATION_BYTES {
+        let needed = u64::try_from(len)?
+            .checked_mul(LOCATION_BYTES)
+            .ok_or(Error::Decode("node coordinates exceed the address space"))?;
+        if bytes < needed {
             return Err(Error::BadScratch {
                 path: path.clone(),
                 detail: "node location file is shorter than its checkpoint",
@@ -511,7 +717,7 @@ impl Entrances {
 
 #[derive(Debug)]
 pub(crate) struct Locations {
-    set: NodeSet,
+    set: RankedNodes,
     slots: Slots,
     tags: Vec<(i64, BTreeMap<String, String>)>,
     entrances: Entrances,
@@ -657,8 +863,7 @@ impl Locations {
         state: &LocationsState,
     ) -> Result<Self> {
         let set_file = SpoolFile::restore(scratch, &state.set)?;
-        let mut set = NodeSet::load(memory, &set_file)?;
-        set.rank();
+        let set = RankedNodes::restore(memory, &set_file, state.len)?;
         let tags_file = SpoolFile::<Tagged>::restore(scratch, &state.tags)?;
         let tags = tags_file
             .reader()?
@@ -830,14 +1035,18 @@ pub(crate) fn load(
         },
     )?;
     set.clear(cleared_to, ID_LIMIT);
-    let mut set = set;
-    set.rank();
+    let mapped = matches!(slots, Slots::Mapped(_));
+    let set = if mapped {
+        RankedNodes::mapped(set)?
+    } else {
+        RankedNodes::in_memory(set)
+    };
     let stats = LoadStats {
         needed,
         stored: slots.len() as u64,
         set_bytes: set.bytes(),
         location_bytes: needed * LOCATION_BYTES,
-        mapped: matches!(slots, Slots::Mapped(_)),
+        mapped,
         tagged: tags.len() as u64,
         entrances: entrances.ids.len() as u64,
         read_bytes,
@@ -879,18 +1088,18 @@ mod tests {
             1 << 33,
             (1 << 36) - 1,
         ];
-        let mut set = ranked(&ids);
+        let set = ranked(&ids);
         set.mark(&[64, 0]).expect("repeat");
         assert_eq!(set.len(), ids.len() as u64);
-        set.rank();
+        assert!(set.mark(&[-1]).is_err());
+        assert!(set.mark(&[1 << 36]).is_err());
+        let set = RankedNodes::in_memory(set);
         for (rank, id) in ids.iter().enumerate() {
             assert_eq!(set.slot(*id), Some(rank), "{id}");
         }
         for id in [2, 62, 65, 513, 65_537, 1 << 32] {
             assert_eq!(set.slot(id), None, "{id}");
         }
-        assert!(set.mark(&[-1]).is_err());
-        assert!(set.mark(&[1 << 36]).is_err());
     }
 
     #[test]
@@ -902,6 +1111,78 @@ mod tests {
             let kept = *id < 14 || *id >= 130_000;
             assert_eq!(set.contains(*id), kept, "{id}");
         }
+    }
+
+    #[test]
+    fn compact_node_ranks_survive_both_checkpoint_representations() {
+        let dir = TempDir::new("compact-locations");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
+        let memory = Budget::unlimited();
+        let chunk = i64::try_from(CHUNK_IDS).expect("chunk width");
+        let last = i64::try_from(ID_LIMIT - 1).expect("last node ID");
+        let mut ids = (0..chunk / 8).collect::<Vec<_>>();
+        ids.extend([chunk, chunk + 63, chunk + 64, 3 * chunk - 1, last]);
+        let missing = [chunk + 65, 9 * chunk + 511];
+        let set = NodeSet::new(&memory);
+        set.mark(&ids).expect("mark");
+        set.mark(&missing).expect("mark missing references");
+        for id in missing {
+            let id = u64::try_from(id).expect("positive node ID");
+            set.clear(id, id + 1);
+        }
+        let before = set.bytes();
+        let legacy = set.save(&scratch).expect("dense checkpoint");
+        let assert_ranks = |nodes: &RankedNodes| {
+            for (rank, &id) in ids.iter().enumerate() {
+                assert_eq!(nodes.slot(id), Some(rank), "{id}");
+            }
+            for id in missing.into_iter().chain([-1, chunk - 1, last + 1]) {
+                assert_eq!(nodes.slot(id), None, "{id}");
+            }
+        };
+
+        let compact = RankedNodes::mapped(set).expect("compact nodes");
+        assert!(compact.bytes() < before);
+        assert_eq!(compact.bytes(), memory.used() as u64);
+        assert_ranks(&compact);
+        let compact_saved = compact.save(&scratch).expect("compact checkpoint");
+        drop(compact);
+        assert_eq!(memory.used(), 0);
+
+        for saved in [&legacy, &compact_saved] {
+            let restored = RankedNodes::restore(&memory, saved, ids.len()).expect("restore ranks");
+            assert_eq!(restored.bytes(), memory.used() as u64);
+            assert_ranks(&restored);
+            assert!(matches!(
+                RankedNodes::restore(&memory, saved, ids.len() + 1),
+                Err(Error::Decode(
+                    "node set does not match its coordinate slots"
+                ))
+            ));
+        }
+        let dense = NodeSet::load(&memory, &compact_saved).expect("read saved bitmap");
+        assert_ranks(&RankedNodes::in_memory(dense));
+    }
+
+    #[test]
+    fn a_coordinate_checkpoint_rejects_duplicate_node_chunks() {
+        let dir = TempDir::new("duplicate-node-chunk");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
+        let mut spool = Spool::create(&scratch, "node-set").expect("spool");
+        let mut chunk = ChunkBits {
+            index: 0,
+            words: vec![0; WORDS],
+        };
+        chunk.words[0] = 1;
+        spool.write(&chunk).expect("first chunk");
+        spool.write(&chunk).expect("duplicate chunk");
+        let saved = spool.finish().expect("checkpoint");
+        let memory = Budget::unlimited();
+        assert!(matches!(
+            RankedNodes::restore(&memory, &saved, 1),
+            Err(Error::Decode("node set chunks are out of order"))
+        ));
+        assert_eq!(memory.used(), 0);
     }
 
     #[test]

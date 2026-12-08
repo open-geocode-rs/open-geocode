@@ -209,11 +209,20 @@ Rejected.
 
 ### Training shard count is fixed at 4, not taken from the cores
 
-Where. `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/builder/training.rs`.
+Where. `read_candidates`, `TRAIN_SHARDS` and `MIN_TRAIN_ROWS` in `src/builder/training.rs`.
 
+The Pack reader decodes the next small batch while the renderer works on the current batch, so one handoff covers several records.
+The renderer consumes records in candidate order so the random stream and previously seen names stay the same.
+Query phrases and house number markers are grouped by script once, keeping their original order so the same random choice selects the same text.
 Training runs four shards in parallel and averages their weights after the single epoch.
 More shards leave fewer rows for each model to learn from before averaging.
 The count is fixed instead of read from the core count so a build trains the same weights on every machine.
+A shared training ceiling leaves a fifth of the build budget above the fixed 512 MiB process reserve, capped at 8 GiB, outside resident lattice caches.
+Small builds already have the fixed reserve for untracked work, and Delaware at 256 MiB kept 238,866,253 lattice bytes resident without spilling.
+The caches reserve the known number of row slots for each shard and account for fuzzy corrections and free labels before admitting another row.
+A shard that crosses the ceiling goes to the existing indexed scratch file and replays the same shuffle.
+The historical planet training peak was 43,620 MiB RSS against 37,807 MiB tracked.
+At its 40,000 MiB budget the ceiling leaves about 7,898 MiB for that difference and transient work.
 A Pack that renders fewer than 1,000 rows skips training and parses with the built-in hand-set weights, because too few rows teach a model less than those weights already know.
 
 Rejected.
@@ -1129,6 +1138,58 @@ Evidence.
 A planet build drops 332 million rows from 3,141 files.
 Scanning names per row costs 3.2e11 string comparisons on this one thread.
 
+### The address book retains only requested rows in a lookup
+
+Where. `BookFile::lookup`, `BookFile::map_items` and `BookLookup` in `src/builder/osm/book.rs` and `src/builder/osm.rs`.
+
+A record batch decodes each address or lending chunk it touches once and keeps just the requested rows while preparing records.
+Record writing reserves the full combined extent of the address and lending mappings only when at least half of the build budget remains for writers and merges.
+When that reservation cannot be taken, each parallel reader seeks in its own handle to the original scratch file instead.
+Up to one MiB per reusable read buffer comes from the fixed worker reserve so normal reads can proceed when the shared budget is full.
+A larger buffer needs a reservation for the excess before it allocates and releases that charge when the lookup ends.
+If parallel readers compete for that budget, the lookup retries one chunk at a time in book order after freeing their buffers.
+House collection and address placement decode sequential book chunks on several workers and deliver rows in book order.
+They hold four chunks per worker at a time so a consumer that spills never leaves a large stretch of decoded rows waiting in memory.
+
+Rejected.
+
+- **Keep every decoded row from every touched chunk.** A record batch asking for one row per chunk could hold 64 times as many addresses as it uses.
+- **Report any decode failure before delivering a wave.** A failure in the consumer of an earlier row must still surface first.
+
+### Address book workers split the merge at complete cells
+
+Where. `write_address_book` in `src/builder/osm.rs` and `ExternalSorter::finish_ranges` in `src/extsort/mod.rs`.
+
+Fresh address runs retain the first and last cell in each scratch block so workers can seek to sampled range boundaries without rewriting scratch.
+Each worker folds whole slash-number cells, and one writer consumes their batches in order and groups every 64 entries into a Book chunk.
+The writer reuses checked scratch payloads for rows whose fields the slash pass leaves alone, while encoding their Book sort keys against the previous row.
+Workers share the sort budget and reserve input buffers, bounded output batches and space for complete slash cells together before any worker starts.
+Old checkpoint runs have no in-memory block marks, so their ordered reader still handles them with the existing checked codec and scratch format.
+
+Rejected.
+
+- **Cut at a fixed row count.** A slash number can lose neighboring house numbers that vote on its interpretation.
+- **Write a temporary Book per range.** A global Book chunk can straddle a range boundary, and writing both copies increases scratch traffic.
+- **Let workers reserve memory just before publishing a batch.** A later worker can hold the space the first worker needs while the writer waits for the first worker.
+
+Evidence.
+
+The 28-worker USA run spent 2m57.6s writing the address book with one saturated reader decoding rows and parsing fields.
+
+### Scratch compression starts from measured throughput
+
+Where. `Scratch::choose_initial_level` in `src/extsort/scratch.rs`.
+
+Large Linux builds sample the scratch filesystem before opening any sorter run.
+The timed write includes syncing the sample, and the read frees the sample's cached pages first.
+Start at level 3 when either measured rate is below 32 MiB/s per worker, capped at 16 workers.
+The existing scratch pressure rule still increases compression when necessary.
+A failed measurement leaves the starting level unchanged.
+
+On saved spill frames for addresses and places, level 3 stored about 2 and 5 percentage points less of the raw bytes than level 1.
+The measured compression rate was 572 and 375 MiB/s per worker at level 1 and 382 and 249 MiB/s at level 3.
+These rates put the estimated break-even point for a write and read above 32 MiB/s per worker on both samples.
+
 ### External sorter spill rules
 
 Where. `ExternalSorter`, `MIN_RUN_FRACTION` and `Spiller` in `src/extsort/mod.rs`.
@@ -1167,7 +1228,7 @@ Evidence.
 
 ### Imported address rows repeat, dispute or stand alone by distance
 
-Where. `find_repeated_houses`, `REPEATED_HOUSE_RADIUS_M` and `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
+Where. `find_repeated_houses`, `KeptHouses`, `REPEATED_HOUSE_RADIUS_M` and `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
 
 One record answers for one house.
 An imported row within 100 m of a kept address of its house agrees with it and is dropped.
@@ -1177,6 +1238,23 @@ If it came from the row's own source nothing disagrees, because one source place
 A row farther still, or stating another postcode, locality or area than every kept address near it, is a house of its own.
 The 1 km limit stays below half the 2 km street-group cell, so it never joins what the cell grid keeps apart as two runs of one street, and far below the spacing of the places a street name repeats in.
 Where two houses of one street name and number lie closer, the postcode or the locality tells them apart.
+Kept houses of one key are indexed by cubic cells on the unit sphere, so the same lookup works at the date line and the poles.
+The chord between two points is no longer than the arc between them, and each component of the chord is no longer than the chord itself.
+The grid checks every cell intersecting the query's coordinate ranges out to the radius divided by the Earth's radius, with a small margin for rounding.
+The distance test still measures the arc, and candidates are tested in insertion order so the first kept house wins a distance tie.
+House keys are partitioned across workers before sorting, so one worker still judges all rows for one key in the same order.
+Partitioned House runs start at zstd level 3 because smaller runs with the same rows can occupy more disk at level 1.
+They still use a higher level when the scratch ledger has raised it.
+Collection is capped per part, and completed parts release their collection registrations before asking for merge buffers from the shared budget.
+A part that can reserve all its run buffers merges directly, and several such parts may run together.
+When no waiting part fits, one part takes the available merge budget and one worker's remaining reserve on its own.
+A part that fits that allowance merges directly without rewriting its runs.
+Each merge on that path checks its read buffers against the remaining budget and one worker's reserve, with bytes already held charged first.
+One sorter restores address book order to the verdicts from all workers.
+
+At 2,000 MiB and 12 workers on Illinois, Wisconsin and Tokyo, both builds wrote 367,424,610 raw House bytes for 7,183,956 items at zstd level 1.
+The partitioned build wrote 28 runs and peaked at 250,002,040 compressed bytes.
+The baseline wrote three runs and peaked at 247,342,053 compressed bytes, with one merge pass in both builds.
 
 Rejected.
 
@@ -1184,11 +1262,18 @@ Rejected.
 - **A radius larger than 1 km.** It would merge two villages' Hauptstrasse, or a rural road crossing a county line where the numbers start over, and join street runs the cell grid keeps apart.
 - **Call a same-source second point a dispute.** Japan's land ministry places a block or lot cut by a road or a river at several points and flags one representative in a column OpenAddresses drops.
   Nothing disagrees, the row only repeats the house.
+- **Compare with every house already kept for a key.** The number of comparisons grows quadratically when the same street and number repeat across widely separated places.
+  The grid visits only the cells near each point.
+- **Give each merge the collection share.** In an earlier planet build the extra merge passes held old and new scratch at once and filled the scratch budget.
+- **Start all merges at once with the full allowance each.** Their buffers may exceed the shared budget once all parts are open.
 
 Evidence.
 
 A row geocoded to the wrong end of a street or to another town lies beyond the radius and is kept as the house it says it is.
 Examples are two villages' Hauptstrasse and Japan's lots cut by a road or river.
+In a planet build before the grid, one Houses worker accounted for 99.3% of samples in the profile window and spent 73.1% of its samples in trigonometric functions.
+The worker held approximately one full core for 13m40s of the 15m42s stage.
+The wide-area Pack test checks the exact kept and disputed rows from 515 imports sharing a key across more than 500 km, including a distance tie.
 
 ### Join street ways within the locality, not per way
 
@@ -1204,6 +1289,37 @@ Rejected.
 - **One record per OSM way.** A road drawn as many ways would be many answers.
 - **Join all ways of a name across the country.** One name is many streets across a country.
 - **Join only within a ward.** A street in a city's ward must be named by the city and join across the wards.
+
+### Prepare joined street geometry in the name groups
+
+Where. `join_streets` in `src/builder/osm.rs`.
+
+Each name group prepares the joined street records on workers, including the geometry round trip used for records that stay in memory.
+The build assigns sequence numbers and pushes records into the sorter in the original group order so ties keep their order.
+
+Evidence.
+
+The USA build at `84bc155d` used 28 workers and a derived memory budget of 29,960 MiB.
+The main thread had 394 samples in geometry encoding in the first 50 seconds of `join streets`.
+Street containment and joining already ran across workers, as did zstd compression.
+The named-record encoder first appeared at 49.7 seconds near the end of street work, and the POI resolver appeared at 53.0 seconds.
+The captured street work called for moving geometry preparation into the existing groups.
+
+### Compare structured keys by prefix and finish independent files together
+
+Where. `Entry` and `merge` in `src/search/structured.rs`.
+
+Both sorts compare a cached big-endian prefix before looking at the rest of the key.
+When the prefix ties, the remaining bytes and any short key length preserve byte order, then the document or cell id breaks ties.
+The complete key remains the input to the FST and the scratch encoding.
+The by-cell file can finish beside the street and gazetteer files after the merge assigns all name ordinals and releases the shared list table.
+The Pack appends the finished files in section order.
+
+Evidence.
+
+The 28-worker USA build at `84bc155d` spent 7,112 of 26,858 samples in `memcmp` during the first structured-index window.
+The capture sampled both the chunk sort and the external merge.
+The structured key sorter wrote 379,869,711 entries across the stage.
 
 ### Judge an import source by its first rows, not by open rings
 
@@ -1591,6 +1707,11 @@ The node pass keeps only the coordinates of marked nodes, appended in id order, 
 Marked ids the input lacks are unmarked as the pass goes so ranks stay dense.
 This costs 8 B per needed node plus 0.13 B per id of the id space, and og needs about one node in seven.
 Coordinates are memory-mapped from scratch when the budget cannot hold them.
+After the mapped node pass clears missing ids, sparse bitmap chunks become sorted 16-bit offsets wherever the offsets and their directory use less memory than the bitmap.
+The bitmap serves concurrent marking, so the memory savings begin after the node pass finds the needed coordinates.
+The dense rank path remains in use for dense chunks and for coordinates held in memory.
+A checkpoint still stores the same bitmap words, and mapped restore builds the compact directory as it reads those words.
+The number of restored ids must match the saved coordinate slot count.
 
 Rejected.
 
@@ -1601,12 +1722,33 @@ Evidence.
 
 8 B per needed node plus 0.13 B per id, against 21 B per reference written twice by the sort approach.
 About one node in seven is needed.
+The IWT squeeze with a 256 MiB builder budget reached its 1,690 MiB cgroup limit during ways assembly on `67109f8`.
+The baseline retained a 837 MiB node bitmap for 84.5 MiB of mapped coordinate slots, and the capped run read 89.8 GiB while the way input barely advanced.
 
 ### Import Overture Places through DuckDB and resolve matches against OSM
 
 Where. `current_release`, `query`, and `RawPlace::place` in `src/builder/places/overture.rs`, `Place` and `Identity` in `src/builder/places/mod.rs`, `overture_bounds` in `src/builder/osm/pbf.rs`, `same_imported_place` in `src/builder/osm/poi.rs`, `Run::import_overture` in `src/builder/osm.rs`, `Writer::write` in `src/pack/record_store.rs`, and `Catalogue::find_id` in `src/pack/ids.rs`.
 
 `--overture` reads the current supported Places release through DuckDB. The query projects the fields OG uses and prunes by the footprint's bounding boxes. `Footprint` clips the points to the supplied polygons. Regional builds publish compressed candidate rows only after a complete query, keyed by release and footprint so the same inputs can be replayed when admission rules or POI matching change. OG admits only reviewed provider and licence combinations and carries the notices and original GERS IDs in the Pack.
+
+The query engine takes up to 64 MiB per build worker from the available budget, with a 256 MiB minimum and a 2 GiB ceiling.
+A smaller allowance reduces the query thread count.
+The reservation lasts until the query process exits, and cached rows need no reservation.
+The shared-pin aggregate can use several workers because the order of its coordinate groups has no effect on the join.
+The final scan uses one worker and disables read-ahead to keep the row order used to break ties during the build.
+A trial with parallel workers in both parts returned the same raw row set for Washington DC in a different order.
+
+On a cold build, the Overture query starts before the OSM passes when the existing shared build budget and scratch forecast leave room.
+Regional builds write the same temporary zstd candidate file in the cache directory and account for that volume's free space.
+The file becomes the regional cache only after the import stage has used the rows successfully.
+A worldwide build counts the new temporary file against scratch and removes it as soon as replay finishes.
+The import stage checks the footprint and verification stamps again, applies publication policy and assigns the normal record sequence in query order.
+It reports a query error after using any earlier rows, as with a synchronous query.
+Temporary files are excluded from the checkpoint, so a resume before import checks the published cache and starts another query when needed.
+A warm cache leaves the engine unreserved.
+If the background file reaches its allowance, the import stage runs the query in place with its usual resource limits.
+
+The 28-worker cold USA build spent 10m22s in Overture after 8m04s in earlier work.
 
 The raw confidence floor is 0.80 with a 0.77 Foursquare exception. A 16-area sample of release 2026-11-18.0 found 34,468 eligible Foursquare-rooted POIs at exactly 0.77. Seattle kept 69% of eligible Foursquare-rooted candidates at 0.80, while each sampled area outside the US kept none. A release-specific review must confirm the normalized name and pin within 15 meters, or the record must come from an AllThePlaces store locator with an address and a POI name containing its brand. The Seattle sample included unbranded municipal inventory such as maintenance sites classified as parks and branch records with only a neighbourhood as a name. Other contributing datasets can appear only as field provenance and may share upstream records, so their presence cannot establish an independent confirmation.
 
@@ -1727,10 +1869,16 @@ Rejected.
 
 ### Record writing runs three jobs on their own threads, and the text merge starts early
 
-Where. `Writer::commit`, `Merging` and `Sealing` in `src/pack/mod.rs`.
+Where. `Writer::commit_stream`, `Merging` and `Sealing` in `src/pack/mod.rs` and `Writer::add_batch` in `src/pack/text_index.rs`.
 
-When a batch is committed, the dictionaries, the text index and the record store with its spatial pairs each run on their own thread, joined per batch, so each still takes records in order.
+Persistent writers for the dictionaries and text index work beside the record store and spatial writer, and each takes batches in order.
+The text writer renders completed address groups in parallel while preserving one document at a time submission order and index segment boundaries.
+It renders on its own thread when the caller is already on a Rayon worker, since the caller may use a separate pool.
+The last address group of a batch stays open so the next batch can extend it.
 Merging the text index's segments is most of sealing and runs on one thread, so it starts at once beside the parts sealed before it.
+The sealing checkpoint waits for the text parts to commit and release their writers, then syncs those immutable directories while the merge writes its own directory.
+Record sealing goes on while the merge runs, and the Pack still receives the record store, text and spatial sections in order.
+A checkpoint includes the merged directory only after it is complete, so a resumed build can reuse committed input parts and replace any partial merge.
 
 Rejected.
 

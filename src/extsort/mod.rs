@@ -4,7 +4,7 @@ mod scratch;
 
 use std::{
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     marker::PhantomData,
     sync::{
         Arc,
@@ -29,10 +29,10 @@ use block::{
     BLOCK_BYTES, Block, Cursor, Failure, Frame, MIN_BLOCK_BYTES, Prefetch, Run, RunWriter, Stream,
 };
 pub use merge::Merge;
+pub(crate) use scratch::{CheckpointDirectory, file_name, flushed};
 pub use scratch::{
     IoTimes, Ledger, MANIFEST_FILE, Owner, Scratch, ScratchFile, Shortfall, Traffic,
 };
-pub(crate) use scratch::{file_name, flushed};
 
 const IO_BUFFER_BYTES: usize = 1 << 20;
 const MIN_RUN_FRACTION: usize = 16;
@@ -44,6 +44,9 @@ pub trait Spill: Sized {
     fn decode(input: &mut &[u8]) -> Result<Self>;
     fn resident_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+    }
+    fn range_key(&self) -> Option<[u8; 8]> {
+        None
     }
     fn encode_after(&self, delta: &mut Delta, out: &mut Vec<u8>) {
         let _ = delta;
@@ -103,6 +106,7 @@ pub struct ExternalSorter<T> {
     budget: Arc<Budget>,
     owner: Arc<Owner>,
     share_bytes: usize,
+    merge_bytes: usize,
     reservation: Spillable,
     buffer: Vec<T>,
     runs: Vec<Run>,
@@ -127,11 +131,13 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         budget: &Arc<Budget>,
         share_bytes: usize,
     ) -> Self {
+        let share_bytes = share_bytes.max(1);
         Self {
             scratch: Arc::clone(scratch),
             budget: Arc::clone(budget),
             owner,
-            share_bytes: share_bytes.max(1),
+            share_bytes,
+            merge_bytes: share_bytes,
             reservation: Spillable::new(budget),
             buffer: Vec::new(),
             runs: Vec::new(),
@@ -139,6 +145,12 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
             items: 0,
             runs_written: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    #[must_use]
+    pub fn merge_within(mut self, bytes: usize) -> Self {
+        self.merge_bytes = bytes.max(1);
+        self
     }
 
     pub fn push(&mut self, item: T) -> Result<()> {
@@ -231,12 +243,116 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
     }
 
     pub fn finish(mut self) -> Result<Sorted<T>> {
+        match self.collect_for_finish()? {
+            Collected::Memory(items, memory) => Ok(Sorted::Memory(items, memory)),
+            Collected::Runs(runs) => {
+                let share = self.reservation.share(self.merge_bytes);
+                finish_runs(&self.scratch, &self.owner, &self.budget, runs, share, None)
+            }
+        }
+    }
+
+    pub(crate) fn finish_ranges(mut self, memory: RangeMemory) -> Result<RangedSort<T>> {
+        let runs = match self.collect_for_finish()? {
+            Collected::Memory(items, memory) => {
+                return Ok(RangedSort::Ordered(Box::new(Sorted::Memory(items, memory))));
+            }
+            Collected::Runs(runs) => runs,
+        };
+        let share = self.reservation.share(self.merge_bytes);
+        if rayon::current_num_threads() > 1
+            && runs.len() <= merge::fan_in(&runs, share)
+            && let Some(RangePlan { cuts, reservations }) = self.range_plan(&runs, memory)?
+        {
+            return Ok(self.open_ranges(runs, &cuts, reservations));
+        }
+        finish_runs(&self.scratch, &self.owner, &self.budget, runs, share, None)
+            .map(|sorted| RangedSort::Ordered(Box::new(sorted)))
+    }
+
+    fn range_plan(&self, runs: &[Run], memory: RangeMemory) -> Result<Option<RangePlan>> {
+        let mut cell_bytes = 0usize;
+        let mut frame_bytes = 0;
+        for run in runs {
+            let Some((cell, frame)) =
+                run.range_buffer_bytes(memory.cell_row_bytes, memory.raw_multiplier)
+            else {
+                return Ok(None);
+            };
+            cell_bytes = cell_bytes.saturating_add(cell);
+            frame_bytes = frame_bytes.max(frame);
+        }
+        let per_range = merge::read_bytes(runs)?
+            .saturating_add(memory.output_bytes)
+            .saturating_add(cell_bytes)
+            .saturating_add(frame_bytes)
+            .max(1);
+        let available = self.budget.limit().saturating_sub(self.budget.used());
+        let parts = rayon::current_num_threads().min(available / per_range);
+        if parts < 2 {
+            return Ok(None);
+        }
+        let Some(cuts) = sampled_cuts(runs, parts) else {
+            return Ok(None);
+        };
+        let mut reservations = Vec::with_capacity(cuts.len() + 1);
+        for _ in 0..=cuts.len() {
+            let mut reservation = Reservation::empty(&self.budget);
+            if !reservation.try_grow(per_range) {
+                return Ok(None);
+            }
+            reservations.push(reservation);
+        }
+        Ok(Some(RangePlan { cuts, reservations }))
+    }
+
+    fn open_ranges(
+        &self,
+        runs: Vec<Run>,
+        cuts: &[[u8; 8]],
+        reservations: Vec<Reservation>,
+    ) -> RangedSort<T> {
+        note_merge(&self.owner, &runs);
+        let mut ranges: Vec<Vec<Cursor>> = (0..=cuts.len()).map(|_| Vec::new()).collect();
+        for run in runs {
+            for (range, cursor) in ranges.iter_mut().zip(run.partition(cuts)) {
+                range.extend(cursor);
+            }
+        }
+        RangedSort::Ranges(
+            ranges
+                .into_iter()
+                .zip(reservations)
+                .map(|(cursors, memory)| MergeRange {
+                    scratch: Arc::clone(&self.scratch),
+                    cursors,
+                    memory,
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn prepare_merge(mut self) -> Result<PreparedSort<T>> {
+        Ok(match self.collect_for_finish()? {
+            Collected::Memory(items, memory) => PreparedSort::Memory(items, memory),
+            Collected::Runs(runs) => PreparedSort::Runs(PreparedRuns {
+                scratch: self.scratch,
+                owner: self.owner,
+                budget: self.budget,
+                read_bytes: merge::read_bytes(&runs)?,
+                max_bytes: self.merge_bytes,
+                runs,
+            }),
+        })
+    }
+
+    fn collect_for_finish(&mut self) -> Result<Collected<T>> {
         if self.runs.is_empty() && self.spiller.is_none() {
             self.buffer.par_sort_unstable();
             let reservation =
                 std::mem::replace(&mut self.reservation, Spillable::new(&self.budget))
                     .into_reservation();
-            return Ok(Sorted::Memory(
+            return Ok(Collected::Memory(
                 std::mem::take(&mut self.buffer).into_iter(),
                 reservation,
             ));
@@ -246,16 +362,7 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         if let Some(spiller) = self.spiller.take() {
             runs.extend(spiller.join()?);
         }
-        let share = self.reservation.share(self.share_bytes);
-        let fan_in = merge::fan_in(&runs, share);
-        let runs = merge::premerge::<T>(&self.scratch, &self.owner, &self.budget, runs, fan_in)?;
-        let passes = runs.iter().map(|run| run.depth).max().unwrap_or(0) + 1;
-        self.owner.merged(runs.len(), passes);
-        Ok(Sorted::Merge(Merge::open(
-            &self.scratch,
-            runs,
-            &self.budget,
-        )?))
+        Ok(Collected::Runs(runs))
     }
 
     fn spill(&mut self) -> Result<()> {
@@ -288,6 +395,170 @@ impl<T: Spill + Ord + Send + Sync + 'static> ExternalSorter<T> {
         }
         Ok(())
     }
+}
+
+enum Collected<T> {
+    Memory(std::vec::IntoIter<T>, Reservation),
+    Runs(Vec<Run>),
+}
+
+pub(crate) enum RangedSort<T> {
+    Ordered(Box<Sorted<T>>),
+    Ranges(Vec<MergeRange>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RangeMemory {
+    pub(crate) output_bytes: usize,
+    pub(crate) cell_row_bytes: usize,
+    pub(crate) raw_multiplier: usize,
+}
+
+struct RangePlan {
+    cuts: Vec<[u8; 8]>,
+    reservations: Vec<Reservation>,
+}
+
+pub(crate) struct MergeRange {
+    scratch: Arc<Scratch>,
+    cursors: Vec<Cursor>,
+    memory: Reservation,
+}
+
+impl MergeRange {
+    pub(crate) fn open<T: Spill + Ord>(self) -> Result<Merge<T>> {
+        Merge::open_cursors(&self.scratch, self.cursors, self.memory, 1)
+    }
+}
+
+fn sampled_cuts(runs: &[Run], parts: usize) -> Option<Vec<[u8; 8]>> {
+    let mut samples = Vec::new();
+    for run in runs {
+        samples.extend(run.samples()?);
+    }
+    samples.sort_unstable_by_key(|&(key, _)| key);
+    let first = samples.first()?.0;
+    let rows = samples.iter().map(|&(_, rows)| rows).sum::<u64>();
+    let mut sum = 0;
+    let mut next = 1;
+    let mut cuts = Vec::with_capacity(parts - 1);
+    for (key, rows_in_frame) in samples {
+        sum += rows_in_frame;
+        let reached = u128::from(sum) * parts as u128 / u128::from(rows);
+        if reached >= next && next < parts as u128 {
+            if key != first && cuts.last() != Some(&key) {
+                cuts.push(key);
+            }
+            next = reached + 1;
+        }
+    }
+    (!cuts.is_empty()).then_some(cuts)
+}
+
+pub(crate) enum PreparedSort<T> {
+    Memory(std::vec::IntoIter<T>, Reservation),
+    Runs(PreparedRuns),
+}
+
+pub(crate) struct PreparedRuns {
+    scratch: Arc<Scratch>,
+    owner: Arc<Owner>,
+    budget: Arc<Budget>,
+    read_bytes: usize,
+    max_bytes: usize,
+    runs: Vec<Run>,
+}
+
+impl PreparedRuns {
+    fn open<T: Spill + Ord>(self, buffers: Reservation) -> Result<Sorted<T>> {
+        note_merge(&self.owner, &self.runs);
+        Ok(Sorted::Merge(Merge::open_reserved(
+            &self.scratch,
+            self.runs,
+            buffers,
+        )?))
+    }
+}
+
+pub(crate) enum AdmittedSort<T> {
+    Memory(std::vec::IntoIter<T>, Reservation),
+    Runs(PreparedRuns, Reservation),
+    Exclusive { part: PreparedRuns, reserve: usize },
+}
+
+impl<T: Spill + Ord> PreparedSort<T> {
+    pub(crate) fn admit(self) -> std::result::Result<AdmittedSort<T>, Self> {
+        match self {
+            Self::Memory(items, memory) => Ok(AdmittedSort::Memory(items, memory)),
+            Self::Runs(runs) => {
+                let mut buffers = Reservation::empty(&runs.budget);
+                if runs.read_bytes <= runs.max_bytes && buffers.try_grow(runs.read_bytes) {
+                    Ok(AdmittedSort::Runs(runs, buffers))
+                } else {
+                    Err(Self::Runs(runs))
+                }
+            }
+        }
+    }
+
+    pub(crate) fn admit_exclusive(self, reserve: usize) -> AdmittedSort<T> {
+        match self {
+            Self::Memory(items, memory) => AdmittedSort::Memory(items, memory),
+            Self::Runs(part) => AdmittedSort::Exclusive { part, reserve },
+        }
+    }
+}
+
+impl<T: Spill + Ord> AdmittedSort<T> {
+    pub(crate) fn open(self) -> Result<Sorted<T>> {
+        match self {
+            Self::Memory(items, memory) => Ok(Sorted::Memory(items, memory)),
+            Self::Runs(part, buffers) => part.open(buffers),
+            Self::Exclusive { part, reserve } => {
+                let held = part.budget.used();
+                let limit = part
+                    .budget
+                    .limit()
+                    .saturating_add(reserve)
+                    .saturating_sub(held);
+                if part.read_bytes <= part.max_bytes.min(limit) {
+                    let buffers = Reservation::forced(&part.budget, part.read_bytes);
+                    return part.open(buffers);
+                }
+                let available = part.budget.limit().saturating_sub(held);
+                finish_runs(
+                    &part.scratch,
+                    &part.owner,
+                    &part.budget,
+                    part.runs,
+                    part.max_bytes.min(available),
+                    Some(limit),
+                )
+            }
+        }
+    }
+}
+
+fn finish_runs<T: Spill + Ord>(
+    scratch: &Arc<Scratch>,
+    owner: &Arc<Owner>,
+    budget: &Arc<Budget>,
+    runs: Vec<Run>,
+    share: usize,
+    read_limit: Option<usize>,
+) -> Result<Sorted<T>> {
+    let fan_in = merge::fan_in(&runs, share);
+    let runs = merge::premerge::<T>(scratch, owner, budget, runs, fan_in, read_limit)?;
+    if let Some(limit) = read_limit {
+        merge::check_read_limit(&runs, limit)?;
+    }
+    note_merge(owner, &runs);
+    Ok(Sorted::Merge(Merge::open(scratch, runs, budget)?))
+}
+
+fn note_merge(owner: &Owner, runs: &[Run]) {
+    let passes = runs.iter().map(|run| run.depth).max().unwrap_or(0) + 1;
+    owner.merged(runs.len(), passes);
 }
 
 struct Batch<T> {
@@ -335,7 +606,7 @@ impl RunSpill {
                     return Ok(());
                 }
                 Err(Failure::Full(shortfall)) => {
-                    let level = self.scratch.level();
+                    let level = self.scratch.level_for(&self.owner);
                     let (mut older, kept): (Vec<_>, Vec<_>) = std::mem::take(runs)
                         .into_iter()
                         .partition(|run| run.level < level);
@@ -375,13 +646,13 @@ fn write_run<T: Spill + Sync>(
     let mut position = 0;
     while position < items.len() {
         let end = items.len().min(position + per_block * wave);
-        let level = scratch.level();
+        let level = scratch.level_for(owner);
         let frames = items[position..end]
             .par_chunks(per_block)
             .map(|chunk| {
                 let mut raw = Vec::with_capacity(block + block / 4);
                 block::encode_block(chunk, &mut raw);
-                Frame::compress(raw, chunk.len(), level)
+                Frame::compress(raw, chunk.len(), level).map(|frame| frame.with_keys(chunk))
             })
             .collect::<Vec<_>>();
         let (mut raw_bytes, mut count) = (0, 0);
@@ -601,9 +872,13 @@ impl<T: Spill> IndexedSpool<T> {
     }
 
     pub fn write(&mut self, item: &T) -> Result<()> {
+        self.write_encoded(|buffer| item.encode(buffer))
+    }
+
+    pub(crate) fn write_encoded(&mut self, encode: impl FnOnce(&mut Vec<u8>)) -> Result<()> {
         self.offsets.push(self.bytes);
         self.buffer.clear();
-        item.encode(&mut self.buffer);
+        encode(&mut self.buffer);
         self.prefix.clear();
         put_u64(&mut self.prefix, self.buffer.len() as u64);
         self.file.write_all(&self.prefix)?;
@@ -624,11 +899,17 @@ impl<T: Spill> IndexedSpool<T> {
 
 #[derive(Debug)]
 pub struct IndexedSpoolFile<T> {
-    map: Option<memmap2::Mmap>,
+    access: IndexedAccess,
     file: ScratchFile,
     offsets: Vec<u64>,
     saved: Option<ScratchFile>,
     _marker: PhantomData<T>,
+}
+
+#[derive(Debug)]
+enum IndexedAccess {
+    Mapped(memmap2::Mmap),
+    Positioned(Arc<Budget>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -646,7 +927,7 @@ impl<T> IndexedSpoolFile<T> {
         // again while mapped.
         let map = unsafe { memmap2::Mmap::map(&read) }.at("failed to map scratch file", &path)?;
         Ok(Self {
-            map: Some(map),
+            access: IndexedAccess::Mapped(map),
             file,
             offsets,
             saved,
@@ -692,6 +973,21 @@ impl<T> IndexedSpoolFile<T> {
             .collect();
         Self::map(file, offsets, Some(saved))
     }
+
+    pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<Budget>) {
+        self.access = IndexedAccess::Positioned(Arc::clone(memory));
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.file.bytes()
+    }
+
+    fn truncated(&self) -> Error {
+        Error::BadScratch {
+            path: self.file.path().to_path_buf(),
+            detail: "truncated",
+        }
+    }
 }
 
 impl<T: Spill> IndexedSpoolFile<T> {
@@ -703,23 +999,18 @@ impl<T: Spill> IndexedSpoolFile<T> {
         self.offsets.is_empty()
     }
 
-    pub fn bytes(&self) -> u64 {
-        self.map.as_ref().map_or(0, |map| map.len() as u64)
+    pub fn get(&self, index: usize) -> Result<T> {
+        self.reader().get(index)
     }
 
-    pub fn get(&self, index: usize) -> Result<T> {
-        let bytes = self.map.as_deref().unwrap_or_default();
-        let truncated = || Error::BadScratch {
-            path: self.file.path().to_path_buf(),
-            detail: "truncated",
-        };
-        let mut input = usize::try_from(self.offsets[index])
-            .ok()
-            .and_then(|offset| bytes.get(offset..))
-            .ok_or_else(truncated)?;
-        let len = usize::try_from(get_u64(&mut input)?)
-            .map_err(|_| Error::Decode("scratch item too large"))?;
-        let mut item = input.get(..len).ok_or_else(truncated)?;
+    pub(crate) fn reader(&self) -> IndexedSpoolReader<'_, T> {
+        IndexedSpoolReader {
+            spool: self,
+            positioned: None,
+        }
+    }
+
+    fn decode(&self, mut item: &[u8]) -> Result<T> {
         let value = T::decode(&mut item)?;
         if !item.is_empty() {
             return Err(Error::BadScratch {
@@ -731,10 +1022,105 @@ impl<T: Spill> IndexedSpoolFile<T> {
     }
 }
 
-impl<T> Drop for IndexedSpoolFile<T> {
-    fn drop(&mut self) {
-        drop(self.map.take());
+pub(crate) struct IndexedSpoolReader<'a, T> {
+    spool: &'a IndexedSpoolFile<T>,
+    positioned: Option<PositionedSpoolReader>,
+}
+
+struct PositionedSpoolReader {
+    file: File,
+    bytes: Vec<u8>,
+    memory: Reservation,
+}
+
+impl PositionedSpoolReader {
+    fn resize(&mut self, len: usize, path: &std::path::Path) -> Result<()> {
+        let growth = len
+            .saturating_sub(IO_BUFFER_BYTES)
+            .saturating_sub(self.memory.bytes());
+        if growth != 0 && !self.memory.try_grow(growth) {
+            return Err(Error::OutOfResources(format!(
+                "reading a {len}-byte scratch item from {} exceeds the build memory budget: raise --memory-budget-mb",
+                path.display()
+            )));
+        }
+        if len > self.bytes.capacity() {
+            self.bytes = Vec::new();
+            if self.bytes.try_reserve_exact(len).is_err() {
+                self.memory.release_all();
+                return Err(Error::OutOfResources(format!(
+                    "cannot allocate {len} bytes to read {}",
+                    path.display()
+                )));
+            }
+        }
+        self.bytes.resize(len, 0);
+        Ok(())
     }
+}
+
+impl<T: Spill> IndexedSpoolReader<'_, T> {
+    pub(crate) fn get(&mut self, index: usize) -> Result<T> {
+        let spool = self.spool;
+        let start = *spool.offsets.get(index).ok_or_else(|| spool.truncated())?;
+        let memory = match &spool.access {
+            IndexedAccess::Mapped(map) => {
+                let mut input = usize::try_from(start)
+                    .ok()
+                    .and_then(|offset| map.get(offset..))
+                    .ok_or_else(|| spool.truncated())?;
+                let len = indexed_item_len(&mut input)?;
+                return spool.decode(input.get(..len).ok_or_else(|| spool.truncated())?);
+            }
+            IndexedAccess::Positioned(memory) => memory,
+        };
+
+        let end = spool
+            .offsets
+            .get(index + 1)
+            .copied()
+            .unwrap_or_else(|| spool.bytes());
+        let span = end
+            .checked_sub(start)
+            .filter(|span| *span > 0 && end <= spool.bytes())
+            .ok_or_else(|| spool.truncated())?;
+        let path = spool.file.path();
+        if self.positioned.is_none() {
+            self.positioned = Some(PositionedSpoolReader {
+                file: File::open(path).at("failed to open scratch file", path)?,
+                bytes: Vec::new(),
+                memory: Reservation::empty(memory),
+            });
+        }
+        let reader = self.positioned.as_mut().expect("positioned reader opened");
+        reader
+            .file
+            .seek(SeekFrom::Start(start))
+            .at("failed to seek scratch file", path)?;
+        let mut prefix = [0; 10];
+        let prefix_bytes = usize::try_from(span.min(prefix.len() as u64))?;
+        reader
+            .file
+            .read_exact(&mut prefix[..prefix_bytes])
+            .at("failed to read scratch item length", path)?;
+        let mut input = &prefix[..prefix_bytes];
+        let len = indexed_item_len(&mut input)?;
+        let used = u64::try_from(prefix_bytes - input.len())?;
+        if used.checked_add(u64::try_from(len)?) != Some(span) {
+            return Err(spool.truncated());
+        }
+        reader.resize(len, path)?;
+        reader.bytes[..input.len()].copy_from_slice(input);
+        reader
+            .file
+            .read_exact(&mut reader.bytes[input.len()..])
+            .at("failed to read scratch item", path)?;
+        spool.decode(&reader.bytes)
+    }
+}
+
+fn indexed_item_len(input: &mut &[u8]) -> Result<usize> {
+    usize::try_from(get_u64(input)?).map_err(|_| Error::Decode("scratch item too large"))
 }
 
 macro_rules! spill_tuple_of_unsigned {
@@ -813,6 +1199,81 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_compression_floor_applies_to_spills_and_merges() {
+        let (_dir, scratch) = scratch("compression-floor");
+        let budget = Budget::unlimited();
+        let houses = scratch.owner("houses");
+        houses.compress_at_least(3);
+        let streets = scratch.owner("streets");
+        let rows = [(1_u64, 1_u64), (3, 3)];
+        let control = write_run(&scratch, &streets, &rows, BLOCK_BYTES, 1).expect("street run");
+        assert_eq!(control.level, 1);
+        let first = write_run(&scratch, &houses, &rows, BLOCK_BYTES, 1).expect("first house run");
+        let second = write_run(&scratch, &houses, &[(2_u64, 2_u64)], BLOCK_BYTES, 1)
+            .expect("second house run");
+        assert_eq!((first.level, second.level), (3, 3));
+        let merged =
+            merge::merge_into::<(u64, u64)>(&scratch, &houses, &budget, vec![first, second])
+                .expect("merged houses");
+        assert_eq!(merged.level, 3);
+        let decoded = Merge::<(u64, u64)>::open(&scratch, vec![merged], &budget)
+            .expect("open merged houses")
+            .collect::<Result<Vec<_>>>()
+            .expect("read merged houses");
+        assert_eq!(decoded, [(1, 1), (2, 2), (3, 3)]);
+        assert_eq!(scratch.level(), 1);
+
+        assert!(scratch.raise_level(3));
+        let stronger = write_run(&scratch, &houses, &rows, BLOCK_BYTES, 1).expect("pressure run");
+        assert_eq!(stronger.level, 6);
+    }
+
+    #[test]
+    fn a_shared_range_frame_checks_its_compressed_length() {
+        struct RangedNumber(u64);
+
+        impl Spill for RangedNumber {
+            fn encode(&self, out: &mut Vec<u8>) {
+                put_u64(out, self.0);
+            }
+
+            fn decode(input: &mut &[u8]) -> Result<Self> {
+                Ok(Self(get_u64(input)?))
+            }
+
+            fn range_key(&self) -> Option<[u8; 8]> {
+                Some(self.0.to_be_bytes())
+            }
+        }
+
+        let (_dir, scratch) = scratch("range-length");
+        let owner = scratch.owner("ranges");
+        let items = (0..32).map(RangedNumber).collect::<Vec<_>>();
+        let run = write_run(&scratch, &owner, &items, BLOCK_BYTES, 1).expect("write run");
+        let path = run.state().files(&scratch).next().expect("chunk");
+        let mut partitions = run.partition(&[16_u64.to_be_bytes()]);
+        File::options()
+            .write(true)
+            .open(&path)
+            .expect("open chunk")
+            .write_all(&u32::MAX.to_le_bytes())
+            .expect("damage length");
+        let mut first = partitions[0].take().expect("first range");
+        assert!(matches!(
+            first.next_block(),
+            Err(Error::BadScratch {
+                detail: "block extends beyond its range" | "block length is out of range",
+                ..
+            })
+        ));
+        drop(first);
+        assert!(path.exists());
+        drop(partitions);
+        assert!(!path.exists());
+        assert_eq!(owner.traffic().live_bytes, 0);
+    }
+
+    #[test]
     fn in_memory_sort_writes_no_runs() {
         let (_dir, scratch) = scratch("memory");
         let mut sorter = ExternalSorter::new(&scratch, "pairs", &Budget::unlimited(), usize::MAX);
@@ -874,7 +1335,7 @@ mod tests {
             .collect::<Vec<_>>();
         let fan_in = merge::fan_in(&runs, 64 << 20);
         assert!(fan_in > runs.len());
-        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in)
+        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in, None)
             .expect("premerge");
         assert_eq!(runs.len(), 200);
         let merged = Merge::<(u64, u64)>::open(&scratch, runs, &budget)
@@ -889,6 +1350,59 @@ mod tests {
         assert_eq!(traffic.items_read, 50_000);
         assert_eq!(traffic.live_bytes, 0);
         assert_eq!(files(&scratch), 0);
+    }
+
+    #[test]
+    fn a_merge_waits_while_another_part_holds_the_shared_budget() {
+        let (_dir, scratch) = scratch("merge-admission");
+        let budget = Budget::new(1 << 20);
+        let prepare = || {
+            let mut sorter = ExternalSorter::new(&scratch, "pairs", &budget, 1 << 16)
+                .merge_within(budget.limit());
+            for pair in [(3_u64, 7_u64), (1, 8), (2, 5)] {
+                sorter.push(pair).expect("push");
+            }
+            sorter.checkpoint().expect("flush the collected pairs");
+            sorter.prepare_merge().expect("prepare the merge")
+        };
+        let first = prepare();
+        let second = prepare();
+        let PreparedSort::Runs(runs) = &first else {
+            panic!("the prepared pairs spilled")
+        };
+        let held = Reservation::forced(&budget, budget.limit() - runs.read_bytes);
+        let first = first.admit().ok().expect("one part fits");
+        assert_eq!(budget.used(), budget.limit());
+        let second = second.admit().err().expect("second part waits");
+        let expected = [(1, 8), (2, 5), (3, 7)];
+        assert_eq!(sorted(first.open().expect("merge first part")), expected);
+        let second = second.admit().ok().expect("the first part released memory");
+        assert_eq!(sorted(second.open().expect("merge second part")), expected);
+        assert_eq!(budget.used(), held.bytes());
+    }
+
+    #[test]
+    fn an_exclusive_merge_uses_worker_reserve_without_rewriting_runs() {
+        let (_dir, scratch) = scratch("exclusive-merge");
+        let budget = Budget::new(1 << 20);
+        let mut sorter =
+            ExternalSorter::new(&scratch, "pairs", &budget, 1 << 16).merge_within(budget.limit());
+        for pair in [(3_u64, 7_u64), (1, 8), (2, 5)] {
+            sorter.push(pair).expect("push");
+            sorter.checkpoint().expect("flush a part");
+        }
+        let prepared = sorter.prepare_merge().expect("prepare the merge");
+        let previously_written = scratch.spilled_bytes();
+        let worker_reserve = 1 << 20;
+        let held = Reservation::forced(&budget, budget.limit() + worker_reserve / 2);
+        let exclusive = prepared.admit().err().expect("normal budget is in use");
+        let merged = exclusive
+            .admit_exclusive(worker_reserve)
+            .open()
+            .expect("merge");
+        assert_eq!(sorted(merged), [(1, 8), (2, 5), (3, 7)]);
+        assert_eq!(scratch.spilled_bytes(), previously_written);
+        assert_eq!(budget.used(), held.bytes());
     }
 
     #[test]
@@ -913,7 +1427,7 @@ mod tests {
             .max(64 << 10);
         let fan_in = merge::fan_in(&runs, share);
         assert_eq!(fan_in, 3);
-        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in)
+        let runs = merge::premerge::<(u64, u64)>(&scratch, &owner, &budget, runs, fan_in, None)
             .expect("premerge");
         assert_eq!(runs.len(), 3);
         let traffic = owner.traffic();
@@ -1086,6 +1600,85 @@ mod tests {
         drop(file);
         assert_eq!(scratch.live_bytes(), 0);
         assert_eq!(files(&scratch), 0);
+    }
+
+    #[test]
+    fn a_positioned_spool_read_rejects_an_item_past_its_extent() {
+        let (_dir, scratch) = scratch("indexed-extent");
+        let mut spool = IndexedSpool::create(&scratch, "indexed").expect("spool");
+        spool.write(&(15_u64, 4_u64)).expect("first item");
+        spool.write(&(10_u64, 3_u64)).expect("second item");
+        let mut file = spool.finish().expect("finish");
+        file.use_positioned_reads(&Budget::unlimited());
+        file.offsets[1] -= 1;
+        assert!(matches!(
+            file.get(0),
+            Err(Error::BadScratch {
+                detail: "truncated",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn positioned_spool_reads_admit_large_buffers_and_keep_small_reads_available() {
+        #[derive(Debug, PartialEq, Eq)]
+        struct Padding(usize);
+
+        impl Spill for Padding {
+            fn encode(&self, out: &mut Vec<u8>) {
+                out.resize(out.len() + self.0, 0);
+            }
+
+            fn decode(input: &mut &[u8]) -> Result<Self> {
+                Ok(Self(std::mem::take(input).len()))
+            }
+        }
+
+        let (_dir, scratch) = scratch("indexed-memory");
+        let mut spool = IndexedSpool::create(&scratch, "indexed").expect("spool");
+        for len in [IO_BUFFER_BYTES, IO_BUFFER_BYTES + 1, IO_BUFFER_BYTES + 2, 4] {
+            spool.write(&Padding(len)).expect("write item");
+        }
+        let mut file = spool.finish().expect("finish");
+        let budget = Budget::new(1);
+        let held = Reservation::forced(&budget, 1);
+        file.use_positioned_reads(&budget);
+        let mut reader = file.reader();
+        let rejected = |result: Result<Padding>, len: usize| {
+            let Err(Error::OutOfResources(message)) = result else {
+                panic!("expected an out-of-resources error, got {result:?}");
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "reading a {len}-byte scratch item from {} exceeds the build memory budget: raise --memory-budget-mb",
+                    file.file.path().display()
+                )
+            );
+        };
+        assert_eq!(
+            reader.get(0).expect("item within worker reserve"),
+            Padding(IO_BUFFER_BYTES)
+        );
+        rejected(reader.get(1), IO_BUFFER_BYTES + 1);
+        assert_eq!(reader.get(3).expect("small item after refusal"), Padding(4));
+        assert_eq!(budget.used(), held.bytes());
+        drop(held);
+
+        assert_eq!(
+            reader.get(1).expect("admitted large item"),
+            Padding(IO_BUFFER_BYTES + 1)
+        );
+        assert_eq!(budget.used(), 1);
+        rejected(reader.get(2), IO_BUFFER_BYTES + 2);
+        assert_eq!(
+            reader.get(1).expect("reused large item"),
+            Padding(IO_BUFFER_BYTES + 1)
+        );
+        assert_eq!(budget.used(), 1);
+        drop(reader);
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]

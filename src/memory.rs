@@ -182,9 +182,13 @@ impl Reservation {
         self.bytes += bytes;
     }
 
+    pub(crate) fn shrink(&mut self, bytes: usize) {
+        self.bytes -= bytes;
+        self.budget.release(bytes, self.spillable);
+    }
+
     pub fn release_all(&mut self) {
-        self.budget.release(self.bytes, self.spillable);
-        self.bytes = 0;
+        self.shrink(self.bytes);
     }
 
     pub fn take(&mut self) -> Self {

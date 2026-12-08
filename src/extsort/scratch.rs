@@ -20,6 +20,8 @@ use crate::{
 
 const LEVELS: [i32; 4] = [1, 3, 6, 9];
 const DISK_PROBE_BYTES: u64 = 256 << 20;
+#[cfg(target_os = "linux")]
+const SPEED_SAMPLE_BYTES: usize = 256 << 20;
 pub const MANIFEST_FILE: &str = "resume.json";
 const CHECKPOINT_LABEL: &str = "checkpoint";
 
@@ -57,6 +59,11 @@ struct Pins {
     voided: Option<String>,
 }
 
+pub(crate) struct CheckpointDirectory {
+    pub path: PathBuf,
+    pub durable: Vec<PathBuf>,
+}
+
 #[derive(Debug, Default)]
 struct DiskProbe {
     free: Option<u64>,
@@ -67,6 +74,7 @@ struct DiskProbe {
 #[derive(Debug, Default)]
 pub struct Owner {
     label: String,
+    compression_floor: AtomicI32,
     items_written: AtomicU64,
     raw_written: AtomicU64,
     written: AtomicU64,
@@ -84,6 +92,10 @@ pub struct Owner {
 impl Owner {
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    pub(crate) fn compress_at_least(&self, level: i32) {
+        self.compression_floor.fetch_max(level, Ordering::Relaxed);
     }
 
     pub(super) fn wrote(&self, items: u64, raw: u64, bytes: u64) {
@@ -313,6 +325,67 @@ impl Scratch {
         self.level.load(Ordering::Relaxed)
     }
 
+    pub(super) fn level_for(&self, owner: &Owner) -> i32 {
+        self.level()
+            .max(owner.compression_floor.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn choose_initial_level(&self, input_bytes: u64, workers: usize) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if !cfg!(test)
+            && input_bytes >= 8 * SPEED_SAMPLE_BYTES as u64
+            && self
+                .budget()
+                .is_none_or(|budget| budget >= 2 * SPEED_SAMPLE_BYTES as u64)
+            && resources::free_disk(&self.path)
+                .is_some_and(|free| free >= 4 * SPEED_SAMPLE_BYTES as u64)
+            && let Ok((write, read)) = self.disk_speed()
+        {
+            self.level
+                .store(initial_level(write, read, workers), Ordering::Relaxed);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (input_bytes, workers);
+        self.check_cancelled()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn disk_speed(&self) -> Result<(Duration, Duration)> {
+        use std::{
+            io::{Read, Seek},
+            os::fd::AsRawFd,
+        };
+
+        const BLOCK_BYTES: usize = 1 << 20;
+        let mut file = tempfile::tempfile_in(&self.path)?;
+        let mut bytes = vec![0; BLOCK_BYTES];
+        let mut random = crate::util::random::SplitMix64(0);
+        for word in bytes.as_chunks_mut::<8>().0 {
+            *word = random.next().to_le_bytes();
+        }
+        let write = Instant::now();
+        for at in 0..SPEED_SAMPLE_BYTES / BLOCK_BYTES {
+            self.check_cancelled()?;
+            bytes[..std::mem::size_of::<usize>()].copy_from_slice(&at.to_le_bytes());
+            file.write_all(&bytes)?;
+        }
+        file.sync_data()?;
+        let write = write.elapsed();
+        // SAFETY: file owns a valid descriptor for the duration of the advice.
+        let advice =
+            unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        if advice != 0 {
+            return Err(io::Error::from_raw_os_error(advice).into());
+        }
+        file.rewind()?;
+        let read = Instant::now();
+        for _ in 0..SPEED_SAMPLE_BYTES / BLOCK_BYTES {
+            self.check_cancelled()?;
+            file.read_exact(&mut bytes)?;
+        }
+        Ok((write, read.elapsed()))
+    }
+
     pub(super) fn raise_level(&self, from: i32) -> bool {
         let Some(next) = LEVELS.iter().copied().find(|level| *level > from) else {
             return false;
@@ -376,7 +449,11 @@ impl Scratch {
         }
     }
 
-    fn try_reserve(&self, owner: &Owner, bytes: u64) -> std::result::Result<(), Shortfall> {
+    pub(crate) fn try_reserve(
+        &self,
+        owner: &Owner,
+        bytes: u64,
+    ) -> std::result::Result<(), Shortfall> {
         let cap = self.cap(bytes);
         let mut live = self.live.load(Ordering::Relaxed);
         let next = loop {
@@ -458,12 +535,32 @@ impl Scratch {
     }
 
     pub fn commit(&self, files: &[PathBuf], manifest: &[u8]) -> Result<()> {
+        self.commit_with_directory(files, None, manifest)
+    }
+
+    pub(crate) fn commit_with_directory(
+        &self,
+        files: &[PathBuf],
+        directory: Option<&CheckpointDirectory>,
+        manifest: &[u8],
+    ) -> Result<()> {
         let synced = self.pins.lock().expect("pins lock").synced.clone();
         let mut newly = Vec::new();
-        for path in files {
+        let mut sync = |path: &Path| -> Result<()> {
             if !synced.contains(path) {
                 sync_path(path)?;
-                newly.push(path.clone());
+                newly.push(path.to_path_buf());
+            }
+            Ok(())
+        };
+        for path in files {
+            if let Some(directory) = directory.filter(|directory| directory.path == *path) {
+                for child in &directory.durable {
+                    sync(child)?;
+                }
+                sync_directory(path);
+            } else {
+                sync(path)?;
             }
         }
         let pending = self.path.join(format!("{MANIFEST_FILE}.pending"));
@@ -704,6 +801,12 @@ impl Scratch {
     pub(super) fn count_written(&self, bytes: u64) {
         self.written.fetch_add(bytes, Ordering::Relaxed);
     }
+
+    pub(crate) fn record_file_write(&self, owner: &Owner, bytes: u64, elapsed: Duration) {
+        self.add_write_time(elapsed);
+        owner.wrote(0, bytes, bytes);
+        self.count_written(bytes);
+    }
 }
 
 impl Drop for Scratch {
@@ -758,6 +861,29 @@ fn sync_directory(path: &Path) {
 
 fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
+}
+
+#[cfg(target_os = "linux")]
+fn initial_level(write: Duration, read: Duration, workers: usize) -> i32 {
+    let slow_mib_per_second = 32 * workers.clamp(1, 16);
+    let threshold =
+        Duration::from_secs_f64((SPEED_SAMPLE_BYTES >> 20) as f64 / slow_mib_per_second as f64);
+    if write.max(read) > threshold {
+        LEVELS[1]
+    } else {
+        LEVELS[0]
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn the_slower_scratch_direction_sets_the_starting_level() {
+    let fast = Duration::from_millis(300);
+    let slow = Duration::from_millis(600);
+    assert_eq!(initial_level(fast, fast, 28), 1);
+    assert_eq!(initial_level(fast, slow, 28), 3);
+    assert_eq!(initial_level(slow, fast, 28), 3);
+    assert_eq!(initial_level(slow, fast, 8), 1);
 }
 
 fn mib(bytes: u64) -> u64 {
@@ -907,12 +1033,11 @@ impl Write for ScratchFile {
             .as_mut()
             .expect("open until dropped")
             .write(buffer);
-        self.scratch.add_write_time(started.elapsed());
         let done = written.as_ref().map_or(0, |written| *written as u64);
         self.scratch.release(&self.owner, asked - done);
         self.bytes += done;
-        self.owner.wrote(0, done, done);
-        self.scratch.count_written(done);
+        self.scratch
+            .record_file_write(&self.owner, done, started.elapsed());
         written
     }
 

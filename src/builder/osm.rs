@@ -33,10 +33,11 @@ mod tiger;
 mod timezone;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fmt,
     fs::{self, File},
     io::{BufWriter, Seek, SeekFrom, Write},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -50,6 +51,7 @@ use super::training::{
 };
 use crate::error::{Error, IoPathExt, Result};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 use crate::country::CountryCode;
 use crate::geo::Extent;
@@ -59,7 +61,9 @@ use crate::{
     builder::{
         addresses::{self, AddressFile, AddressSource},
         places::{Identity, Place, overture},
-        plan::{BuildPlan, ItemCounts, Scanned, StaffedPlan, Workers, plan_build_holding},
+        plan::{
+            BuildPlan, ItemCounts, Scanned, StaffedPlan, WORKER_BYTES, Workers, plan_build_holding,
+        },
         progress::{BuildObserver, BuildStage, Progress, TerminalObserver},
         qrank::QRank,
         report::{
@@ -70,8 +74,8 @@ use crate::{
     },
     enclosing::AreaTags,
     extsort::{
-        ExternalSorter, IndexedSpool, RunState, Scratch, ScratchFile, Sorted, SorterState, Spill,
-        Spool, SpoolFile,
+        AdmittedSort, ExternalSorter, IndexedSpool, MergeRange, RangeMemory, RangedSort, RunState,
+        Scratch, ScratchFile, Sorted, SorterState, Spill, Spool, SpoolFile,
     },
     memory::{Budget, Reservation},
     pack::{
@@ -86,9 +90,9 @@ use crate::{
     record::{ObjectType, PlaceLayer, PlaceRecord, Record, RejectedRecord, StreetRecord},
     resources::Resources,
     text_index::PostcodeAreas,
-    util::geo::point_lon_lat,
+    util::geo::{EARTH_RADIUS_M, haversine_m, point_lon_lat},
 };
-use book::{Book, BookFile};
+use book::{Book, BookFile, Lookup};
 use boundary::{
     BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, SourceContext,
     TownDot, Vertex, record_context,
@@ -107,12 +111,13 @@ use pbf::for_each_block;
 pub use pbf::replication_timestamp;
 use scan::scan_block;
 use spill::{
-    Body, Datasets, House, Lent, PendingAddress, PendingNamed, PendingRecord, PlacedAddress,
-    WayKind, point_key,
+    AddressBookRow, Body, Datasets, House, Lent, PendingAddress, PendingNamed, PendingRecord,
+    PlacedAddress, WayKind, point_key,
 };
 use timezone::Timezones;
 
 const WRITE_BATCH_RECORDS: usize = 16_384;
+const OVERTURE_SCRATCH_HEADROOM_PERCENT: u64 = 5;
 
 #[derive(Clone)]
 pub struct BuildOsmOptions {
@@ -329,6 +334,7 @@ fn build_in_current_pool(options: &BuildOsmOptions, plan: BuildPlan) -> Result<B
 }
 
 struct Run<'a> {
+    early_overture: Option<overture::EarlyQuery>,
     options: &'a BuildOsmOptions,
     plan: BuildPlan,
     budget: usize,
@@ -947,7 +953,7 @@ impl<'a> Run<'a> {
             .as_deref()
             .map(crate::builder::resume::FileStamp::of)
             .transpose()?;
-        if let Some(found) = leftover {
+        let mut building = if let Some(found) = leftover {
             Self::resume(options, plan, fingerprint, typed_queries, &found)
         } else {
             if options.leftover == Leftover::Resume {
@@ -957,7 +963,20 @@ impl<'a> Run<'a> {
                 ));
             }
             Self::fresh(options, plan, fingerprint, typed_queries)
+        }?;
+        let ((run, stage), _) = building.split_mut();
+        if matches!(
+            stage,
+            Stage::Inputs { .. }
+                | Stage::Scanned(_)
+                | Stage::Membered(_)
+                | Stage::Located(_)
+                | Stage::Bounded(_)
+                | Stage::WithAddresses(_)
+        ) {
+            run.early_overture = run.start_overture();
         }
+        Ok(building)
     }
 
     fn new(
@@ -969,7 +988,6 @@ impl<'a> Run<'a> {
         build: Build,
     ) -> Self {
         let budget = usize::try_from(plan.sorter_bytes).unwrap_or(usize::MAX);
-        scratch.cancel_on(Arc::clone(&options.cancel));
         scratch.set_cache_bytes(
             plan.resources
                 .available_memory_bytes
@@ -981,6 +999,7 @@ impl<'a> Run<'a> {
             .metered(&scratch, &memory);
         let footprint_memory = Reservation::empty(&memory);
         Self {
+            early_overture: None,
             options,
             plan,
             budget,
@@ -1026,6 +1045,8 @@ impl<'a> Run<'a> {
         let mut generation = Generation::create(&options.pack)?;
         let scratch = generation
             .create_scratch(options.scratch_dir.as_deref(), options.scratch_budget_bytes)?;
+        scratch.cancel_on(Arc::clone(&options.cancel));
+        scratch.choose_initial_level(input_bytes, rayon::current_num_threads())?;
         let pointer = generation.path().join(SCRATCH_POINTER_FILE);
         File::create(&pointer)
             .and_then(|mut file| {
@@ -1107,6 +1128,8 @@ impl<'a> Run<'a> {
         let scratch = Scratch::reopen(&found.scratch, &files, state.next_file)?;
         scratch.set_budget(options.scratch_budget_bytes);
         scratch.seed(&state.ledger);
+        scratch.cancel_on(Arc::clone(&options.cancel));
+        scratch.choose_initial_level(plan.input_bytes, rayon::current_num_threads())?;
         let mut generation = Generation::reopen(&options.pack, &found.generation);
         generation.attach(&scratch);
         let memory = budget_of(&plan);
@@ -1217,11 +1240,21 @@ impl<'a> Run<'a> {
                 self.import_overture(&mut with.bounded.sorters.places)?;
                 Stage::WithOverture(with)
             }
-            Stage::WithOverture(with) => Stage::Placed(self.order_contexts(with)?),
-            Stage::Placed(unjoined) => Stage::Streets(self.join_streets(unjoined)?),
-            Stage::Streets(joined) => Stage::Book(self.write_address_book(joined)?),
-            Stage::Book(booked) => Stage::Houses(self.find_repeated_houses(booked)?),
-            Stage::Houses(judged) => Stage::Addresses(self.place_addresses(judged)?),
+            Stage::WithOverture(with) => {
+                Stage::Placed(self.measure_step(Step::Contexts, |run| run.order_contexts(with))?)
+            }
+            Stage::Placed(unjoined) => {
+                Stage::Streets(self.measure_step(Step::Streets, |run| run.join_streets(unjoined))?)
+            }
+            Stage::Streets(joined) => Stage::Book(
+                self.measure_step(Step::AddressBook, |run| run.write_address_book(joined))?,
+            ),
+            Stage::Book(booked) => Stage::Houses(
+                self.measure_step(Step::Houses, |run| run.find_repeated_houses(booked))?,
+            ),
+            Stage::Houses(judged) => Stage::Addresses(
+                self.measure_step(Step::Addresses, |run| run.place_addresses(judged))?,
+            ),
             Stage::Addresses(addressed) => {
                 Stage::Sealing(Box::new(self.write_records(addressed, generation)?))
             }
@@ -1232,6 +1265,18 @@ impl<'a> Run<'a> {
             Stage::Sealing(indexing) => Stage::Sealed(Box::new(self.seal(*indexing)?)),
             Stage::Sealed(finished) => Stage::Sealed(finished),
         })
+    }
+
+    fn measure_step<T>(
+        &mut self,
+        step: Step,
+        build: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let stage = step.stage();
+        self.progress.start(stage, None)?;
+        let output = build(self)?;
+        self.progress.finish(stage);
+        Ok(output)
     }
 
     fn scan(&mut self, mut gathered: Gathered, index: usize) -> Result<MarkedInput> {
@@ -1719,11 +1764,17 @@ impl<'a> Run<'a> {
                     if area.as_ref().is_some_and(|area| area(point) == Some(false)) {
                         return Ok(Err("outside_area"));
                     }
-                    Ok(Ok(PendingAddress::new(&record, 0, 0)?))
+                    let address = PendingAddress::new(&record, 0, 0)?;
+                    let town_names = if parcels {
+                        [None, None]
+                    } else {
+                        [record.address.locality, record.address.place]
+                    };
+                    Ok(Ok((address, town_names)))
                 },
-                |address| {
+                |(address, town_names)| {
                     let id = *dataset.get_or_insert_with(|| build.datasets.id(&file.dataset));
-                    build.push_address(sorters, address, id, !parcels)?;
+                    build.push_address(sorters, address, id, Some(town_names))?;
                     Ok(None)
                 },
             )?;
@@ -1853,28 +1904,60 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    fn overture_cache(&self) -> PathBuf {
+        self.options
+            .overture_cache
+            .clone()
+            .unwrap_or_else(|| self.options.pack.join("overture-cache"))
+    }
+
+    fn start_overture(&self) -> Option<overture::EarlyQuery> {
+        let release = self.fingerprint.overture.clone()?;
+        let free = crate::resources::free_disk(self.scratch.path())? / 10 * 9;
+        let plan_need = if crate::resources::same_volume(self.scratch.path(), &self.plan.output_dir)
+        {
+            self.plan.shared_disk_needed_bytes
+        } else {
+            self.plan.scratch_disk_needed_bytes
+        };
+        let disk_room = free.saturating_sub(plan_need.saturating_sub(self.plan.held_scratch_bytes));
+        let cap_room = self.scratch.budget().map_or(disk_room, |cap| {
+            let margin = cap / 100 * OVERTURE_SCRATCH_HEADROOM_PERCENT;
+            cap.saturating_sub(self.plan.scratch_disk_needed_bytes.saturating_add(margin))
+        });
+        let locations = if self.plan.locations_in_memory {
+            self.plan.items.needed_nodes.saturating_mul(NODE_SLOT_BYTES)
+        } else {
+            0
+        };
+        let reserve = self
+            .plan
+            .budget_needed_bytes
+            .saturating_add(locations)
+            .max(self.plan.memory_budget_bytes / 2);
+        let footprint =
+            overture_footprint(&self.options.inputs, &self.fingerprint.overture_boundaries).ok()?;
+        overture::EarlyQuery::start(
+            release,
+            self.overture_cache(),
+            &self.scratch,
+            &self.memory,
+            overture::EarlyAllowance {
+                workers: rayon::current_num_threads(),
+                build_memory: usize::try_from(reserve).unwrap_or(usize::MAX),
+                scratch_bytes: disk_room.min(cap_room),
+            },
+            footprint,
+        )
+    }
+
     fn read_overture(
         &mut self,
         release: &str,
         places: &mut ExternalSorter<PendingNamed>,
     ) -> Result<()> {
-        let boundaries = &self.fingerprint.overture_boundaries;
-        let mut inputs = Vec::with_capacity(self.options.inputs.len());
-        for (index, input) in self.options.inputs.iter().enumerate() {
-            let path = boundaries
-                .get(index)
-                .and_then(Option::as_ref)
-                .map(|stamp| stamp.path.as_path());
-            inputs.push((pbf::overture_bounds(input)?, path));
-        }
-        let footprint = overture::Footprint::load(&inputs)?;
-        for stamp in boundaries.iter().flatten() {
-            if *stamp != FileStamp::of(&stamp.path)? {
-                return Err(Error::BadInput(
-                    "an Overture boundary changed during the build".into(),
-                ));
-            }
-        }
+        let footprint =
+            overture_footprint(&self.options.inputs, &self.fingerprint.overture_boundaries)?;
         let verified = if let Some(stamp) = &self.fingerprint.overture_verified {
             let verified = overture::VerifiedPlaces::load(&stamp.path, release)?;
             if *stamp != crate::builder::resume::FileStamp::of(&stamp.path)? {
@@ -1886,20 +1969,19 @@ impl<'a> Run<'a> {
         } else {
             overture::VerifiedPlaces::default()
         };
+        let cache = self.overture_cache();
         let progress = &self.progress;
         let build = &mut self.build;
-        let default_cache = self.options.pack.join("overture-cache");
-        let cache = self
-            .options
-            .overture_cache
-            .as_deref()
-            .unwrap_or(&default_cache);
         let report = overture::import(
-            release,
-            &footprint,
-            self.scratch.path(),
-            cache,
-            &verified,
+            &overture::ImportOptions {
+                release,
+                footprint: &footprint,
+                scratch: self.scratch.path(),
+                cache: &cache,
+                verified: &verified,
+                memory: &self.memory,
+            },
+            self.early_overture.take(),
             || progress.check(),
             |place| {
                 build.push_place(places, place)?;
@@ -2119,7 +2201,7 @@ impl<'a> Run<'a> {
                     imports,
                     records,
                 },
-            books,
+            mut books,
             postcodes,
         } = addressed;
         let Contexts {
@@ -2136,6 +2218,8 @@ impl<'a> Run<'a> {
             region_groups,
             ..
         } = contexts;
+        self.progress
+            .start(BuildStage::ContextRecords, Some(ordered.len()))?;
         let mut writer = Writer::create_in(
             generation,
             Arc::clone(&self.scratch),
@@ -2164,7 +2248,6 @@ impl<'a> Run<'a> {
         writer.set_extents(extents);
         writer.set_region_groups(region_groups);
         let mut sample = Sampler::default();
-        let context_count = ordered.len();
         let qrank = match &self.options.qrank {
             Some(path) => Some(QRank::load(path, &self.memory)?),
             None => None,
@@ -2189,32 +2272,31 @@ impl<'a> Run<'a> {
             writer,
             &mut sample,
             ordered.into_reader(),
-            context_count,
             &index,
             None,
             qrank.as_ref(),
             zoning.as_ref(),
             &self.progress,
-            BuildStage::ContextRecords,
         )?;
+        self.progress.finish(BuildStage::ContextRecords);
+        let book_mappings = books.reserve_mappings(&self.memory);
+        self.progress
+            .start(BuildStage::Records, Some(records.stats().items))?;
         let points = postcodes
             .into_reader()
             .map(|point| point.map(|NamedPoint { name, point }| (name, point)))
             .collect::<Result<Vec<_>>>()?;
         writer.set_postcode_areas(PostcodeAreas::new(points));
         let records = sorted(&mut self.sorted, "records", records);
-        let items = records.stats().items;
         let (writer, ranked) = write_ordered(
             writer,
             &mut sample,
             records.finish()?,
-            items,
             &index,
             Some(&books),
             qrank.as_ref(),
             zoning.as_ref(),
             &self.progress,
-            BuildStage::Records,
         )?;
         if let (Some(path), Some(zoning)) = (&self.options.timezones, &zoning) {
             let metadata = fs::metadata(path)?;
@@ -2248,6 +2330,7 @@ impl<'a> Run<'a> {
             });
         }
         drop(qrank);
+        drop((books, book_mappings));
         let atoms = index.write_reverse_atoms(
             &self.scratch,
             &self.memory,
@@ -2256,7 +2339,8 @@ impl<'a> Run<'a> {
             &self.options.pack.join(areas::CACHE),
             || self.progress.check(),
         )?;
-        drop((index, books, files));
+        drop((index, files));
+        self.progress.finish(BuildStage::Records);
         self.build.report.phases.record_write_ms = phase.elapsed().as_millis();
         self.build.report.scratch.peak_tracked_bytes = self.memory.peak() as u64;
         self.progress.start(BuildStage::Indexes, None)?;
@@ -2389,13 +2473,14 @@ impl<'a> Run<'a> {
             }
             None => None,
         };
-        let sealing = match saved.sealing {
+        let (sealing, checkpoint_directory) = match saved.sealing {
             Some(sealing) => {
                 let state = sealing.state()?;
                 files.extend(sealing.files());
-                Some(state)
+                let directory = sealing.checkpoint_directory(&state);
+                (Some(state), directory)
             }
-            None => None,
+            None => (None, None),
         };
         for state in geometry.iter().chain(&town_votes) {
             files.extend(state.files(&scratch));
@@ -2473,7 +2558,7 @@ impl<'a> Run<'a> {
         };
         let bytes = serde_json::to_vec(&manifest);
         self.footprints = manifest.state.footprints;
-        scratch.commit(&files, &bytes?)?;
+        scratch.commit_with_directory(&files, checkpoint_directory.as_ref(), &bytes?)?;
         self.checkpoints.wall_ms += started.elapsed().as_millis() as u64;
         Ok(())
     }
@@ -2568,9 +2653,15 @@ impl<'a> Run<'a> {
             )?;
         }
         if self.options.tiger {
-            let counties = tiger::counties_for_pack(&sealed.path(), &self.options.pack)?;
+            let gate = tiger::Gate::new(&self.memory);
+            let counties = tiger::counties_for_pack(
+                &sealed.path(),
+                &self.options.pack,
+                &self.progress,
+                &gate,
+            )?;
             let sections =
-                tiger::add_ranges(sealed, &self.options.pack, &counties, &self.progress)?;
+                tiger::add_ranges(sealed, &self.options.pack, &counties, &self.progress, &gate)?;
             if !sections.is_empty() {
                 self.build
                     .report
@@ -2606,13 +2697,15 @@ impl<'a> Run<'a> {
                     &counties,
                     &self.progress,
                     historical,
+                    &gate,
                 )?;
                 if bytes > 0 {
                     self.build.report.datasets.push(dataset.to_string());
                     stats.sections.insert(section.to_string(), bytes);
                 }
             }
-            let bytes = tiger::add_zcta(sealed, &self.options.pack, &counties, &self.progress)?;
+            let bytes =
+                tiger::add_zcta(sealed, &self.options.pack, &counties, &self.progress, &gate)?;
             if bytes > 0 {
                 stats
                     .sections
@@ -2985,6 +3078,32 @@ fn budget_of(plan: &BuildPlan) -> Arc<Budget> {
     memory
 }
 
+fn overture_footprint(
+    inputs: &[PathBuf],
+    boundaries: &[Option<FileStamp>],
+) -> Result<overture::Footprint> {
+    let covers = inputs
+        .iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let path = boundaries
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(|stamp| stamp.path.as_path());
+            Ok((pbf::overture_bounds(input)?, path))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let footprint = overture::Footprint::load(&covers)?;
+    for stamp in boundaries.iter().flatten() {
+        if *stamp != FileStamp::of(&stamp.path)? {
+            return Err(Error::BadInput(
+                "an Overture boundary changed during the build".into(),
+            ));
+        }
+    }
+    Ok(footprint)
+}
+
 fn sorter_report<T: Spill + Ord + Send + Sync + 'static>(
     sorter: &ExternalSorter<T>,
 ) -> SorterReport {
@@ -3104,7 +3223,7 @@ impl Build {
         }
         for item in ready {
             match item {
-                Ready::Address(address) => self.push_address(sorters, address, 0, true)?,
+                Ready::Address(address) => self.push_address(sorters, address, 0, None)?,
                 Ready::Record(record) => self.push(sorters, *record, None)?,
             }
         }
@@ -3131,16 +3250,15 @@ impl Build {
         sorters: &mut Sorters,
         address: PendingAddress,
         dataset: u32,
-        votes: bool,
+        town_names: Option<[Option<String>; 2]>,
     ) -> Result<()> {
-        let fields = address.fields();
-        for name in [fields.locality, fields.place]
-            .into_iter()
-            .flatten()
-            .filter(|_| votes)
-        {
+        let town_names = town_names.unwrap_or_else(|| {
+            let fields = address.fields();
+            [fields.locality, fields.place].map(|name| name.map(str::to_string))
+        });
+        for name in town_names.into_iter().flatten() {
             sorters.town_votes.open.write(&NamedPoint {
-                name: name.to_string(),
+                name,
                 point: address.point,
             })?;
         }
@@ -3161,7 +3279,7 @@ impl Build {
                 ObjectType::Row => self.datasets.id(&address.source.dataset),
                 _ => 0,
             };
-            return self.push_address(sorters, PendingAddress::new(&address, 0, 0)?, dataset, true);
+            return self.push_address(sorters, PendingAddress::new(&address, 0, 0)?, dataset, None);
         }
         if let Record::Street(street) = record {
             self.seq += 1;
@@ -3388,66 +3506,70 @@ struct AddressBook {
 }
 
 impl AddressBook {
-    fn records(&self, batch: Vec<PendingRecord>) -> Result<Vec<(Record, Option<ContextOrigin>)>> {
-        let mut address_chunks = Vec::new();
-        let mut lending_chunks = Vec::new();
-        for pending in &batch {
+    fn reserve_mappings(&mut self, budget: &Arc<Budget>) -> Reservation {
+        let mut memory = Reservation::empty(budget);
+        let room = (budget.limit() / 2).saturating_sub(budget.used());
+        let mapped = self
+            .addresses
+            .bytes()
+            .checked_add(self.lent.bytes())
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .is_some_and(|bytes| bytes <= room && memory.try_grow(bytes));
+        if !mapped {
+            self.addresses.use_positioned_reads(budget);
+            self.lent.use_positioned_reads(budget);
+        }
+        memory
+    }
+
+    fn lookup(&self, batch: &[PendingRecord]) -> Result<BookLookup<'_>> {
+        let mut addresses = Vec::new();
+        let mut lending = Vec::new();
+        for pending in batch {
             if let Body::Address(placed) = &pending.body {
-                address_chunks.push(BookFile::<PendingAddress>::chunk_of(placed.at));
-                lending_chunks.extend(placed.lent.map(BookFile::<Lent>::chunk_of));
+                addresses.push(placed.at);
+                lending.extend(placed.lent);
             }
         }
-        let addresses = read_chunks(&self.addresses, address_chunks)?;
-        let lending = read_chunks(&self.lent, lending_chunks)?;
-        batch
-            .into_par_iter()
-            .map(|pending| {
-                let record = match pending.body {
-                    Body::Record(record) => *record,
-                    Body::Address(placed) => {
-                        let chunk = &addresses[&BookFile::<PendingAddress>::chunk_of(placed.at)];
-                        let mut record =
-                            BookFile::pick(chunk, placed.at)?.record(&self.datasets)?;
-                        record.disputed = placed.disputed;
-                        if let Some(at) = placed.lent {
-                            let chunk = &lending[&BookFile::<Lent>::chunk_of(at)];
-                            let lent = BookFile::pick(chunk, at)?;
-                            if record.address.postcode.is_none() {
-                                record.street_postcodes.clone_from(&lent.postcodes);
-                            }
-                            if let Some(street) = record.address.street.as_mut()
-                                && !lent.spellings.is_empty()
-                                && spill::in_capitals(street)
-                            {
-                                let lowercase = street.to_lowercase();
-                                if let Some(spelling) = lent
-                                    .spellings
-                                    .iter()
-                                    .find(|spelling| spelling.to_lowercase() == lowercase)
-                                {
-                                    street.clone_from(spelling);
-                                }
-                            }
-                        }
-                        Record::Address(record)
-                    }
-                };
-                Ok((record, pending.origin))
-            })
-            .collect()
+        Ok(BookLookup {
+            addresses: self.addresses.lookup(addresses)?,
+            lending: self.lent.lookup(lending)?,
+            datasets: &self.datasets,
+        })
     }
 }
 
-fn read_chunks<T: book::Entry + Send + Sync>(
-    book: &BookFile<T>,
-    mut chunks: Vec<usize>,
-) -> Result<HashMap<usize, Vec<T>>> {
-    chunks.sort_unstable();
-    chunks.dedup();
-    chunks
-        .into_par_iter()
-        .map(|index| Ok((index, book.chunk(index)?)))
-        .collect()
+struct BookLookup<'a> {
+    addresses: Lookup<PendingAddress>,
+    lending: Lookup<Lent>,
+    datasets: &'a Datasets,
+}
+
+impl BookLookup<'_> {
+    fn resolve(&self, placed: PlacedAddress) -> Result<Record> {
+        let mut record = self.addresses.get(placed.at)?.record(self.datasets)?;
+        record.disputed = placed.disputed;
+        if let Some(at) = placed.lent {
+            let lent = self.lending.get(at)?;
+            if record.address.postcode.is_none() {
+                record.street_postcodes.clone_from(&lent.postcodes);
+            }
+            if let Some(street) = record.address.street.as_mut()
+                && !lent.spellings.is_empty()
+                && spill::in_capitals(street)
+            {
+                let lowercase = street.to_lowercase();
+                if let Some(spelling) = lent
+                    .spellings
+                    .iter()
+                    .find(|spelling| spelling.to_lowercase() == lowercase)
+                {
+                    street.clone_from(spelling);
+                }
+            }
+        }
+        Ok(Record::Address(record))
+    }
 }
 
 #[inline(never)]
@@ -3500,6 +3622,11 @@ fn join_streets(
         area: Option<RowIndex>,
     }
 
+    struct JoinedStreet {
+        representative_point: [f64; 2],
+        body: Body,
+    }
+
     let mut count = 0;
     let mut flush = |runs: &mut Vec<Vec<StreetWay>>| -> Result<()> {
         let mut queries = runs.iter_mut().flatten().collect::<Vec<_>>();
@@ -3539,14 +3666,17 @@ fn join_streets(
                         })
                 })
             })
+            .map(|street| JoinedStreet {
+                representative_point: street.representative_point,
+                body: Record::Street(street).into(),
+            })
             .collect::<Vec<_>>();
-        for street in joined {
-            records.push(PendingRecord::next(
-                street.representative_point,
-                seq,
-                None,
-                Record::Street(street).into(),
-            )?)?;
+        for JoinedStreet {
+            representative_point,
+            body,
+        } in joined
+        {
+            records.push(PendingRecord::next(representative_point, seq, None, body)?)?;
             count += 1;
         }
         Ok(())
@@ -3586,6 +3716,11 @@ pub(crate) const DISPUTED_HOUSE_RADIUS_M: f64 = 1_000.0;
 
 const DROPPED: u64 = 0;
 const DISPUTED: u64 = 1;
+const MAX_HOUSE_PARTS: usize = 16;
+const PARTITIONED_HOUSE_MIN_COMPRESSION_LEVEL: i32 = 3;
+const HOUSE_VERDICT_BATCH: usize = 4_096;
+const ADDRESS_BOOK_BATCH_BYTES: usize = 2 << 20;
+const ADDRESS_PAYLOAD_DECODE_GROWTH: usize = 2 * size_of::<crate::geo::Entrance>().div_ceil(3) + 4;
 
 type Verdicts = Sorted<(u64, u64)>;
 
@@ -3596,11 +3731,89 @@ fn write_address_book(
     is_parcel: impl Fn(&PendingAddress) -> bool + Sync,
 ) -> Result<BookFile<PendingAddress>> {
     let mut book = Book::create(scratch, "address-book")?;
-    overlapped(
-        |emit| slash::read_slash_numbers(addresses.finish()?, slash_numbers, &is_parcel, emit),
-        |address| book.push(address).map(drop),
-    )?;
+    match addresses.finish_ranges(RangeMemory {
+        output_bytes: 3 * ADDRESS_BOOK_BATCH_BYTES,
+        cell_row_bytes: slash::cell_row_bytes::<AddressBookRow>(),
+        raw_multiplier: ADDRESS_PAYLOAD_DECODE_GROWTH,
+    })? {
+        RangedSort::Ordered(addresses) => overlapped(
+            |emit| slash::read_slash_numbers(addresses, slash_numbers, &is_parcel, emit),
+            |address| book.push(address).map(drop),
+        )?,
+        RangedSort::Ranges(ranges) => {
+            write_address_ranges(ranges, scratch, &mut book, slash_numbers, &is_parcel)?;
+        }
+    }
     book.finish()
+}
+
+fn write_address_ranges(
+    ranges: Vec<MergeRange>,
+    scratch: &Scratch,
+    book: &mut Book<PendingAddress>,
+    counts: &mut SlashNumberCounts,
+    is_parcel: &(impl Fn(&PendingAddress) -> bool + Sync),
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let jobs = ranges
+            .into_iter()
+            .map(|range| {
+                let (send, receive) = std::sync::mpsc::sync_channel::<Vec<AddressBookRow>>(0);
+                let reader = scope.spawn(move || {
+                    let mut local = SlashNumberCounts::default();
+                    let mut batch = Vec::new();
+                    let mut bytes = 0;
+                    let send = |batch| {
+                        scratch.check_cancelled()?;
+                        send.send(batch).map_err(|_| {
+                            Error::Inconsistent("an address range lost its book writer".into())
+                        })
+                    };
+                    slash::read_slash_numbers(
+                        range.open()?,
+                        &mut local,
+                        is_parcel,
+                        |row: AddressBookRow| {
+                            let size = row.resident_bytes();
+                            if !batch.is_empty() && bytes + size > ADDRESS_BOOK_BATCH_BYTES {
+                                send(std::mem::take(&mut batch))?;
+                                bytes = 0;
+                            }
+                            bytes += size;
+                            batch.push(row);
+                            Ok(())
+                        },
+                    )?;
+                    if !batch.is_empty() {
+                        send(batch)?;
+                    }
+                    Ok::<_, Error>(local)
+                });
+                (receive, reader)
+            })
+            .collect::<Vec<_>>();
+        for (receive, reader) in jobs {
+            for batch in receive {
+                for AddressBookRow { address, payload } in batch {
+                    book.push_using(address, |address, previous, out| {
+                        AddressBookRow::encode_following(
+                            address,
+                            previous,
+                            out,
+                            payload.as_deref(),
+                        );
+                    })?;
+                }
+            }
+            let local = reader
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            counts.unit_first += local.unit_first;
+            counts.number_first += local.number_first;
+            counts.unresolved += local.unresolved;
+        }
+        Ok(())
+    })
 }
 
 fn replay_address_book(
@@ -3609,23 +3822,25 @@ fn replay_address_book(
     runs: &mut AddressRuns,
 ) -> Result<()> {
     let mut verdicts = verdicts.peekable();
-    for (at, address) in book.items().enumerate() {
-        let (address, at) = (address?, at as u64);
-        let (mut dropped, mut disputed) = (false, false);
-        while let Some(verdict) =
-            verdicts.next_if(|verdict| !matches!(verdict, Ok((position, _)) if *position != at))
-        {
-            match verdict?.1 {
-                DROPPED => dropped = true,
-                DISPUTED => disputed = true,
-                _ => return Err(Error::Decode("unknown house verdict")),
+    book.map_items(
+        |at, address| (at, address),
+        |(at, address)| {
+            let (mut dropped, mut disputed) = (false, false);
+            while let Some(verdict) =
+                verdicts.next_if(|verdict| !matches!(verdict, Ok((position, _)) if *position != at))
+            {
+                match verdict?.1 {
+                    DROPPED => dropped = true,
+                    DISPUTED => disputed = true,
+                    _ => return Err(Error::Decode("unknown house verdict")),
+                }
             }
-        }
-        if !dropped {
-            runs.push(address, Some((at, disputed)))?;
-        }
-    }
-    Ok(())
+            if !dropped {
+                runs.push(address, Some((at, disputed)))?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn dataset_metadata(
@@ -3685,6 +3900,84 @@ fn dataset_metadata(
         .collect())
 }
 
+const KEPT_HOUSE_REACH: f64 = DISPUTED_HOUSE_RADIUS_M * 1.001 / EARTH_RADIUS_M;
+const KEPT_HOUSE_CELL: f64 = 2.0 * KEPT_HOUSE_REACH;
+const KEPT_HOUSE_CELLS_RETAINED: usize = 1 << 12;
+
+#[derive(Default)]
+struct KeptHouses {
+    houses: Vec<KeptHouse>,
+    heads: FxHashMap<[i32; 3], NonZeroUsize>,
+    candidates: Vec<usize>,
+}
+
+struct KeptHouse {
+    house: House,
+    next: Option<NonZeroUsize>,
+}
+
+impl KeptHouses {
+    fn start_key(&mut self, key: u128) {
+        if self
+            .houses
+            .first()
+            .is_none_or(|first| first.house.key == key)
+        {
+            return;
+        }
+        self.houses.clear();
+        if self.heads.capacity() > KEPT_HOUSE_CELLS_RETAINED {
+            self.heads = FxHashMap::default();
+        } else {
+            self.heads.clear();
+        }
+    }
+
+    fn push(&mut self, house: House, unit: [f64; 3]) {
+        let cell = unit.map(kept_house_cell);
+        let position =
+            NonZeroUsize::new(self.houses.len() + 1).expect("house positions are one-based");
+        let next = self.heads.insert(cell, position);
+        self.houses.push(KeptHouse { house, next });
+    }
+
+    fn near(&mut self, unit: [f64; 3]) -> impl Iterator<Item = &House> + Clone {
+        self.candidates.clear();
+        if !self.houses.is_empty() {
+            let [xs, ys, zs] = unit.map(|axis| {
+                kept_house_cell(axis - KEPT_HOUSE_REACH)..=kept_house_cell(axis + KEPT_HOUSE_REACH)
+            });
+            for x in xs {
+                for y in ys.clone() {
+                    for z in zs.clone() {
+                        let mut next = self.heads.get(&[x, y, z]).copied();
+                        while let Some(position) = next {
+                            let index = position.get() - 1;
+                            self.candidates.push(index);
+                            next = self.houses[index].next;
+                        }
+                    }
+                }
+            }
+            self.candidates.sort_unstable();
+        }
+        let houses = &self.houses;
+        self.candidates
+            .iter()
+            .map(move |&index| &houses[index].house)
+    }
+}
+
+fn kept_house_cell(axis: f64) -> i32 {
+    (axis / KEPT_HOUSE_CELL).floor() as i32
+}
+
+fn kept_house_unit([lon, lat]: [f64; 2]) -> [f64; 3] {
+    let (sin_lon, cos_lon) = lon.to_radians().sin_cos();
+    let (sin_lat, cos_lat) = lat.to_radians().sin_cos();
+    [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
+}
+
 fn find_repeated_houses(
     book: &BookFile<PendingAddress>,
     scratch: &Arc<Scratch>,
@@ -3711,70 +4004,197 @@ fn find_repeated_houses(
                 .is_some_and(|import| import.parcels)
         })
         .collect::<Vec<_>>();
-    let is_parcel = |dataset: u32| parcels.get(dataset as usize).copied().unwrap_or(false);
-    let mut houses = ExternalSorter::<House>::new(scratch, "houses", memory, budget);
-    for (at, address) in book.items().enumerate() {
-        let address = address?;
-        houses.push(address.house(at as u64, is_parcel(address.source.dataset)))?;
+    let parts = rayon::current_num_threads().clamp(1, MAX_HOUSE_PARTS);
+    if parts > 1 {
+        scratch
+            .owner("houses")
+            .compress_at_least(PARTITIONED_HOUSE_MIN_COMPRESSION_LEVEL);
     }
+    let mut houses = (0..parts)
+        .map(|_| {
+            ExternalSorter::<House>::new(scratch, "houses", memory, budget / parts)
+                .merge_within(budget)
+        })
+        .collect::<Vec<_>>();
+    book.map_items(
+        |at, address| address.house(at, is_parcel(&parcels, address.source.dataset)),
+        |house| {
+            if house.at % HOUSE_VERDICT_BATCH as u64 == 0 {
+                scratch.check_cancelled()?;
+            }
+            let part = (house.key >> 64) as u64 % parts as u64;
+            houses[usize::try_from(part)?].push(house)
+        },
+    )?;
+    let mut pending = houses
+        .into_iter()
+        .map(ExternalSorter::prepare_merge)
+        .collect::<Result<VecDeque<_>>>()?;
     let mut verdicts = ExternalSorter::new(scratch, "house-verdicts", memory, budget);
-    let mut kept: Vec<House> = Vec::new();
-    for house in houses.finish()? {
-        let house = house?;
-        if kept.first().is_some_and(|first| first.key != house.key) {
-            kept.clear();
+    let mut counts = vec![HouseCounts::default(); import_of.len()];
+    let _verdict_memory = Reservation::forced(
+        memory,
+        (2 * parts + 1) * HOUSE_VERDICT_BATCH * size_of::<(u64, u64)>()
+            + (parts + 1) * counts.len() * size_of::<HouseCounts>(),
+    );
+    while !pending.is_empty() {
+        let mut wave = Vec::with_capacity(pending.len());
+        let mut waiting = VecDeque::new();
+        for part in pending {
+            match part.admit() {
+                Ok(part) => wave.push(part),
+                Err(part) => waiting.push_back(part),
+            }
         }
-        let kind = is_parcel(house.dataset);
+        if wave.is_empty() {
+            let part = waiting.pop_front().expect("a house partition is waiting");
+            wave.push(part.admit_exclusive(usize::try_from(WORKER_BYTES)?));
+        }
+        judge_house_wave(wave, &parcels, scratch, &mut verdicts, &mut counts)?;
+        pending = waiting;
+    }
+    for (import, count) in import_of.into_iter().zip(counts) {
+        if let Some(import) = import.and_then(|at| report.imports.get_mut(at)) {
+            import.duplicates += count.duplicates;
+            import.disputes += count.disputes;
+        }
+    }
+    Ok(verdicts)
+}
+
+#[derive(Clone, Copy, Default)]
+struct HouseCounts {
+    duplicates: u64,
+    disputes: u64,
+}
+
+fn is_parcel(parcels: &[bool], dataset: u32) -> bool {
+    usize::try_from(dataset)
+        .ok()
+        .and_then(|index| parcels.get(index))
+        .copied()
+        .unwrap_or(false)
+}
+
+fn judge_house_wave(
+    parts: Vec<AdmittedSort<House>>,
+    parcels: &[bool],
+    scratch: &Scratch,
+    verdicts: &mut ExternalSorter<(u64, u64)>,
+    counts: &mut [HouseCounts],
+) -> Result<()> {
+    std::thread::scope(|scope| -> Result<()> {
+        let (sender, batches) = std::sync::mpsc::sync_channel(parts.len());
+        let workers = parts
+            .into_iter()
+            .map(|part| {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    judge_houses(part.open()?, parcels, scratch, |batch| {
+                        sender.send(batch).map_err(|_| {
+                            Error::Inconsistent("house verdicts lost their reader".into())
+                        })
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(sender);
+        for batch in batches {
+            for verdict in batch {
+                verdicts.push(verdict)?;
+            }
+        }
+        for worker in workers {
+            let reported = worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            for (count, add) in counts.iter_mut().zip(reported) {
+                count.duplicates += add.duplicates;
+                count.disputes += add.disputes;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn judge_houses(
+    houses: Sorted<House>,
+    parcels: &[bool],
+    scratch: &Scratch,
+    mut emit: impl FnMut(Vec<(u64, u64)>) -> Result<()>,
+) -> Result<Vec<HouseCounts>> {
+    let mut batch = Vec::with_capacity(HOUSE_VERDICT_BATCH);
+    let mut counts = vec![HouseCounts::default(); parcels.len()];
+    let mut kept = KeptHouses::default();
+    for (index, house) in houses.enumerate() {
+        if index % HOUSE_VERDICT_BATCH == 0 {
+            scratch.check_cancelled()?;
+        }
+        let house = house?;
+        kept.start_key(house.key);
+        let unit = kept_house_unit(house.point);
+        if !house.imported {
+            kept.push(house, unit);
+            continue;
+        }
+        let kind = is_parcel(parcels, house.dataset);
         let distance = |kept: &House| {
-            crate::util::geo::haversine_m(
-                kept.point[0],
-                kept.point[1],
-                house.point[0],
-                house.point[1],
-            )
+            haversine_m(kept.point[0], kept.point[1], house.point[0], house.point[1])
         };
-        let repeated = house.imported
-            && kept
-                .iter()
-                .filter(|kept| is_parcel(kept.dataset) == kind)
+        let (repeated, disputed) = {
+            let near = kept.near(unit);
+            let repeated = near
+                .clone()
+                .filter(|kept| is_parcel(parcels, kept.dataset) == kind)
                 .any(|kept| {
                     distance(kept) <= REPEATED_HOUSE_RADIUS_M
                         || (kept.same_source(&house)
                             && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
                             && !kept.other_house(&house))
                 });
-        let disputed = if house.imported && !repeated {
-            kept.iter()
-                .filter(|kept| {
-                    is_parcel(kept.dataset) == kind
+            let disputed = if repeated {
+                None
+            } else {
+                near.filter(|kept| {
+                    is_parcel(parcels, kept.dataset) == kind
                         && distance(kept) <= DISPUTED_HOUSE_RADIUS_M
                         && !kept.other_house(&house)
                 })
                 .min_by(|left, right| distance(left).total_cmp(&distance(right)))
                 .map(|kept| kept.at)
-        } else {
-            None
+            };
+            (repeated, disputed)
         };
         if !repeated && disputed.is_none() {
-            kept.push(house);
+            kept.push(house, unit);
             continue;
         }
-        if let Some(at) = disputed {
-            verdicts.push((at, DISPUTED))?;
-        }
-        verdicts.push((house.at, DROPPED))?;
-        let import = *import_of
-            .get(house.dataset as usize)
-            .ok_or(Error::Decode("unknown address dataset"))?;
-        if let Some(import) = import.and_then(|at| report.imports.get_mut(at)) {
-            if repeated {
-                import.duplicates += 1;
-            } else {
-                import.disputes += 1;
+        for verdict in disputed
+            .map(|at| (at, DISPUTED))
+            .into_iter()
+            .chain([(house.at, DROPPED)])
+        {
+            batch.push(verdict);
+            if batch.len() == HOUSE_VERDICT_BATCH {
+                emit(std::mem::replace(
+                    &mut batch,
+                    Vec::with_capacity(HOUSE_VERDICT_BATCH),
+                ))?;
             }
         }
+        let count = counts
+            .get_mut(usize::try_from(house.dataset)?)
+            .ok_or(Error::Decode("unknown address dataset"))?;
+        if repeated {
+            count.duplicates += 1;
+        } else {
+            count.disputes += 1;
+        }
     }
-    Ok(verdicts)
+    if !batch.is_empty() {
+        emit(batch)?;
+    }
+    Ok(counts)
 }
 
 #[derive(Debug, Default)]
@@ -4053,118 +4473,105 @@ fn write_ordered(
     writer: Writer,
     sample: &mut Sampler,
     records: impl Iterator<Item = Result<PendingRecord>> + Send,
-    total: u64,
     index: &BoundaryIndex,
     book: Option<&AddressBook>,
     qrank: Option<&QRank>,
     zoning: Option<&Zoning>,
     progress: &Progress,
-    stage: BuildStage,
 ) -> Result<(Writer, u64)> {
     let ranked = AtomicU64::new(0);
     let ranked_ref = &ranked;
-    progress.start(stage, Some(total))?;
     let mut preparer = writer.preparer();
     let writer = std::thread::scope(|scope| -> Result<Writer> {
-        let mut writer = writer;
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (pull, pulled) = std::sync::mpsc::sync_channel(0);
         scope.spawn(move || {
             let mut records = records.peekable();
             while records.peek().is_some() {
-                let prepared = records
+                let batch = records
                     .by_ref()
                     .take(WRITE_BATCH_RECORDS)
-                    .collect::<Result<Vec<_>>>()
-                    .and_then(|batch| match book {
-                        Some(book) => book.records(batch),
-                        None => batch
-                            .into_iter()
-                            .map(|pending| match pending.body {
-                                Body::Record(record) => Ok((*record, pending.origin)),
-                                Body::Address(_) => Err(Error::Decode(
-                                    "a placed address is written without its address book",
-                                )),
-                            })
-                            .collect(),
-                    })
-                    .and_then(|batch| {
-                        let (batch, countries): (Vec<_>, Vec<_>) = batch
-                            .into_par_iter()
-                            .map(|(mut record, origin)| {
-                                let known = match &mut record {
-                                    Record::Poi(poi) => Some((&mut poi.prominence, poi.wikidata)),
-                                    Record::Place(_, place) => {
-                                        Some((&mut place.prominence, place.wikidata))
-                                    }
-                                    _ => None,
-                                };
-                                if let (Some(qrank), Some((prominence, Some(item)))) =
-                                    (qrank, known)
-                                {
-                                    prominence.importance = qrank.importance(item);
-                                    if prominence.importance > 0 {
-                                        ranked_ref.fetch_add(1, Ordering::Relaxed);
-                                    }
-                                }
-                                let own = match &origin {
-                                    Some(ContextOrigin::Boundary(boundary)) => {
-                                        index.own_area(*boundary)
-                                    }
-                                    _ => None,
-                                };
-                                let located = record_context(index, &record, own);
-                                let country = located
-                                    .as_ref()
-                                    .and_then(|context| context.admin_context.country_record_id());
-                                let mut context = match origin {
-                                    Some(ContextOrigin::DerivedCountry(_)) => None,
-                                    Some(ContextOrigin::Boundary(_)) => {
-                                        located.and_then(|located| {
-                                            let Record::Place(tier, place) = &record else {
-                                                return Some(located);
-                                            };
-                                            index.area_context(
-                                                *tier,
-                                                &record,
-                                                &place.source,
-                                                own,
-                                                located,
-                                            )
-                                        })
-                                    }
-                                    None => located,
-                                };
-                                if let (Some(zoning), Some(context)) = (zoning, &mut context)
-                                    && !matches!(record, Record::Place(..))
-                                {
-                                    zoning.stamp(&record, context);
-                                }
-                                ((record, context), country)
-                            })
-                            .unzip();
-                        preparer
-                            .prepare(batch)
-                            .map(|prepared| (prepared, countries))
-                    });
-                let failed = prepared.is_err();
-                if sender.send(prepared).is_err() || failed {
+                    .collect::<Result<Vec<_>>>();
+                let failed = batch.is_err();
+                if pull.send(batch).is_err() || failed {
                     break;
                 }
             }
         });
-        for prepared in receiver {
-            let (prepared, countries) = prepared?;
-            for ((id, record), country) in prepared.records().zip(countries) {
-                sample.offer(id, country, record);
+        let (send, receive) = std::sync::mpsc::sync_channel(0);
+        scope.spawn(move || {
+            for batch in pulled {
+                let prepared = batch.and_then(|batch| {
+                    let lookup = book.map(|book| book.lookup(&batch)).transpose()?;
+                    preparer.prepare_with(batch, |pending| {
+                        let mut record = match pending.body {
+                            Body::Record(record) => *record,
+                            Body::Address(placed) => lookup
+                                .as_ref()
+                                .ok_or(Error::Decode(
+                                    "a placed address is written without its address book",
+                                ))?
+                                .resolve(placed)?,
+                        };
+                        let origin = pending.origin;
+                        let known = match &mut record {
+                            Record::Poi(poi) => Some((&mut poi.prominence, poi.wikidata)),
+                            Record::Place(_, place) => {
+                                Some((&mut place.prominence, place.wikidata))
+                            }
+                            _ => None,
+                        };
+                        if let (Some(qrank), Some((prominence, Some(item)))) = (qrank, known) {
+                            prominence.importance = qrank.importance(item);
+                            if prominence.importance > 0 {
+                                ranked_ref.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                        let own = match &origin {
+                            Some(ContextOrigin::Boundary(boundary)) => index.own_area(*boundary),
+                            _ => None,
+                        };
+                        let located = record_context(index, &record, own);
+                        let country = located
+                            .as_ref()
+                            .and_then(|context| context.admin_context.country_record_id());
+                        let mut context = match origin {
+                            Some(ContextOrigin::DerivedCountry(_)) => None,
+                            Some(ContextOrigin::Boundary(_)) => located.and_then(|located| {
+                                let Record::Place(tier, place) = &record else {
+                                    return Some(located);
+                                };
+                                index.area_context(*tier, &record, &place.source, own, located)
+                            }),
+                            None => located,
+                        };
+                        if let (Some(zoning), Some(context)) = (zoning, &mut context)
+                            && !matches!(record, Record::Place(..))
+                        {
+                            zoning.stamp(&record, context);
+                        }
+                        Ok((record, context, country))
+                    })
+                });
+                let failed = prepared.is_err();
+                if send.send(prepared).is_err() || failed {
+                    break;
+                }
             }
-            let len = prepared.len() as u64;
-            writer = writer.commit(prepared)?;
-            progress.advance(len);
-            progress.check()?;
-        }
-        Ok(writer)
+        });
+        writer.commit_stream(
+            receive.into_iter().map(|prepared| {
+                let (prepared, countries) = prepared?;
+                for ((id, record), country) in prepared.records().zip(countries) {
+                    sample.offer(id, country, record);
+                }
+                Ok(prepared)
+            }),
+            |count| {
+                progress.advance(count);
+                progress.check()
+            },
+        )
     })?;
-    progress.finish(stage);
     Ok((writer, ranked.into_inner()))
 }
 
@@ -6894,6 +7301,43 @@ mod tests {
         assert!(found(6720).is_empty(), "a platform is no street");
     }
 
+    #[test]
+    fn the_pack_keeps_joined_street_coordinates_in_record_order() {
+        let reader = Reader::open(MERGED_PLACES.pack()).expect("reader");
+        let geometry = |id: &str, coordinates| (id.to_string(), coordinates);
+        let expected = [
+            geometry(
+                "osm:way:6710",
+                serde_json::json!([[[60.7, 0.7], [60.701, 0.7]], [[60.701, 0.7], [60.702, 0.7]],]),
+            ),
+            geometry(
+                "osm:way:6703",
+                serde_json::json!([[60.3, 0.3], [60.301, 0.3]]),
+            ),
+            geometry(
+                "osm:way:6700",
+                serde_json::json!([
+                    [[60.2, 0.2], [60.201, 0.2]],
+                    [[60.201, 0.2], [60.202, 0.2]],
+                    [[60.202, 0.2], [60.203, 0.2005]],
+                ]),
+            ),
+        ];
+        let streets = reader
+            .records_json_by_layer("street", 0)
+            .expect("streets")
+            .into_iter()
+            .filter_map(|street| {
+                let id = street["id"].as_str().expect("id");
+                expected
+                    .iter()
+                    .any(|(expected, _)| expected == id)
+                    .then(|| geometry(id, street["geometry"]["coordinates"].clone()))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(streets, expected);
+    }
+
     fn communes() -> Vec<Vec<TestElement>> {
         type Area<'a> = (&'a str, f64, f64, &'a [(&'a str, &'a str)]);
         let mut nodes = vec![
@@ -7260,6 +7704,30 @@ mod tests {
     }
 
     #[test]
+    fn reports_each_step_from_importing_places_to_writing_records() {
+        let stages = &TOWN_IMPORTS.built.report.stages;
+        let measured = stages
+            .iter()
+            .skip_while(|stage| stage.stage != "import Overture Places")
+            .take_while(|stage| stage.stage != "finish Pack indexes")
+            .map(|stage| stage.stage.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            measured,
+            [
+                "import Overture Places",
+                "order context records",
+                "join streets",
+                "write the address book",
+                "find repeated houses",
+                "place addresses",
+                "write context records",
+                "write records",
+            ]
+        );
+    }
+
+    #[test]
     fn a_cancelled_build_publishes_nothing() {
         let dir = temp_dir("cancelled");
         let input = dir.join("town.osm.pbf");
@@ -7480,6 +7948,244 @@ mod tests {
                 "{unlent}: the row stating 3020 repeats OSM's 7 Tui Road"
             );
         }
+    }
+
+    #[test]
+    fn kept_houses_find_every_house_within_the_disputed_radius() {
+        const SAMPLES_PER_REGION: u32 = 256;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut sample = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for [lon, lat] in [
+            [0.0, 0.0],
+            [179.995, 51.0],
+            [-179.995, -12.0],
+            [13.4, 89.99],
+            [-70.0, -89.995],
+        ] {
+            let mut kept = KeptHouses::default();
+            let mut points = Vec::<[f64; 2]>::new();
+            for index in 0..SAMPLES_PER_REGION {
+                let point = [
+                    (lon + (sample() - 0.5) * 0.08 + 540.0) % 360.0 - 180.0,
+                    lat + (sample() - 0.5) * 0.04,
+                ];
+                let [lon, lat] = point;
+                let point = [lon, lat.clamp(-90.0, 90.0)];
+                let within = |[other_lon, other_lat]: [f64; 2]| {
+                    haversine_m(other_lon, other_lat, point[0], point[1]) <= DISPUTED_HOUSE_RADIUS_M
+                };
+                let unit = kept_house_unit(point);
+                let nearby = kept
+                    .near(unit)
+                    .filter(|house| within(house.point))
+                    .map(|house| house.at)
+                    .collect::<Vec<_>>();
+                let expected = points
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, point)| within(**point))
+                    .map(|(index, _)| u64::try_from(index).expect("sample index"))
+                    .collect::<Vec<_>>();
+                assert_eq!(nearby, expected, "houses near {point:?}");
+                let index = u64::from(index);
+                kept.push(
+                    House {
+                        key: 1,
+                        imported: true,
+                        seq: index,
+                        point,
+                        at: index,
+                        dataset: 0,
+                        postcode: None,
+                        locality: None,
+                        areas: None,
+                    },
+                    unit,
+                );
+                points.push(point);
+            }
+        }
+    }
+
+    #[test]
+    fn imported_houses_across_a_wide_area_keep_the_nearest_dispute() {
+        const GROUPS: u32 = 128;
+        const REGISTER: &str = "openaddresses:wide-register";
+        const CHECK: &str = "openaddresses:wide-check";
+        let register_tie = [0.006, -0.006].as_slice();
+        let check_tie = [0.0].as_slice();
+        let dir = temp_dir("wide-houses");
+        let input = dir.join("wide.osm.pbf");
+        write_pbf(
+            &input,
+            &[vec![node(
+                1,
+                20.0,
+                -4.0,
+                &[("addr:housenumber", "17"), ("addr:street", "Anchor Road")],
+            )]],
+        );
+        let files = [
+            (REGISTER, [0.012, 0.0], register_tie),
+            (CHECK, [0.004, 0.0122], check_tie),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(file, (dataset, offsets, tie))| {
+            let path = dir.join(format!("houses-{file}.csv"));
+            let mut csv = BufWriter::new(File::create(&path).expect("address file"));
+            writeln!(csv, "LON,LAT,NUMBER,STREET").expect("header");
+            for group in 0..GROUPS {
+                for offset in offsets {
+                    let lon = -4.0 + 0.04 * f64::from(group) + offset;
+                    writeln!(csv, "{lon:.4},20,7,Common Road").expect("address");
+                }
+            }
+            for lon in tie {
+                writeln!(csv, "{lon},21,7,Common Road").expect("address");
+            }
+            csv.flush().expect("address file flushed");
+            addresses::AddressFile {
+                dataset: dataset.to_string(),
+                path,
+                entry: None,
+                area: None,
+                meta: None,
+            }
+        })
+        .collect();
+        let pack = dir.join("pack");
+        let report = build_osm_pack(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: pack.clone(),
+            addresses: Some(Arc::new(addresses::AddressFiles(files))),
+            ..BuildOsmOptions::default()
+        })
+        .expect("build");
+        assert_eq!(
+            report
+                .imports
+                .iter()
+                .map(|import| (import.dataset.as_str(), import.duplicates, import.disputes))
+                .collect::<Vec<_>>(),
+            [
+                (REGISTER, 0, 0),
+                (CHECK, u64::from(GROUPS), u64::from(GROUPS) + 1)
+            ],
+        );
+        let reader = Reader::open(&pack).expect("pack");
+        let retained = (0..reader.manifest().record_count)
+            .filter_map(|id| match reader.records().record(id).expect("record") {
+                Record::Address(address) if address.source.object_type == ObjectType::Row => {
+                    Some((
+                        address.source.dataset,
+                        address.source.object_id,
+                        address.disputed,
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let last_group_row = 2 * i64::from(GROUPS);
+        let expected = (1..=last_group_row)
+            .map(|row| (REGISTER.to_string(), row, row % 2 == 0))
+            .chain([
+                (REGISTER.to_string(), last_group_row + 1, true),
+                (REGISTER.to_string(), last_group_row + 2, false),
+            ])
+            .collect::<BTreeSet<_>>();
+        assert_eq!(retained, expected);
+    }
+
+    #[test]
+    fn house_partitions_keep_exact_verdicts_with_a_small_budget() {
+        const HOUSES: i64 = 24;
+        const REGISTER: &str = "openaddresses:partitioned-register";
+        const CHECK: &str = "openaddresses:partitioned-check";
+        let dir = temp_dir("partitioned-houses");
+        let input = dir.join("anchor.osm.pbf");
+        write_pbf(
+            &input,
+            &[vec![node(
+                1,
+                20.0,
+                -4.0,
+                &[("addr:housenumber", "25"), ("addr:street", "Anchor Road")],
+            )]],
+        );
+        let register = [-4.0];
+        let check = [-4.004, -4.0001];
+        let files = [(REGISTER, register.as_slice()), (CHECK, check.as_slice())]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (dataset, points))| {
+                let path = dir.join(format!("addresses-{index}.csv"));
+                let mut csv = BufWriter::new(File::create(&path).expect("address file"));
+                writeln!(csv, "LON,LAT,NUMBER,STREET").expect("header");
+                for number in 1..=HOUSES {
+                    for lon in points {
+                        writeln!(csv, "{lon},20,{number},Common Road").expect("address");
+                    }
+                }
+                csv.flush().expect("address file flushed");
+                addresses::AddressFile {
+                    dataset: dataset.to_string(),
+                    path,
+                    entry: None,
+                    area: None,
+                    meta: None,
+                }
+            })
+            .collect();
+        let pack = dir.join("pack");
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("four workers");
+        let report = pool
+            .install(|| {
+                build_osm_pack(&BuildOsmOptions {
+                    inputs: vec![input],
+                    pack: pack.clone(),
+                    addresses: Some(Arc::new(addresses::AddressFiles(files))),
+                    memory_budget_bytes: Some(4 << 10),
+                    force: true,
+                    ..BuildOsmOptions::default()
+                })
+            })
+            .expect("build");
+        let houses = u64::try_from(HOUSES).expect("house count");
+        assert_eq!(
+            report
+                .imports
+                .iter()
+                .map(|import| (import.dataset.as_str(), import.duplicates, import.disputes))
+                .collect::<Vec<_>>(),
+            [(REGISTER, 0, 0), (CHECK, houses, houses)],
+        );
+        let reader = Reader::open(&pack).expect("pack");
+        let mut retained = (0..reader.manifest().record_count)
+            .filter_map(|id| match reader.records().record(id).expect("record") {
+                Record::Address(address) if address.source.object_type == ObjectType::Row => {
+                    Some((
+                        address.source.dataset,
+                        address.source.object_id,
+                        address.disputed,
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        retained.sort_unstable();
+        let expected = (1..=HOUSES)
+            .map(|id| (REGISTER.to_string(), id, true))
+            .collect::<Vec<_>>();
+        assert_eq!(retained, expected);
     }
 
     #[test]
