@@ -7,25 +7,26 @@ use std::{
 
 use tantivy::{
     DocAddress, DocId, DocSet, Score, Searcher, SegmentReader,
-    collector::{ScoreSegmentTweaker, ScoreTweaker, TopDocs},
+    collector::{ScoreSegmentTweaker, ScoreTweaker},
     columnar::{Column, StrColumn},
     index::SegmentId,
     postings::SegmentPostings,
-    query::Query,
+    query::{EnableScoring, Query, Weight},
     schema::IndexRecordOption,
 };
 
 use super::{
-    BIAS_BANDS, ExtentColumns, POSTCODE_NEARNESS_BANDS_M, QueryPostcode, Ranking, SegmentColumns,
-    TextSearchHit,
+    BIAS_BANDS, ExtentColumns, NEAR_MARGIN_DEGREES, POSTCODE_NEARNESS_BANDS_M, QueryPostcode,
+    Ranking, SegmentColumns, TextSearchHit, bias_bounds,
     estimate::{Estimator, NEIGHBOUR_STREET_RADIUS_M},
-    known_abroad, number_runs, street_or_place, typo_distance, unit_rank,
+    known_abroad, near, number_runs, quantized_bounds, street_or_place, top, typo_distance,
+    unit_of_number, unit_rank,
 };
 use crate::country::CountryCode;
 use crate::{
     confidence::Features,
     error::{Error, Result},
-    geo::dequantize,
+    geo::{dequantize, quantize},
     pack::{self, Point, PointPrecision, RowIndex, Summary},
     parse::lattice,
     rank::Signals,
@@ -40,6 +41,7 @@ use crate::{
 const RANK_WINDOW_FACTOR: usize = 3;
 pub(super) const MAX_RANK_WINDOW: usize = 256;
 pub(super) const TIE_WINDOW: usize = 1_024;
+const HELD_SCORES: usize = 1 << 16;
 const AT_ADDRESS_RADIUS_M: f64 = NEIGHBOUR_STREET_RADIUS_M;
 
 pub(super) struct RankWindow<'a> {
@@ -77,37 +79,96 @@ impl<'a> super::documents::Documents<'a> {
             .saturating_mul(RANK_WINDOW_FACTOR)
             .min(MAX_RANK_WINDOW)
             .max(limit);
-        let mut scored = if ranking.near_first || ranking.fame_first {
-            Vec::new()
-        } else {
-            self.queries
-                .house_search(&searcher, query, &TopDocs::with_limit(window))?
-        };
-        let tie = |scored: &[(Score, DocAddress)], window: usize| {
-            scored.len() == window && window > 1 && scored[window - 1].0 == scored[window - 2].0
-        };
-        if tie(&scored, window) && window < TIE_WINDOW {
-            scored =
-                self.queries
-                    .house_search(&searcher, query, &TopDocs::with_limit(TIE_WINDOW))?;
+        let statistics = self.queries.house_statistics(&searcher);
+        let weight = query.weight(EnableScoring::enabled_from_statistics_provider(
+            &statistics,
+            &searcher,
+        ))?;
+        let keys = rank.keys();
+        if !(ranking.near_first || ranking.fame_first) {
+            let top_docs = rank.plain_documents(weight.as_ref(), &keys, window, HELD_SCORES)?;
+            return rank.rank_documents(top_docs, limit, accept);
         }
-        let top_docs = if ranking.near_first || ranking.fame_first || tie(&scored, TIE_WINDOW) {
-            self.queries.house_search(
+        if let Some(ranges) = self.near_ranges(ranking) {
+            let mut near = top::Ranked::new(&keys, &searcher, window);
+            let outside = top::walk(
                 &searcher,
-                query,
-                &TopDocs::with_limit(window).tweak_score(rank.keys()),
-            )?
-        } else {
-            let mut top_docs = rank.keyed_documents(scored)?;
-            top_docs.truncate(window);
-            top_docs
-        };
-        rank.rank_documents(top_docs, limit, accept)
+                weight.as_ref(),
+                Some(&ranges),
+                |address, score| near.offer(address, score),
+            )?;
+            let hits = rank.rank_documents(near.into_sorted(), limit, accept)?;
+            if !hits.is_empty() || !outside {
+                return Ok(hits);
+            }
+        }
+        let mut every = top::Ranked::new(&keys, &searcher, window);
+        top::walk(&searcher, weight.as_ref(), None, |address, score| {
+            every.offer(address, score)
+        })?;
+        rank.rank_documents(every.into_sorted(), limit, accept)
+    }
+
+    fn near_ranges(&self, ranking: &Ranking) -> Option<near::Ranges> {
+        let focus = ranking
+            .focus
+            .filter(|_| ranking.regional && ranking.near_first)?;
+        let [min_lon, min_lat, max_lon, max_lat] = quantized_bounds(bias_bounds(focus));
+        let margin = i64::from(quantize(NEAR_MARGIN_DEGREES).unwrap_or(0));
+        Some(self.queries.blocks.overlapping([
+            min_lon - margin,
+            min_lat - margin,
+            max_lon + margin,
+            max_lat + margin,
+        ]))
     }
 }
 
 impl RankWindow<'_> {
-    fn keys(&self) -> RankKeys<'_> {
+    pub(super) fn plain_documents(
+        &self,
+        weight: &dyn Weight,
+        keys: &RankKeys<'_>,
+        window: usize,
+        held_scores: usize,
+    ) -> Result<Vec<(RankKey, DocAddress)>> {
+        let tie = |scored: &[(Score, DocAddress)], window: usize| {
+            scored.len() >= window && window > 1 && scored[window - 1].0 == scored[window - 2].0
+        };
+        let mut scored = top::Top::new(TIE_WINDOW.max(window));
+        let mut ranked = top::Ranked::new(keys, self.searcher, window);
+        let mut held = Vec::new();
+        let mut streaming = false;
+        top::walk(self.searcher, weight, None, |address, score| {
+            scored.offer(score, address);
+            if streaming {
+                return ranked.offer(address, score);
+            }
+            held.push((score, address));
+            if held.len() >= held_scores {
+                for (score, address) in std::mem::take(&mut held) {
+                    ranked.offer(address, score)?;
+                }
+                streaming = true;
+            }
+            Ok(())
+        })?;
+        let mut scored = scored.into_sorted();
+        if !tie(&scored, window) {
+            scored.truncate(window);
+        }
+        if !tie(&scored, TIE_WINDOW) {
+            let mut top_docs = self.keyed_documents(scored)?;
+            top_docs.truncate(window);
+            return Ok(top_docs);
+        }
+        for (score, address) in held {
+            ranked.offer(address, score)?;
+        }
+        Ok(ranked.into_sorted())
+    }
+
+    pub(super) fn keys(&self) -> RankKeys<'_> {
         RankKeys {
             ranking: self.ranking,
             columns: self.estimator.columns,
@@ -125,8 +186,9 @@ impl RankWindow<'_> {
         for (text_score, doc) in scored {
             let tweaker = match tweakers.entry(doc.segment_ord) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry
-                    .insert(keys.segment_tweaker(self.searcher.segment_reader(doc.segment_ord))?),
+                Entry::Vacant(entry) => {
+                    entry.insert(keys.segment(self.searcher.segment_reader(doc.segment_ord))?)
+                }
             };
             top_docs.push((tweaker.score(doc.doc_id, text_score), doc));
         }
@@ -156,8 +218,20 @@ impl RankWindow<'_> {
         let mut hits = Vec::new();
         let mut abbreviations = Vec::new();
         let mut placed = 0;
+        let mut secured = 0;
         for (key, doc) in top_docs {
             crate::stop::check()?;
+            if let Some(enough) = self.ranking.enough {
+                while hits
+                    .get(secured)
+                    .is_some_and(|(held, _, _): &(RankKey, _, _)| held.cmp_evidence(&key).is_gt())
+                {
+                    secured += 1;
+                }
+                if secured >= enough {
+                    break;
+                }
+            }
             if cutoff
                 .as_ref()
                 .is_some_and(|cutoff| key.cmp_evidence(cutoff).is_lt())
@@ -381,6 +455,24 @@ impl RankWindow<'_> {
                 Ok(())
             },
         )?;
+        if matched.is_empty() {
+            self.estimator.pack.records().address_numbers(
+                first,
+                count,
+                |record_id, stated, _| {
+                    let under = address_number_terms(stated).any(|term| {
+                        self.ranking
+                            .number_texts
+                            .iter()
+                            .any(|text| unit_of_number(&term, text))
+                    });
+                    if under {
+                        matched.push((record_id, None));
+                    }
+                    Ok(())
+                },
+            )?;
+        }
         Ok(matched)
     }
 }
@@ -456,17 +548,17 @@ pub(super) fn document_records(
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RankKey {
     fame: u64,
-    house_level: bool,
+    pub(super) house_level: bool,
     pub(super) postcode_agreement: u8,
     pub(super) stated: bool,
     named_place: bool,
     near: u8,
-    text_score: Score,
-    name_words: u8,
-    prominence: u64,
-    place_rank: u8,
-    nearness: u8,
-    poi_prominence: u64,
+    pub(super) text_score: Score,
+    pub(super) name_words: u8,
+    pub(super) prominence: u64,
+    pub(super) place_rank: u8,
+    pub(super) nearness: u8,
+    pub(super) poi_prominence: u64,
 }
 
 impl RankKey {
@@ -558,7 +650,7 @@ pub(super) fn focus_band_of(focus: Option<[f64; 2]>, point: Option<Point>) -> u8
     })
 }
 
-struct SegmentFocus {
+pub(super) struct SegmentFocus {
     focus: [f64; 2],
     extent: ExtentColumns,
 }
@@ -571,7 +663,7 @@ impl SegmentFocus {
         })
     }
 
-    fn nearness(&self, doc: DocId) -> u8 {
+    pub(super) fn nearness(&self, doc: DocId) -> u8 {
         let Some([min_lon, min_lat, max_lon, max_lat]) = self.extent.extent(doc) else {
             return 0;
         };
@@ -582,13 +674,13 @@ impl SegmentFocus {
     }
 }
 
-struct RankKeys<'a> {
-    ranking: &'a Ranking,
+pub(super) struct RankKeys<'a> {
+    pub(super) ranking: &'a Ranking,
     columns: &'a HashMap<SegmentId, SegmentColumns>,
     pack: &'a Arc<pack::Reader>,
 }
 
-struct SegmentRankKeys {
+pub(super) struct SegmentRankKeys {
     numbered: bool,
     near_first: bool,
     fame_first: bool,
@@ -600,7 +692,7 @@ struct SegmentRankKeys {
     prominence: Column<u64>,
     place_rank: Column<u64>,
     postcode: Option<SegmentPostcodes>,
-    focus: Option<SegmentFocus>,
+    pub(super) focus: Option<SegmentFocus>,
 }
 
 struct SegmentPostcodes {
@@ -730,10 +822,8 @@ impl ScoreSegmentTweaker<(u8, u64, Score)> for SegmentFameKeys {
     }
 }
 
-impl ScoreTweaker<RankKey> for RankKeys<'_> {
-    type Child = SegmentRankKeys;
-
-    fn segment_tweaker(&self, segment: &SegmentReader) -> tantivy::Result<SegmentRankKeys> {
+impl RankKeys<'_> {
+    pub(super) fn segment(&self, segment: &SegmentReader) -> tantivy::Result<SegmentRankKeys> {
         let columns = tweaker_columns(self.columns, segment)?;
         let named = &self.ranking.postcode;
         let column = |column: &Option<StrColumn>| {
@@ -777,8 +867,8 @@ impl ScoreTweaker<RankKey> for RankKeys<'_> {
     }
 }
 
-impl ScoreSegmentTweaker<RankKey> for SegmentRankKeys {
-    fn score(&mut self, doc: DocId, text_score: Score) -> RankKey {
+impl SegmentRankKeys {
+    pub(super) fn score(&mut self, doc: DocId, text_score: Score) -> RankKey {
         let mut key = RankKey::text(text_score);
         let small =
             |value: Option<u64>| value.map_or(u8::MAX, |value| value.min(u64::from(u8::MAX)) as u8);
@@ -987,6 +1077,213 @@ fn sure_abbreviations<'h>(
 mod tests {
     use super::*;
     use crate::search::{AddressGeocodeOptions, TextSearcher, test_corpus::*};
+    use crate::test_support::TempDir;
+    use std::sync::LazyLock;
+    use tantivy::collector::TopDocs;
+
+    fn ranked_before(
+        searcher: &TextSearcher,
+        query: &dyn Query,
+        ranking: &Ranking,
+        window: usize,
+    ) -> Vec<(RankKey, DocAddress)> {
+        let held = searcher.reader.searcher();
+        let documents = searcher.documents();
+        let rank = documents.rank_window(&held, ranking);
+        let tie = |scored: &[(Score, DocAddress)], window: usize| {
+            scored.len() >= window && window > 1 && scored[window - 1].0 == scored[window - 2].0
+        };
+        let every = |limit| {
+            searcher
+                .queries()
+                .house_search(&held, query, &TopDocs::with_limit(limit))
+                .expect("search")
+        };
+        let mut scored = if ranking.near_first || ranking.fame_first {
+            Vec::new()
+        } else {
+            every(TIE_WINDOW)
+        };
+        if !tie(&scored, window) {
+            scored.truncate(window);
+        }
+        if !(ranking.near_first || ranking.fame_first || tie(&scored, TIE_WINDOW)) {
+            let mut top_docs = rank.keyed_documents(scored).expect("keys");
+            top_docs.truncate(window);
+            return top_docs;
+        }
+        let mut top_docs = rank.keyed_documents(every(1_000_000)).expect("keys");
+        top_docs.truncate(window);
+        top_docs
+    }
+
+    fn ranked_now(
+        searcher: &TextSearcher,
+        query: &dyn Query,
+        ranking: &Ranking,
+        window: usize,
+        held_scores: usize,
+    ) -> Result<Vec<(RankKey, DocAddress)>> {
+        let held = searcher.reader.searcher();
+        let queries = searcher.queries();
+        let statistics = queries.house_statistics(&held);
+        let weight = query.weight(EnableScoring::enabled_from_statistics_provider(
+            &statistics,
+            &held,
+        ))?;
+        let documents = searcher.documents();
+        let rank = documents.rank_window(&held, ranking);
+        let keys = rank.keys();
+        if !(ranking.near_first || ranking.fame_first) {
+            return rank.plain_documents(weight.as_ref(), &keys, window, held_scores);
+        }
+        let mut ranked = top::Ranked::new(&keys, &held, window);
+        top::walk(&held, weight.as_ref(), None, |address, score| {
+            ranked.offer(address, score)
+        })?;
+        Ok(ranked.into_sorted())
+    }
+
+    #[test]
+    fn one_ranked_walk_keeps_what_the_collector_passes_kept() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let term = |word: &str| -> Box<dyn Query> {
+            Box::new(tantivy::query::TermQuery::new(
+                tantivy::Term::from_field_text(searcher.fields.content_text, word),
+                IndexRecordOption::WithFreqs,
+            ))
+        };
+        let held = searcher.reader.searcher();
+        let paris = term("paris");
+        let matches = searcher
+            .queries()
+            .house_search(&held, paris.as_ref(), &tantivy::collector::Count)
+            .expect("count");
+        assert!(matches > TIE_WINDOW, "{matches} matches");
+        let queries: [(&str, Box<dyn Query>); 3] = [
+            ("tied", paris),
+            ("every", Box::new(tantivy::query::AllQuery)),
+            ("untied", term("rome")),
+        ];
+        let rankings = [
+            Ranking::default(),
+            Ranking {
+                focus: Some([-75.0, 40.0]),
+                ..Ranking::default()
+            },
+            Ranking {
+                focus: Some([2.0, 48.0]),
+                near_first: true,
+                ..Ranking::default()
+            },
+            Ranking {
+                focus: Some([2.0, 48.0]),
+                fame_first: true,
+                ..Ranking::default()
+            },
+        ];
+        for (name, query) in &queries {
+            for (at, ranking) in rankings.iter().enumerate() {
+                for window in [1, 3, 30, MAX_RANK_WINDOW] {
+                    let expected = ranked_before(&searcher, query.as_ref(), ranking, window);
+                    for held_scores in [7, HELD_SCORES] {
+                        let found =
+                            ranked_now(&searcher, query.as_ref(), ranking, window, held_scores)
+                                .expect("ranked");
+                        assert_eq!(
+                            found, expected,
+                            "{name} ranking {at} window {window} held {held_scores}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_ranked_walk_stops_at_the_deadline() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let expired = crate::stop::Stop::new(
+            std::time::Duration::ZERO,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let found = crate::stop::within(expired, || {
+            ranked_now(
+                &searcher,
+                &tantivy::query::AllQuery,
+                &Ranking::default(),
+                3,
+                HELD_SCORES,
+            )
+        });
+        assert!(matches!(found, Err(Error::TimedOut { .. })), "{found:?}");
+    }
+
+    static NEAR_RUNS: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-near-runs", |writer| {
+            let mut write = |id: i64, number: usize, street: &str, at: [f64; 2]| {
+                let record = address_record(
+                    &format!("osm:node:{id}"),
+                    &number.to_string(),
+                    street,
+                    None,
+                    None,
+                );
+                write_located(writer, record, at, None);
+            };
+            write(1, 1, "Oak Street", [-79.0, 43.0]);
+            write(2, 1, "Maple Street", [-79.0, 43.0]);
+            write(3, 2, "Maple Avenue", [-79.001, 43.0]);
+            for number in 1..=1_100 {
+                write(10 + number as i64, number, "Elm Road", [-79.0, 43.0]);
+            }
+            for number in 1..=1_100 {
+                write(2_000 + number as i64, number, "Elm Road", [-120.0, 35.0]);
+            }
+            write(9_999, 3, "Oak Avenue", [-120.0, 35.0]);
+        })
+    });
+
+    #[test]
+    fn the_continent_pass_runs_only_when_a_match_lay_outside_the_near_runs() {
+        let searcher = TextSearcher::open(&*NEAR_RUNS).expect("searcher");
+        let query = |word: &str| {
+            tantivy::query::TermQuery::new(
+                tantivy::Term::from_field_text(searcher.fields.content_text, word),
+                IndexRecordOption::WithFreqs,
+            )
+        };
+        let near = |focus| Ranking {
+            focus: Some(focus),
+            near_first: true,
+            regional: true,
+            ..Ranking::default()
+        };
+        let ranked = |word: &str, focus, wanted: Option<&str>| {
+            let mut offered = Vec::new();
+            let hits = searcher
+                .documents()
+                .ranked_hits(&query(word), &near(focus), 5, &mut |hit| {
+                    offered.push(hit.record.id.clone());
+                    Ok(wanted.is_none_or(|wanted| hit.record.id == wanted))
+                })
+                .expect("ranked");
+            let ids = hits
+                .into_iter()
+                .map(|hit| hit.record.id)
+                .collect::<Vec<_>>();
+            (offered, ids)
+        };
+
+        let (offered, ids) = ranked("maple", [-79.0, 43.0], Some("none"));
+        assert_eq!((offered.len(), ids.len()), (2, 0), "{offered:?}");
+        let (offered, ids) = ranked("oak", [-79.0, 43.0], Some("osm:node:9999"));
+        assert_eq!(offered.first().map(String::as_str), Some("osm:node:1"));
+        assert!(offered.len() > 1, "{offered:?}");
+        assert_eq!(ids, ["osm:node:9999"]);
+        let (offered, ids) = ranked("maple", [10.0, 50.0], None);
+        assert_eq!((offered.len(), ids.len()), (2, 2), "{offered:?}");
+    }
 
     #[test]
     fn equal_scores_prefer_the_closest_label_then_points_then_lower_ids() {

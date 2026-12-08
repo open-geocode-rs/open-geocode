@@ -71,6 +71,38 @@ pub(crate) struct AppState {
     spec: Arc<str>,
     hook_hosts: Arc<[String]>,
     public_url: Option<Arc<str>>,
+    callers: Arc<CallerCache>,
+}
+
+const CALLER_CACHE_ENTRIES: usize = 4_096;
+
+#[derive(Default)]
+struct CallerCache(
+    std::sync::Mutex<std::collections::HashMap<(u64, u64), Arc<crate::search::Caller>>>,
+);
+
+impl CallerCache {
+    fn at(&self, state: &AppState, lon: f64, lat: f64) -> Result<Arc<crate::search::Caller>> {
+        let key = (lon.to_bits(), lat.to_bits());
+        if let Some(caller) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok(Arc::clone(caller));
+        }
+        let caller = Arc::new(caller_at(state, lon, lat)?);
+        let mut cache = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= CALLER_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&caller));
+        Ok(caller)
+    }
 }
 
 impl AppState {
@@ -112,6 +144,7 @@ impl AppState {
             limits,
             hook_hosts: Arc::from([]),
             public_url: None,
+            callers: Arc::default(),
         })
     }
 
@@ -689,7 +722,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             let mut hits = if named_as_typed {
                 named
             } else {
-                nearest_of_category(state, &as_typed, limit, named, true)?
+                nearest_of_category(state, &as_typed, limit, named, true)?.0
             };
             for hit in &mut hits {
                 hit.highlights = Default::default();
@@ -910,8 +943,10 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
     let asked = effective_autocomplete_limit(options.limit);
     options.limit = asked.max(DEFAULT_SEARCH_LIMIT);
     let caller = match (focus, layer) {
-        (Some([lon, lat]), layer) if layer != Some(Layer::Poi) => caller_at(state, lon, lat)?,
-        _ => crate::search::Caller::default(),
+        (Some([lon, lat]), layer) if layer != Some(Layer::Poi) => {
+            state.callers.at(state, lon, lat)?
+        }
+        _ => Arc::default(),
     };
     let mut collection = loop {
         let limit = effective_autocomplete_limit(options.limit);
@@ -934,7 +969,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             }
             Some(_) => {
                 let hits = state.searcher.autocomplete(&options)?;
-                crate::search::rank_places(&state.searcher, None, &options, hits, &caller, false)?
+                crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
             }
             None => {
                 let mut placed = state.searcher.postcode_reading(&options)?;
@@ -947,15 +982,29 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                     named = state.searcher.short_named(&options)?;
                     named.extend(state.places.short_named(&options)?);
                 }
-                let named = nearest_of_category(state, &options, limit, named, placed.is_empty())?;
-                let ranked = crate::search::rank_places(
-                    &state.searcher,
-                    Some(&state.places),
-                    &options,
-                    named,
-                    &caller,
-                    !placed.is_empty(),
-                )?;
+                let addressed = named
+                    .first()
+                    .is_some_and(|hit| hit.features.number == Some(true));
+                let ranked = if addressed {
+                    named
+                } else {
+                    let (mut named, kind) =
+                        nearest_of_category(state, &options, limit, named, placed.is_empty())?;
+                    let rest = named.split_off(kind);
+                    let ranked = crate::search::rank_places(
+                        &state.searcher,
+                        &options,
+                        rest,
+                        &caller,
+                        !placed.is_empty(),
+                    )?;
+                    for hit in ranked {
+                        if !named.iter().any(|kept| kept.record_id == hit.record_id) {
+                            named.push(hit);
+                        }
+                    }
+                    named
+                };
                 let fame = |hit: &TextSearchHit| -> Result<u8> {
                     Ok(state
                         .pack
@@ -985,6 +1034,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                 hits
             }
         };
+        let hits = places_before_their_access_points(hits);
         let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
         let held = found.features.len();
         api::fold_same_places(&mut found.features);
@@ -1007,6 +1057,59 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         api::localize_to_query(&state.pack, &mut collection, &options.query);
     }
     Ok(collection)
+}
+
+const ACCESS_POINT_M: f64 = 500.0;
+
+fn places_before_their_access_points(mut hits: Vec<TextSearchHit>) -> Vec<TextSearchHit> {
+    let is_access = |hit: &TextSearchHit| {
+        hit.record
+            .category
+            .as_deref()
+            .is_some_and(categories::is_access_point)
+    };
+    let extends = |long: &str, short: &str| {
+        long.strip_prefix(short)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    };
+    let names = hits
+        .iter()
+        .map(|hit| search_key(&hit.record.name))
+        .collect::<Vec<_>>();
+    let mut order = (0..hits.len()).collect::<Vec<_>>();
+    for at in 0..hits.len() {
+        if !is_access(&hits[at]) {
+            continue;
+        }
+        let served = (at + 1..hits.len()).find(|&other| {
+            !is_access(&hits[other])
+                && hits[other].record.layer != Layer::Address.as_str()
+                && names[at]
+                    .as_deref()
+                    .zip(names[other].as_deref())
+                    .is_some_and(|(access, place)| extends(access, place))
+                && hits[at]
+                    .record
+                    .point
+                    .zip(hits[other].record.point)
+                    .is_some_and(|(a, b)| haversine_m(a.lon, a.lat, b.lon, b.lat) <= ACCESS_POINT_M)
+        });
+        if let Some(served) = served {
+            let from = order.iter().position(|&held| held == served);
+            let to = order.iter().position(|&held| held == at);
+            if let (Some(from), Some(to)) = (from, to)
+                && from > to
+            {
+                let moved = order.remove(from);
+                order.insert(to, moved);
+            }
+        }
+    }
+    let mut slots = hits.drain(..).map(Some).collect::<Vec<_>>();
+    order
+        .into_iter()
+        .filter_map(|at| slots[at].take())
+        .collect()
 }
 
 const NEAR_TOWN_M: u64 = 100_000;
@@ -1158,18 +1261,27 @@ pub(crate) async fn of_categories(
     Ok(Json(collection))
 }
 
+const MIN_KIND_CHARS: usize = 3;
+
+fn long_enough_for_a_kind(query: &str) -> bool {
+    autocomplete_tokens(query).concat().chars().count() >= MIN_KIND_CHARS
+}
+
 fn nearest_of_category(
     state: &AppState,
     options: &TextAutocompleteOptions,
     limit: usize,
     named: Vec<TextSearchHit>,
     typos: bool,
-) -> Result<Vec<TextSearchHit>> {
+) -> Result<(Vec<TextSearchHit>, usize)> {
     let (named, exact_poi) = prefer_poi_names(state, options, limit, named)?;
+    if !long_enough_for_a_kind(&options.query) {
+        return Ok((named, 0));
+    }
     let typo = |kind: &str| category_typo(kind);
     let (request, through_typo) = match categories::of_request(&options.query) {
         Some(request) => (request, false),
-        None if !typos => return Ok(named),
+        None if !typos => return Ok((named, 0)),
         None => match categories::of_request_with(&options.query, typo) {
             Some(request) => (
                 categories::Request {
@@ -1178,11 +1290,11 @@ fn nearest_of_category(
                 },
                 true,
             ),
-            None => return Ok(named),
+            None => return Ok((named, 0)),
         },
     };
     if exact_poi && !request.whole {
-        return Ok(named);
+        return Ok((named, 0));
     }
     let typed = search_key(&options.query);
     let tokens = autocomplete_tokens(&options.query);
@@ -1200,39 +1312,55 @@ fn nearest_of_category(
             && named
                 .iter()
                 .any(|hit| near(hit) && name_starts_as(&hit.record.name, &tokens, false)));
-    if named_near {
-        return Ok(named);
+    if named_near && !request.whole {
+        return Ok((named, 0));
     }
     let focus = match &request.place {
         None => options.focus,
         Some(words) => place_named(state, options, words, through_typo)?,
     };
     let (Some(focus), categories) = (focus, request.categories) else {
-        return Ok(named);
+        return Ok((named, 0));
     };
-    let mut hits = pois_of_categories(
-        state,
-        &categories,
-        Some((focus, BIAS_RADIUS_M)),
-        limit,
-        &options.countries,
-        options.bbox,
-    )?;
+    let of_kinds = |kinds: &[&'static str]| {
+        pois_of_categories(
+            state,
+            kinds,
+            Some((focus, BIAS_RADIUS_M)),
+            limit,
+            &options.countries,
+            options.bbox,
+        )
+    };
+    let narrow = if request.whole {
+        categories::named_by(&options.query)
+    } else {
+        Vec::new()
+    };
+    let mut hits = if narrow.is_empty() || narrow.len() == categories.len() {
+        of_kinds(&categories)?
+    } else {
+        let mut hits = of_kinds(&narrow)?;
+        for hit in of_kinds(&categories)? {
+            if hits.len() < limit && !hits.iter().any(|kept| kept.record_id == hit.record_id) {
+                hits.push(hit);
+            }
+        }
+        hits
+    };
     if hits.is_empty() {
-        return Ok(named);
+        return Ok((named, 0));
     }
     for hit in &mut hits {
         hit.highlights = typed_highlights(&options.query, &hit.record.label);
     }
+    let kind = if request.whole { hits.len() } else { 0 };
     for hit in named {
-        if hits.len() >= limit {
-            break;
-        }
         if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
             hits.push(hit);
         }
     }
-    Ok(hits)
+    Ok((hits, kind))
 }
 
 fn prefer_poi_names(
@@ -1264,6 +1392,19 @@ fn prefer_poi_names(
         }
     }
     if first_whole {
+        return Ok((hits, false));
+    }
+    let number = options
+        .query
+        .split_whitespace()
+        .next()
+        .filter(|word| word.bytes().all(|byte| byte.is_ascii_digit()));
+    if number.is_some_and(|number| {
+        hits.iter().any(|hit| {
+            hit.record.address.housenumber.as_deref() == Some(number)
+                && hit.record.address.street.is_some()
+        })
+    }) {
         return Ok((hits, false));
     }
     let mut qualified = state.places.qualified_pois(options)?;
@@ -1917,6 +2058,14 @@ pub(crate) mod router_tests {
     use crate::http::test_records::{address, house, place, poi};
     use crate::http::test_reply::{Reply, get_ok, send};
     use crate::pack::fixture::PackFixture;
+
+    #[test]
+    fn a_kind_word_of_one_or_two_letters_does_not_lead() {
+        assert!(!long_enough_for_a_kind("ut"));
+        assert!(!long_enough_for_a_kind(" z "));
+        assert!(long_enough_for_a_kind("zoo"));
+        assert!(long_enough_for_a_kind("a b c"));
+    }
     use crate::record::{
         AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
     };

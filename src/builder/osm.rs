@@ -2673,6 +2673,8 @@ impl<'a> Run<'a> {
         let structured = Instant::now();
         crate::structured::add_to(sealed, &scratch, &self.memory, self.budget)?;
         crate::ids::add_to(sealed, &scratch, &self.memory, self.budget)?;
+        crate::search::prefix_lists::add_to(sealed, &scratch, &self.memory, self.budget)?;
+        crate::search::famed::add_to(sealed, &scratch, &self.memory, self.budget)?;
         if self
             .build
             .report
@@ -6919,7 +6921,9 @@ mod tests {
             ("parse/*", 4),
             ("parse/*", 1),
             ("parse/*", 4),
+            ("places/*", 1),
             ("places/*", 3),
+            ("places/*", 1),
             ("plate_codes", 1),
             ("postcode_addresses", 1),
             ("records/*", 18),

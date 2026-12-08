@@ -3,6 +3,7 @@ use super::*;
 pub(super) struct Autocomplete<'a> {
     pub(super) documents: documents::Documents<'a>,
     pub(super) confidence: Option<&'a confidence::Model>,
+    pub(super) prefix_lists: Option<&'a prefix_lists::PrefixLists>,
 }
 
 impl Autocomplete<'_> {
@@ -132,7 +133,6 @@ impl Autocomplete<'_> {
                     ..options.clone()
                 },
                 &head_tokens,
-                &[Completion::InOrder],
             )?;
             for hit in towns {
                 if hit.record.layer == Layer::Poi.as_str()
@@ -198,99 +198,80 @@ impl Autocomplete<'_> {
         reach::merge_twins(self.documents.pack, hits)
     }
 
-    pub(super) fn famous_places(
+    pub(super) fn listed_places(
         &self,
         options: &TextAutocompleteOptions,
-        more: bool,
-    ) -> Result<Vec<TextSearchHit>> {
-        let Some(text) = search_key(options.query.trim()) else {
-            return Ok(Vec::new());
+    ) -> Result<Option<Vec<TextSearchHit>>> {
+        let Some(lists) = self.prefix_lists else {
+            return Ok(None);
         };
-        if typed_width(&text) < MIN_AUTOCOMPLETE_QUERY_CHARS {
-            return Ok(Vec::new());
-        }
+        let Some(text) = search_key(options.query.trim()) else {
+            return Ok(None);
+        };
         let tokens = autocomplete_query_tokens(&text);
-        let mut hits = self.famous_as(
-            options,
-            &tokens,
-            &[Completion::CommonCompletions, Completion::InOrder],
-        )?;
-        if !more {
-            return Ok(hits);
+        let [typed] = tokens.as_slice() else {
+            return Ok(None);
+        };
+        if typed.chars().count() > prefix_lists::PREFIX_CHARS {
+            return Ok(None);
         }
-        if let [head @ .., last] = tokens.as_slice()
-            && !head.is_empty()
-            && last.chars().count() == 1
-        {
-            for hit in self.famous_as(options, head, &[Completion::InOrder])? {
-                if name_starts_as(&hit.record.name, &tokens, false) {
-                    push_new_record(&mut hits, hit);
-                }
-            }
-        }
-        if tokens.len() > 1
-            && !hits
+        let scoped = options
+            .layer
+            .as_deref()
+            .is_some_and(|layer| !layer.trim().is_empty())
+            || options
+                .countries
                 .iter()
-                .any(|hit| name_starts_as(&hit.record.name, &tokens, false))
-        {
-            for hit in self.famous_as(options, &tokens, &[Completion::AllWords])? {
-                let words = names_of(self.documents.pack, hit.record_id, &hit.record.name)?
-                    .iter()
-                    .flat_map(|name| autocomplete_query_tokens(name))
-                    .collect::<Vec<_>>();
-                let last = tokens.len() - 1;
-                let all = tokens.iter().enumerate().all(|(at, typed)| {
-                    words.iter().any(|word| types_word(typed, word, at == last))
-                });
-                if all {
-                    push_new_record(&mut hits, hit);
-                }
+                .any(|country| !country.trim().is_empty())
+            || options.bbox.is_some();
+        if scoped && typed_width(&text) >= MIN_AUTOCOMPLETE_QUERY_CHARS {
+            return Ok(None);
+        }
+        let pack = self.documents.pack;
+        let hit_as = |record_id: RowIndex, tokens: &[String]| -> Result<Option<TextSearchHit>> {
+            let mut hit = TextSearchHit::of_record(record_id, pack.record_summary(record_id)?);
+            if !in_scope(pack, options, &hit)? {
+                return Ok(None);
+            }
+            hit.features.prefix = true;
+            hit.highlights = highlight::Highlighter::new(Completion::InOrder, None, tokens, true)
+                .ranges(&hit.record.label);
+            Ok(Some(hit))
+        };
+        let mut hits = Vec::new();
+        for part in prefix_lists::Part::NAMED {
+            for record_id in lists.listed(typed, part, options.focus)? {
+                hits.extend(hit_as(record_id, &tokens)?);
             }
         }
-        let long = tokens
+        for part in prefix_lists::Part::REST {
+            if hits.len() >= effective_autocomplete_limit(options.limit) {
+                break;
+            }
+            for record_id in lists.listed(typed, part, options.focus)? {
+                hits.extend(hit_as(record_id, &tokens)?);
+            }
+        }
+        let long = PLACE_SHORT_FORMS
             .iter()
-            .map(|token| {
-                PLACE_SHORT_FORMS
-                    .iter()
-                    .find(|(short, _)| short == token)
-                    .map_or_else(|| token.clone(), |(_, long)| (*long).to_string())
-            })
-            .collect::<Vec<_>>();
-        if long != tokens {
-            for hit in self.famous_as(
-                options,
-                &long,
-                &[Completion::CommonCompletions, Completion::InOrder],
-            )? {
-                if name_starts_as(&hit.record.name, &long, false) {
-                    push_new_record(&mut hits, hit);
+            .find(|(short, _)| short == typed)
+            .map(|(_, long)| [(*long).to_string()]);
+        if let Some(long) = long {
+            let start = long[0]
+                .chars()
+                .take(prefix_lists::PREFIX_CHARS)
+                .collect::<String>();
+            for record_id in lists.listed(&start, prefix_lists::Part::Name, options.focus)? {
+                if hits.iter().any(|held| held.record_id == record_id) {
+                    continue;
                 }
+                hits.extend(
+                    hit_as(record_id, &long)?
+                        .filter(|hit| name_starts_as(&hit.record.name, &long, false)),
+                );
             }
         }
-        let typed_right = hits.iter().any(|hit| {
-            std::iter::once(hit.record.name.as_str())
-                .chain(self.documents.pack.language_names(hit.record_id))
-                .filter_map(search_key)
-                .any(|name| name.starts_with(&text))
-        });
-        if typed_width(&text) >= reach::TYPO_WIDTH && !typed_right {
-            let fame = |hit: &TextSearchHit| importance(self.documents.pack, hit.record_id);
-            let mut typed_best = 0;
-            for hit in &hits {
-                if names_of(self.documents.pack, hit.record_id, &hit.record.name)?
-                    .iter()
-                    .any(|name| name.starts_with(&text))
-                {
-                    typed_best = typed_best.max(fame(hit)?);
-                }
-            }
-            for hit in self.famous_as(options, &tokens, &[Completion::Typos])? {
-                if fame(&hit)? >= typed_best.saturating_add(reach::FAME_GROUP) {
-                    push_new_record(&mut hits, hit);
-                }
-            }
-        }
-        Ok(hits)
+        Ok(Some(hits))
     }
 
     pub(super) fn short_named(
@@ -366,23 +347,21 @@ impl Autocomplete<'_> {
         &self,
         options: &TextAutocompleteOptions,
         tokens: &[String],
-        completions: &[Completion],
     ) -> Result<Vec<TextSearchHit>> {
         let filters = Filters::of(options);
-        let mut query = None;
-        for completion in completions {
-            query = self.documents.queries.autocomplete_query(
-                *completion,
-                None,
-                tokens,
-                true,
-                &filters,
-            )?;
-            if query.is_some() {
-                break;
-            }
-        }
-        let Some(query) = query else {
+        let queries = &self.documents.queries;
+        let Some(query) = queries.autocomplete_query_in(
+            Completion::InOrder,
+            None,
+            tokens,
+            true,
+            &filters,
+            queries
+                .fields
+                .famed_subject_text
+                .unwrap_or(queries.fields.autocomplete_subject_text),
+        )?
+        else {
             return Ok(Vec::new());
         };
         let ranking = Ranking {
@@ -397,8 +376,7 @@ impl Autocomplete<'_> {
             .ranked_hits(&query, &ranking, FAME_WINDOW, &mut |hit| {
                 Ok(filters.admit(hit) && reach::is_famed(&hit.record.layer))
             })?;
-        let highlighter =
-            highlight::Highlighter::new(Completion::CommonCompletions, None, tokens, true);
+        let highlighter = highlight::Highlighter::new(Completion::InOrder, None, tokens, true);
         for hit in &mut hits {
             hit.features.prefix = true;
             hit.highlights = highlighter.ranges(&hit.record.label);
@@ -431,16 +409,25 @@ impl Autocomplete<'_> {
         } else {
             &query_text
         };
-        let tokens = autocomplete_query_tokens(text);
-        if let Some(number) = autocomplete_number(&tokens) {
-            let houses = self.autocomplete_reading(
+        let (tokens, unit) = unit_reading(&options.query, autocomplete_query_tokens(text));
+        let first_number = autocomplete_number(&tokens);
+        let mut houses = match first_number {
+            Some(number) => self.autocomplete_reading(
                 options,
                 completion,
                 Some(number),
                 &tokens[1..],
                 true,
                 &filters,
-            )?;
+            )?,
+            None => Vec::new(),
+        };
+        let numbered_later = houses.is_empty()
+            && tokens
+                .iter()
+                .skip(1)
+                .any(|token| is_address_number_token(token));
+        if let Some(number) = first_number.filter(|_| !numbered_later) {
             let mut streets = match &tokens[1..] {
                 [street @ .., town]
                     if street.len() > 1 && town.chars().all(char::is_alphabetic) =>
@@ -464,37 +451,59 @@ impl Autocomplete<'_> {
                 None,
                 &filters,
             )?);
+            if let Some(unit) = &unit {
+                houses.sort_by_key(|hit| {
+                    hit.record
+                        .address
+                        .unit
+                        .as_deref()
+                        .and_then(search_key)
+                        .as_ref()
+                        != Some(unit)
+                });
+            }
             let mut hits = Self::with_streets(houses, streets);
             hits.truncate(limit);
             return Ok(hits);
         }
         let as_typed =
             self.autocomplete_reading(options, completion, None, &tokens, true, &filters)?;
-        let Some(at) = tokens
-            .iter()
-            .skip(1)
-            .position(|token| is_address_number_token(token))
-            .map(|index| index + 1)
-        else {
-            return Ok(as_typed);
-        };
-        let number = &tokens[at];
-        let names_it = |hit: &TextSearchHit| {
-            search_key(&hit.record.name).is_some_and(|name| {
-                name.split_whitespace()
-                    .any(|word| types_word(number, word, true))
-            })
-        };
-        if as_typed.iter().any(names_it) {
-            return Ok(as_typed);
+        let numbers = (1..tokens.len()).filter(|&at| is_address_number_token(&tokens[at]));
+        for at in numbers {
+            let number = &tokens[at];
+            let names_it = |hit: &TextSearchHit| {
+                search_key(&hit.record.name).is_some_and(|name| {
+                    name.split_whitespace()
+                        .any(|word| types_word(number, word, true))
+                })
+            };
+            if as_typed.iter().any(names_it) {
+                return Ok(as_typed);
+            }
+            let hits = self.numbered_at(options, completion, &tokens, at, &filters)?;
+            if !hits.is_empty() {
+                return Ok(hits);
+            }
         }
+        Ok(as_typed)
+    }
+
+    fn numbered_at(
+        &self,
+        options: &TextAutocompleteOptions,
+        completion: Completion,
+        tokens: &[String],
+        at: usize,
+        filters: &Filters<'_>,
+    ) -> Result<Vec<TextSearchHit>> {
+        let number = &tokens[at];
         let words = [&tokens[..at], &tokens[at + 1..]].concat();
         let typing = at + 1 < tokens.len();
         let numbered =
-            self.autocomplete_reading(options, completion, Some(number), &words, typing, &filters)?;
+            self.autocomplete_reading(options, completion, Some(number), &words, typing, filters)?;
         let mut hits = match &tokens[at + 1..] {
             [town] if typing && town.chars().all(char::is_alphabetic) => {
-                self.in_town_starting(options, number, &tokens[..at], town, &filters)?
+                self.in_town_starting(options, number, &tokens[..at], town, filters)?
             }
             _ => Vec::new(),
         };
@@ -504,13 +513,13 @@ impl Autocomplete<'_> {
         let town = match &tokens[at + 1..] {
             [] => None,
             [town] if typing && town.chars().all(char::is_alphabetic) => Some(town.as_str()),
-            _ => return Ok(if hits.is_empty() { as_typed } else { hits }),
+            _ => return Ok(hits),
         };
         let streets =
-            self.streets_for_number(options, completion, number, &tokens[..at], town, &filters)?;
+            self.streets_for_number(options, completion, number, &tokens[..at], town, filters)?;
         let mut hits = Self::with_streets(hits, streets);
-        hits.truncate(limit);
-        Ok(if hits.is_empty() { as_typed } else { hits })
+        hits.truncate(effective_autocomplete_limit(options.limit));
+        Ok(hits)
     }
 
     pub(super) fn in_town_starting(
@@ -603,10 +612,18 @@ impl Autocomplete<'_> {
         } else {
             Completion::InOrder
         };
-        let Some(street_query) = self
-            .documents
-            .queries
-            .autocomplete_query(completion, None, street, typing, filters)?
+        let queries = &self.documents.queries;
+        let Some(street_query) = queries.autocomplete_query_in(
+            completion,
+            None,
+            street,
+            typing,
+            filters,
+            queries
+                .fields
+                .street_subject_text
+                .unwrap_or(queries.fields.autocomplete_subject_text),
+        )?
         else {
             return Ok(Vec::new());
         };
@@ -640,6 +657,8 @@ impl Autocomplete<'_> {
             near_first: options.focus.is_some(),
             typed_words: u8::try_from(street.len() + 1 + usize::from(town.is_some()))
                 .unwrap_or(u8::MAX),
+            enough: town.is_none().then_some(limit),
+            regional: true,
             ..Ranking::default()
         };
         let mut hits = self.documents.ranked_hits(
@@ -747,6 +766,7 @@ impl Autocomplete<'_> {
                     word,
                 )
             }),
+            regional: true,
             ..Ranking::default()
         };
         let mut hits = self
@@ -757,7 +777,9 @@ impl Autocomplete<'_> {
         for hit in &mut hits {
             let features = &mut hit.features;
             features.prefix = true;
-            features.number = number.map(|_| states_number(&hit.record, &ranking));
+            features.number = number.map(|number| {
+                states_number(&hit.record, &ranking) || is_unit_of(&hit.record, number)
+            });
             let label = label_words(&hit.record);
             features.dropped_words = count(words.iter().enumerate().filter(|(index, word)| {
                 let last = index + 1 == words.len();
@@ -955,6 +977,37 @@ mod tests {
     }
 
     #[test]
+    fn a_house_number_is_read_from_the_number_that_finds_a_house() {
+        let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
+        let places = searcher.places();
+        let first = |query: &str| {
+            suggest(
+                &searcher,
+                &places,
+                &TextAutocompleteOptions {
+                    query: query.to_string(),
+                    limit: 5,
+                    layer: None,
+                    countries: Vec::new(),
+                    focus: Some([6.57, 52.36]),
+                    bbox: None,
+                },
+            )
+            .expect("suggest")
+            .first()
+            .map(|hit| hit.record.id.clone())
+        };
+
+        for query in ["3e esweg 1", "3e Esweg 1, W", "3e esweg 1 wierd"] {
+            assert_eq!(first(query).as_deref(), Some("osm:node:2005"), "{query}");
+        }
+        assert_eq!(first("1e esweg 1").as_deref(), Some("osm:node:2006"));
+        for query in ["rozengaard 14 18", "Rozengaard 14 18, Le"] {
+            assert_eq!(first(query).as_deref(), Some("osm:node:2007"), "{query}");
+        }
+    }
+
+    #[test]
     fn autocompletes_a_common_word_past_the_expansion_cap() {
         let temp_dir = TempDir::new("autocomplete-common-completion");
         let mut writer = PackFixture::create(&temp_dir).expect("writer");
@@ -979,13 +1032,11 @@ mod tests {
         let places = searcher.places();
         let options = TextAutocompleteOptions::new("pike place mar", 5);
 
-        assert!(
-            places
-                .completion()
-                .autocomplete_as(&options, Completion::InOrder)
-                .expect("in order")
-                .is_empty()
-        );
+        let in_order = places
+            .completion()
+            .autocomplete_as(&options, Completion::InOrder)
+            .expect("in order");
+        assert_eq!(in_order[0].record.id, "osm:node:1");
         let found = suggest(&searcher, &places, &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:node:1");
     }

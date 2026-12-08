@@ -508,8 +508,18 @@ pub(crate) fn other_forms(word: &str) -> Vec<String> {
             forms.push(form);
         }
     }
+    for (spelled, alike) in SPELLED_ALIKE {
+        if word.contains(spelled) {
+            let form = word.replace(spelled, alike);
+            if !forms.contains(&form) {
+                forms.push(form);
+            }
+        }
+    }
     forms
 }
+
+const SPELLED_ALIKE: [(&str, &str); 2] = [("ij", "y"), ("y", "ij")];
 
 pub(crate) fn forms_both_ways(word: &str) -> Vec<String> {
     let mut forms = other_forms(word);

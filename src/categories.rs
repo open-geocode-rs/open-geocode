@@ -26,6 +26,8 @@ enum GroupWord {
 struct Table {
     categories: Vec<String>,
     strong: HashMap<String, Box<[usize]>>,
+    named: HashMap<String, Box<[usize]>>,
+    strong_sorted: Box<[String]>,
     name_words: HashMap<String, Box<[usize]>>,
     prefixed: Vec<Prefixed>,
     titles: HashMap<String, BTreeMap<String, String>>,
@@ -78,6 +80,7 @@ fn build(catalog: &Catalog) -> Table {
     }
 
     let mut strong = HashMap::<String, BTreeSet<usize>>::new();
+    let mut named = HashMap::<String, BTreeSet<usize>>::new();
     let mut name_words = HashMap::<String, BTreeSet<usize>>::new();
     let add = |table: &mut HashMap<String, BTreeSet<usize>>, key: &str, presets: &[usize]| {
         table
@@ -96,6 +99,9 @@ fn build(catalog: &Catalog) -> Table {
                 &mut strong
             };
             add(whole, &key, presets);
+            if !regional {
+                add(&mut named, &key, presets);
+            }
             for word in key.split(' ') {
                 add(&mut name_words, word, presets);
             }
@@ -135,9 +141,13 @@ fn build(catalog: &Catalog) -> Table {
             titles.insert(category.clone(), named.clone());
         }
     }
+    let mut strong_sorted = strong.keys().cloned().collect::<Vec<_>>();
+    strong_sorted.sort_unstable();
     Table {
         categories,
+        strong_sorted: strong_sorted.into_boxed_slice(),
         strong: frozen(strong),
+        named: frozen(named),
         name_words: frozen(name_words),
         prefixed,
         titles,
@@ -165,6 +175,13 @@ pub fn of_query(query: &str) -> Option<Vec<&'static str>> {
     let key = search_key(query)?;
     let found = names(table, table.strong.get(&key).into_iter().flatten().copied());
     (!found.is_empty()).then_some(found)
+}
+
+pub fn named_by(query: &str) -> Vec<&'static str> {
+    let table = table();
+    search_key(query).map_or_else(Vec::new, |key| {
+        names(table, table.named.get(&key).into_iter().flatten().copied())
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -256,8 +273,13 @@ fn connectors() -> &'static HashSet<String> {
     })
 }
 
-pub fn strong_words() -> impl Iterator<Item = &'static str> {
-    table().strong.keys().map(String::as_str)
+pub fn strong_words_starting(prefix: &str) -> impl Iterator<Item = &'static str> {
+    let sorted = &table().strong_sorted;
+    let from = sorted.partition_point(|word| word.as_str() < prefix);
+    sorted[from..]
+        .iter()
+        .map(String::as_str)
+        .take_while(move |word| word.starts_with(prefix))
 }
 
 pub fn keys() -> Vec<&'static str> {
@@ -285,6 +307,22 @@ pub fn is_known(category: &str) -> bool {
                 .split_once(' ')
                 .is_some_and(|(key, _)| key == category)
         })
+}
+
+const ACCESS_POINTS: [&str; 9] = [
+    "amenity:bicycle_parking",
+    "amenity:parking",
+    "amenity:parking_entrance",
+    "amenity:taxi",
+    "highway:bus_stop",
+    "public_transport:platform",
+    "public_transport:stop_position",
+    "railway:platform",
+    "railway:tram_stop",
+];
+
+pub fn is_access_point(category: &str) -> bool {
+    ACCESS_POINTS.contains(&category)
 }
 
 pub fn holds(categories: &[&str], category: &str) -> bool {
@@ -330,6 +368,24 @@ fn names(table: &'static Table, indexes: impl Iterator<Item = usize>) -> Vec<&'s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kind_name_names_no_more_kinds_than_the_group_word_it_also_is() {
+        for word in ["supermarkt", "ziekenhuis", "hospital", "coffee"] {
+            let narrow = named_by(word);
+            let wide = of_query(word).unwrap_or_default();
+            assert!(narrow.iter().all(|kind| wide.contains(kind)), "{word}");
+        }
+        assert!(named_by("hospital").contains(&"amenity hospital"));
+    }
+
+    #[test]
+    fn a_stop_or_a_car_park_is_an_access_point_and_a_station_is_not() {
+        assert!(is_access_point("highway:bus_stop"));
+        assert!(is_access_point("amenity:parking"));
+        assert!(!is_access_point("public_transport:station"));
+        assert!(!is_access_point("shop:mall"));
+    }
 
     #[test]
     fn pharmacy_words_name_pharmacies_in_each_language() {

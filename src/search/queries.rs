@@ -8,6 +8,11 @@ pub(super) struct Queries<'a> {
     pub(super) pack: &'a pack::Reader,
     pub(super) parcel_statistics: &'a ParcelStatistics,
     pub(super) places: bool,
+    pub(super) columns: &'a Arc<HashMap<SegmentId, SegmentColumns>>,
+    pub(super) blocks: &'a near::Blocks,
+    pub(super) near_words: &'a Memo<NearWords, Arc<[String]>>,
+    pub(super) area_words: &'a Memo<RowIndex, Arc<[String]>>,
+    pub(super) token_totals: &'a HashMap<Field, u64>,
 }
 
 impl<'a> Queries<'a> {
@@ -20,6 +25,29 @@ impl<'a> Queries<'a> {
             ));
         }
         Box::new(TermQuery::new(term, option))
+    }
+
+    fn grams_of(&self, field: Field) -> Option<Field> {
+        self.fields.grams_of(field)
+    }
+
+    pub(super) fn word_prefix_query_in(
+        &self,
+        term: Term,
+        max_expansions: u32,
+        expanded_in: Field,
+    ) -> Box<dyn Query> {
+        let grams = self.grams_of(term.field());
+        if term.field() == expanded_in && grams.is_none() {
+            return self.word_prefix_query(term, max_expansions);
+        }
+        Box::new(PhrasePrefix::expanded_in(
+            Vec::new(),
+            term.clone(),
+            max_expansions,
+            (term.field() != expanded_in).then_some(expanded_in),
+            grams,
+        ))
     }
 
     pub(super) fn word_prefix_query(&self, term: Term, max_expansions: u32) -> Box<dyn Query> {
@@ -95,41 +123,37 @@ impl<'a> Queries<'a> {
         clauses.push(self.product_clause());
         clauses.push(self.parcel_clause());
         clauses.extend(self.scope_clauses(filters));
-        Ok(Box::new(BooleanQuery::new(clauses)))
+        Ok(Box::new(BooleanQuery::new(optional_union(clauses))))
+    }
+
+    pub(super) fn bounded(&self, query: Box<dyn Query>, bbox: BoundingBox) -> Bounded {
+        let bounds = quantized_bounds(bbox);
+        Bounded::new(
+            query,
+            bounds,
+            Arc::clone(self.columns),
+            self.blocks.overlapping(bounds),
+        )
+    }
+
+    pub(super) fn area_words(&self, record_id: RowIndex) -> Result<Arc<[String]>> {
+        self.area_words.get_or(record_id, || {
+            let name = self.pack.record_summary(record_id)?.name;
+            Ok(names_of(self.pack, record_id, &name)?
+                .iter()
+                .flat_map(|name| name.split_whitespace().map(str::to_string))
+                .collect())
+        })
     }
 
     pub(super) fn bbox_query(&self, bbox: BoundingBox) -> Box<dyn Query> {
-        let degrees = |value: f64| i64::from(quantize(value).unwrap_or(0));
-        let range = |field, lower: Bound<i64>, upper: Bound<i64>| -> Box<dyn Query> {
-            Box::new(RangeQuery::new(
-                lower.map(|value| Term::from_field_i64(field, value)),
-                upper.map(|value| Term::from_field_i64(field, value)),
-            ))
-        };
-        let fields = &self.fields;
+        let bounds = quantized_bounds(bbox);
         Box::new(ConstScoreQuery::new(
-            Box::new(BooleanQuery::intersection(vec![
-                range(
-                    fields.min_lon,
-                    Bound::Unbounded,
-                    Bound::Included(degrees(bbox.max_lon)),
-                ),
-                range(
-                    fields.max_lon,
-                    Bound::Included(degrees(bbox.min_lon)),
-                    Bound::Unbounded,
-                ),
-                range(
-                    fields.min_lat,
-                    Bound::Unbounded,
-                    Bound::Included(degrees(bbox.max_lat)),
-                ),
-                range(
-                    fields.max_lat,
-                    Bound::Included(degrees(bbox.min_lat)),
-                    Bound::Unbounded,
-                ),
-            ])),
+            Box::new(Extent::new(
+                bounds,
+                Arc::clone(self.columns),
+                self.blocks.overlapping(bounds),
+            )),
             0.0,
         ))
     }
@@ -154,7 +178,7 @@ impl<'a> Queries<'a> {
             if forms.is_empty() {
                 return as_written(word);
             }
-            Box::new(DisjunctionMaxQuery::new(
+            Box::new(Union::max(
                 std::iter::once(word.to_string())
                     .chain(forms)
                     .map(|form| as_written(&form))
@@ -215,10 +239,15 @@ impl<'a> Queries<'a> {
             };
             let floored = unplaced(&mut floored.into_iter());
             let floor = unplaced_floor(floored.len());
-            clauses.push((
-                Occur::Must,
-                Box::new(BooleanQuery::with_minimum_required_clauses(floored, floor)),
-            ));
+            let at_least: Box<dyn Query> = if floor > 1 && floor < floored.len() {
+                Box::new(AtLeast::new(
+                    floored.into_iter().map(|(_, query)| query).collect(),
+                    floor,
+                ))
+            } else {
+                Box::new(BooleanQuery::with_minimum_required_clauses(floored, floor))
+            };
+            clauses.push((Occur::Must, at_least));
             clauses.extend(unplaced(&mut ranked.into_iter()));
         } else {
             clauses.extend(unplaced(&mut plan.unplaced.iter()));
@@ -264,7 +293,7 @@ impl<'a> Queries<'a> {
         if let Some(postcode) = self.postcode_query(word, &areas.postcodes) {
             alternatives.push(Box::new(ConstScoreQuery::new(postcode, weight)));
         }
-        Box::new(DisjunctionMaxQuery::new(alternatives))
+        Box::new(Union::max(alternatives))
     }
 
     pub(super) fn stand_in_weights(&self, plan: &QueryPlan) -> Result<HashMap<String, Score>> {
@@ -557,15 +586,12 @@ impl<'a> Queries<'a> {
         spellings: &Spellings,
         fields: &[(Field, Score, IndexRecordOption)],
     ) -> Box<dyn Query> {
-        Box::new(BooleanQuery::new(
+        Box::new(Union::sum(
             fields
                 .iter()
                 .map(|&(field, boost, option)| {
                     let term = self.spelt_query(field, word, option, spellings);
-                    (
-                        Occur::Should,
-                        Box::new(BoostQuery::new(term, boost)) as Box<dyn Query>,
-                    )
+                    Box::new(BoostQuery::new(term, boost)) as Box<dyn Query>
                 })
                 .collect(),
         ))
@@ -602,7 +628,7 @@ impl<'a> Queries<'a> {
                 0.0,
             )));
         }
-        Box::new(DisjunctionMaxQuery::new(alternatives))
+        Box::new(Union::max(alternatives))
     }
 
     pub(super) fn spellings<'p>(
@@ -679,8 +705,7 @@ impl<'a> Queries<'a> {
                         &searcher,
                         field,
                         word,
-                        &dfa,
-                        first,
+                        Edits::Whole(most),
                         correction.as_deref(),
                     )?;
                     if near.is_empty() && correction.is_none() {
@@ -704,10 +729,30 @@ impl<'a> Queries<'a> {
         searcher: &Searcher,
         field: Field,
         word: &str,
-        dfa: &DFA,
-        prefix: &str,
+        edits: Edits,
         corrected: Option<&str>,
     ) -> Result<Vec<String>> {
+        let key = (field, Box::from(word), corrected.map(Box::from), edits);
+        let found = self.near_words.get_or(key, || {
+            self.walk_near_terms(searcher, field, word, edits, corrected)
+        })?;
+        Ok(found.to_vec())
+    }
+
+    fn walk_near_terms(
+        &self,
+        searcher: &Searcher,
+        field: Field,
+        word: &str,
+        edits: Edits,
+        corrected: Option<&str>,
+    ) -> Result<Arc<[String]>> {
+        let dfa = match edits {
+            Edits::Whole(most) => automaton_builder(most).build_dfa(word),
+            Edits::Prefix(most) => automaton_builder(most).build_prefix_dfa(word),
+        };
+        let dfa = &dfa;
+        let prefix = first_chars(word);
         let written = self.doc_freq(searcher, &Term::from_field_text(field, word))?;
         let upper = utf8_prefix_end(prefix);
         let mut found = HashMap::<Vec<u8>, (u8, u64)>::new();
@@ -821,7 +866,7 @@ impl<'a> Queries<'a> {
         }
         let mut alternatives: Vec<(Occur, Box<dyn Query>)> = vec![(
             Occur::Should,
-            Box::new(DisjunctionMaxQuery::new(stated)) as Box<dyn Query>,
+            Box::new(Union::max(stated)) as Box<dyn Query>,
         )];
         if let Some(number) = number.plain() {
             let bound = |field| Bound::Included(Term::from_field_u64(field, number.into()));
@@ -876,9 +921,15 @@ impl<'a> Queries<'a> {
     {
         HouseStatistics {
             searcher,
+            token_totals: self.token_totals,
             parcels: self.parcel_statistics,
             layer: self.fields.layer,
             country: self.fields.country_code,
+            subjects: [
+                self.fields.famed_subject_text,
+                self.fields.street_subject_text,
+            ],
+            subject: self.fields.autocomplete_subject_text,
         }
     }
 
@@ -934,17 +985,28 @@ impl<'a> Queries<'a> {
         typing: bool,
         filters: &Filters<'_>,
     ) -> Result<Option<Box<dyn Query>>> {
+        self.autocomplete_query_in(
+            completion,
+            number,
+            words,
+            typing,
+            filters,
+            self.fields.autocomplete_subject_text,
+        )
+    }
+
+    pub(super) fn autocomplete_query_in(
+        &self,
+        completion: Completion,
+        number: Option<&str>,
+        words: &[String],
+        typing: bool,
+        filters: &Filters<'_>,
+        matched: Field,
+    ) -> Result<Option<Box<dyn Query>>> {
         let subject = self.fields.autocomplete_subject_text;
+        let queried = |field: Field| if field == subject { matched } else { field };
         let last = words.len() - 1;
-        let lists = match completion {
-            Completion::InOrder => None,
-            _ if !typing => None,
-            _ => self
-                .common_completions(subject, &words[last])?
-                .zip(self.common_completions(self.fields.context_text, &words[last])?),
-        };
-        let completes = lists.is_some();
-        let (subject_completions, context_completions) = lists.unwrap_or_default();
         let mut near = HashMap::<(Field, usize), Vec<String>>::new();
         if completion == Completion::Typos {
             let searcher = self.reader.searcher();
@@ -954,13 +1016,14 @@ impl<'a> Queries<'a> {
                         continue;
                     };
                     let builder = automaton_builder(most);
-                    let first = first_chars(typed);
                     let dfa = builder.build_dfa(typed);
-                    let mut terms = self.near_terms(&searcher, field, typed, &dfa, first, None)?;
+                    let mut terms =
+                        self.near_terms(&searcher, field, typed, Edits::Whole(most), None)?;
                     keep_fewest_edits(&mut terms, &dfa);
                     if terms.is_empty() && at == last && typing {
                         let dfa = builder.build_prefix_dfa(typed);
-                        terms = self.near_terms(&searcher, field, typed, &dfa, first, None)?;
+                        terms =
+                            self.near_terms(&searcher, field, typed, Edits::Prefix(most), None)?;
                         keep_fewest_edits(&mut terms, &dfa);
                     }
                     if !terms.is_empty() {
@@ -973,60 +1036,44 @@ impl<'a> Queries<'a> {
             }
         }
         let word = |field, at: usize| -> Box<dyn Query> {
-            let completions = if field == subject {
-                &subject_completions.0
-            } else {
-                &context_completions.0
-            };
             let typed = if at != last || !typing {
                 Typed::Whole
-            } else if completes {
-                Typed::Completions(completions)
             } else {
                 Typed::Prefix
             };
-            let query = self.autocomplete_word_query(field, &words[at], typed);
+            let query = self.autocomplete_word_query(queried(field), &words[at], typed, field);
             let Some(terms) = near.get(&(field, at)) else {
                 return query;
             };
             let either = std::iter::once(query)
                 .chain(terms.iter().map(|term| {
-                    self.term_query(Term::from_field_text(field, term), IndexRecordOption::Basic)
+                    self.term_query(
+                        Term::from_field_text(queried(field), term),
+                        IndexRecordOption::Basic,
+                    )
                 }))
-                .map(|query| (Occur::Should, query))
                 .collect();
-            Box::new(BooleanQuery::new(either))
+            Box::new(Union::sum(either))
         };
         let mut clauses = Vec::new();
         match completion {
             Completion::InOrder if !typing => {
                 let terms = words
                     .iter()
-                    .map(|word| Term::from_field_text(subject, word))
+                    .map(|word| Term::from_field_text(matched, word))
                     .collect::<Vec<_>>();
                 clauses.push((Occur::Must, whole_phrase(terms)));
             }
             Completion::InOrder => {
-                clauses.push((Occur::Must, autocomplete_subject_query(subject, words)));
-            }
-            Completion::CommonCompletions => {
-                let (completions, cut) = &subject_completions;
-                if !cut {
-                    return Ok(None);
-                }
-                let head = &words[..last];
-                let phrases = completions
-                    .iter()
-                    .map(|completion| -> (Occur, Box<dyn Query>) {
-                        let terms = head
-                            .iter()
-                            .chain(std::iter::once(completion))
-                            .map(|word| Term::from_field_text(subject, word))
-                            .collect::<Vec<_>>();
-                        (Occur::Should, whole_phrase(terms))
-                    })
-                    .collect();
-                clauses.push((Occur::Must, Box::new(BooleanQuery::new(phrases))));
+                clauses.push((
+                    Occur::Must,
+                    autocomplete_subject_query(
+                        matched,
+                        words,
+                        (matched != subject).then_some(subject),
+                        self.grams_of(matched),
+                    ),
+                ));
             }
             Completion::AddressPrefix => {
                 for (at, token) in words.iter().enumerate() {
@@ -1037,7 +1084,7 @@ impl<'a> Queries<'a> {
                     } else {
                         Typed::Whole
                     };
-                    let term = self.autocomplete_word_query(subject, token, typed);
+                    let term = self.autocomplete_word_query(matched, token, typed, subject);
                     let alternate = words
                         .get(at + 1)
                         .filter(|next| is_street_type(next))
@@ -1047,7 +1094,12 @@ impl<'a> Queries<'a> {
                             (Occur::Should, term),
                             (
                                 Occur::Should,
-                                self.autocomplete_word_query(subject, number, Typed::Whole),
+                                self.autocomplete_word_query(
+                                    matched,
+                                    number,
+                                    Typed::Whole,
+                                    subject,
+                                ),
                             ),
                         ])),
                         None => term,
@@ -1060,14 +1112,12 @@ impl<'a> Queries<'a> {
                     unlisted_contraction(&words[at])
                         && words.iter().any(|other| !unlisted_contraction(other))
                 };
-                let of_subject = (0..words.len())
-                    .map(|at| (Occur::Should, word(subject, at)))
-                    .collect();
-                clauses.push((Occur::Must, Box::new(BooleanQuery::new(of_subject))));
+                let of_subject = (0..words.len()).map(|at| word(subject, at)).collect();
+                clauses.push((Occur::Must, Box::new(Union::sum(of_subject))));
                 for at in 0..words.len() {
-                    let either: Box<dyn Query> = Box::new(BooleanQuery::new(vec![
-                        (Occur::Should, word(subject, at)),
-                        (Occur::Should, word(self.fields.context_text, at)),
+                    let either: Box<dyn Query> = Box::new(Union::sum(vec![
+                        word(subject, at),
+                        word(self.fields.context_text, at),
                     ]));
                     let occur = if optional(at) {
                         Occur::Should
@@ -1081,92 +1131,44 @@ impl<'a> Queries<'a> {
         if let Some(number) = number {
             clauses.push((Occur::Must, exact_term(self.fields.address_number, number)));
         }
-        clauses.extend(self.scope_clauses(filters));
+        clauses.extend(self.scope_clauses(&Filters {
+            bbox: None,
+            ..*filters
+        }));
         clauses.push(self.product_clause());
         clauses.push(self.parcel_clause());
-        Ok(Some(Box::new(BooleanQuery::new(clauses))))
-    }
-
-    pub(super) fn common_completions(
-        &self,
-        field: Field,
-        prefix: &str,
-    ) -> Result<Option<(Vec<String>, bool)>> {
-        let searcher = self.reader.searcher();
-        let mut used = HashMap::<Vec<u8>, u64>::new();
-        let mut overflow = false;
-        self.visit_terms(
-            &searcher,
-            field,
-            || tantivy_fst::automaton::AlwaysMatch,
-            prefix.as_bytes(),
-            None,
-            &mut |key, documents| {
-                if !key.starts_with(prefix.as_bytes()) {
-                    return Ok(false);
-                }
-                *used.entry(key.to_vec()).or_default() += documents;
-                overflow = used.len() > MAX_COMPLETION_SCAN;
-                Ok(!overflow)
-            },
-        )?;
-        if overflow {
-            return Ok(None);
-        }
-        let cap = AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS as usize;
-        let mut words = used.into_iter().collect::<Vec<_>>();
-        let cut = words.len() > cap;
-        words.sort_by(|(a, a_used), (b, b_used)| b_used.cmp(a_used).then_with(|| a.cmp(b)));
-        words.truncate(cap);
-        Ok(Some((
-            words
-                .into_iter()
-                .filter_map(|(word, _)| String::from_utf8(word).ok())
-                .collect(),
-            cut,
-        )))
+        let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
+        Ok(Some(match filters.bbox {
+            Some(bbox) => Box::new(self.bounded(query, bbox)),
+            None => query,
+        }))
     }
 
     pub(super) fn autocomplete_word_query(
         &self,
         field: Field,
         word: &str,
-        typed: Typed<'_>,
+        typed: Typed,
+        expanded_in: Field,
     ) -> Box<dyn Query> {
         let mut alternatives = std::iter::once(word.to_string())
             .chain(lattice::other_forms(word))
-            .map(|form| -> (Occur, Box<dyn Query>) {
-                (
-                    Occur::Should,
-                    self.term_query(
-                        Term::from_field_text(field, &form),
-                        IndexRecordOption::WithFreqs,
-                    ),
+            .map(|form| {
+                self.term_query(
+                    Term::from_field_text(field, &form),
+                    IndexRecordOption::WithFreqs,
                 )
             })
             .collect::<Vec<_>>();
         match typed {
             Typed::Whole => {}
-            Typed::Prefix => alternatives.push((
-                Occur::Should,
-                self.word_prefix_query(
-                    Term::from_field_text(field, word),
-                    AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS,
-                ),
+            Typed::Prefix => alternatives.push(self.word_prefix_query_in(
+                Term::from_field_text(field, word),
+                AUTOCOMPLETE_PREFIX_MAX_EXPANSIONS,
+                expanded_in,
             )),
-            Typed::Completions(completions) => {
-                for completion in completions {
-                    alternatives.push((
-                        Occur::Should,
-                        self.term_query(
-                            Term::from_field_text(field, completion),
-                            IndexRecordOption::Basic,
-                        ),
-                    ));
-                }
-            }
         }
-        Box::new(BooleanQuery::new(alternatives))
+        Box::new(Union::sum(alternatives))
     }
 }
 
@@ -1174,6 +1176,248 @@ impl<'a> Queries<'a> {
 mod tests {
     use super::*;
     use crate::search::test_corpus::*;
+
+    fn extent_index() -> (
+        Searcher,
+        Field,
+        Arc<HashMap<SegmentId, SegmentColumns>>,
+        near::Blocks,
+    ) {
+        use tantivy::schema::{FAST, STRING, TEXT};
+
+        let mut schema = tantivy::schema::Schema::builder();
+        let text = schema.add_text_field("text", TEXT);
+        let counts = [
+            "record_id",
+            RECORD_COUNT_FIELD,
+            HOUSE_NUMBER_FIELD,
+            INTERPOLATION_START_FIELD,
+            INTERPOLATION_END_FIELD,
+            NAME_WORDS_FIELD,
+            PLACE_RANK_FIELD,
+            PROMINENCE_FIELD,
+        ]
+        .map(|name| schema.add_u64_field(name, FAST));
+        for name in [RANK_POSTCODE_FIELD, AREA_POSTCODE_FIELD, COUNTRY_CODE_FIELD] {
+            schema.add_text_field(name, STRING | FAST);
+        }
+        let extent = [MIN_LON_FIELD, MIN_LAT_FIELD, MAX_LON_FIELD, MAX_LAT_FIELD]
+            .map(|name| schema.add_i64_field(name, FAST));
+        let index = tantivy::Index::create_in_ram(schema.build());
+        let mut writer: tantivy::IndexWriter = index
+            .writer_with_num_threads(1, 15_000_000)
+            .expect("writer");
+        for at in 0..5_000i64 {
+            let mut document = tantivy::TantivyDocument::default();
+            document.add_text(text, if at % 3 == 0 { "a b" } else { "a" });
+            for field in counts {
+                document.add_u64(field, 0);
+            }
+            if at % 13 != 0 {
+                let lon = (at / 1_024) * 10_000 + (at * 37) % 500;
+                let lat = (at * 11) % 900;
+                let [min_lon, min_lat, max_lon, max_lat] = extent;
+                document.add_i64(min_lon, lon);
+                document.add_i64(min_lat, lat);
+                document.add_i64(max_lon, lon + (at % 7) * 20);
+                document.add_i64(max_lat, lat + (at % 5) * 30);
+            }
+            writer.add_document(document).expect("add");
+        }
+        writer.commit().expect("commit");
+        let searcher = index.reader().expect("reader").searcher();
+        let mut columns = HashMap::new();
+        let mut blocks = near::Blocks::default();
+        for segment in searcher.segment_readers() {
+            let held = SegmentColumns::read(segment).expect("columns");
+            let extent = &held.extent;
+            blocks.add(
+                segment.segment_id(),
+                segment.max_doc(),
+                [
+                    &extent.min_lon,
+                    &extent.min_lat,
+                    &extent.max_lon,
+                    &extent.max_lat,
+                ],
+            );
+            columns.insert(segment.segment_id(), held);
+        }
+        (searcher, text, Arc::new(columns), blocks)
+    }
+
+    const EXTENT_BOXES: [[i64; 4]; 5] = [
+        [900_000, 0, 990_000, 900],
+        [20_000, 100, 20_300, 400],
+        [30_000, 0, 30_100, 1_000],
+        [-1, -1, 50_000, 2_000],
+        [9_990, 850, 10_010, 870],
+    ];
+
+    #[test]
+    fn a_bounded_query_skips_blocks_and_keeps_every_overlapping_match() {
+        let (searcher, text, columns, blocks) = extent_index();
+        for word in ["a", "b"] {
+            let inner = union::tests::term(text, word);
+            let every = union::tests::scored(&searcher, inner.as_ref());
+            for bounds in EXTENT_BOXES {
+                let [low_lon, low_lat, high_lon, high_lat] = bounds;
+                let expected = every
+                    .iter()
+                    .filter(|(address, _)| {
+                        let held = &columns
+                            [&searcher.segment_reader(address.segment_ord).segment_id()]
+                            .extent;
+                        let doc = address.doc_id;
+                        held.min_lon
+                            .first(doc)
+                            .is_some_and(|value| value <= high_lon)
+                            && held
+                                .max_lon
+                                .first(doc)
+                                .is_some_and(|value| value >= low_lon)
+                            && held
+                                .min_lat
+                                .first(doc)
+                                .is_some_and(|value| value <= high_lat)
+                            && held
+                                .max_lat
+                                .first(doc)
+                                .is_some_and(|value| value >= low_lat)
+                    })
+                    .copied()
+                    .collect::<Vec<_>>();
+                let bounded = Bounded::new(
+                    inner.box_clone(),
+                    bounds,
+                    Arc::clone(&columns),
+                    blocks.overlapping(bounds),
+                );
+                assert_eq!(
+                    union::tests::scored(&searcher, &bounded),
+                    expected,
+                    "{word} {bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_extent_query_matches_what_the_four_range_clauses_matched() {
+        let (searcher, text, columns, blocks) = extent_index();
+        let range = |name: &str, lower: Bound<i64>, upper: Bound<i64>| -> Box<dyn Query> {
+            let field = searcher.schema().get_field(name).expect("field");
+            Box::new(RangeQuery::new(
+                lower.map(|value| Term::from_field_i64(field, value)),
+                upper.map(|value| Term::from_field_i64(field, value)),
+            ))
+        };
+        for bounds in EXTENT_BOXES {
+            let [low_lon, low_lat, high_lon, high_lat] = bounds;
+            let ranges = ConstScoreQuery::new(
+                Box::new(BooleanQuery::intersection(vec![
+                    range(MIN_LON_FIELD, Bound::Unbounded, Bound::Included(high_lon)),
+                    range(MAX_LON_FIELD, Bound::Included(low_lon), Bound::Unbounded),
+                    range(MIN_LAT_FIELD, Bound::Unbounded, Bound::Included(high_lat)),
+                    range(MAX_LAT_FIELD, Bound::Included(low_lat), Bound::Unbounded),
+                ])),
+                0.0,
+            );
+            let extent = ConstScoreQuery::new(
+                Box::new(Extent::new(
+                    bounds,
+                    Arc::clone(&columns),
+                    blocks.overlapping(bounds),
+                )),
+                0.0,
+            );
+            let expected = union::tests::scored(&searcher, &ranges);
+            assert_eq!(
+                union::tests::scored(&searcher, &extent),
+                expected,
+                "{bounds:?}"
+            );
+            let narrowed = |query: Box<dyn Query>| {
+                BooleanQuery::new(vec![
+                    (Occur::Must, union::tests::term(text, "b")),
+                    (Occur::Must, query),
+                ])
+            };
+            assert_eq!(
+                union::tests::scored(&searcher, &narrowed(Box::new(extent))),
+                union::tests::scored(&searcher, &narrowed(Box::new(ranges))),
+                "{bounds:?} with a word"
+            );
+        }
+    }
+
+    #[test]
+    fn spelling_walks_are_held_apart_by_their_automaton() {
+        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+        let queries = searcher.queries();
+        let held = searcher.reader.searcher();
+        let field = searcher.fields.content_text;
+        let walk = |word: &str, edits| -> Vec<String> {
+            queries
+                .walk_near_terms(&held, field, word, edits, None)
+                .expect("walk")
+                .to_vec()
+        };
+        let near = |word: &str, edits| {
+            queries
+                .near_terms(&held, field, word, edits, None)
+                .expect("near")
+        };
+        for _ in 0..2 {
+            for (word, edits) in [
+                ("richm", Edits::Whole(1)),
+                ("richm", Edits::Prefix(1)),
+                ("richmonx", Edits::Whole(1)),
+            ] {
+                assert_eq!(near(word, edits), walk(word, edits), "{word} {edits:?}");
+            }
+        }
+        assert_eq!(near("richm", Edits::Prefix(1)), ["richmond"]);
+        assert!(near("richm", Edits::Whole(1)).is_empty());
+    }
+
+    #[test]
+    fn held_area_words_are_the_names_read_again() {
+        let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let places = searcher.places();
+        for query in ["Roma", "Rome", "Lagos"] {
+            for hit in places
+                .search(&TextSearchOptions {
+                    query: query.to_string(),
+                    limit: 5,
+                    layer: None,
+                    countries: Vec::new(),
+                    focus: None,
+                    bbox: None,
+                })
+                .expect("search")
+            {
+                let id = hit.record_id;
+                let name = searcher.pack.record_summary(id).expect("summary").name;
+                let read = names_of(&searcher.pack, id, &name)
+                    .expect("names")
+                    .iter()
+                    .flat_map(|name| name.split_whitespace().map(str::to_string))
+                    .collect::<Vec<_>>();
+                assert!(!read.is_empty(), "{query}");
+                for _ in 0..2 {
+                    assert_eq!(
+                        places.queries().area_words(id).expect("held").to_vec(),
+                        read
+                    );
+                    assert_eq!(
+                        searcher.queries().area_words(id).expect("held").to_vec(),
+                        read
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_long_word_with_its_second_and_third_letters_swapped_is_one_typo() {

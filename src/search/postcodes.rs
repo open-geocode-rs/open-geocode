@@ -138,10 +138,7 @@ impl Postcodes<'_> {
                         .collect::<HashSet<_>>();
                     if let Some(context) = self.queries.pack.boundary_context(record_id)? {
                         for entry in context.admin_context.entries() {
-                            let name = self.queries.pack.record_summary(entry.record_id)?.name;
-                            for name in names_of(self.queries.pack, entry.record_id, &name)? {
-                                words.extend(name.split_whitespace().map(str::to_string));
-                            }
+                            words.extend(self.queries.area_words(entry.record_id)?.iter().cloned());
                             if let Some((_, code)) = self
                                 .queries
                                 .pack
