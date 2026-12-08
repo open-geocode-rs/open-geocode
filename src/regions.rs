@@ -28,6 +28,8 @@ struct Entry {
     #[serde(default)]
     codes: Vec<String>,
     #[serde(default)]
+    excludes: Vec<String>,
+    #[serde(default)]
     aliases: Vec<String>,
     osm: Osm,
     #[serde(default)]
@@ -59,6 +61,7 @@ pub struct Region {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub codes: Vec<String>,
+    pub excludes: Vec<String>,
     pub aliases: Vec<String>,
     pub osm: Osm,
     pub openaddresses: Option<OpenAddresses>,
@@ -129,16 +132,17 @@ impl Tree {
             return Coverage::World;
         }
         if !region.codes.is_empty() {
-            return Coverage::Codes(region.codes.iter().cloned().collect());
+            return Coverage::named(region.codes.iter().cloned())
+                .excluding(region.excludes.iter().cloned());
         }
         if region.kind == Kind::Continent {
-            let codes = region
+            return region
                 .children
                 .iter()
-                .flat_map(|&child| &self.regions[child].codes)
-                .cloned()
-                .collect();
-            return Coverage::Codes(codes);
+                .map(|&child| &self.regions[child])
+                .filter(|child| !child.codes.is_empty())
+                .map(|child| self.coverage(child))
+                .fold(Coverage::named([]), Coverage::join);
         }
         match self
             .ancestors(region)
@@ -148,7 +152,7 @@ impl Tree {
             .find(|ancestor| !ancestor.codes.is_empty() || ancestor.kind == Kind::Continent)
         {
             Some(ancestor) => self.coverage(ancestor),
-            None => Coverage::Codes(Default::default()),
+            None => Coverage::named([]),
         }
     }
 
@@ -168,7 +172,7 @@ impl Tree {
                         .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
             }
         };
-        iso.then(|| Coverage::Codes([name.to_owned()].into()))
+        iso.then(|| Coverage::named([name.to_owned()]))
     }
 
     pub fn ancestors(&self, region: &Region) -> Vec<usize> {
@@ -225,6 +229,7 @@ fn load(text: &str) -> Tree {
             parent: entry.parent.as_deref().and_then(index_of),
             children: Vec::new(),
             codes: entry.codes.clone(),
+            excludes: entry.excludes.clone(),
             aliases: entry.aliases.clone(),
             osm: entry.osm.clone(),
             openaddresses: entry.openaddresses,

@@ -187,6 +187,7 @@ impl AddressSource for OpenAddresses {
                     dataset,
                     path: self.download(source)?,
                     entry: None,
+                    excluded: self.coverage.excluded_within(area),
                     area: Some(area.clone()),
                     meta: None,
                 })
@@ -403,6 +404,7 @@ impl AddressSource for Collection {
                     dataset,
                     path: self.path.clone(),
                     entry: Some(entry.clone()),
+                    excluded: self.coverage.excluded_within(area),
                     area: Some(area.clone()),
                     meta: None,
                 })
@@ -457,9 +459,12 @@ fn select(mut listed: Vec<Source>, coverage: &Coverage) -> Vec<(Source, String)>
 }
 
 fn area_of(code: &str, coverage: &Coverage) -> Option<String> {
-    let Coverage::Codes(named) = coverage else {
+    let Coverage::Codes { named, excluded } = coverage else {
         return Some(country_of(code).to_owned());
     };
+    if excluded.iter().any(|excluded| inside(code, excluded)) {
+        return None;
+    }
     let mut taking = named
         .iter()
         .filter(|named| inside(code, named) || above(code, named));
@@ -572,7 +577,7 @@ mod tests {
     }
 
     fn codes(codes: &[&str]) -> Coverage {
-        Coverage::Codes(codes.iter().map(ToString::to_string).collect())
+        Coverage::named(codes.iter().map(ToString::to_string))
     }
 
     #[test]
@@ -671,6 +676,59 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    fn territories() -> Vec<Source> {
+        [
+            "ca/countrywide",
+            "fr/countrywide",
+            "fr/pm/statewide",
+            "us/il/cook",
+            "us/pr/statewide",
+            "vi/statewide",
+        ]
+        .into_iter()
+        .map(|name| source(name, 1))
+        .collect()
+    }
+
+    fn selected_by(coverage: &Coverage) -> Vec<(String, String)> {
+        select(territories(), coverage)
+            .into_iter()
+            .map(|(source, area)| (source.source, area))
+            .collect()
+    }
+
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(source, area)| (source.to_string(), area.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_catalog_region_takes_the_territories_its_extract_holds_and_none_it_lacks() {
+        let tree = crate::regions::tree();
+        let region = |id: &str| tree.coverage(tree.get(id).expect("region"));
+        assert_eq!(
+            selected_by(&region("us")),
+            pairs(&[("us/il/cook", "US")]),
+            "the us extract holds no Puerto Rico"
+        );
+        assert_eq!(
+            selected_by(&region("canada")),
+            pairs(&[
+                ("ca/countrywide", "CA"),
+                ("fr/countrywide", "FR-PM"),
+                ("fr/pm/statewide", "FR-PM")
+            ]),
+            "the canada extract holds Saint Pierre and Miquelon"
+        );
+        assert_eq!(
+            selected_by(&region("us").join(region("us/puerto-rico"))),
+            pairs(&[("us/il/cook", "US"), ("us/pr/statewide", "US")]),
+            "naming Puerto Rico takes it back"
+        );
     }
 
     fn us() -> Coverage {

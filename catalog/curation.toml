@@ -89,6 +89,20 @@ israel-and-palestine = ["IL", "PS"]
 malaysia-singapore-brunei = ["MY", "SG", "BN"]
 senegal-and-gambia = ["SN", "GM"]
 
+[covers.territories]
+why = "Territories an extract holds beside its own country, checked by counting the nodes of the extract inside each territory. The canada extract holds Saint Pierre and Miquelon (194,895 nodes)."
+
+[covers.territories.set]
+canada = ["FR-PM"]
+
+# --- Areas an extract lacks -------------------------------------------
+
+[excludes.territories]
+why = "Subdivisions of a country its extract does not hold, checked by counting the nodes of the extract inside each one. The us extract holds no node in Puerto Rico, the US Virgin Islands, Guam, American Samoa or the Northern Mariana Islands. It holds some of the US Minor Outlying Islands (4,744 nodes on Midway), so US-UM stays."
+
+[excludes.territories.set]
+us = ["US-PR", "US-VI", "US-GU", "US-AS", "US-MP"]
+
 [iso.wrong-upstream]
 why = "Geofabrik tags several Oceania extracts with another country's code (VU for Vanuatu, MH for the Marshall Islands). These are the territories' own codes. Clipperton has no ISO 3166-1 code, only FR-CP."
 

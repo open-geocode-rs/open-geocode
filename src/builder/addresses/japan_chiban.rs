@@ -31,6 +31,7 @@ impl AddressSource for JapanChiban {
                 path,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
             }],
             left_out: Vec::new(),
         })

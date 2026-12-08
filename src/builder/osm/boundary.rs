@@ -761,43 +761,48 @@ impl BoundarySet {
             .collect()
     }
 
-    pub(crate) fn area<'a>(
+    pub(crate) fn areas<'a>(
         &'a self,
-        code: &'a str,
-    ) -> Option<impl Fn([f64; 2]) -> Option<bool> + 'a> {
+        codes: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeMap<&'a str, Option<impl Fn([f64; 2]) -> bool + 'a>> {
+        let mut closed = BTreeMap::<String, bool>::new();
+        for row in self.atoms.rows() {
+            let boundary = &row.boundary;
+            for code in [
+                boundary.subdivision_code.as_deref(),
+                boundary.inferred_country_code.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *closed.entry(code.to_ascii_uppercase()).or_insert(true) &= boundary.rings_closed;
+            }
+        }
+        codes
+            .into_iter()
+            .map(|code| {
+                let whole = closed.get(&code.to_ascii_uppercase()) == Some(&true);
+                (code, whole.then(|| self.area(code)))
+            })
+            .collect()
+    }
+
+    fn area<'a>(&'a self, code: &'a str) -> impl Fn([f64; 2]) -> bool + 'a {
         let subdivision = code.contains('-');
         let matches = move |candidate: &BoundaryCandidate| {
             let boundary = &candidate.boundary;
-            if subdivision {
-                boundary
-                    .subdivision_code
-                    .as_deref()
-                    .is_some_and(|held| held.eq_ignore_ascii_case(code))
+            let held = if subdivision {
+                boundary.subdivision_code.as_deref()
             } else {
-                boundary.layer == PlaceLayer::Country
-                    && boundary
-                        .inferred_country_code
-                        .as_deref()
-                        .is_some_and(|held| held.eq_ignore_ascii_case(code))
-            }
+                boundary.inferred_country_code.as_deref()
+            };
+            held.is_some_and(|held| held.eq_ignore_ascii_case(code))
         };
-        let areas = self
-            .candidates
-            .iter()
-            .filter(|candidate| matches(candidate))
-            .collect::<Vec<_>>();
-        (!areas.is_empty() && areas.iter().all(|area| area.boundary.rings_closed)).then_some(
-            move |[lon, lat]: [f64; 2]| {
-                if !areas
-                    .iter()
-                    .any(|area| area.bounds().intersects(&Coord { x: lon, y: lat }))
-                {
-                    return Some(false);
-                }
-                self.atoms
-                    .at([lon, lat], |mut rows| Iterator::any(&mut rows, matches))
-            },
-        )
+        move |point| {
+            self.atoms
+                .at(point, |mut rows| Iterator::any(&mut rows, matches))
+                == Some(true)
+        }
     }
 
     pub(crate) fn country_codes(

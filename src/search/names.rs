@@ -1957,6 +1957,7 @@ mod tests {
                 path: rows(&dir),
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
                 meta: None,
             }],
             rows: 5,

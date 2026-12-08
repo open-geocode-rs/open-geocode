@@ -926,6 +926,7 @@ fn address_files_of(files: &[String]) -> Result<Vec<AddressFile>> {
                 path,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
                 meta,
             })
         })

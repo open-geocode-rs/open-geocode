@@ -397,7 +397,7 @@ impl AtomIndex {
         CacheOrder::for_cell(cell(fixed(lon), fixed(lat)))
     }
 
-    pub(super) fn rows(&self) -> impl Iterator<Item = &BoundaryCandidate> {
+    pub(in super::super) fn rows(&self) -> impl Iterator<Item = &BoundaryCandidate> {
         self.blocks.values().flat_map(|block| block.rows.iter())
     }
 

@@ -511,6 +511,7 @@ mod tests {
                 path: csv,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
                 meta: None,
             }],
             rows: 15,

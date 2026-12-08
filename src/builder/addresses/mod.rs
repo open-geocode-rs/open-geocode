@@ -22,17 +22,77 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Coverage {
     World,
-    Codes(BTreeSet<String>),
+    Codes {
+        named: BTreeSet<String>,
+        excluded: BTreeSet<String>,
+    },
 }
 
 impl Coverage {
+    pub fn named(codes: impl IntoIterator<Item = String>) -> Self {
+        Self::Codes {
+            named: codes.into_iter().collect(),
+            excluded: BTreeSet::new(),
+        }
+    }
+
+    pub fn excluding(self, codes: impl IntoIterator<Item = String>) -> Self {
+        match self {
+            Self::World => Self::World,
+            Self::Codes {
+                named,
+                mut excluded,
+            } => {
+                excluded.extend(codes);
+                Self::Codes { named, excluded }
+            }
+        }
+    }
+
     pub fn join(self, other: Self) -> Self {
         match (self, other) {
-            (Self::Codes(mut codes), Self::Codes(more)) => {
-                codes.extend(more);
-                Self::Codes(codes)
+            (
+                Self::Codes {
+                    named: mut one,
+                    excluded: one_excluded,
+                },
+                Self::Codes {
+                    named: other,
+                    excluded: other_excluded,
+                },
+            ) => {
+                let kept = |excluded: &BTreeSet<String>,
+                            named: &BTreeSet<String>,
+                            own: &BTreeSet<String>| {
+                    excluded
+                        .iter()
+                        .filter(|code| {
+                            own.contains(*code)
+                                || !named.iter().any(|named| openaddresses::inside(code, named))
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                let mut excluded = kept(&one_excluded, &other, &other_excluded);
+                excluded.extend(kept(&other_excluded, &one, &one_excluded));
+                one.extend(other);
+                Self::Codes {
+                    named: one,
+                    excluded: excluded.into_iter().collect(),
+                }
             }
             _ => Self::World,
+        }
+    }
+
+    pub fn excluded_within(&self, area: &str) -> Vec<String> {
+        match self {
+            Self::World => Vec::new(),
+            Self::Codes { excluded, .. } => excluded
+                .iter()
+                .filter(|code| openaddresses::inside(code, area))
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -55,6 +115,8 @@ pub struct AddressFile {
     pub entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<DatasetMeta>,
 }
@@ -525,6 +587,7 @@ mod tests {
                 path,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
                 meta: None,
             },
             |record| {
@@ -648,6 +711,7 @@ mod tests {
                     path: missing,
                     entry: None,
                     area: None,
+                    excluded: Vec::new(),
                     meta: None,
                 },
                 |_| Ok(None)
@@ -673,6 +737,7 @@ mod tests {
                 path: path.clone(),
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
                 meta: None,
             },
             |record| {

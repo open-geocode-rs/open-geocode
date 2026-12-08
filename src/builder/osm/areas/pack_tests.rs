@@ -118,6 +118,7 @@ pub(in super::super) fn load_fixture(
     let loaded = load(
         &options.pack.join(CACHE),
         &[footprint],
+        &Footprint::default(),
         &options.admin_areas,
         &Budget::unlimited(),
         &Progress::new(options.observer, options.cancel),
@@ -280,7 +281,6 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
     let footprint = fixture_footprint(&blocks);
     let asset = build_fixture_asset(std::slice::from_ref(&planet), &directory, Layout::default());
     let collection = directory.join("collection.zip");
-    let mut zip = zip::ZipWriter::new(fs::File::create(&collection).expect("collection"));
     let sources: [(u32, &str, &[[f64; 2]]); 5] = [
         (1, "us/il/county", &[[-88.01, 40.0]]),
         (2, "us/wi/county", &[[-88.02, 41.005]]),
@@ -292,7 +292,21 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
             &[[-88.01, 40.0], [-88.0, 40.05], [-87.9, 40.1], [-86.0, 40.0]],
         ),
     ];
-    for (id, source, points) in sources {
+    write_collection(&collection, &sources);
+    World {
+        _directory: directory,
+        planet,
+        extract,
+        asset,
+        collection,
+        footprint,
+        world_footprint,
+    }
+});
+
+fn write_collection(collection: &Path, sources: &[(u32, &str, &[[f64; 2]])]) {
+    let mut zip = zip::ZipWriter::new(fs::File::create(collection).expect("collection"));
+    for &(id, source, points) in sources {
         let name = format!("{source}.geojson");
         let options = zip::write::SimpleFileOptions::default();
         zip.start_file(&name, options).expect("entry");
@@ -320,16 +334,7 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
         .expect("metadata");
     }
     zip.finish().expect("collection saved");
-    World {
-        _directory: directory,
-        planet,
-        extract,
-        asset,
-        collection,
-        footprint,
-        world_footprint,
-    }
-});
+}
 
 struct RegionalPack {
     _directory: TempDir,
@@ -357,7 +362,7 @@ static REGION: LazyLock<RegionalPack> = LazyLock::new(|| {
 });
 
 fn covering(codes: &[&str]) -> Coverage {
-    Coverage::Codes(codes.iter().map(ToString::to_string).collect())
+    Coverage::named(codes.iter().map(ToString::to_string))
 }
 
 fn regional_options(pack: PathBuf, pin: Pin) -> BuildOsmOptions {
@@ -495,6 +500,173 @@ fn a_source_keeps_its_rows_inside_the_area_however_many_rows_before_them_lie_out
             ),
             ("openaddresses:ca/on/province", 1, BTreeMap::new()),
         ],
+    );
+}
+
+#[test]
+fn a_row_inside_an_area_the_input_lacks_is_left_out_whichever_source_holds_it() {
+    let directory = TempDir::new("admin-areas-excluded");
+    let collection = directory.join("collection.zip");
+    write_collection(
+        &collection,
+        &[
+            (1, "us/countrywide", &[[-88.5, 40.0], [-88.5, 42.0]]),
+            (2, "us/il/county", &[[-88.01, 40.0]]),
+            (3, "us/wi/county", &[[-88.5, 42.5]]),
+        ],
+    );
+    let pack = directory.join("pack");
+    let pin = install_asset(&WORLD.asset, &pack);
+    let report = build_osm_pack(&BuildOsmOptions {
+        inputs: vec![WORLD.planet.clone()],
+        addresses: Some(Arc::new(Collection::new(
+            &collection,
+            covering(&["US"]).excluding(["US-WI".to_owned()]),
+        ))),
+        ..regional_options(pack, pin)
+    })
+    .expect("build the country without Wisconsin");
+    assert_eq!(
+        imported(&report),
+        [
+            (
+                "openaddresses:us/countrywide",
+                1,
+                BTreeMap::from([("outside_area".to_owned(), 1)])
+            ),
+            ("openaddresses:us/il/county", 1, BTreeMap::new()),
+        ],
+        "neither the Wisconsin source nor the countrywide row in Wisconsin"
+    );
+}
+
+fn imported(report: &BuilderReport) -> Vec<(&str, u64, BTreeMap<String, u64>)> {
+    report
+        .imports
+        .iter()
+        .map(|source| {
+            (
+                source.dataset.as_str(),
+                source.accepted,
+                source.rejected.clone(),
+            )
+        })
+        .collect()
+}
+
+struct Notched {
+    _directory: TempDir,
+    asset: PathBuf,
+    extract: PathBuf,
+}
+
+static NOTCHED: LazyLock<Notched> = LazyLock::new(|| {
+    let directory = TempDir::new("admin-areas-notched");
+    let planet = directory.join("notched.osm.pbf");
+    let corners = [
+        (1, -150.0, 60.0),
+        (2, -140.0, 60.0),
+        (3, -140.0, 63.0),
+        (4, -147.0, 63.0),
+        (5, -147.0, 70.0),
+        (6, -150.0, 70.0),
+    ];
+    write_pbf(
+        &planet,
+        &[
+            corners
+                .iter()
+                .map(|&(id, lon, lat)| node(id, lat, lon, &[]))
+                .collect(),
+            vec![way(1, &[1, 2, 3], &[]), way(2, &[3, 4, 5, 6, 1], &[])],
+            vec![relation(
+                1,
+                &[(1, "outer"), (2, "outer")],
+                &[
+                    ("boundary", "administrative"),
+                    ("admin_level", "4"),
+                    ("name", "Notched State"),
+                    ("ISO3166-2", "US-AK"),
+                ],
+            )],
+        ],
+    );
+    let extract = directory.join("elsewhere.osm.pbf");
+    write_pbf(
+        &extract,
+        &[vec![node(1, 45.0, -120.0, &[])], Vec::new(), Vec::new()],
+    );
+    let asset = build_fixture_asset(std::slice::from_ref(&planet), &directory, Layout::default());
+    Notched {
+        _directory: directory,
+        asset,
+        extract,
+    }
+});
+
+#[test]
+fn a_row_is_judged_by_the_outline_of_its_area_where_the_input_holds_no_data() {
+    let directory = TempDir::new("admin-areas-notched-build");
+    let collection = directory.join("collection.zip");
+    write_collection(
+        &collection,
+        &[(
+            1,
+            "us/ak/county",
+            &[[-149.0, 65.0], [-146.95, 63.05], [-170.0, 10.0]],
+        )],
+    );
+    let pack = directory.join("pack");
+    let pin = install_asset(&NOTCHED.asset, &pack);
+    let report = build_osm_pack(&BuildOsmOptions {
+        inputs: vec![NOTCHED.extract.clone()],
+        pack,
+        admin_areas: pin,
+        addresses: Some(Arc::new(Collection::new(&collection, covering(&["US-AK"])))),
+        ..BuildOsmOptions::default()
+    })
+    .expect("build an extract far from the notched state");
+    assert_eq!(
+        imported(&report),
+        [(
+            "openaddresses:us/ak/county",
+            1,
+            BTreeMap::from([("outside_area".to_owned(), 2)])
+        )],
+        "the notch lies inside the state's bounding box but outside the state, and the asset holds no area at sea"
+    );
+}
+
+#[test]
+fn a_country_holds_the_rows_of_its_subdivisions_where_the_asset_has_no_country_outline() {
+    let directory = TempDir::new("admin-areas-notched-planet");
+    let collection = directory.join("collection.zip");
+    write_collection(
+        &collection,
+        &[(
+            1,
+            "us/ak/county",
+            &[[-149.0, 65.0], [-146.95, 63.05], [-170.0, 10.0]],
+        )],
+    );
+    let pack = directory.join("pack");
+    let pin = install_asset(&NOTCHED.asset, &pack);
+    let report = build_osm_pack(&BuildOsmOptions {
+        inputs: vec![NOTCHED.extract.clone()],
+        pack,
+        admin_areas: pin,
+        addresses: Some(Arc::new(Collection::new(&collection, Coverage::World))),
+        ..BuildOsmOptions::default()
+    })
+    .expect("build the planet way, where each source keeps its rows inside its country");
+    assert_eq!(
+        imported(&report),
+        [(
+            "openaddresses:us/ak/county",
+            1,
+            BTreeMap::from([("outside_area".to_owned(), 2)])
+        )],
+        "the asset has the state but no outline of its country"
     );
 }
 
@@ -857,6 +1029,7 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
     let reference = load(
         &cache,
         &footprints,
+        &Footprint::default(),
         &pin,
         &Budget::unlimited(),
         &progress,
@@ -865,8 +1038,16 @@ fn an_atom_block_loads_with_room_to_decode_and_then_keep_it() {
     .expect("load the reference area geometry");
     let workspace = usize::try_from(2 * block.decoded_bytes + block.bytes).expect("workspace");
     let budget = Budget::new(workspace.max(reference.memory.bytes()));
-    load(&cache, &footprints, &pin, &budget, &progress, false)
-        .expect("workspace and retained geometry fit at their separate stages");
+    load(
+        &cache,
+        &footprints,
+        &Footprint::default(),
+        &pin,
+        &budget,
+        &progress,
+        false,
+    )
+    .expect("workspace and retained geometry fit at their separate stages");
 }
 
 #[test]

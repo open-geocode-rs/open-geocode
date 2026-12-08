@@ -189,6 +189,7 @@ pub(super) struct Loaded {
 pub(super) fn load(
     cache: &Path,
     footprints: &[super::footprint::Footprint],
+    addresses: &super::footprint::Footprint,
     pin: &Pin,
     budget: &Arc<Budget>,
     progress: &Progress,
@@ -234,7 +235,7 @@ pub(super) fn load(
     };
     let mut selected = vec![Vec::new(); pin.parts.len()];
     for block in &index.blocks {
-        if intersects(block.bounds) {
+        if intersects(block.bounds) || addresses.intersects(block.bounds) {
             selected[block.part].push(block);
         }
     }

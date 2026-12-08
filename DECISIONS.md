@@ -1059,13 +1059,15 @@ Rejected.
 
 ### Admin area downloads follow occupied cells
 
-Where. `Footprint` in `src/builder/osm/footprint.rs`.
+Where. `Footprint` in `src/builder/osm/footprint.rs`, `address_cells` in `src/builder/osm.rs` and `load` in `src/builder/osm/areas.rs`.
 
 An extract keeps whole ways that cross its cut line, and its bounding rectangle includes areas with no input data.
 The footprint reuses the structured index grid with latitude rows 0.009 degrees high and longitude columns sized by latitude.
 It keeps the occupied input cells that intersect the extract bounds declared by its PBF header.
 Without declared bounds it keeps every occupied cell.
-Admin area block downloads use this footprint.
+Admin area block downloads use this footprint and one cell of each atom block that holds an address row to import.
+So every row is judged against the areas where it lies, even where the input holds no map data.
+Area records written to the Pack still come from the footprint alone.
 The scan reserves 32 bytes per distinct occupied cell and 128 bytes per nonempty input set before insertion.
 The reservation follows the clipped cells until area loading completes.
 Checkpoint writes charge the serialized footprint and reuse the existing sets during serialization.
@@ -1078,16 +1080,21 @@ Where. `select` and `area_of` in `src/builder/addresses/openaddresses.rs`, `Tree
 The region catalog is the ground truth for which OpenAddresses sources a region holds, so a build takes its sources from the areas it names and never guesses them from its input data.
 `og build --region` names the region it downloads.
 `open-geocode pack build --openaddresses` and `--openaddresses-zip` need `--covers`, once for each area, given as a catalog region id or an ISO 3166 code, and refuse to start without it.
-A region with ISO codes names them.
-A continent names the codes of its countries.
+A region with ISO codes names them and leaves out the areas below them that its extract does not hold.
+`curation.toml` records both by hand under `covers` and `excludes`, checked against the extracts.
+The `us` extract holds no Puerto Rico, so `us` leaves out `US-PR`, and the `canada` extract holds Saint Pierre and Miquelon, so `canada` names `FR-PM`.
+A continent names what its countries name.
 A region without codes names what its nearest coded ancestor or continent names.
 The planet names every source.
-A source is taken when its code equals or lies below a named code, or when it is the country-wide source of a named subdivision.
+Naming an area takes it back from another area's exclusions, so `--covers us --covers us/puerto-rico` takes Puerto Rico.
+A source is taken when its code equals or lies below a named code and not below a left-out one, or when it is the country-wide source of a named subdivision.
+A taken source leaves out its rows inside a left-out area.
 `catalog.py` counts each region's sources with the same rule, and `each_catalog_region_takes_the_sources_the_catalog_counts_for_it` holds the two together over every region.
 
 Rejected.
 
 - **Guess the covered areas from the cells the input occupies.** A country counted only when every one of its subdivisions had a node in the cell of its interior point, and that point often lies on a border or in water. A US and Canada build lost 256 data sets with 31.4 million rows from Connecticut, Hawaii, Kansas, Nebraska, Rhode Island, South Dakota, Tennessee, Alberta, Manitoba, the Northwest Territories, Prince Edward Island and Yukon, and with them the Canadian country-wide source. A Norway extract lost Finnmark and the Norwegian country-wide source the same way.
+- **Take every area below a named country code.** The `us` extract holds no map data in Puerto Rico, yet a US and Canada build took 122,879 Puerto Rico rows from `us/pr/statewide`.
 - **Count a subdivision as covered when the input holds most of its occupied cells.** It needs the planet's occupied cells for every area, which the admin areas asset does not carry, and a share of map cells alone cannot tell a sparse region from a cut line, since a whole Norway extract fills 13% of Svalbard's cells while a Maryland extract fills 15% of Delaware's.
 
 ### Builds use one bounded reader for admin areas
@@ -1319,21 +1326,28 @@ The structured key sorter wrote 379,869,711 entries across the stage.
 
 ### Judge each imported row against its source's area
 
-Where. `import_addresses` in `src/builder/osm.rs`.
+Where. `import_addresses` in `src/builder/osm.rs` and `BoundarySet::areas` in `src/builder/osm/boundary.rs`.
 
-Each row of a file with a declared area is kept when it lies inside the area and left out, reported as outside_area, when it lies outside.
+Each row of a file with a declared area is kept when the admin area atoms at its point hold that area, and left out, reported as outside_area, otherwise.
+A subdivision is held by an atom row with its ISO 3166-2 code.
+A country is held by an atom row whose country is that code, its own outline or one of its subdivisions, so a country the asset has no outline for is judged by its subdivisions.
+A point in a block the asset does not have lies in no area, so a row at sea is outside.
+An area judges rows only when the loaded atoms hold it and every one of its outlines closed.
+A row on the open part of an outline lies in no atom, so an area with an open ring keeps every row inside the extract bounds, as does an area the atoms do not hold.
 No sample of rows decides for the whole file, so a source whose early rows lie outside still gives every row that lies inside.
-A region with an open ring (Russia's mainland in the planet) keeps only the rings that closed, and a row the closed rings cannot place is kept, so rows on the open part are kept.
 Rows outside every extract's stated bounds are left out, and an extract that states none keeps every row.
 
 Rejected.
 
-- **Judge a source by an area whose ring did not close.** Rows on the open part would be dropped as outside the area although the source is sound.
+- **Test a row against the bounding rectangle of its area, then the atoms only where the input has data.** A row in the notch of an L-shaped state lies inside the rectangle but outside the state, and where the input has no data no atom was loaded to tell.
+- **Keep a row the atoms cannot place.** A row at sea or in a block the input never loaded would pass as inside every area.
+- **Judge rows against an area whose ring did not close.** Rows on the open part would be dropped as outside the area although the source is sound.
+- **Hold a country only by its own outline.** A country the asset holds only through its subdivisions would lose every row, and Moscow lies in `RU-MOW` with no country.
 - **Drop a whole source when more than half of its first 1,000 rows lie outside its area.** A country-wide source sorted by region fills its first rows with one region, so a build of any other region in that country lost every row it should have kept. The Canadian country-wide source opens with 52,283 New Brunswick rows, so an Ontario build dropped all 6,245,417 of its Ontario rows. A row with swapped longitude and latitude that happens to land inside the area is kept, which costs one wrong row where the old check cost a whole province.
 
 Evidence.
 
-Russia's mainland in the planet has an open ring.
+On the live planet Pack, a point in central Moscow has `RU-MOW` as its region and no country.
 
 ### Names from merged place points go on the boundary's own record only
 

@@ -548,7 +548,7 @@ def update_overture(lock):
 class Curation:
     """curation.toml: tables of decisions, each with a `why`."""
 
-    SECTIONS = ("names", "accept_names", "iso", "covers", "kind", "parent")
+    SECTIONS = ("names", "accept_names", "iso", "covers", "excludes", "kind", "parent")
 
     def __init__(self, path):
         with open(path, "rb") as f:
@@ -637,7 +637,7 @@ def build(geofabrik, openaddresses, overture, curation, lock):
         unresolved.append(f"{rid}: in curation.toml but not upstream any more")
 
     names, accept = curation.tables["names"], curation.tables["accept_names"]
-    iso_set, covers = curation.tables["iso"], curation.tables["covers"]
+    iso_set, covers, excludes = curation.tables["iso"], curation.tables["covers"], curation.tables["excludes"]
     kinds, parents = curation.tables["kind"], curation.tables["parent"]
 
     paths = {region_folder(r["pbf"]): ids[rid] for rid, r in upstream.items()}
@@ -678,17 +678,19 @@ def build(geofabrik, openaddresses, overture, curation, lock):
         if ours in iso_set:
             value = iso_set[ours]
             codes = [value] if isinstance(value, str) else list(value)
-        elif ours in covers:
-            codes = []
         elif len(a2) + len(i2) == 1:
             codes = a2 + i2
-        elif not a2 and not i2:
+        elif ours in covers or (not a2 and not i2):
             codes = []
         else:
             codes = []
             unresolved.append(f"{ours}: several ISO codes upstream ({', '.join(a2 + i2)}) and no decision")
         reg["iso"] = codes[0] if codes else None
-        reg["codes"] = codes + list(covers.get(ours, []))
+        reg["codes"] = codes + [c for c in covers.get(ours, []) if c not in codes]
+        reg["excludes"] = list(excludes.get(ours, []))
+        for code in reg["excludes"]:
+            if not within(code, reg["codes"]) or code in reg["codes"]:
+                unresolved.append(f"{ours}: excludes {code}, which is not inside its codes")
         # An extract at country level with no single country code may be a
         # multi-country group; somebody has to say what it is.
         if reg["kind"] == "country" and len(a2) != 1 and ours not in kinds and ours not in iso_set and ours not in covers:
@@ -734,10 +736,11 @@ def build(geofabrik, openaddresses, overture, curation, lock):
             result = (set(range(len(datasets))), set())
         else:
             reg = regions[ours]
-            codes = reg["codes"]
+            codes, left_out = reg["codes"], reg["excludes"]
             if codes:
-                inn = {i for i, c in enumerate(codes_of) if within(c, codes)}
-                part = {i for i, c in enumerate(codes_of) if above(c, codes)} - inn
+                kept = {i for i, c in enumerate(codes_of) if not within(c, left_out)}
+                inn = {i for i in kept if within(codes_of[i], codes)}
+                part = {i for i in kept if above(codes_of[i], codes)} - inn
             elif reg["kind"] == "continent":
                 inn, part = set(), set()
                 for child in children.get(ours, []):
@@ -777,12 +780,14 @@ def build(geofabrik, openaddresses, overture, curation, lock):
                 ov_counts[ids[rid]] = pair
         ov_counts["planet"] = overture["planet"]
 
-    def entry(ours, name, kind, parent, iso, codes, aliases, osm):
+    def entry(ours, name, kind, parent, iso, codes, excluded, aliases, osm):
         out = dict(id=ours, name=name, kind=kind, parent=parent)
         if iso:
             out["iso"] = iso
         if codes:
             out["codes"] = codes
+        if excluded:
+            out["excludes"] = excluded
         out["aliases"] = aliases
         out["osm"] = osm
         block = oa_block(ours)
@@ -794,11 +799,11 @@ def build(geofabrik, openaddresses, overture, curation, lock):
         return out
 
     planet = geofabrik["planet"]
-    out = [entry("planet", curation.planet_name, "world", None, None, [], curation.planet_aliases,
+    out = [entry("planet", curation.planet_name, "world", None, None, [], [], curation.planet_aliases,
                  dict(url=planet["url"], bytes=planet["bytes"], updated=planet["updated"]))]
     for ours in sorted(regions):
         reg, r = regions[ours], regions[ours]["up"]
-        out.append(entry(ours, reg["name"], reg["kind"], reg["parent"], reg["iso"], reg["codes"], reg["aliases"],
+        out.append(entry(ours, reg["name"], reg["kind"], reg["parent"], reg["iso"], reg["codes"], reg["excludes"], reg["aliases"],
                          dict(id=r["id"], url=r["pbf"], bytes=r["bytes"], updated=r["updated"])))
 
     pins = dict(geofabrik=lock["geofabrik"]["fetched"][:10])
