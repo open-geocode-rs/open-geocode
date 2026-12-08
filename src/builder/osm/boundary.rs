@@ -1,12 +1,12 @@
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
 use geo::{
     Area, BoundingRect, Centroid, Contains, Coord, InteriorPoint, Intersects, LineString,
-    MultiPolygon, Polygon, Rect,
+    MultiPolygon, Polygon, PreparedGeometry, Rect, Relate,
 };
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
@@ -34,7 +34,7 @@ use crate::{
 };
 
 use super::{
-    admin_levels::{self, admin_levels},
+    admin_levels::{self, RegionRole, admin_levels},
     containment::{SHAPES_LABEL, ShapeRef, ShapeWriter, Shapes, encode_shape, narrowest_extent},
     place::place_layer,
     poi::{PoiCandidate, outline},
@@ -153,6 +153,9 @@ impl Settlement {
 }
 
 const ENVELOPE_SLACK: f64 = 1.000_001;
+
+const NO_AREA_TAGS: &str = "tags describe neither an administrative boundary nor a place area";
+const NO_INTERIOR: &str = "no interior remained after repairing the rings";
 
 impl RTreeObject for TownDot {
     type Envelope = AABB<[f64; 2]>;
@@ -278,6 +281,12 @@ pub(crate) struct BoundaryBuilder {
     vertices: u64,
 }
 
+#[derive(Default)]
+pub(super) struct AssetIssues {
+    pub(super) repairs: BTreeMap<String, Vec<String>>,
+    pub(super) rejected: BTreeMap<String, String>,
+}
+
 impl BoundaryBuilder {
     pub(crate) fn new(scratch: &Arc<Scratch>) -> Result<Self> {
         Ok(Self {
@@ -331,6 +340,83 @@ impl BoundaryBuilder {
         self.write(drafts.into_iter().flatten().collect())
     }
 
+    pub(super) fn add_asset_outlines(
+        &mut self,
+        outlines: Vec<AssetOutline>,
+        issues: &mut AssetIssues,
+    ) -> Result<()> {
+        let results = outlines
+            .into_par_iter()
+            .map(|outline| {
+                let AssetOutline {
+                    kind,
+                    id,
+                    label,
+                    tags,
+                    geometry,
+                } = outline;
+                let mut repairs = Vec::new();
+                let Some(parts) = area_parts(&tags) else {
+                    return (kind, id, repairs, Err(NO_AREA_TAGS));
+                };
+                let draft = (|| {
+                    let geometry = match geometry {
+                        AssetGeometry::Rings { outer, inner } => {
+                            asset_geometry(outer, inner, &mut repairs)?
+                        }
+                        AssetGeometry::Union(polygons) => {
+                            let polygons = polygons
+                                .into_iter()
+                                .filter_map(|AssetPolygon { shell, holes }| {
+                                    asset_geometry(vec![shell], holes, &mut repairs)
+                                })
+                                .flat_map(|geometry| geometry.0)
+                                .collect::<Vec<_>>();
+                            if polygons.is_empty() {
+                                return None;
+                            }
+                            MultiPolygon(polygons)
+                        }
+                    };
+                    let (mut boundary, block) = built(parts, &tags, &geometry, true)?;
+                    let point = super::containment::repaired_interior_point(&block)?;
+                    boundary.representative_point = point;
+                    boundary.interior_point = Some(point);
+                    Some(Draft {
+                        candidate: BoundaryCandidate {
+                            source_object_type: kind,
+                            source_object_id: id,
+                            label,
+                            boundary,
+                        },
+                        block,
+                    })
+                })()
+                .ok_or(NO_INTERIOR);
+                (kind, id, repairs, draft)
+            })
+            .collect::<Vec<_>>();
+        let mut drafts = Vec::new();
+        for (kind, id, repairs, draft) in results {
+            if !repairs.is_empty() {
+                issues
+                    .repairs
+                    .entry(admin_levels::object_key((kind, id)))
+                    .or_default()
+                    .extend(repairs);
+            }
+            match draft {
+                Ok(draft) => drafts.push(draft),
+                Err(reason) => {
+                    issues
+                        .rejected
+                        .insert(admin_levels::object_key((kind, id)), reason.to_owned());
+                }
+            }
+        }
+        self.write(drafts)
+    }
+
     fn write(&mut self, drafts: Vec<Draft>) -> Result<()> {
         for Draft {
             mut candidate,
@@ -354,16 +440,48 @@ impl BoundaryBuilder {
     }
 
     pub(crate) fn finish(self) -> Result<BoundarySet> {
-        let shapes = Arc::new(self.shapes.finish()?);
-        let mut candidates = self.candidates;
+        let (candidates, shapes) = self.into_parts()?;
+        Ok(BoundarySet::from_candidates(candidates, shapes))
+    }
+
+    pub(super) fn into_parts(self) -> Result<(Vec<BoundaryCandidate>, Shapes)> {
+        Ok((self.candidates, self.shapes.finish()?))
+    }
+}
+
+pub(super) struct AssetOutline {
+    pub(super) kind: ObjectType,
+    pub(super) id: i64,
+    pub(super) label: Option<i64>,
+    pub(super) tags: BTreeMap<String, String>,
+    pub(super) geometry: AssetGeometry,
+}
+
+pub(super) enum AssetGeometry {
+    Rings {
+        outer: Vec<Vec<Vertex>>,
+        inner: Vec<Vec<Vertex>>,
+    },
+    Union(Vec<AssetPolygon>),
+}
+
+#[derive(Clone)]
+pub(super) struct AssetPolygon {
+    pub(super) shell: Vec<Vertex>,
+    pub(super) holes: Vec<Vec<Vertex>>,
+}
+
+impl BoundarySet {
+    pub(super) fn from_candidates(mut candidates: Vec<BoundaryCandidate>, shapes: Shapes) -> Self {
+        let shapes = Arc::new(shapes);
         let unmatched_admin_ids = assign_layers_by_containment(&mut candidates, &shapes);
         let derived_countries = derived_country_records(&candidates);
-        Ok(BoundarySet {
+        Self {
             candidates,
             derived_countries,
             unmatched_admin_ids,
             shapes,
-        })
+        }
     }
 }
 
@@ -372,6 +490,89 @@ fn shape_vertices(block: &[u8]) -> u32 {
 }
 
 impl BoundaryCandidate {
+    pub(super) fn representative(&self) -> [f64; 2] {
+        self.boundary.representative_point
+    }
+
+    pub(super) fn layer(&self) -> PlaceLayer {
+        self.boundary.layer
+    }
+
+    pub(super) fn admin_level(&self) -> Option<u8> {
+        self.boundary.admin_level
+    }
+
+    pub(super) fn is_administrative(&self) -> bool {
+        self.admin_level().is_some()
+    }
+
+    pub(super) fn finalize_atom_tiers(&mut self) {
+        let boundary = &mut self.boundary;
+        let informal = |tag: Option<&str>| {
+            tag.is_some_and(|tag| {
+                matches!(
+                    normalize_for_compare(tag).as_str(),
+                    "locality" | "country" | "region" | "state" | "province"
+                )
+            })
+        };
+        if informal(boundary.place_type.as_deref()) {
+            boundary.layer = PlaceLayer::Place;
+        }
+        if informal(boundary.area_tags.place.as_deref()) {
+            boundary.place_layer = None;
+        }
+    }
+
+    pub(super) fn atom_source(&self) -> (u8, i64) {
+        (
+            object_type_code(self.source_object_type),
+            self.source_object_id,
+        )
+    }
+
+    pub(super) fn atom_source_name(&self) -> String {
+        admin_levels::object_key((self.source_object_type, self.source_object_id))
+    }
+
+    pub(super) fn atom_names(&self) -> (&str, &[String], TierSet) {
+        let boundary = &self.boundary;
+        (
+            &boundary.name,
+            &boundary.alt_names,
+            boundary_tiers(boundary),
+        )
+    }
+
+    pub(super) fn atom_shape<'a>(&self, shapes: &'a Shapes) -> Result<&'a [u8]> {
+        shapes
+            .block(self.boundary.shape)
+            .ok_or(Error::Decode("an admin area's shape is missing"))
+    }
+
+    pub(super) fn encode_atom_row(&self, output: &mut Vec<u8>) {
+        let mut row = self.clone();
+        row.boundary.shape = ShapeRef::default();
+        SetItem::Candidate(Box::new(row)).encode(output);
+    }
+
+    pub(super) fn decode_atom_row(input: &mut &[u8]) -> Result<Self> {
+        match SetItem::decode(input)? {
+            SetItem::Candidate(candidate) if candidate.boundary.shape == ShapeRef::default() => {
+                Ok(*candidate)
+            }
+            _ => Err(Error::Decode("invalid atom area row")),
+        }
+    }
+
+    pub(super) fn subdivision_code(&self) -> Option<&str> {
+        self.boundary.subdivision_code.as_deref()
+    }
+
+    pub(super) fn bounds(&self) -> Rect<f64> {
+        self.boundary.bounds
+    }
+
     fn heap_bytes(&self) -> usize {
         let boundary = &self.boundary;
         let text = |value: &Option<String>| value.as_ref().map_or(0, String::capacity);
@@ -494,7 +695,7 @@ impl BoundarySet {
             brought_list_bytes: 0,
         };
         for (index, candidate) in self.candidates.iter_mut().enumerate() {
-            let layer = candidate.boundary.layer;
+            let layer = candidate.layer();
             if let Some(label) = candidate.label.take() {
                 links.labels.entry((label, layer)).or_insert(index);
             }
@@ -1522,6 +1723,10 @@ fn enclosing(
         .collect()
 }
 
+pub(super) fn area_census(tags: &BTreeMap<String, String>) -> Option<(PlaceLayer, bool)> {
+    area_parts(tags).map(|parts| (parts.layer, parts.admin_level.is_some()))
+}
+
 pub(crate) fn has_area_tags(tags: &BTreeMap<String, String>) -> bool {
     area_parts(tags).is_some()
 }
@@ -1673,7 +1878,7 @@ pub(crate) fn place_relations(
                 lon: point.x(),
                 location_precision: LocationPrecision::Centroid,
                 tags: stub.tags.clone(),
-                outline: Some(outline(&geometry)),
+                outline: outline(&geometry),
                 nodes,
                 entrances,
             }))
@@ -1739,7 +1944,7 @@ fn built(
     let representative_point = representative_point(geometry)?;
     let bounds = geometry.bounding_rect()?;
     let mut block = Vec::new();
-    encode_shape(geometry, &mut block);
+    encode_shape(geometry, &mut block)?;
     let extent = narrowest_extent(&block)?;
     Some((
         BuiltBoundary {
@@ -1837,6 +2042,150 @@ fn stitch_rings(mut segments: Vec<Vec<Vertex>>) -> (Vec<Vec<Vertex>>, bool) {
     }
 
     (rings, closed)
+}
+
+fn asset_geometry(
+    outer: Vec<Vec<Vertex>>,
+    inner: Vec<Vec<Vertex>>,
+    repairs: &mut Vec<String>,
+) -> Option<MultiPolygon<f64>> {
+    let mut shells = outer
+        .into_iter()
+        .filter_map(|ring| repaired_ring(ring, true, repairs))
+        .map(|ring| (Polygon::new(ring, Vec::new()), Vec::new(), None))
+        .collect::<Vec<_>>();
+    for ring in inner
+        .into_iter()
+        .filter_map(|ring| repaired_ring(ring, false, repairs))
+        .collect::<Vec<_>>()
+    {
+        let hole = Polygon::new(ring.clone(), Vec::new());
+        let bounds = hole.bounding_rect()?;
+        let selected = shells
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, (shell, _, prepared))| {
+                let shell_bounds = shell.bounding_rect()?;
+                if !shell_bounds.contains(&bounds) {
+                    return None;
+                }
+                let prepared =
+                    prepared.get_or_insert_with(|| PreparedGeometry::from(shell.clone()));
+                prepared
+                    .relate(&hole)
+                    .is_covers()
+                    .then(|| (index, shell.unsigned_area()))
+            })
+            .min_by(|(_, a), (_, b)| a.total_cmp(b));
+        if let Some((index, _)) = selected {
+            shells[index].1.push(ring);
+        } else {
+            repairs.push("dropped an inner ring outside its shell".to_string());
+        }
+    }
+    let polygons = shells
+        .into_iter()
+        .map(|(shell, holes, _)| Polygon::new(shell.exterior().clone(), holes))
+        .collect::<Vec<_>>();
+    (!polygons.is_empty()).then_some(MultiPolygon(polygons))
+}
+
+fn repaired_ring(
+    mut vertices: Vec<Vertex>,
+    exterior: bool,
+    repairs: &mut Vec<String>,
+) -> Option<LineString<f64>> {
+    let original = vertices.len();
+    vertices.dedup_by_key(|vertex| {
+        [
+            super::containment::fixed(vertex.lon),
+            super::containment::fixed(vertex.lat),
+        ]
+    });
+    if vertices.len() != original {
+        repairs.push("removed consecutive duplicate vertices".to_string());
+    }
+    if vertices.len() < 3 {
+        return None;
+    }
+    let mut ring = ring_line_string(&vertices);
+    let mut fixed_ring = ring
+        .0
+        .iter()
+        .map(|point| [point.x, point.y].map(super::containment::fixed))
+        .collect::<Vec<_>>();
+    if let Some(kept) = trim_retraced_segments(&fixed_ring) {
+        repairs.push("removed retraced ring segments".to_string());
+        if kept.len() < 3 {
+            return None;
+        }
+        let closed = kept.iter().chain(kept.front()).copied();
+        ring = LineString::new(closed.clone().map(|index| ring.0[index]).collect());
+        fixed_ring = closed.map(|index| fixed_ring[index]).collect();
+    }
+    if super::areas::ring_self_intersects(&fixed_ring) {
+        repairs.push("split a self-intersecting ring by even-odd coverage".to_string());
+    }
+    let signed = fixed_ring
+        .windows(2)
+        .map(|edge| {
+            let [a, b] = edge[0].map(i128::from);
+            let [c, d] = edge[1].map(i128::from);
+            a * d - b * c
+        })
+        .sum::<i128>();
+    if signed != 0 && (signed > 0) != exterior {
+        ring.0.reverse();
+        repairs.push("reoriented a ring".to_string());
+    }
+    Some(ring)
+}
+
+fn trim_retraced_segments(ring: &[[i32; 2]]) -> Option<VecDeque<usize>> {
+    let (_, vertices) = ring.split_last()?;
+    let last = vertices.len().checked_sub(1)?;
+    let retraces = |a: usize, b: usize, c: usize| {
+        let [a, b, c] = [a, b, c].map(|index| vertices[index].map(i128::from));
+        let [ax, ay] = [a[0] - b[0], a[1] - b[1]];
+        let [cx, cy] = [c[0] - b[0], c[1] - b[1]];
+        ax * cy == ay * cx && ax * cx + ay * cy > 0
+    };
+    if last < 2
+        || !(retraces(last - 1, last, 0)
+            || retraces(last, 0, 1)
+            || (1..last).any(|index| retraces(index - 1, index, index + 1)))
+    {
+        return None;
+    }
+
+    let mut kept = VecDeque::with_capacity(vertices.len());
+    for index in 0..vertices.len() {
+        while kept.len() >= 2 {
+            let len = kept.len();
+            if !retraces(kept[len - 2], kept[len - 1], index) {
+                break;
+            }
+            kept.pop_back();
+        }
+        if kept
+            .back()
+            .is_none_or(|&last| vertices[last] != vertices[index])
+        {
+            kept.push_back(index);
+        }
+    }
+    while kept.len() >= 3 {
+        let len = kept.len();
+        let (first, last) = (kept[0], kept[len - 1]);
+        if vertices[first] == vertices[last] || retraces(kept[len - 2], last, first) {
+            kept.pop_back();
+        } else if retraces(last, first, kept[1]) {
+            kept.pop_front();
+        } else {
+            break;
+        }
+    }
+    Some(kept)
 }
 
 fn ends(line: &[Vertex]) -> Option<(i64, i64)> {
@@ -2034,13 +2383,15 @@ const ADMIN_LAYER_ORDER: [PlaceLayer; 9] = PlaceLayer::ADMIN;
 const MIN_PLACE_TAGGED_BOUNDARIES: usize = 10;
 const PLACE_TAG_AGREEMENT: f64 = 0.8;
 
-fn assign_layers_by_containment(
+pub(super) fn assign_layers_by_containment(
     candidates: &mut Vec<BoundaryCandidate>,
     shapes: &Shapes,
 ) -> Vec<String> {
     const LOCALITY_AT: usize = 5;
-    let (countries, country_ids) = Countries::intern(country_of_each_boundary(candidates, shapes));
-    let (verdicts, unmatched) = table_layers(candidates, shapes, &countries, &country_ids);
+    let (countries, country_ids) =
+        Countries::intern(country_codes_for(candidates, candidates.par_iter(), shapes));
+    let country_names = countries.lowercased();
+    let (verdicts, unmatched) = table_layers(candidates, shapes, &country_names, &country_ids);
     let keep = verdicts
         .iter()
         .map(|verdict| !matches!(verdict, Some(None)))
@@ -2155,6 +2506,9 @@ fn assign_layers_by_containment(
                 assigned.insert((*country, level), layer);
             }
         }
+        if let Some(name) = country.and_then(|id| country_names[usize::from(id)].as_deref()) {
+            keep_state_region(name, *country, levels, &mut assigned);
+        }
     }
 
     for (index, candidate) in candidates.iter_mut().enumerate() {
@@ -2168,15 +2522,46 @@ fn assign_layers_by_containment(
     unmatched
 }
 
+fn keep_state_region(
+    country: &str,
+    country_id: CountryId,
+    levels: &BTreeMap<u8, Want>,
+    assigned: &mut BTreeMap<(CountryId, u8), PlaceLayer>,
+) {
+    let table = admin_levels();
+    let Some((&state, _)) = levels.iter().find(|&(&level, want)| {
+        want.layer == Some(PlaceLayer::Region)
+            && table.region_role(country, level) == Some(RegionRole::State)
+    }) else {
+        return;
+    };
+    let mut displaced_group = false;
+    for (&level, _) in levels.range(..state) {
+        if let Some(layer) = assigned.get_mut(&(country_id, level))
+            && *layer == PlaceLayer::Region
+            && table.region_role(country, level) == Some(RegionRole::CountryRegion)
+        {
+            *layer = PlaceLayer::SubRegion;
+            displaced_group = true;
+        }
+    }
+    if displaced_group {
+        assigned.insert((country_id, state), PlaceLayer::Region);
+    }
+}
+
 fn table_layers(
     candidates: &[BoundaryCandidate],
     shapes: &Shapes,
-    countries: &Countries,
+    country_names: &[Option<String>],
     country_ids: &[CountryId],
 ) -> (Vec<Option<Option<PlaceLayer>>>, Vec<String>) {
     let table = admin_levels();
-    let lowered = countries.lowercased();
-    let present = lowered.iter().flatten().cloned().collect::<BTreeSet<_>>();
+    let present = country_names
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>();
     let by_object = candidates
         .iter()
         .enumerate()
@@ -2191,14 +2576,14 @@ fn table_layers(
         .iter()
         .zip(country_ids)
         .map(|(candidate, country)| {
-            let country = country.and_then(|id| lowered[usize::from(id)].as_deref());
+            let country = country.and_then(|id| country_names[usize::from(id)].as_deref());
             let boundary = admin_levels::Boundary {
                 object: (candidate.source_object_type, candidate.source_object_id),
                 country,
                 admin_level: candidate.boundary.admin_level,
                 designation: candidate.boundary.designation.as_deref(),
             };
-            let point = candidate.boundary.representative_point;
+            let point = candidate.representative();
             table.verdict(boundary, |object| {
                 by_object
                     .get(&object)
@@ -2260,8 +2645,9 @@ fn conventional_admin_layer(admin_level: u8) -> Option<PlaceLayer> {
     }
 }
 
-fn country_of_each_boundary(
+pub(super) fn country_codes_for<'a>(
     candidates: &[BoundaryCandidate],
+    selected: impl IndexedParallelIterator<Item = &'a BoundaryCandidate>,
     shapes: &Shapes,
 ) -> Vec<Option<String>> {
     let country_boundaries = candidates
@@ -2291,16 +2677,15 @@ fn country_of_each_boundary(
     };
     if distinct.len() <= 1 {
         let only = distinct.into_iter().next().map(str::to_string);
-        return candidates.iter().map(|_| only.clone()).collect();
+        return selected.map(|_| only.clone()).collect();
     }
 
-    candidates
-        .par_iter()
+    selected
         .map(|candidate| {
             if let Some(code) = &candidate.boundary.inferred_country_code {
                 return Some(code.clone());
             }
-            let point = candidate.boundary.representative_point;
+            let point = candidate.representative();
             country_boundaries
                 .iter()
                 .find(|(country, _)| covers_point(shapes, country, point))
@@ -2596,6 +2981,13 @@ impl Spill for SetItem {
                 out.push(0);
                 out.push(object_type_code(candidate.source_object_type));
                 put_i64(out, candidate.source_object_id);
+                match candidate.label {
+                    Some(label) => {
+                        out.push(1);
+                        put_i64(out, label);
+                    }
+                    None => out.push(0),
+                }
                 let boundary = &candidate.boundary;
                 out.push(boundary.layer as u8);
                 out.push(
@@ -2674,6 +3066,11 @@ impl Spill for SetItem {
             0 => {
                 let source_object_type = object_type_of(get_u8(input)?)?;
                 let source_object_id = get_i64(input)?;
+                let label = match get_u8(input)? {
+                    0 => None,
+                    1 => Some(get_i64(input)?),
+                    _ => return Err(Error::Decode("invalid saved boundary label flag")),
+                };
                 let boundary_layer = layer(get_u8(input)?)?;
                 let admin_level = get_u8(input)?.checked_sub(1);
                 let place_type = get_opt_string(input)?;
@@ -2737,7 +3134,7 @@ impl Spill for SetItem {
                 Self::Candidate(Box::new(BoundaryCandidate {
                     source_object_type,
                     source_object_id,
-                    label: None,
+                    label,
                     boundary: BuiltBoundary {
                         layer: boundary_layer,
                         admin_level,
@@ -3288,6 +3685,21 @@ mod tests {
     }
 
     #[test]
+    fn official_regions_keep_region_inside_a_regional_group() {
+        use PlaceLayer::*;
+
+        for (country, levels, district_level) in [
+            ("ru", &[2, 3, 4, 5, 6, 8, 9, 10][..], 5),
+            ("ge", &[2, 3, 4, 6, 8, 9][..], 6),
+        ] {
+            let layers = layers_for_levels_in(Some(country), levels);
+            assert_eq!(layers[&3], SubRegion, "{country}");
+            assert_eq!(layers[&4], Region, "{country}");
+            assert_eq!(layers[&district_level], District, "{country}");
+        }
+    }
+
+    #[test]
     fn strictly_increasing_declared_layers_keep_their_slots() {
         use PlaceLayer::*;
 
@@ -3781,7 +4193,7 @@ mod tests {
         geometry: &MultiPolygon<f64>,
     ) -> (ShapeRef, Rect<f64>, f64) {
         let mut block = Vec::new();
-        encode_shape(geometry, &mut block);
+        encode_shape(geometry, &mut block).expect("encode outline");
         (
             shapes.write(&block).expect("shape"),
             geometry.bounding_rect().expect("bounds"),

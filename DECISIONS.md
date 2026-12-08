@@ -793,6 +793,61 @@ Rejected.
 - **Delete or overwrite the leftover build automatically.** It would delete hours of work or fill the disk twice.
 - **Clear an incompatible checkpoint as unfinished.** It would discard the saved build when the user passed --resume.
 
+### The admin areas asset stores atoms
+
+Where. `src/builder/osm/areas.rs` and `src/builder/osm/areas/`.
+
+An atom is a connected face of the overlay with a constant chain of covering areas.
+Pinned osmium assembles the producer's outlines from the filtered snapshot.
+The producer preserves the original 1e-7 degree coordinate grid, assigns tiers, and overlays the repaired source polygons on the structured index grid.
+Each outer shell contributes its covered surface after subtracting its own holes.
+The area covers the union of those surfaces.
+A shared edge or vertex contributes all its incident chains.
+The producer compares the exported polygons with a census of the filtered snapshot.
+It records omitted IDs, identifies missing member ways, and reports unmatched endpoints from the snapshot coordinates.
+Completeness protects official country and subdivision outlines.
+A grouping made of other relations takes the union of its descendants' assembled outlines, found recursively through member relations.
+Its report entry records how many outlines were united and which members had none.
+An administrative relation whose type is neither boundary nor multipolygon would otherwise be dropped by osmium.
+The producer rewrites that type to boundary before one worldwide export and keeps the original tags for the census.
+Standalone place tags for a country, state, province, region or locality put its outline in the named-place tier, so it cannot take an official or settlement slot.
+Osmium's geometry diagnostics have no object IDs, so the report retains them separately from the source census.
+It verifies all country representative points against the stored atoms.
+
+The index locates 64 by 256 cell blocks.
+Each block stores an area table and independent geometry frames of 8 by 32 cells.
+A frame stores each border edge once, and its cells refer to those edges.
+Adjacent collinear pieces merge when both sides keep the same atom.
+Intersections and clipped endpoints retain exact fractional coordinates.
+Border cells refine above 64 edges to bound the point lookup scan.
+Frames use plain Zstandard at level 19, and every block has a SHA-256 checksum.
+Each numbered asset part is below 1 GiB.
+A Pack can replace the area table with record references and copy the compressed geometry.
+The producer decodes the stored frames before comparing lookups with the repaired source polygons.
+
+Rejected.
+
+- **Join the producer's member ways in og.** The October 26 r2 asset omitted two countries, including Russia, 22 regions and two subregions when the stitcher could not close their rings.
+- **Store and fetch one outline per area.** The per-area October 26 prototype repeated 254,041,484 of its 452,511,417 source segment occurrences.
+  Its data used 2,028,430,443 bytes with eight delta lanes and 2,621,402,978 with plain Zstandard.
+- **Filter atom bytes into eight delta lanes.** The clipped atom comparison used 6,180,782,464 data bytes with delta lanes and 2,290,489,467 with plain Zstandard.
+- **Store a clipped edge in every cell.** The verified cell-clipped asset used 2,193,832,670 data bytes.
+  Its 222,601,981 pieces included 20,752,026 fractional joins inside the fixed frames.
+- **Round intersections to the input grid.** Moving an intersection changes coverage at nearby input coordinates.
+- **Use Brotli 11.** It saved 16.8 percent of compressed bytes on a sample and took 2.5 times as long to decode.
+
+Evidence.
+
+The October 26 r4 asset uses 2,001,931,549 data bytes in two numbered parts and a 3,704,140-byte index.
+It contains 1,277,714 areas and 201,141,969 stored edges.
+The producer matched all 100,000,000 source-ring comparisons and all 396 country representative points.
+The export normalized the type of 2,009 administrative relations, assembled outlines for 1,590 of them, and 1,585 of those entered the asset.
+The October 26 r2 asset uses 1,997,161,034 data bytes in two parts and a 3,703,987-byte index.
+It contains 1,277,899 areas and 201,138,044 stored edges.
+The independent oracle matched all 100,000,000 decoded lookups.
+The first fixed-frame release measured 12,050,489 bytes for Illinois, 7,567,129 for Delaware and 6,813,162 for Monaco, including the index.
+Warm builds made zero requests.
+
 ### Admin levels get layers from tags and gap filling, per country
 
 Where. `assign_layers_by_containment`, `tagged_level_layers`, `conventional_admin_layer` and `compare_boundary` in `src/builder/osm/boundary.rs`.
@@ -804,6 +859,7 @@ Without a table or tag preference, a level uses the convention for its number or
 When candidates at one level prefer different layers, the shallower preference wins.
 A level whose preferred layer is held can move to the next deeper layer when it is free and no deeper level requests it.
 Otherwise the level shares its preferred layer and both boundaries remain available.
+When a broader country-region grouping takes Region from the official state level, the state keeps Region and the grouping uses Subregion.
 When both boundaries occupy that layer, the address's own matching place name ranks first, then the shallower level.
 Gap filling gives a locality layer to countries outside the table as well.
 Gaps are counted per country because a level means different things on either side of a border.

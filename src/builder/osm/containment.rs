@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{BufWriter, Write},
     sync::Arc,
@@ -27,21 +28,27 @@ pub(crate) struct ShapeRef {
     pub bytes: u64,
 }
 
-pub(crate) fn encode_shape(geometry: &MultiPolygon<f64>, out: &mut Vec<u8>) {
-    let rings = geometry
-        .iter()
-        .flat_map(|polygon| std::iter::once(polygon.exterior()).chain(polygon.interiors()))
-        .collect::<Vec<_>>();
+pub(crate) fn encode_shape(geometry: &MultiPolygon<f64>, out: &mut Vec<u8>) -> Option<()> {
     let mut coords = Vec::new();
-    let mut ring_ends = Vec::with_capacity(rings.len());
-    for ring in &rings {
-        coords.extend(ring.0.iter().map(|coord| [fixed(coord.x), fixed(coord.y)]));
-        ring_ends.push(coords.len() as u32);
+    let mut ring_ends = Vec::new();
+    let mut shells = Vec::new();
+    for polygon in geometry {
+        let shell = u32::try_from(ring_ends.len()).ok()?;
+        for ring in std::iter::once(polygon.exterior()).chain(polygon.interiors()) {
+            coords.extend(ring.0.iter().map(|coord| [fixed(coord.x), fixed(coord.y)]));
+            ring_ends.push(u32::try_from(coords.len()).ok()?);
+            shells.push(shell);
+        }
     }
-    encode_rings(&coords, &ring_ends, out);
+    encode_rings(&coords, &ring_ends, &shells, out)
 }
 
-pub(crate) fn encode_rings(coords: &[[i32; 2]], ring_ends: &[u32], out: &mut Vec<u8>) {
+pub(crate) fn encode_rings(
+    coords: &[[i32; 2]],
+    ring_ends: &[u32],
+    shells: &[u32],
+    out: &mut Vec<u8>,
+) -> Option<()> {
     let (lat_lo, lat_hi) = coords
         .iter()
         .map(|[_, lat]| degrees(*lat))
@@ -72,9 +79,9 @@ pub(crate) fn encode_rings(coords: &[[i32; 2]], ring_ends: &[u32], out: &mut Vec
             .collect::<Vec<_>>();
         let entries = filed
             .iter()
-            .map(|(low, high)| high - low + 1)
-            .sum::<usize>();
-        if bands == 1 || entries <= edges.len() * ENTRIES_PER_EDGE {
+            .try_fold(0usize, |sum, (low, high)| sum.checked_add(high - low + 1))?;
+        if bands == 1 || entries <= edges.len().saturating_mul(ENTRIES_PER_EDGE) {
+            u32::try_from(entries).ok()?;
             break filed;
         }
         bands /= 2;
@@ -98,15 +105,15 @@ pub(crate) fn encode_rings(coords: &[[i32; 2]], ring_ends: &[u32], out: &mut Vec
     }
 
     out.reserve(
-        HEADER_BYTES + 4 * ring_ends.len() + 8 * coords.len() + 4 * (bands + 1 + entries.len()),
+        HEADER_BYTES + 8 * ring_ends.len() + 8 * coords.len() + 4 * (bands + 1 + entries.len()),
     );
     for count in [coords.len(), ring_ends.len(), bands, entries.len()] {
-        out.extend_from_slice(&(count as u32).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(count).ok()?.to_le_bytes());
     }
     out.extend_from_slice(&lat_lo.to_le_bytes());
     out.extend_from_slice(&lat_hi.to_le_bytes());
-    for end in ring_ends {
-        out.extend_from_slice(&end.to_le_bytes());
+    for entry in ring_ends.iter().chain(shells) {
+        out.extend_from_slice(&entry.to_le_bytes());
     }
     for [lon, lat] in coords {
         out.extend_from_slice(&lon.to_le_bytes());
@@ -115,6 +122,7 @@ pub(crate) fn encode_rings(coords: &[[i32; 2]], ring_ends: &[u32], out: &mut Vec
     for value in band_starts.into_iter().chain(entries) {
         out.extend_from_slice(&value.to_le_bytes());
     }
+    Some(())
 }
 
 pub(crate) fn fixed(value: f64) -> i32 {
@@ -135,54 +143,114 @@ fn band_of(lat: f64, lo: f64, hi: f64, bands: usize) -> usize {
     }
 }
 
-pub(crate) fn covers(block: &[u8], lon: f64, lat: f64) -> bool {
-    let u32_at = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().expect("4 bytes"));
-    let i32_at = |at: usize| i32::from_le_bytes(block[at..at + 4].try_into().expect("4 bytes"));
-    let f64_at = |at: usize| f64::from_le_bytes(block[at..at + 8].try_into().expect("8 bytes"));
-    let vertices = u32_at(0) as usize;
-    let rings = u32_at(4) as usize;
-    let bands = u32_at(8) as usize;
-    let (lat_lo, lat_hi) = (f64_at(16), f64_at(24));
-    if !(lat_lo..=lat_hi).contains(&lat) {
-        return false;
-    }
-    let coords_at = HEADER_BYTES + 4 * rings;
-    let starts_at = coords_at + 8 * vertices;
-    let entries_at = starts_at + 4 * (bands + 1);
-    let vertex = |index: usize| {
-        let at = coords_at + 8 * index;
-        (degrees(i32_at(at)), degrees(i32_at(at + 4)))
-    };
-    let band = band_of(lat, lat_lo, lat_hi, bands);
-    let (first, last) = (
-        u32_at(starts_at + 4 * band) as usize,
-        u32_at(starts_at + 4 * (band + 1)) as usize,
-    );
-    let mut inside = false;
-    for entry in first..last {
-        let edge = u32_at(entries_at + 4 * entry) as usize;
-        let ((x0, y0), (x1, y1)) = (vertex(edge), vertex(edge + 1));
+pub(crate) fn covers(bytes: &[u8], lon: f64, lat: f64) -> bool {
+    outline_contains(bytes, lat, lat, |[start, end]| {
+        let ([x0, y0], [x1, y1]) = (start.map(degrees), end.map(degrees));
         if y0 == lat && y1 == lat {
-            if lon >= x0.min(x1) && lon <= x0.max(x1) {
-                return true;
-            }
-            continue;
+            return if (x0.min(x1)..=x0.max(x1)).contains(&lon) {
+                EdgeHit::Boundary
+            } else {
+                EdgeHit::Miss
+            };
+        }
+        if (y0 == lat && x0 == lon) || (y1 == lat && x1 == lon) {
+            return EdgeHit::Boundary;
         }
         if (y0 > lat) == (y1 > lat) {
-            if (y0 == lat && x0 == lon) || (y1 == lat && x1 == lon) {
-                return true;
-            }
-            continue;
+            return EdgeHit::Miss;
         }
-        let x = x0 + (lat - y0) * (x1 - x0) / (y1 - y0);
-        if x == lon {
-            return true;
+        let crossing = x0 + (lat - y0) * (x1 - x0) / (y1 - y0);
+        if crossing == lon {
+            EdgeHit::Boundary
+        } else if crossing > lon {
+            EdgeHit::Cross
+        } else {
+            EdgeHit::Miss
         }
-        if x > lon {
-            inside = !inside;
+    })
+    .covered
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EdgeHit {
+    Miss,
+    Cross,
+    Boundary,
+}
+
+#[derive(Default)]
+struct RingHit {
+    inside: bool,
+    boundary: bool,
+}
+
+impl RingHit {
+    fn record(&mut self, hit: EdgeHit) {
+        self.inside ^= hit == EdgeHit::Cross;
+        self.boundary |= hit == EdgeHit::Boundary;
+    }
+
+    fn covers(&self) -> bool {
+        self.inside || self.boundary
+    }
+}
+
+pub(super) struct OutlineHit {
+    pub(super) covered: bool,
+    pub(super) odd: bool,
+}
+
+pub(super) fn outline_contains(
+    bytes: &[u8],
+    south: f64,
+    north: f64,
+    mut classify: impl FnMut([[i32; 2]; 2]) -> EdgeHit,
+) -> OutlineHit {
+    let block = Block::of(bytes);
+    let edges = block.edges_between(south, north);
+    let single_band = block.edge_bands(south, north).len() <= 1;
+    let mut seen = BTreeSet::new();
+    let hits = edges.filter_map(|edge| {
+        let hit = classify([block.fixed_vertex(edge), block.fixed_vertex(edge + 1)]);
+        (hit != EdgeHit::Miss && (single_band || seen.insert(edge))).then_some((edge, hit))
+    });
+    if block.rings == 1 {
+        let covered = hits
+            .fold(RingHit::default(), |mut ring, (_, hit)| {
+                ring.record(hit);
+                ring
+            })
+            .covers();
+        return OutlineHit {
+            covered,
+            odd: covered,
+        };
+    }
+    let mut rings = BTreeMap::<usize, RingHit>::new();
+    for (edge, hit) in hits {
+        rings.entry(block.ring_index(edge)).or_default().record(hit);
+    }
+    let mut previous = None;
+    let mut covered = false;
+    let mut shell_covers = false;
+    let mut odd = false;
+    let mut boundary = false;
+    for (ring, hit) in rings {
+        odd ^= hit.inside;
+        boundary |= hit.boundary;
+        let shell = block.shell(ring);
+        if previous != Some(shell) {
+            covered |= shell_covers;
+            previous = Some(shell);
+            shell_covers = ring == shell && hit.covers();
+        } else if hit.inside && !hit.boundary {
+            shell_covers = false;
         }
     }
-    inside
+    OutlineHit {
+        covered: covered || shell_covers,
+        odd: odd || boundary,
+    }
 }
 
 pub(crate) fn intersects_box(shape: &[u8], bounds: [f64; 4]) -> bool {
@@ -208,7 +276,7 @@ pub(crate) fn extent(block: &[u8]) -> [f64; 4] {
     let u32_at = |at: usize| u32::from_le_bytes(block[at..at + 4].try_into().expect("4 bytes"));
     let f64_at = |at: usize| f64::from_le_bytes(block[at..at + 8].try_into().expect("8 bytes"));
     let vertices = u32_at(0) as usize;
-    let coords_at = HEADER_BYTES + 4 * u32_at(4) as usize;
+    let coords_at = HEADER_BYTES + 8 * u32_at(4) as usize;
     let (west, east) = (0..vertices)
         .map(|index| {
             let at = coords_at + 8 * index;
@@ -239,7 +307,7 @@ impl<'a> Block<'a> {
         let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
         let f64_at = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
         let (vertices, rings, bands) = (u32_at(0) as usize, u32_at(4) as usize, u32_at(8) as usize);
-        let coords_at = HEADER_BYTES + 4 * rings;
+        let coords_at = HEADER_BYTES + 8 * rings;
         let starts_at = coords_at + 8 * vertices;
         Self {
             bytes,
@@ -278,16 +346,39 @@ impl<'a> Block<'a> {
         })
     }
 
-    fn edges_between(&self, lo: f64, hi: f64) -> impl Iterator<Item = usize> + '_ {
-        let bands = if hi < self.lat_lo || lo > self.lat_hi {
+    fn shell(&self, ring: usize) -> usize {
+        self.u32_at(HEADER_BYTES + 4 * (self.rings + ring))
+    }
+
+    fn ring_index(&self, vertex: usize) -> usize {
+        let mut lo = 0;
+        let mut hi = self.rings;
+        while lo < hi {
+            let mid = usize::midpoint(lo, hi);
+            if self.u32_at(HEADER_BYTES + 4 * mid) <= vertex {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    fn edge_bands(&self, lo: f64, hi: f64) -> std::ops::Range<usize> {
+        if hi < self.lat_lo || lo > self.lat_hi {
             0..0
         } else {
             band_of(lo, self.lat_lo, self.lat_hi, self.bands)
                 ..band_of(hi, self.lat_lo, self.lat_hi, self.bands) + 1
-        };
+        }
+    }
+
+    fn edges_between(&self, lo: f64, hi: f64) -> impl Iterator<Item = usize> + use<'a> {
+        let bands = self.edge_bands(lo, hi);
         let entries = self.u32_at(self.starts_at + 4 * bands.start)
             ..self.u32_at(self.starts_at + 4 * bands.end);
-        entries.map(|entry| self.u32_at(self.entries_at + 4 * entry))
+        let block = *self;
+        entries.map(move |entry| block.u32_at(block.entries_at + 4 * entry))
     }
 }
 
@@ -311,29 +402,156 @@ pub(crate) fn ring_extents(block: &[u8]) -> Vec<Option<[f64; 4]>> {
         .collect()
 }
 
+pub(super) fn fixed_edges_between(
+    bytes: &[u8],
+    south: f64,
+    north: f64,
+) -> impl Iterator<Item = (usize, [[i32; 2]; 2])> + '_ {
+    let block = Block::of(bytes);
+    block.edges_between(south, north).map(move |edge| {
+        (
+            edge,
+            [block.fixed_vertex(edge), block.fixed_vertex(edge + 1)],
+        )
+    })
+}
+
+type SourceEdge = ((usize, usize), [[i32; 2]; 2]);
+
+pub(super) fn source_edges_at(
+    bytes: &[u8],
+    latitude: f64,
+) -> (bool, impl Iterator<Item = SourceEdge> + '_) {
+    let block = Block::of(bytes);
+    let edges = block.edges_between(latitude, latitude).map(move |edge| {
+        let ring = if block.rings == 1 {
+            0
+        } else {
+            block.ring_index(edge)
+        };
+        let shell = if block.rings == 1 {
+            0
+        } else {
+            block.shell(ring)
+        };
+        (
+            (shell, ring),
+            [block.fixed_vertex(edge), block.fixed_vertex(edge + 1)],
+        )
+    });
+    (block.rings == 1, edges)
+}
+
+pub(super) fn sampled_edge(bytes: &[u8], draw: u64) -> [[i32; 2]; 2] {
+    let block = Block::of(bytes);
+    let count = block.u32_at(0);
+    let mut vertex = (draw % count as u64) as usize;
+    let ring = block.ring_index(vertex);
+    if block.u32_at(HEADER_BYTES + 4 * ring) == vertex + 1 {
+        vertex -= 1;
+    }
+    [block.fixed_vertex(vertex), block.fixed_vertex(vertex + 1)]
+}
+
 pub(crate) fn interior_point(block: &[u8]) -> Option<[f64; 2]> {
     let block = Block::of(block);
-    let lat = block
+    let latitude = block
         .rings()
         .flat_map(|ring| ring.skip(1).map(|index| index - 1))
         .find_map(|edge| {
-            let ([_, from], [_, to]) = (block.vertex(edge), block.vertex(edge + 1));
-            (from != to).then_some((from + to) / 2.0)
+            let ([_, from], [_, to]) = (block.fixed_vertex(edge), block.fixed_vertex(edge + 1));
+            (from != to).then(|| 2 * (i128::from(from) + i128::from(to)))
         })?;
-    let mut crossings = block
-        .edges_between(lat, lat)
+    exact_scanline_interior(&block, latitude)
+}
+
+pub(super) fn repaired_interior_point(bytes: &[u8]) -> Option<[f64; 2]> {
+    let block = Block::of(bytes);
+    block
+        .rings()
+        .flat_map(|ring| ring.skip(1).map(|index| index - 1))
+        .find_map(|edge| {
+            let ([_, from], [_, to]) = (block.fixed_vertex(edge), block.fixed_vertex(edge + 1));
+            if from == to {
+                return None;
+            }
+            [2, 1, 3].into_iter().find_map(|quarter| {
+                let (from, to) = (i128::from(from), i128::from(to));
+                let latitude = from * 4 + quarter * (to - from);
+                exact_scanline_interior(&block, latitude)
+            })
+        })
+}
+
+fn exact_scanline_interior(block: &Block<'_>, latitude: i128) -> Option<[f64; 2]> {
+    let lat = latitude as f64 / 40_000_000.0;
+    let mut indices = block
+        .edges_between(lat - 1e-7, lat + 1e-7)
+        .collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices.dedup();
+    let mut crossings = indices
+        .into_iter()
         .filter_map(|edge| {
-            let ([x0, y0], [x1, y1]) = (block.vertex(edge), block.vertex(edge + 1));
-            ((y0 > lat) != (y1 > lat)).then(|| x0 + (lat - y0) * (x1 - x0) / (y1 - y0))
+            let [ax, ay] = block.fixed_vertex(edge).map(i128::from);
+            let [bx, by] = block.fixed_vertex(edge + 1).map(i128::from);
+            if (4 * ay > latitude) == (4 * by > latitude) {
+                return None;
+            }
+            let dy = 4 * (by - ay);
+            let x = ax * dy + (latitude - 4 * ay) * (bx - ax);
+            Some((x * dy.signum(), dy.abs(), block.ring_index(edge)))
         })
         .collect::<Vec<_>>();
-    crossings.sort_unstable_by(f64::total_cmp);
-    crossings
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .max_by(|left, right| (left[1] - left[0]).total_cmp(&(right[1] - right[0])))
-        .map(|[west, east]| [(west + east) / 2.0, lat])
+    let order =
+        |&(a, b, _): &(i128, i128, usize), &(c, d, _): &(i128, i128, usize)| (a * d).cmp(&(c * b));
+    crossings.sort_unstable_by(order);
+    let mut active_rings = BTreeSet::new();
+    let mut shells = BTreeMap::<usize, (bool, usize)>::new();
+    let mut active_shells = 0;
+    let mut left = None;
+    let mut widest = None;
+    for group in crossings.chunk_by(|a, b| order(a, b).is_eq()) {
+        let was_covered = active_shells != 0;
+        for &(_, _, ring) in group {
+            let shell = block.shell(ring);
+            let state = shells.entry(shell).or_default();
+            let contributes = |(inside, holes)| inside && holes == 0;
+            active_shells -= usize::from(contributes(*state));
+            let entering = active_rings.insert(ring);
+            if !entering {
+                active_rings.remove(&ring);
+            }
+            if ring == shell {
+                state.0 = entering;
+            } else if entering {
+                state.1 += 1;
+            } else {
+                state.1 -= 1;
+            }
+            active_shells += usize::from(contributes(*state));
+        }
+        let (numerator, denominator, _) = group[0];
+        let crossing = numerator as f64 / denominator as f64;
+        match (was_covered, active_shells != 0) {
+            (false, true) => left = Some(crossing),
+            (true, false) => {
+                let west = left
+                    .take()
+                    .expect("a covered interval starts at a crossing");
+                let middle = f64::midpoint(west, crossing);
+                let width = crossing - west;
+                if west < middle
+                    && middle < crossing
+                    && widest.is_none_or(|(best, _)| width >= best)
+                {
+                    widest = Some((width, middle / 10_000_000.0));
+                }
+            }
+            _ => {}
+        }
+    }
+    widest.map(|(_, lon)| [lon, lat])
 }
 
 pub(crate) fn outline_within(area: &[u8], shape: &[u8], tolerance: f64) -> bool {
@@ -647,7 +865,7 @@ mod tests {
             Polygon::new(jagged((30.0, 5.0), 4.0, 900), Vec::new()),
         ]);
         let mut block = Vec::new();
-        encode_shape(&geometry, &mut block);
+        encode_shape(&geometry, &mut block).expect("encode outline");
         let mut inside = 0;
         for step in 0..4_000 {
             let lon = -12.0 + f64::from(step % 80) * 0.57;
@@ -689,7 +907,7 @@ mod tests {
         };
         let block = |polygons: Vec<Polygon<f64>>| {
             let mut block = Vec::new();
-            encode_shape(&MultiPolygon::new(polygons), &mut block);
+            encode_shape(&MultiPolygon::new(polygons), &mut block).expect("encode outline");
             block
         };
         assert_eq!(
@@ -728,7 +946,7 @@ mod tests {
             })
             .collect();
         let mut block = Vec::new();
-        encode_shape(&MultiPolygon::new(polygons), &mut block);
+        encode_shape(&MultiPolygon::new(polygons), &mut block).expect("encode outline");
         block
     }
 
@@ -781,10 +999,14 @@ mod tests {
         }
         assert!(!within(&over, &notched));
         assert!(within(&rectangle(1.0, 6.0, 3.0, 8.0), &notched));
-        let holed = shape(&[
-            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
-            &[(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)],
-        ]);
+        let exterior = LineString::from(vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let hole = LineString::from(vec![(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)]);
+        let mut holed = Vec::new();
+        encode_shape(
+            &MultiPolygon::new(vec![Polygon::new(exterior, vec![hole])]),
+            &mut holed,
+        )
+        .expect("encode holed outline");
         assert!(within(&rectangle(3.0, 3.0, 7.0, 7.0), &holed));
         assert!(!within(&rectangle(3.0, 3.0, 5.0, 5.0), &holed));
     }
@@ -841,7 +1063,7 @@ mod tests {
         ring.extend([(1.0, 50.0), (0.0, 50.0), (0.0, 0.0)]);
         let geometry = MultiPolygon::new(vec![Polygon::new(LineString::from(ring), Vec::new())]);
         let mut block = Vec::new();
-        encode_shape(&geometry, &mut block);
+        encode_shape(&geometry, &mut block).expect("encode outline");
         for lat in [0.5, 12.0, 25.0, 49.5, 50.0] {
             assert!(covers(&block, 0.5, lat), "{lat}");
             assert!(!covers(&block, 1.5, lat), "{lat}");
@@ -862,7 +1084,7 @@ mod tests {
         let mut writer = ShapeWriter::create(&scratch, SHAPES_LABEL).expect("writer");
         let refs = [0.0, 5.0].map(|x| {
             let mut block = Vec::new();
-            encode_shape(&square(x), &mut block);
+            encode_shape(&square(x), &mut block).expect("encode outline");
             writer.write(&block).expect("write")
         });
         let shapes = writer.finish().expect("finish");

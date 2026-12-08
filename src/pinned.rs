@@ -79,7 +79,7 @@ pub(crate) fn read(cache: &Path, asset: &Asset) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn hex(sha: Sha256) -> String {
+pub(crate) fn hex(sha: Sha256) -> String {
     let mut hex = String::with_capacity(64);
     for byte in sha.finish().as_ref() {
         write!(&mut hex, "{byte:02x}").expect("writing to a String succeeds");

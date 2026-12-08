@@ -168,6 +168,9 @@ memmap2 = "0.9"
 # long-deployed line: the crate's default, version 3, crashed a Germany build
 # with a null read in its arena bitmap (`mi_bitmap_try_find_and_claim`).
 mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
+num-bigint = "0.4"
+num-rational = "0.4"
+num-traits = "0.2"
 osmpbf = "0.3"
 # The interactive `og` interface, drawn inline below the prompt.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"], optional = true }
@@ -182,7 +185,7 @@ rstar = "0.13"
 # Already in the tree through Tantivy.
 rustc-hash = "2"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 # Reads a batch item as the query string its `GET` would carry, with the
 # parser axum's `Query` uses. Already in the tree through axum.
 serde_urlencoded = "0.7"

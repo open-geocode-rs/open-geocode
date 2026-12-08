@@ -41,6 +41,7 @@ __pycache__/
 # committed so every answer key can be rebuilt.
 /scripts/*
 !/scripts/fixtures/
+!/scripts/install_test_osmium.py
 !/scripts/ranking/
 !/scripts/comment_lint.py
 !/scripts/test_comment_lint.py
