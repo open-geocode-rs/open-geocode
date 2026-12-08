@@ -5158,6 +5158,29 @@ mod tests {
     }
 
     #[test]
+    fn a_build_that_keeps_no_records_says_so() {
+        let dir = temp_dir("no-records");
+        let input = dir.join("empty.osm.pbf");
+        write_pbf(
+            &input,
+            &[vec![node(1, 37.0, 140.0, &[])], Vec::new(), Vec::new()],
+        );
+        let error = build_osm_pack(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: dir.join("pack"),
+            ..BuildOsmOptions::default()
+        })
+        .expect_err("a pack needs a record");
+        let Error::BadInput(message) = error else {
+            panic!("unexpected error {error}");
+        };
+        assert_eq!(
+            message,
+            "the build kept no records; check the inputs and the areas it covers"
+        );
+    }
+
+    #[test]
     fn nearby_lots_in_different_small_areas_survive_deduplication() {
         let dir = temp_dir("parcel-small-areas");
         let input = dir.join("town.osm.pbf");

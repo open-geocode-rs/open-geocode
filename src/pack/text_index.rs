@@ -628,7 +628,12 @@ impl Writer {
             return Ok(());
         }
         self.close_group()?;
-        if self.writers.is_some() || self.document_count == 0 {
+        if self.document_count == 0 {
+            return Err(Error::BadInput(
+                "the build kept no records; check the inputs and the areas it covers".to_owned(),
+            ));
+        }
+        if self.writers.is_some() {
             let mut writers = std::mem::take(self.writers()?);
             std::thread::scope(|scope| {
                 let commits = writers
