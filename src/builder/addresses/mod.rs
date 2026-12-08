@@ -22,77 +22,130 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Coverage {
     World,
-    Codes {
-        named: BTreeSet<String>,
-        excluded: BTreeSet<String>,
-    },
+    Areas(Vec<Covered>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Covered {
+    pub named: BTreeSet<String>,
+    pub excluded: BTreeSet<String>,
+    pub outline: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Clip {
+    pub excluded: Vec<String>,
+    pub outlines: Vec<String>,
+}
+
+impl Covered {
+    fn take(&self, code: &str) -> Option<String> {
+        if self
+            .excluded
+            .iter()
+            .any(|excluded| openaddresses::inside(code, excluded))
+        {
+            return None;
+        }
+        let mut taking = self.named.iter().filter(|named| {
+            openaddresses::inside(code, named) || openaddresses::above(code, named)
+        });
+        let first = taking.next()?;
+        Some(match taking.next() {
+            Some(_) => openaddresses::country_of(code).to_owned(),
+            None => first.clone(),
+        })
+    }
+
+    fn excluded_within(&self, area: &str) -> BTreeSet<String> {
+        self.excluded
+            .iter()
+            .filter(|code| openaddresses::inside(code, area))
+            .cloned()
+            .collect()
+    }
 }
 
 impl Coverage {
     pub fn named(codes: impl IntoIterator<Item = String>) -> Self {
-        Self::Codes {
+        Self::Areas(vec![Covered {
             named: codes.into_iter().collect(),
             excluded: BTreeSet::new(),
-        }
+            outline: None,
+        }])
     }
 
-    pub fn excluding(self, codes: impl IntoIterator<Item = String>) -> Self {
+    pub fn excluding(self, codes: &[String]) -> Self {
+        self.each(|covered| covered.excluded.extend(codes.iter().cloned()))
+    }
+
+    pub fn within(self, outline: &str) -> Self {
+        self.each(|covered| covered.outline = Some(outline.to_owned()))
+    }
+
+    fn each(self, mut change: impl FnMut(&mut Covered)) -> Self {
         match self {
             Self::World => Self::World,
-            Self::Codes {
-                named,
-                mut excluded,
-            } => {
-                excluded.extend(codes);
-                Self::Codes { named, excluded }
+            Self::Areas(mut areas) => {
+                areas.iter_mut().for_each(&mut change);
+                Self::Areas(areas)
             }
         }
     }
 
     pub fn join(self, other: Self) -> Self {
         match (self, other) {
-            (
-                Self::Codes {
-                    named: mut one,
-                    excluded: one_excluded,
-                },
-                Self::Codes {
-                    named: other,
-                    excluded: other_excluded,
-                },
-            ) => {
-                let kept = |excluded: &BTreeSet<String>,
-                            named: &BTreeSet<String>,
-                            own: &BTreeSet<String>| {
-                    excluded
-                        .iter()
-                        .filter(|code| {
-                            own.contains(*code)
-                                || !named.iter().any(|named| openaddresses::inside(code, named))
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>()
-                };
-                let mut excluded = kept(&one_excluded, &other, &other_excluded);
-                excluded.extend(kept(&other_excluded, &one, &one_excluded));
-                one.extend(other);
-                Self::Codes {
-                    named: one,
-                    excluded: excluded.into_iter().collect(),
+            (Self::Areas(mut areas), Self::Areas(more)) => {
+                for covered in more {
+                    if !areas.contains(&covered) {
+                        areas.push(covered);
+                    }
                 }
+                Self::Areas(areas)
             }
             _ => Self::World,
         }
     }
 
-    pub fn excluded_within(&self, area: &str) -> Vec<String> {
-        match self {
-            Self::World => Vec::new(),
-            Self::Codes { excluded, .. } => excluded
-                .iter()
-                .filter(|code| openaddresses::inside(code, area))
-                .cloned()
-                .collect(),
+    pub fn take(&self, code: &str) -> Option<String> {
+        let Self::Areas(areas) = self else {
+            return Some(openaddresses::country_of(code).to_owned());
+        };
+        let mut taken = areas.iter().filter_map(|covered| covered.take(code));
+        let first = taken.next()?;
+        Some(if taken.all(|area| area == first) {
+            first
+        } else {
+            openaddresses::country_of(code).to_owned()
+        })
+    }
+
+    pub fn clip(&self, code: &str, area: &str) -> Clip {
+        let Self::Areas(areas) = self else {
+            return Clip::default();
+        };
+        let taking = areas
+            .iter()
+            .filter(|covered| covered.take(code).is_some())
+            .collect::<Vec<_>>();
+        if let Some(outlines) = taking
+            .iter()
+            .map(|covered| covered.outline.clone())
+            .collect::<Option<BTreeSet<_>>>()
+        {
+            return Clip {
+                excluded: Vec::new(),
+                outlines: outlines.into_iter().collect(),
+            };
+        }
+        let excluded = taking
+            .iter()
+            .map(|covered| covered.excluded_within(area))
+            .reduce(|one, other| one.intersection(&other).cloned().collect())
+            .unwrap_or_default();
+        Clip {
+            excluded: excluded.into_iter().collect(),
+            outlines: Vec::new(),
         }
     }
 }
@@ -117,6 +170,8 @@ pub struct AddressFile {
     pub area: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outlines: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<DatasetMeta>,
 }
@@ -588,6 +643,7 @@ mod tests {
                 entry: None,
                 area: None,
                 excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
             |record| {
@@ -712,6 +768,7 @@ mod tests {
                     entry: None,
                     area: None,
                     excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 },
                 |_| Ok(None)
@@ -738,6 +795,7 @@ mod tests {
                 entry: None,
                 area: None,
                 excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
             |record| {

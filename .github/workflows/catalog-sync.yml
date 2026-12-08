@@ -70,8 +70,19 @@ jobs:
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
+      # Repinning lists what each extract outline holds in the admin areas asset with open-geocode.
+      - name: Install Rust
+        if: steps.moved.outputs.changed == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        if: steps.moved.outputs.changed == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
       - name: Repin the catalog
         if: steps.moved.outputs.changed == 'true'
+        env:
+          OG_AREAS_CACHE: ${{ runner.temp }}/admin-areas
         run: python3 -I catalog/catalog.py update geofabrik > review.txt
 
       - name: Open or update the pull request
@@ -87,7 +98,7 @@ jobs:
           git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BRANCH"
           {
             echo "$(wc -l < moved.txt) Geofabrik links moved, appeared or went away since the catalog was pinned, so its region list is behind Geofabrik's."
-            echo "This repins \`catalog/upstream/geofabrik.json\` to Geofabrik's index with \`catalog/catalog.py update geofabrik\` and regenerates the catalog."
+            echo "This repins \`catalog/upstream/geofabrik.json\` and the extract outlines to Geofabrik's index with \`catalog/catalog.py update geofabrik\`, lists what each outline holds in the admin areas asset and regenerates the catalog."
             echo
             echo '```text'
             head -n 200 review.txt

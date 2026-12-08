@@ -1075,20 +1075,23 @@ Resume charges the restored sets before refining the build plan.
 
 ### OpenAddresses sources follow the areas a build names
 
-Where. `select` and `area_of` in `src/builder/addresses/openaddresses.rs`, `Tree::coverage` in `src/regions.rs`, `--covers` in `src/main.rs` and `oa_sets` in `catalog/catalog.py`.
+Where. `select` and `area_of` in `src/builder/addresses/openaddresses.rs`, `Tree::coverage` in `src/regions.rs`, `cover` in `src/builder/osm/areas/cover.rs`, `import_addresses` in `src/builder/osm.rs`, `--covers` in `src/main.rs`, and `extract_key` and `oa_sets` in `catalog/catalog.py`.
 
 The region catalog is the ground truth for which OpenAddresses sources a region holds, so a build takes its sources from the areas it names and never guesses them from its input data.
 `og build --region` names the region it downloads.
 `open-geocode pack build --openaddresses` and `--openaddresses-zip` need `--covers`, once for each area, given as a catalog region id or an ISO 3166 code, and refuse to start without it.
-A region with ISO codes names them and leaves out the areas below them that its extract does not hold.
-`curation.toml` records both by hand under `covers` and `excludes`, checked against the extracts.
-The `us` extract holds no Puerto Rico, so `us` leaves out `US-PR`, and the `canada` extract holds Saint Pierre and Miquelon, so `canada` names `FR-PM`.
-A continent names what its countries name.
-A region without codes names what its nearest coded ancestor or continent names.
-The planet names every source.
+The catalog derives the areas of every region the same way, from the admin areas asset and the outline Geofabrik cuts the region's extract by, with no region written by hand.
+`open-geocode areas cover` lists, for each outline, the countries and subdivisions whose interior point lies inside it and those whose cells touch it, and `catalog.py update geofabrik` runs it into `upstream/extract-areas.json` whenever it repins the outlines.
+A region with ISO codes takes its codes and every area whose interior point its outline holds.
+The `canada` extract holds Saint Pierre and Miquelon, so `canada` takes `FR-PM`, and the `france` extract holds Monaco, so `france` takes `MC`.
+A region without codes, such as a group of countries or a part of a country, takes every area its outline touches.
+A region leaves out the subdivisions of the countries it takes that its outline never touches, so `us` leaves out `US-PR` and the other territories, and `france` leaves out the overseas departments.
+The planet takes every source.
 Naming an area takes it back from another area's exclusions, so `--covers us --covers us/puerto-rico` takes Puerto Rico.
-A source is taken when its code equals or lies below a named code and not below a left-out one, or when it is the country-wide source of a named subdivision.
-A taken source leaves out its rows inside a left-out area.
+A source is taken when its code equals or lies below a taken code and not below a left-out one, or when it is the country-wide source of a taken subdivision.
+A build of a catalog region keeps only the rows inside the region's outline, so a `us/california/norcal` build that takes the California sources leaves out their rows south of its cut.
+A build named by ISO codes alone has no outline, so it leaves out the rows inside a left-out area instead.
+A row is also kept only when the admin areas place it in its source's area, and an area clips rows only when the loaded areas hold it with every ring closed.
 `catalog.py` counts each region's sources with the same rule, and `each_catalog_region_takes_the_sources_the_catalog_counts_for_it` holds the two together over every region.
 
 Rejected.
@@ -1096,6 +1099,8 @@ Rejected.
 - **Guess the covered areas from the cells the input occupies.** A country counted only when every one of its subdivisions had a node in the cell of its interior point, and that point often lies on a border or in water. A US and Canada build lost 256 data sets with 31.4 million rows from Connecticut, Hawaii, Kansas, Nebraska, Rhode Island, South Dakota, Tennessee, Alberta, Manitoba, the Northwest Territories, Prince Edward Island and Yukon, and with them the Canadian country-wide source. A Norway extract lost Finnmark and the Norwegian country-wide source the same way.
 - **Take every area below a named country code.** The `us` extract holds no map data in Puerto Rico, yet a US and Canada build took 122,879 Puerto Rico rows from `us/pr/statewide`.
 - **Count a subdivision as covered when the input holds most of its occupied cells.** It needs the planet's occupied cells for every area, which the admin areas asset does not carry, and a share of map cells alone cannot tell a sparse region from a cut line, since a whole Norway extract fills 13% of Svalbard's cells while a Maryland extract fills 15% of Delaware's.
+- **Record each region's areas by hand.** Every hand list was a guess checked against a few extracts, and any extract nobody checked kept the wrong areas, such as `france` without Monaco.
+- **Take an area when its cells touch a region's outline.** Geofabrik pads each outline beyond the border, so `us` would take Mexico and every neighbour along its border.
 
 ### Builds use one bounded reader for admin areas
 

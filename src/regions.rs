@@ -28,6 +28,8 @@ struct Entry {
     #[serde(default)]
     codes: Vec<String>,
     #[serde(default)]
+    takes: Vec<String>,
+    #[serde(default)]
     excludes: Vec<String>,
     #[serde(default)]
     aliases: Vec<String>,
@@ -61,6 +63,7 @@ pub struct Region {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub codes: Vec<String>,
+    pub takes: Vec<String>,
     pub excludes: Vec<String>,
     pub aliases: Vec<String>,
     pub osm: Osm,
@@ -131,28 +134,10 @@ impl Tree {
         if region.is_world() {
             return Coverage::World;
         }
-        if !region.codes.is_empty() {
-            return Coverage::named(region.codes.iter().cloned())
-                .excluding(region.excludes.iter().cloned());
-        }
-        if region.kind == Kind::Continent {
-            return region
-                .children
-                .iter()
-                .map(|&child| &self.regions[child])
-                .filter(|child| !child.codes.is_empty())
-                .map(|child| self.coverage(child))
-                .fold(Coverage::named([]), Coverage::join);
-        }
-        match self
-            .ancestors(region)
-            .into_iter()
-            .rev()
-            .map(|index| &self.regions[index])
-            .find(|ancestor| !ancestor.codes.is_empty() || ancestor.kind == Kind::Continent)
-        {
-            Some(ancestor) => self.coverage(ancestor),
-            None => Coverage::named([]),
+        let coverage = Coverage::named(region.takes.iter().cloned()).excluding(&region.excludes);
+        match region.osm.id.as_deref() {
+            Some(id) if outline(id).is_some() => coverage.within(id),
+            _ => coverage,
         }
     }
 
@@ -187,6 +172,18 @@ impl Tree {
         chain.reverse();
         chain
     }
+}
+
+pub fn outline(id: &str) -> Option<&'static serde_json::Value> {
+    static OUTLINES: OnceLock<serde_json::Value> = OnceLock::new();
+    OUTLINES
+        .get_or_init(|| {
+            let text = zstd::decode_all(&include_bytes!("../catalog/outlines.json.zst")[..])
+                .expect("catalog/outlines.json.zst is zstd");
+            serde_json::from_slice(&text).expect("catalog/outlines.json.zst holds JSON")
+        })
+        .get("regions")?
+        .get(id)
 }
 
 pub fn overlaps(tree: &Tree, one: &Region, other: &Region) -> bool {
@@ -229,6 +226,7 @@ fn load(text: &str) -> Tree {
             parent: entry.parent.as_deref().and_then(index_of),
             children: Vec::new(),
             codes: entry.codes.clone(),
+            takes: entry.takes.clone(),
             excludes: entry.excludes.clone(),
             aliases: entry.aliases.clone(),
             osm: entry.osm.clone(),

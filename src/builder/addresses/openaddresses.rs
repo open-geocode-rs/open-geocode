@@ -183,11 +183,13 @@ impl AddressSource for OpenAddresses {
         let files = kept
             .into_iter()
             .map(|(source, area, dataset)| {
+                let clip = self.coverage.clip(&source_code(&source.source), area);
                 Ok(AddressFile {
                     dataset,
                     path: self.download(source)?,
                     entry: None,
-                    excluded: self.coverage.excluded_within(area),
+                    excluded: clip.excluded,
+                    outlines: clip.outlines,
                     area: Some(area.clone()),
                     meta: None,
                 })
@@ -400,11 +402,13 @@ impl AddressSource for Collection {
             .into_iter()
             .filter_map(|(source, area, dataset)| {
                 let (entry, _) = entries.get(&key(source))?;
+                let clip = self.coverage.clip(&source_code(&source.source), area);
                 Some(AddressFile {
                     dataset,
                     path: self.path.clone(),
                     entry: Some(entry.clone()),
-                    excluded: self.coverage.excluded_within(area),
+                    excluded: clip.excluded,
+                    outlines: clip.outlines,
                     area: Some(area.clone()),
                     meta: None,
                 })
@@ -459,20 +463,7 @@ fn select(mut listed: Vec<Source>, coverage: &Coverage) -> Vec<(Source, String)>
 }
 
 fn area_of(code: &str, coverage: &Coverage) -> Option<String> {
-    let Coverage::Codes { named, excluded } = coverage else {
-        return Some(country_of(code).to_owned());
-    };
-    if excluded.iter().any(|excluded| inside(code, excluded)) {
-        return None;
-    }
-    let mut taking = named
-        .iter()
-        .filter(|named| inside(code, named) || above(code, named));
-    let first = taking.next()?;
-    Some(match taking.next() {
-        Some(_) => country_of(code).to_owned(),
-        None => first.clone(),
-    })
+    coverage.take(code)
 }
 
 pub fn source_code(source: &str) -> String {
@@ -484,7 +475,7 @@ pub fn source_code(source: &str) -> String {
     }
 }
 
-fn country_of(code: &str) -> &str {
+pub(crate) fn country_of(code: &str) -> &str {
     code.split_once('-').map_or(code, |(country, _)| country)
 }
 
@@ -530,6 +521,7 @@ mod tests {
     use crate::test_support::TempDir;
 
     use super::*;
+    use crate::builder::addresses::Clip;
 
     fn source(name: &str, job: u64) -> Source {
         Source {
@@ -683,8 +675,10 @@ mod tests {
             "ca/countrywide",
             "fr/countrywide",
             "fr/pm/statewide",
+            "us/ca/san_francisco",
             "us/il/cook",
             "us/pr/statewide",
+            "us/tx/harris",
             "vi/statewide",
         ]
         .into_iter()
@@ -712,8 +706,25 @@ mod tests {
         let region = |id: &str| tree.coverage(tree.get(id).expect("region"));
         assert_eq!(
             selected_by(&region("us")),
-            pairs(&[("us/il/cook", "US")]),
+            pairs(&[
+                ("us/ca/san_francisco", "US"),
+                ("us/il/cook", "US"),
+                ("us/tx/harris", "US")
+            ]),
             "the us extract holds no Puerto Rico"
+        );
+        assert_eq!(
+            selected_by(&region("us/california/norcal")),
+            pairs(&[("us/ca/san_francisco", "US")]),
+            "a cut through California takes California, not Texas"
+        );
+        assert_eq!(
+            region("us/california/norcal").clip("US-CA", "US"),
+            Clip {
+                excluded: Vec::new(),
+                outlines: vec!["norcal".to_owned()],
+            },
+            "and keeps its rows inside its own outline"
         );
         assert_eq!(
             selected_by(&region("canada")),
@@ -726,7 +737,12 @@ mod tests {
         );
         assert_eq!(
             selected_by(&region("us").join(region("us/puerto-rico"))),
-            pairs(&[("us/il/cook", "US"), ("us/pr/statewide", "US")]),
+            pairs(&[
+                ("us/ca/san_francisco", "US"),
+                ("us/il/cook", "US"),
+                ("us/pr/statewide", "US-PR"),
+                ("us/tx/harris", "US")
+            ]),
             "naming Puerto Rico takes it back"
         );
     }

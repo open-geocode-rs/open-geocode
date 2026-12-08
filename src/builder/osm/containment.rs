@@ -253,23 +253,40 @@ pub(super) fn outline_contains(
     }
 }
 
-pub(crate) fn intersects_box(shape: &[u8], bounds: [f64; 4]) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoxOverlap {
+    Outside,
+    Partly,
+    Inside,
+}
+
+pub(crate) fn box_overlap(shape: &[u8], bounds: [f64; 4]) -> BoxOverlap {
     let [west, south, east, north] = bounds.map(|value| degrees(fixed(value)));
     let corners = [[west, south], [east, south], [east, north], [west, north]];
-    if corners.iter().any(|&[lon, lat]| covers(shape, lon, lat)) {
-        return true;
-    }
+    let covered = corners
+        .iter()
+        .filter(|&&[lon, lat]| covers(shape, lon, lat))
+        .count();
     let inside =
         |[lon, lat]: [f64; 2]| (west..=east).contains(&lon) && (south..=north).contains(&lat);
     let block = Block::of(shape);
-    block.edges_between(south, north).any(|edge| {
+    let crossed = block.edges_between(south, north).any(|edge| {
         let start = block.vertex(edge);
         let end = block.vertex(edge + 1);
         inside(start)
             || inside(end)
             || (0..4)
                 .any(|side| crossing(corners[side], corners[(side + 1) % 4], start, end).is_some())
-    })
+    });
+    match (covered, crossed) {
+        (4, false) => BoxOverlap::Inside,
+        (0, false) => BoxOverlap::Outside,
+        _ => BoxOverlap::Partly,
+    }
+}
+
+pub(crate) fn intersects_box(shape: &[u8], bounds: [f64; 4]) -> bool {
+    box_overlap(shape, bounds) != BoxOverlap::Outside
 }
 
 pub(crate) fn extent(block: &[u8]) -> [f64; 4] {

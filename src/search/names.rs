@@ -1958,6 +1958,7 @@ mod tests {
                 entry: None,
                 area: None,
                 excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             }],
             rows: 5,

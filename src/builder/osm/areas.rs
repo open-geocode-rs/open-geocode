@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod block;
+mod cover;
 mod faces;
 mod frame;
 mod geometry;
@@ -186,15 +187,12 @@ pub(super) struct Loaded {
     pub files: AtomFiles,
 }
 
-pub(super) fn load(
+fn fetch(
     cache: &Path,
-    footprints: &[super::footprint::Footprint],
-    addresses: &super::footprint::Footprint,
     pin: &Pin,
-    budget: &Arc<Budget>,
     progress: &Progress,
-    forced: bool,
-) -> Result<Loaded> {
+    mut keep: impl FnMut(Bounds) -> bool,
+) -> Result<(Vec<CachedBlock>, u64)> {
     pin.validate()?;
     let index_name = pin.index_name();
     let descriptor = pinned::Asset {
@@ -228,14 +226,9 @@ pub(super) fn load(
     {
         return Err(Error::Decode("invalid pinned admin areas index"));
     }
-    let intersects = |bounds| {
-        footprints
-            .iter()
-            .any(|footprint| footprint.intersects(bounds))
-    };
     let mut selected = vec![Vec::new(); pin.parts.len()];
     for block in &index.blocks {
-        if intersects(block.bounds) || addresses.intersects(block.bounds) {
+        if keep(block.bounds) {
             selected[block.part].push(block);
         }
     }
@@ -266,16 +259,37 @@ pub(super) fn load(
         .map_err(|error| offline_asset_help(error, cache))?;
     }
 
+    let blocks = selected
+        .into_iter()
+        .flatten()
+        .map(|block| CachedBlock {
+            sha256: block.sha256.clone(),
+            decoded_bytes: block.decoded_bytes,
+        })
+        .collect();
+    Ok((blocks, transferred))
+}
+
+pub(super) fn load(
+    cache: &Path,
+    footprints: &[super::footprint::Footprint],
+    addresses: &super::footprint::Footprint,
+    pin: &Pin,
+    budget: &Arc<Budget>,
+    progress: &Progress,
+    forced: bool,
+) -> Result<Loaded> {
+    let intersects = |bounds| {
+        footprints
+            .iter()
+            .any(|footprint| footprint.intersects(bounds))
+    };
+    let (blocks, transferred) = fetch(cache, pin, progress, |bounds| {
+        intersects(bounds) || addresses.intersects(bounds)
+    })?;
     let files = AtomFiles {
         footprint_frames: frame::footprint_frames(footprints),
-        blocks: selected
-            .into_iter()
-            .flatten()
-            .map(|block| CachedBlock {
-                sha256: block.sha256.clone(),
-                decoded_bytes: block.decoded_bytes,
-            })
-            .collect(),
+        blocks,
     };
     let (atoms, mut memory) = files.open(cache, budget, forced, || progress.check())?;
     let mut candidates = BTreeMap::new();
@@ -391,6 +405,16 @@ pub fn build_from(
         osmium_work,
         continuity,
     )
+}
+
+pub use cover::{Cover, Held};
+
+pub fn extract_areas(cache: &Path, outlines: &Path) -> Result<Cover> {
+    let progress = Progress::new(
+        Arc::new(TerminalObserver::new()),
+        Arc::new(AtomicBool::new(false)),
+    );
+    cover::cover(cache, &pinned::admin_areas(), outlines, &progress)
 }
 
 pub fn prepare_outlines(input: &Path, work: &Path) -> Result<()> {

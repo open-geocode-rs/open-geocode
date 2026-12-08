@@ -385,7 +385,7 @@ fn wait_for_duckdb(
     outcome
 }
 
-fn cutline_polygons(json: &Value) -> Option<Vec<&Value>> {
+pub(in crate::builder) fn cutline_polygons(json: &Value) -> Option<Vec<&Value>> {
     fn geometry_polygons<'a>(geometry: &'a Value, polygons: &mut Vec<&'a Value>) -> Option<()> {
         let coordinates = geometry.get("coordinates")?;
         match geometry.get("type")?.as_str()? {
@@ -409,7 +409,7 @@ fn cutline_polygons(json: &Value) -> Option<Vec<&Value>> {
     Some(polygons)
 }
 
-fn encode_cutline(polygon: &Value) -> Option<([f64; 4], Vec<u8>)> {
+pub(in crate::builder) fn encode_cutline(polygon: &Value) -> Option<([f64; 4], Vec<u8>)> {
     let rings = polygon.as_array()?.as_slice();
     let mut vertices = Vec::new();
     let mut ends = Vec::new();

@@ -521,7 +521,7 @@ fn a_row_inside_an_area_the_input_lacks_is_left_out_whichever_source_holds_it() 
         inputs: vec![WORLD.planet.clone()],
         addresses: Some(Arc::new(Collection::new(
             &collection,
-            covering(&["US"]).excluding(["US-WI".to_owned()]),
+            covering(&["US"]).excluding(&["US-WI".to_owned()]),
         ))),
         ..regional_options(pack, pin)
     })
@@ -537,6 +537,46 @@ fn a_row_inside_an_area_the_input_lacks_is_left_out_whichever_source_holds_it() 
             ("openaddresses:us/il/county", 1, BTreeMap::new()),
         ],
         "neither the Wisconsin source nor the countrywide row in Wisconsin"
+    );
+}
+
+#[test]
+fn a_row_outside_the_outline_of_the_region_built_is_left_out_though_its_area_holds_it() {
+    let directory = TempDir::new("admin-areas-outline");
+    let collection = directory.join("collection.zip");
+    write_collection(
+        &collection,
+        &[
+            (1, "us/il/county", &[[-88.5, 40.0], [-87.1, 40.0]]),
+            (2, "us/countrywide", &[[-88.5, 40.5], [-87.3, 40.0]]),
+        ],
+    );
+    let pack = directory.join("pack");
+    let pin = install_asset(&WORLD.asset, &pack);
+    let report = build_osm_pack(&BuildOsmOptions {
+        inputs: vec![WORLD.planet.clone()],
+        addresses: Some(Arc::new(Collection::new(
+            &collection,
+            covering(&["US-IL"]).within("us/illinois"),
+        ))),
+        ..regional_options(pack, pin)
+    })
+    .expect("build Illinois inside its outline");
+    assert_eq!(
+        imported(&report),
+        [
+            (
+                "openaddresses:us/countrywide",
+                1,
+                BTreeMap::from([("outside_extract".to_owned(), 1)])
+            ),
+            (
+                "openaddresses:us/il/county",
+                1,
+                BTreeMap::from([("outside_extract".to_owned(), 1)])
+            ),
+        ],
+        "the test Illinois reaches past the real one, whose outline ends at longitude -87.49"
     );
 }
 

@@ -1761,6 +1761,13 @@ impl<'a> Run<'a> {
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
         let areas = boundaries.areas(areas);
+        let outlines = files
+            .iter()
+            .flat_map(|file| &file.outlines)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|id| Ok((id.as_str(), region_outline(id)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         for file in &files {
             let area = file
                 .area
@@ -1771,6 +1778,12 @@ impl<'a> Run<'a> {
                 .iter()
                 .filter_map(|code| areas.get(code.as_str())?.as_ref())
                 .collect::<Vec<_>>();
+            let outline = file
+                .outlines
+                .iter()
+                .filter_map(|id| outlines.get(id.as_str()))
+                .flatten()
+                .collect::<Vec<_>>();
             let mut dataset = None;
             let parcels = file.meta.as_ref().is_some_and(|meta| meta.parcels);
             let imported = addresses::read_file_prepared(
@@ -1780,7 +1793,7 @@ impl<'a> Run<'a> {
                     let Some(point) = point_lon_lat(&record.geometry) else {
                         return Ok(Err("outside_extract"));
                     };
-                    if !within(extracts.as_deref(), point) {
+                    if !within(extracts.as_deref(), point) || !inside_outline(&outline, point) {
                         return Ok(Err("outside_extract"));
                     }
                     if area.is_some_and(|area| !area(point))
@@ -4659,6 +4672,27 @@ impl Audit {
     }
 }
 
+fn region_outline(id: &str) -> Result<Vec<([f64; 4], Vec<u8>)>> {
+    let invalid = || Error::BadInput(format!("the region catalog has no valid outline for {id}"));
+    let geometry = crate::regions::outline(id).ok_or_else(invalid)?;
+    crate::builder::places::overture::cutline_polygons(geometry)
+        .ok_or_else(invalid)?
+        .into_iter()
+        .map(|polygon| {
+            crate::builder::places::overture::encode_cutline(polygon).ok_or_else(invalid)
+        })
+        .collect()
+}
+
+fn inside_outline(outline: &[&([f64; 4], Vec<u8>)], [lon, lat]: [f64; 2]) -> bool {
+    outline.is_empty()
+        || outline.iter().any(|(bounds, shape)| {
+            (bounds[0]..=bounds[2]).contains(&lon)
+                && (bounds[1]..=bounds[3]).contains(&lat)
+                && containment::covers(shape, lon, lat)
+        })
+}
+
 fn within(extracts: Option<&[[f64; 4]]>, [lon, lat]: [f64; 2]) -> bool {
     extracts.is_none_or(|boxes| {
         boxes
@@ -5040,6 +5074,7 @@ mod tests {
             entry: None,
             area: None,
             excluded: Vec::new(),
+            outlines: Vec::new(),
             meta: Some(crate::record::DatasetMeta {
                 licence: licence.map(|name| crate::licences::Licence {
                     name: name.to_owned(),
@@ -5075,6 +5110,7 @@ mod tests {
             entry: None,
             area: None,
             excluded: Vec::new(),
+            outlines: Vec::new(),
             meta: parcels.then_some(crate::record::DatasetMeta {
                 licence: None,
                 parcels: true,
@@ -5159,6 +5195,7 @@ mod tests {
                     entry: None,
                     area: None,
                     excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: Some(crate::record::DatasetMeta {
                         parcels: true,
                         ..Default::default()
@@ -5212,6 +5249,7 @@ mod tests {
                         entry: None,
                         area: area.map(str::to_string),
                         excluded: Vec::new(),
+                        outlines: Vec::new(),
                         meta: None,
                     }
                 };
@@ -5519,6 +5557,7 @@ mod tests {
                     entry: None,
                     area: Some("CA-ON".to_string()),
                     excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 },
             ]))),
@@ -5703,6 +5742,7 @@ mod tests {
                         entry: None,
                         area: Some("CA-ON".to_owned()),
                         excluded: Vec::new(),
+                        outlines: Vec::new(),
                         meta: None,
                     },
                 ]))),
@@ -7843,6 +7883,7 @@ mod tests {
                 entry: None,
                 area: None,
                 excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
             addresses::AddressFile {
@@ -7851,6 +7892,7 @@ mod tests {
                 entry: None,
                 area: None,
                 excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
         ]
@@ -8088,6 +8130,7 @@ mod tests {
                 entry: None,
                 area: None,
                 excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             }
         })
@@ -8172,6 +8215,7 @@ mod tests {
                     entry: None,
                     area: None,
                     excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 }
             })
@@ -9186,6 +9230,7 @@ mod tests {
                     entry: None,
                     area: None,
                     excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 },
             ]))),

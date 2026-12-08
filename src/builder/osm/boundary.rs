@@ -227,6 +227,26 @@ pub(crate) struct BoundaryCandidate {
     boundary: BuiltBoundary,
 }
 
+impl BoundaryCandidate {
+    pub(crate) fn own_iso_point(&self) -> Option<(&str, [f64; 2])> {
+        let code = if self.boundary.layer == PlaceLayer::Country {
+            self.boundary.inferred_country_code.as_deref()
+        } else {
+            self.boundary.subdivision_code.as_deref()
+        };
+        Some((code?, self.boundary.interior_point?))
+    }
+
+    pub(crate) fn iso_codes(&self) -> impl Iterator<Item = &str> {
+        [
+            self.boundary.subdivision_code.as_deref(),
+            self.boundary.inferred_country_code.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContextOrigin {
     Boundary(u32),

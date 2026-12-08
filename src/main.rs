@@ -151,6 +151,18 @@ enum AreasCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// List the countries and subdivisions each region outline holds in the pinned areas asset.
+    Cover {
+        /// Directory holding the pinned areas asset, filled from the release when blocks are missing.
+        #[arg(long)]
+        cache: PathBuf,
+        /// Pinned outlines snapshot, whose regions object maps each region id to its GeoJSON geometry.
+        #[arg(long)]
+        outlines: PathBuf,
+        /// JSON file to write.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Build the shared areas asset.
     Build {
         /// Whole planet PBF, sorted by type and id.
@@ -611,6 +623,18 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Areas(AreasCommand::Cover {
+            cache,
+            outlines,
+            output,
+        }) => {
+            let cover = open_geocode::builder::osm::areas::extract_areas(&cache, &outlines)?;
+            let mut json = serde_json::to_vec_pretty(&cover)?;
+            json.push(b'\n');
+            std::fs::write(&output, json)
+                .with_context(|| format!("failed to write {}", output.display()))?;
+            Ok(())
+        }
         Commands::Areas(AreasCommand::Prepare { input, output }) => {
             open_geocode::builder::osm::areas::prepare_outlines(&input, &output)?;
             Ok(())
@@ -927,6 +951,7 @@ fn address_files_of(files: &[String]) -> Result<Vec<AddressFile>> {
                 entry: None,
                 area: None,
                 excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta,
             })
         })

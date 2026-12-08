@@ -7,6 +7,13 @@
     "snapshot": "upstream/geofabrik.json",
     "sha256": "129f897568abe30ca2eb63c917525c8ec1b05fba233d5923c0619edb6d0d6322"
   },
+  "geofabrik-outlines": {
+    "index": "https://download.geofabrik.de/index-v1.json",
+    "index_sha256": "790338ad234c488aa48051af60384f90804e94bb73df58475d06c98ad7b0ffb7",
+    "fetched": "2026-12-08T15:28:00Z",
+    "snapshot": "upstream/geofabrik-outlines.json",
+    "sha256": "c120678d87b94fa320933a90d845e27bcf5b8d8994ba2e7d0867b55a9d711aa3"
+  },
   "id-tagging-schema": {
     "package": "https://registry.npmjs.org/@openstreetmap/id-tagging-schema/latest",
     "version": "7.3.0",

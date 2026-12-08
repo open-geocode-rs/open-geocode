@@ -452,9 +452,13 @@ mod tests {
     #[test]
     fn the_compressed_catalogs_are_current() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
-        for catalog in ["categories.json", "licences.json"] {
+        for (catalog, compressed) in [
+            ("categories.json", "categories.json.zst"),
+            ("licences.json", "licences.json.zst"),
+            ("upstream/geofabrik-outlines.json", "outlines.json.zst"),
+        ] {
             let text = std::fs::read(root.join(catalog)).expect("catalog");
-            let path = root.join(format!("{catalog}.zst"));
+            let path = root.join(compressed);
             if std::env::var_os("OG_UPDATE_CONTRACT").is_some() {
                 let compressed = zstd::encode_all(&text[..], 19).expect("compress");
                 std::fs::write(&path, &compressed).expect("write");

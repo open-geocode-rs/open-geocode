@@ -64,3 +64,25 @@ class LicenseUrls(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtractKey(unittest.TestCase):
+    SUBDIVISIONS = {"US": ["US-CA", "US-IL", "US-NV", "US-PR", "US-TX"], "CA": ["CA-BC", "CA-ON"]}
+
+    def key(self, codes, points, overlaps):
+        return catalog.extract_key(codes, dict(points=points, overlaps=overlaps), self.SUBDIVISIONS)
+
+    def test_a_region_takes_an_area_whose_interior_point_lies_inside_its_outline(self):
+        self.assertEqual(self.key(["CA"], ["CA", "CA-ON", "FR-PM"], ["CA", "CA-ON", "CA-BC", "FR", "FR-PM"]),
+                         (["CA", "FR-PM"], []))
+
+    def test_a_region_leaves_out_the_subdivisions_its_outline_never_touches(self):
+        self.assertEqual(self.key(["US"], ["US"], ["US", "US-CA", "US-IL", "US-NV", "US-TX"]),
+                         (["US"], ["US-PR"]))
+
+    def test_a_neighbour_the_outline_only_grazes_is_not_taken(self):
+        self.assertEqual(self.key(["US-IL"], ["US-IL"], ["US", "US-IL", "CA", "CA-ON"]), (["US-IL"], []))
+
+    def test_a_cut_without_codes_takes_what_its_outline_overlaps(self):
+        self.assertEqual(self.key([], ["US-CA"], ["US", "US-CA", "US-NV"]),
+                         (["US"], ["US-IL", "US-PR", "US-TX"]))
