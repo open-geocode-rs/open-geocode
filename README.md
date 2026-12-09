@@ -85,7 +85,7 @@ Other rows are the paper's (public endpoints, June 2026).
   52 inputs are answered with a `fallback` area (postcode, town or country); full answers only, CRR is 94.4%.
   From OpenStreetMap alone (17.9 GB, 233.7M records, built in 2 h 51 min), GH6 is 67.7%.
 
-The rows og was scored on: [bench/data/messy-streets/](bench/data/messy-streets/).
+See [the rows og was scored on](bench/data/messy-streets/).
 
 ### Speed
 
@@ -110,113 +110,42 @@ The Netherlands: every address in OpenStreetMap (2026-11-01), each engine alone 
 ³ The most the load generator could send.
 ⁴ The smallest size tried.
 
-How it was measured, and how to run it again: [bench/](bench/).
+See [how it was measured and how to run it again](bench/).
 
 The [reverse benchmark](bench/README.md#reverse-correctness) grades levels separately against official Dutch data and OSM areas.
 
-## Quickstart
+## Quick links
 
-[Install `og`](https://opengeocode.com/docs/installation/) for Linux, macOS, or Windows. Build and serve the Ontario Pack.
+- Get started
+  - [Quickstart](https://opengeocode.com/docs/quickstart/)
+  - [Installation](https://opengeocode.com/docs/installation/)
 
-```sh
-og build --region canada/ontario
-og serve canada-ontario
-```
+- Guides
+  - [Build a Pack](https://opengeocode.com/docs/guides/build-a-pack/)
+  - [Download Packs](https://opengeocode.com/docs/guides/download-packs/)
+  - [Serve the API](https://opengeocode.com/docs/guides/serve/)
+  - [Batch geocode a CSV](https://opengeocode.com/docs/guides/batch-csv/)
+  - [TypeScript client](https://opengeocode.com/docs/guides/typescript/)
 
-In a second terminal, geocode a Toronto address.
+- Data sources
+  - [Add OpenAddresses](https://opengeocode.com/docs/guides/build-a-pack/#add-openaddresses)
+  - [Add U.S. TIGER data](https://opengeocode.com/docs/guides/build-a-pack/#add-us-tiger-data)
+  - [Add Japan chiban (地番)](https://opengeocode.com/docs/guides/build-a-pack/#add-japan-chiban-%E5%9C%B0%E7%95%AA)
+  - [Add Overture Maps Places](https://opengeocode.com/docs/guides/build-a-pack/#add-overture-maps-places)
+  - [Add timezones](https://opengeocode.com/docs/guides/build-a-pack/#add-local-files)
 
-```sh
-curl 'http://127.0.0.1:8080/geocode?q=10+King+Street+Toronto'
-```
+- Reference
+  - [API reference](https://opengeocode.com/docs/api/)
+  - [Responses](https://opengeocode.com/docs/responses/)
+  - [Pack compatibility](https://opengeocode.com/docs/pack-compatibility/)
+  - [Changelog](https://opengeocode.com/docs/changelog/)
 
-For better address coverage, see [how to add OpenAddresses](#add-data-sources). Run `og` without arguments for the interactive interface.
-
-## Build a Pack
-
-### Add data sources
-
-For better address coverage, use `--openaddresses` for every build where OpenAddresses has data. It adds address points missing from OpenStreetMap.
-
-| Flag | Adds | Requires |
-| --- | --- | --- |
-| `--openaddresses` | OpenAddresses address points | API token in `OA_TOKEN` |
-| `--tiger` | U.S. street address ranges and Census geography | U.S. coverage |
-| `--japan-chiban` | Japanese land registry lot points (地番) | Japan coverage |
-| `--overture` | Named places from Overture Maps | [DuckDB CLI 2.0 or later](https://duckdb.org/install/) on `PATH` |
-
-Japan chiban and Overture Places need og 1.1.0 or newer.
-
-`og build --tiger` (or `open-geocode pack build --tiger`) adds U.S. address ranges and Census geography from the 2026 release. It caches county address-range and face archives and state Census-block archives under `<PACK>/tiger`. The Pack stores range references to existing streets and compact Census codes. Forward and reverse estimates can use those ranges. For vendor responses, a ZIP Code Tabulation Area can fill a missing ZIP after source and street postcodes.
-
-`og build --japan-chiban` (or `open-geocode pack build --japan-chiban`) adds Japanese land registry lot points (地番). It verifies and caches the [versioned dataset](https://github.com/open-geocode-rs/open-geocode/releases/tag/japan-chiban-2026-11) under `<PACK>/japan-chiban`. The first download is about 400 MB.
-
-Every build trains its address parser on a [versioned set of typed queries](https://github.com/open-geocode-rs/open-geocode/releases/tag/typed-queries-2026-11).
-The first build verifies and caches it under `<PACK>/typed-queries`, a download of about 6 MB.
-Later builds read that copy and do not download it again.
-
-Every Pack build uses the admin and place areas from a pinned planet snapshot.
-The first build downloads the index and the data blocks that intersect its input's occupied cells.
-Each block describes the areas covering its cells, including overlapping areas and the local edges they share.
-The build pins the checksummed October 26, 2026 r4 asset. [Admin areas r4](https://github.com/open-geocode-rs/open-geocode/releases/tag/admin-areas-2026-10-26-r4)
-A cold Monaco build downloaded 6,724,410 bytes. The warm build made zero network requests.
-Later builds reuse the verified blocks under `<PACK>/admin-areas`.
-For an offline build, put the pinned `admin-areas-<DATE>.index` and all of its numbered `admin-areas-<DATE>.data.NNN` parts in that directory, or copy an existing cache with the required blocks and index.
-Also put the pinned `typed-queries-2026-11.tsv.zst` archive in `<PACK>/typed-queries`, or copy it from an existing build.
-Area geometry and names follow the pinned snapshot.
-
-A build leaves out the OpenAddresses data sets whose licence forbids commercial use or serving them at all, judged by the licence each job states, and warns of each one.
-`open-geocode pack build --openaddresses-non-commercial` takes the non-commercial ones too, for a Pack used only for non-commercial purposes.
-
-`open-geocode pack build --timezones <file>` gives each result the timezone it lies in, from the timezone boundaries of [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder): the GeoJSON file inside `timezones.geojson.zip` of a release, unpacked.
-They are derived from OpenStreetMap and under its licence, and an answer that names a timezone credits them.
-
-### Overture Maps Places
-
-Add `--overture` to a regional or planet build.
-
-```sh
-og build --region planet --overture
-```
-
-## Build from source
-
-To build both CLI binaries from source, clone the repository and run the install command from the checkout root.
-
-```sh
-git clone --recurse-submodules https://github.com/open-geocode-rs/open-geocode.git
-cd open-geocode
-cargo install --locked --path . --features tui --bin og --bin open-geocode
-```
-
-## Pack compatibility
-
-This version reads Pack schema 13. Deploy it with a schema-13 Pack built by
-this version. Existing schema-12 Packs require rebuilding before the upgrade.
-
-`GET /version` returns the server version, the Pack's content ID and schema version, and the version and build time recorded in the Pack.
-
-## Docker
-
-The image includes `open-geocode` and uses it as its entrypoint. To build a Pack from a local `.osm.pbf`, pass `pack build` and mount a writable output directory. On Linux, use your host UID and GID so the container can write to the bind mount.
-
-```sh
-mkdir -p packs
-docker run --rm --user "$(id -u):$(id -g)" \
-  -v "$PWD/monaco.osm.pbf:/data/monaco.osm.pbf:ro" \
-  -v "$PWD/packs:/packs" \
-  ghcr.io/open-geocode-rs/open-geocode \
-  pack build --input /data/monaco.osm.pbf --pack /packs/monaco
-```
-
-To serve an existing Pack, mount its directory or `.ogp` file read-only at `/packs/pack`.
-
-```
-docker run -p 8080:8080 -v ~/.local/share/open-geocode/packs/canada-ontario:/packs/pack:ro ghcr.io/open-geocode-rs/open-geocode
-```
-
-Images are published for `linux/amd64` and `linux/arm64`, tagged `latest` and `sha-<commit>`, after CI passes on `main`.
-The container health check runs `open-geocode health`, which asks `/readyz`; Kubernetes can probe `/readyz` directly.
-`/jobs` results go under `/tmp`: mount a volume there to keep them across restarts, or a tmpfs with `--read-only`.
+- Migrate
+  - [Compatibility overview](https://opengeocode.com/docs/compatibility/)
+  - [Google](https://opengeocode.com/docs/compatibility/google/)
+  - [HERE](https://opengeocode.com/docs/compatibility/here/)
+  - [Mapbox](https://opengeocode.com/docs/compatibility/mapbox/)
+  - [Precisely](https://opengeocode.com/docs/compatibility/precisely/)
 
 ## Use Cases
 
