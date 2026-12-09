@@ -201,8 +201,9 @@ def refresh_extract_areas():
     cache = os.environ.get("OG_AREAS_CACHE") or os.path.join(ROOT, "target", "admin-areas")
     outlines = os.path.join(UPSTREAM, "geofabrik-outlines.json")
     log(f"geofabrik: listing what each outline holds, with the admin areas asset in {cache}")
-    subprocess.run(["cargo", "run", "--release", "--locked", "--quiet", "--", "areas", "cover", "--cache", cache,
-                    "--outlines", outlines, "--output", EXTRACT_AREAS], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "run", "--release", "--locked", "--quiet", "--bin", "open-geocode", "--",
+                    "areas", "cover", "--cache", cache, "--outlines", outlines, "--output", EXTRACT_AREAS],
+                   cwd=ROOT, check=True)
     subprocess.run(["cargo", "test", "--release", "--locked", "--lib", "the_compressed_catalogs_are_current"],
                    cwd=ROOT, check=True, env={**os.environ, "OG_UPDATE_CONTRACT": "1"}, stdout=sys.stderr)
 
