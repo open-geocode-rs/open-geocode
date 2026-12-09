@@ -72,10 +72,6 @@ class LicenseUrls(unittest.TestCase):
         self.assertEqual(catalog.public_license_url(url), url)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ExtractKey(unittest.TestCase):
     SUBDIVISIONS = {"US": ["US-CA", "US-IL", "US-NV", "US-PR", "US-TX"], "CA": ["CA-BC", "CA-ON"]}
 
@@ -96,3 +92,7 @@ class ExtractKey(unittest.TestCase):
     def test_a_cut_without_codes_takes_what_its_outline_overlaps(self):
         self.assertEqual(self.key([], ["US-CA"], ["US", "US-CA", "US-NV"]),
                          (["US"], ["US-IL", "US-PR", "US-TX"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
