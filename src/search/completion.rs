@@ -1008,6 +1008,36 @@ mod tests {
     }
 
     #[test]
+    fn a_house_with_the_typed_number_goes_before_a_unit_under_it() {
+        let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
+        let places = searcher.places();
+        let first = |query: &str| {
+            suggest(
+                &searcher,
+                &places,
+                &TextAutocompleteOptions {
+                    query: query.to_string(),
+                    limit: 5,
+                    layer: None,
+                    countries: Vec::new(),
+                    focus: None,
+                    bbox: None,
+                },
+            )
+            .expect("suggest")
+            .first()
+            .map(|hit| hit.record.id.clone())
+        };
+        for query in [
+            "bahnhofstrasse 1 zur",
+            "Bahnhofstrasse 1, Zurz",
+            "bahnhofstrasse 1",
+        ] {
+            assert_eq!(first(query).as_deref(), Some("osm:node:2010"), "{query}");
+        }
+    }
+
+    #[test]
     fn autocompletes_a_common_word_past_the_expansion_cap() {
         let temp_dir = TempDir::new("autocomplete-common-completion");
         let mut writer = PackFixture::create(&temp_dir).expect("writer");

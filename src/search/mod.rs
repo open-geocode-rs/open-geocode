@@ -4809,9 +4809,46 @@ mod tests {
             sight(6, "Rijksmuseum", &[], [4.885, 52.36], 130),
             town(7, "Schoonoord", [6.75, 52.85], 0),
             town(8, "Amstelveen", [4.86, 52.3], 90),
+            town(9, "Weesp", [5.04, 52.31], 110),
+            town(10, "Weesp", [10.0, 52.37], 145),
+            town(11, "Los Angeles", [-118.24, 34.05], 168),
+            sight(20, "Leiden", &[], [4.91, 52.37], 20),
+            town(21, "Leiden", [4.0, 52.0], 130),
+            town(17, "Bailleul", [4.93, 52.37], 88),
+            town(18, "Bailleval-Oise", [5.4, 52.37], 115),
+            Record::Poi(poi(12, "Los Amigos", "amenity:restaurant", [5.1, 52.37])),
         ] {
             writer.add(&record, None).expect("record");
         }
+        let madrid = writer
+            .add(&town(13, "Madrid", [-3.70, 40.42], 150), None)
+            .expect("madrid");
+        let in_madrid = Some(crate::record::context::RecordContext {
+            admin_context: crate::record::context::AdminContextTuple::from_tiers([(
+                PlaceLayer::Locality,
+                madrid,
+            )]),
+            ..Default::default()
+        });
+        writer
+            .add(
+                &sight(14, "Museo del Prado", &[], [-3.69, 40.41], 140),
+                in_madrid,
+            )
+            .expect("museum");
+        for at in 0..i64::try_from(FAME_WINDOW).expect("window") + 8 {
+            let gallery = sight(
+                100 + at,
+                &format!("Oslo Gallery {at}"),
+                &[],
+                [10.75, 59.91],
+                150,
+            );
+            writer.add(&gallery, None).expect("gallery");
+        }
+        writer
+            .add(&town(19, "Oslo", [4.95, 52.37], 80), None)
+            .expect("namesake");
         for (id, name) in [("osm:way:31", "Schaapweg"), ("osm:way:32", "Schipstraat")] {
             let mut street = street_record(id, name);
             street.geometry = point_geometry(LISTED_CALLER[0], LISTED_CALLER[1]);
@@ -4944,6 +4981,65 @@ mod tests {
         };
         assert_eq!(first("scha").as_deref(), Some("osm:way:31"));
         assert_eq!(first("schip").as_deref(), Some("osm:node:2"));
+    }
+
+    fn first_ranked(query: &str) -> Option<String> {
+        let searcher = TextSearcher::open(&*LISTED).expect("searcher");
+        let options = TextAutocompleteOptions {
+            query: query.to_string(),
+            limit: 10,
+            layer: None,
+            countries: Vec::new(),
+            focus: Some(LISTED_CALLER),
+            bbox: None,
+        };
+        let hits = suggest(&searcher, &searcher.places(), &options).expect("suggest");
+        rank_places(&searcher, &options, hits, &Caller::default(), false)
+            .expect("ranked")
+            .first()
+            .map(|hit| hit.record.id.clone())
+    }
+
+    #[test]
+    fn the_town_named_as_typed_near_the_caller_goes_before_a_better_known_namesake() {
+        assert_eq!(first_ranked("weesp").as_deref(), Some("osm:node:9"));
+    }
+
+    #[test]
+    fn a_little_known_place_named_as_typed_near_the_caller_yields_to_a_well_known_namesake() {
+        assert_eq!(first_ranked("leiden").as_deref(), Some("osm:node:21"));
+    }
+
+    #[test]
+    fn a_world_famous_place_typed_in_part_goes_before_a_near_unknown_one() {
+        assert_eq!(first_ranked("los a").as_deref(), Some("osm:node:11"));
+    }
+
+    #[test]
+    fn a_known_village_next_to_the_caller_goes_before_a_town_as_known_farther_away() {
+        assert_eq!(first_ranked("bail").as_deref(), Some("osm:node:17"));
+    }
+
+    #[test]
+    fn a_namesake_near_the_caller_is_found_past_better_known_places_far_away() {
+        let searcher = TextSearcher::open(&*LISTED).expect("searcher");
+        let famed = searcher.famed.as_ref().expect("famed");
+        let options = TextAutocompleteOptions {
+            query: "oslo".to_string(),
+            limit: 10,
+            layer: None,
+            countries: Vec::new(),
+            focus: Some(LISTED_CALLER),
+            bbox: None,
+        };
+        let found = searcher.famed_places(famed, &options, true).expect("famed");
+        assert!(found.iter().any(|hit| hit.record.id == "osm:node:19"));
+        assert_eq!(first_ranked("oslo").as_deref(), Some("osm:node:19"));
+    }
+
+    #[test]
+    fn a_famous_place_typed_with_its_town_is_found() {
+        assert_eq!(first_ranked("prado madrid").as_deref(), Some("osm:node:14"));
     }
 
     #[test]

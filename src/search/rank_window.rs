@@ -240,7 +240,7 @@ impl RankWindow<'_> {
             }
             let (first, count) = document_records(self.estimator.columns, self.searcher, doc)?;
             let country = document_country(self.estimator.columns, self.searcher, doc)?;
-            for (record_id, abbreviated) in self.hit_records(first, count)? {
+            for (record_id, abbreviated, under) in self.hit_records(first, count)? {
                 let mut record = self.estimator.pack.record_summary(record_id)?;
                 if let Some(number) = self.ranking.house_number
                     && record.layer == Layer::Interpolation.as_str()
@@ -277,7 +277,10 @@ impl RankWindow<'_> {
                     placed += 1;
                 }
                 hits.push((
-                    key.clone(),
+                    RankKey {
+                        stated: key.stated && !under,
+                        ..key.clone()
+                    },
                     TieBreak::new(
                         &hit.record,
                         Prior {
@@ -424,11 +427,11 @@ impl RankWindow<'_> {
         &self,
         first: RowIndex,
         count: u64,
-    ) -> Result<Vec<(RowIndex, Option<String>)>> {
+    ) -> Result<Vec<(RowIndex, Option<String>, bool)>> {
         if self.ranking.number_texts.is_empty()
             || self.estimator.pack.records().header(first)?.layer != Layer::Address
         {
-            return Ok(vec![(first, None)]);
+            return Ok(vec![(first, None, false)]);
         }
         let mut matched = Vec::new();
         self.estimator.pack.records().address_numbers(
@@ -446,11 +449,11 @@ impl RankWindow<'_> {
                 if address_number_terms(stated).any(|term| sought(&term))
                     || flat_number_term(stated, unit).is_some_and(|term| sought(&term))
                 {
-                    matched.push((record_id, None));
+                    matched.push((record_id, None, false));
                 } else if let Some(term) = address_number_terms(stated)
                     .find(|term| self.ranking.abbreviated_numbers.contains(term))
                 {
-                    matched.push((record_id, Some(term)));
+                    matched.push((record_id, Some(term), false));
                 }
                 Ok(())
             },
@@ -467,7 +470,7 @@ impl RankWindow<'_> {
                             .any(|text| unit_of_number(&term, text))
                     });
                     if under {
-                        matched.push((record_id, None));
+                        matched.push((record_id, None, true));
                     }
                     Ok(())
                 },

@@ -21,7 +21,7 @@ needs the packages in catalog/requirements.txt. `update geofabrik` needs cargo,
 and fetches the admin areas asset (about 2 GB) into target/admin-areas, or into
 $OG_AREAS_CACHE when set, to list what each extract outline holds.
 """
-import argparse, datetime, email.utils, hashlib, json, os, subprocess, sys, time, tomllib
+import argparse, datetime, email.utils, hashlib, json, os, re, subprocess, sys, time, tomllib
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -987,14 +987,19 @@ def map_word(word):
     return fold(word)
 
 
+def base_language(lang):
+    """The language of a code without its region or variant: en-AU and be@tarask are en and be."""
+    return re.split(r"[-_@]", lang, maxsplit=1)[0]
+
+
 def categories_text(places_json):
     """The text of catalog/categories.json. The words that name each searchable place preset,
     in every language its sources have, and the groups that gather presets under one word ("food").
 
     Presets are a list, so groups, names and titles point at them by index. Only names and
     group words are searched, every language in one map: terms and aliases reach wider
-    ("coffee" is a restaurant term) and are not searched, and search never asks which
-    language a word is from. Titles keep each preset's name per language as written, for
+    ("coffee" is a restaurant term) and are not searched. Languages lists the languages each
+    searched word is from, so a kind word leads only where it is said. Titles keep each preset's name per language as written, for
     answers that name a kind of place in the language asked. A regional name (en-AU "Pharmacy" for a chemist) is kept
     apart, so the language's own name outranks it. Words keep case folded only; og
     normalizes them as it normalizes search text when it loads them.
@@ -1082,17 +1087,29 @@ def categories_text(places_json):
                     merged.setdefault(word, set()).update(targets)
         return ",\n".join(f"{json.dumps(w, ensure_ascii=False)}:{line(sorted(t))}" for w, t in sorted(merged.items()))
 
+    said = {}
+    for lang, ws in names.items():
+        for word in ws:
+            said.setdefault(word, set()).add(base_language(lang))
+    for g in group_order:
+        for lang, ws in groups[g].items():
+            for w in ws:
+                said.setdefault(w[0] if isinstance(w, list) else w, set()).add(base_language(lang))
+    language_lines = ",\n".join(f"{json.dumps(w, ensure_ascii=False)}:{line(sorted(langs))}"
+                                 for w, langs in sorted(said.items()))
+
     # The name of each preset in each language as it is written, for answers that title
     # a kind of place in the language asked.
     title_lines = [line({lang: ws[0] for lang, ws in sorted(rows.get(pid, {}).get("words", {}).items()) if ws[0]})
                    for pid in order]
 
     pins = {"id-tagging-schema": words["version"], "category-groups": groups_snapshot["commit"][:12]}
-    text = ('{"schema":3,\n"pins":' + line(pins)
+    text = ('{"schema":4,\n"pins":' + line(pins)
             + ',\n"presets":[\n' + ",\n".join(preset_lines)
             + '\n],\n"groups":[\n' + ",\n".join(group_lines)
             + '\n],\n"names":{\n' + merged_names(lambda lang: not regional(lang))
             + '\n},\n"regional":{\n' + merged_names(regional)
+            + '\n},\n"languages":{\n' + language_lines
             + '\n},\n"titles":[\n' + ",\n".join(title_lines) + "\n]}\n")
 
     def with_words(lang):

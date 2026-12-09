@@ -20,6 +20,16 @@ class IsoCodes(unittest.TestCase):
         self.assertEqual(catalog.iso_codes("MC"), ["MC"])
 
 
+class BaseLanguage(unittest.TestCase):
+    def test_a_region_or_variant_is_dropped(self):
+        self.assertEqual(catalog.base_language("en-AU"), "en")
+        self.assertEqual(catalog.base_language("be@tarask"), "be")
+        self.assertEqual(catalog.base_language("zh_Hant"), "zh")
+
+    def test_a_bare_language_is_kept(self):
+        self.assertEqual(catalog.base_language("fi"), "fi")
+
+
 class MovedLinks(unittest.TestCase):
     OLD = {
         "monaco": link("europe/monaco", "monaco"),

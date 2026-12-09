@@ -1502,7 +1502,7 @@ impl StructuredSearch<'_> {
             let (record_id, count) = document_records(self.documents.columns, searcher, address)?;
             let mut unit = false;
             if ranking.unit.is_some() {
-                for (record, _) in self
+                for (record, _, _) in self
                     .documents
                     .rank_window(searcher, ranking)
                     .hit_records(record_id, count)?

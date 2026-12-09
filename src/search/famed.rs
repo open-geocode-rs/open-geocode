@@ -25,7 +25,10 @@ use crate::{
     memory::Budget,
     pack::{self, RowIndex},
     parse::lattice::{automaton_builder, other_forms},
-    util::codec::{get_str, get_u64, put_str, put_u64, read_u64_le},
+    util::{
+        codec::{get_str, get_u64, put_str, put_u64, read_u64_le},
+        geo::haversine_m,
+    },
 };
 
 pub(crate) const SECTION: &str = "places/famed";
@@ -724,6 +727,8 @@ struct Pass<'a> {
 type Keep<'a> = &'a dyn Fn(&Names) -> Result<bool>;
 type KeepHit<'a> = &'a dyn Fn(&TextSearchHit, &Names) -> Result<bool>;
 
+const FAME_SCAN: usize = 1024;
+
 impl TextSearcher {
     fn record_in_scope(&self, options: &TextAutocompleteOptions, record: RowIndex) -> Result<bool> {
         let (layer, lon, lat) = self.pack.records().point(record)?;
@@ -749,6 +754,31 @@ impl TextSearcher {
         Ok(countries.any(|wanted| wanted.eq_ignore_ascii_case(country.as_str())))
     }
 
+    fn placed_in(&self, record: RowIndex, place: &[String]) -> Result<bool> {
+        let Some(context) = self.pack.boundary_context(record)? else {
+            return Ok(false);
+        };
+        let mut words = Vec::new();
+        for entry in context.admin_context.entries() {
+            let name = self.pack.record_summary(entry.record_id)?.name;
+            for name in
+                std::iter::once(name.as_str()).chain(self.pack.language_names(entry.record_id))
+            {
+                words.extend(search_key(name).into_iter().flat_map(|key| {
+                    key.split_whitespace()
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                }));
+            }
+        }
+        let last = place.len().saturating_sub(1);
+        Ok(place.iter().enumerate().all(|(at, typed)| {
+            words
+                .iter()
+                .any(|word| super::types_word(typed, word, at == last))
+        }))
+    }
+
     fn famed_named(
         &self,
         famed: &Famed,
@@ -764,14 +794,29 @@ impl TextSearcher {
         let highlighter = highlight::Highlighter::new(Completion::InOrder, None, shown, true);
         let typed = typed.iter().collect::<Vec<_>>();
         let mut window = 0;
+        let mut near = 0;
+        let mut scanned = 0;
         famed.each_named(&typed, |subject, names| {
-            if famed.importance(subject) < floor {
+            let importance = famed.importance(subject);
+            if importance < floor {
                 return Ok(false);
             }
             if !keep(names)? || !self.record_in_scope(options, names.record)? {
                 return Ok(true);
             }
-            window += 1;
+            if window >= FAME_WINDOW {
+                let Some([lon, lat]) = options.focus else {
+                    return Ok(false);
+                };
+                scanned += 1;
+                let (_, at_lon, at_lat) = self.pack.records().point(names.record)?;
+                if !reach::reaches(importance, haversine_m(lon, lat, at_lon, at_lat)) {
+                    return Ok(scanned < FAME_SCAN);
+                }
+                near += 1;
+            } else {
+                window += 1;
+            }
             if !found.subjects.contains(&subject) {
                 let summary = self.pack.record_summary(names.record)?;
                 let mut hit = TextSearchHit::of_record(names.record, summary);
@@ -782,7 +827,7 @@ impl TextSearcher {
                     found.hits.push(hit);
                 }
             }
-            Ok(window < FAME_WINDOW)
+            Ok(near < FAME_WINDOW && scanned < FAME_SCAN)
         })
     }
 
@@ -870,6 +915,11 @@ impl TextSearcher {
                 floor: 0,
             };
             self.famed_named(famed, options, pass, &mut found, (any, any_hit))?;
+            for at in (1..tokens.len()).rev() {
+                let (name, place) = tokens.split_at(at);
+                let placed = |hit: &TextSearchHit, _: &Names| self.placed_in(hit.record_id, place);
+                self.famed_in_a_row(famed, options, name, &mut found, (any, &placed))?;
+            }
         }
         if let Some((rest, kinds)) = without_kind_words(&tokens) {
             let of_kind = |hit: &TextSearchHit, names: &Names| {

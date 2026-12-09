@@ -111,9 +111,9 @@ struct Ranked {
     own_whole: bool,
     weak: Option<Tier>,
     depth: usize,
-    named_here: Option<Tier>,
     strong: bool,
     local: bool,
+    yields: bool,
 }
 
 pub(crate) fn rank(
@@ -245,8 +245,8 @@ pub(crate) fn rank(
         let is_typed = |name: &str| name == typed || rest.as_deref() == Some(name);
         let own_whole = super::name_words(&hit.record.name).is_some_and(|name| is_typed(&name));
         let mut weak = None;
-        let mut named_here = None;
         let mut strong = false;
+        let mut yields = false;
         let (begins, other_only, whole, own_whole, tier, fame) = match importance {
             0 => (
                 true,
@@ -304,13 +304,12 @@ pub(crate) fn rank(
                 let tier = match (distance, reach) {
                     _ if begins_own && caller.areas.contains(&hit.record_id) => Tier::Here,
                     (Some(distance), _) if own_whole && distance <= REACH_BANDS_M[0] => {
-                        named_here = Some(match (reach, covered || whole) {
-                            (Tier::Out, _) | (_, false) => Tier::Reach,
-                            (reach, true) => reach,
-                        });
+                        yields = reach != Tier::Home;
                         Tier::Here
                     }
-                    (Some(distance), Tier::Reach | Tier::Home) if !whole && !covered => {
+                    (Some(distance), Tier::Reach | Tier::Home)
+                        if !(whole || covered || begins_own && known > PART_TYPED_WORLDWIDE) =>
+                    {
                         if distance <= REACH_BANDS_M[0] {
                             Tier::Reach
                         } else {
@@ -338,6 +337,7 @@ pub(crate) fn rank(
         };
         let local =
             distance.is_some_and(|distance| usize::from(super::focus_band(distance)) < LOCAL_BANDS);
+        let strong = strong || local;
         ranked.push(Ranked {
             hit,
             begins,
@@ -348,9 +348,9 @@ pub(crate) fn rank(
             own_whole,
             weak,
             depth,
-            named_here,
             strong,
             local,
+            yields,
         });
     }
 
@@ -378,10 +378,8 @@ pub(crate) fn rank(
         .max()
         .unwrap_or_default();
     for entry in &mut ranked {
-        if let (Some(tier), Some(fame)) = (entry.named_here, entry.fame)
-            && best - fame >= FAME_GROUP
-        {
-            entry.tier = tier;
+        if entry.yields && entry.fame.is_some_and(|fame| best - fame >= FAME_GROUP) {
+            entry.tier = Tier::Reach;
         }
     }
     let promoted = |entry: &Ranked| {
@@ -456,6 +454,7 @@ fn fame_ordered(mut famed: Vec<Ranked>) -> impl Iterator<Item = Ranked> {
             !entry.whole,
             entry.other_only,
             entry.depth,
+            !entry.local,
             std::cmp::Reverse(entry.fame),
         )
     });
@@ -660,6 +659,10 @@ pub(crate) fn country_of(pack: &Reader, record_id: RowIndex) -> Result<Option<Co
             .iter()
             .find_map(|entry| pack.country_code(entry.record_id))
     }))
+}
+
+pub(super) fn reaches(importance: u8, distance_m: f64) -> bool {
+    reach_tier(importance, Some(distance_m), true) > Tier::Out
 }
 
 fn reach_tier(importance: u8, distance: Option<f64>, same_country: bool) -> Tier {

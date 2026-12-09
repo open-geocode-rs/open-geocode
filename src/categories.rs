@@ -13,6 +13,7 @@ struct Catalog {
     groups: Vec<(IgnoredAny, Vec<GroupWord>)>,
     names: BTreeMap<String, Vec<usize>>,
     regional: BTreeMap<String, Vec<usize>>,
+    languages: BTreeMap<String, Vec<String>>,
     titles: Vec<BTreeMap<String, String>>,
 }
 
@@ -30,6 +31,7 @@ struct Table {
     strong_sorted: Box<[String]>,
     name_words: HashMap<String, Box<[usize]>>,
     prefixed: Vec<Prefixed>,
+    languages: HashMap<String, BTreeSet<String>>,
     titles: HashMap<String, BTreeMap<String, String>>,
 }
 
@@ -141,6 +143,15 @@ fn build(catalog: &Catalog) -> Table {
             titles.insert(category.clone(), named.clone());
         }
     }
+    let mut languages = HashMap::<String, BTreeSet<String>>::new();
+    for (word, spoken) in &catalog.languages {
+        if let Some(key) = search_key(word) {
+            languages
+                .entry(key)
+                .or_default()
+                .extend(spoken.iter().cloned());
+        }
+    }
     let mut strong_sorted = strong.keys().cloned().collect::<Vec<_>>();
     strong_sorted.sort_unstable();
     Table {
@@ -150,8 +161,23 @@ fn build(catalog: &Catalog) -> Table {
         named: frozen(named),
         name_words: frozen(name_words),
         prefixed,
+        languages,
         titles,
     }
+}
+
+pub fn said_in(query: &str, languages: &[&str]) -> bool {
+    let Some(key) = search_key(query) else {
+        return false;
+    };
+    table().languages.get(&key).is_some_and(|spoken| {
+        languages.iter().any(|language| {
+            language
+                .split(['-', '_', '@'])
+                .next()
+                .is_some_and(|base| spoken.contains(base))
+        })
+    })
 }
 
 pub fn title(category: &str, language: &str) -> Option<&'static str> {
@@ -503,6 +529,17 @@ mod tests {
         assert_eq!(title("shop bakery", "fr-CA"), Some("Boulangerie"));
         assert_eq!(title("shop bakery", "xx"), None);
         assert_eq!(title("no such", "en"), None);
+    }
+
+    #[test]
+    fn a_kind_word_is_said_in_the_languages_that_name_the_kind_with_it() {
+        assert!(said_in("tori", &["fi"]));
+        assert!(!said_in("tori", &["it", "en"]));
+        assert!(said_in("mont", &["fr"]));
+        assert!(!said_in("mont", &["en"]));
+        assert!(said_in("Bar", &["en"]));
+        assert!(said_in("pharmacie", &["fr-CA"]));
+        assert!(!said_in("no such word", &["en"]));
     }
 
     #[test]

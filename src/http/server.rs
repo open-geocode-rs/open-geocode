@@ -982,6 +982,11 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                 } else {
                     let (mut named, kind) =
                         nearest_of_category(state, &options, limit, named, placed.is_empty())?;
+                    let kind = if kind_said_here(state, &options.query, &languages, &caller) {
+                        kind
+                    } else {
+                        0
+                    };
                     let rest = named.split_off(kind);
                     let ranked = crate::search::rank_places(
                         &state.searcher,
@@ -1259,6 +1264,27 @@ const MIN_KIND_CHARS: usize = 3;
 
 fn long_enough_for_a_kind(query: &str) -> bool {
     autocomplete_tokens(query).concat().chars().count() >= MIN_KIND_CHARS
+}
+
+fn kind_said_here(
+    state: &AppState,
+    query: &str,
+    languages: &api::Languages,
+    caller: &crate::search::Caller,
+) -> bool {
+    let local = caller
+        .areas
+        .iter()
+        .flat_map(|&area| state.pack.default_languages(area))
+        .collect::<Vec<_>>();
+    if local.is_empty() {
+        return true;
+    }
+    let spoken = std::iter::once("en")
+        .chain(languages.codes().iter().map(String::as_str))
+        .chain(local)
+        .collect::<Vec<_>>();
+    categories::said_in(query, &spoken)
 }
 
 fn nearest_of_category(
@@ -2124,6 +2150,7 @@ pub(crate) mod router_tests {
         language_names:
             std::collections::HashMap<crate::pack::RowIndex, crate::pack::LanguageNames>,
         context_names: std::collections::HashMap<crate::pack::RowIndex, Vec<String>>,
+        default_languages: std::collections::HashMap<crate::pack::RowIndex, String>,
     }
 
     impl Areas {
@@ -2132,6 +2159,7 @@ pub(crate) mod router_tests {
             writer.set_subdivision_codes(self.subdivision_codes.clone());
             writer.set_language_names(self.language_names.clone());
             writer.set_context_names(self.context_names.clone());
+            writer.set_default_languages(self.default_languages.clone());
         }
     }
 
@@ -3536,6 +3564,8 @@ pub(crate) mod router_tests {
         let moscow = area(PlaceLayer::Locality, "Москва", 6);
         let switzerland = area(PlaceLayer::Country, "Schweiz/Suisse/Svizzera/Svizra", 7);
         let conthey = area(PlaceLayer::District, "Conthey", 8);
+        let luxembourg = area(PlaceLayer::Country, "Luxembourg", 9);
+        let letzebuerg = area(PlaceLayer::Locality, "Lëtzebuerg", 10);
         let code = |code: &str| CountryCode::parse(code).expect("code");
         areas.country_codes.extend([
             (austria, code("AT")),
@@ -3622,6 +3652,15 @@ pub(crate) mod router_tests {
                     ("rm", "Gundis"),
                 ]),
             ),
+            (
+                letzebuerg,
+                names([
+                    ("lb", "Lëtzebuerg"),
+                    ("fr", "Luxembourg"),
+                    ("de", "Luxemburg"),
+                    ("en", "Luxembourg City"),
+                ]),
+            ),
         ]);
         areas.replace_writer_maps(writer);
         let house = |id: i64,
@@ -3684,6 +3723,21 @@ pub(crate) mod router_tests {
                 within(&[
                     (PlaceLayer::Country, switzerland),
                     (PlaceLayer::District, conthey),
+                ]),
+            ),
+            (
+                house(
+                    16,
+                    15.0,
+                    "2",
+                    "Rue du Fort",
+                    "Lëtzebuerg",
+                    "1124",
+                    Some("Luxembourg"),
+                ),
+                within(&[
+                    (PlaceLayer::Country, luxembourg),
+                    (PlaceLayer::Locality, letzebuerg),
                 ]),
             ),
             (
@@ -3833,6 +3887,20 @@ pub(crate) mod router_tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_stated_area_that_names_its_own_area_keeps_that_name() {
+        let (_dir, router) = features_router("stated-own-name");
+        for uri in [
+            "/geocode?q=2%20Rue%20du%20Fort",
+            "/reverse?lon=15.0&lat=10.0",
+        ] {
+            let answer = get_ok(&router, uri).await;
+            let address = &answer["features"][0]["properties"]["address"];
+            assert_eq!(address["country"], "Luxembourg", "{uri}");
+            assert_eq!(address["locality"], "Lëtzebuerg", "{uri}");
+        }
+    }
+
     struct Canada {
         canada: crate::pack::RowIndex,
         ontario: crate::pack::RowIndex,
@@ -3858,17 +3926,37 @@ pub(crate) mod router_tests {
     fn write_canada(writer: &mut PackFixture, areas: &mut Areas) -> Canada {
         use crate::country::CountryCode;
         use crate::record::{PlaceLayer, Record};
-        let mut place = |layer, name: &str, id, context| {
-            let area = place(id, name, "admin_level:8", [-79.6, 52.5]);
+        let mut place = |layer, name: &str, id, context, importance: u8| {
+            let area = crate::record::PlaceRecord {
+                prominence: crate::record::Prominence {
+                    importance,
+                    linked: importance > 0,
+                    languages: 0,
+                },
+                ..place(id, name, "admin_level:8", [-79.6, 52.5])
+            };
             let id = writer.add(&Record::Place(layer, area), context);
             id.expect("area")
         };
-        let canada = place(PlaceLayer::Country, "Canada", 511, None);
+        let canada = place(PlaceLayer::Country, "Canada", 511, None, 0);
         let in_canada = [(PlaceLayer::Country, canada)];
-        let ontario = place(PlaceLayer::Region, "Ontario", 512, within(&in_canada));
+        let ontario = place(PlaceLayer::Region, "Ontario", 512, within(&in_canada), 0);
         let in_ontario = [in_canada[0], (PlaceLayer::Region, ontario)];
-        let toronto = place(PlaceLayer::Locality, "Toronto", 513, within(&in_ontario));
-        let germany = place(PlaceLayer::Country, "Deutschland", 514, None);
+        let toronto = place(
+            PlaceLayer::Locality,
+            "Toronto",
+            513,
+            within(&in_ontario),
+            140,
+        );
+        place(
+            PlaceLayer::Locality,
+            "Torino",
+            515,
+            within(&in_ontario),
+            140,
+        );
+        let germany = place(PlaceLayer::Country, "Deutschland", 514, None, 0);
         let code = |code: &str| CountryCode::parse(code).expect("code");
         areas
             .country_codes
@@ -3877,6 +3965,7 @@ pub(crate) mod router_tests {
         areas
             .language_names
             .insert(canada, vec![("de".to_string(), "Kanada".to_string())]);
+        areas.default_languages.insert(canada, "en".to_string());
         areas.context_names.extend([
             (canada, vec!["Canada".to_string()]),
             (ontario, vec!["Ontario".to_string()]),
@@ -4118,6 +4207,12 @@ pub(crate) mod router_tests {
         };
         let house = house(601, [-79.0, 53.0], address);
         let cafe = poi(605, "Lantern Cafe", "amenity:cafe", [-79.4, 53.0]);
+        let market = poi(
+            606,
+            "Lamplight Market",
+            "amenity:marketplace",
+            [-79.01, 53.0],
+        );
         let abbreviated = AddressRecord {
             building: None,
             address: AddressComponents {
@@ -4134,7 +4229,8 @@ pub(crate) mod router_tests {
         writer
             .add(&abbreviated.into(), context.clone())
             .expect("abbreviated house");
-        writer.add(&cafe.into(), context).expect("cafe");
+        writer.add(&cafe.into(), context.clone()).expect("cafe");
+        writer.add(&market.into(), context).expect("market");
     }
 
     fn write_reverse_houses(writer: &mut PackFixture) {
@@ -4528,6 +4624,27 @@ pub(crate) mod router_tests {
         ] {
             let answer = get_ok(&router, uri).await;
             assert_eq!(highlights(&answer), expected, "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kind_word_leads_only_where_its_language_is_spoken_or_asked() {
+        let (_dir, router) = features_router("kind-language");
+        let first =
+            |answer: &serde_json::Value| answer["features"][0]["properties"]["name"].clone();
+        for (uri, expected) in [
+            (
+                "/autocomplete?q=market&focus=-79.0,53.0",
+                "Lamplight Market",
+            ),
+            ("/autocomplete?q=tori&focus=-79.0,53.0", "Torino"),
+            (
+                "/autocomplete?q=tori&focus=-79.0,53.0&lang=fi",
+                "Lamplight Market",
+            ),
+        ] {
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(first(&answer), expected, "{uri}");
         }
     }
 
