@@ -1650,10 +1650,13 @@ fn name_stated_parts(contexts: &mut Contexts, common: &mut Common) -> Result<Vec
         .collect::<Vec<_>>();
     let mut renamed = Vec::new();
     for part in common.address.area_names_mut() {
+        if areas
+            .iter()
+            .any(|(record_id, name)| part == name || contexts.is_code(*record_id, part))
+        {
+            continue;
+        }
         for (record_id, name) in &areas {
-            if part == name || contexts.is_code(*record_id, part) {
-                break;
-            }
             if contexts.names_area(*record_id, part)? {
                 renamed.push((std::mem::replace(part, name.clone()), name.clone()));
                 break;
