@@ -588,6 +588,31 @@ Rejected.
 
 - **Compare scores across fields.** Scores over different fields do not compare.
 
+### A typed name finds the town or famous place before a nearby namesake
+
+Where. `rank` and `reach_tier` in `src/search/reach.rs`, `TextSearcher::placed_in` and the famed scan in `src/search/famed.rs`, and `kind_said_here` in `src/http/server.rs`.
+
+Autocomplete has broken this ranking on every rewrite, so the rules are kept here.
+A match near the caller leads only within its fame tier, so a famous city or region still comes before an unknown shop or restaurant by the caller.
+"Los A" from Chicago is Los Angeles, not a restaurant down the road.
+When several famous places share the typed name, the one within the caller's reach wins, so "Springfield" from New York is Springfield, New Jersey, and from Chicago is Springfield, Illinois.
+A place barely known yields to a famous namesake even when it is near, so "Cambridge" from Boston is the city of Cambridge.
+The famed scan reads past the best known names, up to a fixed count, to find a namesake within reach, so a known village next to the caller is not hidden by towns as known farther away.
+A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it.
+A category word leads with nearby places of that kind only where it is a word in English, the request language or a language spoken where the caller is, so "Tori" from Milan is Torino and "Mont" from Toronto is Montréal, while "Tori" near Helsinki gives market squares.
+A house with the typed number comes before a unit under it, so "Bahnhofstrasse 1" is house 1, not unit 1.1.
+
+Rejected.
+
+- **Put every near match first.** "Los A" near Chicago gave a local restaurant before Los Angeles.
+- **Always take the best known namesake.** "Springfield" and "Palermo" gave a far, better known place over the one by the caller.
+- **Let a category word lead in any language.** "Mont" from Toronto gave peaks and "Tori" from Milan gave market squares.
+- **Prefer a namesake twin by its main name.** It fixed "Cida" for Cidade de Maputo but broke Tokyo and Schiphol.
+
+Evidence.
+
+The cases in `fixtures/ranking/` (`local_town.tsv`, `namesake.tsv`, `city_prefix.tsv`, `landmark_town.tsv`) and the tests in `src/search/reach.rs` and `src/http/server.rs` record each rule.
+
 ### Typo automata cache is bounded in states
 
 Where. `MAX_CACHED_AUTOMATON_STATES` and `TypoAutomata` in `src/search/mod.rs`.
