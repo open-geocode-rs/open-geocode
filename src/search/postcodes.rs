@@ -119,6 +119,11 @@ impl Postcodes<'_> {
                 let Some(term) = compact_postcode(&record.postcode) else {
                     continue;
                 };
+                if let Some(rest) = &rest
+                    && !self.names_rest(record_id, &record.postcode, rest)?
+                {
+                    continue;
+                }
                 let summary = self.queries.pack.record_summary(record_id)?;
                 let (_, lon, lat) = self.queries.pack.records().point(record_id)?;
                 let at = [lon, lat];
@@ -129,29 +134,6 @@ impl Postcodes<'_> {
                     *held == term && haversine_m(point[0], point[1], at[0], at[1]) <= BIAS_RADIUS_M
                 }) {
                     continue;
-                }
-                if let Some(rest) = &rest {
-                    let mut words = search_key(&summary.label)
-                        .unwrap_or_default()
-                        .split_whitespace()
-                        .map(str::to_string)
-                        .collect::<HashSet<_>>();
-                    if let Some(context) = self.queries.pack.boundary_context(record_id)? {
-                        for entry in context.admin_context.entries() {
-                            words.extend(self.queries.area_words(entry.record_id)?.iter().cloned());
-                            if let Some((_, code)) = self
-                                .queries
-                                .pack
-                                .subdivision_code(entry.record_id)
-                                .and_then(|iso| iso.split_once('-'))
-                            {
-                                words.insert(code.to_lowercase());
-                            }
-                        }
-                    }
-                    if !rest.split_whitespace().all(|word| words.contains(word)) {
-                        continue;
-                    }
                 }
                 seen.push((term.clone(), at));
                 let distance = options
@@ -179,6 +161,43 @@ impl Postcodes<'_> {
             return Ok(found.into_iter().map(|(_, hit)| hit).collect());
         }
         Ok(Vec::new())
+    }
+
+    fn names_rest(&self, record_id: RowIndex, postcode: &str, rest: &str) -> Result<bool> {
+        let own = search_key(postcode).unwrap_or_default();
+        let context = self.queries.pack.boundary_context(record_id)?;
+        let entries = context
+            .iter()
+            .flat_map(|context| context.admin_context.entries())
+            .map(|entry| entry.record_id)
+            .collect::<Vec<_>>();
+        for word in rest.split_whitespace() {
+            if own.split_whitespace().any(|own| own == word) {
+                continue;
+            }
+            let mut named = false;
+            for &area in &entries {
+                if self
+                    .queries
+                    .area_words(area)?
+                    .iter()
+                    .any(|area| area == word)
+                    || self
+                        .queries
+                        .pack
+                        .subdivision_code(area)
+                        .and_then(|iso| iso.split_once('-'))
+                        .is_some_and(|(_, code)| code.to_lowercase() == word)
+                {
+                    named = true;
+                    break;
+                }
+            }
+            if !named {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn postcode_agreement(
