@@ -1,11 +1,11 @@
 use std::sync::OnceLock;
 
-use open_geocode::licences::OSM_DATASET;
+use crate::{builder::addresses::Coverage, licences::OSM_DATASET};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum Kind {
+pub enum Kind {
     World,
     Continent,
     Country,
@@ -26,6 +26,12 @@ struct Entry {
     kind: Kind,
     parent: Option<String>,
     #[serde(default)]
+    codes: Vec<String>,
+    #[serde(default)]
+    takes: Vec<String>,
+    #[serde(default)]
+    excludes: Vec<String>,
+    #[serde(default)]
     aliases: Vec<String>,
     osm: Osm,
     #[serde(default)]
@@ -33,21 +39,22 @@ struct Entry {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Osm {
+pub struct Osm {
     pub id: Option<String>,
     pub url: String,
     pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
-pub(crate) struct OpenAddresses {
+pub struct OpenAddresses {
     pub rows: u64,
     pub bytes: u64,
 }
 
 const SCHEMA: u32 = 1;
 
-pub(crate) struct Region {
+#[derive(Debug)]
+pub struct Region {
     pub index: usize,
     pub id: String,
     pub name: String,
@@ -55,21 +62,24 @@ pub(crate) struct Region {
     pub kind: Kind,
     pub parent: Option<usize>,
     pub children: Vec<usize>,
+    pub codes: Vec<String>,
+    pub takes: Vec<String>,
+    pub excludes: Vec<String>,
     pub aliases: Vec<String>,
     pub osm: Osm,
     pub openaddresses: Option<OpenAddresses>,
 }
 
 impl Region {
-    pub(crate) fn slug(&self) -> String {
+    pub fn slug(&self) -> String {
         self.id.replace('/', "-")
     }
 
-    pub(crate) fn is_world(&self) -> bool {
+    pub fn is_world(&self) -> bool {
         self.kind == Kind::World
     }
 
-    pub(crate) fn geofabrik_state_url(&self) -> Option<String> {
+    pub fn geofabrik_state_url(&self) -> Option<String> {
         self.osm
             .url
             .strip_suffix("-latest.osm.pbf")
@@ -77,7 +87,7 @@ impl Region {
             .map(|base| format!("{base}-updates/state.txt"))
     }
 
-    pub(crate) fn unit(&self) -> &'static str {
+    pub fn unit(&self) -> &'static str {
         match self.kind {
             Kind::World => "continents",
             Kind::Continent => "countries",
@@ -86,31 +96,32 @@ impl Region {
     }
 }
 
-pub(crate) struct Tree {
+#[derive(Debug)]
+pub struct Tree {
     regions: Vec<Region>,
     root: usize,
 }
 
 impl Tree {
-    pub(crate) fn root(&self) -> &Region {
+    pub fn root(&self) -> &Region {
         &self.regions[self.root]
     }
 
-    pub(crate) fn get(&self, id: &str) -> Option<&Region> {
+    pub fn get(&self, id: &str) -> Option<&Region> {
         self.regions.iter().find(|region| region.id == id)
     }
 
-    pub(crate) fn at(&self, index: usize) -> &Region {
+    pub fn at(&self, index: usize) -> &Region {
         &self.regions[index]
     }
 
-    pub(crate) fn searchable(&self) -> impl Iterator<Item = &Region> {
+    pub fn searchable(&self) -> impl Iterator<Item = &Region> {
         self.regions
             .iter()
             .filter(|region| !matches!(region.kind, Kind::World | Kind::Group))
     }
 
-    pub(crate) fn trail(&self, region: &Region) -> String {
+    pub fn trail(&self, region: &Region) -> String {
         self.ancestors(region)
             .iter()
             .rev()
@@ -119,7 +130,37 @@ impl Tree {
             .join(" · ")
     }
 
-    pub(crate) fn ancestors(&self, region: &Region) -> Vec<usize> {
+    pub fn coverage(&self, region: &Region) -> Coverage {
+        if region.is_world() {
+            return Coverage::World;
+        }
+        let coverage = Coverage::named(region.takes.iter().cloned()).excluding(&region.excludes);
+        match region.osm.id.as_deref() {
+            Some(id) if outline(id).is_some() => coverage.within(id),
+            _ => coverage,
+        }
+    }
+
+    pub fn coverage_named(&self, name: &str) -> Option<Coverage> {
+        if let Some(region) = self.get(name) {
+            return Some(self.coverage(region));
+        }
+        let country_code =
+            |code: &str| code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_uppercase());
+        let iso = match name.split_once('-') {
+            None => country_code(name),
+            Some((country, subdivision)) => {
+                country_code(country)
+                    && (1..=3).contains(&subdivision.len())
+                    && subdivision
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            }
+        };
+        iso.then(|| Coverage::named([name.to_owned()]))
+    }
+
+    pub fn ancestors(&self, region: &Region) -> Vec<usize> {
         let mut chain = Vec::new();
         let mut next = region.parent;
         while let Some(index) = next {
@@ -133,22 +174,34 @@ impl Tree {
     }
 }
 
-pub(crate) fn overlaps(tree: &Tree, one: &Region, other: &Region) -> bool {
+pub fn outline(id: &str) -> Option<&'static serde_json::Value> {
+    static OUTLINES: OnceLock<serde_json::Value> = OnceLock::new();
+    OUTLINES
+        .get_or_init(|| {
+            let text = zstd::decode_all(&include_bytes!("../catalog/outlines.json.zst")[..])
+                .expect("catalog/outlines.json.zst is zstd");
+            serde_json::from_slice(&text).expect("catalog/outlines.json.zst holds JSON")
+        })
+        .get("regions")?
+        .get(id)
+}
+
+pub fn overlaps(tree: &Tree, one: &Region, other: &Region) -> bool {
     one.index == other.index
         || tree.ancestors(one).contains(&other.index)
         || tree.ancestors(other).contains(&one.index)
 }
 
-pub(crate) fn dataset_name(id: &str) -> &str {
+pub fn dataset_name(id: &str) -> &str {
     match id {
         OSM_DATASET => "OpenStreetMap",
         other => other,
     }
 }
 
-pub(crate) fn tree() -> &'static Tree {
+pub fn tree() -> &'static Tree {
     static TREE: OnceLock<Tree> = OnceLock::new();
-    TREE.get_or_init(|| load(include_str!("../../../catalog/regions.json")))
+    TREE.get_or_init(|| load(include_str!("../catalog/regions.json")))
 }
 
 fn load(text: &str) -> Tree {
@@ -172,6 +225,9 @@ fn load(text: &str) -> Tree {
             kind: entry.kind,
             parent: entry.parent.as_deref().and_then(index_of),
             children: Vec::new(),
+            codes: entry.codes.clone(),
+            takes: entry.takes.clone(),
+            excludes: entry.excludes.clone(),
             aliases: entry.aliases.clone(),
             osm: entry.osm.clone(),
             openaddresses: entry.openaddresses,

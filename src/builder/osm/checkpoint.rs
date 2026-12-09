@@ -124,7 +124,6 @@ pub(super) struct State {
     pub ledger: Ledger,
     pub scanned: Option<ScanCounts>,
     pub footprints: Vec<Footprint>,
-    pub coverage: crate::builder::addresses::Coverage,
     pub geometry: Vec<RunState>,
     pub input: Option<InputState>,
     pub boundaries: Option<RunState>,

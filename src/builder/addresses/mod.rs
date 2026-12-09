@@ -19,14 +19,139 @@ use crate::{
     util::text::collapse_whitespace,
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Coverage {
-    pub countries: BTreeSet<String>,
-    pub subdivisions: BTreeSet<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Coverage {
+    World,
+    Areas(Vec<Covered>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Covered {
+    pub named: BTreeSet<String>,
+    pub excluded: BTreeSet<String>,
+    pub outline: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Clip {
+    pub excluded: Vec<String>,
+    pub outlines: Vec<String>,
+}
+
+impl Covered {
+    fn take(&self, code: &str) -> Option<String> {
+        if self
+            .excluded
+            .iter()
+            .any(|excluded| openaddresses::inside(code, excluded))
+        {
+            return None;
+        }
+        let mut taking = self.named.iter().filter(|named| {
+            openaddresses::inside(code, named) || openaddresses::above(code, named)
+        });
+        let first = taking.next()?;
+        Some(match taking.next() {
+            Some(_) => openaddresses::country_of(code).to_owned(),
+            None => first.clone(),
+        })
+    }
+
+    fn excluded_within(&self, area: &str) -> BTreeSet<String> {
+        self.excluded
+            .iter()
+            .filter(|code| openaddresses::inside(code, area))
+            .cloned()
+            .collect()
+    }
+}
+
+impl Coverage {
+    pub fn named(codes: impl IntoIterator<Item = String>) -> Self {
+        Self::Areas(vec![Covered {
+            named: codes.into_iter().collect(),
+            excluded: BTreeSet::new(),
+            outline: None,
+        }])
+    }
+
+    pub fn excluding(self, codes: &[String]) -> Self {
+        self.each(|covered| covered.excluded.extend(codes.iter().cloned()))
+    }
+
+    pub fn within(self, outline: &str) -> Self {
+        self.each(|covered| covered.outline = Some(outline.to_owned()))
+    }
+
+    fn each(self, mut change: impl FnMut(&mut Covered)) -> Self {
+        match self {
+            Self::World => Self::World,
+            Self::Areas(mut areas) => {
+                areas.iter_mut().for_each(&mut change);
+                Self::Areas(areas)
+            }
+        }
+    }
+
+    pub fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Areas(mut areas), Self::Areas(more)) => {
+                for covered in more {
+                    if !areas.contains(&covered) {
+                        areas.push(covered);
+                    }
+                }
+                Self::Areas(areas)
+            }
+            _ => Self::World,
+        }
+    }
+
+    pub fn take(&self, code: &str) -> Option<String> {
+        let Self::Areas(areas) = self else {
+            return Some(openaddresses::country_of(code).to_owned());
+        };
+        let mut taken = areas.iter().filter_map(|covered| covered.take(code));
+        let first = taken.next()?;
+        Some(if taken.all(|area| area == first) {
+            first
+        } else {
+            openaddresses::country_of(code).to_owned()
+        })
+    }
+
+    pub fn clip(&self, code: &str, area: &str) -> Clip {
+        let Self::Areas(areas) = self else {
+            return Clip::default();
+        };
+        let taking = areas
+            .iter()
+            .filter(|covered| covered.take(code).is_some())
+            .collect::<Vec<_>>();
+        if let Some(outlines) = taking
+            .iter()
+            .map(|covered| covered.outline.clone())
+            .collect::<Option<BTreeSet<_>>>()
+        {
+            return Clip {
+                excluded: Vec::new(),
+                outlines: outlines.into_iter().collect(),
+            };
+        }
+        let excluded = taking
+            .iter()
+            .map(|covered| covered.excluded_within(area))
+            .reduce(|one, other| one.intersection(&other).cloned().collect())
+            .unwrap_or_default();
+        Clip {
+            excluded: excluded.into_iter().collect(),
+            outlines: Vec::new(),
+        }
+    }
 }
 
 pub trait AddressSource: Send + Sync + fmt::Debug {
-    fn pick(&self, coverage: &Coverage) -> Result<Picked>;
+    fn pick(&self) -> Result<Picked>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,11 +168,13 @@ pub struct AddressFile {
     pub entry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub area: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outlines: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta: Option<DatasetMeta>,
 }
-
-pub const SAMPLE_ROWS: usize = 1_000;
 
 impl AddressFile {
     pub fn bytes(&self) -> Result<u64> {
@@ -157,7 +284,7 @@ fn zip_entry(path: &Path, entry: &str) -> Result<ZipEntry> {
 pub struct AddressFiles(pub Vec<AddressFile>);
 
 impl AddressSource for AddressFiles {
-    fn pick(&self, _coverage: &Coverage) -> Result<Picked> {
+    fn pick(&self) -> Result<Picked> {
         Ok(Picked {
             files: self.0.clone(),
             left_out: Vec::new(),
@@ -169,10 +296,10 @@ impl AddressSource for AddressFiles {
 pub struct AddressSources(pub Vec<std::sync::Arc<dyn AddressSource>>);
 
 impl AddressSource for AddressSources {
-    fn pick(&self, coverage: &Coverage) -> Result<Picked> {
+    fn pick(&self) -> Result<Picked> {
         let mut picked = Picked::default();
         for source in &self.0 {
-            let one = source.pick(coverage)?;
+            let one = source.pick()?;
             picked.files.extend(one.files);
             picked.left_out.extend(one.left_out);
         }
@@ -229,7 +356,7 @@ pub fn read_file(
     file: &AddressFile,
     accept: impl FnMut(AddressRecord) -> Result<Option<&'static str>>,
 ) -> Result<ImportReport> {
-    read_rows(file, usize::MAX, |record| Ok(Ok(record)), accept)
+    read_rows(file, |record| Ok(Ok(record)), accept)
 }
 
 pub fn read_file_prepared<P: Send>(
@@ -237,21 +364,7 @@ pub fn read_file_prepared<P: Send>(
     prepare: impl Fn(AddressRecord) -> Result<std::result::Result<P, &'static str>> + Sync,
     accept: impl FnMut(P) -> Result<Option<&'static str>>,
 ) -> Result<ImportReport> {
-    read_rows(file, usize::MAX, prepare, accept)
-}
-
-pub fn first_points(file: &AddressFile, rows: usize) -> Result<Vec<[f64; 2]>> {
-    let mut points = Vec::new();
-    read_rows(
-        file,
-        rows,
-        |record| Ok(Ok(record)),
-        |record| {
-            points.extend(crate::util::geo::point_lon_lat(&record.geometry));
-            Ok(None)
-        },
-    )?;
-    Ok(points)
+    read_rows(file, prepare, accept)
 }
 
 const ROW_BATCH: usize = 1 << 14;
@@ -263,7 +376,6 @@ enum Unparsed {
 
 fn read_rows<P: Send>(
     file: &AddressFile,
-    limit: usize,
     prepare: impl Fn(AddressRecord) -> Result<std::result::Result<P, &'static str>> + Sync,
     mut accept: impl FnMut(P) -> Result<Option<&'static str>>,
 ) -> Result<ImportReport> {
@@ -280,13 +392,11 @@ fn read_rows<P: Send>(
     };
     let describe = file.describe();
     let rows: Box<dyn Iterator<Item = Result<Unparsed>> + Send> = match layout(named)? {
-        Layout::GeoJson => Box::new(input.split(b'\n').take(limit).filter_map(
-            move |line| match line {
-                Ok(line) if line.trim_ascii().is_empty() => None,
-                Ok(line) => Some(Ok(Unparsed::Line(line))),
-                Err(source) => Some(Err(Error::io_path("failed to read", &describe, source))),
-            },
-        )),
+        Layout::GeoJson => Box::new(input.split(b'\n').filter_map(move |line| match line {
+            Ok(line) if line.trim_ascii().is_empty() => None,
+            Ok(line) => Some(Ok(Unparsed::Line(line))),
+            Err(source) => Some(Err(Error::io_path("failed to read", &describe, source))),
+        })),
         Layout::Csv => {
             let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(input);
             let headers = reader
@@ -306,7 +416,7 @@ fn read_rows<P: Send>(
             };
             let [unit, city, district, region, postcode, area] =
                 ["unit", "city", "district", "region", "postcode", "area"].map(column);
-            Box::new(reader.into_records().take(limit).map(move |record| {
+            Box::new(reader.into_records().map(move |record| {
                 let record = match record {
                     Ok(record) => record,
                     Err(error) => {
@@ -532,6 +642,8 @@ mod tests {
                 path,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
             |record| {
@@ -655,6 +767,8 @@ mod tests {
                     path: missing,
                     entry: None,
                     area: None,
+                    excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 },
                 |_| Ok(None)
@@ -680,6 +794,8 @@ mod tests {
                 path: path.clone(),
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
             |record| {

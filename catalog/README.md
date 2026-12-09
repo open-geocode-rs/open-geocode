@@ -17,8 +17,13 @@ The catalog keeps each region's id, name and parent, and the index id in `osm.id
 The `Catalog sync` workflow runs `moved` every 3 hours and, when a link moved or a region appeared or went away, opens a pull request that runs `update geofabrik`.
 `python3 -I -m unittest discover -s catalog` runs the offline tests of this tool.
 
+Each region's OpenAddresses areas come from `upstream/extract-areas.json`, never from a hand list.
+`update geofabrik` pins Geofabrik's extract outlines and runs `open-geocode areas cover` to list the countries and subdivisions each outline holds in the admin areas asset.
+That step needs cargo and fetches the asset, about 2 GB, into `target/admin-areas`, or into `$OG_AREAS_CACHE` when set.
+It also refreshes `outlines.json.zst`, the outlines a build clips address rows to.
+
 Manual decisions (names, ISO codes, parents, groups) live in `curation.toml`, each with a `why`.
-After an update, resolve what it reports there, run `generate`, and commit the snapshot, `sources.lock.json`, `curation.toml` and the generated files together.
+After an update, resolve what it reports there, run `generate`, and commit the snapshots, `sources.lock.json`, `curation.toml`, `upstream/extract-areas.json`, `outlines.json.zst` and the generated files together.
 
 ## Category sources
 

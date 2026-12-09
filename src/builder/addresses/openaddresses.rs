@@ -25,6 +25,7 @@ const RETRY_WAITS: [Duration; 3] = [
 pub struct OpenAddresses {
     token: String,
     cache: PathBuf,
+    coverage: Coverage,
     non_commercial: bool,
 }
 
@@ -33,6 +34,7 @@ impl std::fmt::Debug for OpenAddresses {
         formatter
             .debug_struct("OpenAddresses")
             .field("cache", &self.cache)
+            .field("coverage", &self.coverage)
             .field("non_commercial", &self.non_commercial)
             .finish_non_exhaustive()
     }
@@ -49,7 +51,7 @@ pub struct Source {
 }
 
 impl OpenAddresses {
-    pub fn from_env(cache: impl Into<PathBuf>) -> Result<Self> {
+    pub fn from_env(cache: impl Into<PathBuf>, coverage: Coverage) -> Result<Self> {
         let token = token().ok_or_else(|| {
             Error::BadOptions(
                 format!(
@@ -63,6 +65,7 @@ impl OpenAddresses {
         Ok(Self {
             token,
             cache: cache.into(),
+            coverage,
             non_commercial: false,
         })
     }
@@ -72,7 +75,7 @@ impl OpenAddresses {
         self
     }
 
-    pub fn sources(coverage: &Coverage) -> Result<Vec<(Source, String)>> {
+    fn sources(&self) -> Result<Vec<(Source, String)>> {
         let url = format!("{API}/data?layer=addresses");
         let listed: Vec<Source> = agent()
             .get(&url)
@@ -81,7 +84,7 @@ impl OpenAddresses {
             .body_mut()
             .read_json()
             .map_err(|error| fetch_error(&url, error))?;
-        Ok(select(listed, coverage))
+        Ok(select(listed, &self.coverage))
     }
 
     fn cached(&self, source: &Source, extension: &str) -> PathBuf {
@@ -172,18 +175,21 @@ impl OpenAddresses {
 }
 
 impl AddressSource for OpenAddresses {
-    fn pick(&self, coverage: &Coverage) -> Result<Picked> {
-        let sources = Self::sources(coverage)?;
+    fn pick(&self) -> Result<Picked> {
+        let sources = self.sources()?;
         let Licensed { kept, left_out } = licensed(&sources, self.non_commercial, |source| {
             self.job_licence(source)
         })?;
         let files = kept
             .into_iter()
             .map(|(source, area, dataset)| {
+                let clip = self.coverage.clip(&source_code(&source.source), area);
                 Ok(AddressFile {
                     dataset,
                     path: self.download(source)?,
                     entry: None,
+                    excluded: clip.excluded,
+                    outlines: clip.outlines,
                     area: Some(area.clone()),
                     meta: None,
                 })
@@ -298,6 +304,7 @@ fn dataset_of(source: &Source, sources: &[(Source, String)]) -> String {
 #[derive(Debug, Clone)]
 pub struct Collection {
     path: PathBuf,
+    coverage: Coverage,
     non_commercial: bool,
 }
 
@@ -315,9 +322,10 @@ struct EntryMeta {
 }
 
 impl Collection {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
+    pub fn new(path: impl Into<PathBuf>, coverage: Coverage) -> Self {
         Self {
             path: path.into(),
+            coverage,
             non_commercial: false,
         }
     }
@@ -369,11 +377,11 @@ impl Collection {
 }
 
 impl AddressSource for Collection {
-    fn pick(&self, coverage: &Coverage) -> Result<Picked> {
+    fn pick(&self) -> Result<Picked> {
         let listed = self.listed()?;
         let sources = select(
             listed.iter().map(|(source, _, _)| source.clone()).collect(),
-            coverage,
+            &self.coverage,
         );
         let entries = listed
             .into_iter()
@@ -394,10 +402,13 @@ impl AddressSource for Collection {
             .into_iter()
             .filter_map(|(source, area, dataset)| {
                 let (entry, _) = entries.get(&key(source))?;
+                let clip = self.coverage.clip(&source_code(&source.source), area);
                 Some(AddressFile {
                     dataset,
                     path: self.path.clone(),
                     entry: Some(entry.clone()),
+                    excluded: clip.excluded,
+                    outlines: clip.outlines,
                     area: Some(area.clone()),
                     meta: None,
                 })
@@ -444,18 +455,40 @@ fn select(mut listed: Vec<Source>, coverage: &Coverage) -> Vec<(Source, String)>
             .then(right.job.cmp(&left.job))
     });
     listed.dedup_by(|later, earlier| later.source == earlier.source && later.name == earlier.name);
-    let areas = coverage.subdivisions.iter().chain(&coverage.countries);
-    let mut selected = Vec::new();
-    for area in areas {
-        let prefix = format!("{}/", area.to_ascii_lowercase().replacen('-', "/", 1));
-        selected.extend(
-            listed
-                .iter()
-                .filter(|source| source.source.starts_with(&prefix))
-                .map(|source| (source.clone(), area.clone())),
-        );
+    listed
+        .into_iter()
+        .filter_map(|source| Some((area_of(&source_code(&source.source), coverage)?, source)))
+        .map(|(area, source)| (source, area))
+        .collect()
+}
+
+fn area_of(code: &str, coverage: &Coverage) -> Option<String> {
+    coverage.take(code)
+}
+
+pub fn source_code(source: &str) -> String {
+    let mut parts = source.split('/');
+    let country = parts.next().unwrap_or_default().to_ascii_uppercase();
+    match (parts.next(), parts.next()) {
+        (Some(region), Some(_)) => format!("{country}-{}", region.to_ascii_uppercase()),
+        _ => country,
     }
-    selected
+}
+
+pub(crate) fn country_of(code: &str) -> &str {
+    code.split_once('-').map_or(code, |(country, _)| country)
+}
+
+pub fn inside(code: &str, named: &str) -> bool {
+    code == named
+        || (!named.contains('-')
+            && code
+                .strip_prefix(named)
+                .is_some_and(|rest| rest.starts_with('-')))
+}
+
+pub fn above(code: &str, named: &str) -> bool {
+    named.contains('-') && code == country_of(named)
 }
 
 enum Attempt {
@@ -485,11 +518,10 @@ fn fetch_error(url: &str, error: impl std::fmt::Display) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use crate::test_support::TempDir;
 
     use super::*;
+    use crate::builder::addresses::Clip;
 
     fn source(name: &str, job: u64) -> Source {
         Source {
@@ -536,38 +568,187 @@ mod tests {
             .collect()
     }
 
+    fn codes(codes: &[&str]) -> Coverage {
+        Coverage::named(codes.iter().map(ToString::to_string))
+    }
+
     #[test]
     fn takes_every_source_of_a_country_covered_whole_countrywide_or_not() {
-        let coverage = Coverage {
-            countries: BTreeSet::from(["AU".to_string(), "US".to_string()]),
-            subdivisions: BTreeSet::new(),
-        };
+        let coverage = codes(&["AU", "US"]);
         let mut expected = within("AU", &[("au/countrywide", 7), ("au/nsw/statewide", 3)]);
         expected.extend(within("US", &[("us/ny/nyc", 8)]));
         assert_eq!(select(listed(), &coverage), expected);
     }
 
     #[test]
-    fn takes_only_the_sources_of_a_region_when_its_country_is_covered_in_part() {
-        let coverage = Coverage {
-            countries: BTreeSet::new(),
-            subdivisions: BTreeSet::from(["CA-ON".to_string()]),
-        };
+    fn a_region_takes_its_own_sources_and_its_countrys_clipped_to_the_region() {
         assert_eq!(
-            select(listed(), &coverage),
+            select(listed(), &codes(&["CA-ON"])),
             within(
                 "CA-ON",
-                &[("ca/on/city_of_ottawa", 9), ("ca/on/city_of_toronto", 5)]
+                &[
+                    ("ca/countrywide", 4),
+                    ("ca/on/city_of_ottawa", 9),
+                    ("ca/on/city_of_toronto", 5)
+                ]
             ),
-            "not ca/countrywide, which holds Quebec too"
+            "not ca/qc/montreal"
+        );
+    }
+
+    #[test]
+    fn a_source_two_named_regions_take_is_clipped_to_their_country() {
+        let mut expected = within("CA", &[("ca/countrywide", 4)]);
+        expected.extend(within(
+            "CA-ON",
+            &[("ca/on/city_of_ottawa", 9), ("ca/on/city_of_toronto", 5)],
+        ));
+        expected.extend(within("CA-QC", &[("ca/qc/montreal", 2)]));
+        assert_eq!(select(listed(), &codes(&["CA-ON", "CA-QC"])), expected);
+    }
+
+    #[test]
+    fn the_world_takes_every_source_clipped_to_its_country() {
+        let selected = select(listed(), &Coverage::World)
+            .into_iter()
+            .map(|(source, area)| (source.source, area))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            selected,
+            [
+                ("au/countrywide", "AU"),
+                ("au/nsw/statewide", "AU"),
+                ("ca/countrywide", "CA"),
+                ("ca/on/city_of_ottawa", "CA"),
+                ("ca/on/city_of_toronto", "CA"),
+                ("ca/qc/montreal", "CA"),
+                ("cat/x", "CAT"),
+                ("nz/countrywide", "NZ"),
+                ("us/ny/nyc", "US"),
+            ]
+            .map(|(source, area)| (source.to_string(), area.to_string()))
+        );
+    }
+
+    #[test]
+    fn each_catalog_region_takes_the_sources_the_catalog_counts_for_it() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalog");
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(root.join(name)).expect("catalog file"))
+                .expect("catalog json")
+        };
+        let listed = read("upstream/openaddresses.json")["datasets"]
+            .as_array()
+            .expect("datasets")
+            .iter()
+            .map(|dataset| Source {
+                name: dataset["name"].as_str().expect("name").to_string(),
+                ..source(dataset["source"].as_str().expect("source"), 0)
+            })
+            .collect::<Vec<_>>();
+        let codes = select(listed, &Coverage::World)
+            .into_iter()
+            .map(|(listed, _)| source_code(&listed.source))
+            .collect::<Vec<_>>();
+        let counted = |block: &serde_json::Value, field: &str| block[field].as_u64().unwrap_or(0);
+        let tree = crate::regions::tree();
+        let catalog = read("regions.json");
+        let regions = catalog["regions"].as_array().expect("regions");
+        assert_eq!(regions.len(), 555);
+        for region in regions {
+            let id = region["id"].as_str().expect("id");
+            let block = &region["openaddresses"];
+            let coverage = tree.coverage(tree.get(id).expect("region"));
+            assert_eq!(
+                codes
+                    .iter()
+                    .filter(|code| area_of(code, &coverage).is_some())
+                    .count() as u64,
+                counted(block, "sources") + counted(block, "partial_sources"),
+                "{id}"
+            );
+        }
+    }
+
+    fn territories() -> Vec<Source> {
+        [
+            "ca/countrywide",
+            "fr/countrywide",
+            "fr/pm/statewide",
+            "us/ca/san_francisco",
+            "us/il/cook",
+            "us/pr/statewide",
+            "us/tx/harris",
+            "vi/statewide",
+        ]
+        .into_iter()
+        .map(|name| source(name, 1))
+        .collect()
+    }
+
+    fn selected_by(coverage: &Coverage) -> Vec<(String, String)> {
+        select(territories(), coverage)
+            .into_iter()
+            .map(|(source, area)| (source.source, area))
+            .collect()
+    }
+
+    fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(source, area)| (source.to_string(), area.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_catalog_region_takes_the_territories_its_extract_holds_and_none_it_lacks() {
+        let tree = crate::regions::tree();
+        let region = |id: &str| tree.coverage(tree.get(id).expect("region"));
+        assert_eq!(
+            selected_by(&region("us")),
+            pairs(&[
+                ("us/ca/san_francisco", "US"),
+                ("us/il/cook", "US"),
+                ("us/tx/harris", "US")
+            ]),
+            "the us extract holds no Puerto Rico"
+        );
+        assert_eq!(
+            selected_by(&region("us/california/norcal")),
+            pairs(&[("us/ca/san_francisco", "US")]),
+            "a cut through California takes California, not Texas"
+        );
+        assert_eq!(
+            region("us/california/norcal").clip("US-CA", "US"),
+            Clip {
+                excluded: Vec::new(),
+                outlines: vec!["norcal".to_owned()],
+            },
+            "and keeps its rows inside its own outline"
+        );
+        assert_eq!(
+            selected_by(&region("canada")),
+            pairs(&[
+                ("ca/countrywide", "CA"),
+                ("fr/countrywide", "FR-PM"),
+                ("fr/pm/statewide", "FR-PM")
+            ]),
+            "the canada extract holds Saint Pierre and Miquelon"
+        );
+        assert_eq!(
+            selected_by(&region("us").join(region("us/puerto-rico"))),
+            pairs(&[
+                ("us/ca/san_francisco", "US"),
+                ("us/il/cook", "US"),
+                ("us/pr/statewide", "US-PR"),
+                ("us/tx/harris", "US")
+            ]),
+            "naming Puerto Rico takes it back"
         );
     }
 
     fn us() -> Coverage {
-        Coverage {
-            countries: BTreeSet::from(["US".to_string()]),
-            subdivisions: BTreeSet::new(),
-        }
+        codes(&["US"])
     }
 
     fn judged(
@@ -719,12 +900,8 @@ mod tests {
     #[test]
     fn reads_the_address_entries_of_the_covered_countries_from_a_collection() {
         let dir = TempDir::new("collection");
-        let coverage = Coverage {
-            countries: BTreeSet::from(["NZ".to_string()]),
-            ..Coverage::default()
-        };
-        let files = Collection::new(collection(&dir))
-            .pick(&coverage)
+        let files = Collection::new(collection(&dir), codes(&["NZ"]))
+            .pick()
             .expect("files")
             .files;
         assert_eq!(
@@ -786,7 +963,7 @@ mod tests {
                 .map(|file| file.dataset.clone())
                 .collect::<Vec<_>>()
         };
-        let picked = Collection::new(&archive).pick(&us());
+        let picked = Collection::new(&archive, us()).pick();
         let picked = picked.expect("picked");
         assert_eq!(datasets(&picked), ["openaddresses:us/ia/polk"]);
         assert_eq!(
@@ -808,7 +985,7 @@ mod tests {
                 ),
             ],
         );
-        let picked = Collection::new(&archive).non_commercial(true).pick(&us());
+        let picked = Collection::new(&archive, us()).non_commercial(true).pick();
         let picked = picked.expect("picked");
         assert_eq!(datasets(&picked), ["openaddresses:us/wa/spokane"]);
         assert_eq!(

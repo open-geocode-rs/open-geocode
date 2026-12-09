@@ -479,7 +479,7 @@ fn run(
     cancel: &Arc<AtomicBool>,
 ) -> Result<Built> {
     use open_geocode::builder::addresses::{
-        AddressSource, AddressSources, japan_chiban::JapanChiban,
+        AddressSource, AddressSources, Coverage, japan_chiban::JapanChiban,
     };
     if request.options.overture {
         open_geocode::builder::check_overture_duckdb()?;
@@ -545,10 +545,18 @@ fn run(
         }
     }
 
-    let openaddresses = if request.options.openaddresses {
-        Some(Arc::new(OpenAddresses::from_env(home.openaddresses_dir())?) as Arc<dyn AddressSource>)
-    } else {
-        None
+    let coverage = request
+        .inputs
+        .iter()
+        .map(|input| regions::tree().coverage(input.region))
+        .reduce(Coverage::join);
+    let openaddresses = match coverage {
+        Some(coverage) if request.options.openaddresses => Some(Arc::new(OpenAddresses::from_env(
+            home.openaddresses_dir(),
+            coverage,
+        )?)
+            as Arc<dyn AddressSource>),
+        _ => None,
     };
     let chiban = request
         .options

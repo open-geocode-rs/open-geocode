@@ -227,6 +227,26 @@ pub(crate) struct BoundaryCandidate {
     boundary: BuiltBoundary,
 }
 
+impl BoundaryCandidate {
+    pub(crate) fn own_iso_point(&self) -> Option<(&str, [f64; 2])> {
+        let code = if self.boundary.layer == PlaceLayer::Country {
+            self.boundary.inferred_country_code.as_deref()
+        } else {
+            self.boundary.subdivision_code.as_deref()
+        };
+        Some((code?, self.boundary.interior_point?))
+    }
+
+    pub(crate) fn iso_codes(&self) -> impl Iterator<Item = &str> {
+        [
+            self.boundary.subdivision_code.as_deref(),
+            self.boundary.inferred_country_code.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ContextOrigin {
     Boundary(u32),
@@ -761,154 +781,48 @@ impl BoundarySet {
             .collect()
     }
 
-    pub(crate) fn area<'a>(
+    pub(crate) fn areas<'a>(
         &'a self,
-        code: &'a str,
-    ) -> Option<impl Fn([f64; 2]) -> Option<bool> + 'a> {
+        codes: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeMap<&'a str, Option<impl Fn([f64; 2]) -> bool + 'a>> {
+        let mut closed = BTreeMap::<String, bool>::new();
+        for row in self.atoms.rows() {
+            let boundary = &row.boundary;
+            for code in [
+                boundary.subdivision_code.as_deref(),
+                boundary.inferred_country_code.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *closed.entry(code.to_ascii_uppercase()).or_insert(true) &= boundary.rings_closed;
+            }
+        }
+        codes
+            .into_iter()
+            .map(|code| {
+                let whole = closed.get(&code.to_ascii_uppercase()) == Some(&true);
+                (code, whole.then(|| self.area(code)))
+            })
+            .collect()
+    }
+
+    fn area<'a>(&'a self, code: &'a str) -> impl Fn([f64; 2]) -> bool + 'a {
         let subdivision = code.contains('-');
         let matches = move |candidate: &BoundaryCandidate| {
             let boundary = &candidate.boundary;
-            if subdivision {
-                boundary
-                    .subdivision_code
-                    .as_deref()
-                    .is_some_and(|held| held.eq_ignore_ascii_case(code))
+            let held = if subdivision {
+                boundary.subdivision_code.as_deref()
             } else {
-                boundary.layer == PlaceLayer::Country
-                    && boundary
-                        .inferred_country_code
-                        .as_deref()
-                        .is_some_and(|held| held.eq_ignore_ascii_case(code))
-            }
+                boundary.inferred_country_code.as_deref()
+            };
+            held.is_some_and(|held| held.eq_ignore_ascii_case(code))
         };
-        let areas = self
-            .candidates
-            .iter()
-            .filter(|candidate| matches(candidate))
-            .collect::<Vec<_>>();
-        (!areas.is_empty() && areas.iter().all(|area| area.boundary.rings_closed)).then_some(
-            move |[lon, lat]: [f64; 2]| {
-                if !areas
-                    .iter()
-                    .any(|area| area.bounds().intersects(&Coord { x: lon, y: lat }))
-                {
-                    return Some(false);
-                }
-                self.atoms
-                    .at([lon, lat], |mut rows| Iterator::any(&mut rows, matches))
-            },
-        )
-    }
-
-    pub(super) fn coverage(
-        &self,
-        footprints: &[super::footprint::Footprint],
-        subdivision_totals: &BTreeMap<String, usize>,
-    ) -> crate::builder::addresses::Coverage {
-        let mut coverage = crate::builder::addresses::Coverage::default();
-        let mut countries = BTreeSet::new();
-        for footprint in footprints {
-            self.cover_footprint(footprint, subdivision_totals, &mut coverage, &mut countries);
+        move |point| {
+            self.atoms
+                .at(point, |mut rows| Iterator::any(&mut rows, matches))
+                == Some(true)
         }
-        let mut counts = BTreeMap::<&str, usize>::new();
-        for code in &coverage.subdivisions {
-            if let Some((country, _)) = code.split_once('-') {
-                *counts.entry(country).or_default() += 1;
-            }
-        }
-        for country in countries {
-            if let Some(&total) = subdivision_totals.get(country)
-                && counts.get(country) == Some(&total)
-            {
-                coverage.countries.insert(country.to_owned());
-            }
-        }
-        coverage.subdivisions.retain(|code| {
-            !code
-                .split_once('-')
-                .is_some_and(|(country, _)| coverage.countries.contains(country))
-        });
-        coverage
-    }
-
-    fn cover_footprint<'a>(
-        &'a self,
-        footprint: &super::footprint::Footprint,
-        subdivision_totals: &BTreeMap<String, usize>,
-        coverage: &mut crate::builder::addresses::Coverage,
-        countries: &mut BTreeSet<&'a str>,
-    ) {
-        struct Subdivision<'a> {
-            country: &'a str,
-            code: &'a str,
-            id: (u8, i64),
-        }
-        struct Overlap<'a> {
-            cells: usize,
-            code: &'a str,
-        }
-        let mut anchors = BTreeSet::new();
-        let mut anchored_subdivisions = BTreeSet::new();
-        let mut subdivisions = Vec::new();
-        for candidate in &self.candidates {
-            let boundary = &candidate.boundary;
-            let area_covered = boundary
-                .interior_point
-                .is_some_and(|point| footprint.contains(point));
-            if boundary.layer == PlaceLayer::Country
-                && let Some(code) = boundary.inferred_country_code.as_deref()
-            {
-                countries.insert(code);
-                if area_covered {
-                    anchors.insert(code);
-                    if !subdivision_totals.contains_key(code) {
-                        coverage.countries.insert(code.to_owned());
-                    }
-                }
-            }
-            if let Some(code) = boundary.subdivision_code.as_deref()
-                && let Some((country, _)) = code.split_once('-')
-            {
-                subdivisions.push(Subdivision {
-                    country,
-                    code,
-                    id: candidate.atom_source(),
-                });
-                if area_covered {
-                    coverage.subdivisions.insert(code.to_owned());
-                    anchors.insert(country);
-                    anchored_subdivisions.insert(country);
-                }
-            }
-        }
-        let mut occupied = HashMap::new();
-        for cell in footprint.cells() {
-            for row in self.atoms.in_cell(cell) {
-                if row.subdivision_code().is_some() {
-                    *occupied.entry(row.atom_source()).or_default() += 1;
-                }
-            }
-        }
-        let mut most_covered = BTreeMap::<&str, Overlap<'_>>::new();
-        for Subdivision { country, code, id } in subdivisions {
-            if anchored_subdivisions.contains(country)
-                || (!anchors.is_empty() && !anchors.contains(country))
-            {
-                continue;
-            }
-            let cells = occupied.get(&id).copied().unwrap_or(0);
-            if cells > 0 {
-                let best = most_covered
-                    .entry(country)
-                    .or_insert(Overlap { cells, code });
-                if cells > best.cells || (cells == best.cells && code < best.code) {
-                    *best = Overlap { cells, code };
-                }
-            }
-        }
-        coverage
-            .subdivisions
-            .extend(most_covered.values().map(|best| best.code.to_owned()));
     }
 
     pub(crate) fn country_codes(

@@ -9,7 +9,7 @@ mod help_contract;
 mod home;
 mod job;
 mod net;
-mod regions;
+use open_geocode::regions;
 #[cfg(test)]
 #[path = "../../test_support.rs"]
 mod test_support;

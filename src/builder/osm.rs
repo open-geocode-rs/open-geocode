@@ -350,9 +350,9 @@ struct Run<'a> {
     scanned: Option<ScanCounts>,
     footprints: Vec<footprint::Footprint>,
     footprint_memory: Reservation,
-    coverage: addresses::Coverage,
     typed_queries: TypedQueriesCorpus,
     checkpoints: CheckpointReport,
+    picked: Option<Vec<AddressFile>>,
 }
 
 enum Stage {
@@ -1000,6 +1000,7 @@ impl<'a> Run<'a> {
         let footprint_memory = Reservation::empty(&memory);
         Self {
             early_overture: None,
+            picked: None,
             options,
             plan,
             budget,
@@ -1015,7 +1016,6 @@ impl<'a> Run<'a> {
             scanned: None,
             footprints: Vec::new(),
             footprint_memory,
-            coverage: addresses::Coverage::default(),
             typed_queries,
             checkpoints: CheckpointReport::default(),
         }
@@ -1179,7 +1179,6 @@ impl<'a> Run<'a> {
         run.scanned.clone_from(&state.scanned);
         run.footprints = std::mem::take(&mut state.footprints);
         run.footprint_memory = footprint_memory;
-        run.coverage = state.coverage.clone();
         run.checkpoints = run.build.report.checkpoints.clone();
         let stage = Restore {
             state: &state,
@@ -1594,14 +1593,17 @@ impl<'a> Run<'a> {
         self.progress.start(BuildStage::Boundaries, None)?;
         let cache = self.options.pack.join(areas::CACHE);
         let footprints = std::mem::take(&mut self.footprints);
+        let picked = self.address_files()?;
+        let addresses = self.address_cells(&picked)?;
+        self.picked = Some(picked);
         let loaded = areas::load(
             &cache,
             &footprints,
+            &addresses,
             &self.options.admin_areas,
             &self.memory,
             &self.progress,
             self.options.force,
-            self.options.addresses.as_ref().map(|_| &mut self.coverage),
         );
         drop(footprints);
         self.footprint_memory.release_all();
@@ -1688,6 +1690,52 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
+    fn extracts(&self) -> Result<Option<Vec<[f64; 4]>>> {
+        self.options
+            .inputs
+            .iter()
+            .map(|input| pbf::header_bbox(input))
+            .collect()
+    }
+
+    fn address_files(&self) -> Result<Vec<AddressFile>> {
+        let picked = match &self.options.addresses {
+            Some(source) => source.pick()?,
+            None => addresses::Picked::default(),
+        };
+        for why in &picked.left_out {
+            self.options.observer.warned(why);
+        }
+        dataset_metadata(&picked.files)?;
+        Ok(picked.files)
+    }
+
+    fn address_cells(&self, files: &[AddressFile]) -> Result<footprint::Footprint> {
+        let mut cells = footprint::Footprint::default();
+        let extracts = self.extracts()?;
+        let mut memory = Reservation::empty(&self.memory);
+        let mut blocks = BTreeSet::new();
+        for file in files {
+            addresses::read_file_prepared(
+                file,
+                |record| {
+                    self.progress.check()?;
+                    Ok(point_lon_lat(&record.geometry)
+                        .filter(|&point| within(extracts.as_deref(), point))
+                        .ok_or("outside_extract"))
+                },
+                |[lon, lat]| {
+                    let cell = footprint::Footprint::cell(lon, lat);
+                    if blocks.insert(areas::atom_block_key(cell)) {
+                        cells.extend_tracked([cell], &mut memory, self.options.force)?;
+                    }
+                    Ok(None)
+                },
+            )?;
+        }
+        Ok(cells)
+    }
+
     fn import_addresses(&mut self, mut bounded: Bounded) -> Result<WithAddresses> {
         let phase = Instant::now();
         let Bounded {
@@ -1695,73 +1743,62 @@ impl<'a> Run<'a> {
             sorters,
             ..
         } = &mut bounded;
-        let picked = match &self.options.addresses {
-            Some(source) => source.pick(&self.coverage)?,
-            None => addresses::Picked::default(),
+        let files = match self.picked.take() {
+            Some(files) => files,
+            None => self.address_files()?,
         };
-        for why in &picked.left_out {
-            self.options.observer.warned(why);
-        }
-        let files = picked.files;
-        dataset_metadata(&files)?;
         let import_bytes = files
             .iter()
             .map(addresses::AddressFile::bytes)
             .sum::<Result<u64>>()?;
-        let extracts = self
-            .options
-            .inputs
-            .iter()
-            .map(|input| pbf::header_bbox(input))
-            .collect::<Result<Option<Vec<_>>>>()?;
+        let extracts = self.extracts()?;
         let progress = &self.progress;
         progress.start(BuildStage::ImportAddresses, Some(import_bytes))?;
         let build = &mut self.build;
         let areas = files
             .iter()
-            .filter_map(|file| file.area.as_deref())
+            .flat_map(|file| file.area.iter().chain(&file.excluded))
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let areas = boundaries.areas(areas);
+        let outlines = files
+            .iter()
+            .flat_map(|file| &file.outlines)
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|code| (code, boundaries.area(code)))
-            .collect::<BTreeMap<_, _>>();
+            .map(|id| Ok((id.as_str(), region_outline(id)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
         for file in &files {
             let area = file
                 .area
                 .as_deref()
                 .and_then(|code| areas.get(code)?.as_ref());
-            let broken = match area {
-                Some(area) => {
-                    let points = addresses::first_points(file, addresses::SAMPLE_ROWS)?;
-                    let outside = points
-                        .iter()
-                        .filter(|&&point| area(point) == Some(false))
-                        .count();
-                    outside > points.len() / 2
-                }
-                None => false,
-            };
+            let excluded = file
+                .excluded
+                .iter()
+                .filter_map(|code| areas.get(code.as_str())?.as_ref())
+                .collect::<Vec<_>>();
+            let outline = file
+                .outlines
+                .iter()
+                .filter_map(|id| outlines.get(id.as_str()))
+                .flatten()
+                .collect::<Vec<_>>();
             let mut dataset = None;
             let parcels = file.meta.as_ref().is_some_and(|meta| meta.parcels);
             let imported = addresses::read_file_prepared(
                 file,
                 |record| {
                     progress.check()?;
-                    if broken {
-                        return Ok(Err("source_outside_area"));
-                    }
                     let Some(point) = point_lon_lat(&record.geometry) else {
                         return Ok(Err("outside_extract"));
                     };
-                    let [lon, lat] = point;
-                    let inside = extracts.as_ref().is_none_or(|boxes| {
-                        boxes
-                            .iter()
-                            .any(|b| (b[0]..=b[2]).contains(&lon) && (b[1]..=b[3]).contains(&lat))
-                    });
-                    if !inside {
+                    if !within(extracts.as_deref(), point) || !inside_outline(&outline, point) {
                         return Ok(Err("outside_extract"));
                     }
-                    if area.as_ref().is_some_and(|area| area(point) == Some(false)) {
+                    if area.is_some_and(|area| !area(point))
+                        || excluded.iter().any(|excluded| excluded(point))
+                    {
                         return Ok(Err("outside_area"));
                     }
                     let address = PendingAddress::new(&record, 0, 0)?;
@@ -2529,7 +2566,6 @@ impl<'a> Run<'a> {
             ledger: scratch.ledger(),
             scanned: self.scanned.clone(),
             footprints: std::mem::take(&mut self.footprints),
-            coverage: self.coverage.clone(),
             geometry,
             input,
             boundaries,
@@ -4636,6 +4672,35 @@ impl Audit {
     }
 }
 
+fn region_outline(id: &str) -> Result<Vec<([f64; 4], Vec<u8>)>> {
+    let invalid = || Error::BadInput(format!("the region catalog has no valid outline for {id}"));
+    let geometry = crate::regions::outline(id).ok_or_else(invalid)?;
+    crate::builder::places::overture::cutline_polygons(geometry)
+        .ok_or_else(invalid)?
+        .into_iter()
+        .map(|polygon| {
+            crate::builder::places::overture::encode_cutline(polygon).ok_or_else(invalid)
+        })
+        .collect()
+}
+
+fn inside_outline(outline: &[&([f64; 4], Vec<u8>)], [lon, lat]: [f64; 2]) -> bool {
+    outline.is_empty()
+        || outline.iter().any(|(bounds, shape)| {
+            (bounds[0]..=bounds[2]).contains(&lon)
+                && (bounds[1]..=bounds[3]).contains(&lat)
+                && containment::covers(shape, lon, lat)
+        })
+}
+
+fn within(extracts: Option<&[[f64; 4]]>, [lon, lat]: [f64; 2]) -> bool {
+    extracts.is_none_or(|boxes| {
+        boxes
+            .iter()
+            .any(|b| (b[0]..=b[2]).contains(&lon) && (b[1]..=b[3]).contains(&lat))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::areas::pack_tests::{build_with_test_areas as build_osm_pack, test_options};
@@ -4987,12 +5052,13 @@ mod tests {
     #[derive(Debug, Default)]
     struct RecordingSource {
         files: Vec<addresses::AddressFile>,
-        asked: std::sync::Mutex<Vec<addresses::Coverage>>,
+        picks: std::sync::atomic::AtomicUsize,
     }
 
     impl AddressSource for RecordingSource {
-        fn pick(&self, coverage: &addresses::Coverage) -> Result<addresses::Picked> {
-            self.asked.lock().expect("lock").push(coverage.clone());
+        fn pick(&self) -> Result<addresses::Picked> {
+            self.picks
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(addresses::Picked {
                 files: self.files.clone(),
                 left_out: Vec::new(),
@@ -5007,6 +5073,8 @@ mod tests {
             path: PathBuf::from(path),
             entry: None,
             area: None,
+            excluded: Vec::new(),
+            outlines: Vec::new(),
             meta: Some(crate::record::DatasetMeta {
                 licence: licence.map(|name| crate::licences::Licence {
                     name: name.to_owned(),
@@ -5041,6 +5109,8 @@ mod tests {
             path: dir.join(name),
             entry: None,
             area: None,
+            excluded: Vec::new(),
+            outlines: Vec::new(),
             meta: parcels.then_some(crate::record::DatasetMeta {
                 licence: None,
                 parcels: true,
@@ -5124,6 +5194,8 @@ mod tests {
                     path,
                     entry: None,
                     area: None,
+                    excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: Some(crate::record::DatasetMeta {
                         parcels: true,
                         ..Default::default()
@@ -5176,6 +5248,8 @@ mod tests {
                         path,
                         entry: None,
                         area: area.map(str::to_string),
+                        excluded: Vec::new(),
+                        outlines: Vec::new(),
                         meta: None,
                     }
                 };
@@ -5272,16 +5346,12 @@ mod tests {
                 again.dataset = "openaddresses:dropped-lots".to_string();
                 files.push(again);
                 let (inside, outside, swapped) = ("-79.43,43.66", "-78.50,43.66", "43.66,-79.43");
-                let sample = addresses::SAMPLE_ROWS;
+                let run = 10;
                 for (name, runs) in [
-                    ("cutoff", vec![(sample, inside), (1, outside)]),
-                    ("late", vec![(sample, swapped), (1, inside)]),
-                    ("half", vec![(sample / 2, outside), (sample / 2, inside)]),
-                    (
-                        "most",
-                        vec![(sample / 2 + 1, outside), (sample / 2 - 1, inside)],
-                    ),
-                    ("unplaced", vec![(sample, "0,0"), (1, inside)]),
+                    ("cutoff", vec![(run, inside), (1, outside)]),
+                    ("late", vec![(run, swapped), (1, inside)]),
+                    ("mixed", vec![(run, outside), (run, inside), (run, outside)]),
+                    ("unplaced", vec![(run, "0,0"), (1, inside)]),
                     ("empty", vec![]),
                 ] {
                     let mut text = String::from("LON,LAT,NUMBER,STREET\n");
@@ -5388,12 +5458,12 @@ mod tests {
     #[test]
     fn imports_addresses_and_leaves_out_the_ones_osm_has() {
         assert_eq!(
-            *TOWN_IMPORTS.source.asked.lock().expect("lock"),
-            vec![addresses::Coverage {
-                countries: Default::default(),
-                subdivisions: std::collections::BTreeSet::from(["CA-ON".to_string()]),
-            }],
-            "asked once, for the province: the extract has no Canada boundary"
+            TOWN_IMPORTS
+                .source
+                .picks
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "asked once"
         );
         let [imported] = imports_of("test")[..] else {
             panic!("one file");
@@ -5440,16 +5510,13 @@ mod tests {
         );
         assert_eq!(
             rejected("ca/on/swapped"),
-            (
-                3,
-                0,
-                BTreeMap::from([("source_outside_area".to_string(), 3)])
-            ),
-            "11 Bloor Street lies inside, in a source that cannot be trusted"
+            (3, 1, BTreeMap::from([("outside_area".to_string(), 2)])),
+            "11 Bloor Street lies inside, after two rows with swapped coordinates"
         );
         assert!(imported_address("openaddresses:ca/on/sound:row:1").is_some());
         assert!(imported_address("openaddresses:ca/on/sound:row:2").is_none());
-        assert!(imported_address("openaddresses:ca/on/swapped:row:3").is_none());
+        assert!(imported_address("openaddresses:ca/on/swapped:row:1").is_none());
+        assert!(imported_address("openaddresses:ca/on/swapped:row:3").is_some());
     }
 
     #[test]
@@ -5489,6 +5556,8 @@ mod tests {
                     path,
                     entry: None,
                     area: Some("CA-ON".to_string()),
+                    excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 },
             ]))),
@@ -5607,8 +5676,8 @@ mod tests {
     }
 
     #[test]
-    fn judges_a_source_by_its_first_rows_alone() {
-        let judged = ["cutoff", "late", "half", "most", "unplaced", "empty"]
+    fn keeps_each_row_inside_the_area_and_leaves_out_each_row_outside() {
+        let judged = ["cutoff", "late", "mixed", "unplaced", "empty"]
             .into_iter()
             .map(|name| {
                 let [import] = imports_of(&format!("ca/on/{name}"))[..] else {
@@ -5629,18 +5698,17 @@ mod tests {
         assert_eq!(
             judged,
             [
-                ("cutoff", 1001, 1000, vec![("outside_area", 1)]),
-                ("late", 1001, 0, vec![("source_outside_area", 1001)]),
-                ("half", 1000, 500, vec![("outside_area", 500)]),
-                ("most", 1000, 0, vec![("source_outside_area", 1000)]),
-                ("unplaced", 1001, 1, vec![("bad_coordinates", 1000)]),
+                ("cutoff", 11, 10, vec![("outside_area", 1)]),
+                ("late", 11, 1, vec![("outside_area", 10)]),
+                ("mixed", 30, 10, vec![("outside_area", 20)]),
+                ("unplaced", 11, 1, vec![("bad_coordinates", 10)]),
                 ("empty", 0, 0, vec![]),
             ]
         );
     }
 
     #[test]
-    fn a_source_with_most_sample_points_in_unloaded_blocks_keeps_its_rows() {
+    fn keeps_the_rows_of_a_source_that_fall_where_its_area_is_not_loaded() {
         let dir = TempDir::new("import-unknown-coverage");
         let world = dir.join("world.osm.pbf");
         write_pbf(&world, &town());
@@ -5673,6 +5741,8 @@ mod tests {
                         path,
                         entry: None,
                         area: Some("CA-ON".to_owned()),
+                        excluded: Vec::new(),
+                        outlines: Vec::new(),
                         meta: None,
                     },
                 ]))),
@@ -7812,6 +7882,8 @@ mod tests {
                 path: first,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
             addresses::AddressFile {
@@ -7819,6 +7891,8 @@ mod tests {
                 path: second,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             },
         ]
@@ -8055,6 +8129,8 @@ mod tests {
                 path,
                 entry: None,
                 area: None,
+                excluded: Vec::new(),
+                outlines: Vec::new(),
                 meta: None,
             }
         })
@@ -8138,6 +8214,8 @@ mod tests {
                     path,
                     entry: None,
                     area: None,
+                    excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 }
             })
@@ -9151,6 +9229,8 @@ mod tests {
                     path: csv,
                     entry: None,
                     area: None,
+                    excluded: Vec::new(),
+                    outlines: Vec::new(),
                     meta: None,
                 },
             ]))),

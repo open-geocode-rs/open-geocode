@@ -13,7 +13,7 @@ use super::{
 };
 
 const MAGIC: &[u8] = b"OGATOMS2";
-const FRAME_ROWS: u32 = 8;
+pub(super) const FRAME_ROWS: u32 = 8;
 pub(super) const FRAME_COLUMNS: u32 = 32;
 const LEVEL: i32 = 19;
 

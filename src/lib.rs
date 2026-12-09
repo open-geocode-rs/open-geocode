@@ -35,6 +35,8 @@ mod pinned;
 #[doc(hidden)]
 pub mod record;
 #[doc(hidden)]
+pub mod regions;
+#[doc(hidden)]
 pub mod resources;
 pub mod response;
 #[doc(hidden)]

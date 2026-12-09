@@ -5,7 +5,8 @@ place and category tables beside it.
 Each upstream is pinned the way a submodule pins a commit: `update` fetches
 it, writes a trimmed snapshot to catalog/upstream/ and records the snapshot's
 sha256 in catalog/sources.lock.json. `generate` is offline: it reads only the
-snapshots and catalog/curation.toml, so two runs give byte-identical output.
+snapshots, catalog/curation.toml and catalog/upstream/extract-areas.json, so
+two runs give byte-identical output.
 `check` regenerates in memory and fails if anything drifted.
 
     python -I catalog/catalog.py update geofabrik|openaddresses|overture|id-tagging-schema|id-tagging-schema-words|organicmaps|all
@@ -16,9 +17,11 @@ snapshots and catalog/curation.toml, so two runs give byte-identical output.
 `moved` lists the Geofabrik links that moved since the pin.
 
 `generate` and `check` need only the standard library. `update overture`
-needs the packages in catalog/requirements.txt.
+needs the packages in catalog/requirements.txt. `update geofabrik` needs cargo,
+and fetches the admin areas asset (about 2 GB) into target/admin-areas, or into
+$OG_AREAS_CACHE when set, to list what each extract outline holds.
 """
-import argparse, datetime, email.utils, hashlib, json, os, sys, time, tomllib
+import argparse, datetime, email.utils, hashlib, json, os, subprocess, sys, time, tomllib
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -48,8 +51,9 @@ OVERTURE_BUCKET = "overturemaps-us-west-2"
 OVERTURE_LIST = "https://overturemaps-us-west-2.s3.amazonaws.com/?list-type=2&prefix={}&delimiter=/"
 OVERTURE_THEMES = (("places", "places", "place"), ("addresses", "addresses", "address"))
 
-SNAPSHOTS = {name: f"upstream/{name}.json" for name in ("geofabrik", "openaddresses", "overture", "id-tagging-schema",
-                                                       "id-tagging-schema-words", "organicmaps")}
+SNAPSHOTS = {name: f"upstream/{name}.json" for name in ("geofabrik", "geofabrik-outlines", "openaddresses", "overture",
+                                                       "id-tagging-schema", "id-tagging-schema-words", "organicmaps")}
+EXTRACT_AREAS = os.path.join(UPSTREAM, "extract-areas.json")
 KINDS = ("world", "continent", "country", "subregion", "group")
 USER_AGENT = "og-catalog (https://github.com/nexa-ca/open-geocode)"
 SIZE_CHANGE = 0.20
@@ -185,6 +189,23 @@ def update_geofabrik(lock):
                 planet=dict(url=PLANET, resolved=planet["url"], bytes=planet["bytes"], updated=planet["updated"]))
     text = snapshot_text(meta, "regions", regions)
     pin(lock, "geofabrik", text, index=GEOFABRIK_INDEX, index_sha256=sha256(raw), planet=PLANET, fetched=now())
+    shapes = request(GEOFABRIK_SHAPES)[1]
+    outlines = {f["properties"]["id"]: f["geometry"] for f in json.loads(shapes)["features"]}
+    text = snapshot_text(dict(source=GEOFABRIK_SHAPES), "regions", dict(sorted(outlines.items())))
+    pin(lock, "geofabrik-outlines", text, index=GEOFABRIK_SHAPES, index_sha256=sha256(shapes), fetched=now())
+    refresh_extract_areas()
+
+
+def refresh_extract_areas():
+    """Lists what each pinned outline holds in the admin areas asset, and refreshes the outlines og embeds."""
+    cache = os.environ.get("OG_AREAS_CACHE") or os.path.join(ROOT, "target", "admin-areas")
+    outlines = os.path.join(UPSTREAM, "geofabrik-outlines.json")
+    log(f"geofabrik: listing what each outline holds, with the admin areas asset in {cache}")
+    subprocess.run(["cargo", "run", "--release", "--locked", "--quiet", "--bin", "open-geocode", "--",
+                    "areas", "cover", "--cache", cache, "--outlines", outlines, "--output", EXTRACT_AREAS],
+                   cwd=ROOT, check=True)
+    subprocess.run(["cargo", "test", "--release", "--locked", "--lib", "the_compressed_catalogs_are_current"],
+                   cwd=ROOT, check=True, env={**os.environ, "OG_UPDATE_CONTRACT": "1"}, stdout=sys.stderr)
 
 
 # --- Update: OpenAddresses ----------------------------------------------
@@ -616,9 +637,32 @@ def region_folder(url):
     return folder
 
 
-def build(geofabrik, openaddresses, overture, curation, lock):
+def extract_key(codes, held, subdivisions):
+    """What a region takes and leaves out of the OpenAddresses sources.
+
+    A region with ISO codes takes them and every area whose interior point
+    lies inside its extract outline. A region without codes takes every area
+    its outline overlaps. Either way it leaves out the subdivisions of a taken
+    country that its outline does not touch. The build keeps a row only inside
+    the outline, so an area the outline crosses gives only its rows inside."""
+    overlaps = set(held["overlaps"])
+    wanted = list(codes) + sorted(set(held["points"]) - set(codes)) if codes else sorted(overlaps)
+    takes = [c for c in dict.fromkeys(wanted) if not within(c, [o for o in wanted if o != c])]
+    countries = [c for c in takes if "-" not in c]
+    excludes = sorted(s for c in countries for s in subdivisions.get(c, [])
+                      if s not in overlaps and not within(s, [t for t in takes if "-" in t]))
+    return takes, excludes
+
+
+def build(geofabrik, openaddresses, overture, curation, lock, extract_areas=None):
     """The catalog and the list of unresolved findings."""
     unresolved = list(curation.problems)
+    outlines_sha = lock.get("geofabrik-outlines", {}).get("sha256")
+    if extract_areas is None:
+        unresolved.append("upstream/extract-areas.json is missing; run `catalog.py update geofabrik`")
+        extract_areas = dict(regions={}, subdivisions={})
+    elif extract_areas.get("outlines_sha256") != outlines_sha:
+        unresolved.append("upstream/extract-areas.json was made from other outlines; run `catalog.py update geofabrik`")
     upstream = {r["id"]: r for r in geofabrik["regions"]}
     tops = {rid for rid, r in upstream.items() if not r["parent"]}
     continents = [c for c in curation.continents if c in tops]
@@ -689,6 +733,11 @@ def build(geofabrik, openaddresses, overture, curation, lock):
             unresolved.append(f"{ours}: several ISO codes upstream ({', '.join(a2 + i2)}) and no decision")
         reg["iso"] = codes[0] if codes else None
         reg["codes"] = codes + list(covers.get(ours, []))
+        held = extract_areas["regions"].get(r["id"])
+        if held is None:
+            unresolved.append(f"{ours}: no extract outline in upstream/extract-areas.json")
+            held = dict(points=[], overlaps=[])
+        reg["takes"], reg["excludes"] = extract_key(reg["codes"], held, extract_areas["subdivisions"])
         # An extract at country level with no single country code may be a
         # multi-country group; somebody has to say what it is.
         if reg["kind"] == "country" and len(a2) != 1 and ours not in kinds and ours not in iso_set and ours not in covers:
@@ -713,12 +762,14 @@ def build(geofabrik, openaddresses, overture, curation, lock):
 
     # OpenAddresses: a data set is within a region when its code equals or is
     # below one of the region's codes, partial when it is above one.
-    datasets = openaddresses["datasets"] if openaddresses else []
+    # One data set per source and name, at its latest job, as the Pack builder takes them.
+    latest = {}
+    for d in openaddresses["datasets"] if openaddresses else []:
+        key = (d["source"], d["name"])
+        if key not in latest or d["job"] > latest[key]["job"]:
+            latest[key] = d
+    datasets = list(latest.values())
     codes_of = [oa_code(d["source"]) for d in datasets]
-    children = {}
-    for ours, reg in regions.items():
-        if reg["kind"] != "group":
-            children.setdefault(reg["parent"], []).append(ours)
     memo = {}
 
     def oa_sets(ours):
@@ -728,27 +779,10 @@ def build(geofabrik, openaddresses, overture, curation, lock):
             result = (set(range(len(datasets))), set())
         else:
             reg = regions[ours]
-            codes = reg["codes"]
-            if codes:
-                inn = {i for i, c in enumerate(codes_of) if within(c, codes)}
-                part = {i for i, c in enumerate(codes_of) if above(c, codes)} - inn
-            elif reg["kind"] == "continent":
-                inn, part = set(), set()
-                for child in children.get(ours, []):
-                    ci, cp = oa_sets(child)
-                    inn |= ci
-                    part |= cp
-                part -= inn
-            else:
-                # No code, so containment cannot be decided: everything the
-                # nearest coded ancestor holds is partial.
-                inn, part = set(), set()
-                up = reg["parent"]
-                while up != "planet" and not regions[up]["codes"] and regions[up]["kind"] != "continent":
-                    up = regions[up]["parent"]
-                if up != "planet":
-                    ui, up_part = oa_sets(up)
-                    part = ui | up_part
+            takes, left_out = reg["takes"], reg["excludes"]
+            kept = {i for i, c in enumerate(codes_of) if not within(c, left_out)}
+            inn = {i for i in kept if within(codes_of[i], takes)}
+            part = {i for i in kept if above(codes_of[i], takes)} - inn
             result = (inn, part)
         memo[ours] = result
         return result
@@ -771,10 +805,16 @@ def build(geofabrik, openaddresses, overture, curation, lock):
                 ov_counts[ids[rid]] = pair
         ov_counts["planet"] = overture["planet"]
 
-    def entry(ours, name, kind, parent, iso, aliases, osm):
+    def entry(ours, name, kind, parent, iso, codes, aliases, osm, takes=(), excludes=()):
         out = dict(id=ours, name=name, kind=kind, parent=parent)
         if iso:
             out["iso"] = iso
+        if codes:
+            out["codes"] = codes
+        if takes:
+            out["takes"] = list(takes)
+        if excludes:
+            out["excludes"] = list(excludes)
         out["aliases"] = aliases
         out["osm"] = osm
         block = oa_block(ours)
@@ -786,12 +826,13 @@ def build(geofabrik, openaddresses, overture, curation, lock):
         return out
 
     planet = geofabrik["planet"]
-    out = [entry("planet", curation.planet_name, "world", None, None, curation.planet_aliases,
+    out = [entry("planet", curation.planet_name, "world", None, None, [], curation.planet_aliases,
                  dict(url=planet["url"], bytes=planet["bytes"], updated=planet["updated"]))]
     for ours in sorted(regions):
         reg, r = regions[ours], regions[ours]["up"]
-        out.append(entry(ours, reg["name"], reg["kind"], reg["parent"], reg["iso"], reg["aliases"],
-                         dict(id=r["id"], url=r["pbf"], bytes=r["bytes"], updated=r["updated"])))
+        out.append(entry(ours, reg["name"], reg["kind"], reg["parent"], reg["iso"], reg["codes"], reg["aliases"],
+                         dict(id=r["id"], url=r["pbf"], bytes=r["bytes"], updated=r["updated"]),
+                         reg["takes"], reg["excludes"]))
 
     pins = dict(geofabrik=lock["geofabrik"]["fetched"][:10])
     if openaddresses:
@@ -808,7 +849,9 @@ def generate_text():
     geofabrik = load_snapshot("geofabrik")
     if geofabrik is None:
         raise SystemExit("no Geofabrik snapshot; run `update geofabrik` first")
-    return build(geofabrik, load_snapshot("openaddresses"), load_snapshot("overture"), Curation(CURATION), lock)
+    extract_areas = json.loads(read_bytes(EXTRACT_AREAS)) if os.path.exists(EXTRACT_AREAS) else None
+    return build(geofabrik, load_snapshot("openaddresses"), load_snapshot("overture"), Curation(CURATION), lock,
+                 extract_areas)
 
 
 def print_unresolved(unresolved):

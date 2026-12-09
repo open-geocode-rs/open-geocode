@@ -310,6 +310,17 @@ impl<A> AtomBlock<A> {
         self.cells.get(at).filter(|span| key >= span.first)
     }
 
+    pub(super) fn cell_areas(&self) -> impl Iterator<Item = ([u32; 2], BTreeSet<u32>)> + '_ {
+        self.cells.iter().map(|span| {
+            let mut atoms = BTreeSet::new();
+            span.cell.atoms(&self.edges, &mut atoms);
+            let chains = atoms
+                .into_iter()
+                .map(|atom| self.atoms[atom as usize].chain);
+            ([span.first, span.last], self.area_ids_for(chains))
+        })
+    }
+
     fn area_ids_for(&self, chains: impl Iterator<Item = u32>) -> BTreeSet<u32> {
         chains
             .flat_map(|id| &self.chains[id as usize])

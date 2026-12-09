@@ -66,13 +66,16 @@ Options:
           Clear what a build of this Pack that stopped left, and start over. Without --resume or --fresh, a build refuses to start beside one and says what it left
 
       --openaddresses
-          Add the OpenAddresses points of the countries the Pack covers, leaving out the ones OSM already has. Downloading needs an OpenAddresses API token in OA_TOKEN; the files are kept in <PACK>/openaddresses for the next build
+          Add the OpenAddresses points of the areas --covers names, leaving out the ones OSM already has. Downloading needs an OpenAddresses API token in `OA_TOKEN`; the files are kept in <PACK>/openaddresses for the next build
 
       --openaddresses-zip <ZIP>
-          Add the OpenAddresses points of the countries the Pack covers, as --openaddresses does, read from a collection archive downloaded from batch.openaddresses.io (`collection-global.zip`) instead: no token, and nothing unpacked
+          Add the OpenAddresses points of the areas --covers names, as --openaddresses does, read from a collection archive downloaded from batch.openaddresses.io (`collection-global.zip`) instead: no token, and nothing unpacked
 
       --openaddresses-non-commercial
           Also take the OpenAddresses data sets whose licence forbids commercial use, such as CC BY-NC. The Pack is then for non-commercial use only. Data sets whose licence forbids serving them at all stay out
+
+      --covers <AREA>
+          What the input covers, which decides the OpenAddresses data sets the Pack takes: a region id from the catalog, such as us, canada or planet, or an ISO 3166 code, such as US or CA-ON. Repeat it for each area. A region takes the data sets filed under it and the country-wide ones of the country it lies in, and keeps their rows inside it. --openaddresses and --openaddresses-zip need it
 
       --overture
           Add openly licensed Overture Maps places. Needs duckdb on PATH
@@ -221,6 +224,7 @@ Usage: open-geocode areas <COMMAND>
 
 Commands:
   prepare  Prepare the pinned osmium outlines and source census
+  cover    List the countries and subdivisions each region outline holds in the pinned areas asset
   build    Build the shared areas asset
   help     Print this message or the help of the given subcommand(s)
 
@@ -239,6 +243,24 @@ Options:
 
       --output <OUTPUT>
           Directory for the filtered PBF and outlines
+
+  -h, --help
+          Print help
+
+$ open-geocode areas cover --help
+List the countries and subdivisions each region outline holds in the pinned areas asset
+
+Usage: open-geocode areas cover --cache <CACHE> --outlines <OUTLINES> --output <OUTPUT>
+
+Options:
+      --cache <CACHE>
+          Directory holding the pinned areas asset, filled from the release when blocks are missing
+
+      --outlines <OUTLINES>
+          Pinned outlines snapshot, whose regions object maps each region id to its GeoJSON geometry
+
+      --output <OUTPUT>
+          JSON file to write
 
   -h, --help
           Print help

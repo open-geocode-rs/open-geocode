@@ -16,7 +16,7 @@ use crate::{
     error::{Error, IoPathExt, Result},
     memory::{Budget, Reservation},
     pinned,
-    search::structured::{cell, cell_box},
+    search::structured::cell,
 };
 
 use super::{
@@ -397,7 +397,7 @@ impl AtomIndex {
         CacheOrder::for_cell(cell(fixed(lon), fixed(lat)))
     }
 
-    pub(super) fn rows(&self) -> impl Iterator<Item = &BoundaryCandidate> {
+    pub(in super::super) fn rows(&self) -> impl Iterator<Item = &BoundaryCandidate> {
         self.blocks.values().flat_map(|block| block.rows.iter())
     }
 
@@ -471,56 +471,6 @@ impl<A> AtomIndex<A> {
                 select(&mut ids.iter().map(|&id| &source.rows[id as usize]))
             },
         ))
-    }
-
-    pub(in super::super) fn in_cell(&self, key: u32) -> Vec<&A> {
-        let CacheOrder {
-            shard,
-            block,
-            frame,
-        } = CacheOrder::for_cell(key);
-        let Some(source) = self.blocks.get(&block) else {
-            return Vec::new();
-        };
-        let [west, south, east, north] = cell_box(key);
-        let west_south = frame::frame_key(cell(west, south));
-        let east_south = frame::frame_key(cell(east, south));
-        let west_north = frame::frame_key(cell(west, north));
-        let east_north = frame::frame_key(cell(east, north));
-        let cache = &self.cache[shard];
-        if [west_south, east_south, west_north, east_north] == [frame; 4] {
-            return source.frame(frame).map_or_else(Vec::new, |frame| {
-                Self::with_frame(cache, frame, source.row_count, |shape| {
-                    shape
-                        .areas_in_cell(key)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|&id| &source.rows[id as usize])
-                        .collect()
-                })
-            });
-        }
-        let mut frames = BTreeSet::from([frame]);
-        for ([row, first], [_, last]) in [(west_south, east_south), (west_north, east_north)] {
-            frames.extend((first..=last).map(|column| [row, column]));
-        }
-        let mut ids = Vec::new();
-        for frame in frames.into_iter().filter_map(|key| source.frame(key)) {
-            Self::with_frame(cache, frame, source.row_count, |shape| {
-                ids.extend(
-                    shape
-                        .areas_in_cell(key)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .copied(),
-                );
-            });
-        }
-        ids.sort_unstable();
-        ids.dedup();
-        ids.into_iter()
-            .map(|id| &source.rows[id as usize])
-            .collect()
     }
 }
 
