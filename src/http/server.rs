@@ -1295,11 +1295,14 @@ fn nearest_of_category(
     typos: bool,
 ) -> Result<(Vec<TextSearchHit>, usize)> {
     let (named, exact_poi) = prefer_poi_names(state, options, limit, named)?;
-    if !long_enough_for_a_kind(&options.query) {
+    let exact = categories::of_request(&options.query);
+    if !long_enough_for_a_kind(&options.query)
+        && !exact.as_ref().is_some_and(|request| request.whole)
+    {
         return Ok((named, 0));
     }
     let typo = |kind: &str| category_typo(kind);
-    let (request, through_typo) = match categories::of_request(&options.query) {
+    let (request, through_typo) = match exact {
         Some(request) => (request, false),
         None if !typos => return Ok((named, 0)),
         None => match categories::of_request_with(&options.query, typo) {
@@ -4625,6 +4628,28 @@ pub(crate) mod router_tests {
             let answer = get_ok(&router, uri).await;
             assert_eq!(highlights(&answer), expected, "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_two_letter_kind_word_finds_its_kind() {
+        let pack = TempDir::new("short-kind-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        writer
+            .add(
+                &poi(1, "Haneda", "aeroway:aerodrome", [139.78, 35.55]).into(),
+                None,
+            )
+            .expect("airport");
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("short-kind-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::DEFAULT), None, None);
+
+        let answer = get_ok(
+            &router,
+            "/autocomplete?q=%E7%A9%BA%E6%B8%AF&focus=139.7,35.6",
+        )
+        .await;
+        assert_eq!(answer["features"][0]["properties"]["name"], "Haneda");
     }
 
     #[tokio::test]
