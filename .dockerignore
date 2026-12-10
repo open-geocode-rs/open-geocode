@@ -1,4 +1,5 @@
-# Allow-list: the server build reads only the manifests, src and the catalogs src embeds.
+# Allow-list: the server build reads only the manifests, src and catalog, which src embeds from.
+# catalog/upstream holds the raw downloads the catalogs are made from; src never reads it.
 # rust-toolchain.toml stays out so the builder image's pinned toolchain is used, not a fresh stable.
 *
 !Cargo.toml
@@ -8,7 +9,5 @@
 !about.toml
 !about.hbs
 !src
-!catalog/places.json
-!catalog/licences.json.zst
-!catalog/overture-notices
-!catalog/categories.json.zst
+!catalog
+catalog/upstream
