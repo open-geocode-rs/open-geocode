@@ -709,7 +709,19 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             let mut hits = if named_as_typed {
                 named
             } else {
-                nearest_of_category(state, &as_typed, limit, named, true)?.0
+                let said_here = || {
+                    let caller = match as_typed.focus {
+                        Some([lon, lat]) => state.callers.at(state, lon, lat)?,
+                        None => Arc::default(),
+                    };
+                    Ok(kind_said_here(
+                        state,
+                        &as_typed.query,
+                        &api::Languages::default(),
+                        &caller,
+                    ))
+                };
+                nearest_of_category(state, &as_typed, limit, named, true, said_here)?.0
             };
             for hit in &mut hits {
                 hit.highlights = Default::default();
@@ -980,13 +992,17 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                 let ranked = if addressed {
                     named
                 } else {
-                    let (mut named, kind) =
-                        nearest_of_category(state, &options, limit, named, placed.is_empty())?;
-                    let kind = if kind_said_here(state, &options.query, &languages, &caller) {
-                        kind
-                    } else {
-                        0
-                    };
+                    let said_here =
+                        || Ok(kind_said_here(state, &options.query, &languages, &caller));
+                    let (mut named, kind) = nearest_of_category(
+                        state,
+                        &options,
+                        limit,
+                        named,
+                        placed.is_empty(),
+                        said_here,
+                    )?;
+                    let kind = if said_here()? { kind } else { 0 };
                     let rest = named.split_off(kind);
                     let ranked = crate::search::rank_places(
                         &state.searcher,
@@ -1293,12 +1309,13 @@ fn nearest_of_category(
     limit: usize,
     named: Vec<TextSearchHit>,
     typos: bool,
+    said_here: impl FnOnce() -> Result<bool>,
 ) -> Result<(Vec<TextSearchHit>, usize)> {
     let (named, exact_poi) = prefer_poi_names(state, options, limit, named)?;
     let exact = categories::of_request(&options.query);
-    if !long_enough_for_a_kind(&options.query)
-        && !exact.as_ref().is_some_and(|request| request.whole)
-    {
+    let may_lead = long_enough_for_a_kind(&options.query)
+        || exact.as_ref().is_some_and(|request| request.whole) && said_here()?;
+    if !may_lead {
         return Ok((named, 0));
     }
     let typo = |kind: &str| category_typo(kind);
@@ -2178,6 +2195,12 @@ pub(crate) mod router_tests {
         write_lined(&mut writer, &canada);
         write_matched(&mut writer, &canada);
         write_named_pois(&mut writer);
+        writer
+            .add(
+                &poi(1701, "Kistler House", "building:house", [-79.0, 53.0]).into(),
+                None,
+            )
+            .expect("house");
         write_reverse_houses(&mut writer);
         write_reverse_streets(&mut writer);
         writer.set_extents(vec![(
@@ -4650,6 +4673,23 @@ pub(crate) mod router_tests {
         )
         .await;
         assert_eq!(answer["features"][0]["properties"]["name"], "Haneda");
+    }
+
+    #[tokio::test]
+    async fn a_two_letter_kind_word_of_a_language_not_spoken_there_finds_no_kind() {
+        let (_dir, router) = features_router("short-kind-elsewhere");
+
+        let answer = get_ok(&router, "/autocomplete?q=ti&focus=-79.0,53.0").await;
+        let names = answer["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .map(|feature| feature["properties"]["name"].clone())
+            .collect::<Vec<_>>();
+        assert!(
+            !names.contains(&serde_json::json!("Kistler House")),
+            "{names:?}"
+        );
     }
 
     #[tokio::test]
