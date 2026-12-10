@@ -64,6 +64,7 @@ struct Lines {
     interactive: VecDeque<Waiting>,
     standard: VecDeque<Waiting>,
     reaper_until: Option<Instant>,
+    drainers: usize,
     closed: bool,
 }
 
@@ -138,10 +139,13 @@ impl Lookups {
             };
             let _ = send.send(reply);
         });
-        self.queue
+        let drain = self
+            .queue
             .push(class, self.caps.of(class), Ticket { cancel, job });
-        let queue = Arc::clone(&self.queue);
-        self.pool.spawn(move || queue.serve_one());
+        if drain {
+            let queue = Arc::clone(&self.queue);
+            self.pool.spawn(move || queue.drain());
+        }
         match receive.await {
             Ok(Reply::Ran(Ok(outcome))) => outcome.map_err(Problem::from),
             Ok(Reply::Ran(Err(payload))) => Err(Problem::panicked(payload.as_ref())),
@@ -152,6 +156,11 @@ impl Lookups {
     #[cfg(test)]
     fn waiting(&self) -> usize {
         self.queue.lock().len()
+    }
+
+    #[cfg(test)]
+    fn drainers(&self) -> usize {
+        self.queue.lock().drainers
     }
 }
 
@@ -167,7 +176,7 @@ impl Queue {
         self.lines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn push(&self, class: Class, cap: Duration, ticket: Ticket) {
+    fn push(&self, class: Class, cap: Duration, ticket: Ticket) -> bool {
         let mut lines = self.lock();
         let waiting = Waiting {
             admit_by: Instant::now() + cap,
@@ -177,11 +186,16 @@ impl Queue {
             Class::Interactive => lines.interactive.push_back(waiting),
             Class::Standard => lines.standard.push_back(waiting),
         }
+        let drain = lines.drainers < self.workers;
+        if drain {
+            lines.drainers += 1;
+        }
         let wake_reaper = self.reaper_late(&lines);
         drop(lines);
         if wake_reaper {
             self.due.notify_one();
         }
+        drain
     }
 
     fn reaper_late(&self, lines: &Lines) -> bool {
@@ -194,27 +208,30 @@ impl Queue {
                 .is_some_and(|earliest| lines.reaper_until.is_none_or(|until| earliest < until))
     }
 
-    fn serve_one(&self) {
-        let mut lines = self.lock();
-        let Some(Waiting { admit_by, ticket }) = lines
-            .interactive
-            .pop_front()
-            .or_else(|| lines.standard.pop_front())
-        else {
-            return;
-        };
-        self.running.fetch_add(1, Ordering::AcqRel);
-        let wake_reaper = self.reaper_late(&lines);
-        drop(lines);
-        if wake_reaper {
-            self.due.notify_one();
+    fn drain(&self) {
+        loop {
+            let mut lines = self.lock();
+            let Some(Waiting { admit_by, ticket }) = lines
+                .interactive
+                .pop_front()
+                .or_else(|| lines.standard.pop_front())
+            else {
+                lines.drainers -= 1;
+                return;
+            };
+            self.running.fetch_add(1, Ordering::AcqRel);
+            let wake_reaper = self.reaper_late(&lines);
+            drop(lines);
+            if wake_reaper {
+                self.due.notify_one();
+            }
+            if Instant::now() > admit_by {
+                ticket.settle(Admit::Refuse);
+            } else {
+                ticket.settle(Admit::Run);
+            }
+            self.running.fetch_sub(1, Ordering::AcqRel);
         }
-        if Instant::now() > admit_by {
-            ticket.settle(Admit::Refuse);
-        } else {
-            ticket.settle(Admit::Run);
-        }
-        self.running.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -379,6 +396,30 @@ mod tests {
             assert!(task.await.expect("joined").is_ok());
         }
         assert_eq!(*order.lock().expect("order"), ["i1", "i2", "s1"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_lookups_schedule_no_more_drainers_than_workers() {
+        let lookups = lookups(LONG, Duration::from_secs(10));
+        let (release, held) = hold(&lookups).await;
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let tasks = (0..20)
+            .map(|_| submit(&lookups, Class::Interactive, "i", &order))
+            .collect::<Vec<_>>();
+        queued(&lookups, 20).await;
+        assert_eq!(lookups.drainers(), 1);
+        release.send(()).expect("release");
+        held.await.expect("held");
+        for task in tasks {
+            assert!(task.await.expect("joined").is_ok());
+        }
+        assert_eq!(order.lock().expect("order").len(), 20);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lookups.drainers() > 0 {
+            assert!(Instant::now() < deadline, "a drainer never stopped");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        probe(&lookups).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
