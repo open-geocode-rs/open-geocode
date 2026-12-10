@@ -67,8 +67,9 @@ use crate::{
         progress::{BuildObserver, BuildStage, Progress, TerminalObserver},
         qrank::QRank,
         report::{
-            BUILD_REPORT_SCHEMA_VERSION, BuilderReport, CheckpointReport, QRankReport, ReportInput,
-            ResumeReport, SlashNumberCounts, SorterReport, StageReport, TimezoneReport,
+            BUILD_REPORT_SCHEMA_VERSION, BuilderReport, CheckpointReport, GeometryResolutionCounts,
+            QRankReport, ReportInput, ResumeReport, SlashNumberCounts, SorterReport, StageReport,
+            TimezoneReport,
         },
         resume::{self, FORMAT_VERSION, FileStamp, Fingerprint, Found, Leftover, Manifest},
     },
@@ -1326,24 +1327,14 @@ impl<'a> Run<'a> {
                     kept_blobs.push(offset);
                 }
                 for (feature, refs) in output.ways {
-                    let resolution = &mut build.report.geometry_resolution;
-                    resolution.required_node_refs += refs.len() as u64;
-                    kept.all += 1;
-                    kept.records += 1;
-                    match feature.kind {
-                        WayKind::Address => {
-                            resolution.address_way_stubs += 1;
-                            kept.addresses += 1;
-                        }
-                        WayKind::Poi => resolution.poi_way_stubs += 1,
-                        WayKind::Street => {
-                            resolution.street_way_stubs += 1;
-                            kept.streets += 1;
-                        }
-                        WayKind::Interpolation => {
-                            resolution.interpolation_way_stubs += 1;
-                            interpolation_anchor_ids.extend_from_slice(&refs);
-                        }
+                    count_kept_way(
+                        &mut kept,
+                        &mut build.report.geometry_resolution,
+                        feature.kind,
+                        &refs,
+                    );
+                    if feature.kind == WayKind::Interpolation {
+                        interpolation_anchor_ids.extend_from_slice(&refs);
                     }
                 }
                 part.extend(output.relations.iter().cloned().map(GeometryItem::Relation));
@@ -4254,6 +4245,29 @@ impl Geometry {
             }
         }
         Ok(())
+    }
+}
+
+fn count_kept_way(
+    kept: &mut KeptWays,
+    resolution: &mut GeometryResolutionCounts,
+    kind: WayKind,
+    refs: &[i64],
+) {
+    resolution.required_node_refs += refs.len() as u64;
+    kept.all += 1;
+    kept.records += 1;
+    match kind {
+        WayKind::Address => {
+            resolution.address_way_stubs += 1;
+            kept.addresses += 1;
+        }
+        WayKind::Poi => resolution.poi_way_stubs += 1,
+        WayKind::Street => {
+            resolution.street_way_stubs += 1;
+            kept.streets += 1;
+        }
+        WayKind::Interpolation => resolution.interpolation_way_stubs += 1,
     }
 }
 
