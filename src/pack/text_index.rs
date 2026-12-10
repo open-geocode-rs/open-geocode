@@ -42,7 +42,7 @@ use crate::{
 };
 
 pub const TEXT_SECTION_PREFIX: &str = "text/";
-pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 16;
+pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 17;
 pub(crate) const POSTCODE_AREA_RADIUS_M: f64 = 10_000.0;
 
 const MIN_INDEX_MEMORY_BYTES: usize = 16 << 20;
