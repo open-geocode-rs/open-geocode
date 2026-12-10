@@ -5456,8 +5456,12 @@ pub(crate) mod router_tests {
                 })
             })
             .collect::<Vec<_>>();
+        drop(started);
         for _ in 0..workers {
-            start.recv().await.expect("a worker took a held lookup");
+            tokio::time::timeout(Duration::from_secs(10), start.recv())
+                .await
+                .expect("the workers took the held lookups in time")
+                .expect("a worker took a held lookup");
         }
         let router = build_router(state, None, None);
 
