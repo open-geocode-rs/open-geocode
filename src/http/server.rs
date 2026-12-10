@@ -4642,6 +4642,10 @@ pub(crate) mod router_tests {
                 "/autocomplete?q=tori&focus=-79.0,53.0&lang=fi",
                 "Lamplight Market",
             ),
+            (
+                "/autocomplete?q=tori&focus=-79.0,53.0&lang=FI",
+                "Lamplight Market",
+            ),
         ] {
             let answer = get_ok(&router, uri).await;
             assert_eq!(first(&answer), expected, "{uri}");

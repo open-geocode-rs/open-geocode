@@ -175,7 +175,7 @@ pub fn said_in(query: &str, languages: &[&str]) -> bool {
             language
                 .split(['-', '_', '@'])
                 .next()
-                .is_some_and(|base| spoken.contains(base))
+                .is_some_and(|base| spoken.contains(&base.to_ascii_lowercase()))
         })
     })
 }
@@ -539,6 +539,8 @@ mod tests {
         assert!(!said_in("mont", &["en"]));
         assert!(said_in("Bar", &["en"]));
         assert!(said_in("pharmacie", &["fr-CA"]));
+        assert!(said_in("tori", &["FI"]));
+        assert!(said_in("pharmacie", &["FR-CA"]));
         assert!(!said_in("no such word", &["en"]));
     }
 
