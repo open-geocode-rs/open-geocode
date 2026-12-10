@@ -471,10 +471,13 @@ impl Autocomplete<'_> {
         let numbers = (1..tokens.len()).filter(|&at| is_address_number_token(&tokens[at]));
         for at in numbers {
             let number = &tokens[at];
+            let before = &tokens[at - 1];
             let names_it = |hit: &TextSearchHit| {
                 search_key(&hit.record.name).is_some_and(|name| {
-                    name.split_whitespace()
-                        .any(|word| types_word(number, word, true))
+                    let words = name.split_whitespace().collect::<Vec<_>>();
+                    words.windows(2).any(|pair| {
+                        types_word(before, pair[0], false) && types_word(number, pair[1], true)
+                    })
                 })
             };
             if as_typed.iter().any(names_it) {
@@ -974,6 +977,43 @@ mod tests {
             Some("osm:node:2002")
         );
         assert_eq!(first("pier 39").as_deref(), Some("osm:node:2003"));
+    }
+
+    #[test]
+    fn a_short_number_after_a_street_finds_the_house_before_a_postcode() {
+        let temp_dir = TempDir::new("autocomplete-street-number-postcode");
+        let mut writer = PackFixture::create(&temp_dir).expect("writer");
+        writer
+            .add(
+                &address_record("osm:node:1", "9", "King Street East", Some("Toronto"), None)
+                    .into(),
+                None,
+            )
+            .expect("house");
+        for at in 0..8 {
+            let postcode = format!("9810{at}");
+            let record = AddressRecord {
+                geometry: crate::geo::point_geometry(-122.33, 47.6),
+                ..address_record(
+                    &format!("osm:node:{}", at + 10),
+                    &format!("90{at}"),
+                    "South King Street",
+                    None,
+                    Some(&postcode),
+                )
+            };
+            writer.add(&record.into(), None).expect("far house");
+        }
+        writer.finish().expect("finish");
+        let searcher = TextSearcher::open(&temp_dir).expect("searcher");
+        let places = searcher.places();
+        let options = TextAutocompleteOptions {
+            focus: Some([-79.38, 43.65]),
+            ..TextAutocompleteOptions::new("king street 9", 5)
+        };
+
+        let found = suggest(&searcher, &places, &options).expect("suggest");
+        assert_eq!(found[0].record.id, "osm:node:1");
     }
 
     #[test]

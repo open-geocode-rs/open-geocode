@@ -1,0 +1,8 @@
+# A street then a short house number, typed near the caller.
+# query	focus	top	expect	note
+king street 9	-79.380,43.650	1	address@43.6492,-79.3770~0.3:king street east	a postcode starting with the number is not the house
+Seneca Avenue 2	-79.359,43.657	1	address@43.6298,-79.3588~0.3:seneca
+Spandauer Straße 2	13.403,52.548	1	address@52.5214,13.4035~0.3:spandauer
+Waltherstraße 5	11.563,48.155	1	address@48.1282,11.5635~0.3:walther
+Eagle Street 1	-73.961,40.762	1	address@40.7348,-73.9613~0.3:eagle
+Railway Street 1	151.192,-33.849	1	address@-33.8756,151.1919~0.3:railway

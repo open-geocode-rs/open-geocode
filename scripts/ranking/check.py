@@ -69,6 +69,7 @@ SECTIONS = {
     "misspelling": "A place name with a common spelling mistake.",
     "other_script": "A place in a non-Latin script.",
     "address_town": "A street, number and the first letters of its town.",
+    "street_number": "A street then a short house number, typed near the caller.",
     "labels": "Same-named answers carry labels that tell them apart, in the query's script.",
     "famous_slot": "Near matches leave a row for a famous place with the typed name.",
 }
