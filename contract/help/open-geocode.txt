@@ -537,11 +537,6 @@ Options:
           [env: OG_LOOKUP_TIMEOUT_MS]
           [default: 1000]
 
-      --max-concurrent-lookups <COUNT>
-          Most single lookups running at once; one more is refused with 503 `busy`. Defaults to four per CPU
-          
-          [env: OG_MAX_CONCURRENT_LOOKUPS]
-
       --max-batch-items <COUNT>
           Most items one QUERY or POST batch may hold
           

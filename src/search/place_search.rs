@@ -359,7 +359,10 @@ impl PlaceSearch<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        clauses.extend(self.completion.documents.queries.scope_clauses(filters));
+        clauses.extend(self.completion.documents.queries.scope_clauses(&Filters {
+            bbox: None,
+            ..*filters
+        }));
         for layer in except {
             clauses.push((
                 Occur::MustNot,
@@ -380,7 +383,7 @@ impl PlaceSearch<'_> {
                     .queries
                     .term_query(Term::from_field_text(field, word), IndexRecordOption::Basic)
             });
-            clauses.push((Occur::Must, Box::new(BooleanQuery::union(either.into()))));
+            clauses.push((Occur::Must, Box::new(Union::sum(either.into()))));
         }
         clauses.push(self.completion.documents.queries.product_clause());
         clauses.push(self.completion.documents.queries.parcel_clause());
@@ -389,10 +392,15 @@ impl PlaceSearch<'_> {
             focus,
             ..Ranking::default()
         };
+        let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
+        let query = match filters.bbox {
+            Some(bbox) => Box::new(self.completion.documents.queries.bounded(query, bbox)),
+            None => query,
+        };
         let searcher = self.completion.documents.queries.reader.searcher();
         let docs = self.completion.documents.queries.house_search(
             &searcher,
-            &BooleanQuery::new(clauses),
+            &query,
             &TopDocs::with_limit(window).tweak_score(FameKeys {
                 columns: self.completion.documents.columns,
                 focus,

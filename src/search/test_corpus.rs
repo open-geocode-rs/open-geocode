@@ -1076,6 +1076,34 @@ fn write_autocomplete(writer: &mut PackFixture) {
             None,
         )
         .expect("poi");
+    for (id, number, street, town, point) in [
+        ("osm:node:2005", "1", "3e Esweg", "Wierden", [6.57, 52.36]),
+        ("osm:node:2006", "1", "1e Esweg", "Wierden", [6.58, 52.36]),
+        (
+            "osm:node:2007",
+            "18",
+            "Rozengaard 14",
+            "Lelystad",
+            [5.5, 52.5],
+        ),
+        (
+            "osm:node:2008",
+            "1",
+            "Rozengaard 18",
+            "Lelystad",
+            [5.51, 52.5],
+        ),
+    ] {
+        let record = address_record(id, number, street, Some(town), None);
+        write_located(writer, record, point, None);
+    }
+    for (id, number, postcode, lon) in [
+        ("osm:node:2009", "1.1", Some("5330"), 8.29),
+        ("osm:node:2010", "1", None, 8.291),
+    ] {
+        let record = address_record(id, number, "Bahnhofstrasse", Some("Zurzach"), postcode);
+        write_located(writer, record, [lon, 47.59], None);
+    }
     let pier = address_record("osm:node:2004", "39", "Pier Street", None, None);
     write_located(writer, pier, [-89.0, 41.0], None);
 

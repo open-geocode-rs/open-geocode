@@ -83,7 +83,7 @@ impl ContextPart {
     }
 }
 
-fn unit_in(words: &[String], from: usize) -> Option<usize> {
+pub(super) fn unit_in(words: &[String], from: usize) -> Option<usize> {
     let flat = |word: &String| {
         word.chars().any(|character| character.is_ascii_digit()) || word.chars().count() == 1
     };

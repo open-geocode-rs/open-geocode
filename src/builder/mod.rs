@@ -33,6 +33,8 @@ impl crate::pack::InGeneration<crate::pack::Writer> {
         let (mut sealed, _) = self.seal()?;
         crate::structured::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
         crate::ids::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
+        crate::search::prefix_lists::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
+        crate::search::famed::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
         sealed.publish()
     }
 }

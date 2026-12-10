@@ -12,7 +12,7 @@ use super::{
     autocomplete_query_tokens, name_starts_as, search_key,
 };
 
-const REACH_BANDS_M: [f64; 7] = [
+pub(super) const REACH_BANDS_M: [f64; 7] = [
     50_000.0,
     100_000.0,
     200_000.0,
@@ -25,6 +25,8 @@ const REACH_BANDS_M: [f64; 7] = [
 const REACH_IMPORTANCE: [u8; 7] = [81, 91, 101, 115, 125, 135, 148];
 
 const HOME_DEPTH: usize = 3;
+
+const LOCAL_BANDS: usize = 3;
 
 pub(crate) const FAME_GROUP: u8 = 30;
 
@@ -44,7 +46,7 @@ enum Tier {
     Here,
 }
 
-fn reach_band(importance: u8) -> usize {
+pub(super) fn reach_band(importance: u8) -> usize {
     REACH_IMPORTANCE
         .iter()
         .position(|top| importance <= *top)
@@ -59,7 +61,7 @@ fn distance_band(distance_m: f64) -> usize {
 }
 
 fn is_branch_category(category: &str) -> bool {
-    category.starts_with("shop:")
+    category.starts_with("shop:") && category != "shop:mall"
         || [
             "amenity:cafe",
             "amenity:fast_food",
@@ -109,6 +111,9 @@ struct Ranked {
     own_whole: bool,
     weak: Option<Tier>,
     depth: usize,
+    strong: bool,
+    local: bool,
+    yields: bool,
 }
 
 pub(crate) fn rank(
@@ -137,6 +142,14 @@ pub(crate) fn rank(
                 around.push(hit);
             }
         }
+    }
+    let mut home_names = Vec::new();
+    for &id in &caller.areas {
+        home_names.extend(
+            std::iter::once(pack.record_summary(id)?.name)
+                .chain(pack.language_names(id).map(str::to_string))
+                .filter_map(|name| super::name_words(&name)),
+        );
     }
     let mut seen = HashSet::new();
     let hits = hits
@@ -168,8 +181,24 @@ pub(crate) fn rank(
         } else {
             Vec::new()
         };
-        let names = std::iter::once(hit.record.name.as_str())
+        let own_names = std::iter::once(hit.record.name.as_str())
             .chain(pack.language_names(hit.record_id))
+            .collect::<Vec<_>>();
+        let local_names = own_names
+            .iter()
+            .filter_map(|name| super::name_words(name))
+            .filter_map(|name| {
+                home_names.iter().find_map(|home| {
+                    name.strip_prefix(home.as_str())
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .map(str::to_string)
+                })
+            })
+            .collect::<Vec<_>>();
+        let names = own_names
+            .iter()
+            .copied()
+            .chain(local_names.iter().map(String::as_str))
             .chain(alt_names.iter().map(String::as_str))
             .collect::<Vec<_>>();
         let mut areas = Vec::new();
@@ -212,8 +241,12 @@ pub(crate) fn rank(
         } else {
             0
         };
-        let own_whole = super::name_words(&hit.record.name).is_some_and(|name| name == typed);
+        let rest = super::without_words_of_kind(&tokens, &hit);
+        let is_typed = |name: &str| name == typed || rest.as_deref() == Some(name);
+        let own_whole = super::name_words(&hit.record.name).is_some_and(|name| is_typed(&name));
         let mut weak = None;
+        let mut strong = false;
+        let mut yields = false;
         let (begins, other_only, whole, own_whole, tier, fame) = match importance {
             0 => (
                 true,
@@ -230,7 +263,7 @@ pub(crate) fn rank(
                 };
                 let whole_at = names
                     .iter()
-                    .position(|name| super::name_words(name).is_some_and(|name| name == typed));
+                    .position(|name| super::name_words(name).is_some_and(|name| is_typed(&name)));
                 let whole = whole_at.is_some();
                 let translated = names.len() - alt_names.len();
                 let own_whole = whole_at.is_some_and(|at| at < translated);
@@ -249,6 +282,9 @@ pub(crate) fn rank(
                     });
                 let begins = whole
                     || ends
+                    || names[..translated]
+                        .iter()
+                        .any(|name| names_in_order(name, &tokens))
                     || names.iter().enumerate().any(|(at, name)| starts(at, name))
                     || named_then_placed(&names, &hit.record.label, &areas, &tokens);
                 let begins_own = own_whole
@@ -267,8 +303,13 @@ pub(crate) fn rank(
                 let reach = reach_tier(known_for, distance, home);
                 let tier = match (distance, reach) {
                     _ if begins_own && caller.areas.contains(&hit.record_id) => Tier::Here,
-                    (Some(distance), _) if own_whole && distance <= REACH_BANDS_M[0] => Tier::Here,
-                    (Some(distance), Tier::Reach | Tier::Home) if !whole && !covered => {
+                    (Some(distance), _) if own_whole && distance <= REACH_BANDS_M[0] => {
+                        yields = reach != Tier::Home;
+                        Tier::Here
+                    }
+                    (Some(distance), Tier::Reach | Tier::Home)
+                        if !(whole || covered || begins_own && known > PART_TYPED_WORLDWIDE) =>
+                    {
                         if distance <= REACH_BANDS_M[0] {
                             Tier::Reach
                         } else {
@@ -278,6 +319,7 @@ pub(crate) fn rank(
                     (_, tier) => tier,
                 };
                 weak = (begins && tier == Tier::Out && reach == Tier::Home).then_some(reach);
+                strong = reach == Tier::Home;
                 (
                     begins,
                     begins && !begins_own,
@@ -293,6 +335,9 @@ pub(crate) fn rank(
         } else {
             usize::MAX
         };
+        let local =
+            distance.is_some_and(|distance| usize::from(super::focus_band(distance)) < LOCAL_BANDS);
+        let strong = strong || local;
         ranked.push(Ranked {
             hit,
             begins,
@@ -303,16 +348,40 @@ pub(crate) fn rank(
             own_whole,
             weak,
             depth,
+            strong,
+            local,
+            yields,
         });
     }
 
-    let ranked = merge_items(pack, ranked)?;
+    let mut ranked = merge_items(pack, ranked)?;
+    let band_of = |entry: &Ranked| distance_of(&entry.hit).map(super::focus_band);
+    let nearest_famed = ranked
+        .iter()
+        .filter(|entry| entry.fame.is_some() && entry.begins && entry.tier > Tier::Out)
+        .filter_map(band_of)
+        .min();
+    for entry in &mut ranked {
+        if entry.fame.is_none()
+            && entry.tier == Tier::Here
+            && band_of(entry)
+                .zip(nearest_famed)
+                .is_some_and(|(own, famed)| own > famed)
+        {
+            entry.tier = Tier::Reach;
+        }
+    }
     let best = ranked
         .iter()
         .filter(|entry| entry.begins && entry.tier > Tier::Out)
         .filter_map(|entry| entry.fame)
         .max()
         .unwrap_or_default();
+    for entry in &mut ranked {
+        if entry.yields && entry.fame.is_some_and(|fame| best - fame >= FAME_GROUP) {
+            entry.tier = Tier::Reach;
+        }
+    }
     let promoted = |entry: &Ranked| {
         entry.tier > Tier::Out
             && entry.whole
@@ -336,32 +405,16 @@ pub(crate) fn rank(
 
     let mut out = Vec::new();
     for entries in buckets.into_values().rev() {
-        let (mut famed, legacy): (Vec<_>, Vec<_>) =
+        let (famed, legacy): (Vec<_>, Vec<_>) =
             entries.into_iter().partition(|entry| entry.fame.is_some());
-        famed.sort_by_key(|entry| std::cmp::Reverse(entry.fame));
-        let mut grouped = Vec::with_capacity(famed.len());
-        let mut leader = None;
-        let mut group = 0usize;
-        for entry in famed {
-            let fame = entry.fame.unwrap_or_default();
-            match leader {
-                Some(top) if top - fame < FAME_GROUP => {}
-                _ => {
-                    leader = Some(fame);
-                    group += 1;
-                }
-            }
-            grouped.push((group, entry));
-        }
-        grouped.sort_by_key(|(group, entry)| {
-            (
-                *group,
-                !entry.whole,
-                entry.depth,
-                std::cmp::Reverse(entry.fame),
-            )
-        });
-        out.extend(grouped.into_iter().map(|(_, entry)| entry).chain(legacy));
+        let (strong, weak): (Vec<_>, Vec<_>) = famed.into_iter().partition(|entry| entry.strong);
+        let (weak_local, weak): (Vec<_>, Vec<_>) = weak.into_iter().partition(|entry| entry.local);
+        let (local, legacy): (Vec<_>, Vec<_>) = legacy.into_iter().partition(|entry| entry.local);
+        out.extend(fame_ordered(strong));
+        out.extend(fame_ordered(weak_local));
+        out.extend(local);
+        out.extend(fame_ordered(weak));
+        out.extend(legacy);
     }
     if let Some(at) = out
         .iter()
@@ -377,6 +430,48 @@ pub(crate) fn rank(
     let mut out = out.into_iter().map(|entry| entry.hit).collect::<Vec<_>>();
     out.truncate(limit);
     Ok(out)
+}
+
+fn fame_ordered(mut famed: Vec<Ranked>) -> impl Iterator<Item = Ranked> {
+    famed.sort_by_key(|entry| std::cmp::Reverse(entry.fame));
+    let mut grouped = Vec::with_capacity(famed.len());
+    let mut leader = None;
+    let mut group = 0usize;
+    for entry in famed {
+        let fame = entry.fame.unwrap_or_default();
+        match leader {
+            Some(top) if top - fame < FAME_GROUP => {}
+            _ => {
+                leader = Some(fame);
+                group += 1;
+            }
+        }
+        grouped.push((group, entry));
+    }
+    grouped.sort_by_key(|(group, entry)| {
+        (
+            *group,
+            !entry.whole,
+            entry.other_only,
+            entry.depth,
+            !entry.local,
+            std::cmp::Reverse(entry.fame),
+        )
+    });
+    grouped.into_iter().map(|(_, entry)| entry)
+}
+
+pub(super) fn names_in_order(name: &str, tokens: &[String]) -> bool {
+    let Some(name) = super::name_words(name) else {
+        return false;
+    };
+    let mut words = name.split_whitespace();
+    let last = tokens.len().saturating_sub(1);
+    tokens.len() > 1
+        && tokens
+            .iter()
+            .enumerate()
+            .all(|(at, typed)| words.any(|word| super::types_word(typed, word, at == last)))
 }
 
 fn named_then_placed(names: &[&str], label: &str, areas: &[String], tokens: &[String]) -> bool {
@@ -409,14 +504,16 @@ fn named_then_placed(names: &[&str], label: &str, areas: &[String], tokens: &[St
 }
 
 fn merge_items(pack: &Reader, ranked: Vec<Ranked>) -> Result<Vec<Ranked>> {
-    let mut kept: Vec<Ranked> = Vec::with_capacity(ranked.len());
+    let mut kept: Vec<(Ranked, Twin)> = Vec::with_capacity(ranked.len());
     'entries: for mut entry in ranked {
-        for held in &mut kept {
-            let Some(swap) = twin(pack, &held.hit, &entry.hit)? else {
+        let mut entry_item = item(pack, &entry.hit)?;
+        for (held, held_item) in &mut kept {
+            let Some(swap) = twin(pack, (&held.hit, *held_item), (&entry.hit, entry_item))? else {
                 continue;
             };
             if swap {
                 std::mem::swap(&mut held.hit, &mut entry.hit);
+                std::mem::swap(held_item, &mut entry_item);
             }
             let own = held.begins && !held.other_only || entry.begins && !entry.other_only;
             held.begins |= entry.begins;
@@ -427,40 +524,49 @@ fn merge_items(pack: &Reader, ranked: Vec<Ranked>) -> Result<Vec<Ranked>> {
             held.fame = held.fame.max(entry.fame);
             continue 'entries;
         }
-        kept.push(entry);
+        kept.push((entry, entry_item));
     }
-    Ok(kept)
+    Ok(kept.into_iter().map(|(entry, _)| entry).collect())
 }
 
 pub(crate) fn merge_twins(pack: &Reader, hits: Vec<TextSearchHit>) -> Result<Vec<TextSearchHit>> {
-    let mut kept: Vec<TextSearchHit> = Vec::with_capacity(hits.len());
+    let mut kept: Vec<(TextSearchHit, Twin)> = Vec::with_capacity(hits.len());
     'hits: for hit in hits {
-        for held in &mut kept {
-            if let Some(swap) = twin(pack, held, &hit)? {
+        let hit_item = item(pack, &hit)?;
+        for (held, held_item) in &mut kept {
+            if let Some(swap) = twin(pack, (held, *held_item), (&hit, hit_item))? {
                 if swap {
                     *held = hit;
+                    *held_item = hit_item;
                 }
                 continue 'hits;
             }
         }
-        kept.push(hit);
+        kept.push((hit, hit_item));
     }
-    Ok(kept)
+    Ok(kept.into_iter().map(|(hit, _)| hit).collect())
 }
 
-fn twin(pack: &Reader, held: &TextSearchHit, entry: &TextSearchHit) -> Result<Option<bool>> {
-    let records = pack.records();
-    let (held_place, entry_place) = (is_place(&held.record.layer), is_place(&entry.record.layer));
-    let poi = |hit: &TextSearchHit| hit.record.layer == Layer::Poi.as_str();
-    if !(held_place || poi(held))
-        || !(entry_place || poi(entry))
-        || is_branch(held)
-        || is_branch(entry)
-    {
+type Twin = Option<Option<u32>>;
+
+fn item(pack: &Reader, hit: &TextSearchHit) -> Result<Twin> {
+    let poi = hit.record.layer == Layer::Poi.as_str();
+    if !(is_place(&hit.record.layer) || poi) || is_branch(hit) {
         return Ok(None);
     }
-    let item = |hit: &TextSearchHit| records.wikidata(hit.record_id);
-    if let (Some(left), Some(right)) = (item(held)?, item(entry)?)
+    Ok(Some(pack.records().wikidata(hit.record_id)?))
+}
+
+fn twin(
+    pack: &Reader,
+    (held, held_item): (&TextSearchHit, Twin),
+    (entry, entry_item): (&TextSearchHit, Twin),
+) -> Result<Option<bool>> {
+    let (held_place, entry_place) = (is_place(&held.record.layer), is_place(&entry.record.layer));
+    let (Some(held_item), Some(entry_item)) = (held_item, entry_item) else {
+        return Ok(None);
+    };
+    if let (Some(left), Some(right)) = (held_item, entry_item)
         && left == right
     {
         return Ok(Some(if held_place && entry_place {
@@ -555,6 +661,10 @@ pub(crate) fn country_of(pack: &Reader, record_id: RowIndex) -> Result<Option<Co
     }))
 }
 
+pub(super) fn reaches(importance: u8, distance_m: f64) -> bool {
+    reach_tier(importance, Some(distance_m), true) > Tier::Out
+}
+
 fn reach_tier(importance: u8, distance: Option<f64>, same_country: bool) -> Tier {
     let reach = reach_band(importance);
     let at = match distance {
@@ -589,10 +699,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn typed_words_found_in_order_inside_a_name_begin_it() {
+        let tokens = ["eaton".to_string(), "cen".to_string()];
+        assert!(names_in_order("CF Toronto Eaton Centre", &tokens));
+        assert!(!names_in_order("Centre Eaton", &tokens));
+        assert!(!names_in_order("Eaton Centre", &tokens[..1]));
+    }
+
+    #[test]
     fn a_shop_or_cafe_is_a_branch_and_a_monument_is_not() {
         assert!(is_branch_category("shop:supermarket"));
         assert!(is_branch_category("amenity:cafe"));
         assert!(!is_branch_category("historic:monument"));
+        assert!(!is_branch_category("shop:mall"));
         assert!(!is_branch_category("aeroway:aerodrome"));
     }
 

@@ -20,6 +20,10 @@ use tantivy::{
     indexer::merge_indices,
     merge_policy::NoMergePolicy,
     schema::{FAST, Field, IndexRecordOption, STRING, Schema, TextFieldIndexing, TextOptions},
+    tokenizer::{
+        LowerCaser, PreTokenizedString, RemoveLongFilter, SimpleTokenizer, TextAnalyzer, Token,
+        TokenStream,
+    },
 };
 
 use crate::{
@@ -38,7 +42,7 @@ use crate::{
 };
 
 pub const TEXT_SECTION_PREFIX: &str = "text/";
-pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 16;
+pub const TEXT_INDEX_SCHEMA_VERSION: u32 = 17;
 pub(crate) const POSTCODE_AREA_RADIUS_M: f64 = 10_000.0;
 
 const MIN_INDEX_MEMORY_BYTES: usize = 16 << 20;
@@ -76,6 +80,22 @@ const PLACE_NAME_FIELD: &str = "place_name_text";
 const PLACE_CONTENT_FIELD: &str = "place_content_text";
 const PLACE_AUTOCOMPLETE_SUBJECT_FIELD: &str = "place_autocomplete_subject_text";
 const PLACE_ADDRESS_NUMBER_FIELD: &str = "place_address_number";
+const FAMED_SUBJECT_FIELD: &str = "famed_subject_text";
+const STREET_SUBJECT_FIELD: &str = "street_subject_text";
+const SUBJECT_GRAMS_FIELD: &str = "autocomplete_subject_grams";
+const PLACE_SUBJECT_GRAMS_FIELD: &str = "place_autocomplete_subject_grams";
+const FAMED_GRAMS_FIELD: &str = "famed_subject_grams";
+const STREET_GRAMS_FIELD: &str = "street_subject_grams";
+pub const PREFIX_GRAM_CHARS: usize = 5;
+const STREET_LAYERS: [Layer; 2] = [Layer::Street, Layer::Interpolation];
+const FAMED_LAYERS: [Layer; 6] = [
+    Layer::Country,
+    Layer::Region,
+    Layer::District,
+    Layer::Locality,
+    Layer::Neighbourhood,
+    Layer::Place,
+];
 pub(crate) const INTERPOLATION_START_FIELD: &str = "interpolation_start";
 pub(crate) const INTERPOLATION_END_FIELD: &str = "interpolation_end";
 pub(crate) const HOUSE_NUMBER_FIELD: &str = "house_number";
@@ -163,7 +183,14 @@ impl Numbers {
         let mut terms = Vec::new();
         let mut lowest: Option<u32> = None;
         for number in &projected.address_numbers {
-            terms.extend(address_number_terms(number));
+            for term in address_number_terms(number) {
+                if let Some((house, _)) = term.split_once(' ')
+                    && house.starts_with(|first: char| first.is_ascii_digit())
+                {
+                    terms.push(house.to_string());
+                }
+                terms.push(term);
+            }
             if let Some(base) = base_house_number(number) {
                 lowest = Some(lowest.map_or(base, |lowest| lowest.min(base)));
             }
@@ -221,6 +248,12 @@ pub struct Fields {
     pub prominence: Field,
     pub parcel_street: Option<Field>,
     pub parcel_number: Option<Field>,
+    pub famed_subject_text: Option<Field>,
+    pub street_subject_text: Option<Field>,
+    pub subject_grams: Option<Field>,
+    pub place_subject_grams: Option<Field>,
+    pub famed_grams: Option<Field>,
+    pub street_grams: Option<Field>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -595,7 +628,12 @@ impl Writer {
             return Ok(());
         }
         self.close_group()?;
-        if self.writers.is_some() || self.document_count == 0 {
+        if self.document_count == 0 {
+            return Err(Error::BadInput(
+                "the build kept no records; check the inputs and the areas it covers".to_owned(),
+            ));
+        }
+        if self.writers.is_some() {
             let mut writers = std::mem::take(self.writers()?);
             std::thread::scope(|scope| {
                 let commits = writers
@@ -668,6 +706,12 @@ impl Fields {
             prominence: schema.get_field(PROMINENCE_FIELD)?,
             parcel_street: schema.get_field(PARCEL_STREET_FIELD).ok(),
             parcel_number: schema.get_field(PARCEL_NUMBER_FIELD).ok(),
+            famed_subject_text: schema.get_field(FAMED_SUBJECT_FIELD).ok(),
+            street_subject_text: schema.get_field(STREET_SUBJECT_FIELD).ok(),
+            subject_grams: schema.get_field(SUBJECT_GRAMS_FIELD).ok(),
+            place_subject_grams: schema.get_field(PLACE_SUBJECT_GRAMS_FIELD).ok(),
+            famed_grams: schema.get_field(FAMED_GRAMS_FIELD).ok(),
+            street_grams: schema.get_field(STREET_GRAMS_FIELD).ok(),
         })
     }
 
@@ -693,6 +737,18 @@ impl Fields {
         }
     }
 
+    pub fn grams_of(&self, field: Field) -> Option<Field> {
+        if field == self.autocomplete_subject_text {
+            self.subject_grams
+        } else if Some(field) == self.famed_subject_text {
+            self.famed_grams
+        } else if Some(field) == self.street_subject_text {
+            self.street_grams
+        } else {
+            None
+        }
+    }
+
     pub fn for_places(self) -> Self {
         Self {
             name_text: self.place_name_text,
@@ -700,6 +756,11 @@ impl Fields {
             street_text: self.place_content_text,
             autocomplete_subject_text: self.place_autocomplete_subject_text,
             address_number: self.place_address_number,
+            famed_subject_text: None,
+            street_subject_text: None,
+            subject_grams: self.place_subject_grams,
+            famed_grams: None,
+            street_grams: None,
             ..self
         }
     }
@@ -781,6 +842,36 @@ impl Fields {
                 self.autocomplete_subject_text,
                 &projected.autocomplete_subject_text,
             );
+            let grams = self
+                .subject_grams
+                .map(|_| prefix_grams(&projected.autocomplete_subject_text));
+            let add_grams = |document: &mut TantivyDocument, field: Option<Field>| {
+                if let (Some(field), Some(grams)) = (field, &grams) {
+                    document.add_pre_tokenized_text(field, grams.clone());
+                }
+            };
+            add_grams(&mut document, self.subject_grams);
+            let within = |layers: &[Layer]| {
+                projected
+                    .layers
+                    .iter()
+                    .any(|layer| layers.iter().any(|kept| kept.as_str() == layer))
+            };
+            for (field, field_grams, layers) in [
+                (self.famed_subject_text, self.famed_grams, &FAMED_LAYERS[..]),
+                (
+                    self.street_subject_text,
+                    self.street_grams,
+                    &STREET_LAYERS[..],
+                ),
+            ] {
+                if let Some(field) = field
+                    && within(layers)
+                {
+                    document.add_text(field, &projected.autocomplete_subject_text);
+                    add_grams(&mut document, field_grams);
+                }
+            }
         }
         if let Some((start, end)) = projected.interpolation_range {
             document.add_u64(self.interpolation_start, start.into());
@@ -1107,6 +1198,20 @@ fn build_schema() -> (Schema, Fields) {
     let prominence = builder.add_u64_field(PROMINENCE_FIELD, FAST);
     let parcel_street = builder.add_text_field(PARCEL_STREET_FIELD, searchable_text_options());
     let parcel_number = builder.add_text_field(PARCEL_NUMBER_FIELD, exact_string_options());
+    let famed_subject_text =
+        builder.add_text_field(FAMED_SUBJECT_FIELD, autocomplete_subject_text_options());
+    let street_subject_text =
+        builder.add_text_field(STREET_SUBJECT_FIELD, autocomplete_subject_text_options());
+    let subject_grams =
+        builder.add_text_field(SUBJECT_GRAMS_FIELD, autocomplete_subject_text_options());
+    let place_subject_grams = builder.add_text_field(
+        PLACE_SUBJECT_GRAMS_FIELD,
+        autocomplete_subject_text_options(),
+    );
+    let famed_grams =
+        builder.add_text_field(FAMED_GRAMS_FIELD, autocomplete_subject_text_options());
+    let street_grams =
+        builder.add_text_field(STREET_GRAMS_FIELD, autocomplete_subject_text_options());
     let schema = builder.build();
     let fields = Fields {
         record_id,
@@ -1138,6 +1243,12 @@ fn build_schema() -> (Schema, Fields) {
         prominence,
         parcel_street: Some(parcel_street),
         parcel_number: Some(parcel_number),
+        famed_subject_text: Some(famed_subject_text),
+        street_subject_text: Some(street_subject_text),
+        subject_grams: Some(subject_grams),
+        place_subject_grams: Some(place_subject_grams),
+        famed_grams: Some(famed_grams),
+        street_grams: Some(street_grams),
     };
     (schema, fields)
 }
@@ -1331,6 +1442,27 @@ fn postcode_forms(normalized: &str) -> Vec<String> {
         vec![compact]
     } else {
         vec![normalized.to_string(), compact]
+    }
+}
+
+pub(crate) fn prefix_grams(text: &str) -> PreTokenizedString {
+    let mut analyzer = TextAnalyzer::builder(SimpleTokenizer::default())
+        .filter(RemoveLongFilter::limit(40))
+        .filter(LowerCaser)
+        .build();
+    let mut stream = analyzer.token_stream(text);
+    let mut tokens = Vec::new();
+    while let Some(token) = stream.next() {
+        for (at, character) in token.text.char_indices().take(PREFIX_GRAM_CHARS) {
+            tokens.push(Token {
+                text: token.text[..at + character.len_utf8()].to_string(),
+                ..token.clone()
+            });
+        }
+    }
+    PreTokenizedString {
+        text: text.to_string(),
+        tokens,
     }
 }
 

@@ -965,6 +965,12 @@ impl<'a> Run<'a> {
             Self::fresh(options, plan, fingerprint, typed_queries)
         }?;
         let ((run, stage), _) = building.split_mut();
+        run.progress
+            .start(BuildStage::TigerArchives, (!options.tiger).then_some(0))?;
+        if options.tiger {
+            tiger::fetch_archives(&options.pack, run.extracts()?.as_deref(), &run.progress)?;
+        }
+        run.progress.finish(BuildStage::TigerArchives);
         if matches!(
             stage,
             Stage::Inputs { .. }
@@ -2673,6 +2679,8 @@ impl<'a> Run<'a> {
         let structured = Instant::now();
         crate::structured::add_to(sealed, &scratch, &self.memory, self.budget)?;
         crate::ids::add_to(sealed, &scratch, &self.memory, self.budget)?;
+        crate::search::prefix_lists::add_to(sealed, &scratch, &self.memory, self.budget)?;
+        crate::search::famed::add_to(sealed, &scratch, &self.memory, self.budget)?;
         if self
             .build
             .report
@@ -5156,6 +5164,29 @@ mod tests {
     }
 
     #[test]
+    fn a_build_that_keeps_no_records_says_so() {
+        let dir = temp_dir("no-records");
+        let input = dir.join("empty.osm.pbf");
+        write_pbf(
+            &input,
+            &[vec![node(1, 37.0, 140.0, &[])], Vec::new(), Vec::new()],
+        );
+        let error = build_osm_pack(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: dir.join("pack"),
+            ..BuildOsmOptions::default()
+        })
+        .expect_err("a pack needs a record");
+        let Error::BadInput(message) = error else {
+            panic!("unexpected error {error}");
+        };
+        assert_eq!(
+            message,
+            "the build kept no records; check the inputs and the areas it covers"
+        );
+    }
+
+    #[test]
     fn nearby_lots_in_different_small_areas_survive_deduplication() {
         let dir = temp_dir("parcel-small-areas");
         let input = dir.join("town.osm.pbf");
@@ -6919,14 +6950,16 @@ mod tests {
             ("parse/*", 4),
             ("parse/*", 1),
             ("parse/*", 4),
+            ("places/*", 1),
             ("places/*", 3),
+            ("places/*", 1),
             ("plate_codes", 1),
             ("postcode_addresses", 1),
             ("records/*", 18),
             ("spatial/*", 4),
             ("streets/*", 2),
             ("subdivision_codes", 1),
-            ("text/*", 16),
+            ("text/*", 17),
             ("text_context/*", 1),
         ]
         .map(|(name, version)| (name.to_string(), version));
@@ -7554,7 +7587,11 @@ mod tests {
                 .map(|stage| stage.description())
                 .collect::<Vec<_>>()
         );
-        let scan = &spilled.stages[0];
+        let scan = spilled
+            .stages
+            .iter()
+            .find(|stage| stage.stage == BuildStage::Scan.description())
+            .expect("the scan stage");
         assert_eq!(
             scan.inputs.values().map(|read| read.bytes).sum::<u64>(),
             spilled.input_bytes

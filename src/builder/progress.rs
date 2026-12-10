@@ -23,6 +23,7 @@ const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuildStage {
+    TigerArchives,
     Scan,
     PoiMembers,
     NodeJoin,
@@ -51,7 +52,8 @@ pub enum StageUnit {
 }
 
 impl BuildStage {
-    pub const ALL: [BuildStage; 17] = [
+    pub const ALL: [BuildStage; 18] = [
+        BuildStage::TigerArchives,
         BuildStage::Scan,
         BuildStage::PoiMembers,
         BuildStage::NodeJoin,
@@ -82,7 +84,7 @@ impl BuildStage {
 
     pub const fn unit(self) -> StageUnit {
         match self {
-            Self::Scan | Self::ImportAddresses => StageUnit::Bytes,
+            Self::TigerArchives | Self::Scan | Self::ImportAddresses => StageUnit::Bytes,
             Self::PoiMembers | Self::NodeJoin | Self::AssembleWays => StageUnit::Blocks,
             Self::ImportOverture | Self::ContextRecords | Self::Records => StageUnit::Records,
             Self::Boundaries
@@ -108,6 +110,7 @@ impl BuildStage {
 
     pub const fn description(self) -> &'static str {
         match self {
+            Self::TigerArchives => "download TIGER archives",
             Self::Scan => "scan OSM objects",
             Self::PoiMembers => "read multipolygon POI member ways",
             Self::NodeJoin => "store node coordinates",

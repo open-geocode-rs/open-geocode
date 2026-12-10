@@ -17,13 +17,14 @@ use axum::{
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::Deserialize;
-use tokio::{sync::Semaphore, task};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     api::{self, ForwardCollection, ReverseCollection},
     categories,
     http::{
+        admission::{Class, Lookups},
         batch::{self, Lookup},
         bounds, health, house,
         jobs::{self, JobStore},
@@ -45,12 +46,9 @@ use crate::{
         autocomplete_tokens, category_typo, effective_autocomplete_limit, effective_limit,
         name_starts_as, suggest, typed_highlights,
     },
-    stop::{self, CancelOnDrop, Stop},
     util::geo::haversine_m,
     util::{fold::search_key, hilbert::hilbert_key},
 };
-
-const LOOKUP_RETRY_AFTER_SECONDS: u32 = 1;
 
 #[derive(Clone)]
 pub(crate) struct AppState {
@@ -67,10 +65,42 @@ pub(crate) struct AppState {
     here_upload_slot: Arc<Semaphore>,
     jobs: Arc<JobStore>,
     limits: Limits,
-    lookup_slots: Arc<Semaphore>,
+    lookups: Arc<Lookups>,
     spec: Arc<str>,
     hook_hosts: Arc<[String]>,
     public_url: Option<Arc<str>>,
+    callers: Arc<CallerCache>,
+}
+
+const CALLER_CACHE_ENTRIES: usize = 4_096;
+
+#[derive(Default)]
+struct CallerCache(
+    std::sync::Mutex<std::collections::HashMap<(u64, u64), Arc<crate::search::Caller>>>,
+);
+
+impl CallerCache {
+    fn at(&self, state: &AppState, lon: f64, lat: f64) -> Result<Arc<crate::search::Caller>> {
+        let key = (lon.to_bits(), lat.to_bits());
+        if let Some(caller) = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok(Arc::clone(caller));
+        }
+        let caller = Arc::new(caller_at(state, lon, lat)?);
+        let mut cache = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache.len() >= CALLER_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&caller));
+        Ok(caller)
+    }
 }
 
 impl AppState {
@@ -90,6 +120,11 @@ impl AppState {
             .start_handler(|_| crate::resources::lower_this_thread())
             .build()
             .map_err(std::io::Error::other)?;
+        let lookups = Lookups::new(
+            resources.usable_cpus,
+            limits.queue_caps,
+            limits.lookup_timeout(),
+        )?;
         Ok(Self {
             pack,
             places: Arc::new(searcher.places()),
@@ -103,15 +138,12 @@ impl AppState {
             batch_slots: Arc::new(Semaphore::new(resources.usable_cpus)),
             here_upload_slot: Arc::new(Semaphore::new(1)),
             jobs: Arc::new(JobStore::open(jobs.to_path_buf(), limits.job_retention())?),
-            lookup_slots: Arc::new(Semaphore::new(
-                limits
-                    .max_concurrent_lookups(resources.usable_cpus)
-                    .min(Semaphore::MAX_PERMITS),
-            )),
+            lookups: Arc::new(lookups),
             spec: openapi::document(&limits)?.into(),
             limits,
             hook_hosts: Arc::from([]),
             public_url: None,
+            callers: Arc::default(),
         })
     }
 
@@ -396,30 +428,15 @@ async fn batch_method_not_allowed() -> Problem {
     Problem::method_not_allowed(batch::METHODS)
 }
 
+#[cfg(test)]
 async fn blocking<T, F>(work: F) -> Result<T, Problem>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T> + Send + 'static,
 {
-    task::spawn_blocking(work).await?.map_err(Problem::from)
-}
-
-async fn lookup<T, F>(state: &AppState, work: F) -> Result<T, Problem>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T> + Send + 'static,
-{
-    let Ok(permit) = Arc::clone(&state.lookup_slots).try_acquire_owned() else {
-        return Err(Problem::busy(LOOKUP_RETRY_AFTER_SECONDS));
-    };
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _cancel = CancelOnDrop(Arc::clone(&cancel));
-    let stop = Stop::new(state.limits.lookup_timeout(), cancel);
-    blocking(move || {
-        let _permit = permit;
-        stop::within(stop, work)
-    })
-    .await
+    tokio::task::spawn_blocking(work)
+        .await?
+        .map_err(Problem::from)
 }
 
 fn malformed_parameters(_: QueryRejection) -> Problem {
@@ -505,7 +522,10 @@ pub(crate) async fn places(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (PLACES.prepare)(&state, params)?;
     let worker = state.clone();
-    let collection = lookup(&state, move || (PLACES.answer)(&worker, request)).await?;
+    let collection = state
+        .lookups
+        .run(Class::Standard, move || (PLACES.answer)(&worker, request))
+        .await?;
     Ok(Json(collection))
 }
 
@@ -689,8 +709,21 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             let mut hits = if named_as_typed {
                 named
             } else {
-                nearest_of_category(state, &as_typed, limit, named, true)?
+                let said_here = || {
+                    let caller = match as_typed.focus {
+                        Some([lon, lat]) => state.callers.at(state, lon, lat)?,
+                        None => Arc::default(),
+                    };
+                    Ok(kind_said_here(
+                        state,
+                        &as_typed.query,
+                        &api::Languages::default(),
+                        &caller,
+                    ))
+                };
+                nearest_of_category(state, &as_typed, limit, named, true, said_here)?.0
             };
+            hits.truncate(limit);
             for hit in &mut hits {
                 hit.highlights = Default::default();
             }
@@ -856,7 +889,12 @@ pub(crate) async fn autocomplete_lookup(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (AUTOCOMPLETE.prepare)(&state, params)?;
     let worker = state.clone();
-    lookup(&state, move || (AUTOCOMPLETE.answer)(&worker, request)).await
+    state
+        .lookups
+        .run(Class::Interactive, move || {
+            (AUTOCOMPLETE.answer)(&worker, request)
+        })
+        .await
 }
 
 pub(crate) type AutocompleteRequest = Named<(TextAutocompleteOptions, Option<Layer>)>;
@@ -910,8 +948,10 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
     let asked = effective_autocomplete_limit(options.limit);
     options.limit = asked.max(DEFAULT_SEARCH_LIMIT);
     let caller = match (focus, layer) {
-        (Some([lon, lat]), layer) if layer != Some(Layer::Poi) => caller_at(state, lon, lat)?,
-        _ => crate::search::Caller::default(),
+        (Some([lon, lat]), layer) if layer != Some(Layer::Poi) => {
+            state.callers.at(state, lon, lat)?
+        }
+        _ => Arc::default(),
     };
     let mut collection = loop {
         let limit = effective_autocomplete_limit(options.limit);
@@ -934,7 +974,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             }
             Some(_) => {
                 let hits = state.searcher.autocomplete(&options)?;
-                crate::search::rank_places(&state.searcher, None, &options, hits, &caller, false)?
+                crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
             }
             None => {
                 let mut placed = state.searcher.postcode_reading(&options)?;
@@ -947,15 +987,38 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                     named = state.searcher.short_named(&options)?;
                     named.extend(state.places.short_named(&options)?);
                 }
-                let named = nearest_of_category(state, &options, limit, named, placed.is_empty())?;
-                let ranked = crate::search::rank_places(
-                    &state.searcher,
-                    Some(&state.places),
-                    &options,
-                    named,
-                    &caller,
-                    !placed.is_empty(),
-                )?;
+                let addressed = named
+                    .first()
+                    .is_some_and(|hit| hit.features.number == Some(true));
+                let ranked = if addressed {
+                    named
+                } else {
+                    let said_here =
+                        || Ok(kind_said_here(state, &options.query, &languages, &caller));
+                    let (mut named, kind) = nearest_of_category(
+                        state,
+                        &options,
+                        limit,
+                        named,
+                        placed.is_empty(),
+                        said_here,
+                    )?;
+                    let kind = if said_here()? { kind } else { 0 };
+                    let rest = named.split_off(kind);
+                    let ranked = crate::search::rank_places(
+                        &state.searcher,
+                        &options,
+                        rest,
+                        &caller,
+                        !placed.is_empty(),
+                    )?;
+                    for hit in ranked {
+                        if !named.iter().any(|kept| kept.record_id == hit.record_id) {
+                            named.push(hit);
+                        }
+                    }
+                    named
+                };
                 let fame = |hit: &TextSearchHit| -> Result<u8> {
                     Ok(state
                         .pack
@@ -985,6 +1048,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                 hits
             }
         };
+        let hits = places_before_their_access_points(hits);
         let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
         let held = found.features.len();
         api::fold_same_places(&mut found.features);
@@ -1007,6 +1071,59 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         api::localize_to_query(&state.pack, &mut collection, &options.query);
     }
     Ok(collection)
+}
+
+const ACCESS_POINT_M: f64 = 500.0;
+
+fn places_before_their_access_points(mut hits: Vec<TextSearchHit>) -> Vec<TextSearchHit> {
+    let is_access = |hit: &TextSearchHit| {
+        hit.record
+            .category
+            .as_deref()
+            .is_some_and(categories::is_access_point)
+    };
+    let extends = |long: &str, short: &str| {
+        long.strip_prefix(short)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    };
+    let names = hits
+        .iter()
+        .map(|hit| search_key(&hit.record.name))
+        .collect::<Vec<_>>();
+    let mut order = (0..hits.len()).collect::<Vec<_>>();
+    for at in 0..hits.len() {
+        if !is_access(&hits[at]) {
+            continue;
+        }
+        let served = (at + 1..hits.len()).find(|&other| {
+            !is_access(&hits[other])
+                && hits[other].record.layer != Layer::Address.as_str()
+                && names[at]
+                    .as_deref()
+                    .zip(names[other].as_deref())
+                    .is_some_and(|(access, place)| extends(access, place))
+                && hits[at]
+                    .record
+                    .point
+                    .zip(hits[other].record.point)
+                    .is_some_and(|(a, b)| haversine_m(a.lon, a.lat, b.lon, b.lat) <= ACCESS_POINT_M)
+        });
+        if let Some(served) = served {
+            let from = order.iter().position(|&held| held == served);
+            let to = order.iter().position(|&held| held == at);
+            if let (Some(from), Some(to)) = (from, to)
+                && from > to
+            {
+                let moved = order.remove(from);
+                order.insert(to, moved);
+            }
+        }
+    }
+    let mut slots = hits.drain(..).map(Some).collect::<Vec<_>>();
+    order
+        .into_iter()
+        .filter_map(|at| slots[at].take())
+        .collect()
 }
 
 const NEAR_TOWN_M: u64 = 100_000;
@@ -1146,16 +1263,45 @@ pub(crate) async fn of_categories(
     let around = focus.map(|point| (point, params.radius.unwrap_or(BIAS_RADIUS_M)));
 
     let worker = state.clone();
-    let collection = lookup(&state, move || {
-        let hits = pois_of_categories(&worker, &categories, around, limit, &countries, bbox)?;
-        let mut collection = api::forward_collection(&worker.pack, String::new(), hits)?;
-        api::measure_from(&mut collection, focus);
-        api::localize_forward(&worker.pack, &mut collection, &languages);
-        Ok(collection)
-    })
-    .await?;
+    let collection = state
+        .lookups
+        .run(Class::Standard, move || {
+            let hits = pois_of_categories(&worker, &categories, around, limit, &countries, bbox)?;
+            let mut collection = api::forward_collection(&worker.pack, String::new(), hits)?;
+            api::measure_from(&mut collection, focus);
+            api::localize_forward(&worker.pack, &mut collection, &languages);
+            Ok(collection)
+        })
+        .await?;
 
     Ok(Json(collection))
+}
+
+const MIN_KIND_CHARS: usize = 3;
+
+fn long_enough_for_a_kind(query: &str) -> bool {
+    autocomplete_tokens(query).concat().chars().count() >= MIN_KIND_CHARS
+}
+
+fn kind_said_here(
+    state: &AppState,
+    query: &str,
+    languages: &api::Languages,
+    caller: &crate::search::Caller,
+) -> bool {
+    let local = caller
+        .areas
+        .iter()
+        .flat_map(|&area| state.pack.default_languages(area))
+        .collect::<Vec<_>>();
+    if local.is_empty() {
+        return true;
+    }
+    let spoken = std::iter::once("en")
+        .chain(languages.codes().iter().map(String::as_str))
+        .chain(local)
+        .collect::<Vec<_>>();
+    categories::said_in(query, &spoken)
 }
 
 fn nearest_of_category(
@@ -1164,12 +1310,19 @@ fn nearest_of_category(
     limit: usize,
     named: Vec<TextSearchHit>,
     typos: bool,
-) -> Result<Vec<TextSearchHit>> {
+    said_here: impl FnOnce() -> Result<bool>,
+) -> Result<(Vec<TextSearchHit>, usize)> {
     let (named, exact_poi) = prefer_poi_names(state, options, limit, named)?;
+    let exact = categories::of_request(&options.query);
+    let may_lead = long_enough_for_a_kind(&options.query)
+        || exact.as_ref().is_some_and(|request| request.whole) && said_here()?;
+    if !may_lead {
+        return Ok((named, 0));
+    }
     let typo = |kind: &str| category_typo(kind);
-    let (request, through_typo) = match categories::of_request(&options.query) {
+    let (request, through_typo) = match exact {
         Some(request) => (request, false),
-        None if !typos => return Ok(named),
+        None if !typos => return Ok((named, 0)),
         None => match categories::of_request_with(&options.query, typo) {
             Some(request) => (
                 categories::Request {
@@ -1178,11 +1331,11 @@ fn nearest_of_category(
                 },
                 true,
             ),
-            None => return Ok(named),
+            None => return Ok((named, 0)),
         },
     };
     if exact_poi && !request.whole {
-        return Ok(named);
+        return Ok((named, 0));
     }
     let typed = search_key(&options.query);
     let tokens = autocomplete_tokens(&options.query);
@@ -1200,39 +1353,55 @@ fn nearest_of_category(
             && named
                 .iter()
                 .any(|hit| near(hit) && name_starts_as(&hit.record.name, &tokens, false)));
-    if named_near {
-        return Ok(named);
+    if named_near && !request.whole {
+        return Ok((named, 0));
     }
     let focus = match &request.place {
         None => options.focus,
         Some(words) => place_named(state, options, words, through_typo)?,
     };
     let (Some(focus), categories) = (focus, request.categories) else {
-        return Ok(named);
+        return Ok((named, 0));
     };
-    let mut hits = pois_of_categories(
-        state,
-        &categories,
-        Some((focus, BIAS_RADIUS_M)),
-        limit,
-        &options.countries,
-        options.bbox,
-    )?;
+    let of_kinds = |kinds: &[&'static str]| {
+        pois_of_categories(
+            state,
+            kinds,
+            Some((focus, BIAS_RADIUS_M)),
+            limit,
+            &options.countries,
+            options.bbox,
+        )
+    };
+    let narrow = if request.whole {
+        categories::named_by(&options.query)
+    } else {
+        Vec::new()
+    };
+    let mut hits = if narrow.is_empty() || narrow.len() == categories.len() {
+        of_kinds(&categories)?
+    } else {
+        let mut hits = of_kinds(&narrow)?;
+        for hit in of_kinds(&categories)? {
+            if hits.len() < limit && !hits.iter().any(|kept| kept.record_id == hit.record_id) {
+                hits.push(hit);
+            }
+        }
+        hits
+    };
     if hits.is_empty() {
-        return Ok(named);
+        return Ok((named, 0));
     }
     for hit in &mut hits {
         hit.highlights = typed_highlights(&options.query, &hit.record.label);
     }
+    let kind = if request.whole { hits.len() } else { 0 };
     for hit in named {
-        if hits.len() >= limit {
-            break;
-        }
         if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
             hits.push(hit);
         }
     }
-    Ok(hits)
+    Ok((hits, kind))
 }
 
 fn prefer_poi_names(
@@ -1264,6 +1433,19 @@ fn prefer_poi_names(
         }
     }
     if first_whole {
+        return Ok((hits, false));
+    }
+    let number = options
+        .query
+        .split_whitespace()
+        .next()
+        .filter(|word| word.bytes().all(|byte| byte.is_ascii_digit()));
+    if number.is_some_and(|number| {
+        hits.iter().any(|hit| {
+            hit.record.address.housenumber.as_deref() == Some(number)
+                && hit.record.address.street.is_some()
+        })
+    }) {
         return Ok((hits, false));
     }
     let mut qualified = state.places.qualified_pois(options)?;
@@ -1431,7 +1613,10 @@ pub(crate) async fn geocode(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (GEOCODE.prepare)(&state, params)?;
     let worker = state.clone();
-    let collection = lookup(&state, move || (GEOCODE.answer)(&worker, request)).await?;
+    let collection = state
+        .lookups
+        .run(Class::Standard, move || (GEOCODE.answer)(&worker, request))
+        .await?;
     Ok(Json(collection))
 }
 
@@ -1701,7 +1886,12 @@ pub(crate) async fn reverse(
     let Query(params) = params.map_err(malformed_parameters)?;
     let request = (REVERSE.prepare)(&state, params)?;
     let worker = state.clone();
-    let collection = lookup(&state, move || (REVERSE.answer)(&worker, request)).await?;
+    let collection = state
+        .lookups
+        .run(Class::Interactive, move || {
+            (REVERSE.answer)(&worker, request)
+        })
+        .await?;
     Ok(Json(collection))
 }
 
@@ -1854,16 +2044,18 @@ pub(crate) async fn reverse_addresses_where(
     let Query(query) = query.map_err(malformed_parameters)?;
     let request = reverse_request(state, query)?;
     let worker = state.clone();
-    lookup(state, move || {
-        let nearest = worker.reverse_geocoder.reverse_addresses_where(
-            request.options,
-            request.accuracy_m,
-            request.limit,
-            |id| accept(&worker, id),
-        )?;
-        nearest_collection(&worker, request.options, &nearest)
-    })
-    .await
+    state
+        .lookups
+        .run(Class::Interactive, move || {
+            let nearest = worker.reverse_geocoder.reverse_addresses_where(
+                request.options,
+                request.accuracy_m,
+                request.limit,
+                |id| accept(&worker, id),
+            )?;
+            nearest_collection(&worker, request.options, &nearest)
+        })
+        .await
 }
 
 fn nearest_collection(
@@ -1910,6 +2102,8 @@ pub(crate) mod router_tests {
     use std::sync::LazyLock;
     use std::time::Duration;
 
+    use tokio::task;
+
     use super::*;
     use crate::error::Error;
     use crate::geo::point_geometry;
@@ -1917,6 +2111,15 @@ pub(crate) mod router_tests {
     use crate::http::test_records::{address, house, place, poi};
     use crate::http::test_reply::{Reply, get_ok, send};
     use crate::pack::fixture::PackFixture;
+    use crate::stop;
+
+    #[test]
+    fn a_kind_word_of_one_or_two_letters_does_not_lead() {
+        assert!(!long_enough_for_a_kind("ut"));
+        assert!(!long_enough_for_a_kind(" z "));
+        assert!(long_enough_for_a_kind("zoo"));
+        assert!(long_enough_for_a_kind("a b c"));
+    }
     use crate::record::{
         AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
     };
@@ -1945,7 +2148,7 @@ pub(crate) mod router_tests {
     }
 
     fn features_state(jobs: &Path) -> AppState {
-        open(&FEATURES, jobs, Limits::DEFAULT)
+        open(&FEATURES, jobs, Limits::PATIENT)
     }
 
     fn features_router(name: &str) -> (TempDir, Router) {
@@ -1956,7 +2159,7 @@ pub(crate) mod router_tests {
 
     fn king_router(name: &str) -> (TempDir, Router) {
         let jobs = TempDir::new(name);
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         (jobs, router)
     }
 
@@ -1968,6 +2171,7 @@ pub(crate) mod router_tests {
         language_names:
             std::collections::HashMap<crate::pack::RowIndex, crate::pack::LanguageNames>,
         context_names: std::collections::HashMap<crate::pack::RowIndex, Vec<String>>,
+        default_languages: std::collections::HashMap<crate::pack::RowIndex, String>,
     }
 
     impl Areas {
@@ -1976,6 +2180,7 @@ pub(crate) mod router_tests {
             writer.set_subdivision_codes(self.subdivision_codes.clone());
             writer.set_language_names(self.language_names.clone());
             writer.set_context_names(self.context_names.clone());
+            writer.set_default_languages(self.default_languages.clone());
         }
     }
 
@@ -1991,6 +2196,12 @@ pub(crate) mod router_tests {
         write_lined(&mut writer, &canada);
         write_matched(&mut writer, &canada);
         write_named_pois(&mut writer);
+        writer
+            .add(
+                &poi(1701, "Kistler House", "building:house", [-79.0, 53.0]).into(),
+                None,
+            )
+            .expect("house");
         write_reverse_houses(&mut writer);
         write_reverse_streets(&mut writer);
         writer.set_extents(vec![(
@@ -2045,7 +2256,7 @@ pub(crate) mod router_tests {
     }
 
     pub(crate) fn state_for(pack_dir: &Path, ready: bool) -> AppState {
-        state_with(pack_dir, ready, Limits::DEFAULT)
+        state_with(pack_dir, ready, Limits::PATIENT)
     }
 
     fn state_with(pack_dir: &Path, ready: bool, limits: Limits) -> AppState {
@@ -2056,7 +2267,7 @@ pub(crate) mod router_tests {
     }
 
     fn limits_with(change: impl FnOnce(&mut Limits)) -> Limits {
-        let mut limits = Limits::DEFAULT;
+        let mut limits = Limits::PATIENT;
         change(&mut limits);
         limits
     }
@@ -2173,7 +2384,7 @@ pub(crate) mod router_tests {
         let no_basemap = missing.join("basemap.pmtiles");
 
         let router = build_router(
-            king_state(&jobs, Limits::DEFAULT),
+            king_state(&jobs, Limits::PATIENT),
             Some(&demo),
             Some(&no_basemap),
         );
@@ -2186,7 +2397,7 @@ pub(crate) mod router_tests {
             StatusCode::OK
         );
 
-        let not_ready = king_state(&jobs, Limits::DEFAULT);
+        let not_ready = king_state(&jobs, Limits::PATIENT);
         not_ready.ready.store(false, Ordering::Release);
         let not_ready = build_router(not_ready, Some(&demo), Some(&no_basemap));
         assert_eq!(
@@ -2200,7 +2411,7 @@ pub(crate) mod router_tests {
         let jobs = TempDir::new("version");
         let reader = Reader::open(&*KING).expect("pack");
         let manifest = reader.manifest();
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
 
         let reply = send(&router, request("GET", "/version")).await;
         assert_eq!(reply.status, StatusCode::OK);
@@ -2259,7 +2470,7 @@ pub(crate) mod router_tests {
         std::fs::write(&basemap, vec![0u8; 600_000]).expect("write basemap");
 
         let router = build_router(
-            king_state(&jobs, Limits::DEFAULT),
+            king_state(&jobs, Limits::PATIENT),
             Some(&demo),
             Some(&basemap),
         );
@@ -2372,7 +2583,7 @@ pub(crate) mod router_tests {
         let demo = missing.join("demo");
         let no_basemap = missing.join("basemap.pmtiles");
         let log = ErrorLog::capture();
-        let mut state = king_state(&jobs, Limits::DEFAULT);
+        let mut state = king_state(&jobs, Limits::PATIENT);
         state.error_log = log.clone();
         let router = build_router(state, Some(&demo), Some(&no_basemap));
 
@@ -3044,7 +3255,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn a_result_carries_its_timezone_on_every_route() {
         let jobs = TempDir::new("timezone");
-        let router = build_router(open(&FEATURES, &jobs, Limits::DEFAULT), None, None);
+        let router = build_router(open(&FEATURES, &jobs, Limits::PATIENT), None, None);
         let osm = serde_json::json!({
             "text": "© OpenStreetMap contributors",
             "licence": "ODbL 1.0",
@@ -3380,6 +3591,8 @@ pub(crate) mod router_tests {
         let moscow = area(PlaceLayer::Locality, "Москва", 6);
         let switzerland = area(PlaceLayer::Country, "Schweiz/Suisse/Svizzera/Svizra", 7);
         let conthey = area(PlaceLayer::District, "Conthey", 8);
+        let luxembourg = area(PlaceLayer::Country, "Luxembourg", 9);
+        let letzebuerg = area(PlaceLayer::Locality, "Lëtzebuerg", 10);
         let code = |code: &str| CountryCode::parse(code).expect("code");
         areas.country_codes.extend([
             (austria, code("AT")),
@@ -3466,6 +3679,15 @@ pub(crate) mod router_tests {
                     ("rm", "Gundis"),
                 ]),
             ),
+            (
+                letzebuerg,
+                names([
+                    ("lb", "Lëtzebuerg"),
+                    ("fr", "Luxembourg"),
+                    ("de", "Luxemburg"),
+                    ("en", "Luxembourg City"),
+                ]),
+            ),
         ]);
         areas.replace_writer_maps(writer);
         let house = |id: i64,
@@ -3528,6 +3750,21 @@ pub(crate) mod router_tests {
                 within(&[
                     (PlaceLayer::Country, switzerland),
                     (PlaceLayer::District, conthey),
+                ]),
+            ),
+            (
+                house(
+                    16,
+                    15.0,
+                    "2",
+                    "Rue du Fort",
+                    "Lëtzebuerg",
+                    "1124",
+                    Some("Luxembourg"),
+                ),
+                within(&[
+                    (PlaceLayer::Country, luxembourg),
+                    (PlaceLayer::Locality, letzebuerg),
                 ]),
             ),
             (
@@ -3677,6 +3914,20 @@ pub(crate) mod router_tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_stated_area_that_names_its_own_area_keeps_that_name() {
+        let (_dir, router) = features_router("stated-own-name");
+        for uri in [
+            "/geocode?q=2%20Rue%20du%20Fort",
+            "/reverse?lon=15.0&lat=10.0",
+        ] {
+            let answer = get_ok(&router, uri).await;
+            let address = &answer["features"][0]["properties"]["address"];
+            assert_eq!(address["country"], "Luxembourg", "{uri}");
+            assert_eq!(address["locality"], "Lëtzebuerg", "{uri}");
+        }
+    }
+
     struct Canada {
         canada: crate::pack::RowIndex,
         ontario: crate::pack::RowIndex,
@@ -3702,17 +3953,37 @@ pub(crate) mod router_tests {
     fn write_canada(writer: &mut PackFixture, areas: &mut Areas) -> Canada {
         use crate::country::CountryCode;
         use crate::record::{PlaceLayer, Record};
-        let mut place = |layer, name: &str, id, context| {
-            let area = place(id, name, "admin_level:8", [-79.6, 52.5]);
+        let mut place = |layer, name: &str, id, context, importance: u8| {
+            let area = crate::record::PlaceRecord {
+                prominence: crate::record::Prominence {
+                    importance,
+                    linked: importance > 0,
+                    languages: 0,
+                },
+                ..place(id, name, "admin_level:8", [-79.6, 52.5])
+            };
             let id = writer.add(&Record::Place(layer, area), context);
             id.expect("area")
         };
-        let canada = place(PlaceLayer::Country, "Canada", 511, None);
+        let canada = place(PlaceLayer::Country, "Canada", 511, None, 0);
         let in_canada = [(PlaceLayer::Country, canada)];
-        let ontario = place(PlaceLayer::Region, "Ontario", 512, within(&in_canada));
+        let ontario = place(PlaceLayer::Region, "Ontario", 512, within(&in_canada), 0);
         let in_ontario = [in_canada[0], (PlaceLayer::Region, ontario)];
-        let toronto = place(PlaceLayer::Locality, "Toronto", 513, within(&in_ontario));
-        let germany = place(PlaceLayer::Country, "Deutschland", 514, None);
+        let toronto = place(
+            PlaceLayer::Locality,
+            "Toronto",
+            513,
+            within(&in_ontario),
+            140,
+        );
+        place(
+            PlaceLayer::Locality,
+            "Torino",
+            515,
+            within(&in_ontario),
+            140,
+        );
+        let germany = place(PlaceLayer::Country, "Deutschland", 514, None, 0);
         let code = |code: &str| CountryCode::parse(code).expect("code");
         areas
             .country_codes
@@ -3721,6 +3992,7 @@ pub(crate) mod router_tests {
         areas
             .language_names
             .insert(canada, vec![("de".to_string(), "Kanada".to_string())]);
+        areas.default_languages.insert(canada, "en".to_string());
         areas.context_names.extend([
             (canada, vec!["Canada".to_string()]),
             (ontario, vec!["Ontario".to_string()]),
@@ -3962,6 +4234,12 @@ pub(crate) mod router_tests {
         };
         let house = house(601, [-79.0, 53.0], address);
         let cafe = poi(605, "Lantern Cafe", "amenity:cafe", [-79.4, 53.0]);
+        let market = poi(
+            606,
+            "Lamplight Market",
+            "amenity:marketplace",
+            [-79.01, 53.0],
+        );
         let abbreviated = AddressRecord {
             building: None,
             address: AddressComponents {
@@ -3978,7 +4256,8 @@ pub(crate) mod router_tests {
         writer
             .add(&abbreviated.into(), context.clone())
             .expect("abbreviated house");
-        writer.add(&cafe.into(), context).expect("cafe");
+        writer.add(&cafe.into(), context.clone()).expect("cafe");
+        writer.add(&market.into(), context).expect("market");
     }
 
     fn write_reverse_houses(writer: &mut PackFixture) {
@@ -4151,7 +4430,7 @@ pub(crate) mod router_tests {
         }
         writer.finish().expect("finish");
 
-        let router = build_router(open(&pack, &dir.join("jobs"), Limits::DEFAULT), None, None);
+        let router = build_router(open(&pack, &dir.join("jobs"), Limits::PATIENT), None, None);
         for (query, bbox, expected) in [
             ("高槻市真上町二丁目31-57", "", None),
             (
@@ -4376,6 +4655,88 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn places_answers_no_more_than_its_limit_when_a_kind_and_a_name_both_match() {
+        let pack = TempDir::new("places-limit-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for record in [
+            poi(1, "Unrelated", "amenity:bar", [0.001, 0.0]),
+            poi(2, "Bar One", "amenity:bar", [0.02, 0.0]),
+        ] {
+            writer.add(&record.into(), None).expect("bar");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("places-limit-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+
+        let answer = get_ok(&router, "/places?q=bar&focus=0,0&limit=1").await;
+        assert_eq!(answer["features"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[tokio::test]
+    async fn a_two_letter_kind_word_finds_its_kind() {
+        let pack = TempDir::new("short-kind-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        writer
+            .add(
+                &poi(1, "Haneda", "aeroway:aerodrome", [139.78, 35.55]).into(),
+                None,
+            )
+            .expect("airport");
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("short-kind-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+
+        let answer = get_ok(
+            &router,
+            "/autocomplete?q=%E7%A9%BA%E6%B8%AF&focus=139.7,35.6",
+        )
+        .await;
+        assert_eq!(answer["features"][0]["properties"]["name"], "Haneda");
+    }
+
+    #[tokio::test]
+    async fn a_two_letter_kind_word_of_a_language_not_spoken_there_finds_no_kind() {
+        let (_dir, router) = features_router("short-kind-elsewhere");
+
+        let answer = get_ok(&router, "/autocomplete?q=ti&focus=-79.0,53.0").await;
+        let names = answer["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .map(|feature| feature["properties"]["name"].clone())
+            .collect::<Vec<_>>();
+        assert!(
+            !names.contains(&serde_json::json!("Kistler House")),
+            "{names:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kind_word_leads_only_where_its_language_is_spoken_or_asked() {
+        let (_dir, router) = features_router("kind-language");
+        let first =
+            |answer: &serde_json::Value| answer["features"][0]["properties"]["name"].clone();
+        for (uri, expected) in [
+            (
+                "/autocomplete?q=market&focus=-79.0,53.0",
+                "Lamplight Market",
+            ),
+            ("/autocomplete?q=tori&focus=-79.0,53.0", "Torino"),
+            (
+                "/autocomplete?q=tori&focus=-79.0,53.0&lang=fi",
+                "Lamplight Market",
+            ),
+            (
+                "/autocomplete?q=tori&focus=-79.0,53.0&lang=FI",
+                "Lamplight Market",
+            ),
+        ] {
+            let answer = get_ok(&router, uri).await;
+            assert_eq!(first(&answer), expected, "{uri}");
+        }
+    }
+
+    #[tokio::test]
     async fn jobs_stream_a_csv_back_with_each_rows_answer() {
         let (_jobs, router) = king_router("jobs-csv");
 
@@ -4583,7 +4944,7 @@ pub(crate) mod router_tests {
         )
         .expect("write a running job");
 
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "completed");
         let results = send(&router, request("GET", &format!("{location}/results"))).await;
@@ -4623,7 +4984,7 @@ pub(crate) mod router_tests {
             std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
         }
 
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         for (id, file) in &files {
             let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
             assert_eq!(reply.status, StatusCode::OK, "{id}");
@@ -4652,7 +5013,7 @@ pub(crate) mod router_tests {
             std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
         }
 
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         for (id, _) in files {
             let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{id}");
@@ -4815,7 +5176,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn batch_is_refused_when_every_slot_is_taken() {
         let jobs = TempDir::new("batch-busy");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let slots = Arc::clone(state.batch_slots());
         let taken = Arc::clone(&slots)
             .try_acquire_many_owned(slots.available_permits() as u32)
@@ -4987,7 +5348,7 @@ pub(crate) mod router_tests {
     async fn batch_item_panic_fails_only_that_item() {
         let jobs = TempDir::new("batch-panic");
         let log = ErrorLog::capture();
-        let mut state = king_state(&jobs, Limits::DEFAULT);
+        let mut state = king_state(&jobs, Limits::PATIENT);
         state.error_log = log.clone();
         let router = Router::new()
             .route(
@@ -5074,12 +5435,14 @@ pub(crate) mod router_tests {
             .route(
                 "/slow",
                 axum::routing::get(|State(state): State<AppState>| async move {
-                    lookup(&state, || -> Result<&'static str> {
-                        std::thread::sleep(Duration::from_millis(20));
-                        stop::check()?;
-                        Ok("answered")
-                    })
-                    .await
+                    state
+                        .lookups
+                        .run(Class::Standard, || -> Result<&'static str> {
+                            std::thread::sleep(Duration::from_millis(20));
+                            stop::check()?;
+                            Ok("answered")
+                        })
+                        .await
                 }),
             )
             .with_state(king_state(&jobs, limits));
@@ -5096,19 +5459,83 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
-    async fn a_lookup_is_refused_while_every_lookup_slot_is_taken() {
+    async fn a_panicking_lookup_answers_an_internal_error_and_the_pool_serves_on() {
+        let jobs = TempDir::new("lookup-panic");
+        let state = king_state(&jobs, Limits::PATIENT);
+        let problem = state
+            .lookups
+            .run(Class::Standard, || -> Result<()> {
+                panic!("label {} out of range", 7)
+            })
+            .await
+            .expect_err("the lookup panicked");
+        assert_eq!(problem.status(), 500);
+        assert_eq!(
+            problem.error_code(),
+            crate::http::problem::ErrorCode::InternalError
+        );
+        assert_eq!(
+            problem.cause().map(ToString::to_string).as_deref(),
+            Some("blocking task panicked: label 7 out of range")
+        );
+        for at in 0..2 * Resources::probe().usable_cpus {
+            assert_eq!(
+                state
+                    .lookups
+                    .run(Class::Interactive, move || Ok(at))
+                    .await
+                    .ok(),
+                Some(at)
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_lookup_route_answers_busy_while_the_workers_stay_taken() {
         let jobs = TempDir::new("lookup-busy");
-        let limits = limits_with(|limits| limits.max_concurrent_lookups = Some(NonZeroUsize::MIN));
+        let limits = Limits {
+            queue_caps: crate::http::admission::QueueCaps {
+                interactive_ms: 1000,
+                standard_ms: 1000,
+            },
+            ..Limits::DEFAULT
+        };
         let state = king_state(&jobs, limits);
-        let taken = Arc::clone(&state.lookup_slots)
-            .try_acquire_owned()
-            .expect("take the slot");
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(std::sync::Mutex::new(gate));
+        let (started, mut start) = tokio::sync::mpsc::unbounded_channel();
+        let workers = Resources::probe().usable_cpus;
+        let held = (0..workers)
+            .map(|_| {
+                let state = state.clone();
+                let gate = Arc::clone(&gate);
+                let started = started.clone();
+                tokio::spawn(async move {
+                    state
+                        .lookups
+                        .run(Class::Standard, move || {
+                            let _ = started.send(());
+                            let _ = gate.lock().expect("gate").recv();
+                            Ok(())
+                        })
+                        .await
+                })
+            })
+            .collect::<Vec<_>>();
+        drop(started);
+        for _ in 0..workers {
+            tokio::time::timeout(Duration::from_secs(10), start.recv())
+                .await
+                .expect("the workers took the held lookups in time")
+                .expect("a worker took a held lookup");
+        }
         let router = build_router(state, None, None);
 
         for route in [
             "/geocode?q=10%20King%20Street",
-            "/autocomplete?q=10%20King",
             "/geocode?address=10%20King%20Street",
+            "/places?q=King",
+            "/autocomplete?q=10%20King",
             "/reverse?lon=-79&lat=43",
         ] {
             let reply = send(&router, request("GET", route)).await;
@@ -5117,7 +5544,12 @@ pub(crate) mod router_tests {
             assert_eq!(reply.header("retry-after"), Some("1"), "{route}");
         }
 
-        drop(taken);
+        for _ in 0..workers {
+            release.send(()).expect("release");
+        }
+        for lookup in held {
+            assert!(lookup.await.expect("joined").is_ok());
+        }
         let reply = send(
             &router,
             request("GET", "/geocode?address=10%20King%20Street"),
@@ -5322,7 +5754,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn shutdown_lets_an_in_flight_request_finish() {
         let jobs = TempDir::new("shutdown-drain");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let started = Arc::new(tokio::sync::Notify::new());
         let app = drain_app(state.clone(), Arc::clone(&started));
         let (addr, stop, server) = serve_until_stopped(app, state, Duration::from_secs(10)).await;
@@ -5349,7 +5781,7 @@ pub(crate) mod router_tests {
     async fn shutdown_gives_up_on_a_stuck_request_after_its_timeout() {
         use std::io::Write;
         let jobs = TempDir::new("shutdown-timeout");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let started = Arc::new(tokio::sync::Notify::new());
         let app = drain_app(state.clone(), Arc::clone(&started));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -5412,9 +5844,9 @@ pub(crate) mod router_tests {
             orders.extend(last.iter().cloned());
         }
 
-        let retention = Limits::DEFAULT.job_retention();
+        let retention = Limits::PATIENT.job_retention();
         let unused = TempDir::new("job-orders-unused");
-        let opened = king_state(&unused, Limits::DEFAULT);
+        let opened = king_state(&unused, Limits::PATIENT);
         for order in orders {
             let jobs = TempDir::new("job-orders");
             let mut state = opened.clone();
@@ -5526,7 +5958,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn shutdown_cancels_a_running_job_and_stops_at_once() {
         let jobs = TempDir::new("shutdown-job");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let router = build_router(state.clone(), None, None);
         let (addr, stop, server) =
             serve_until_stopped(router.clone(), state.clone(), Duration::from_secs(30)).await;

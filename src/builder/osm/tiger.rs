@@ -1,7 +1,8 @@
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -24,10 +25,13 @@ use crate::{
 };
 
 const NAME: &str = "2026_Gaz_counties_national";
-const URL: &str = concat!(
-    "https://www2.census.gov/geo/docs/maps-data/data/gazetteer/",
-    "2026_Gazetteer/2026_Gaz_counties_national.zip"
-);
+const PATH: &str =
+    "geo/docs/maps-data/data/gazetteer/2026_Gazetteer/2026_Gaz_counties_national.zip";
+const CENSUS: [&str; 2] = ["https://www2.census.gov/", "ftp://ftp2.census.gov/"];
+const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+const FETCHES_IN_FLIGHT: usize = 4;
+const COUNTIES_NAME: &str = "tl_2026_us_county";
+const COUNTIES_PATH: &str = "geo/tiger/TIGER2026/COUNTY/tl_2026_us_county.zip";
 pub(super) const DATASET: &str = "tiger:2026:counties";
 const MAX_ARCHIVE_BYTES: u64 = 1 << 20;
 const MAX_TABLE_BYTES: u64 = 4 << 20;
@@ -53,7 +57,7 @@ pub(super) struct Gazetteer {
 
 impl Gazetteer {
     pub(super) fn load(pack: &Path) -> Result<Self> {
-        cached_archive(pack, NAME, URL, MAX_ARCHIVE_BYTES, Self::read)
+        cached_archive(pack, NAME, PATH, MAX_ARCHIVE_BYTES, Self::read)
     }
 
     fn read(bytes: &[u8]) -> Result<Self> {
@@ -98,18 +102,29 @@ impl Gazetteer {
 fn cached_archive<T>(
     pack: &Path,
     name: &str,
-    url: &str,
+    path: &str,
+    max_bytes: u64,
+    read: impl Fn(&[u8]) -> Result<T>,
+) -> Result<T> {
+    cached_archive_from(pack, name, &CENSUS, path, max_bytes, read)
+}
+
+fn cached_archive_from<T>(
+    pack: &Path,
+    name: &str,
+    sources: &[&str],
+    path: &str,
     max_bytes: u64,
     read: impl Fn(&[u8]) -> Result<T>,
 ) -> Result<T> {
     let directory = pack.join("tiger");
-    let path = directory.join(format!("{name}.zip"));
-    match fs::File::open(&path) {
+    let cached = directory.join(format!("{name}.zip"));
+    match fs::File::open(&cached) {
         Ok(file) => {
             let mut bytes = Vec::new();
             file.take(max_bytes + 1)
                 .read_to_end(&mut bytes)
-                .at("failed to read", &path)?;
+                .at("failed to read", &cached)?;
             if bytes.len() as u64 <= max_bytes
                 && let Ok(archive) = read(&bytes)
             {
@@ -118,37 +133,208 @@ fn cached_archive<T>(
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(source) => {
-            return Err(Error::io_path("failed to read", path, source));
+            return Err(Error::io_path("failed to read", cached, source));
         }
     }
+    fetch_to_cache(pack, name, sources, path, max_bytes)?;
+    let mut bytes = Vec::new();
+    fs::File::open(&cached)
+        .and_then(|file| file.take(max_bytes + 1).read_to_end(&mut bytes))
+        .at("failed to read", &cached)?;
+    read(&bytes)
+}
+
+fn cached_valid(cached: &Path, max_bytes: u64) -> Option<u64> {
+    let file = fs::File::open(cached).ok()?;
+    let bytes = file.metadata().ok()?.len();
+    (bytes <= max_bytes && zip::ZipArchive::new(file).is_ok()).then_some(bytes)
+}
+
+fn fetch_to_cache(
+    pack: &Path,
+    name: &str,
+    sources: &[&str],
+    path: &str,
+    max_bytes: u64,
+) -> Result<u64> {
+    let directory = pack.join("tiger");
+    let cached = directory.join(format!("{name}.zip"));
+    let mut failures = Vec::new();
+    for source in sources {
+        let url = format!("{source}{path}");
+        fs::create_dir_all(&directory)?;
+        let partial = directory.join(format!("{name}.{}.part", uuid::Uuid::new_v4()));
+        let fetched = fs::File::create(&partial)
+            .at("failed to create", &partial)
+            .and_then(|mut file| {
+                let bytes = download(&url, max_bytes, &mut file)?;
+                file.sync_all()?;
+                Ok(bytes)
+            })
+            .and_then(|bytes| {
+                if bytes > max_bytes {
+                    return Err(Error::BadInput(format!(
+                        "TIGER archive {name} exceeds maximum size"
+                    )));
+                }
+                cached_valid(&partial, max_bytes).ok_or_else(|| {
+                    Error::BadInput(format!("TIGER {name}: not a valid Zip archive"))
+                })
+            })
+            .and_then(|bytes| {
+                fs::rename(&partial, &cached).at("failed to store", &cached)?;
+                Ok(bytes)
+            });
+        match fetched {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                let _ = fs::remove_file(&partial);
+                failures.push(format!("{url}: {error}"));
+            }
+        }
+    }
+    Err(Error::Fetch {
+        url: path.to_string(),
+        message: if failures.is_empty() {
+            "no source to fetch from".to_owned()
+        } else {
+            failures.join("; ")
+        },
+    })
+}
+
+pub(super) fn fetch_archives(
+    cache: &Path,
+    extracts: Option<&[[f64; 4]]>,
+    progress: &Progress,
+) -> Result<()> {
+    fetch_archives_from(cache, &CENSUS, extracts, progress)
+}
+
+fn fetch_archives_from(
+    cache: &Path,
+    sources: &[&str],
+    extracts: Option<&[[f64; 4]]>,
+    progress: &Progress,
+) -> Result<()> {
+    let supported: BTreeSet<_> = Gazetteer::load(cache)?
+        .counties
+        .into_iter()
+        .map(|county| county.code)
+        .collect();
+    let mut shapes = county_shapes(cache, COUNTIES_NAME, COUNTIES_PATH)?;
+    let mut counties = BTreeSet::new();
+    for row in shapes.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
+        progress.check()?;
+        let (shape, row) = row.map_err(|error| bad(COUNTIES_NAME, error))?;
+        let Some(code) = dbf_text(&row, "GEOID").filter(|code| supported.contains(*code)) else {
+            continue;
+        };
+        let bounds = shape.bbox();
+        let overlaps = |[west, south, east, north]: &[f64; 4]| {
+            bounds.min.x <= *east
+                && bounds.max.x >= *west
+                && bounds.min.y <= *north
+                && bounds.max.y >= *south
+        };
+        if extracts.is_none_or(|extracts| extracts.iter().any(overlaps)) {
+            counties.insert(code.to_owned());
+        }
+    }
+    let states: BTreeSet<_> = counties.iter().map(|county| &county[..2]).collect();
+    let archives: Vec<_> = counties
+        .iter()
+        .flat_map(|county| {
+            [CountyLayer::AddressFeatures, CountyLayer::Faces].map(|layer| {
+                let CountyArchive { name, path } = CountyArchive::of(county, layer);
+                (name, path, MAX_COUNTY_ARCHIVE_BYTES)
+            })
+        })
+        .chain(states.into_iter().flat_map(|state| {
+            [false, true].map(|historical| {
+                let archive = BlockArchive::of(state, historical);
+                let path = archive.path();
+                (archive.name, path, MAX_BLOCK_ARCHIVE_BYTES)
+            })
+        }))
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(FETCHES_IN_FLIGHT)
+        .build()
+        .map_err(|error| Error::Inconsistent(error.to_string()))?;
+    pool.install(|| {
+        archives
+            .par_iter()
+            .try_for_each(|(name, path, max_bytes)| -> Result<()> {
+                progress.check()?;
+                let cached = cache.join("tiger").join(format!("{name}.zip"));
+                let bytes = match cached_valid(&cached, *max_bytes) {
+                    Some(bytes) => bytes,
+                    None => fetch_to_cache(cache, name, sources, path, *max_bytes)?,
+                };
+                progress.advance(bytes);
+                Ok(())
+            })
+    })
+}
+
+fn download(url: &str, max_bytes: u64, out: &mut impl Write) -> Result<u64> {
+    let failed = |message: String| Error::Fetch {
+        url: url.to_string(),
+        message,
+    };
+    let mut bytes = 0;
+    if let Some(rest) = url.strip_prefix("ftp://") {
+        let (host, path) = rest
+            .split_once('/')
+            .ok_or_else(|| failed("no path".to_owned()))?;
+        let address = if host.contains(':') {
+            host.to_owned()
+        } else {
+            format!("{host}:21")
+        };
+        let connect = |address| {
+            let stream = TcpStream::connect_timeout(&address, FETCH_TIMEOUT)?;
+            stream.set_read_timeout(Some(FETCH_TIMEOUT))?;
+            stream.set_write_timeout(Some(FETCH_TIMEOUT))?;
+            Ok::<_, io::Error>(stream)
+        };
+        let mut control = Err(failed(format!("{host} has no address")));
+        for address in address.to_socket_addrs()? {
+            control = connect(address).map_err(Error::from);
+            if control.is_ok() {
+                break;
+            }
+        }
+        let mut ftp = suppaftp::FtpStream::connect_with_stream(control?)
+            .map_err(|error| failed(error.to_string()))?
+            .passive_stream_builder(move |address| {
+                connect(address).map_err(suppaftp::FtpError::ConnectionError)
+            });
+        ftp.set_mode(suppaftp::Mode::ExtendedPassive);
+        ftp.login("anonymous", "anonymous")
+            .and_then(|()| ftp.transfer_type(suppaftp::types::FileType::Binary))
+            .and_then(|()| {
+                ftp.retr(path, |reader| {
+                    bytes = io::copy(&mut reader.take(max_bytes + 1), out)
+                        .map_err(suppaftp::FtpError::ConnectionError)?;
+                    Ok(())
+                })
+            })
+            .map_err(|error| failed(error.to_string()))?;
+        let _ = ftp.quit();
+        return Ok(bytes);
+    }
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
+        .timeout_global(Some(FETCH_TIMEOUT))
         .build()
         .into();
-    let mut response = agent.get(url).call().map_err(|error| Error::Fetch {
-        url: url.to_string(),
-        message: error.to_string(),
-    })?;
-    let mut bytes = Vec::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(max_bytes + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(Error::BadInput(format!(
-            "TIGER archive {name} exceeds maximum size"
-        )));
-    }
-    let archive = read(&bytes)?;
-    fs::create_dir_all(&directory)?;
-    let partial = directory.join(format!("{name}.{}.part", uuid::Uuid::new_v4()));
-    let stored = fs::write(&partial, &bytes).and_then(|()| fs::rename(&partial, &path));
-    if stored.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    stored?;
-    Ok(archive)
+    let mut response = agent
+        .get(url)
+        .call()
+        .map_err(|error| failed(error.to_string()))?;
+    let mut body = response.body_mut().as_reader().take(max_bytes + 1);
+    Ok(io::copy(&mut body, out)?)
 }
 
 const STREET_JOIN_M: f64 = 20.0;
@@ -232,7 +418,7 @@ enum CountyLayer {
 
 struct CountyArchive {
     name: String,
-    url: String,
+    path: String,
 }
 
 impl CountyArchive {
@@ -242,8 +428,8 @@ impl CountyArchive {
             CountyLayer::Faces => ("FACES", "faces"),
         };
         let name = format!("tl_2026_{county}_{layer}");
-        let url = format!("https://www2.census.gov/geo/tiger/TIGER2026/{folder}/{name}.zip");
-        Self { name, url }
+        let path = format!("geo/tiger/TIGER2026/{folder}/{name}.zip");
+        Self { name, path }
     }
 
     fn memory(&self, cache: &Path) -> usize {
@@ -257,15 +443,13 @@ pub(super) fn counties_for_pack(
     progress: &Progress,
     gate: &Gate<'_>,
 ) -> Result<BTreeSet<String>> {
-    const NAME: &str = "tl_2026_us_county";
-    const URL: &str = "https://www2.census.gov/geo/tiger/TIGER2026/COUNTY/tl_2026_us_county.zip";
     let (_, spatial) = open_spatial(path)?;
     let supported: BTreeSet<_> = Gazetteer::load(cache)?
         .counties
         .into_iter()
         .map(|county| county.code)
         .collect();
-    let mut source = county_shapes(cache, NAME, URL)?;
+    let mut source = county_shapes(cache, COUNTIES_NAME, COUNTIES_PATH)?;
     let mut counties = BTreeSet::new();
     gate.run(
         source
@@ -284,14 +468,15 @@ pub(super) fn counties_for_pack(
             }),
         |row| {
             progress.check()?;
-            let (shape, row) = row.map_err(|error| bad(NAME, error))?;
+            let (shape, row) = row.map_err(|error| bad(COUNTIES_NAME, error))?;
             let code = dbf_text(&row, "GEOID")
                 .filter(|code| code.len() == 5 && code.bytes().all(|byte| byte.is_ascii_digit()))
-                .ok_or_else(|| bad(NAME, "invalid county GEOID"))?;
+                .ok_or_else(|| bad(COUNTIES_NAME, "invalid county GEOID"))?;
             if !supported.contains(code) {
                 return Ok(None);
             }
-            let outline = geo::MultiPolygon::try_from(shape).map_err(|error| bad(NAME, error))?;
+            let outline =
+                geo::MultiPolygon::try_from(shape).map_err(|error| bad(COUNTIES_NAME, error))?;
             for polygon in &outline.0 {
                 if spatial.has_street_or_address(polygon)? {
                     return Ok(Some(code.to_string()));
@@ -379,8 +564,8 @@ fn county_ranges(
 ) -> Result<CountyRanges> {
     progress.check()?;
     let RangeArchives { features, faces } = archives;
-    let CountyArchive { name, url } = features;
-    let mut reader = county_shapes(cache, &name, &url)?;
+    let CountyArchive { name, path } = features;
+    let mut reader = county_shapes(cache, &name, &path)?;
     let matched = reader
         .iter_shapes_and_records_as::<Polyline, dbase::Record>()
         .par_bridge()
@@ -550,8 +735,8 @@ fn open_spatial(path: &Path) -> Result<(pack::Reader, spatial_index::Reader)> {
     Ok((pack, spatial))
 }
 
-fn county_shapes(cache: &Path, name: &str, url: &str) -> Result<ShapeReader> {
-    cached_archive(cache, name, url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
+fn county_shapes(cache: &Path, name: &str, path: &str) -> Result<ShapeReader> {
+    cached_archive(cache, name, path, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
         shape_reader(bytes, name, MAX_COUNTY_ENTRY_BYTES, MAX_COUNTY_ENTRY_BYTES)
     })
 }
@@ -615,6 +800,10 @@ struct BlockArchive {
 }
 
 impl BlockArchive {
+    fn path(&self) -> String {
+        format!("geo/tiger/{}/{}.zip", self.folder, self.name)
+    }
+
     fn of(state: &str, historical: bool) -> Self {
         if historical {
             Self {
@@ -676,13 +865,9 @@ fn state_blocks(
     use geo::BoundingRect;
 
     progress.check()?;
-    let BlockArchive {
-        name,
-        folder,
-        field,
-    } = archive;
-    let url = format!("https://www2.census.gov/geo/tiger/{folder}/{name}.zip");
-    let mut reader = cached_archive(cache, &name, &url, MAX_BLOCK_ARCHIVE_BYTES, |bytes| {
+    let path = archive.path();
+    let BlockArchive { name, field, .. } = archive;
+    let mut reader = cached_archive(cache, &name, &path, MAX_BLOCK_ARCHIVE_BYTES, |bytes| {
         shape_reader(bytes, &name, 2 << 30, 512 << 20)
     })?;
     let mut areas = Vec::new();
@@ -769,8 +954,8 @@ struct Face {
 }
 
 fn county_faces(cache: &Path, faces: &CountyArchive) -> Result<HashMap<u64, Face>> {
-    let CountyArchive { name, url } = faces;
-    let mut reader = cached_archive(cache, name, url, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
+    let CountyArchive { name, path } = faces;
+    let mut reader = cached_archive(cache, name, path, MAX_COUNTY_ARCHIVE_BYTES, |bytes| {
         let mut archive = zip_archive(bytes, name)?;
         let table = zip_entry(&mut archive, name, "dbf", MAX_COUNTY_ENTRY_BYTES)?;
         dbase::Reader::new(table).map_err(|error| bad(name, error))
@@ -844,8 +1029,8 @@ fn county_zcta(
 ) -> Result<Vec<(pack::RowIndex, u64)>> {
     use geo::Contains;
 
-    let CountyArchive { name, url } = archive;
-    let mut reader = county_shapes(cache, &name, &url)?;
+    let CountyArchive { name, path } = archive;
+    let mut reader = county_shapes(cache, &name, &path)?;
     let mut codes = Vec::new();
     for row in reader.iter_shapes_and_records_as::<shapefile::Polygon, dbase::Record>() {
         progress.check()?;
@@ -1096,6 +1281,280 @@ mod tests {
         }
     }
 
+    fn fixture_zip() -> Vec<u8> {
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("fixture.dbf", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(b"test data").unwrap();
+        archive.finish().unwrap().into_inner()
+    }
+
+    fn line(reader: &mut impl io::BufRead) -> String {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        line.trim_end().to_owned()
+    }
+
+    fn website(status: u16, body: &[u8]) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&asked);
+        let body = body.to_vec();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = io::BufReader::new(stream.try_clone().unwrap());
+                let request = line(&mut reader);
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                log.lock()
+                    .unwrap()
+                    .push(path.trim_start_matches('/').to_owned());
+                while !line(&mut reader).is_empty() {}
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Answer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        (base, asked)
+    }
+
+    fn mirror(file: Option<&[u8]>) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("ftp://{}/", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&hits);
+        let file = file.map(<[u8]>::to_vec);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut control = stream.unwrap();
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut reader = io::BufReader::new(control.try_clone().unwrap());
+                let mut data = None;
+                control.write_all(b"220 ready\r\n").unwrap();
+                loop {
+                    let command = line(&mut reader);
+                    let verb = command.split(' ').next().unwrap_or_default().to_owned();
+                    let reply = match verb.as_str() {
+                        "USER" => "331 password\r\n".to_owned(),
+                        "PASS" => "230 in\r\n".to_owned(),
+                        "TYPE" => "200 binary\r\n".to_owned(),
+                        "EPSV" => {
+                            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                            let port = listener.local_addr().unwrap().port();
+                            data = Some(listener);
+                            format!("229 Entering Extended Passive Mode (|||{port}|)\r\n")
+                        }
+                        "RETR" => match (&file, data.take()) {
+                            (Some(file), Some(listener)) => {
+                                control.write_all(b"150 sending\r\n").unwrap();
+                                let (mut stream, _) = listener.accept().unwrap();
+                                stream.write_all(file).unwrap();
+                                drop(stream);
+                                "226 sent\r\n".to_owned()
+                            }
+                            _ => "550 no such file\r\n".to_owned(),
+                        },
+                        "QUIT" | "" => {
+                            let _ = control.write_all(b"221 bye\r\n");
+                            break;
+                        }
+                        _ => "502 not here\r\n".to_owned(),
+                    };
+                    control.write_all(reply.as_bytes()).unwrap();
+                }
+            }
+        });
+        (base, hits)
+    }
+
+    fn fetch(root: &Path, sources: &[&str]) -> Result<Vec<u8>> {
+        cached_archive_from(root, "fixture", sources, "fixture.zip", 1024, |bytes| {
+            let mut archive = zip_archive(bytes, "fixture")?;
+            zip_entry(&mut archive, "fixture", "dbf", 32)
+        })
+        .map(Cursor::into_inner)
+    }
+
+    const REJECTED: &[u8] =
+        b"<html><head><title>Request Rejected</title></head><body>The requested URL was rejected.</body></html>";
+
+    #[test]
+    fn a_tiger_archive_the_website_refuses_comes_from_the_ftp_mirror() {
+        let zip = fixture_zip();
+        for (status, body) in [(200, REJECTED), (403, &b"Forbidden"[..])] {
+            let root = TempDir::new("tiger-mirror");
+            let (website, asked) = website(status, body);
+            let (mirror, mirrored) = mirror(Some(&zip));
+            assert_eq!(
+                fetch(&root, &[&website, &mirror]).unwrap(),
+                b"test data",
+                "status {status}"
+            );
+            assert_eq!(fs::read(root.join("tiger/fixture.zip")).unwrap(), zip);
+            assert_eq!(asked.lock().unwrap().len(), 1);
+            assert_eq!(mirrored.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn a_tiger_archive_the_website_serves_never_asks_the_mirror() {
+        let root = TempDir::new("tiger-website");
+        let (website, _) = website(200, &fixture_zip());
+        let (mirror, mirrored) = mirror(None);
+        assert_eq!(fetch(&root, &[&website, &mirror]).unwrap(), b"test data");
+        assert_eq!(mirrored.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_tiger_archive_no_source_serves_fails_naming_every_source() {
+        let root = TempDir::new("tiger-nowhere");
+        let (website, _) = website(200, REJECTED);
+        let (mirror, _) = mirror(None);
+        let Err(Error::Fetch { url, message }) = fetch(&root, &[&website, &mirror]) else {
+            panic!("no source serves the archive");
+        };
+        assert_eq!(url, "fixture.zip");
+        assert!(
+            message.contains(&format!("{website}fixture.zip")),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("{mirror}fixture.zip")),
+            "{message}"
+        );
+        assert!(!root.join("tiger/fixture.zip").exists());
+    }
+
+    #[test]
+    fn a_corrupt_cached_tiger_archive_is_fetched_again() {
+        let root = TempDir::new("tiger-corrupt");
+        fs::create_dir_all(root.join("tiger")).unwrap();
+        fs::write(root.join("tiger/fixture.zip"), REJECTED).unwrap();
+        let zip = fixture_zip();
+        let (website, asked) = website(200, &zip);
+        assert_eq!(fetch(&root, &[&website]).unwrap(), b"test data");
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(fs::read(root.join("tiger/fixture.zip")).unwrap(), zip);
+    }
+
+    fn write_counties(cache: &Path, counties: &[(&str, &str, [f64; 4])]) {
+        fs::create_dir_all(cache.join("tiger")).unwrap();
+        let mut table = String::from("USPS|GEOID|NAME|INTPTLAT|INTPTLONG\n");
+        for (state, code, [west, south, east, north]) in counties {
+            let (lat, lon) = (f64::midpoint(*south, *north), f64::midpoint(*west, *east));
+            table.push_str(&format!("{state}|{code}|County {code}|{lat}|{lon}\n"));
+        }
+        let mut gazetteer =
+            zip::ZipWriter::new(fs::File::create(cache.join(format!("tiger/{NAME}.zip"))).unwrap());
+        gazetteer
+            .start_file(
+                format!("{NAME}.txt"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        gazetteer.write_all(table.as_bytes()).unwrap();
+        gazetteer.finish().unwrap();
+        let mut shapes = Cursor::new(Vec::new());
+        let mut attributes = Cursor::new(Vec::new());
+        {
+            let geometry = shapefile::ShapeWriter::new(&mut shapes);
+            let fields = dbase::TableWriterBuilder::new()
+                .add_character_field("GEOID".try_into().unwrap(), 5)
+                .build_with_dest(&mut attributes);
+            let mut writer = shapefile::Writer::new(geometry, fields);
+            for (_, code, [west, south, east, north]) in counties {
+                let polygon = shapefile::Polygon::new(shapefile::PolygonRing::Outer(vec![
+                    shapefile::Point::new(*west, *south),
+                    shapefile::Point::new(*west, *north),
+                    shapefile::Point::new(*east, *north),
+                    shapefile::Point::new(*east, *south),
+                ]));
+                let mut row = dbase::Record::default();
+                row.insert(
+                    "GEOID".to_owned(),
+                    dbase::FieldValue::Character(Some((*code).to_owned())),
+                );
+                writer.write_shape_and_record(&polygon, &row).unwrap();
+            }
+        }
+        let mut zip = zip::ZipWriter::new(
+            fs::File::create(cache.join(format!("tiger/{COUNTIES_NAME}.zip"))).unwrap(),
+        );
+        for (extension, bytes) in [
+            ("shp", shapes.into_inner()),
+            ("dbf", attributes.into_inner()),
+        ] {
+            zip.start_file(
+                format!("{COUNTIES_NAME}.{extension}"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    const DELAWARE: [f64; 4] = [-75.8, 38.4, -75.0, 39.9];
+
+    #[test]
+    fn a_build_downloads_the_tiger_archives_of_the_counties_its_input_overlaps_first() {
+        let root = TempDir::new("tiger-fetch");
+        write_counties(
+            &root,
+            &[
+                ("DE", "10001", [-75.8, 38.8, -75.3, 39.4]),
+                ("CA", "06075", [-122.6, 37.7, -122.3, 37.9]),
+            ],
+        );
+        let (website, asked) = website(200, &fixture_zip());
+        let progress = Progress::new(Arc::new(TerminalObserver::new()), Arc::default());
+        fetch_archives_from(&root, &[&website], Some(&[DELAWARE]), &progress).unwrap();
+        let mut paths = asked.lock().unwrap().clone();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "geo/tiger/TIGER2010/TABBLOCK/2010/tl_2010_10_tabblock10.zip",
+                "geo/tiger/TIGER2026/ADDRFEAT/tl_2026_10001_addrfeat.zip",
+                "geo/tiger/TIGER2026/FACES/tl_2026_10001_faces.zip",
+                "geo/tiger/TIGER2026/TABBLOCK20/tl_2026_10_tabblock20.zip",
+            ]
+        );
+        for name in [
+            "tl_2010_10_tabblock10",
+            "tl_2026_10001_addrfeat",
+            "tl_2026_10001_faces",
+            "tl_2026_10_tabblock20",
+        ] {
+            assert_eq!(
+                fs::read(root.join(format!("tiger/{name}.zip"))).unwrap(),
+                fixture_zip()
+            );
+        }
+        fetch_archives_from(&root, &[&website], Some(&[DELAWARE]), &progress).unwrap();
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            4,
+            "a cached archive is not asked again"
+        );
+    }
+
+    #[test]
+    fn a_tiger_archive_no_source_serves_stops_the_download_step() {
+        let root = TempDir::new("tiger-fetch-refused");
+        write_counties(&root, &[("DE", "10001", [-75.8, 38.8, -75.3, 39.4])]);
+        let (website, _) = website(200, REJECTED);
+        let progress = Progress::new(Arc::new(TerminalObserver::new()), Arc::default());
+        let result = fetch_archives_from(&root, &[&website], Some(&[DELAWARE]), &progress);
+        assert!(matches!(result, Err(Error::Fetch { .. })), "{result:?}");
+    }
+
     #[test]
     fn cache_requires_the_requested_entry() {
         let root = TempDir::new("tiger-cache");
@@ -1111,7 +1570,7 @@ mod tests {
         fs::write(&path, &bytes).unwrap();
 
         let load = |entry, limit| {
-            cached_archive(&root, "fixture", "", limit, |bytes| {
+            cached_archive_from(&root, "fixture", &[], "fixture.zip", limit, |bytes| {
                 let mut archive = zip_archive(bytes, "fixture")?;
                 zip_entry(&mut archive, "fixture", entry, 32)
             })

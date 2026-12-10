@@ -588,6 +588,31 @@ Rejected.
 
 - **Compare scores across fields.** Scores over different fields do not compare.
 
+### A typed name finds the town or famous place before a nearby namesake
+
+Where. `rank` and `reach_tier` in `src/search/reach.rs`, `TextSearcher::placed_in` and the famed scan in `src/search/famed.rs`, and `kind_said_here` in `src/http/server.rs`.
+
+Autocomplete has broken this ranking on every rewrite, so the rules are kept here.
+A match near the caller leads only within its fame tier, so a famous city or region still comes before an unknown shop or restaurant by the caller.
+"Los A" from Chicago is Los Angeles, not a restaurant down the road.
+When several famous places share the typed name, the one within the caller's reach wins, so "Springfield" from New York is Springfield, New Jersey, and from Chicago is Springfield, Illinois.
+A place barely known yields to a famous namesake even when it is near, so "Cambridge" from Boston is the city of Cambridge.
+The famed scan reads past the best known names, up to a fixed count, to find a namesake within reach, so a known village next to the caller is not hidden by towns as known farther away.
+A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it.
+A category word leads with nearby places of that kind only where it is a word in English, the request language or a language spoken where the caller is, so "Tori" from Milan is Torino and "Mont" from Toronto is Montréal, while "Tori" near Helsinki gives market squares.
+A house with the typed number comes before a unit under it, so "Bahnhofstrasse 1" is house 1, not unit 1.1.
+
+Rejected.
+
+- **Put every near match first.** "Los A" near Chicago gave a local restaurant before Los Angeles.
+- **Always take the best known namesake.** "Springfield" and "Palermo" gave a far, better known place over the one by the caller.
+- **Let a category word lead in any language.** "Mont" from Toronto gave peaks and "Tori" from Milan gave market squares.
+- **Prefer a namesake twin by its main name.** It fixed "Cida" for Cidade de Maputo but broke Tokyo and Schiphol.
+
+Evidence.
+
+The cases in `fixtures/ranking/` (`local_town.tsv`, `namesake.tsv`, `city_prefix.tsv`, `landmark_town.tsv`) and the tests in `src/search/reach.rs` and `src/http/server.rs` record each rule.
+
 ### Typo automata cache is bounded in states
 
 Where. `MAX_CACHED_AUTOMATON_STATES` and `TypoAutomata` in `src/search/mod.rs`.
@@ -1644,6 +1669,23 @@ Rejected.
 
 - **Fetch the national ZCTA polygons.** The county faces already carry the code, so a county build need not fetch them.
 
+### A TIGER build downloads its archives first, from the Census website or its FTP mirror
+
+Where. `fetch_archives`, `fetch_to_cache` and `download` in `src/builder/osm/tiger.rs`, and `Run::start` in `src/builder/osm.rs`.
+
+A TIGER build downloads its archives before it scans the map, so a download that fails stops the build in minutes instead of after its longest steps.
+It takes the address range and faces archives of every county whose outline overlaps the bounding box of an input, and the block archives of their states.
+The counties the build reads later are those with a street in the Pack, and those lie inside the inputs, so the build reads nothing it did not download.
+An archive in the cache that opens as a Zip archive is not downloaded again.
+Each archive is written to disk as it arrives and stored only once it opens as a Zip archive.
+The Census website answers some downloads with a rejection page and status 200, and its CDN serves that page for days, so the build fetches an archive from `ftp2.census.gov` whenever the website errors or sends anything else.
+The mirror holds the same tree and answers over IPv6 first, so the build uses extended passive mode, which works over IPv4 and IPv6.
+
+Rejected.
+
+- **Download each archive when its step reads it.** A refused archive stopped a US and Canada build after 28 minutes, and a planet build would stop hours in.
+- **Retry the website with a query string that misses the CDN cache.** The website's firewall refused the requests in the first place, and the mirror answered while it did.
+
 ### A chain's Wikidata item gives a place no importance
 
 Where. `brand` in `src/builder/osm/poi.rs`; `prominence` in `src/builder/osm/tags.rs`.
@@ -2156,30 +2198,37 @@ Rejected.
 
 - **Allow more concurrent batches than cores.** It only slows each one down.
 
-### Job directory is per port and lookups run several per CPU
+### Job directory is per port
 
-Where. `default_dir` in `src/http/jobs.rs`; `LOOKUPS_PER_CPU` in `src/http/limits.rs`.
+Where. `default_dir` in `src/http/jobs.rs`.
 
 Each server keeps its jobs in its own directory under the system temp directory, one per port, because a server starting up fails the jobs it finds running and two servers sharing one directory would fail each other's.
-Single lookups default to 4 per CPU, because a lookup on a Pack larger than memory waits on page faults and the core is free meanwhile.
 
 Rejected.
 
 - **One shared jobs directory.** Two servers would fail each other's running jobs on startup.
-- **One lookup per CPU.** Cores idle while a lookup waits on page faults.
 
-### Lookup slot is held by the work, and a timeout has no Retry-After
+### Lookups queue by class, refuse past a queue cap, and a timeout has no Retry-After
 
-Where. `lookup` in `src/http/server.rs`; `timed_out` in `src/http/problem.rs`.
+Where. `Lookups`, `QueueCaps` and `reap` in `src/http/admission.rs`; `timed_out` in `src/http/problem.rs`.
 
-The work holds the lookup slot, not the future, so a lookup whose client left holds it until it stops at its next check.
+Autocomplete and reverse are interactive, every other single lookup is standard.
+A free worker takes the oldest interactive lookup before any standard one, so a burst of forward geocodes cannot hold the workers away from a keystroke.
+A lookup still waiting 50 ms (interactive) or 300 ms (standard) after it arrived is refused 503 busy with Retry-After 1, before any work, so a client never holds a connection longer than that for a refusal.
+Every standard lookup is either taken or refused by its cap, so none waits forever.
+Each lookup also puts one token on the rayon lookup pool, and a token runs whichever waiting lookup comes first by class, so the pool keeps its own wake and idle handling and priority is decided at the moment a worker frees.
+The work deadline is the lookup timeout for both classes and starts when a worker takes the lookup.
 A lookup past the timeout is answered 503 timeout with no Retry-After because the same lookup takes as long the next time.
-A refused lookup says retry after 1 second because lookups take milliseconds.
-Busy is refused at once and not queued, so a client learns to come back and does not hold a connection open.
+The queue is bounded by time, so it holds at most one cap window of arrivals and needs no count limit.
 
 Rejected.
 
-- **Queue lookups when all slots are taken.** A client would hold a connection open and not learn to come back.
+- **A fixed count of lookup slots shared by every endpoint.** A burst of slow lookups took every slot and cheap lookups were refused at once.
+- **Class work deadlines of 50 and 300 ms.** About 0.1 to 1 percent of autocomplete and forward answers on US+CA take longer and would become timeouts.
+- **Start the work deadline at arrival.** Time in the queue would cut the time to answer and change answers under load.
+- **Own worker threads that park on the queue.** At 16 concurrent reverse lookups they answered 7 to 11 percent fewer a second than the same queue served by tokens on the rayon pool.
+- **A timer per waiting lookup.** It cost about 3 percent of the CPU of a reverse lookup, where one reaper thread wakes only while every worker is busy.
+- **Refuse at once instead of queueing.** A worker frees about every millisecond under load, so a short queue answers requests a refusal would lose.
 - **Send Retry-After on a timeout.** Retrying would take as long again.
 
 ### Missing, empty and valued parameters are told apart once

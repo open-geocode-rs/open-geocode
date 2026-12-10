@@ -31,10 +31,7 @@ impl<'a> Highlighter<'a> {
             words,
             forms: words.iter().map(|word| forms_both_ways(word)).collect(),
             typing,
-            in_order: matches!(
-                completion,
-                Completion::InOrder | Completion::CommonCompletions
-            ),
+            in_order: completion == Completion::InOrder,
             typos: completion == Completion::Typos,
             cut_typo: OnceCell::new(),
         }

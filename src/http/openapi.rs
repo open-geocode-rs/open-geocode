@@ -159,9 +159,9 @@ pub(crate) enum ErrorCode {
     /// Something failed inside the server. The cause is in the logs under
     /// `request_id`, never in the body.
     InternalError,
-    /// The server runs as many lookups, batches or jobs as it allows, or
-    /// holds as many job results as it keeps. Retry after the `Retry-After`
-    /// header's seconds.
+    /// The server could not start the lookup soon enough, runs as many batches
+    /// or jobs as it allows, or holds as many job results as it keeps. Retry
+    /// after the `Retry-After` header's seconds.
     Busy,
     /// The lookup ran past the server's lookup timeout and stopped. It takes
     /// as long the next time, so a retry does not help.
@@ -415,8 +415,8 @@ fn add_lookup_refusals(value: &mut Value) {
         responses.entry("503").or_insert_with(|| {
             serde_json::json!({
                 "description": concat!(
-                    "The server runs as many lookups as it allows (`busy`; retry after the ",
-                    "`Retry-After` header's seconds), or the lookup ran past the server's ",
+                    "The server could not start the lookup soon enough (`busy`; retry after ",
+                    "the `Retry-After` header's seconds), or the lookup ran past the server's ",
                     "lookup timeout (`timeout`)."
                 ),
                 "content": problem_content(),

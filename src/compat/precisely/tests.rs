@@ -46,7 +46,7 @@ impl Fixture {
     }
 
     fn router(&self) -> Router {
-        self.router_with(Limits::DEFAULT)
+        self.router_with(Limits::PATIENT)
     }
 
     fn router_with(&self, limits: Limits) -> Router {
@@ -951,7 +951,7 @@ async fn reverse_geocode_answers_each_point() {
     let area_state = AppState::open(
         crate::reverse::atom_tests::border_pack(),
         &area_jobs,
-        Limits::DEFAULT,
+        Limits::PATIENT,
     )
     .expect("atom Pack");
     let area_router = build_router(area_state, None, None);
@@ -1160,7 +1160,7 @@ async fn finished(router: &Router, job_id: &str) -> Value {
 async fn an_upload_url_starts_at_the_public_url_the_operator_gives() {
     let fixture = Fixture::new("public-url");
     let state = fixture
-        .state(Limits::DEFAULT)
+        .state(Limits::PATIENT)
         .with_public_url(Some("https://geo.example.com/og/".to_string()));
     let router = build_router(state, None, None);
     let reply = send(
@@ -1518,7 +1518,7 @@ async fn a_bulk_submit_precisely_would_refuse_is_refused() {
 #[tokio::test]
 async fn an_upload_may_be_as_large_as_a_job_upload() {
     let fixture = Fixture::new("upload-cap");
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Limits::PATIENT;
     limits.max_job_upload_mib = std::num::NonZeroU64::new(1);
     let router = fixture.router_with(limits);
     let reply = post(&router, "/v2/files/upload-url", &json!({"fileName": "big"})).await;
@@ -1540,7 +1540,7 @@ async fn an_upload_may_be_as_large_as_a_job_upload() {
 #[tokio::test]
 async fn precisely_answers_a_bulk_job_with_no_room_as_rate_limited() {
     let fixture = Fixture::new("bulk-no-room");
-    let mut limits = Limits::DEFAULT;
+    let mut limits = Limits::PATIENT;
     limits.max_job_store_gib = std::num::NonZeroU64::MIN;
     std::fs::File::create(fixture.jobs.join("kept.results"))
         .expect("results")
@@ -1623,7 +1623,7 @@ fn age_the_upload_record_past_retention_on_disk(jobs: &Path, file_id: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn uploads_and_jobs_expire_with_og_jobs() {
     let fixture = Fixture::new("sweep");
-    let state = fixture.state(Limits::DEFAULT);
+    let state = fixture.state(Limits::PATIENT);
     let router = build_router(state.clone(), None, None);
     let kept = upload(&router, "addressid|address|country\n1|99 Nowhere Lane|CA\n").await;
     let expired = upload(&router, "addressid|address|country\n2|7 Stale Lane|CA\n").await;

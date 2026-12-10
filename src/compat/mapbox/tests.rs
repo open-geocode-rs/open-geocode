@@ -243,7 +243,7 @@ fn router_with(pack: &Pack, limits: Limits) -> Router {
 }
 
 fn router(pack: &Pack) -> Router {
-    router_with(pack, Limits::DEFAULT)
+    router_with(pack, Limits::PATIENT)
 }
 
 async fn send(router: &Router, method: &str, uri: &str, body: Option<&str>) -> (StatusCode, Value) {
@@ -864,7 +864,7 @@ async fn geocoding_batch_refuses_bad_input_whole() {
     let pack = write_pack();
     let limits = Limits {
         max_batch_items: NonZeroUsize::new(2).expect("two"),
-        ..Limits::DEFAULT
+        ..Limits::PATIENT
     };
     let router = router_with(&pack, limits);
     let batch = "/compat/mapbox/search/geocode/v6/batch";
@@ -1166,15 +1166,9 @@ async fn search_box_forward_keeps_location_qualifiers_behind_the_place() {
 }
 
 #[tokio::test]
-async fn search_box_forward_keeps_places_with_one_lookup_slot() {
+async fn search_box_forward_answers_places() {
     let pack = write_pack();
-    let router = router_with(
-        &pack,
-        Limits {
-            max_concurrent_lookups: NonZeroUsize::new(1),
-            ..Limits::DEFAULT
-        },
-    );
+    let router = router(&pack);
     let body = ok(
         &router,
         "/compat/mapbox/search/searchbox/v1/forward?q=Queen%20Cafe",
@@ -1216,7 +1210,7 @@ fn write_block_address(writer: &mut PackFixture) {
 #[tokio::test]
 async fn search_box_forward_keeps_a_verified_block_address_without_country() {
     let pack = write_pack();
-    let router = router_with(&pack, Limits::DEFAULT);
+    let router = router_with(&pack, Limits::PATIENT);
     let base = "/compat/mapbox/search/searchbox/v1/forward";
     for (query, matches) in [
         ("10-1 丸の内一丁目", true),
