@@ -472,16 +472,19 @@ impl Autocomplete<'_> {
         for at in numbers {
             let number = &tokens[at];
             let before = &tokens[at - 1];
-            let names_it = |hit: &TextSearchHit| {
-                search_key(&hit.record.name).is_some_and(|name| {
+            let names_it = |hit: &TextSearchHit| -> Result<bool> {
+                let names = names_of(self.documents.pack, hit.record_id, &hit.record.name)?;
+                Ok(names.iter().any(|name| {
                     let words = name.split_whitespace().collect::<Vec<_>>();
                     words.windows(2).any(|pair| {
                         types_word(before, pair[0], false) && types_word(number, pair[1], true)
                     })
-                })
+                }))
             };
-            if as_typed.iter().any(names_it) {
-                return Ok(as_typed);
+            for hit in &as_typed {
+                if names_it(hit)? {
+                    return Ok(as_typed);
+                }
             }
             let hits = self.numbered_at(options, completion, &tokens, at, &filters)?;
             if !hits.is_empty() {
@@ -1014,6 +1017,34 @@ mod tests {
 
         let found = suggest(&searcher, &places, &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:node:1");
+    }
+
+    #[test]
+    fn a_number_typed_after_an_other_name_keeps_the_place_it_names() {
+        let temp_dir = TempDir::new("autocomplete-alias-number");
+        let mut writer = PackFixture::create(&temp_dir).expect("writer");
+        let pier = PoiRecord {
+            alt_names: vec!["Dock 39".to_string()],
+            ..poi(1, "Pier 39", "tourism:attraction", [-122.41, 37.81])
+        };
+        writer.add(&pier.into(), None).expect("pier");
+        let house = address_record("osm:node:2", "39", "Harbor Road", Some("Oakland"), None);
+        let dock = PoiRecord {
+            address: Some(house.address),
+            ..poi(2, "Dock", "leisure:marina", [-122.27, 37.8])
+        };
+        writer.add(&dock.into(), None).expect("dock");
+        writer.finish().expect("finish");
+        let searcher = TextSearcher::open(&temp_dir).expect("searcher");
+        let places = searcher.places();
+
+        let found = suggest(
+            &searcher,
+            &places,
+            &TextAutocompleteOptions::new("dock 39", 5),
+        )
+        .expect("suggest");
+        assert!(found.iter().any(|hit| hit.record.id == "osm:node:1"));
     }
 
     #[test]
