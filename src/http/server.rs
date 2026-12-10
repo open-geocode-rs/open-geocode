@@ -723,6 +723,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                 };
                 nearest_of_category(state, &as_typed, limit, named, true, said_here)?.0
             };
+            hits.truncate(limit);
             for hit in &mut hits {
                 hit.highlights = Default::default();
             }
@@ -4651,6 +4652,24 @@ pub(crate) mod router_tests {
             let answer = get_ok(&router, uri).await;
             assert_eq!(highlights(&answer), expected, "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn places_answers_no_more_than_its_limit_when_a_kind_and_a_name_both_match() {
+        let pack = TempDir::new("places-limit-pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        for record in [
+            poi(1, "Unrelated", "amenity:bar", [0.001, 0.0]),
+            poi(2, "Bar One", "amenity:bar", [0.02, 0.0]),
+        ] {
+            writer.add(&record.into(), None).expect("bar");
+        }
+        writer.finish().expect("finish");
+        let jobs = TempDir::new("places-limit-jobs");
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
+
+        let answer = get_ok(&router, "/places?q=bar&focus=0,0&limit=1").await;
+        assert_eq!(answer["features"].as_array().map(Vec::len), Some(1));
     }
 
     #[tokio::test]
