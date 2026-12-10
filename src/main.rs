@@ -49,7 +49,7 @@ use open_geocode::{
 static ALLOCATOR: CountingAlloc<mimalloc::MiMalloc> = CountingAlloc::new(mimalloc::MiMalloc);
 
 #[derive(Debug, Parser)]
-#[command(name = "open-geocode")]
+#[command(name = "open-geocode", version)]
 #[command(about = "Build and serve lightweight geocoding data packs")]
 struct Cli {
     #[command(subcommand)]
