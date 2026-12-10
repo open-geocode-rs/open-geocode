@@ -1699,6 +1699,31 @@ Rejected.
 
 ## Reading OSM data
 
+### A house that names no street takes the name of its associatedStreet relation
+
+Where. `associated_street`, `scan_node`, `scan_way`, `HeldHouse` and `HeldBuilding` in `src/builder/osm/scan.rs`; `scan`, `InputPasses` and `save_house_streets` in `src/builder/osm.rs`; `assemble` in `src/builder/osm/emit.rs`.
+
+A node or a building with a house number and no `addr:street` or `addr:place` is held until the extract's relations are read.
+A relation of type `associatedStreet` gives each of its node and way members, other than the `street` role, the relation's `name` as its street.
+A held node is emitted with that street at the end of the scan.
+A held building keeps its nodes and its blob for the ways pass, and the ways pass adds the street to its tags when it assembles the building; the streets of the input's buildings are saved with the input's checkpoint, so a resumed build assembles them the same way.
+A held node or building that no such relation names is rejected as `missing_street_or_place`, as before.
+The street a house states itself wins over the relation's.
+A point of interest is not held.
+The held houses count against the memory budget while they wait.
+
+Rejected.
+
+- **Read the relations in a pass before the scan.** It reads every blob of the extract twice to learn what the scan reaches at its end.
+- **Name the house by the relation's `street` member way.** The way is read after the nodes, and the French relations that hold most of these houses name the street on the relation.
+- **Find the held buildings again in the members pass.** That pass reads only the member ways of point-of-interest relations, and is skipped when none needs one.
+
+Evidence.
+
+Nord-Pas-de-Calais (Geofabrik, replicated 2026-12-09T21:20:55Z), OSM only: 448,882 nodes and 17,841 ways were rejected as `missing_street_or_place` before, and 234 and 319 after.
+The Pack holds 929,182 records instead of 463,011.
+Over two builds each, the build's peak memory was 1.33 and 1.41 GB before, and 1.52 and 1.68 GB after.
+
 ### Admin levels come from a per-country table, not code
 
 Where. `verdict` and `AdminLevels` in `src/builder/osm/admin_levels.rs`.
