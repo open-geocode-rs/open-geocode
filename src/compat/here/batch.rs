@@ -2679,7 +2679,7 @@ mod tests {
         use crate::limits::Limits;
 
         let pack = pack("saved-batch-errors");
-        let state = pack.state(Limits::DEFAULT);
+        let state = pack.state(Limits::PATIENT);
         let meta = meta(false, false);
         fs::create_dir_all(store_dir(&state)).expect("HERE job store");
         fs::write(
@@ -2766,7 +2766,7 @@ mod tests {
         use super::super::tests::{pack, send};
 
         let pack = pack("batch-staging");
-        let state = pack.state(crate::limits::Limits::DEFAULT);
+        let state = pack.state(crate::limits::Limits::PATIENT);
         let router = crate::runtime::build_router(state.clone(), None, None);
         let dir = store_dir(&state);
         fs::create_dir_all(&dir).unwrap();
@@ -2809,7 +2809,7 @@ mod tests {
         use tower::ServiceExt;
 
         let pack = pack("batch-upload-disconnect");
-        let state = pack.state(crate::limits::Limits::DEFAULT);
+        let state = pack.state(crate::limits::Limits::PATIENT);
         let router = crate::runtime::build_router(state.clone(), None, None);
         let stream = futures_util::stream::iter([Ok(Bytes::from_static(b"q\n10 King Street\n"))])
             .chain(futures_util::stream::pending::<io::Result<Bytes>>());
@@ -2842,7 +2842,7 @@ mod tests {
         use super::super::tests::{finished_job, get, pack};
 
         let pack = pack("batch-order");
-        let state = pack.state(crate::limits::Limits::DEFAULT);
+        let state = pack.state(crate::limits::Limits::PATIENT);
         let router = crate::runtime::build_router(state.clone(), None, None);
         let id = finished_job(&router, "recId|q\n1|10 King Street\n2|Queen\n3|zzzz\n").await;
         let meta = load(&state, &id).expect("meta");

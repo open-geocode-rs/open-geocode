@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use crate::http::bounds::BATCH_ITEM_BYTES;
+use crate::http::{admission::QueueCaps, bounds::BATCH_ITEM_BYTES};
 
 const JOB_ROW_BYTES: u64 = 256;
 
@@ -41,6 +41,9 @@ pub struct Limits {
     #[arg(long, env = "OG_MAX_JOB_STORE_GIB", value_name = "GIB",
           default_value_t = Limits::DEFAULT.max_job_store_gib)]
     pub max_job_store_gib: NonZeroU64,
+
+    #[arg(skip = QueueCaps::DEFAULT)]
+    pub(crate) queue_caps: QueueCaps,
 }
 
 impl Limits {
@@ -51,6 +54,13 @@ impl Limits {
         max_job_upload_mib: None,
         job_retention_hours: NonZeroU64::new(72).unwrap(),
         max_job_store_gib: NonZeroU64::new(10).unwrap(),
+        queue_caps: QueueCaps::DEFAULT,
+    };
+
+    #[cfg(test)]
+    pub(crate) const PATIENT: Self = Self {
+        queue_caps: QueueCaps::PATIENT,
+        ..Self::DEFAULT
     };
 
     pub(crate) fn lookup_timeout(&self) -> Duration {

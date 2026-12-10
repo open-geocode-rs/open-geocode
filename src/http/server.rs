@@ -24,7 +24,7 @@ use crate::{
     api::{self, ForwardCollection, ReverseCollection},
     categories,
     http::{
-        admission::{Class, Lookups, QueueCaps},
+        admission::{Class, Lookups},
         batch::{self, Lookup},
         bounds, health, house,
         jobs::{self, JobStore},
@@ -122,7 +122,7 @@ impl AppState {
             .map_err(std::io::Error::other)?;
         let lookups = Lookups::new(
             resources.usable_cpus,
-            QueueCaps::DEFAULT,
+            limits.queue_caps,
             limits.lookup_timeout(),
         )?;
         Ok(Self {
@@ -2147,7 +2147,7 @@ pub(crate) mod router_tests {
     }
 
     fn features_state(jobs: &Path) -> AppState {
-        open(&FEATURES, jobs, Limits::DEFAULT)
+        open(&FEATURES, jobs, Limits::PATIENT)
     }
 
     fn features_router(name: &str) -> (TempDir, Router) {
@@ -2158,7 +2158,7 @@ pub(crate) mod router_tests {
 
     fn king_router(name: &str) -> (TempDir, Router) {
         let jobs = TempDir::new(name);
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         (jobs, router)
     }
 
@@ -2255,7 +2255,7 @@ pub(crate) mod router_tests {
     }
 
     pub(crate) fn state_for(pack_dir: &Path, ready: bool) -> AppState {
-        state_with(pack_dir, ready, Limits::DEFAULT)
+        state_with(pack_dir, ready, Limits::PATIENT)
     }
 
     fn state_with(pack_dir: &Path, ready: bool, limits: Limits) -> AppState {
@@ -2266,7 +2266,7 @@ pub(crate) mod router_tests {
     }
 
     fn limits_with(change: impl FnOnce(&mut Limits)) -> Limits {
-        let mut limits = Limits::DEFAULT;
+        let mut limits = Limits::PATIENT;
         change(&mut limits);
         limits
     }
@@ -2383,7 +2383,7 @@ pub(crate) mod router_tests {
         let no_basemap = missing.join("basemap.pmtiles");
 
         let router = build_router(
-            king_state(&jobs, Limits::DEFAULT),
+            king_state(&jobs, Limits::PATIENT),
             Some(&demo),
             Some(&no_basemap),
         );
@@ -2396,7 +2396,7 @@ pub(crate) mod router_tests {
             StatusCode::OK
         );
 
-        let not_ready = king_state(&jobs, Limits::DEFAULT);
+        let not_ready = king_state(&jobs, Limits::PATIENT);
         not_ready.ready.store(false, Ordering::Release);
         let not_ready = build_router(not_ready, Some(&demo), Some(&no_basemap));
         assert_eq!(
@@ -2410,7 +2410,7 @@ pub(crate) mod router_tests {
         let jobs = TempDir::new("version");
         let reader = Reader::open(&*KING).expect("pack");
         let manifest = reader.manifest();
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
 
         let reply = send(&router, request("GET", "/version")).await;
         assert_eq!(reply.status, StatusCode::OK);
@@ -2469,7 +2469,7 @@ pub(crate) mod router_tests {
         std::fs::write(&basemap, vec![0u8; 600_000]).expect("write basemap");
 
         let router = build_router(
-            king_state(&jobs, Limits::DEFAULT),
+            king_state(&jobs, Limits::PATIENT),
             Some(&demo),
             Some(&basemap),
         );
@@ -2582,7 +2582,7 @@ pub(crate) mod router_tests {
         let demo = missing.join("demo");
         let no_basemap = missing.join("basemap.pmtiles");
         let log = ErrorLog::capture();
-        let mut state = king_state(&jobs, Limits::DEFAULT);
+        let mut state = king_state(&jobs, Limits::PATIENT);
         state.error_log = log.clone();
         let router = build_router(state, Some(&demo), Some(&no_basemap));
 
@@ -3254,7 +3254,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn a_result_carries_its_timezone_on_every_route() {
         let jobs = TempDir::new("timezone");
-        let router = build_router(open(&FEATURES, &jobs, Limits::DEFAULT), None, None);
+        let router = build_router(open(&FEATURES, &jobs, Limits::PATIENT), None, None);
         let osm = serde_json::json!({
             "text": "© OpenStreetMap contributors",
             "licence": "ODbL 1.0",
@@ -4429,7 +4429,7 @@ pub(crate) mod router_tests {
         }
         writer.finish().expect("finish");
 
-        let router = build_router(open(&pack, &dir.join("jobs"), Limits::DEFAULT), None, None);
+        let router = build_router(open(&pack, &dir.join("jobs"), Limits::PATIENT), None, None);
         for (query, bbox, expected) in [
             ("高槻市真上町二丁目31-57", "", None),
             (
@@ -4665,7 +4665,7 @@ pub(crate) mod router_tests {
             .expect("airport");
         writer.finish().expect("finish");
         let jobs = TempDir::new("short-kind-jobs");
-        let router = build_router(open(&pack, &jobs, Limits::DEFAULT), None, None);
+        let router = build_router(open(&pack, &jobs, Limits::PATIENT), None, None);
 
         let answer = get_ok(
             &router,
@@ -4925,7 +4925,7 @@ pub(crate) mod router_tests {
         )
         .expect("write a running job");
 
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         let status = send(&router, request("GET", &location)).await.json();
         assert_eq!(status["status"], "completed");
         let results = send(&router, request("GET", &format!("{location}/results"))).await;
@@ -4965,7 +4965,7 @@ pub(crate) mod router_tests {
             std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
         }
 
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         for (id, file) in &files {
             let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
             assert_eq!(reply.status, StatusCode::OK, "{id}");
@@ -4994,7 +4994,7 @@ pub(crate) mod router_tests {
             std::fs::write(jobs.join(format!("{id}.json")), file).expect("write a job file");
         }
 
-        let router = build_router(king_state(&jobs, Limits::DEFAULT), None, None);
+        let router = build_router(king_state(&jobs, Limits::PATIENT), None, None);
         for (id, _) in files {
             let reply = send(&router, request("GET", &format!("/jobs/{id}"))).await;
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{id}");
@@ -5157,7 +5157,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn batch_is_refused_when_every_slot_is_taken() {
         let jobs = TempDir::new("batch-busy");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let slots = Arc::clone(state.batch_slots());
         let taken = Arc::clone(&slots)
             .try_acquire_many_owned(slots.available_permits() as u32)
@@ -5329,7 +5329,7 @@ pub(crate) mod router_tests {
     async fn batch_item_panic_fails_only_that_item() {
         let jobs = TempDir::new("batch-panic");
         let log = ErrorLog::capture();
-        let mut state = king_state(&jobs, Limits::DEFAULT);
+        let mut state = king_state(&jobs, Limits::PATIENT);
         state.error_log = log.clone();
         let router = Router::new()
             .route(
@@ -5442,7 +5442,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn a_panicking_lookup_answers_an_internal_error_and_the_pool_serves_on() {
         let jobs = TempDir::new("lookup-panic");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let problem = state
             .lookups
             .run(Class::Standard, || -> Result<()> {
@@ -5474,7 +5474,14 @@ pub(crate) mod router_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn every_lookup_route_answers_busy_while_the_workers_stay_taken() {
         let jobs = TempDir::new("lookup-busy");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let limits = Limits {
+            queue_caps: crate::http::admission::QueueCaps {
+                interactive_ms: 1000,
+                standard_ms: 1000,
+            },
+            ..Limits::DEFAULT
+        };
+        let state = king_state(&jobs, limits);
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = Arc::new(std::sync::Mutex::new(gate));
         let (started, mut start) = tokio::sync::mpsc::unbounded_channel();
@@ -5728,7 +5735,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn shutdown_lets_an_in_flight_request_finish() {
         let jobs = TempDir::new("shutdown-drain");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let started = Arc::new(tokio::sync::Notify::new());
         let app = drain_app(state.clone(), Arc::clone(&started));
         let (addr, stop, server) = serve_until_stopped(app, state, Duration::from_secs(10)).await;
@@ -5755,7 +5762,7 @@ pub(crate) mod router_tests {
     async fn shutdown_gives_up_on_a_stuck_request_after_its_timeout() {
         use std::io::Write;
         let jobs = TempDir::new("shutdown-timeout");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let started = Arc::new(tokio::sync::Notify::new());
         let app = drain_app(state.clone(), Arc::clone(&started));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -5818,9 +5825,9 @@ pub(crate) mod router_tests {
             orders.extend(last.iter().cloned());
         }
 
-        let retention = Limits::DEFAULT.job_retention();
+        let retention = Limits::PATIENT.job_retention();
         let unused = TempDir::new("job-orders-unused");
-        let opened = king_state(&unused, Limits::DEFAULT);
+        let opened = king_state(&unused, Limits::PATIENT);
         for order in orders {
             let jobs = TempDir::new("job-orders");
             let mut state = opened.clone();
@@ -5932,7 +5939,7 @@ pub(crate) mod router_tests {
     #[tokio::test]
     async fn shutdown_cancels_a_running_job_and_stops_at_once() {
         let jobs = TempDir::new("shutdown-job");
-        let state = king_state(&jobs, Limits::DEFAULT);
+        let state = king_state(&jobs, Limits::PATIENT);
         let router = build_router(state.clone(), None, None);
         let (addr, stop, server) =
             serve_until_stopped(router.clone(), state.clone(), Duration::from_secs(30)).await;

@@ -34,7 +34,7 @@ fn assert_example(name: &str, body: &Value) {
 #[tokio::test]
 async fn committed_openapi_is_the_served_contract() {
     let document =
-        crate::http::openapi::document(&crate::limits::Limits::DEFAULT).expect("spec serializes");
+        crate::http::openapi::document(&crate::limits::Limits::PATIENT).expect("spec serializes");
     assert_committed("openapi.json", &document);
 
     let jobs = TempDir::new("contract-openapi");
@@ -61,7 +61,7 @@ async fn committed_openapi_is_the_served_contract() {
 #[test]
 fn the_contract_survives_a_release_version_bump() {
     let document =
-        crate::http::openapi::document(&crate::limits::Limits::DEFAULT).expect("spec serializes");
+        crate::http::openapi::document(&crate::limits::Limits::PATIENT).expect("spec serializes");
     let value: Value = serde_json::from_str(&document).expect("spec is JSON");
     let mut values = vec![&value];
     while let Some(value) = values.pop() {
@@ -87,7 +87,7 @@ fn the_contract_survives_a_release_version_bump() {
 #[test]
 fn every_schema_reference_resolves() {
     let document =
-        crate::http::openapi::document(&crate::limits::Limits::DEFAULT).expect("spec serializes");
+        crate::http::openapi::document(&crate::limits::Limits::PATIENT).expect("spec serializes");
     let spec: Value = serde_json::from_str(&document).expect("spec is JSON");
     let defined: std::collections::BTreeSet<String> = spec["components"]["schemas"]
         .as_object()
@@ -108,7 +108,7 @@ fn every_schema_reference_resolves() {
 #[test]
 fn the_contract_admits_no_nulls() {
     let document =
-        crate::http::openapi::document(&crate::limits::Limits::DEFAULT).expect("spec serializes");
+        crate::http::openapi::document(&crate::limits::Limits::PATIENT).expect("spec serializes");
     assert!(
         !document.contains("\"null\""),
         "the contract still allows a null somewhere"
@@ -149,7 +149,7 @@ static CONTRACT: LazyLock<TempDir> = LazyLock::new(|| {
 
 fn served(pack: &Path, jobs: &Path) -> Router {
     build_router(
-        AppState::open(pack, jobs, crate::limits::Limits::DEFAULT).expect("open pack"),
+        AppState::open(pack, jobs, crate::limits::Limits::PATIENT).expect("open pack"),
         Some(&pack.join("demo")),
         Some(&pack.join("basemap.pmtiles")),
     )
@@ -618,7 +618,7 @@ async fn batch_results_are_their_get_answers() {
 
 fn batch_schemas_match_the_rendered_body(batch: &Value) {
     let document =
-        crate::http::openapi::document(&crate::limits::Limits::DEFAULT).expect("spec serializes");
+        crate::http::openapi::document(&crate::limits::Limits::PATIENT).expect("spec serializes");
     let spec: Value = serde_json::from_str(&document).expect("spec is JSON");
     let documented = |schema: &str| -> std::collections::BTreeSet<String> {
         spec["components"]["schemas"][schema]["properties"]
