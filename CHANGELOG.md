@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.2.0](https://github.com/open-geocode-rs/open-geocode/compare/v1.1.1...v1.2.0) (2026-12-10)
+
+
+### Features
+
+* **bench:** grade reverse administrative context by tier ([#269](https://github.com/open-geocode-rs/open-geocode/issues/269)) ([124b73a](https://github.com/open-geocode-rs/open-geocode/commit/124b73ab7636e66c70a5f30bf3fbfb56447f4996))
+* **build:** produce a shared admin areas asset ([#271](https://github.com/open-geocode-rs/open-geocode/issues/271)) ([be53f99](https://github.com/open-geocode-rs/open-geocode/commit/be53f9929666731421a32ddfafef6c835341eed1))
+
+
+### Bug Fixes
+
+* **bench:** reading the CPU counters no longer allocates gigabytes ([#256](https://github.com/open-geocode-rs/open-geocode/issues/256)) ([9715052](https://github.com/open-geocode-rs/open-geocode/commit/9715052877bf64dab05d0c779dfeb0916ac2c0bf)), closes [#253](https://github.com/open-geocode-rs/open-geocode/issues/253)
+* **build:** keep cut areas in regional Packs ([#272](https://github.com/open-geocode-rs/open-geocode/issues/272)) ([3ee8347](https://github.com/open-geocode-rs/open-geocode/commit/3ee8347c8c01276cc2cc4e6d56b169bcf867ba57))
+* **build:** keep every OpenAddresses row inside the areas a build covers ([#281](https://github.com/open-geocode-rs/open-geocode/issues/281)) ([96fbe47](https://github.com/open-geocode-rs/open-geocode/commit/96fbe47a94d6c562d4110b0e376a8990746fcb87))
+* **build:** reserve tiers for deeper admin levels ([#270](https://github.com/open-geocode-rs/open-geocode/issues/270)) ([74ea421](https://github.com/open-geocode-rs/open-geocode/commit/74ea421e3efcc59c12adabf703bb3a4378449091))
+* **deps:** update serde_json to 1.0.157 ([#275](https://github.com/open-geocode-rs/open-geocode/issues/275)) ([a5b089d](https://github.com/open-geocode-rs/open-geocode/commit/a5b089d3a410253345b67ddf90847dc5d005f559))
+* **docker:** send the whole catalog to the image build ([#283](https://github.com/open-geocode-rs/open-geocode/issues/283)) ([c139bf4](https://github.com/open-geocode-rs/open-geocode/commit/c139bf43f715a45692b0b36f8391f7dedd97994e))
+* **reverse:** use areas that contain the query point ([#273](https://github.com/open-geocode-rs/open-geocode/issues/273)) ([c067b80](https://github.com/open-geocode-rs/open-geocode/commit/c067b80195d02bb08dcf0b0bf605eaebc0cb662a))
+* **search:** a street's postcode and town place it in any order ([#266](https://github.com/open-geocode-rs/open-geocode/issues/266)) ([92d45f6](https://github.com/open-geocode-rs/open-geocode/commit/92d45f6da3615279f724f1bd2776ad6ddf013892))
+
+
+### Performance Improvements
+
+* **build:** speed up Pack builds and bound memory ([#274](https://github.com/open-geocode-rs/open-geocode/issues/274)) ([5e246cd](https://github.com/open-geocode-rs/open-geocode/commit/5e246cd75b98ed1fed255c866efa8ac9425f0174))
+* **search:** answer autocomplete and forward lookups several times faster ([#282](https://github.com/open-geocode-rs/open-geocode/issues/282)) ([3db2850](https://github.com/open-geocode-rs/open-geocode/commit/3db28505a41c9d293873ecc0db3d5b4295d27c9c))
+
 ## [1.1.1](https://github.com/open-geocode-rs/open-geocode/compare/v1.1.0...v1.1.1) (2026-12-03)
 
 
