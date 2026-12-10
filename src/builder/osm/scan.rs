@@ -1,6 +1,7 @@
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashSet},
+    sync::Arc,
 };
 
 use osmpbf::{Element, PrimitiveBlock, RelMemberType};
@@ -48,7 +49,163 @@ pub(crate) struct ScanOutput {
     pub ways: Vec<(WayFeature, Vec<i64>)>,
     pub relations: Vec<PolygonRelation>,
     pub cells: HashSet<u32>,
+    pub streetless_houses: Vec<HeldHouse>,
+    pub streetless_buildings: Vec<HeldBuilding>,
+    pub associated_streets: Vec<AssociatedStreet>,
     pub has_ways: bool,
+}
+
+type HeldTags = Box<[(Box<str>, Box<str>)]>;
+
+fn hold_tags<'a>(tags: impl IntoIterator<Item = (&'a String, &'a String)>) -> HeldTags {
+    tags.into_iter()
+        .map(|(key, value)| (key.as_str().into(), value.as_str().into()))
+        .collect()
+}
+
+fn held_tag_bytes(tags: &HeldTags) -> usize {
+    tags.iter()
+        .map(|(key, value)| std::mem::size_of::<(Box<str>, Box<str>)>() + key.len() + value.len())
+        .sum()
+}
+
+fn released_tags(tags: HeldTags) -> BTreeMap<String, String> {
+    tags.into_iter()
+        .map(|(key, value)| (key.into_string(), value.into_string()))
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HeldHouse {
+    node_id: i64,
+    lat: f64,
+    lon: f64,
+    tags: HeldTags,
+    entrances: Box<[Entrance]>,
+}
+
+impl HeldHouse {
+    fn new(
+        node_id: i64,
+        lat: f64,
+        lon: f64,
+        all_tags: &BTreeMap<String, String>,
+        entrances: Vec<Entrance>,
+    ) -> Self {
+        Self {
+            node_id,
+            lat,
+            lon,
+            tags: hold_tags(all_tags),
+            entrances: entrances.into_boxed_slice(),
+        }
+    }
+
+    pub(crate) fn node_id(&self) -> i64 {
+        self.node_id
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of_val(self.entrances.as_ref())
+            + held_tag_bytes(&self.tags)
+    }
+
+    pub(crate) fn release(self, street: Option<&str>, out: &mut Emitted) {
+        let all_tags = released_tags(self.tags);
+        let mut tags = collect_addr_tags_from_map(&all_tags);
+        let Some(street) = street else {
+            reject_streetless(ObjectType::Node, self.node_id, &all_tags, &tags, out);
+            return;
+        };
+        tags.insert("addr:street".to_string(), street.to_string());
+        emit_address(
+            &AddressCandidate {
+                object_type: ObjectType::Node,
+                object_id: self.node_id,
+                lat: self.lat,
+                lon: self.lon,
+                location_precision: LocationPrecision::Point,
+                tags,
+                entrances: self.entrances.into_vec(),
+            },
+            out,
+        );
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldBuilding {
+    way_id: i64,
+    refs: Box<[i64]>,
+    tags: HeldTags,
+}
+
+impl HeldBuilding {
+    fn new(way_id: i64, refs: &[i64], all_tags: &BTreeMap<String, String>) -> Self {
+        Self {
+            way_id,
+            refs: refs.into(),
+            tags: hold_tags(all_tags),
+        }
+    }
+
+    pub(crate) fn way_id(&self) -> i64 {
+        self.way_id
+    }
+
+    pub(crate) fn refs(&self) -> &[i64] {
+        &self.refs
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + std::mem::size_of_val(self.refs.as_ref())
+            + held_tag_bytes(&self.tags)
+    }
+
+    pub(crate) fn reject(self, out: &mut Emitted) {
+        let all_tags = released_tags(self.tags);
+        let tags = collect_addr_tags_from_map(&all_tags);
+        reject_streetless(ObjectType::Way, self.way_id, &all_tags, &tags, out);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HouseMember {
+    Node(i64),
+    Way(i64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AssociatedStreet {
+    pub street: Arc<str>,
+    pub houses: Vec<HouseMember>,
+}
+
+fn is_associated_street<'a>(mut tags: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+    tags.any(|(key, value)| key == "type" && value == "associatedStreet")
+}
+
+fn associated_street(
+    tags: &BTreeMap<String, String>,
+    members: impl Iterator<Item = (RelMemberType, i64, bool)>,
+) -> Option<AssociatedStreet> {
+    let street = street_name(tags).map(Arc::<str>::from)?;
+    let houses = members
+        .filter(|(_, _, street_role)| !street_role)
+        .filter_map(|(member_type, id, _)| match member_type {
+            RelMemberType::Node => Some(HouseMember::Node(id)),
+            RelMemberType::Way => Some(HouseMember::Way(id)),
+            RelMemberType::Relation => None,
+        })
+        .collect();
+    Some(AssociatedStreet { street, houses })
+}
+
+struct ScanSink<'s> {
+    emitted: &'s mut Emitted,
+    held: &'s mut Vec<HeldBuilding>,
 }
 
 pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
@@ -78,7 +235,10 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
                     let refs = OnceCell::new();
                     scan_way(
                         &mut output.ways,
-                        Some(&mut output.emitted),
+                        Some(ScanSink {
+                            emitted: &mut output.emitted,
+                            held: &mut output.streetless_buildings,
+                        }),
                         way.id(),
                         &tags,
                         || {
@@ -90,6 +250,16 @@ pub(crate) fn scan_block(block: &PrimitiveBlock) -> ScanOutput {
             }
             Element::Relation(relation) => {
                 output.emitted.report.scanned.relations += 1;
+                if is_associated_street(relation.tags()) {
+                    output.associated_streets.extend(associated_street(
+                        &collect_clean_tags(relation.tags()),
+                        relation.members().map(|member| {
+                            let street_role = member.role().unwrap_or_default() == "street";
+                            (member.member_type, member.member_id, street_role)
+                        }),
+                    ));
+                    continue;
+                }
                 if !may_matter(relation.tags().map(|(key, _)| key)) {
                     continue;
                 }
@@ -128,7 +298,11 @@ fn scan_node(
         emit_place_node(object_id, lat, lon, all_tags, out);
     }
 
-    let address = node_address_tags(object_id, all_tags, out);
+    let (address, streetless) = match node_address_tags(object_id, all_tags, out) {
+        Some(NodeAddress::Complete(tags)) => (Some(tags), None),
+        Some(NodeAddress::Streetless(tags)) => (None, Some(tags)),
+        None => (None, None),
+    };
     let poi = is_poi(all_tags, Drawn::Point);
     if !poi {
         count_left_out(all_tags, Drawn::Point, out);
@@ -137,6 +311,9 @@ fn scan_node(
         .into_iter()
         .collect::<Vec<_>>();
     if poi {
+        if let Some(tags) = &streetless {
+            reject_streetless(ObjectType::Node, object_id, all_tags, tags, out);
+        }
         emit_poi(
             &PoiCandidate {
                 object_type: ObjectType::Node,
@@ -164,14 +341,40 @@ fn scan_node(
             },
             out,
         );
+    } else if streetless.is_some() {
+        output
+            .streetless_houses
+            .push(HeldHouse::new(object_id, lat, lon, all_tags, entrances));
     }
+}
+
+fn reject_streetless(
+    object_type: ObjectType,
+    object_id: i64,
+    all_tags: &BTreeMap<String, String>,
+    tags: &BTreeMap<String, String>,
+    out: &mut Emitted,
+) {
+    out.reject(
+        CandidateIssue::MissingStreetOrPlace,
+        object_type,
+        object_id,
+        all_tags,
+        Some(tags),
+        Some("address"),
+    );
+}
+
+enum NodeAddress {
+    Complete(BTreeMap<String, String>),
+    Streetless(BTreeMap<String, String>),
 }
 
 fn node_address_tags(
     object_id: i64,
     all_tags: &BTreeMap<String, String>,
     out: &mut Emitted,
-) -> Option<BTreeMap<String, String>> {
+) -> Option<NodeAddress> {
     let tags = collect_addr_tags_from_map(all_tags);
     if tags.is_empty() {
         return None;
@@ -189,18 +392,21 @@ fn node_address_tags(
         return None;
     }
 
-    if let Err(issue) = validate_address_tags(&tags) {
-        out.reject(
-            issue,
-            ObjectType::Node,
-            object_id,
-            all_tags,
-            Some(&tags),
-            Some("address"),
-        );
-        return None;
+    match validate_address_tags(&tags) {
+        Ok(()) => Some(NodeAddress::Complete(tags)),
+        Err(CandidateIssue::MissingStreetOrPlace) => Some(NodeAddress::Streetless(tags)),
+        Err(issue) => {
+            out.reject(
+                issue,
+                ObjectType::Node,
+                object_id,
+                all_tags,
+                Some(&tags),
+                Some("address"),
+            );
+            None
+        }
     }
-    Some(tags)
 }
 
 pub(crate) fn way_features<'a>(
@@ -215,11 +421,14 @@ pub(crate) fn way_features<'a>(
 
 fn scan_way<'a>(
     ways: &mut Vec<(WayFeature, Vec<i64>)>,
-    mut out: Option<&mut Emitted>,
+    sink: Option<ScanSink<'_>>,
     object_id: i64,
     all_tags: &BTreeMap<String, String>,
     refs: impl Fn() -> &'a [i64],
 ) {
+    let (mut out, held) = sink
+        .map(|ScanSink { emitted, held }| (emitted, held))
+        .unzip();
     let feature = |kind, tags| {
         (
             WayFeature {
@@ -289,25 +498,34 @@ fn scan_way<'a>(
         return;
     }
 
+    let poi = is_poi(all_tags, Drawn::Area);
     let address = if tags.is_empty() {
         None
-    } else if let Err(issue) = validate_address_tags(&tags) {
-        if let Some(out) = out.as_deref_mut() {
-            out.reject(
-                issue,
-                ObjectType::Way,
-                object_id,
-                all_tags,
-                Some(&tags),
-                Some("address"),
-            );
-        }
-        None
     } else {
-        Some(tags)
+        match validate_address_tags(&tags) {
+            Ok(()) => Some(tags),
+            Err(CandidateIssue::MissingStreetOrPlace) if !poi && !refs().is_empty() => {
+                if let Some(held) = held {
+                    held.push(HeldBuilding::new(object_id, refs(), all_tags));
+                }
+                None
+            }
+            Err(issue) => {
+                if let Some(out) = out.as_deref_mut() {
+                    out.reject(
+                        issue,
+                        ObjectType::Way,
+                        object_id,
+                        all_tags,
+                        Some(&tags),
+                        Some("address"),
+                    );
+                }
+                None
+            }
+        }
     };
 
-    let poi = is_poi(all_tags, Drawn::Area);
     if !poi && let Some(out) = out.as_deref_mut() {
         count_left_out(all_tags, Drawn::Area, out);
     }

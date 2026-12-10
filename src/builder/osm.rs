@@ -67,8 +67,9 @@ use crate::{
         progress::{BuildObserver, BuildStage, Progress, TerminalObserver},
         qrank::QRank,
         report::{
-            BUILD_REPORT_SCHEMA_VERSION, BuilderReport, CheckpointReport, QRankReport, ReportInput,
-            ResumeReport, SlashNumberCounts, SorterReport, StageReport, TimezoneReport,
+            BUILD_REPORT_SCHEMA_VERSION, BuilderReport, CheckpointReport, GeometryResolutionCounts,
+            QRankReport, ReportInput, ResumeReport, SlashNumberCounts, SorterReport, StageReport,
+            TimezoneReport,
         },
         resume::{self, FORMAT_VERSION, FileStamp, Fingerprint, Found, Leftover, Manifest},
     },
@@ -95,11 +96,11 @@ use crate::{
 use book::{Book, BookFile, Lookup};
 use boundary::{
     BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, SourceContext,
-    TownDot, Vertex, record_context,
+    TownDot, Vertex, record_context, table_bytes,
 };
 use checkpoint::{
-    AddressState, AuditState, ContextState, GeometryItem, Id, InputState, KeptWays, NamedPoint,
-    Pass, SEALED_PARTS, ScanCounts, State, Step,
+    AddressState, AuditState, ContextState, GeometryItem, HouseStreet, Id, InputState, KeptWays,
+    NamedPoint, Pass, SEALED_PARTS, ScanCounts, State, Step,
 };
 use emitted::{Emitted, Ready};
 pub(crate) use locations::{
@@ -109,7 +110,7 @@ pub(crate) use locations::{
 use locations::{ChunkBits, Locations, NodeSet, Slots};
 use pbf::for_each_block;
 pub use pbf::replication_timestamp;
-use scan::scan_block;
+use scan::{AssociatedStreet, HeldBuilding, HeldHouse, HouseMember, scan_block};
 use spill::{
     AddressBookRow, Body, Datasets, House, Lent, PendingAddress, PendingNamed, PendingRecord,
     PlacedAddress, WayKind, point_key,
@@ -1294,6 +1295,12 @@ impl<'a> Run<'a> {
         let mut kept_blobs = Vec::new();
         let mut kept = KeptWays::default();
         let mut part = Vec::new();
+        let mut streetless_houses = Vec::new();
+        let mut streetless_buildings = Vec::new();
+        let mut streetless_held = Reservation::empty(&self.memory);
+        let mut street_tables = Reservation::empty(&self.memory);
+        let mut house_node_streets = HashMap::new();
+        let mut house_way_streets = HashMap::new();
         let build = &mut self.build;
         let sorters = &mut gathered.sorters;
         let geometry = &mut gathered.geometry;
@@ -1314,11 +1321,40 @@ impl<'a> Run<'a> {
                 }
                 Ok((offset, output))
             },
-            |(offset, output)| {
+            |(offset, mut output)| {
                 if !output.cells.is_empty() {
                     footprint.extend_tracked(output.cells, footprint_memory, force)?;
                     node_blobs.push(offset);
                 }
+                streetless_held.force_grow(
+                    output
+                        .streetless_houses
+                        .iter()
+                        .map(HeldHouse::bytes)
+                        .chain(output.streetless_buildings.iter().map(HeldBuilding::bytes))
+                        .sum(),
+                );
+                streetless_houses.append(&mut output.streetless_houses);
+                streetless_buildings.extend(
+                    output
+                        .streetless_buildings
+                        .drain(..)
+                        .map(|building| (offset, building)),
+                );
+                for AssociatedStreet { street, houses } in output.associated_streets.drain(..) {
+                    streetless_held.force_grow(street.len());
+                    for house in houses {
+                        let (streets, id) = match house {
+                            HouseMember::Node(id) => (&mut house_node_streets, id),
+                            HouseMember::Way(id) => (&mut house_way_streets, id),
+                        };
+                        streets.entry(id).or_insert_with(|| Arc::clone(&street));
+                    }
+                }
+                street_tables.force_grow(
+                    (table_bytes(&house_node_streets) + table_bytes(&house_way_streets))
+                        .saturating_sub(street_tables.bytes()),
+                );
                 if output.has_ways {
                     way_blobs.push(offset);
                 }
@@ -1326,24 +1362,14 @@ impl<'a> Run<'a> {
                     kept_blobs.push(offset);
                 }
                 for (feature, refs) in output.ways {
-                    let resolution = &mut build.report.geometry_resolution;
-                    resolution.required_node_refs += refs.len() as u64;
-                    kept.all += 1;
-                    kept.records += 1;
-                    match feature.kind {
-                        WayKind::Address => {
-                            resolution.address_way_stubs += 1;
-                            kept.addresses += 1;
-                        }
-                        WayKind::Poi => resolution.poi_way_stubs += 1,
-                        WayKind::Street => {
-                            resolution.street_way_stubs += 1;
-                            kept.streets += 1;
-                        }
-                        WayKind::Interpolation => {
-                            resolution.interpolation_way_stubs += 1;
-                            interpolation_anchor_ids.extend_from_slice(&refs);
-                        }
+                    count_kept_way(
+                        &mut kept,
+                        &mut build.report.geometry_resolution,
+                        feature.kind,
+                        &refs,
+                    );
+                    if feature.kind == WayKind::Interpolation {
+                        interpolation_anchor_ids.extend_from_slice(&refs);
                     }
                 }
                 part.extend(output.relations.iter().cloned().map(GeometryItem::Relation));
@@ -1351,6 +1377,33 @@ impl<'a> Run<'a> {
                 build.absorb(sorters, output.emitted)
             },
         )?;
+        let mut housed = Emitted::default();
+        for held in streetless_houses {
+            let street = house_node_streets
+                .get(&held.node_id())
+                .map(|street| &**street);
+            held.release(street, &mut housed);
+        }
+        let mut house_streets = HashMap::new();
+        for (offset, building) in streetless_buildings {
+            let Some(street) = house_way_streets.get(&building.way_id()) else {
+                building.reject(&mut housed);
+                continue;
+            };
+            nodes.mark(building.refs())?;
+            kept_blobs.push(offset);
+            count_kept_way(
+                &mut kept,
+                &mut build.report.geometry_resolution,
+                WayKind::Address,
+                building.refs(),
+            );
+            house_streets.insert(building.way_id(), Arc::clone(street));
+        }
+        housed.prepare()?;
+        build.absorb(sorters, housed)?;
+        drop(streetless_held);
+        drop(street_tables);
         if let Some(bounds) = pbf::header_bbox(input)? {
             footprint.clip(bounds);
             let bytes = self
@@ -1375,6 +1428,7 @@ impl<'a> Run<'a> {
             kept_blobs,
             kept,
             members: HashSet::new(),
+            house_streets,
             saved: InputSaved::default(),
             changed: true,
         };
@@ -1520,7 +1574,8 @@ impl<'a> Run<'a> {
             BuildStage::AssembleWays,
             Some(&input.kept_blobs),
             |_, block| {
-                let mut assembled = emit::assemble(&block, &locations, &input.members);
+                let mut assembled =
+                    emit::assemble(&block, &locations, &input.members, &input.house_streets);
                 assembled.emitted.prepare()?;
                 Ok(assembled)
             },
@@ -4257,6 +4312,29 @@ impl Geometry {
     }
 }
 
+fn count_kept_way(
+    kept: &mut KeptWays,
+    resolution: &mut GeometryResolutionCounts,
+    kind: WayKind,
+    refs: &[i64],
+) {
+    resolution.required_node_refs += refs.len() as u64;
+    kept.all += 1;
+    kept.records += 1;
+    match kind {
+        WayKind::Address => {
+            resolution.address_way_stubs += 1;
+            kept.addresses += 1;
+        }
+        WayKind::Poi => resolution.poi_way_stubs += 1,
+        WayKind::Street => {
+            resolution.street_way_stubs += 1;
+            kept.streets += 1;
+        }
+        WayKind::Interpolation => resolution.interpolation_way_stubs += 1,
+    }
+}
+
 struct InputPasses {
     index: usize,
     node_blobs: Vec<u64>,
@@ -4264,6 +4342,7 @@ struct InputPasses {
     kept_blobs: Vec<u64>,
     kept: KeptWays,
     members: HashSet<i64>,
+    house_streets: HashMap<i64, Arc<str>>,
     saved: InputSaved,
     changed: bool,
 }
@@ -4276,6 +4355,7 @@ struct InputSaved {
     tag_ids: Option<SpoolFile<Id>>,
     node_set: Option<SpoolFile<ChunkBits>>,
     members: Option<SpoolFile<Id>>,
+    house_streets: Option<SpoolFile<HouseStreet>>,
 }
 
 fn save_ids(
@@ -4305,6 +4385,29 @@ fn load_ids(saved: &SpoolFile<Id>) -> Result<Vec<i64>> {
     saved.reader()?.map(|id| id.map(|Id(id)| id)).collect()
 }
 
+fn save_house_streets(
+    scratch: &Arc<Scratch>,
+    house_streets: &HashMap<i64, Arc<str>>,
+) -> Result<SpoolFile<HouseStreet>> {
+    let mut spool = Spool::create(scratch, "house-streets")?;
+    let mut by_way = house_streets.iter().collect::<Vec<_>>();
+    by_way.sort_unstable_by_key(|(way_id, _)| **way_id);
+    for (&way_id, street) in by_way {
+        spool.write(&HouseStreet {
+            way_id,
+            street: street.to_string(),
+        })?;
+    }
+    spool.finish()
+}
+
+fn load_house_streets(saved: &SpoolFile<HouseStreet>) -> Result<HashMap<i64, Arc<str>>> {
+    saved
+        .reader()?
+        .map(|house| house.map(|house| (house.way_id, Arc::from(house.street))))
+        .collect()
+}
+
 impl InputPasses {
     fn save(
         &mut self,
@@ -4324,6 +4427,10 @@ impl InputPasses {
         .state();
         let way_blobs = saved_once(&mut saved.way_blobs, || {
             save_ids(scratch, "way-blobs", offsets(&self.way_blobs))
+        })?
+        .state();
+        let house_streets = saved_once(&mut saved.house_streets, || {
+            save_house_streets(scratch, &self.house_streets)
         })?
         .state();
         let (tag_ids, node_set) = match marked {
@@ -4368,12 +4475,14 @@ impl InputPasses {
             node_set,
             tag_ids,
             members: Some(members),
+            house_streets,
             locations,
         };
         for run in [
             Some(&input.node_blobs),
             Some(&input.way_blobs),
             Some(&input.kept_blobs),
+            Some(&input.house_streets),
             input.node_set.as_ref(),
             input.tag_ids.as_ref(),
             input.members.as_ref(),
@@ -4394,6 +4503,7 @@ impl InputPasses {
         let kept_blobs = spool(&state.kept_blobs)?;
         let tag_ids = state.tag_ids.as_ref().map(spool).transpose()?;
         let members = state.members.as_ref().map(spool).transpose()?;
+        let house_streets = SpoolFile::<HouseStreet>::restore(scratch, &state.house_streets)?;
         let node_set = state
             .node_set
             .as_ref()
@@ -4412,6 +4522,7 @@ impl InputPasses {
                 .unwrap_or_default()
                 .into_iter()
                 .collect(),
+            house_streets: load_house_streets(&house_streets)?,
             saved: InputSaved {
                 node_blobs: Some(node_blobs),
                 way_blobs: Some(way_blobs),
@@ -4419,6 +4530,7 @@ impl InputPasses {
                 tag_ids,
                 node_set,
                 members,
+                house_streets: Some(house_streets),
             },
             changed: false,
         })
@@ -5014,6 +5126,143 @@ mod tests {
                 );
             }
         }
+    }
+
+    static ASSOCIATED_STREETS: LazyLock<Built> = LazyLock::new(|| {
+        Built::new(
+            "associated-streets",
+            vec![("commune", associated_streets())],
+        )
+    });
+
+    fn associated_streets() -> Vec<Vec<TestElement>> {
+        let street =
+            |id, refs: &[i64], name| way(id, refs, &[("highway", "residential"), ("name", name)]);
+        let building = |id, refs: &[i64], number| {
+            way(
+                id,
+                refs,
+                &[("building", "house"), ("addr:housenumber", number)],
+            )
+        };
+        vec![
+            vec![
+                node(1, 48.8000, 2.3000, &[("addr:housenumber", "3")]),
+                node(2, 48.8020, 2.3020, &[("addr:housenumber", "5")]),
+                node(
+                    3,
+                    48.8000,
+                    2.3020,
+                    &[("addr:housenumber", "11"), ("addr:street", "Rue du Moulin")],
+                ),
+                node(4, 48.8040, 2.3040, &[("addr:housenumber", "13")]),
+                node(10, 48.7999, 2.2990, &[]),
+                node(11, 48.7999, 2.3030, &[]),
+                node(12, 48.8099, 2.2990, &[]),
+                node(13, 48.8099, 2.3030, &[]),
+                node(20, 48.8101, 2.3001, &[]),
+                node(21, 48.8101, 2.3003, &[]),
+                node(22, 48.8103, 2.3003, &[]),
+                node(23, 48.8103, 2.3001, &[]),
+                node(30, 48.8131, 2.3031, &[]),
+                node(31, 48.8131, 2.3033, &[]),
+                node(32, 48.8133, 2.3033, &[]),
+                node(33, 48.8133, 2.3031, &[]),
+            ],
+            vec![
+                street(100, &[10, 11], "Rue des Hortensias"),
+                street(110, &[12, 13], "Rue des Lilas"),
+                building(200, &[20, 21, 22, 23, 20], "7"),
+                building(201, &[30, 31, 32, 33, 30], "9"),
+            ],
+            vec![
+                TestElement::Relation {
+                    id: 1000,
+                    members: vec![(100, "street")],
+                    nodes: vec![(1, "house"), (3, "house")],
+                    tags: vec![("type", "associatedStreet"), ("name", "Rue des Hortensias")],
+                },
+                TestElement::Relation {
+                    id: 1002,
+                    members: vec![(100, "street")],
+                    nodes: vec![(4, "house")],
+                    tags: vec![("type", "associatedStreet")],
+                },
+                relation(
+                    1001,
+                    &[(110, "street"), (200, "house")],
+                    &[("type", "associatedStreet"), ("name", "Rue des Lilas")],
+                ),
+            ],
+        ]
+    }
+
+    fn associated_street_answer(lon: f64, lat: f64) -> (MatchKind, Option<String>, String) {
+        let result = PackReverseGeocoder::open(ASSOCIATED_STREETS.pack())
+            .expect("reverse")
+            .reverse(GeocodeOptions::at(lon, lat))
+            .expect("reverse")
+            .result
+            .expect("result");
+        (result.match_kind, result.id, result.label)
+    }
+
+    fn associated_street_rejections(object_type: ObjectType, object_id: i64) -> Vec<String> {
+        Reader::open(ASSOCIATED_STREETS.pack())
+            .expect("reader")
+            .rejections(0)
+            .expect("rejections")
+            .into_iter()
+            .filter(|rejection| {
+                rejection.source.object_type == object_type
+                    && rejection.source.object_id == object_id
+            })
+            .map(|rejection| rejection.reason)
+            .collect()
+    }
+
+    #[test]
+    fn a_house_takes_the_street_its_associated_street_relation_names() {
+        assert_eq!(
+            associated_street_answer(2.3000, 48.8000),
+            (
+                MatchKind::ExplicitAddress,
+                Some("osm:node:1".to_string()),
+                "3 Rue des Hortensias".to_string()
+            )
+        );
+        assert_eq!(
+            associated_street_answer(2.3020, 48.8000),
+            (
+                MatchKind::ExplicitAddress,
+                Some("osm:node:3".to_string()),
+                "11 Rue du Moulin".to_string()
+            )
+        );
+        assert_eq!(
+            associated_street_rejections(ObjectType::Node, 2),
+            ["missing_street_or_place"]
+        );
+        assert_eq!(
+            associated_street_rejections(ObjectType::Node, 4),
+            ["missing_street_or_place"]
+        );
+    }
+
+    #[test]
+    fn a_building_takes_the_street_its_associated_street_relation_names() {
+        assert_eq!(
+            associated_street_answer(2.3002, 48.8102),
+            (
+                MatchKind::ExplicitAddress,
+                Some("osm:way:200".to_string()),
+                "7 Rue des Lilas".to_string()
+            )
+        );
+        assert_eq!(
+            associated_street_rejections(ObjectType::Way, 201),
+            ["missing_street_or_place"]
+        );
     }
 
     fn record_of(reader: &Reader, id: &str) -> RowIndex {
@@ -9245,6 +9494,22 @@ mod tests {
         town[2].extend(nodes);
         town[3].extend(ways);
         town[4].extend(relations);
+        town[2].extend([
+            node(9701, 43.6050, -79.4052, &[]),
+            node(9702, 43.6050, -79.4050, &[]),
+            node(9703, 43.6052, -79.4050, &[]),
+            node(9704, 43.6052, -79.4052, &[]),
+        ]);
+        town[3].push(way(
+            9710,
+            &[9701, 9702, 9703, 9704, 9701],
+            &[("building", "house"), ("addr:housenumber", "21")],
+        ));
+        town[4].push(relation(
+            9720,
+            &[(9710, "house")],
+            &[("type", "associatedStreet"), ("name", "Front Street")],
+        ));
         write_pbf(&first, &town);
         write_pbf(&second, &other_country());
         let csv = dir.join("addresses.csv");
@@ -9341,6 +9606,16 @@ mod tests {
             .filter(|(record, _)| record["record"].get("access").is_some())
             .count();
         assert_eq!(with_access, 5, "the entrances are in the Pack");
+        let building = PackReverseGeocoder::open(run.join("whole"))
+            .expect("reverse")
+            .reverse(GeocodeOptions::at(-79.4051, 43.6051))
+            .expect("reverse")
+            .result
+            .expect("result");
+        assert_eq!(
+            (building.id.as_deref(), building.label.as_str()),
+            (Some("osm:way:9710"), "21 Front Street")
+        );
 
         let pack = run.join("stopped");
         let options = BuildOsmOptions {

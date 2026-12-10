@@ -2766,7 +2766,7 @@ struct Strongest {
     item: Option<u32>,
 }
 
-fn table_bytes<K, V>(map: &HashMap<K, V>) -> usize {
+pub(super) fn table_bytes<K, V>(map: &HashMap<K, V>) -> usize {
     map.capacity() * 8 / 7 * (std::mem::size_of::<(K, V)>() + 1)
 }
 
