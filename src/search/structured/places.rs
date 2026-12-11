@@ -137,6 +137,7 @@ impl PlaceTable {
         Some((base, data, width))
     }
 
+    #[inline]
     pub(super) fn get(&self, table: &[u8], cells: &[u8], place: u64) -> Option<PlaceEntry> {
         let place = usize::try_from(place)
             .ok()

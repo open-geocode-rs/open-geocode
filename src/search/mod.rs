@@ -3842,6 +3842,7 @@ impl TextSearcher {
     }
 }
 
+#[inline]
 fn joint_score(tagger: &LatticeTagger, explanation: &Explanation, parts: &Parts) -> Option<f32> {
     let dictionaries = tagger.dictionaries();
     tagger.explain(explanation, |word| {

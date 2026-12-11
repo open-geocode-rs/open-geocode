@@ -601,6 +601,7 @@ impl HouseNumber {
         Some(Self::new(text, base_house_number(word)?, None))
     }
 
+    #[inline]
     pub(super) fn plain(&self) -> Option<u32> {
         is_numeric_token(&self.text).then_some(self.base)
     }

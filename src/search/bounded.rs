@@ -126,6 +126,7 @@ impl Extents {
         })
     }
 
+    #[inline]
     fn overlaps(&self, doc: DocId) -> bool {
         let [min_lon, min_lat, max_lon, max_lat] = &self.columns;
         let [low_lon, low_lat, high_lon, high_lat] = self.bounds;

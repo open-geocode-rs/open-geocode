@@ -87,6 +87,7 @@ impl<'a> Documents<'a> {
         Some(extent_middle(columns.extent.extent(doc)?)).filter(|point| *point != [0, 0])
     }
 
+    #[inline]
     pub(super) fn doc_cell(&self, doc: DocId) -> u32 {
         let [lon, lat] = self.doc_point(doc).unwrap_or([0, 0]);
         structured::cell(lon, lat)
