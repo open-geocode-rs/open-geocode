@@ -117,15 +117,7 @@ impl TextSearcher {
         }
         let judging = self.judging();
         let placer = judging.placer();
-        let best_plan = &readings[0].plan;
-        let best = placer.resolve_reading(&readings[0], filters.countries)?;
-        let stated = std::iter::once(Ok(best.clone()))
-            .chain(readings[1..].iter().map(|reading| {
-                Ok(placer
-                    .resolve_reading(reading, filters.countries)?
-                    .with_best(&reading.plan, &best, best_plan))
-            }))
-            .collect::<Result<Vec<_>>>()?;
+        let stated = placer.resolve_readings(&readings, filters.countries)?;
         let numbered_reading = readings
             .iter()
             .position(|reading| reading.plan.house_number.is_some())

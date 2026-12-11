@@ -350,7 +350,7 @@ impl Placer<'_, '_> {
         reading: &Reading,
         requested: &[String],
     ) -> Result<StatedPlaces> {
-        let code = self.region_code(&reading.pieces);
+        let code = self.region_code(&reading.pieces, &reading.plan);
         if let Some(places) =
             self.resolve_with(&reading.plan, code.as_ref(), reading.nesting, requested)?
         {
@@ -359,15 +359,78 @@ impl Placer<'_, '_> {
         self.resolve(&reading.plan, requested)
     }
 
-    fn region_code(&self, pieces: &[Tagged]) -> Option<RegionCode> {
+    pub(super) fn resolve_readings(
+        &self,
+        readings: &[Reading],
+        requested: &[String],
+    ) -> Result<Vec<StatedPlaces>> {
+        let Some(first) = readings.first() else {
+            return Ok(Vec::new());
+        };
+        let best = self.resolve_reading(first, requested)?;
+        let mut stated = Vec::with_capacity(readings.len());
+        for reading in &readings[1..] {
+            stated.push(self.resolve_after(reading, &best, first, requested)?);
+        }
+        stated.insert(0, best);
+        Ok(stated)
+    }
+
+    pub(super) fn resolve_after(
+        &self,
+        reading: &Reading,
+        best: &StatedPlaces,
+        first: &Reading,
+        requested: &[String],
+    ) -> Result<StatedPlaces> {
+        Ok(self
+            .resolve_reading(reading, requested)?
+            .with_best(&reading.plan, best, &first.plan))
+    }
+
+    fn region_code(&self, pieces: &[Tagged], plan: &QueryPlan) -> Option<RegionCode> {
+        let last = pieces
+            .iter()
+            .rposition(|piece| piece.label != Label::Postcode)?;
+        if pieces[last].label == Label::Country
+            && let Some(mut code) = self.code_at(pieces, last)
+        {
+            let run = pieces[..last]
+                .iter()
+                .rev()
+                .take_while(|piece| piece.label == Label::Locality)
+                .map(|piece| piece.token.as_str())
+                .collect::<Vec<_>>();
+            let subject = plan.subject_texts();
+            let names_reading = !plan
+                .context
+                .iter()
+                .any(|part| part.label == Label::Locality)
+                && !pieces.iter().any(|piece| piece.label == Label::HouseNumber);
+            if names_reading
+                && !run.is_empty()
+                && run
+                    .iter()
+                    .rev()
+                    .copied()
+                    .eq(subject.iter().map(String::as_str))
+            {
+                code.subject_town = Some(subject);
+            }
+            return Some(code);
+        }
         let last = pieces
             .iter()
             .rposition(|piece| !matches!(piece.label, Label::Postcode | Label::Country))?;
+        self.code_at(pieces, last)
+            .filter(|code| matches!(code.label, Label::Other | Label::Locality))
+    }
+
+    fn code_at(&self, pieces: &[Tagged], last: usize) -> Option<RegionCode> {
         let piece = &pieces[last];
         let letters =
             piece.token.chars().count() == 2 && piece.token.chars().all(char::is_alphabetic);
         if !letters
-            || !matches!(piece.label, Label::Other | Label::Locality)
             || !pieces[..last]
                 .iter()
                 .any(|piece| piece.label == Label::Locality)
@@ -391,6 +454,7 @@ impl Placer<'_, '_> {
             token: piece.token.clone(),
             label: piece.label,
             regions,
+            subject_town: None,
         })
     }
 
@@ -430,6 +494,13 @@ impl Placer<'_, '_> {
     ) -> Result<Option<Stated>> {
         let dictionaries = self.dictionaries();
         let towns = self.town_countries(town)?;
+        if code.label == Label::Country
+            && CountryCode::parse(&code.token)
+                .filter(|own| dictionaries.country_weight(*own) > 0.0)
+                .is_some_and(|own| town.ids.is_empty() || towns.contains(&own))
+        {
+            return Ok(None);
+        }
         let requested = requested
             .iter()
             .filter_map(|country| CountryCode::parse(country))
@@ -518,12 +589,20 @@ impl Placer<'_, '_> {
             .known_area_words(plan.locality_words())?;
         for (piece, part) in plan.context.iter().enumerate() {
             match part.label {
+                Label::Country
+                    if code.is_some_and(|code| {
+                        code.label == Label::Country
+                            && matches!(part.words.as_slice(), [word] if word.eq_ignore_ascii_case(&code.token))
+                    }) => {}
                 Label::Country => {
                     countries_written = true;
-                    let country = dictionary_key(&part.words.join(" "))
-                        .and_then(|key| dictionaries.get(NameField::Country, &key))
-                        .and_then(|entry| entry.country)
-                        .filter(covered);
+                    let country = match part.words.as_slice() {
+                        [word] if word.chars().count() == 2 => CountryCode::parse(word),
+                        _ => dictionary_key(&part.words.join(" "))
+                            .and_then(|key| dictionaries.get(NameField::Country, &key))
+                            .and_then(|entry| entry.country),
+                    }
+                    .filter(covered);
                     if let Some(country) = country {
                         places.country_names.push(part.words.clone());
                         if !places.countries.contains(&country) {
@@ -606,7 +685,19 @@ impl Placer<'_, '_> {
             town.crowded = self.crowded(&town.ids)?;
         }
         if let Some(code) = code {
-            let region = match &places.town {
+            let subject_town = match (&places.town, &code.subject_town) {
+                (None, Some(words)) => Some(Stated {
+                    label: Label::Locality,
+                    names: vec![words.clone()],
+                    ids: self.areas_named(words, None, |key| dictionaries.areas(key))?,
+                    known_forms: Vec::new(),
+                    postal: false,
+                    crowded: Vec::new(),
+                    adopted: false,
+                }),
+                _ => None,
+            };
+            let region = match places.town.as_ref().or(subject_town.as_ref()) {
                 Some(town) if places.region.is_none() => {
                     self.stated_code(code, town, &places, requested)?
                 }
@@ -1304,12 +1395,7 @@ impl Placer<'_, '_> {
             return Ok(Stand::Holds);
         }
         let partly = record.towns.iter().any(|name| town.within(name))
-            || (town.postal
-                && self
-                    .judging
-                    .postcodes
-                    .postcode_agreement(record.hit, postcode)?
-                    == Some(true))
+            || self.in_postal_town(town, postcode, record.hit)?
             || self.near(town, record, session)?;
         if partly {
             return Ok(Stand::Partly);
@@ -1330,6 +1416,15 @@ impl Placer<'_, '_> {
         } else {
             Stand::Contradicts
         })
+    }
+
+    pub(super) fn in_postal_town(
+        &self,
+        town: &Stated,
+        postcode: &QueryPostcode,
+        hit: &TextSearchHit,
+    ) -> Result<bool> {
+        Ok(town.postal && self.judging.postcodes.postcode_agreement(hit, postcode)? == Some(true))
     }
 
     fn near(&self, town: &Stated, record: &Record<'_>, session: &Session) -> Result<bool> {
@@ -1426,6 +1521,7 @@ struct RegionCode {
     token: String,
     label: Label,
     regions: Vec<(RowIndex, CountryCode)>,
+    subject_town: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1839,6 +1935,19 @@ mod tests {
             [-64.0, 45.0],
             &[(Region, brunswick)],
         );
+        let canada = areas.polygon(PlaceLayer::Country, "Canada", 19600, [-79.4, 43.7], &[]);
+        areas.writer.set_country_codes(HashMap::from([(
+            canada,
+            CountryCode::parse("CA").expect("country code"),
+        )]));
+        areas.polygon(
+            Locality,
+            "Toronto",
+            19601,
+            [-79.38, 43.65],
+            &[(PlaceLayer::Country, canada)],
+        );
+        let california = areas.polygon(Region, "California", 19602, [-119.4, 36.8], &[]);
         let Areas { writer, names } = areas;
         writer.set_context_names(names);
         writer.set_region_groups(HashMap::from([(rhode_island, vec![new_england])]));
@@ -1851,6 +1960,7 @@ mod tests {
             (arizona, "US-AZ".to_string()),
             (island, "CA-PE".to_string()),
             (rhode_island, "US-RI".to_string()),
+            (california, "US-CA".to_string()),
         ]));
 
         let homes: [(House<'_>, &[(PlaceLayer, RowIndex)]); 26] = [
@@ -2312,6 +2422,36 @@ mod tests {
         }
     }
 
+    fn stated_by(text: &str) -> StatedPlaces {
+        let searcher = placement_text();
+        let reading = Reading {
+            plan: reading_plan(&searcher, text),
+            pieces: tagged(text),
+            text: text.to_string(),
+            score: 0.0,
+            nesting: PlaceNesting::Unchecked,
+        };
+        searcher
+            .judging()
+            .placer()
+            .resolve_reading(&reading, &[])
+            .expect("resolve")
+    }
+
+    #[test]
+    fn a_code_labelled_country_after_a_town_is_the_region_when_the_country_lacks_the_town() {
+        for text in [
+            "10/house_number main/street street/street springfield/locality pe/country",
+            "springfield/locality pe/country",
+        ] {
+            let stated = stated_by(text);
+            let region = stated.region.expect("region");
+            assert_eq!(region.names, [["pe"]], "{text}");
+            assert!(!region.ids.is_empty(), "{text}");
+            assert!(stated.countries.is_empty(), "{text}");
+        }
+    }
+
     #[test]
     fn a_house_an_earlier_reading_places_outside_does_not_settle_through_a_later_one() {
         let hits = ask_placement("100 Main Street, Columbus Iowa");
@@ -2480,6 +2620,79 @@ mod tests {
     }
 
     #[test]
+    fn a_code_labelled_country_after_a_town_stays_the_country_when_the_country_holds_the_town() {
+        let stated =
+            stated_by("1/house_number king/street street/street toronto/locality ca/country");
+        assert!(stated.region.is_none());
+        assert_eq!(
+            stated.countries,
+            CountryCode::parse("CA").into_iter().collect::<Vec<_>>()
+        );
+    }
+
+    async fn suggested(query: &str) -> Vec<(String, bool)> {
+        let router = crate::runtime::build_router(
+            crate::http::server::router_tests::state_for(&PLACEMENT, true),
+            None,
+            None,
+        );
+        let uri = format!(
+            "/autocomplete?q={}",
+            query.replace(' ', "%20").replace(',', "%2C")
+        );
+        let request = axum::http::Request::get(uri)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let found = crate::http::test_reply::send(&router, request).await.json();
+        found["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .map(|feature| {
+                let properties = &feature["properties"];
+                (
+                    properties["id"].as_str().expect("id").to_string(),
+                    properties["fallback"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn autocomplete_places_a_complete_address_like_geocode() {
+        let found = suggested("100 Main Street, Columbus, Indiana").await;
+        assert!(
+            !found.iter().any(|(id, _)| id == "osm:node:19031"),
+            "{found:?}"
+        );
+        let outside_indiana = [
+            "osm:node:19030",
+            "osm:node:19034",
+            "osm:node:19035",
+            "osm:node:19095",
+        ];
+        for (id, fallback) in &found {
+            assert!(
+                *fallback || !outside_indiana.contains(&id.as_str()),
+                "{id} lies outside Indiana: {found:?}"
+            );
+        }
+        assert!(
+            found.windows(2).all(|pair| pair[0].1 <= pair[1].1),
+            "an outside suggestion comes first: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_complete_address_in_another_state_completes_as_a_marked_fallback() {
+        let found = suggested("100 Main Street, Columbus, Indiana").await;
+        assert!(
+            found.contains(&("osm:node:19030".to_string(), true)),
+            "{found:?}"
+        );
+    }
+
+    #[test]
     fn a_row_and_a_query_judge_a_town_alike() {
         let row = ask_row("5 Washington Street", "Columbus", "Indiana").expect("an answer");
         let query = ask_placement("5 Washington Street, Columbus, Indiana");
@@ -2492,5 +2705,43 @@ mod tests {
             (row.record.id.as_str(), row.fallback),
             ("osm:node:19032", false)
         );
+    }
+
+    #[test]
+    fn a_town_still_being_typed_never_picks_a_single_address() {
+        let searcher = placement_text();
+        let typed = TextSearchOptions::new("100 Main Street, Colu", 5);
+        let places = searcher
+            .typed_places(&typed.query, &typed.countries)
+            .expect("typed places");
+        let completed = searcher
+            .complete_address(&typed, &places)
+            .expect("complete");
+        assert_eq!(
+            completed,
+            searcher
+                .autocomplete_address(&typed, false, &places)
+                .expect("autocomplete address")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_town_still_being_typed_holds_by_prefix() {
+        let found = suggested("100 Main Street, Colu").await;
+        let in_columbus = ["osm:node:19030", "osm:node:19032", "osm:node:19034"];
+        assert!(
+            found
+                .first()
+                .is_some_and(|(id, _)| in_columbus.contains(&id.as_str())),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .skip_while(|(id, _)| in_columbus.contains(&id.as_str()))
+                .all(|(id, _)| !in_columbus.contains(&id.as_str())),
+            "a suggestion in Columbus comes after another: {found:?}"
+        );
+        assert!(found.iter().all(|(_, fallback)| !fallback), "{found:?}");
     }
 }

@@ -339,11 +339,13 @@ fn benchmark_autocomplete_cases(
 ) -> Result<OperationBenchmarkReport<TextQueryCaseReport>> {
     let places = searcher.places();
     benchmark_text_cases(cases, iterations, warmup, |case, limit| {
-        let (searcher, layer) = product(searcher, &places, case.layer.as_deref());
-        searcher.autocomplete(&TextAutocompleteOptions {
+        let (product, layer) = product(searcher, &places, case.layer.as_deref());
+        let options = TextAutocompleteOptions {
             layer,
             ..TextAutocompleteOptions::new(case.query.clone(), limit)
-        })
+        };
+        let typed = searcher.typed_places(&options.query, &options.countries)?;
+        product.autocomplete(&options, &typed)
     })
 }
 

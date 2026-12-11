@@ -5,12 +5,15 @@ pub(super) struct PlaceSearch<'a> {
     pub(super) judging: judging::Judging<'a>,
 }
 
+type PointKey = (std::cmp::Reverse<Placement>, bool, u8, bool);
+
 impl PlaceSearch<'_> {
     pub(super) fn place_point(
         &self,
         words: &str,
         focus: Option<[f64; 2]>,
         prefix: bool,
+        typed_places: &TypedPlaces<'_>,
     ) -> Result<PlacePoint> {
         let wide = [Layer::Country, Layer::Region, Layer::District].map(Layer::as_str);
         let typed = search_key(words);
@@ -26,8 +29,9 @@ impl PlaceSearch<'_> {
                 .prominence(hit.record_id)?
                 .map_or(0, |prominence| prominence.importance))
         };
+        let placement = |hit: &TextSearchHit| typed_places.placement(hit);
         let first = || -> Result<Option<(TextSearchHit, bool)>> {
-            let mut best: Option<((bool, u8, bool), TextSearchHit)> = None;
+            let mut best: Option<(PointKey, TextSearchHit)> = None;
             for hit in self.places_by_name_keeping(
                 words,
                 &Filters::default(),
@@ -39,7 +43,12 @@ impl PlaceSearch<'_> {
                     continue;
                 }
                 let own = search_key(&hit.record.name) == typed;
-                let key = (exact(&hit)?, fame(&hit)?, own);
+                let key = (
+                    std::cmp::Reverse(placement(&hit)?),
+                    exact(&hit)?,
+                    fame(&hit)?,
+                    own,
+                );
                 if best.as_ref().is_none_or(|(held, _)| key > *held) {
                     best = Some((key, hit));
                 }
@@ -64,14 +73,18 @@ impl PlaceSearch<'_> {
         };
         let mut near = None;
         if let Some([lon, lat]) = focus {
-            let hits = self.places_by_name_keeping(
+            let mut hits = Vec::new();
+            for hit in self.places_by_name_keeping(
                 words,
                 &Filters::default(),
                 focus,
                 NAMED_PLACES_WINDOW,
                 true,
-            )?;
-            for hit in &hits {
+            )? {
+                hits.push((placement(&hit)?, hit));
+            }
+            hits.sort_by_key(|(placement, _)| *placement);
+            for (_, hit) in &hits {
                 if wide.contains(&hit.record.layer.as_str()) || !named(hit)? {
                     continue;
                 }
@@ -158,6 +171,7 @@ impl PlaceSearch<'_> {
         let query = options.query.trim();
         let filters = Filters::new(Some("poi"), &options.countries, options.bbox);
         let limit = effective_limit(options.limit);
+        let session = Session::new(SEARCH_BUDGET);
         let mut splits = Vec::new();
         let lowercase = query.to_ascii_lowercase();
         if let Some((at, connector)) = [" near ", " in "]
@@ -168,14 +182,18 @@ impl PlaceSearch<'_> {
         } else if let Some((name, suffix)) = query.split_once(',') {
             splits.push((name, suffix));
         } else {
-            let dictionaries = self.completion.documents.queries.tagger.dictionaries();
             for (at, _) in query.rmatch_indices(char::is_whitespace).take(3) {
                 let suffix = query[at..].trim();
                 let Some(key) = dictionary_key(suffix) else {
                     continue;
                 };
-                if dictionaries.contains(NameField::Locality, &key)
-                    || dictionaries.contains(NameField::Region, &key)
+                if completion::Area::of(
+                    &self.judging,
+                    &[suffix],
+                    &options.countries,
+                    completion::still_typing(query),
+                )?
+                .resolves(0)
                     || suffix.split_whitespace().any(|word| {
                         search_key(word).is_some_and(|key| {
                             self.completion
@@ -252,17 +270,23 @@ impl PlaceSearch<'_> {
                 };
                 hits = self.completion.autocomplete_as(&local, Completion::Typos)?;
             }
+            let parts = qualifiers.iter().map(String::as_str).collect::<Vec<_>>();
+            let area = completion::Area::of(
+                &self.judging,
+                &parts,
+                &options.countries,
+                completion::still_typing(&options.query),
+            )?;
             let mut matched = Vec::new();
             for mut hit in hits {
                 if !self.matches_poi_name(&hit, &key)? {
                     continue;
                 }
-                let areas = self.judging.read_areas(hit.record_id)?;
                 let mut matches_initials = false;
                 if let Some(point) = nearby
                     && within_bias(&hit, point)
                 {
-                    for id in &areas.chain {
+                    for id in &self.judging.read_areas(hit.record_id)?.chain {
                         if let Some(area) = self.completion.documents.pack.context_record(*id)?
                             && search_key(&area.name).is_some_and(|name| {
                                 name.split_whitespace()
@@ -275,18 +299,20 @@ impl PlaceSearch<'_> {
                         }
                     }
                 }
-                if matches_initials
-                    || qualifiers.iter().all(|part| {
-                        areas.localities.contains(part)
-                            || areas.regions.contains(part)
-                            || hit
-                                .record
-                                .address
-                                .street
-                                .as_deref()
-                                .is_some_and(|street| road::same_road(street, part))
-                    })
-                {
+                let on_road = |part: &str| {
+                    hit.record
+                        .address
+                        .street
+                        .as_deref()
+                        .is_some_and(|street| road::same_road(street, part))
+                };
+                let placed = qualifiers
+                    .iter()
+                    .enumerate()
+                    .all(|(at, part)| area.resolves(at) || on_road(part))
+                    && (qualifiers.iter().all(|part| on_road(part))
+                        || area.holds(&hit, &session)?);
+                if matches_initials || placed {
                     hit.highlights = typed_highlights(query, &hit.record.label);
                     matched.push(hit);
                 }
@@ -613,16 +639,17 @@ mod tests {
     #[test]
     fn a_named_place_is_near_else_best_known() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let unstated = searcher.typed_places("", &[]).expect("typed places");
 
         let from_seattle = searcher
             .place_search()
-            .place_point("amsterdam", Some([-122.33, 47.61]), false)
+            .place_point("amsterdam", Some([-122.33, 47.61]), false, &unstated)
             .expect("place");
         assert_eq!(from_seattle.near, None);
         assert_eq!(from_seattle.known, Some([4.89, 52.37]));
         let from_bozeman = searcher
             .place_search()
-            .place_point("amsterdam", Some([-111.2, 45.7]), false)
+            .place_point("amsterdam", Some([-111.2, 45.7]), false, &unstated)
             .expect("place");
         assert_eq!(from_bozeman.near, Some([-111.3, 45.8]));
     }
@@ -630,11 +657,12 @@ mod tests {
     #[test]
     fn a_named_place_may_be_an_alternate_name_or_a_street() {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
+        let unstated = searcher.typed_places("", &[]).expect("typed places");
 
         let near = |words| {
             searcher
                 .place_search()
-                .place_point(words, Some([-82.01, 42.0]), false)
+                .place_point(words, Some([-82.01, 42.0]), false, &unstated)
                 .expect("place")
                 .near
         };
@@ -688,13 +716,12 @@ mod tests {
     fn a_place_named_with_an_area_obeys_the_requested_country() {
         let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
         let mut options = TextSearchOptions::new("Lindon Belgium", SCOPE_LIMIT);
-        let completion = searcher.completion();
         assert_eq!(
-            hit_ids(&completion.place_in_area(&options).expect("place in area")),
+            hit_ids(&searcher.place_in_area(&options).expect("place in area")),
             ["osm:node:9202"],
         );
         options.countries.push("FR".to_owned());
-        assert!(completion.place_in_area(&options).expect("area").is_empty());
+        assert!(searcher.place_in_area(&options).expect("area").is_empty());
     }
 
     fn in_scope_of(pack: &pack::Reader, options: &TextSearchOptions, hit: &TextSearchHit) -> bool {
@@ -760,12 +787,12 @@ mod tests {
             (
                 "autocomplete",
                 true,
-                Box::new(|options| searcher.autocomplete(options).expect("autocomplete")),
+                Box::new(|options| searcher.autocomplete_text(options).expect("autocomplete")),
             ),
             (
                 "place autocomplete",
                 true,
-                Box::new(|options| places.autocomplete(options).expect("autocomplete")),
+                Box::new(|options| places.autocomplete_text(options).expect("autocomplete")),
             ),
             (
                 "short name",
@@ -780,12 +807,12 @@ mod tests {
             (
                 "suggest",
                 false,
-                Box::new(|options| suggest(searcher, places, options).expect("suggest")),
+                Box::new(|options| suggest_text(searcher, places, options).expect("suggest")),
             ),
             (
                 "place in area",
                 false,
-                Box::new(|options| searcher.completion().place_in_area(options).expect("area")),
+                Box::new(|options| searcher.place_in_area(options).expect("area")),
             ),
             (
                 "postcode",

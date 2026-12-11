@@ -568,7 +568,10 @@ An outer and an inner town become the town and its detail.
 Neighbours named in one part ("Serfaus Fiss Ladis") count as one town that any of them holds when each has ids, none names only regions, and no two nest.
 A Locality piece or name that names only regions is the region, and when it repeats the written region its locality part is written from the region ("1 Pariser Platz, Berlin, Berlin").
 A two-letter word after a stated town, with nothing but a postcode or a country after it, is the stated region when the parser labelled it other or locality and a region whose subdivision code ends in it lies in a country where the town has an id ("100 Main Street, Columbus, IN").
-The parser's labels stay as they are, so a code it labelled street or country keeps that label, and a two-letter word that is the only place word keeps the parser's reading ("Main St, LA").
+A two-letter word the parser labelled country is read the same way when its own country is not covered by the Pack, or when the town has ids and none lies in that country ("springfield ma" is Massachusetts, while "123 Main St, Toronto, CA" stays Canada).
+For that word the town may be the whole subject of a reading that has no house number and no other town ("springfield, ma").
+A two-letter word names a country only by its own country code, never through another name of a country.
+The parser's labels stay as they are, so a code it labelled street keeps that label, and a two-letter word that is the only place word keeps the parser's reading ("Main St, LA").
 A town also holds an address that names it while no area of its chain carries the name, the mailing town.
 A postal town is found from the Pack's own addresses, so no table of postal towns is needed ("Alexandria, VA 22310" is a postal town over part of Fairfax County).
 A town with no boundary partly holds the records whose few nearest settlements mapped only as a point include it.
@@ -688,7 +691,7 @@ Rejected.
 
 ### A typed name finds the town or famous place before a nearby namesake
 
-Where. `rank` and `reach_tier` in `src/search/reach.rs`, `TextSearcher::placed_in` and the famed scan in `src/search/famed.rs`, and `kind_said_here` in `src/http/server.rs`.
+Where. `rank` and `reach_tier` in `src/search/reach.rs`, the famed scan in `src/search/famed.rs` with `Area` in `src/search/completion.rs`, and `kind_said_here` in `src/http/server.rs`.
 
 Autocomplete has broken this ranking on every rewrite, so the rules are kept here.
 A match near the caller leads only within its fame tier, so a famous city or region still comes before an unknown shop or restaurant by the caller.
@@ -696,9 +699,14 @@ A match near the caller leads only within its fame tier, so a famous city or reg
 When several famous places share the typed name, the one within the caller's reach wins, so "Springfield" from New York is Springfield, New Jersey, and from Chicago is Springfield, Illinois.
 A place barely known yields to a famous namesake even when it is near, so "Cambridge" from Boston is the city of Cambridge.
 The famed scan reads past the best known names, up to a fixed count, to find a namesake within reach, so a known village next to the caller is not hidden by towns as known farther away.
-A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it.
+A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it, judged by the placement verdict.
 A category word leads with nearby places of that kind only where it is a word in English, the request language or a language spoken where the caller is, so "Tori" from Milan is Torino and "Mont" from Toronto is Montréal, while "Tori" near Helsinki gives market squares.
 A house with the typed number comes before a unit under it, so "Bahnhofstrasse 1" is house 1, not unit 1.1.
+An address whose town is written before the last comma is completed while the words after it are still being typed, searched without those words and placed by every reading of the typed text, so "100 W 10th Ave, Anchorage, A" is the Anchorage house.
+That house is given only when the placement holds it, and given marked when it lies outside, while a house the placement leaves silent is not given.
+While the town itself is still being typed, a single address is picked only when the written words already name a place in full, so "1 Borgata Way, Atla" lists suggestions.
+Every reading takes part when typed text orders a list, so a reading of the whole text as a name holds the place itself ("fort worth").
+The proof that gives a single address unmarked comes only from readings whose place pieces hold the last word that any reading reads as a place, so a reading that drops the words being typed has no say there ("50 Queen Street West, Fairview, Massachusetts" gives no address when no Massachusetts is known).
 
 Rejected.
 

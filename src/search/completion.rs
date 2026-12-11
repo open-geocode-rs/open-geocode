@@ -1,9 +1,483 @@
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
+
 use super::*;
 
 pub(super) struct Autocomplete<'a> {
     pub(super) documents: documents::Documents<'a>,
     pub(super) confidence: Option<&'a confidence::Model>,
     pub(super) prefix_lists: Option<&'a prefix_lists::PrefixLists>,
+}
+
+pub struct TypedPlaces<'s> {
+    searcher: &'s TextSearcher,
+    first: Option<Reading>,
+    text: String,
+    countries: Vec<String>,
+    found: Vec<Reading>,
+    best: StatedPlaces,
+    places_typed: Vec<bool>,
+    readings: Vec<OnceCell<ReadPlaces>>,
+    names: AreaNames,
+    session: Session,
+}
+
+impl fmt::Debug for TypedPlaces<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TypedPlaces")
+            .field("first", &self.first)
+            .finish_non_exhaustive()
+    }
+}
+
+struct ReadPlaces {
+    stated: Option<StatedPlaces>,
+    before: Option<StatedPlaces>,
+    typing: Option<Typing>,
+}
+
+impl ReadPlaces {
+    fn places(&self) -> bool {
+        self.stated.is_some() || self.before.is_some() || self.typing.is_some()
+    }
+}
+
+struct Typing {
+    words: String,
+    last: String,
+    head: Option<StatedPlaces>,
+}
+
+impl TypedPlaces<'_> {
+    pub fn place(&self, hits: &mut [TextSearchHit]) -> Result<()> {
+        if !self.places()? {
+            return Ok(());
+        }
+        for hit in hits.iter_mut() {
+            hit.placement = self.placement(hit)?;
+            hit.fallback |= hit.placement.is_outside();
+        }
+        hits.sort_by_key(|hit| hit.placement);
+        Ok(())
+    }
+
+    fn places(&self) -> Result<bool> {
+        for index in 0..self.readings.len() {
+            if self.read(index)?.places() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn read(&self, index: usize) -> Result<&ReadPlaces> {
+        let cell = &self.readings[index];
+        if let Some(read) = cell.get() {
+            return Ok(read);
+        }
+        let judging = self.searcher.judging();
+        let placer = judging.placer();
+        let reading = &self.found[index];
+        let stated = match index {
+            0 => self.best.clone(),
+            _ => placer.resolve_after(reading, &self.best, &self.found[0], &self.countries)?,
+        };
+        let read = read_places(&placer, &reading.plan, stated, &self.text, &self.countries)?;
+        Ok(cell.get_or_init(|| read))
+    }
+
+    pub(super) fn placement(&self, hit: &TextSearchHit) -> Result<Placement> {
+        self.best(0..self.readings.len(), hit)
+    }
+
+    fn proof(&self, hit: &TextSearchHit) -> Result<Placement> {
+        if self.places_typed.contains(&true) {
+            self.best(
+                (0..self.readings.len()).filter(|&index| self.places_typed[index]),
+                hit,
+            )
+        } else {
+            self.placement(hit)
+        }
+    }
+
+    fn best(&self, indices: impl Iterator<Item = usize>, hit: &TextSearchHit) -> Result<Placement> {
+        let mut best = None::<Placement>;
+        for index in indices {
+            let placement = self.placement_in(self.read(index)?, hit)?;
+            best = Some(best.map_or(placement, |best| best.min(placement)));
+            if best == Some(Placement::Held) {
+                break;
+            }
+        }
+        Ok(best.unwrap_or_default())
+    }
+
+    fn placement_in(&self, read: &ReadPlaces, hit: &TextSearchHit) -> Result<Placement> {
+        let judging = self.searcher.judging();
+        let placer = judging.placer();
+        let judge = |stated: &Option<StatedPlaces>| -> Result<Placement> {
+            match stated {
+                Some(stated) => Ok(placer.judge(stated, hit, &self.session)?.placement),
+                None => Ok(Placement::Held),
+            }
+        };
+        let Some(typing) = &read.typing else {
+            return judge(&read.stated);
+        };
+        let by_prefix = || -> Result<bool> {
+            Ok(names_begin(&judging, hit, &typing.words, &self.names)?
+                || (match &typing.head {
+                    Some(head) => lies_in(placer.judge(head, hit, &self.session)?.placement),
+                    None => false,
+                } && names_begin(&judging, hit, &typing.last, &self.names)?))
+        };
+        if read.stated.is_some() {
+            let stated = judge(&read.stated)?;
+            if stated.is_outside() && by_prefix()? {
+                return Ok(judge(&read.before)?.max(Placement::Silent));
+            }
+            return Ok(stated);
+        }
+        let before = judge(&read.before)?;
+        Ok(if before < Placement::Silent && !by_prefix()? {
+            Placement::Silent
+        } else {
+            before
+        })
+    }
+}
+
+fn states_a_place(stated: &StatedPlaces) -> bool {
+    !stated.countries.is_empty()
+        || stated.region.is_some()
+        || stated.district.is_some()
+        || stated.town.is_some()
+        || stated.detail.is_some()
+        || !stated.postcode.forms.is_empty()
+}
+
+fn complete_typed(
+    typed: &TypedPlaces<'_>,
+    houses: impl Iterator<Item = TextSearchHit>,
+) -> Result<Option<TextSearchHit>> {
+    let mut placed = Vec::new();
+    for mut hit in houses {
+        hit.placement = typed.proof(&hit)?;
+        hit.fallback = hit.placement.is_outside();
+        placed.push(hit);
+    }
+    Ok(placed
+        .into_iter()
+        .min_by_key(|hit| hit.placement)
+        .filter(|hit| lies_in(hit.placement) || hit.placement.is_outside()))
+}
+
+pub(super) fn still_typing(text: &str) -> bool {
+    text.chars()
+        .last()
+        .is_some_and(|last| !last.is_whitespace() && last != ',')
+}
+
+fn piece_being_typed(plan: &QueryPlan, text: &str) -> Option<usize> {
+    let last = search_key(text)?;
+    let last = last.split_whitespace().last()?;
+    let at = plan.context.len().checked_sub(1)?;
+    let part = &plan.context[at];
+    (still_typing(text)
+        && matches!(part.label, Label::Locality | Label::Region | Label::Country)
+        && part.words.last().map(String::as_str) == Some(last))
+    .then_some(at)
+}
+
+fn as_typed(mut plan: QueryPlan, text: &str) -> QueryPlan {
+    if let Some(at) = piece_being_typed(&plan, text) {
+        plan.context[at].corrected = None;
+    }
+    plan
+}
+
+fn resolves_piece(stated: &StatedPlaces, part: &ContextPart) -> bool {
+    let named = [
+        &stated.region,
+        &stated.district,
+        &stated.town,
+        &stated.detail,
+        &stated.region_town,
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|level| level.names.iter().flatten())
+    .chain(stated.country_names.iter().flatten())
+    .collect::<HashSet<_>>();
+    part.words.iter().all(|word| named.contains(word))
+}
+
+fn read_places(
+    placer: &Placer<'_, '_>,
+    plan: &QueryPlan,
+    stated: StatedPlaces,
+    text: &str,
+    countries: &[String],
+) -> Result<ReadPlaces> {
+    let Some(at) = piece_being_typed(plan, text) else {
+        return Ok(ReadPlaces {
+            stated: states_a_place(&stated).then_some(stated),
+            before: None,
+            typing: None,
+        });
+    };
+    let mut before = plan.clone();
+    let piece = before.context.remove(at);
+    let resolved = placer.resolve(&before, countries)?;
+    let head = match piece.words.split_last() {
+        Some((_, head)) if !head.is_empty() => {
+            let mut with_head = before.clone();
+            with_head.context.push(ContextPart {
+                words: head.to_vec(),
+                corrected: None,
+                ..piece.clone()
+            });
+            let stated = placer.resolve(&with_head, countries)?;
+            with_head
+                .context
+                .last()
+                .is_some_and(|head| resolves_piece(&stated, head))
+                .then_some(stated)
+        }
+        _ => None,
+    };
+    Ok(ReadPlaces {
+        stated: (resolves_piece(&stated, &piece) && states_a_place(&stated)).then_some(stated),
+        before: states_a_place(&resolved).then_some(resolved),
+        typing: Some(Typing {
+            words: piece.words.join(" "),
+            last: piece.words.last().cloned().unwrap_or_default(),
+            head,
+        }),
+    })
+}
+
+fn places_word(plan: &QueryPlan, word: &str) -> bool {
+    plan.context
+        .iter()
+        .filter(|part| matches!(part.label, Label::Locality | Label::Region | Label::Country))
+        .any(|part| part.words.iter().any(|placed| placed == word))
+}
+
+fn lies_in(placement: Placement) -> bool {
+    matches!(placement, Placement::Held | Placement::Detail)
+}
+
+#[derive(Default)]
+struct AreaNames(RefCell<HashMap<RowIndex, Rc<[String]>>>);
+
+impl AreaNames {
+    fn of(&self, pack: &pack::Reader, id: RowIndex) -> Result<Rc<[String]>> {
+        if let Some(names) = self.0.borrow().get(&id) {
+            return Ok(Rc::clone(names));
+        }
+        let summary = pack.record_summary(id)?;
+        let names = std::iter::once(summary.name.as_str())
+            .chain(pack.language_names(id))
+            .filter_map(search_key)
+            .collect::<Rc<[String]>>();
+        self.0.borrow_mut().insert(id, Rc::clone(&names));
+        Ok(names)
+    }
+}
+
+fn names_begin(
+    judging: &judging::Judging<'_>,
+    hit: &TextSearchHit,
+    typed: &str,
+    names: &AreaNames,
+) -> Result<bool> {
+    let pack = judging.postcodes.queries.pack;
+    let begins = |name: &str| search_key(name).is_some_and(|name| name.starts_with(typed));
+    let own = !matches!(
+        hit.record.layer.as_str(),
+        "poi" | "address" | "interpolation" | "street" | "postcode"
+    );
+    if own
+        && pack
+            .records()
+            .names(hit.record_id)?
+            .iter()
+            .any(|name| begins(name))
+    {
+        return Ok(true);
+    }
+    let areas = judging.read_areas(hit.record_id)?;
+    if areas
+        .localities
+        .iter()
+        .chain(&areas.regions)
+        .any(|name| begins(name))
+    {
+        return Ok(true);
+    }
+    if let Some(context) = pack.boundary_context(hit.record_id)? {
+        for entry in context.admin_context.entries() {
+            if names
+                .of(pack, entry.record_id)?
+                .iter()
+                .any(|name| name.starts_with(typed))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+struct Typed {
+    words: String,
+    last: String,
+    head: Vec<StatedPlaces>,
+}
+
+pub(super) struct Area<'j, 'a> {
+    judging: &'j judging::Judging<'a>,
+    placer: Placer<'j, 'a>,
+    readings: Vec<Vec<StatedPlaces>>,
+    typing: Option<(usize, Typed)>,
+    names: AreaNames,
+}
+
+impl Area<'_, '_> {
+    pub(super) fn of<'j, 'a>(
+        judging: &'j judging::Judging<'a>,
+        parts: &[&str],
+        countries: &[String],
+        typing: bool,
+    ) -> Result<Area<'j, 'a>> {
+        let placer = judging.placer();
+        let read = |part: &str| -> Result<Vec<StatedPlaces>> {
+            let dictionaries = judging.postcodes.queries.tagger.dictionaries();
+            let mut read = Vec::new();
+            for label in [Label::Country, Label::Region, Label::Locality] {
+                let Some(piece) = ContextPart::of(label, Some(part)) else {
+                    continue;
+                };
+                let words = piece.words.clone();
+                let plan = QueryPlan {
+                    context: vec![piece],
+                    ..QueryPlan::default()
+                };
+                let stated = placer.resolve(&plan, countries)?;
+                let mut covered = [&stated.region, &stated.district, &stated.town]
+                    .into_iter()
+                    .flatten()
+                    .filter(|level| {
+                        !level.ids.is_empty()
+                            || level.names.iter().all(|name| {
+                                dictionary_key(&name.join(" ")).is_some_and(|key| {
+                                    dictionaries.contains(NameField::Locality, &key)
+                                        || dictionaries.contains(NameField::Region, &key)
+                                })
+                            })
+                    })
+                    .flat_map(|level| level.names.iter().flatten().cloned())
+                    .collect::<Vec<_>>();
+                covered.sort();
+                let mut typed = words;
+                typed.sort();
+                let resolved = match label {
+                    Label::Country => !stated.countries.is_empty(),
+                    _ => covered == typed,
+                };
+                if resolved {
+                    read.push(stated);
+                }
+            }
+            Ok(read)
+        };
+        let mut readings = Vec::with_capacity(parts.len());
+        let mut being_typed = None;
+        for (at, part) in parts.iter().enumerate() {
+            readings.push(read(part)?);
+            if typing
+                && at + 1 == parts.len()
+                && let Some(words) = search_key(part)
+            {
+                let (head, last) = match words.rsplit_once(' ') {
+                    Some((head, last)) => (read(head)?, last.to_string()),
+                    None => (Vec::new(), words.clone()),
+                };
+                being_typed = Some((at, Typed { words, last, head }));
+            }
+        }
+        Ok(Area {
+            judging,
+            placer,
+            readings,
+            typing: being_typed,
+            names: AreaNames::default(),
+        })
+    }
+
+    pub(super) fn resolves(&self, part: usize) -> bool {
+        let read = self.readings.get(part).is_some_and(|read| !read.is_empty());
+        match &self.typing {
+            Some((at, typed)) if *at == part => {
+                let dictionaries = self.judging.postcodes.queries.tagger.dictionaries();
+                let begins = |typed: &str| {
+                    [NameField::Locality, NameField::Region, NameField::Country]
+                        .into_iter()
+                        .any(|field| {
+                            dictionaries.contains(field, typed) || dictionaries.begins(field, typed)
+                        })
+                };
+                read || begins(&typed.words) || (!typed.head.is_empty() && begins(&typed.last))
+            }
+            _ => read,
+        }
+    }
+
+    fn lies_in_any(
+        &self,
+        read: &[StatedPlaces],
+        hit: &TextSearchHit,
+        session: &Session,
+    ) -> Result<bool> {
+        for stated in read {
+            if lies_in(self.placer.judge(stated, hit, session)?.placement) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn holds(&self, hit: &TextSearchHit, session: &Session) -> Result<bool> {
+        let mut judged = false;
+        for (at, read) in self.readings.iter().enumerate() {
+            let inside = match &self.typing {
+                Some((typed_at, typed)) if *typed_at == at => {
+                    if names_begin(self.judging, hit, &typed.words, &self.names)?
+                        || (self.lies_in_any(&typed.head, hit, session)?
+                            && names_begin(self.judging, hit, &typed.last, &self.names)?)
+                    {
+                        true
+                    } else if read.is_empty() {
+                        return Ok(false);
+                    } else {
+                        self.lies_in_any(read, hit, session)?
+                    }
+                }
+                _ if read.is_empty() => continue,
+                _ => self.lies_in_any(read, hit, session)?,
+            };
+            if !inside {
+                return Ok(false);
+            }
+            judged = true;
+        }
+        Ok(judged)
+    }
 }
 
 impl Autocomplete<'_> {
@@ -109,6 +583,7 @@ impl Autocomplete<'_> {
     pub(super) fn place_in_area(
         &self,
         options: &TextAutocompleteOptions,
+        judging: &judging::Judging<'_>,
     ) -> Result<Vec<TextSearchHit>> {
         let words = search_key(&options.query)
             .map(|key| {
@@ -118,11 +593,21 @@ impl Autocomplete<'_> {
             })
             .unwrap_or_default();
         let mut found = Vec::<(u8, TextSearchHit)>::new();
+        let session = Session::new(SEARCH_BUDGET);
         for tail in 1..words.len().min(4) {
             let (head, area) = words.split_at(words.len() - tail);
             let (head, area) = (head.join(" "), area.join(" "));
             let head_tokens = autocomplete_query_tokens(&head);
             if head.bytes().any(|byte| byte.is_ascii_digit()) {
+                continue;
+            }
+            let placed = Area::of(
+                judging,
+                &[&area],
+                &options.countries,
+                still_typing(&options.query),
+            )?;
+            if !placed.resolves(0) {
                 continue;
             }
             let towns = self.famous_as(
@@ -144,39 +629,7 @@ impl Autocomplete<'_> {
                 {
                     continue;
                 }
-                let Some(context) = self.documents.pack.boundary_context(hit.record_id)? else {
-                    continue;
-                };
-                let mut holds = false;
-                for entry in context.admin_context.entries() {
-                    let id = entry.record_id;
-                    let code = self
-                        .documents
-                        .pack
-                        .subdivision_code(id)
-                        .and_then(|iso| iso.split_once('-'))
-                        .map(|(_, code)| code.to_lowercase());
-                    let country = self
-                        .documents
-                        .pack
-                        .country_code(id)
-                        .map(|code| code.as_str().to_lowercase());
-                    let named = || -> Result<bool> {
-                        let name = self.documents.pack.record_summary(id)?.name;
-                        Ok(std::iter::once(name.as_str())
-                            .chain(self.documents.pack.language_names(id))
-                            .filter_map(search_key)
-                            .any(|name| name == area))
-                    };
-                    if code.as_deref() == Some(area.as_str())
-                        || country.as_deref() == Some(area.as_str())
-                        || named()?
-                    {
-                        holds = true;
-                        break;
-                    }
-                }
-                if holds {
+                if placed.holds(&hit, &session)? {
                     found.push((importance(self.documents.pack, hit.record_id)?, hit));
                 }
             }
@@ -818,7 +1271,79 @@ impl Autocomplete<'_> {
 }
 
 impl TextSearcher {
-    pub fn autocomplete(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
+    pub fn typed_places(&self, query: &str, countries: &[String]) -> Result<TypedPlaces<'_>> {
+        let text = clean_query(query.trim());
+        let mut typed = TypedPlaces {
+            searcher: self,
+            first: None,
+            text,
+            countries: countries.to_vec(),
+            found: Vec::new(),
+            best: StatedPlaces::default(),
+            places_typed: Vec::new(),
+            readings: Vec::new(),
+            names: AreaNames::default(),
+            session: Session::new(self.budget),
+        };
+        if typed.text.split_whitespace().nth(1).is_none() {
+            return Ok(typed);
+        }
+        let Readings {
+            plans,
+            scores,
+            pieces,
+            nestings,
+            text_count,
+            ..
+        } = readings(&self.queries(), &typed.text, &[], Parses::All)?;
+        typed.first = plans.first().map(|plan| Reading {
+            text: plan.text(),
+            plan: plan.clone(),
+            score: scores.first().copied().unwrap_or_default(),
+            pieces: pieces.first().cloned().unwrap_or_default(),
+            nesting: nestings.first().copied().unwrap_or(PlaceNesting::Unchecked),
+        });
+        let plans = plans
+            .into_iter()
+            .map(|plan| as_typed(plan, &typed.text))
+            .collect();
+        let (found, _, _) =
+            text_readings(&self.tagger, plans, scores, pieces, nestings, text_count);
+        if let Some(first) = found.first() {
+            typed.best = self.judging().placer().resolve_reading(first, countries)?;
+        }
+        let last = search_key(&typed.text).and_then(|key| {
+            key.split_whitespace()
+                .rev()
+                .find(|word| found.iter().any(|reading| places_word(&reading.plan, word)))
+                .map(str::to_string)
+        });
+        typed.places_typed = found
+            .iter()
+            .map(|reading| {
+                last.as_deref()
+                    .is_some_and(|word| places_word(&reading.plan, word))
+            })
+            .collect();
+        typed.readings = found.iter().map(|_| OnceCell::new()).collect();
+        typed.found = found;
+        Ok(typed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn autocomplete_text(
+        &self,
+        options: &TextAutocompleteOptions,
+    ) -> Result<Vec<TextSearchHit>> {
+        let typed = self.typed_places(&options.query, &options.countries)?;
+        self.autocomplete(options, &typed)
+    }
+
+    pub fn autocomplete(
+        &self,
+        options: &TextAutocompleteOptions,
+        typed: &TypedPlaces<'_>,
+    ) -> Result<Vec<TextSearchHit>> {
         let directional = self
             .completion()
             .qualified_directional_completion(options)?;
@@ -892,17 +1417,19 @@ impl TextSearcher {
             }
         }
         if let Some(normalized) = autocomplete_country_alias(options) {
-            return self.autocomplete(&normalized);
+            let typed = self.typed_places(&normalized.query, &normalized.countries)?;
+            return self.autocomplete(&normalized, &typed);
         }
-        let completed = self.complete_address(options)?;
+        let completed = self.complete_address(options, typed)?;
         Ok(if completed.is_empty() { far } else { completed })
     }
 
     pub(super) fn complete_address(
         &self,
         options: &TextAutocompleteOptions,
+        typed: &TypedPlaces<'_>,
     ) -> Result<Vec<TextSearchHit>> {
-        let hits = self.autocomplete_address(options, false)?;
+        let hits = self.autocomplete_address(options, false, typed)?;
         if !hits.is_empty()
             || self.places
             || !matches!(
@@ -933,76 +1460,150 @@ impl TextSearcher {
         }
 
         let query = format!("{number} {street}, {qualifiers}");
-        let (readings, _) = self.tagger.parse_explained_n(&query, 1);
-        let Some(reading) = readings
-            .first()
-            .filter(|read| read.words(Label::Unit).next().is_none())
-        else {
+        let Some(reading) = typed.first.clone().map(|reading| {
+            let plan = as_typed(reading.plan, &options.query);
+            Reading {
+                text: plan.text(),
+                plan,
+                ..reading
+            }
+        }) else {
             return Ok(hits);
         };
-        let postcode =
-            compact_postcode(&reading.words(Label::Postcode).collect::<Vec<_>>().join(" "));
-        let region = dictionary_key(&reading.words(Label::Region).collect::<Vec<_>>().join(" "));
+        let read = &reading.pieces;
+        if read.iter().any(|piece| piece.label == Label::Unit) {
+            return Ok(hits);
+        }
+        let postcode = compact_postcode(
+            &read
+                .iter()
+                .filter(|piece| piece.label == Label::Postcode)
+                .map(|piece| piece.token.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        let (ended, unended) = query.rsplit_once(',').unwrap_or_default();
+        let unended = unended.split_whitespace().collect::<Vec<_>>();
+        let towns = reading
+            .plan
+            .context
+            .iter()
+            .filter(|part| part.label == Label::Locality)
+            .map(|part| part.words.len())
+            .sum::<usize>();
+        let being_typed = piece_being_typed(&reading.plan, &options.query)
+            .map(|at| &reading.plan.context[at])
+            .filter(|piece| {
+                let typed_town = match piece.label {
+                    Label::Locality => unended.len().min(piece.words.len()),
+                    _ => 0,
+                };
+                towns > typed_town
+            });
+        let sought = match being_typed {
+            Some(piece) => {
+                let kept = unended.len().saturating_sub(piece.words.len());
+                [ended, &unended[..kept].join(" ")]
+                    .join(", ")
+                    .trim_end_matches([',', ' '])
+                    .to_string()
+            }
+            None => query,
+        };
         let found = self.search(&TextSearchOptions {
             countries: options.countries.clone(),
             focus: options.focus,
             bbox: options.bbox,
-            ..TextSearchOptions::new(query, 5)
+            ..TextSearchOptions::new(sought, 5)
         })?;
-        let session = Session::new(self.budget);
-        for mut hit in found {
-            let matched = &hit.matched;
+        let houses = found.into_iter().filter(|hit| {
             let address = &hit.record.address;
-            if hit.fallback
-                || !matches!(hit.record.layer.as_str(), "address" | "interpolation")
-                || options
+            matches!(hit.record.layer.as_str(), "address" | "interpolation")
+                && options
                     .layer
                     .as_ref()
-                    .is_some_and(|layer| layer != &hit.record.layer)
-                || address.housenumber.as_deref() != Some(number)
-                || matched.street != Some(PartMatch::Matched)
-                || matched.locality != Some(PartMatch::Matched)
-                || matched.country == Some(PartMatch::Unmatched)
-                || postcode.as_ref().is_some_and(|asked| {
+                    .is_none_or(|layer| layer == &hit.record.layer)
+                && address.housenumber.as_deref() == Some(number)
+                && hit.matched.street == Some(PartMatch::Matched)
+                && postcode.as_ref().is_none_or(|asked| {
                     address
                         .postcode
                         .as_deref()
                         .and_then(compact_postcode)
                         .as_ref()
-                        != Some(asked)
+                        == Some(asked)
                 })
-            {
+        });
+        let completed = match being_typed {
+            Some(_) => complete_typed(typed, houses)?,
+            None => self.complete_stated(options, &reading, houses)?,
+        };
+        Ok(completed
+            .map(|mut hit| {
+                hit.highlights = typed_highlights(&options.query, &hit.record.label);
+                vec![hit]
+            })
+            .unwrap_or(hits))
+    }
+
+    fn complete_stated(
+        &self,
+        options: &TextAutocompleteOptions,
+        reading: &Reading,
+        houses: impl Iterator<Item = TextSearchHit>,
+    ) -> Result<Option<TextSearchHit>> {
+        let judging = self.judging();
+        let placer = judging.placer();
+        let stated = placer.resolve_reading(reading, &options.countries)?;
+        if reading
+            .plan
+            .context
+            .iter()
+            .rposition(|part| {
+                matches!(part.label, Label::Locality | Label::Region | Label::Country)
+            })
+            .is_some_and(|piece| !resolves_piece(&stated, &reading.plan.context[piece]))
+        {
+            return Ok(None);
+        }
+        let session = Session::new(self.budget);
+        let mut outside = None;
+        for mut hit in houses {
+            if hit.placement.is_outside() {
+                outside.get_or_insert(hit);
                 continue;
             }
-            if let Some(region) = &region {
-                let chain = self.judging().regions_of(hit.record_id, &session)?;
-                let written = address.region.as_deref().and_then(dictionary_key);
-                let named = self.tagger.dictionaries().regions(region);
-                if written.as_ref() != Some(region)
-                    && !chain.iter().any(|id| {
-                        if region.len() == 2 {
-                            self.pack
-                                .subdivision_code(*id)
-                                .and_then(|iso| iso.split_once('-'))
-                                .is_some_and(|(_, code)| code.eq_ignore_ascii_case(region))
-                        } else {
-                            named.iter().any(|named| RowIndex::from(*named) == *id)
-                        }
-                    })
-                {
-                    continue;
+            let verdict = placer.judge(&stated, &hit, &session)?;
+            let town = match (&stated.town, verdict.town) {
+                (_, Some(Stand::Holds)) => true,
+                (Some(town), Some(Stand::Partly)) => {
+                    placer.in_postal_town(town, &stated.postcode, &hit)?
                 }
+                _ => false,
+            };
+            if town
+                && [verdict.region, verdict.country]
+                    .into_iter()
+                    .all(|stand| stand.is_none_or(|stand| stand == Stand::Holds))
+            {
+                return Ok(Some(hit));
             }
-            hit.highlights = typed_highlights(&options.query, &hit.record.label);
-            return Ok(vec![hit]);
+            if verdict.placement.is_outside() {
+                hit.placement = verdict.placement;
+            }
+            outside.get_or_insert(hit);
         }
-        Ok(hits)
+        Ok(outside.map(|mut hit| {
+            hit.fallback = true;
+            hit
+        }))
     }
 
     pub(super) fn autocomplete_address(
         &self,
         options: &TextAutocompleteOptions,
         focus_only: bool,
+        typed: &TypedPlaces<'_>,
     ) -> Result<Vec<TextSearchHit>> {
         let layers = match options.layer.as_deref() {
             None => &[Layer::Address, Layer::Interpolation][..],
@@ -1020,8 +1621,7 @@ impl TextSearcher {
 
         crate::stop::check()?;
         let query = clean_query(options.query.trim());
-        let Readings { plans, .. } = readings(&self.queries(), &query, &[], Parses::Numbered)?;
-        let Some(plan) = plans.first() else {
+        let Some(plan) = typed.first.as_ref().map(|reading| &reading.plan) else {
             return Ok(Vec::new());
         };
         let Some(number) = plan
@@ -1182,7 +1782,7 @@ mod tests {
     fn autocompletes_prefixes_and_hydrates_records_from_pack() {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let hits = searcher
-            .autocomplete(&TextAutocompleteOptions::new("kin", 5))
+            .autocomplete_text(&TextAutocompleteOptions::new("kin", 5))
             .expect("autocomplete");
 
         assert!(!hits.is_empty());
@@ -1193,7 +1793,7 @@ mod tests {
     fn autocompletes_with_layer_filter() {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let hits = searcher
-            .autocomplete(&TextAutocompleteOptions {
+            .autocomplete_text(&TextAutocompleteOptions {
                 layer: Some("street".to_string()),
                 ..TextAutocompleteOptions::new("spa", 10)
             })
@@ -1207,10 +1807,10 @@ mod tests {
     fn autocompletes_postcode_but_not_standalone_house_number_prefixes() {
         let searcher = TextSearcher::open(&*BASICS).expect("searcher");
         let postcode_hits = searcher
-            .autocomplete(&TextAutocompleteOptions::new("nw16", 5))
+            .autocomplete_text(&TextAutocompleteOptions::new("nw16", 5))
             .expect("postcode autocomplete");
         let number_hits = searcher
-            .autocomplete(&TextAutocompleteOptions::new("221", 5))
+            .autocomplete_text(&TextAutocompleteOptions::new("221", 5))
             .expect("number autocomplete");
 
         assert_eq!(postcode_hits.len(), 1);
@@ -1223,7 +1823,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
         let suggested = |query: &str| {
-            suggest(&searcher, &places, &TextAutocompleteOptions::new(query, 5))
+            suggest_text(&searcher, &places, &TextAutocompleteOptions::new(query, 5))
                 .expect("suggest")
                 .into_iter()
                 .map(|hit| hit.record.id)
@@ -1248,7 +1848,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
         let first = |query: &str| {
-            suggest(&searcher, &places, &TextAutocompleteOptions::new(query, 5))
+            suggest_text(&searcher, &places, &TextAutocompleteOptions::new(query, 5))
                 .expect("suggest")
                 .first()
                 .map(|hit| hit.record.id.clone())
@@ -1300,7 +1900,7 @@ mod tests {
             ..TextAutocompleteOptions::new("king street 9", 5)
         };
 
-        let found = suggest(&searcher, &places, &options).expect("suggest");
+        let found = suggest_text(&searcher, &places, &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:node:1");
     }
 
@@ -1323,7 +1923,7 @@ mod tests {
         let searcher = TextSearcher::open(&temp_dir).expect("searcher");
         let places = searcher.places();
 
-        let found = suggest(
+        let found = suggest_text(
             &searcher,
             &places,
             &TextAutocompleteOptions::new("dock 39", 5),
@@ -1337,7 +1937,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
         let first = |query: &str| {
-            suggest(
+            suggest_text(
                 &searcher,
                 &places,
                 &TextAutocompleteOptions {
@@ -1368,7 +1968,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
         let first = |query: &str| {
-            suggest(
+            suggest_text(
                 &searcher,
                 &places,
                 &TextAutocompleteOptions {
@@ -1423,7 +2023,7 @@ mod tests {
             .autocomplete_as(&options, Completion::InOrder)
             .expect("in order");
         assert_eq!(in_order[0].record.id, "osm:node:1");
-        let found = suggest(&searcher, &places, &options).expect("suggest");
+        let found = suggest_text(&searcher, &places, &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:node:1");
     }
 
@@ -1435,7 +2035,7 @@ mod tests {
             ..TextAutocompleteOptions::new("greggs", 5)
         };
 
-        let found = suggest(&searcher, &searcher.places(), &options).expect("suggest");
+        let found = suggest_text(&searcher, &searcher.places(), &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:node:4001");
     }
 
@@ -1447,7 +2047,7 @@ mod tests {
                 focus: Some(focus),
                 ..TextAutocompleteOptions::new("alki point", 5)
             };
-            suggest(&searcher, &searcher.places(), &options).expect("suggest")[0]
+            suggest_text(&searcher, &searcher.places(), &options).expect("suggest")[0]
                 .record
                 .id
                 .clone()
@@ -1465,7 +2065,7 @@ mod tests {
                 focus: Some([-102.33, 47.61]),
                 ..TextAutocompleteOptions::new(query, 5)
             };
-            suggest(&searcher, &searcher.places(), &options).expect("suggest")[0]
+            suggest_text(&searcher, &searcher.places(), &options).expect("suggest")[0]
                 .record
                 .id
                 .clone()
@@ -1483,7 +2083,7 @@ mod tests {
             ..TextAutocompleteOptions::new("amazon", 1)
         };
 
-        let found = suggest(&searcher, &searcher.places(), &options).expect("suggest");
+        let found = suggest_text(&searcher, &searcher.places(), &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:way:7002");
     }
 
@@ -1492,7 +2092,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let first = |query: &str| {
             let options = TextAutocompleteOptions::new(query, 5);
-            suggest(&searcher, &searcher.places(), &options)
+            suggest_text(&searcher, &searcher.places(), &options)
                 .expect("suggest")
                 .first()
                 .map(|hit| hit.record.id.clone())
@@ -1512,7 +2112,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let first = |query: &str| {
             let options = TextAutocompleteOptions::new(query, 5);
-            let hit = suggest(&searcher, &searcher.places(), &options)
+            let hit = suggest_text(&searcher, &searcher.places(), &options)
                 .expect("suggest")
                 .into_iter()
                 .next()
@@ -1566,7 +2166,7 @@ mod tests {
             ..TextAutocompleteOptions::new("moonbuks", 5)
         };
 
-        let near = suggest(
+        let near = suggest_text(
             &searcher,
             &searcher.places(),
             &options(Some([-92.33, 47.61])),
@@ -1574,7 +2174,8 @@ mod tests {
         .expect("suggest");
         assert_eq!(near[0].record.name, "Moonbucks");
         assert!(near.iter().any(|hit| hit.record.id == "osm:node:11001"));
-        let anywhere = suggest(&searcher, &searcher.places(), &options(None)).expect("suggest");
+        let anywhere =
+            suggest_text(&searcher, &searcher.places(), &options(None)).expect("suggest");
         assert_eq!(anywhere[0].record.id, "osm:node:11001");
     }
 
@@ -1586,7 +2187,7 @@ mod tests {
             ..TextAutocompleteOptions::new("sunbuks", 1)
         };
 
-        let found = suggest(&searcher, &searcher.places(), &options).expect("suggest");
+        let found = suggest_text(&searcher, &searcher.places(), &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:way:12004");
     }
 
@@ -1640,19 +2241,19 @@ mod tests {
 
         assert!(
             searcher
-                .autocomplete(&TextAutocompleteOptions::new(" ", 5))
+                .autocomplete_text(&TextAutocompleteOptions::new(" ", 5))
                 .expect("blank autocomplete")
                 .is_empty()
         );
         assert!(
             searcher
-                .autocomplete(&TextAutocompleteOptions::new("k", 5))
+                .autocomplete_text(&TextAutocompleteOptions::new("k", 5))
                 .expect("single character autocomplete")
                 .is_empty()
         );
         assert!(
             searcher
-                .autocomplete(&TextAutocompleteOptions::new("ki", 5))
+                .autocomplete_text(&TextAutocompleteOptions::new("ki", 5))
                 .expect("two character autocomplete")
                 .is_empty()
         );
