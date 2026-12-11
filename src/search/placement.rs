@@ -38,6 +38,7 @@ pub(super) struct Stated {
     pub(super) ids: Vec<Area>,
     pub(super) known_forms: Vec<Vec<String>>,
     pub(super) postal: bool,
+    pub(super) unnamed: Vec<String>,
     pub(super) crowded: Vec<RowIndex>,
     pub(super) adopted: bool,
 }
@@ -90,6 +91,13 @@ pub(super) struct StatedPlaces {
 }
 
 impl StatedPlaces {
+    pub(super) fn unnamed(&self) -> impl Iterator<Item = &String> {
+        [&self.district, &self.town, &self.detail, &self.region_town]
+            .into_iter()
+            .flatten()
+            .flat_map(|stated| &stated.unnamed)
+    }
+
     pub(super) fn resolves_every_piece(&self, plan: &QueryPlan) -> bool {
         let resolved = [
             &self.region,
@@ -341,7 +349,7 @@ impl Placer<'_, '_> {
     }
 
     pub(super) fn resolve(&self, plan: &QueryPlan, requested: &[String]) -> Result<StatedPlaces> {
-        self.resolve_with(plan, None, PlaceNesting::Unchecked, requested)
+        self.resolve_with(plan, &[], None, PlaceNesting::Unchecked, requested)
             .map(|places| places.expect("a reading with no region code always resolves"))
     }
 
@@ -351,9 +359,13 @@ impl Placer<'_, '_> {
         requested: &[String],
     ) -> Result<StatedPlaces> {
         let code = self.region_code(&reading.pieces, &reading.plan);
-        if let Some(places) =
-            self.resolve_with(&reading.plan, code.as_ref(), reading.nesting, requested)?
-        {
+        if let Some(places) = self.resolve_with(
+            &reading.plan,
+            &reading.pieces,
+            code.as_ref(),
+            reading.nesting,
+            requested,
+        )? {
             return Ok(places);
         }
         self.resolve(&reading.plan, requested)
@@ -532,6 +544,7 @@ impl Placer<'_, '_> {
             ids,
             known_forms: Vec::new(),
             postal: false,
+            unnamed: Vec::new(),
             crowded: Vec::new(),
             adopted: false,
         }))
@@ -540,6 +553,7 @@ impl Placer<'_, '_> {
     fn resolve_with(
         &self,
         plan: &QueryPlan,
+        pieces: &[Tagged],
         code: Option<&RegionCode>,
         nesting: PlaceNesting,
         requested: &[String],
@@ -621,6 +635,7 @@ impl Placer<'_, '_> {
                             ids,
                             known_forms: Vec::new(),
                             postal: false,
+                            unnamed: Vec::new(),
                             crowded: Vec::new(),
                             adopted: false,
                         });
@@ -632,7 +647,10 @@ impl Placer<'_, '_> {
                         _ => part,
                     };
                     if !part.words.is_empty() {
-                        candidates.extend(self.localities(piece, part, &known)?);
+                        let next = written_after(pieces, &part.words);
+                        for (stated, origin) in self.localities(piece, part, &known)? {
+                            candidates.push((self.district_written_whole(stated, next.clone())?, origin));
+                        }
                     }
                 }
                 _ => {}
@@ -681,9 +699,6 @@ impl Placer<'_, '_> {
             }
             (None, _) => {}
         }
-        if let Some(town) = &mut places.town {
-            town.crowded = self.crowded(&town.ids)?;
-        }
         if let Some(code) = code {
             let subject_town = match (&places.town, &code.subject_town) {
                 (None, Some(words)) => Some(Stated {
@@ -692,6 +707,7 @@ impl Placer<'_, '_> {
                     ids: self.areas_named(words, None, |key| dictionaries.areas(key))?,
                     known_forms: Vec::new(),
                     postal: false,
+                    unnamed: Vec::new(),
                     crowded: Vec::new(),
                     adopted: false,
                 }),
@@ -738,12 +754,16 @@ impl Placer<'_, '_> {
                     ids,
                     known_forms: Vec::new(),
                     postal: false,
+                    unnamed: Vec::new(),
                     crowded: Vec::new(),
                     adopted: false,
                 });
             }
         }
         self.keep_nesting(&mut places);
+        if let Some(town) = &mut places.town {
+            town.crowded = self.crowded(&town.ids)?;
+        }
         if let Some(town) = &mut places.town
             && !places.postcode.forms.is_empty()
         {
@@ -769,6 +789,7 @@ impl Placer<'_, '_> {
             ids,
             known_forms: Vec::new(),
             postal: false,
+            unnamed: Vec::new(),
             crowded: Vec::new(),
             adopted: false,
         };
@@ -827,9 +848,21 @@ impl Placer<'_, '_> {
                 .iter()
                 .enumerate()
                 .all(|(index, left)| ids[index + 1..].iter().all(|right| !self.nest(left, right)));
+        let unnamed = part
+            .words
+            .iter()
+            .filter(|word| {
+                !known.contains(*word) && !runs.iter().flatten().any(|named| named == *word)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let with_unnamed = |mut stated: Stated| {
+            stated.unnamed.clone_from(&unnamed);
+            stated
+        };
         if any {
             return Ok(vec![(
-                stated(runs, ids.into_iter().flatten().collect()),
+                with_unnamed(stated(runs, ids.into_iter().flatten().collect())),
                 Origin { piece, run: 0 },
             )]);
         }
@@ -837,7 +870,9 @@ impl Placer<'_, '_> {
             .into_iter()
             .zip(ids)
             .enumerate()
-            .map(|(run, (name, ids))| (stated(vec![name], ids), Origin { piece, run }))
+            .map(|(run, (name, ids))| {
+                (with_unnamed(stated(vec![name], ids)), Origin { piece, run })
+            })
             .collect())
     }
 
@@ -889,6 +924,31 @@ impl Placer<'_, '_> {
             }
         }
         Ok(areas)
+    }
+
+    fn district_written_whole(&self, mut stated: Stated, next: Option<String>) -> Result<Stated> {
+        let (Some(next), [words]) = (next, stated.names.as_slice()) else {
+            return Ok(stated);
+        };
+        let written = words.iter().cloned().chain([next]).collect::<Vec<_>>();
+        let Some(whole) = search_key(&written.join(" ")) else {
+            return Ok(stated);
+        };
+        let mut named = Vec::new();
+        for area in stated.ids.iter().filter(|area| area.tier == Tier::District) {
+            let names = self.pack().records().names(area.id)?;
+            if names
+                .iter()
+                .any(|name| search_key(name).as_deref() == Some(whole.as_str()))
+            {
+                named.push(*area);
+            }
+        }
+        if !named.is_empty() {
+            stated.ids = named;
+            stated.names = vec![written];
+        }
+        Ok(stated)
     }
 
     fn crowded(&self, ids: &[Area]) -> Result<Vec<RowIndex>> {
@@ -1167,43 +1227,28 @@ impl Placer<'_, '_> {
         Ok(stated.town.as_ref().is_some_and(names) && stated.detail.as_ref().is_none_or(names))
     }
 
-    pub(super) fn keep_outside(
+    pub(super) fn keeps_outside(
         &self,
-        hits: &mut Vec<TextSearchHit>,
-        outside: Vec<Candidate>,
-        stated: &[StatedPlaces],
+        stated: &StatedPlaces,
+        hit: &TextSearchHit,
         numbered: Option<&QueryPlan>,
-        limit: usize,
+        found_inside: bool,
         session: &Session,
-    ) -> Result<()> {
-        let found_inside = numbered.is_some_and(|plan| {
-            hits.iter()
-                .any(|hit| !hit.placement.is_outside() && carries_asked_house(plan, &hit.record))
-        });
-        for candidate in outside {
-            let stated = &stated[candidate.reading];
-            let mut hit = candidate.hit;
-            let kept = match (numbered, &stated.town) {
-                _ if hit.placement == Placement::Misstated => true,
-                (None, _) => true,
-                (Some(_), Some(town)) if !found_inside => {
-                    self.names_stated_towns(stated, &hit, session)?
-                        || (self
-                            .judge(stated, &hit, session)?
-                            .only_the_town_contradicts()
-                            && self
-                                .chain(&hit, session)?
-                                .shares(&self.home_areas(town, session)?))
-                }
-                (Some(_), _) => false,
-            };
-            if kept && !hits.iter().any(|held| held.record_id == hit.record_id) {
-                hit.fallback = true;
-                hits.push(hit);
+    ) -> Result<bool> {
+        Ok(match (numbered, &stated.town) {
+            _ if hit.placement == Placement::Misstated => true,
+            (None, _) => true,
+            (Some(_), Some(town)) if !found_inside => {
+                self.names_stated_towns(stated, hit, session)?
+                    || (self
+                        .judge(stated, hit, session)?
+                        .only_the_town_contradicts()
+                        && self
+                            .chain(hit, session)?
+                            .shares(&self.home_areas(town, session)?))
             }
-        }
-        hits.truncate(limit.max(1));
-        Ok(())
+            (Some(_), _) => false,
+        })
     }
 
     fn record<'h>(&self, hit: &'h TextSearchHit, session: &Session) -> Result<Record<'h>> {
@@ -1528,6 +1573,21 @@ struct RegionCode {
 struct Origin {
     piece: usize,
     run: usize,
+}
+
+fn written_after(pieces: &[Tagged], words: &[String]) -> Option<String> {
+    let keys = pieces
+        .iter()
+        .map(|piece| search_key(&piece.token))
+        .collect::<Vec<_>>();
+    (0..pieces.len().saturating_sub(words.len()))
+        .find(|&start| {
+            words
+                .iter()
+                .zip(&keys[start..])
+                .all(|(word, key)| key.as_deref() == Some(word.as_str()))
+        })
+        .and_then(|start| keys.get(start + words.len()).cloned().flatten())
 }
 
 #[cfg(test)]
@@ -2240,25 +2300,31 @@ mod tests {
                 0..readings.len(),
                 &search,
                 &session,
-                &mut |_, _, _, _| Ok(true),
+                &mut |_| Ok(true),
                 &mut pool,
             )
             .expect("gather");
-        let outside = pool.take_outside();
-        let mut hits = pool
-            .chosen(&readings, 5)
-            .map(|answer| answer.hits)
-            .unwrap_or_default();
-        placer
-            .keep_outside(
-                &mut hits,
-                outside,
+        let mut hits = searcher
+            .rank_pool(
+                pool,
+                &readings,
                 &stated,
                 Some(&readings[0].plan),
-                5,
+                None,
                 &session,
+                5,
             )
-            .expect("keep outside");
+            .expect("rank")
+            .into_iter()
+            .map(|ranked| ranked.hit)
+            .collect::<Vec<_>>();
+        let plans = readings
+            .iter()
+            .map(|reading| reading.plan.clone())
+            .collect::<Vec<_>>();
+        searcher
+            .present(&mut hits, &plans, Numbered::Yes)
+            .expect("present");
         let found = hits
             .iter()
             .filter(|hit| hit.record.id == "osm:node:19030")
@@ -2743,5 +2809,81 @@ mod tests {
             "a suggestion in Columbus comes after another: {found:?}"
         );
         assert!(found.iter().all(|(_, fallback)| !fallback), "{found:?}");
+    }
+
+    const PLACEMENT_QUERIES: [&str; 18] = [
+        "1 Pariser Platz, Berlin, Berlin",
+        "10 Eden Road, Mount Eden, Auckland",
+        "10 Main Street, Exeter, New England",
+        "10 Main Street, Springfield, PE",
+        "10 Stanley Road, Bootle",
+        "100 Main Street, Columbus Iowa",
+        "100 Main Street, Columbus, IN",
+        "100 Main Street, Columbus, Indiana",
+        "2915 North Chester Avenue, Indianapolis, Arizona",
+        "3 Dorpsstraat, Oosterhout, Gelderland",
+        "47 Douglas Avenue, St John, New Brunswick",
+        "5 Franconia Road, Alexandria, Virginia",
+        "5 Washington Street, Columbus, Indiana",
+        "7 Beulah Street, Alexandria, Virginia 22310",
+        "Churchtown, Cork",
+        "Hope Street, Exeter",
+        "Via Tintoretto 2, Camaiore, Lombardia",
+        "Plaza Cataluña 1, Barcelona",
+    ];
+
+    #[test]
+    fn every_answer_scores_above_zero_and_never_above_the_one_before() {
+        let searcher = placement_text();
+        for query in PLACEMENT_QUERIES {
+            let scores = ask(&searcher, query)
+                .iter()
+                .map(|hit| hit.score)
+                .collect::<Vec<_>>();
+            assert!(!scores.is_empty(), "{query}");
+            assert!(
+                scores.iter().all(|score| *score >= answer::MIN_SCORE)
+                    && scores.windows(2).all(|pair| pair[1] <= pair[0]),
+                "{query}: {scores:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answer_matching_every_word_scores_one() {
+        let hits = ask(&placement_text(), "3 Dorpsstraat, Oosterhout, Gelderland");
+        let hit = hits.first().expect("an answer");
+        assert_eq!((hit.record.id.as_str(), hit.score), ("osm:node:19010", 1.0));
+    }
+
+    #[test]
+    fn a_spelling_of_the_street_in_the_stated_town_wins() {
+        let hits = ask(&placement_text(), "Plaza Cataluña 1, Barcelona");
+        assert_eq!(first(&hits).0, "osm:node:19122");
+    }
+
+    #[test]
+    fn the_ranker_orders_only_what_comes_before_it_leaves_equal() {
+        let query = "5 Washington Street, Columbus, Indiana";
+        let mut searcher = placement_text();
+        let (_, pool) = searcher
+            .search_pool(&TextSearchOptions::new(query, 5))
+            .expect("pool");
+        let rows = pool
+            .iter()
+            .filter(|hit| ["osm:node:19032", "osm:way:19036"].contains(&hit.record.id.as_str()))
+            .map(|hit| (rank::inputs(hit), hit.record.id == "osm:way:19036"))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 2, "{:?}", hit_ids(&pool));
+        let ranker = Ranker::fit(&vec![rank::Query { hits: rows.clone() }; 50]);
+        let score = |street: bool| {
+            rows.iter()
+                .find(|(_, is_street)| *is_street == street)
+                .map(|(inputs, _)| ranker.score_inputs(inputs))
+                .expect("a row")
+        };
+        assert!(score(true) > score(false));
+        searcher.set_ranker(Some(ranker));
+        assert_eq!(first(&ask(&searcher, query)).0, "osm:node:19032");
     }
 }

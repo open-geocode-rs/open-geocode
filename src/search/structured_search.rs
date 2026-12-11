@@ -9,14 +9,13 @@ impl StructuredSearch<'_> {
     pub(super) fn structured_stage(
         &self,
         cx: &StructuredContext<'_, '_>,
-        accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
+        accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
         pool: &mut Pool,
-        declined: &mut Option<(usize, Vec<TextSearchHit>)>,
-    ) -> Result<Option<usize>> {
+        waiting: &mut Vec<(usize, TextSearchHit, bool)>,
+    ) -> Result<bool> {
         #[cfg(test)]
         LAST_STRUCTURED.with(|last| last.set(false));
-        let mut seen = HashSet::new();
-        let mut placed_outside = HashSet::new();
+        let mut placed_outside = PlacedOutside::default();
         for (index, reading) in cx.readings.iter().enumerate().filter(|(_, reading)| {
             !reading.plan.subject.is_empty() && reading.plan.house_number.is_some()
         }) {
@@ -24,11 +23,6 @@ impl StructuredSearch<'_> {
             let stated = &cx.stated[index];
             let mut ties = Vec::new();
             let found = self.structured_reading(cx, reading, stated, accept, &mut ties)?;
-            let first_found = found
-                .iter()
-                .filter(|hit| seen.insert(hit.record_id))
-                .map(|hit| hit.record_id)
-                .collect::<HashSet<_>>();
             let ranking = plan_ranking(
                 plan,
                 cx.search.query_words,
@@ -51,10 +45,10 @@ impl StructuredSearch<'_> {
             )?;
             let settling = settling
                 .into_iter()
-                .filter(|&at| !placed_outside.contains(&hits[at].record_id))
+                .filter(|&at| !placed_outside.by_earlier(&hits[at], index))
                 .collect::<Vec<_>>();
             for hit in outside {
-                placed_outside.insert(hit.record_id);
+                placed_outside.note(&hit, index);
                 pool.push(index, hit, Pooled::Outside);
             }
             let mut settled = settling
@@ -62,8 +56,10 @@ impl StructuredSearch<'_> {
                 .map(|&at| hits[at].clone())
                 .collect::<Vec<_>>();
             one_per_item(self.documents.pack, &mut settled, usize::MAX)?;
+            let confirmed = |hit: &TextSearchHit| {
+                !plan.postcode_may_be_house_number() || hit.features.postcode != Agreement::Unknown
+            };
             if let ([_], Some(&at)) = (settled.as_slice(), settling.first()) {
-                let settled = pool.candidates.len();
                 let hit = hits.into_iter().nth(at).expect("a settling spot");
                 let tied = ties
                     .into_iter()
@@ -83,26 +79,26 @@ impl StructuredSearch<'_> {
                     )?
                     .hits;
                 for hit in std::iter::once(hit).chain(tied) {
-                    let confirmed = !plan.postcode_may_be_house_number()
-                        || hit.features.postcode != Agreement::Unknown;
+                    let confirmed = confirmed(&hit);
                     pool.push(index, hit, Pooled::Answer { confirmed });
                 }
                 #[cfg(test)]
                 LAST_STRUCTURED.with(|last| last.set(true));
-                return Ok(Some(settled));
+                return Ok(true);
             }
-            let hits = hits
-                .into_iter()
-                .filter(|hit| first_found.contains(&hit.record_id))
-                .collect::<Vec<_>>();
-            if !hits.is_empty() {
-                declined
-                    .get_or_insert_with(|| (index, Vec::new()))
-                    .1
-                    .extend(hits);
+            for hit in hits {
+                let confirmed = confirmed(&hit);
+                if hit.placement == Placement::Silent {
+                    waiting.push((index, hit, confirmed));
+                    continue;
+                }
+                pool.push(index, hit, Pooled::Answer { confirmed });
+            }
+            if pool.found_inside(cx.readings, index + 1) {
+                break;
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     pub(super) fn structured_reading(
@@ -110,7 +106,7 @@ impl StructuredSearch<'_> {
         cx: &StructuredContext<'_, '_>,
         reading: &Reading,
         stated: &StatedPlaces,
-        accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
+        accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
         ties: &mut Vec<(RowIndex, TextSearchHit)>,
     ) -> Result<Vec<TextSearchHit>> {
         let structured = cx.structured;
@@ -178,7 +174,13 @@ impl StructuredSearch<'_> {
             if !filters.admit(hit) || self.judging.street_contradicts(&descriptors, hit) {
                 return Ok(false);
             }
-            accept(cx.session, plan, &ranking.postcode, hit)
+            accept(&Offered {
+                session: cx.session,
+                plan,
+                stated,
+                postcode: &ranking.postcode,
+                hit,
+            })
         };
         let postcode = |doc: DocId, ranking: &Ranking| -> u8 {
             if ranking.postcode.forms.is_empty() {

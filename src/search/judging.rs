@@ -271,6 +271,26 @@ impl<'a> Judging<'a> {
         differs(&stated.directions, &own.directions) || differs(&stated.types, &own.types)
     }
 
+    pub(super) fn street_fit(&self, stated: &Descriptors, hit: &TextSearchHit) -> StreetFit {
+        if self.street_contradicts(stated, hit) {
+            return StreetFit::Contradicts;
+        }
+        let Some(street) = street_or_place(&hit.record).and_then(street_search_text) else {
+            return StreetFit::Exact;
+        };
+        let own = self.descriptors(street.split_whitespace());
+        let unwritten =
+            |stated: &HashSet<String>, own: &HashSet<String>| stated.is_empty() && !own.is_empty();
+        if unwritten(&stated.directions, &own.directions)
+            || unwritten(&stated.types, &own.types)
+            || own.names.len() > stated.names.len()
+        {
+            StreetFit::Unwritten
+        } else {
+            StreetFit::Exact
+        }
+    }
+
     pub(super) fn near_settlements(
         &self,
         hit: &TextSearchHit,
@@ -752,7 +772,7 @@ mod tests {
         );
         assert_eq!(
             top_ids(&searcher, "99 Queen St, Toronto"),
-            vec!["osm:way:3050"]
+            vec!["osm:node:3005", "osm:way:3050"]
         );
         assert_eq!(
             geocode(&searcher, "99 Queen Street", Some("Toronto"), None).as_deref(),
@@ -1136,7 +1156,7 @@ mod tests {
             (
                 "40 Bayview Avenue",
                 "osm:way:12001",
-                false,
+                true,
                 stated(&[(number, Unmatched), (street, Matched)]),
             ),
             (

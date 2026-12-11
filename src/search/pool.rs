@@ -31,32 +31,6 @@ impl Attempt {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Evidence {
-    pub(super) edits: u8,
-    pub(super) pass: Pass,
-    pub(super) confirmed: bool,
-    pub(super) score: f32,
-}
-
-impl Evidence {
-    fn key(self) -> (u8, Pass, bool) {
-        (self.edits, self.pass, !self.confirmed)
-    }
-
-    pub(super) fn outweighs(self, other: Self) -> bool {
-        self.key() < other.key() || (self.key() == other.key() && self.score > other.score)
-    }
-
-    pub(super) fn open(self) -> bool {
-        self.edits > 0 || self.pass == Pass::Lenient || !self.confirmed
-    }
-
-    pub(super) fn beaten_by(self, pass: Pass) -> bool {
-        self.edits > 0 || pass < self.pass || (pass == self.pass && !self.confirmed)
-    }
-}
-
 pub(super) struct Session {
     deadline: Cell<Instant>,
     searches: Cell<usize>,
@@ -90,6 +64,36 @@ impl Session {
     }
 }
 
+pub(super) struct Offered<'o> {
+    pub(super) session: &'o Session,
+    pub(super) plan: &'o QueryPlan,
+    pub(super) stated: &'o StatedPlaces,
+    pub(super) postcode: &'o QueryPostcode,
+    pub(super) hit: &'o TextSearchHit,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct PlacedOutside(HashMap<RowIndex, usize>);
+
+impl PlacedOutside {
+    pub(super) fn note(&mut self, hit: &TextSearchHit, reading: usize) {
+        if hit.placement.is_outside() {
+            self.0
+                .entry(hit.record_id)
+                .and_modify(|first| *first = (*first).min(reading))
+                .or_insert(reading);
+        }
+    }
+
+    pub(super) fn by_earlier(&self, hit: &TextSearchHit, reading: usize) -> bool {
+        !hit.placement.is_outside()
+            && self
+                .0
+                .get(&hit.record_id)
+                .is_some_and(|first| *first < reading)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Pool {
     pub(super) candidates: Vec<Candidate>,
@@ -99,9 +103,6 @@ pub(super) struct Pool {
 pub(super) struct Candidate {
     pub(super) hit: TextSearchHit,
     pub(super) reading: usize,
-    pub(super) confirmed: bool,
-    pub(super) contradicted: bool,
-    pub(super) outside: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,17 +110,6 @@ pub(super) enum Pooled {
     Answer { confirmed: bool },
     Contradicted,
     Outside,
-}
-
-impl Candidate {
-    fn evidence(&self, readings: &[Reading]) -> Evidence {
-        Evidence {
-            edits: self.hit.features.edits,
-            pass: self.hit.features.pass,
-            confirmed: self.confirmed,
-            score: readings[self.reading].score,
-        }
-    }
 }
 
 impl Pool {
@@ -147,124 +137,20 @@ impl Pool {
         hit.signals.reading = reading.min(usize::from(u8::MAX)) as u8;
         hit.signals.confirmed = confirmed;
         hit.signals.contradicted = contradicted;
-        self.candidates.push(Candidate {
-            hit,
-            reading,
-            confirmed,
-            contradicted,
-            outside: pooled == Pooled::Outside,
-        });
+        self.candidates.push(Candidate { hit, reading });
     }
 
-    pub(super) fn answers(&self) -> bool {
-        self.candidates
-            .iter()
-            .any(|candidate| !candidate.contradicted && !candidate.outside)
+    pub(super) fn found(&self, readings: &[Reading]) -> impl Iterator<Item = &Candidate> {
+        self.candidates.iter().filter(|candidate| {
+            Precision::of(
+                &candidate.hit,
+                readings[candidate.reading].plan.house_number.is_some(),
+            ) <= Precision::Neighbour
+        })
     }
 
-    pub(super) fn take_outside(&mut self) -> Vec<Candidate> {
-        let (outside, inside) = std::mem::take(&mut self.candidates)
-            .into_iter()
-            .partition(|candidate| candidate.outside);
-        self.candidates = inside;
-        outside
-    }
-
-    pub(super) fn settled(
-        mut self,
-        at: usize,
-        readings: &[Reading],
-        limit: usize,
-    ) -> (Answer, Vec<Candidate>) {
-        let settled = self.candidates.remove(at);
-        let outside = self.take_outside();
-        let mut hits = vec![settled.hit];
-        let (answers, contradicting): (Vec<_>, Vec<_>) = self
-            .candidates
-            .into_iter()
-            .partition(|candidate| !candidate.contradicted);
-        for candidate in answers.into_iter().chain(contradicting) {
-            if hits.len() < limit {
-                push_new_record(&mut hits, candidate.hit);
-            }
-        }
-        (Answer::of(&readings[settled.reading], hits), outside)
-    }
-
-    pub(super) fn chosen(self, readings: &[Reading], limit: usize) -> Option<Answer> {
-        let best = self
-            .candidates
-            .iter()
-            .filter(|candidate| !candidate.contradicted)
-            .reduce(|held, candidate| {
-                if candidate
-                    .evidence(readings)
-                    .outweighs(held.evidence(readings))
-                {
-                    candidate
-                } else {
-                    held
-                }
-            });
-        let (reading, level) = match best {
-            Some(best) => (
-                best.reading,
-                Some((best.hit.features.edits, best.hit.features.pass)),
-            ),
-            None => (self.candidates.first()?.reading, None),
-        };
-        let mut hits = Vec::<TextSearchHit>::new();
-        let add = |hit: TextSearchHit, hits: &mut Vec<TextSearchHit>| {
-            if hits.len() < limit {
-                push_new_record(hits, hit);
-            }
-        };
-        let (answers, contradicting): (Vec<_>, Vec<_>) = self
-            .candidates
-            .into_iter()
-            .partition(|candidate| !candidate.contradicted);
-        if let Some((edits, pass)) = level {
-            let mut chosen = answers
-                .into_iter()
-                .filter(|candidate| {
-                    candidate.reading == reading && candidate.hit.features.pass == pass
-                })
-                .collect::<Vec<_>>();
-            chosen.sort_by_key(|candidate| candidate.hit.features.edits.max(edits));
-            for candidate in chosen {
-                add(candidate.hit, &mut hits);
-            }
-        }
-        for candidate in contradicting {
-            if level.is_none() || candidate.reading <= reading {
-                add(candidate.hit, &mut hits);
-            }
-        }
-        Some(Answer::of(&readings[reading], hits))
-    }
-
-    pub(super) fn ranked(
-        self,
-        ranker: &Ranker,
-        readings: &[Reading],
-        limit: usize,
-    ) -> Option<Answer> {
-        let mut scored = self
-            .candidates
-            .into_iter()
-            .map(|candidate| (ranker.score(&candidate.hit), candidate))
-            .collect::<Vec<_>>();
-        scored.sort_by(|(left, _), (right, _)| right.total_cmp(left));
-        let reading = scored.first()?.1.reading;
-        let mut hits = Vec::<TextSearchHit>::new();
-        for (score, candidate) in scored {
-            if hits.len() >= limit {
-                break;
-            }
-            let mut hit = candidate.hit;
-            hit.signals.ranked = score;
-            push_new_record(&mut hits, hit);
-        }
-        Some(Answer::of(&readings[reading], hits))
+    pub(super) fn found_inside(&self, readings: &[Reading], before: usize) -> bool {
+        self.found(readings)
+            .any(|candidate| candidate.reading < before && !candidate.hit.placement.is_outside())
     }
 }

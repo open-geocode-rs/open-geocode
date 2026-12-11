@@ -63,11 +63,11 @@ impl TextSearcher {
         .collect::<Vec<_>>();
         let judging = self.judging();
         let placer = judging.placer();
-        let mut resolved = Vec::<(QueryPlan, StatedPlaces)>::new();
         let Variants {
             query,
-            mut hits,
+            answers,
             numbered,
+            plans,
             ..
         } = self.search_variants(
             address,
@@ -78,27 +78,24 @@ impl TextSearcher {
             Parses::AddressLine,
             None,
             Retrieval::TextOnly,
-            |session, plan, postcode, hit| {
-                let at = if let Some(at) = resolved.iter().position(|(held, _)| held == plan) {
-                    at
-                } else {
-                    resolved.push((plan.clone(), placer.resolve(plan, &options.countries)?));
-                    resolved.len() - 1
-                };
-                let stated = &resolved[at].1;
-                let verdict = placer.judge(stated, hit, session)?;
-                let accepted = row_keeps(plan, verdict, hit);
+            |offered| {
+                let verdict = placer.judge(offered.stated, offered.hit, offered.session)?;
+                let accepted = row_keeps(offered.plan, verdict, offered.hit);
                 if accepted && let Some(reading) = reading.as_deref_mut() {
-                    self.witness_number_reading(reading, session, plan, stated, postcode, hit)?;
+                    self.witness_number_reading(reading, offered)?;
                 }
                 Ok(accepted)
             },
         )?;
+        let mut hits = answers
+            .into_iter()
+            .map(|answer| answer.hit)
+            .collect::<Vec<_>>();
         if hits.is_empty() && options.layer.is_none() {
             let filters = Filters::new(None, &options.countries, bbox);
             hits = self.fallback(address, &context, &filters, focus, 2)?;
         }
-        rate(self.confidence.as_ref(), &mut hits, numbered);
+        self.present(&mut hits, &plans, numbered)?;
         stated_country(&options.countries, &mut hits);
         Ok((query, hits))
     }
@@ -106,12 +103,15 @@ impl TextSearcher {
     pub(super) fn witness_number_reading(
         &self,
         reading: &mut number_reading::AddressVariant,
-        session: &Session,
-        plan: &QueryPlan,
-        stated: &StatedPlaces,
-        postcode: &QueryPostcode,
-        hit: &TextSearchHit,
+        offered: &Offered<'_>,
     ) -> Result<()> {
+        let Offered {
+            session,
+            plan,
+            stated,
+            postcode,
+            hit,
+        } = *offered;
         if !reading.could_add_witness(hit) {
             return Ok(());
         }

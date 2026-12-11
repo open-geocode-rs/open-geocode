@@ -21,7 +21,7 @@ impl TextSearcher {
         parses: Parses,
         pooled: Option<&mut Vec<TextSearchHit>>,
         retrieval: Retrieval,
-        mut accept: impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
+        mut accept: impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Variants> {
         let session = Session::new(self.budget);
         let Readings {
@@ -38,41 +38,13 @@ impl TextSearcher {
             });
         };
         crate::stop::check()?;
-        let unanswered = Answer {
-            text: first_plan.text(),
-            plan: first_plan.clone(),
-            hits: Vec::new(),
-        };
         let numbered = Numbered::of(first_plan);
-        let named = choose::Named::of(first_plan);
+        let countries = self.judging().written_places(&first_plan.context).countries;
         let order = match (numbered, pieces.first()) {
             (Numbered::No, Some(best)) if !self.places => {
                 self.name_order(query_text, best, filters, focus)?
             }
             _ => None,
-        };
-        let finish = |Answer {
-                          text,
-                          plan,
-                          mut hits,
-                      }: Answer,
-                      order: Option<names::NameOrder>| {
-            let stated = plan
-                .context
-                .iter()
-                .map(|part| part.label)
-                .collect::<Vec<_>>();
-            for hit in &mut hits {
-                unjudged_unmatched(&stated, &mut hit.matched);
-            }
-            Variants {
-                query: text,
-                hits,
-                numbered,
-                order,
-                named,
-                countries: self.judging().written_places(&plan.context).countries,
-            }
         };
         let mut query_words = QueryWords::new(query_text);
         query_words
@@ -118,73 +90,44 @@ impl TextSearcher {
         let judging = self.judging();
         let placer = judging.placer();
         let stated = placer.resolve_readings(&readings, filters.countries)?;
-        let numbered_reading = readings
-            .iter()
-            .position(|reading| reading.plan.house_number.is_some())
-            .filter(|_| numbered == Numbered::Yes);
         let mut pool = Pool::default();
-        let mut declined = None;
+        let mut settled = false;
+        let mut waiting = Vec::new();
         if retrieval == Retrieval::Structured
             && let Some(structured) = &self.structured
         {
-            let cx = StructuredContext {
-                structured,
-                readings: &readings[..looked_up],
-                stated: &stated,
-                search: &search,
-                session: &session,
-            };
-            if let Some(at) = self.structured_search().structured_stage(
-                &cx,
+            settled = self.structured_search().structured_stage(
+                &StructuredContext {
+                    structured,
+                    readings: &readings[..looked_up],
+                    stated: &stated,
+                    search: &search,
+                    session: &session,
+                },
                 &mut accept,
                 &mut pool,
-                &mut declined,
-            )? {
-                let (mut answer, outside) = pool.settled(at, &readings, limit);
-                placer.keep_outside(
-                    &mut answer.hits,
-                    outside,
-                    &stated,
-                    numbered_reading.map(|at| &readings[at].plan),
-                    limit,
-                    &session,
-                )?;
-                return Ok(finish(answer, order));
-            }
+                &mut waiting,
+            )?;
         }
-        crate::stop::check()?;
-        let spellings = self.queries().spellings(
-            readings[..parsed]
-                .iter()
-                .chain(&readings[looked_up..])
-                .map(|reading| &reading.plan),
-        )?;
-        let (searched, trimmed) = readings.split_at_mut(looked_up);
-        for reading in searched[..parsed].iter_mut().chain(trimmed) {
-            reading.plan = spelt(&self.queries(), &reading.plan, &spellings)?;
-        }
-        self.gather(
-            &readings,
-            &stated,
-            0..parsed,
-            &search,
-            &session,
-            &mut accept,
-            &mut pool,
-        )?;
-        if !pool.answers() {
-            self.gather(
-                &readings,
+        if !settled {
+            self.retrieve_text(
+                &mut readings,
                 &stated,
-                looked_up..readings.len(),
+                parsed,
+                looked_up,
                 &search,
                 &session,
                 &mut accept,
                 &mut pool,
             )?;
-        }
-        if let Some(explanation) = &explanation {
-            self.explain(explanation, &session, &mut pool)?;
+            if !pool.found_inside(&readings, readings.len()) {
+                for (reading, hit, confirmed) in waiting {
+                    pool.push(reading, hit, Pooled::Answer { confirmed });
+                }
+            }
+            if let Some(explanation) = &explanation {
+                self.explain(explanation, &session, &mut pool)?;
+            }
         }
         pool.weigh(&readings);
         if let Some(pooled) = pooled {
@@ -198,27 +141,106 @@ impl TextSearcher {
                 }
             }
         }
-        let outside = pool.take_outside();
-        let mut answer = match self.ranker.as_ref().filter(|_| numbered == Numbered::Yes) {
-            Some(ranker) => pool.ranked(ranker, &readings, limit),
-            None => pool.chosen(&readings, limit),
-        }
-        .unwrap_or(unanswered);
-        if answer.hits.is_empty()
-            && let Some((reading, mut hits)) = declined
-        {
-            hits.truncate(limit);
-            answer = Answer::of(&readings[reading], hits);
-        }
-        placer.keep_outside(
-            &mut answer.hits,
-            outside,
+        let numbered_reading = readings
+            .iter()
+            .position(|reading| reading.plan.house_number.is_some())
+            .filter(|_| numbered == Numbered::Yes);
+        let mut answers = self.rank_pool(
+            pool,
+            &readings,
             &stated,
             numbered_reading.map(|at| &readings[at].plan),
-            limit,
+            focus,
             &session,
+            limit,
         )?;
-        Ok(finish(answer, order))
+        for answer in &mut answers {
+            let plan = &readings[usize::from(answer.hit.signals.reading)].plan;
+            let stated = plan
+                .context
+                .iter()
+                .map(|part| part.label)
+                .collect::<Vec<_>>();
+            unjudged_unmatched(&stated, &mut answer.hit.matched);
+        }
+        let query = answers
+            .first()
+            .map_or(&readings[0], |answer| {
+                &readings[usize::from(answer.hit.signals.reading)]
+            })
+            .text
+            .clone();
+        Ok(Variants {
+            query,
+            answers,
+            numbered,
+            order,
+            countries,
+            plans: readings.into_iter().map(|reading| reading.plan).collect(),
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
+    fn retrieve_text(
+        &self,
+        readings: &mut [Reading],
+        stated: &[StatedPlaces],
+        parsed: usize,
+        looked_up: usize,
+        search: &Search<'_>,
+        session: &Session,
+        accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
+        pool: &mut Pool,
+    ) -> Result<()> {
+        crate::stop::check()?;
+        let spellings = self.queries().spellings(
+            readings[..parsed]
+                .iter()
+                .chain(&readings[looked_up..])
+                .map(|reading| &reading.plan),
+        )?;
+        let (searched, trimmed) = readings.split_at_mut(looked_up);
+        for reading in searched[..parsed].iter_mut().chain(trimmed) {
+            reading.plan = spelt(&self.queries(), &reading.plan, &spellings)?;
+        }
+        self.gather(readings, stated, 0..parsed, search, session, accept, pool)?;
+        let judging = self.judging();
+        let placer = judging.placer();
+        let numbered = readings
+            .iter()
+            .find(|reading| reading.plan.house_number.is_some())
+            .filter(|_| readings[0].plan.house_number.is_some())
+            .map(|reading| &reading.plan);
+        let mut found = false;
+        for candidate in pool.found(readings) {
+            if !candidate.hit.placement.is_outside()
+                || placer.keeps_outside(
+                    &stated[candidate.reading],
+                    &candidate.hit,
+                    numbered,
+                    false,
+                    session,
+                )?
+            {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            self.gather(
+                readings,
+                stated,
+                looked_up..readings.len(),
+                search,
+                session,
+                accept,
+                pool,
+            )?;
+        }
+        Ok(())
     }
 
     #[expect(
@@ -232,26 +254,24 @@ impl TextSearcher {
         range: Range<usize>,
         search: &Search<'_>,
         session: &Session,
-        accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
+        accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
         pool: &mut Pool,
     ) -> Result<()> {
-        let mut best = None::<Evidence>;
         for index in range {
             let reading = &readings[index];
-            if best.is_some_and(|held| !held.open()) {
+            if pool.found_inside(readings, index) {
                 break;
             }
             for attempt in Attempt::ALL {
-                if !attempt.searches(&reading.plan) {
+                if !attempt.searches(&reading.plan)
+                    || (attempt == Attempt::Open && pool.found_inside(readings, index + 1))
+                {
                     continue;
                 }
                 let variants = std::iter::successors(Some(reading.plan.clone()), |plan| {
                     plan.with_base_house_number()
                 });
                 for (variant, plan) in variants.enumerate() {
-                    if best.is_some_and(|held| !held.beaten_by(attempt.best_pass())) {
-                        break;
-                    }
                     crate::stop::check()?;
                     if !session.allows_search() {
                         return Ok(());
@@ -279,15 +299,6 @@ impl TextSearcher {
                     for hit in hits {
                         let confirmed = !plan.postcode_may_be_house_number()
                             || hit.features.postcode != Agreement::Unknown;
-                        let evidence = Evidence {
-                            edits: hit.features.edits,
-                            pass: hit.features.pass,
-                            confirmed,
-                            score: reading.score,
-                        };
-                        if best.is_none_or(|held| evidence.outweighs(held)) {
-                            best = Some(evidence);
-                        }
                         pool.push(index, hit, Pooled::Answer { confirmed });
                     }
                     for hit in contradicted {
@@ -333,7 +344,7 @@ impl TextSearcher {
         attempt: Attempt,
         search: &Search<'_>,
         session: &Session,
-        accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
+        accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Judged> {
         let Search {
             query_words,
@@ -349,6 +360,11 @@ impl TextSearcher {
             known: self.queries().known_area_words(plan.locality_words())?,
             postcodes: self.postcodes().postcode_weights(&plan.area_terms())?,
             stand_ins: self.queries().stand_in_weights(plan)?,
+            postal: stated
+                .town
+                .as_ref()
+                .filter(|town| town.postal)
+                .map(|_| stated.postcode.exact.clone()),
         };
         let judging = self.judging();
         let placer = judging.placer();
@@ -369,12 +385,26 @@ impl TextSearcher {
                     return Ok(false);
                 }
                 if outside_of(hit)? {
-                    if outside.len() < limit && accept(session, plan, &ranking.postcode, hit)? {
+                    if outside.len() < limit
+                        && accept(&Offered {
+                            session,
+                            plan,
+                            stated,
+                            postcode: &ranking.postcode,
+                            hit,
+                        })?
+                    {
                         outside.push(hit.clone());
                     }
                     return Ok(false);
                 }
-                if accept(session, plan, &ranking.postcode, hit)? {
+                if accept(&Offered {
+                    session,
+                    plan,
+                    stated,
+                    postcode: &ranking.postcode,
+                    hit,
+                })? {
                     return Ok(true);
                 }
                 if can_estimate
@@ -388,7 +418,13 @@ impl TextSearcher {
         let mut keep = |hit: &TextSearchHit| -> Result<bool> {
             Ok(filters.admit(hit)
                 && !outside_of(hit)?
-                && accept(session, plan, &ranking.postcode, hit)?)
+                && accept(&Offered {
+                    session,
+                    plan,
+                    stated,
+                    postcode: &ranking.postcode,
+                    hit,
+                })?)
         };
         let estimated = attempt == Attempt::Scoped
             && plan.house_number.is_some()

@@ -1333,7 +1333,7 @@ pub(super) fn answer_plan(searcher: &TextSearcher, plan: &QueryPlan) -> Vec<Text
                 attempt,
                 &search,
                 &Session::new(SEARCH_BUDGET),
-                &mut |_, _, _, _| Ok(true),
+                &mut |_| Ok(true),
             )
             .expect("search");
         for hit in kept {

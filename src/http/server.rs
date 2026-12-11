@@ -1067,7 +1067,8 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             }
         };
         typed.place(&mut hits)?;
-        let hits = places_before_their_access_points(hits);
+        let mut hits = places_before_their_access_points(hits);
+        typed.score(&mut hits)?;
         let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
         let held = found.features.len();
         api::fold_same_places(&mut found.features);
@@ -1488,8 +1489,9 @@ fn place_named(
 /// separate fields. Answers are addresses, streets, postcodes and areas,
 /// never places: those are `/places`'.
 ///
-/// With `q`, returns the matches best first, highest `score` first, as many
-/// as `limit`.
+/// With `q`, returns the matches best first, as many as `limit`. Matches
+/// inside every place the query states come before any outside, and
+/// `score` never rises down the list.
 ///
 /// With the fields, returns the best match or no result. `address` is
 /// matched on its own, then checked against `locality`, `region` and

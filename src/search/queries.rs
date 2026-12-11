@@ -259,7 +259,19 @@ impl<'a> Queries<'a> {
                 None
             };
             let clause = match stated {
-                Some(stated) => (Occur::Must, self.locality_part_query(&stated)),
+                Some(stated) => (
+                    Occur::Must,
+                    match &areas.postal {
+                        Some(postcode) => Box::new(BooleanQuery::new(vec![
+                            (Occur::Should, self.locality_part_query(&stated)),
+                            (
+                                Occur::Should,
+                                exact_term(self.fields.postcode_exact, postcode),
+                            ),
+                        ])),
+                        None => self.locality_part_query(&stated),
+                    },
+                ),
                 None => (
                     Occur::Should,
                     self.context_part_query(part, spellings, areas),

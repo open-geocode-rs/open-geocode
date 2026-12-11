@@ -52,7 +52,7 @@ impl TextSearcher {
                         Attempt::Scoped,
                         &search,
                         &session,
-                        &mut |_, _, _, _| Ok(true),
+                        &mut |_| Ok(true),
                     )?;
                     hits.extend(contradicted);
                     hits.truncate(limit);

@@ -536,7 +536,7 @@
                 "type": "number"
               },
               "fallback": {
-                "description": "`true` when no match was found and the result is the most precise\nplace the query names instead: the street of a house number missing\nfrom the data, its postcode, a town or other area, its region or its\ncountry. `layer` says which. Absent otherwise.",
+                "description": "`true` when no match was found and the result is the most precise\nplace the query names instead: the street of a house number missing\nfrom the data, its postcode, a town or other area, its region or its\ncountry. `layer` says which. Also `true` on a match that lies outside\na town, region or country the query states; `match` says which part.\nAbsent otherwise.",
                 "type": "boolean"
               },
               "highlights": {
@@ -551,7 +551,7 @@
                 "description": "How each address part the query states matched the result. Present\non a `/geocode` result when the query states a part. A place found\nbecause the whole query is one of its names states the part it is.\nAbsent on `/places` and `/autocomplete`. A place is sought by its\nname and a suggestion by what is typed so far, which no address\nreading judges."
               },
               "score": {
-                "description": "Text relevance. Higher is better. Comparable only within one\nresponse: use `confidence` to judge a single result.",
+                "description": "How much of the query the result matches, from 0 to 1. It is the\nshare of the query's words the result carries, each weighted by how\nrare it is. Results are ordered by where they lie and how well they\nmatch before this share, so `score` never rises down the list.\nComparable only within one response. Use `fallback` and `confidence`\nto judge a single result.",
                 "format": "float",
                 "type": "number"
               }
@@ -1526,7 +1526,7 @@
     },
     "/geocode": {
       "get": {
-        "description": "Geocodes an address to coordinates, given as free text in `q` or as\nseparate fields. Answers are addresses, streets, postcodes and areas,\nnever places: those are `/places`'.\n\nWith `q`, returns the matches best first, highest `score` first, as many\nas `limit`.\n\nWith the fields, returns the best match or no result. `address` is\nmatched on its own, then checked against `locality`, `region` and\n`postcode`.\n\n- A house number missing from the data is interpolated between its\n  neighbours (`accuracy: interpolated`), or answered with its street\n  (`accuracy: street`).\n- A street matches `postcode` only when postcode data confirms it.\n- A different house is never returned: `10/1367` matches as written or\n  as 1367, never as house 10.\n- `geocoding.query` is the form of the address that matched, which can\n  differ from `address`.",
+        "description": "Geocodes an address to coordinates, given as free text in `q` or as\nseparate fields. Answers are addresses, streets, postcodes and areas,\nnever places: those are `/places`'.\n\nWith `q`, returns the matches best first, as many as `limit`. Matches\ninside every place the query states come before any outside, and\n`score` never rises down the list.\n\nWith the fields, returns the best match or no result. `address` is\nmatched on its own, then checked against `locality`, `region` and\n`postcode`.\n\n- A house number missing from the data is interpolated between its\n  neighbours (`accuracy: interpolated`), or answered with its street\n  (`accuracy: street`).\n- A street matches `postcode` only when postcode data confirms it.\n- A different house is never returned: `10/1367` matches as written or\n  as 1367, never as house 10.\n- `geocoding.query` is the form of the address that matched, which can\n  differ from `address`.",
         "operationId": "geocode",
         "parameters": [
           {

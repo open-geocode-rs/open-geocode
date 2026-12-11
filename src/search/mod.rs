@@ -560,14 +560,14 @@ impl TextSearcher {
     }
 
     fn search_at(&self, options: &TextSearchOptions, depth: Depth) -> Result<Vec<TextSearchHit>> {
-        self.search_at_with(options, depth, |_, _, _, _| Ok(true))
+        self.search_at_with(options, depth, |_| Ok(true))
     }
 
     fn search_at_with(
         &self,
         options: &TextSearchOptions,
         depth: Depth,
-        accept: impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
+        accept: impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Vec<TextSearchHit>> {
         let limit = effective_limit(options.limit);
         if limit == 0 {
@@ -586,7 +586,7 @@ impl TextSearcher {
             self.place_search()
                 .places_by_name(query_text, &filters, options.focus, limit)?;
         if named.len() >= limit {
-            rate(self.confidence.as_ref(), &mut named, Numbered::No);
+            self.present(&mut named, &[], Numbered::No)?;
             if !self.places {
                 stated_country(&options.countries, &mut named);
             }
@@ -603,7 +603,17 @@ impl TextSearcher {
             Retrieval::Structured,
             accept,
         )?;
-        let mut hits = variants.hits;
+        let mut hits = self.order(
+            variants.answers,
+            named,
+            variants.order.as_ref(),
+            options,
+            depth,
+            variants
+                .plans
+                .iter()
+                .any(|plan| plan.house_number.is_some()),
+        )?;
         if depth == Depth::Query && !self.places && variants.numbered == Numbered::Yes {
             let recovered = if let Some(hit) = self.address_with_numeric_street(options, &hits)? {
                 Some(hit)
@@ -621,34 +631,8 @@ impl TextSearcher {
         if hits.is_empty() && filters.layer.is_none() {
             hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1)?;
         }
-        variants.named.choose(&mut hits);
-        if self.places {
-            hits.sort_by_key(|hit| (hit.features.pass, hit.features.dropped_words));
-        }
-        if !named.is_empty() {
-            let mut seen = named
-                .iter()
-                .map(|hit| hit.record_id)
-                .collect::<HashSet<_>>();
-            hits.retain(|hit| seen.insert(hit.record_id));
-            hits.splice(0..0, named);
-        }
-        if let Some(order) = &variants.order {
-            self.order_by_names(order, options, depth, &mut hits)?;
-        }
-        if hits
-            .first()
-            .is_some_and(|hit| hit.record.layer == Layer::Postcode.as_str())
-            && let Some(index) = hits.iter().position(|hit| {
-                hit.matched.housenumber == Some(PartMatch::Matched)
-                    && hit.matched.street == Some(PartMatch::Matched)
-                    && hit.matched.postcode == Some(PartMatch::Matched)
-            })
-        {
-            hits[..=index].rotate_right(1);
-        }
         one_per_item(&self.pack, &mut hits, limit)?;
-        rate(self.confidence.as_ref(), &mut hits, variants.numbered);
+        self.present(&mut hits, &variants.plans, variants.numbered)?;
         if !self.places {
             stated_country(&options.countries, &mut hits);
         }
@@ -676,9 +660,12 @@ impl TextSearcher {
                 Parses::All,
                 Some(&mut pooled),
                 Retrieval::TextOnly,
-                |_, _, _, _| Ok(true),
+                |_| Ok(true),
             )?
-            .hits;
+            .answers
+            .into_iter()
+            .map(|answer| answer.hit)
+            .collect::<Vec<_>>();
         hits.truncate(limit);
         Ok((hits, pooled))
     }
@@ -1044,12 +1031,17 @@ fn unit_match(record: &Summary, ranking: &Ranking) -> Option<PartMatch> {
 }
 
 fn states_number(record: &Summary, ranking: &Ranking) -> bool {
-    record
-        .address
-        .housenumber
+    let address = &record.address;
+    let flat = address
+        .unit
         .as_deref()
-        .and_then(search_key)
-        .is_some_and(|stated| ranking.states_number(&stated))
+        .zip(address.housenumber.as_deref())
+        .map(|(unit, number)| format!("{unit} {number}"));
+    [address.housenumber.clone(), flat]
+        .into_iter()
+        .flatten()
+        .filter_map(|number| search_key(&number))
+        .any(|stated| ranking.states_number(&stated))
 }
 
 fn number_match(record: &Summary, number: &HouseNumber, ranking: &Ranking) -> PartMatch {
@@ -1225,11 +1217,11 @@ enum Depth {
 
 struct Variants {
     query: String,
-    hits: Vec<TextSearchHit>,
+    answers: Vec<answer::Ranked>,
     numbered: Numbered,
     order: Option<names::NameOrder>,
-    named: choose::Named,
     countries: Vec<CountryCode>,
+    plans: Vec<QueryPlan>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1430,22 +1422,6 @@ struct StructuredContext<'a, 'b> {
     stated: &'a [StatedPlaces],
     search: &'a Search<'b>,
     session: &'a Session,
-}
-
-struct Answer {
-    text: String,
-    plan: QueryPlan,
-    hits: Vec<TextSearchHit>,
-}
-
-impl Answer {
-    fn of(reading: &Reading, hits: Vec<TextSearchHit>) -> Self {
-        Self {
-            text: reading.text.clone(),
-            plan: reading.plan.clone(),
-            hits,
-        }
-    }
 }
 
 struct StructuredFound {
@@ -1736,6 +1712,7 @@ struct AreaWords {
     known: HashSet<String>,
     postcodes: PostcodeWeights,
     stand_ins: HashMap<String, Score>,
+    postal: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -3813,11 +3790,11 @@ fn rate(confidence: Option<&confidence::Model>, hits: &mut [TextSearchHit], numb
         hit.confidence = confidence
             .as_ref()
             .and_then(|model| match (hit.fallback, numbered) {
-                (true, _) => Some(0.0),
+                (true, Numbered::Yes) => Some(0.0),
                 (false, Numbered::Yes) if !places_contradicted(hit.matched) => {
                     Some(model.rate(&hit.features))
                 }
-                (false, _) => None,
+                _ => None,
             });
     }
 }
@@ -3955,8 +3932,12 @@ use readings::{Parses, Reading, Readings, clean_query, readings, spelt, text_rea
 mod text_search;
 use text_search::Retrieval;
 
+mod answer;
+use answer::StreetFit;
+
 mod pool;
-use pool::{Attempt, Candidate, Evidence, Pool, Pooled, Session};
+use answer::Precision;
+use pool::{Attempt, Candidate, Offered, PlacedOutside, Pool, Pooled, Session};
 
 mod fallback;
 

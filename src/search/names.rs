@@ -920,7 +920,7 @@ impl TextSearcher {
         options: &TextSearchOptions,
         depth: Depth,
         hits: &mut Vec<TextSearchHit>,
-    ) -> Result<()> {
+    ) -> Result<Vec<bool>> {
         let sought = self.sought(order, hits)?;
         let searched = hits.len();
         for hit in &order.found {
@@ -991,8 +991,12 @@ impl TextSearcher {
             }
             keyed.sort_by_key(|(keys, at, _)| (*keys, *at));
         }
-        hits.extend(keyed.into_iter().map(|(_, _, hit)| hit));
-        Ok(())
+        let mut unnamed = vec![false; hits.len()];
+        for (keys, _, hit) in keyed {
+            unnamed.push(keys.unnamed);
+            hits.push(hit);
+        }
+        Ok(unnamed)
     }
 
     fn judged_by_names(

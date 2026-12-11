@@ -1423,8 +1423,8 @@ mod tests {
 
         assert_eq!(
             top_ids(&searcher, "23 Victoria St, S5C 2A1"),
-            vec!["osm:way:920:interp:1-99", "osm:node:901"],
-            "an estimate in the postcode before a stated number elsewhere"
+            vec!["osm:node:901", "osm:way:920:interp:1-99"],
+            "the stated number before an estimate whose postcode only shares a prefix"
         );
         assert_eq!(
             top_ids(&searcher, "23 Victoria St, S8V 2A1"),

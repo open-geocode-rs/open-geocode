@@ -61,6 +61,18 @@ impl TypedPlaces<'_> {
             hit.fallback |= hit.placement.is_outside();
         }
         hits.sort_by_key(|hit| hit.placement);
+        answer::never_rising(hits);
+        Ok(())
+    }
+
+    pub fn score(&self, hits: &mut [TextSearchHit]) -> Result<()> {
+        if let Some(first) = &self.first {
+            let mut weights = answer::Weights::typing(self.searcher);
+            for hit in hits.iter_mut() {
+                hit.score = weights.relevance(&first.plan, hit)?;
+            }
+        }
+        answer::never_rising(hits);
         Ok(())
     }
 
@@ -1676,7 +1688,8 @@ impl TextSearcher {
                 Attempt::Scoped,
                 &search,
                 &session,
-                &mut |_, _, _, hit| {
+                &mut |offered| {
+                    let hit = offered.hit;
                     Ok(
                         hit.record.address.housenumber.as_deref() == Some(number.text.as_str())
                             && nearby.is_none_or(|focus| within_bias(hit, focus)),

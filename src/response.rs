@@ -315,8 +315,12 @@ pub struct Common {
 pub struct ForwardProperties {
     #[serde(flatten)]
     pub common: Common,
-    /// Text relevance. Higher is better. Comparable only within one
-    /// response: use `confidence` to judge a single result.
+    /// How much of the query the result matches, from 0 to 1. It is the
+    /// share of the query's words the result carries, each weighted by how
+    /// rare it is. Results are ordered by where they lie and how well they
+    /// match before this share, so `score` never rises down the list.
+    /// Comparable only within one response. Use `fallback` and `confidence`
+    /// to judge a single result.
     pub score: f32,
     /// Probability, from 0 to 1, that this is the address the query asks
     /// for. Of results at 0.8, about 8 in 10 are correct. Present only when
@@ -328,7 +332,9 @@ pub struct ForwardProperties {
     /// `true` when no match was found and the result is the most precise
     /// place the query names instead: the street of a house number missing
     /// from the data, its postcode, a town or other area, its region or its
-    /// country. `layer` says which. Absent otherwise.
+    /// country. `layer` says which. Also `true` on a match that lies outside
+    /// a town, region or country the query states; `match` says which part.
+    /// Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(value_type = Option<bool>)]
     pub fallback: bool,

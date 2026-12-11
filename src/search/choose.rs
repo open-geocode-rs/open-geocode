@@ -4,7 +4,6 @@ use crate::parse::lattice::{dictionary::same_admin_name, dictionary_key};
 #[derive(Debug, Default)]
 pub(super) struct Named {
     number: Option<u32>,
-    road: Option<road::RoadName>,
     postcodes: Vec<String>,
     towns: Vec<String>,
 }
@@ -17,15 +16,8 @@ impl Named {
                 .filter(move |part| part.label == label)
                 .map(|part| part.words.join(" "))
         };
-        let street = plan
-            .subject
-            .iter()
-            .map(|word| word.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
         Self {
             number: plan.house_number.as_ref().map(|number| number.base),
-            road: road::RoadName::of(&street),
             postcodes: parts(Label::Postcode)
                 .filter_map(|postcode| letters(&postcode))
                 .collect(),
@@ -55,36 +47,6 @@ impl Named {
             || (postcode.is_none() && locality.is_none())
             || self.postcode_is(postcode)
             || self.town_is(locality)
-    }
-
-    fn agreement(&self, hit: &TextSearchHit) -> (bool, bool, bool, bool) {
-        let address = &hit.record.address;
-        let placed = self.holds(address.postcode.as_deref(), address.locality.as_deref());
-        let number = placed
-            && self.number.is_some_and(|number| {
-                address.housenumber.as_deref().and_then(base_house_number) == Some(number)
-            });
-        let street = if hit.record.layer == Layer::Street.as_str() {
-            Some(hit.record.name.as_str())
-        } else {
-            address.street.as_deref()
-        };
-        let on_road = placed
-            && self.road.as_ref().is_some_and(|road| {
-                street
-                    .and_then(road::RoadName::of)
-                    .is_some_and(|other| other.same_road(road))
-            });
-        (
-            number && on_road,
-            on_road,
-            self.postcode_is(address.postcode.as_deref()),
-            self.town_is(address.locality.as_deref()),
-        )
-    }
-
-    pub(super) fn choose(&self, hits: &mut [TextSearchHit]) {
-        hits.sort_by_key(|hit| std::cmp::Reverse(self.agreement(hit).0));
     }
 }
 

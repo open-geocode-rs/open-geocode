@@ -438,30 +438,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_whose_postcode_nothing_confirms_yields_to_one_confirmed() {
-        let found = |confirmed: bool| Evidence {
-            edits: 0,
-            pass: Pass::Strict,
-            confirmed,
-            score: 2.0,
-        };
-        assert!(found(false).open());
-        assert!(found(false).beaten_by(Pass::Strict));
-        let house = Evidence {
-            score: 1.0,
-            ..found(true)
-        };
-        assert!(house.outweighs(found(false)));
-        assert!(!found(true).open());
-        let typo = Evidence {
-            edits: 1,
-            ..found(true)
-        };
-        assert!(typo.open());
-        assert!(typo.beaten_by(Pass::Lenient));
-    }
-
-    #[test]
     fn plans_numbers_units_streets_and_places_from_labelled_tokens() {
         let plan = |text: &str| tagged_plan(text).expect("plan");
         let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -683,7 +659,7 @@ mod tests {
                 Attempt::Scoped,
                 &search,
                 &Session::new(SEARCH_BUDGET),
-                &mut |_, _, _, _| Ok(true),
+                &mut |_| Ok(true),
             )
             .expect("search");
         assert_eq!(hits[0].record.id, "osm:node:1713");
