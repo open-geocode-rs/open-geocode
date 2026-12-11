@@ -11,8 +11,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use fst::{Automaton, IntoStreamer, Map, MapBuilder, Streamer};
-use levenshtein_automata::{DFA, Distance, SINK_STATE};
+use fst::{IntoStreamer, Map, MapBuilder, Streamer};
 use memmap2::Mmap;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -31,7 +30,6 @@ use crate::{
     extsort::{ExternalSorter, Scratch, Sorted, Spill},
     memory::{Budget, Reservation},
     pack,
-    parse::lattice::automaton_builder,
     search::TextSearcher,
     util::codec::{get_bytes, get_u32, put_bytes, put_u64},
 };
@@ -205,7 +203,6 @@ impl StreetList {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Place {
-    pub(crate) name: String,
     pub(crate) country: String,
     pub(crate) extent: [i32; 4],
     cells: Option<List>,
@@ -265,29 +262,24 @@ impl StructuredIndex {
 
     fn street_lists_keyed(&self, street: &str, countries: &[String]) -> Vec<StreetList> {
         let mut found = Vec::new();
-        scan(
-            &self.streets,
-            street,
-            false,
-            &mut |named, country, value| {
-                if !country_wanted(countries, country) {
-                    return;
-                }
-                let (Ok(offset), Ok(len)) = (
-                    usize::try_from(value >> LENGTH_BITS),
-                    usize::try_from(value & ((1 << LENGTH_BITS) - 1)),
-                ) else {
-                    return;
-                };
-                if let Some(docs) = List::open(&self.lists, offset, len) {
-                    found.push(StreetList {
-                        country: String::from_utf8_lossy(country).into_owned(),
-                        street: String::from_utf8_lossy(named).into_owned(),
-                        docs,
-                    });
-                }
-            },
-        );
+        scan(&self.streets, street, &mut |named, country, value| {
+            if !country_wanted(countries, country) {
+                return;
+            }
+            let (Ok(offset), Ok(len)) = (
+                usize::try_from(value >> LENGTH_BITS),
+                usize::try_from(value & ((1 << LENGTH_BITS) - 1)),
+            ) else {
+                return;
+            };
+            if let Some(docs) = List::open(&self.lists, offset, len) {
+                found.push(StreetList {
+                    country: String::from_utf8_lossy(country).into_owned(),
+                    street: String::from_utf8_lossy(named).into_owned(),
+                    docs,
+                });
+            }
+        });
         found
     }
 
@@ -317,9 +309,9 @@ impl StructuredIndex {
         (bound(first), bound(last.saturating_add(1)))
     }
 
-    pub(crate) fn places(&self, name: &str, countries: &[String], fuzzy: bool) -> Vec<Place> {
+    pub(crate) fn places(&self, name: &str, countries: &[String]) -> Vec<Place> {
         let mut found = Vec::new();
-        scan(&self.places, name, fuzzy, &mut |named, country, value| {
+        scan(&self.places, name, &mut |_, country, value| {
             if !country_wanted(countries, country) {
                 return;
             }
@@ -330,7 +322,6 @@ impl StructuredIndex {
                 return;
             };
             found.push(Place {
-                name: String::from_utf8_lossy(named).into_owned(),
                 country: String::from_utf8_lossy(country).into_owned(),
                 extent: entry.extent,
                 cells: entry.cells,
@@ -372,31 +363,12 @@ impl StructuredIndex {
     }
 }
 
-fn scan(map: &Map<Bytes>, word: &str, fuzzy: bool, visit: &mut Visit<'_>) {
+fn scan(map: &Map<Bytes>, word: &str, visit: &mut Visit<'_>) {
     let mut split = |key: &[u8], value: u64| {
         if let Some(at) = key.iter().rposition(|byte| *byte == SEPARATOR) {
             visit(&key[..at], &key[at + 1..], value);
         }
     };
-    if fuzzy {
-        let Some(first) = word.chars().next() else {
-            return;
-        };
-        let dfa = automaton_builder(1).build_dfa(word);
-        let mut buffer = [0; 4];
-        let lower = first.encode_utf8(&mut buffer).as_bytes().to_vec();
-        let mut upper = lower.clone();
-        upper.push(0xFF);
-        let mut stream = map
-            .search(KeyAutomaton { dfa: &dfa })
-            .ge(&lower)
-            .lt(&upper)
-            .into_stream();
-        while let Some((key, value)) = stream.next() {
-            split(key, value);
-        }
-        return;
-    }
     let mut lower = word.as_bytes().to_vec();
     lower.push(SEPARATOR);
     let mut upper = lower.clone();
@@ -404,48 +376,6 @@ fn scan(map: &Map<Bytes>, word: &str, fuzzy: bool, visit: &mut Visit<'_>) {
     let mut stream = map.range().ge(&lower).lt(&upper).into_stream();
     while let Some((key, value)) = stream.next() {
         split(key, value);
-    }
-}
-
-struct KeyAutomaton<'a> {
-    dfa: &'a DFA,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum KeyState {
-    Word(u32),
-    Country,
-    Dead,
-}
-
-impl Automaton for KeyAutomaton<'_> {
-    type State = KeyState;
-
-    fn start(&self) -> KeyState {
-        KeyState::Word(self.dfa.initial_state())
-    }
-
-    fn is_match(&self, state: &KeyState) -> bool {
-        matches!(state, KeyState::Country)
-    }
-
-    fn can_match(&self, state: &KeyState) -> bool {
-        !matches!(state, KeyState::Dead)
-    }
-
-    fn accept(&self, state: &KeyState, byte: u8) -> KeyState {
-        match *state {
-            KeyState::Word(at) if byte == SEPARATOR => match self.dfa.distance(at) {
-                Distance::Exact(_) => KeyState::Country,
-                Distance::AtLeast(_) => KeyState::Dead,
-            },
-            KeyState::Word(at) => match self.dfa.transition(at, byte) {
-                SINK_STATE => KeyState::Dead,
-                next => KeyState::Word(next),
-            },
-            KeyState::Country => KeyState::Country,
-            KeyState::Dead => KeyState::Dead,
-        }
     }
 }
 

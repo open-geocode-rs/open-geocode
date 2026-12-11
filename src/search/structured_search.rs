@@ -10,528 +10,97 @@ impl StructuredSearch<'_> {
         &self,
         cx: &StructuredContext<'_, '_>,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
-        declined: &mut Option<(Answer, StatedPlaces)>,
-        outside: &mut Vec<(usize, TextSearchHit)>,
-    ) -> Result<Option<Answer>> {
-        let streets = cx.readings[..cx.parsed]
-            .iter()
-            .enumerate()
-            .filter(|(_, reading)| !reading.plan.subject.is_empty())
-            .collect::<Vec<_>>();
-        let numbered = streets
-            .iter()
-            .filter(|(_, reading)| reading.plan.house_number.is_some())
-            .copied()
-            .collect::<Vec<_>>();
-        let Some(explanation) = cx.explanation else {
-            return Ok(None);
-        };
-        let (readings, numbers) = if numbered.is_empty() {
-            (streets, false)
-        } else {
-            (numbered, true)
-        };
-        let (mut found, candidates) = if readings.is_empty() {
-            (Vec::new(), 0)
-        } else {
-            self.structured_found(cx, &readings, numbers, accept)?
-        };
-        named::structured_named(
-            self.documents.queries.tagger,
-            cx.structured,
-            cx.readings,
-            &mut found,
-        );
-        if found.is_empty() {
-            let all = cx.readings[..cx.parsed]
-                .iter()
-                .enumerate()
-                .collect::<Vec<_>>();
-            found = self.structured_areas(cx, &all)?;
-            named::structured_named(
-                self.documents.queries.tagger,
-                cx.structured,
-                cx.readings,
-                &mut found,
-            );
-        }
-        let Some(explained) = self.structured_explained(cx, explanation, found)? else {
-            return Ok(None);
-        };
-        let best = &explained.scored[0];
-        let margin = best.score - explained.second;
+        pool: &mut Pool,
+    ) -> Result<Option<usize>> {
         #[cfg(test)]
         LAST_STRUCTURED.with(|last| last.set(false));
-        let features = structured_features(
-            best.found.form,
-            best.found.lever,
-            best.gap,
-            margin,
-            best.found.support,
-            best.found.reading,
-            explained.spots,
-            candidates,
-        );
-        let form = best.found.form;
-        if form == FORM_STREET && (best.found.support == 0 || margin <= 0.0)
-            || form < STRUCTURED_MIN_FORM && form != FORM_STREET
-        {
-            return Ok(None);
-        }
-        let found_reading = best.found.reading;
-        let reading = &cx.readings[found_reading];
-        let hits_of = |explained: StructuredExplained| {
-            explained
-                .scored
-                .into_iter()
-                .map(|scored| scored.found.hit)
-                .take(cx.search.limit)
-                .collect::<Vec<_>>()
-        };
-        let stated = self
-            .judging
-            .placer()
-            .resolve_reading(reading, cx.search.filters.countries)?;
-        let decline = |hits: Vec<TextSearchHit>| Some((Answer::of(reading, hits), stated.clone()));
-        let lone_name = reading.plan.context.is_empty()
-            && !reading.plan.subject.iter().any(|word| {
-                self.documents
-                    .queries
-                    .tagger
-                    .dictionaries()
-                    .describes_street(&word.text)
-            });
-        if logistic(&P_STRUCTURED, &features) - logistic(&P_TEXT, &features) < STRUCTURED_DELTA
-            || form == FORM_STREET && lone_name
-        {
-            *declined = decline(hits_of(explained));
-            return Ok(None);
-        }
-        let (hits, towns_known) = self.structured_judged(
-            &reading.plan,
-            &stated,
-            hits_of(explained),
-            cx.search,
-            cx.session,
-        )?;
-        let (spilled, hits): (Vec<_>, Vec<_>) =
-            hits.into_iter().partition(|hit| hit.placement.is_outside());
-        outside.extend(spilled.into_iter().map(|hit| (found_reading, hit)));
-        if hits.is_empty() {
-            return Ok(None);
-        }
-        if !self.verified(&hits[0], towns_known, cx) {
-            if Self::in_stated_towns(&hits[0], towns_known) {
-                *declined = decline(hits);
-            }
-            return Ok(None);
-        }
-        #[cfg(test)]
-        LAST_STRUCTURED.with(|last| last.set(true));
-        Ok(Some(Answer::of(reading, hits)))
-    }
-
-    pub(super) fn structured_judged(
-        &self,
-        plan: &QueryPlan,
-        stated: &StatedPlaces,
-        hits: Vec<TextSearchHit>,
-        search: &Search<'_>,
-        session: &Session,
-    ) -> Result<(Vec<TextSearchHit>, bool)> {
-        let towns_known = stated.town.is_some()
-            || !plan
-                .context
-                .iter()
-                .any(|part| part.label == Label::Locality);
-        let ranking = plan_ranking(
-            plan,
-            search.query_words,
-            search.focus,
-            stated.postcode.clone(),
-        );
-        let order = hits.iter().map(|hit| hit.record_id).collect::<Vec<_>>();
-        let Judged {
-            hits: kept,
-            contradicted,
-            outside,
-        } = self.judging.judged(
-            plan,
-            Attempt::Scoped,
-            &ranking,
-            stated,
-            hits,
-            session,
-            usize::MAX,
-        )?;
-        let mut hits = kept
-            .into_iter()
-            .chain(contradicted)
-            .chain(outside)
-            .collect::<Vec<_>>();
-        hits.sort_by_key(|hit| order.iter().position(|id| *id == hit.record_id));
-        Ok((hits, towns_known))
-    }
-
-    pub(super) fn structured_areas(
-        &self,
-        cx: &StructuredContext<'_, '_>,
-        readings: &[(usize, &Reading)],
-    ) -> Result<Vec<StructuredFound>> {
-        let dictionaries = self.documents.queries.tagger.dictionaries();
-        let mut found = Vec::new();
-        for &(index, reading) in readings {
-            let mut parts = Vec::<(Label, Vec<RowIndex>)>::new();
-            for part in &reading.plan.context {
-                let Some(key) = lattice::dictionary_key(&part.words.join(" ")) else {
-                    continue;
-                };
-                let ids = match part.label {
-                    Label::Postcode => match compact_postcode(&part.words.join(" ")) {
-                        Some(postcode) => self
-                            .judging
-                            .postcodes
-                            .postcode_records(&[postcode], AREA_ANSWERS)?,
-                        None => Vec::new(),
-                    },
-                    Label::Locality => dictionaries
-                        .areas(&key)
-                        .into_iter()
-                        .map(RowIndex::from)
-                        .collect(),
-                    Label::Region => dictionaries
-                        .regions(&key)
-                        .into_iter()
-                        .chain(dictionaries.areas(&key))
-                        .map(RowIndex::from)
-                        .collect(),
-                    _ => continue,
-                };
-                if !ids.is_empty() {
-                    parts.push((part.label, ids));
-                }
-            }
-            for finest in [Label::Postcode, Label::Locality, Label::Region] {
-                let Some(at) = parts.iter().position(|(label, _)| *label == finest) else {
-                    continue;
-                };
-                let mut kept = Vec::new();
-                for &id in &parts[at].1 {
-                    let mut nests = true;
-                    for (other, (label, ids)) in parts.iter().enumerate() {
-                        if other == at || *label == Label::Postcode {
-                            continue;
-                        }
-                        let holds = match finest {
-                            Label::Postcode => self.postcode_in(id, ids)?,
-                            _ => dictionaries.nest(
-                                &[u32::try_from(id).unwrap_or(u32::MAX)],
-                                &ids.iter()
-                                    .filter_map(|id| u32::try_from(*id).ok())
-                                    .collect::<Vec<_>>(),
-                            ),
-                        };
-                        nests &= holds;
-                    }
-                    if nests {
-                        kept.push(id);
-                    }
-                }
-                if finest == Label::Postcode
-                    && !kept.is_empty()
-                    && let Some(street) = self.street_in_postcode(cx, reading, index)?
-                {
-                    found.push(street);
-                    break;
-                }
-                for id in kept.into_iter().take(AREA_ANSWERS) {
-                    let record = self.documents.pack.record_summary(id)?;
-                    let Some(point) = record.point else {
-                        continue;
-                    };
-                    let form = match Layer::parse(&record.layer) {
-                        Some(Layer::Postcode) => FORM_POSTCODE,
-                        Some(Layer::Region | Layer::Country) => FORM_REGION,
-                        _ => FORM_TOWN,
-                    };
-                    let hit = TextSearchHit::of_record(id, record);
-                    if !cx.search.filters.admit(&hit) {
-                        continue;
-                    }
-                    found.push(StructuredFound {
-                        hit,
-                        point: [point.lon, point.lat],
-                        support: 1000 * (parts.len() - 1),
-                        form,
-                        reading: index,
-                        entry: "area",
-                        lever: LEVER_T,
-                    });
-                }
-                break;
-            }
-        }
-        if found.iter().any(|found| found.entry == "postcode-street") {
-            found.retain(|found| found.entry == "postcode-street");
-        }
-        Ok(found)
-    }
-
-    pub(super) fn street_in_postcode(
-        &self,
-        cx: &StructuredContext<'_, '_>,
-        reading: &Reading,
-        index: usize,
-    ) -> Result<Option<StructuredFound>> {
-        let structured = cx.structured;
-        let plan = &reading.plan;
-        let words = plan.subject_texts();
-        let Some(key) = street_keys_of_context(self.documents.queries.tagger, &words)
-            .into_iter()
-            .next()
-        else {
-            return Ok(None);
-        };
-        let query = key.split_whitespace().collect::<Vec<_>>();
-        let countries = self.structured_countries(plan, &cx.search.filters);
-        let mut cells = Vec::new();
-        for part in plan
-            .context
-            .iter()
-            .filter(|part| part.label == Label::Postcode)
-        {
-            let Some(postcode) = compact_postcode(&part.words.join(" ")) else {
-                continue;
-            };
-            for place in structured.places(&postcode, &countries, false) {
-                cells.extend(structured.place_cells(&place));
-            }
-        }
-        cells.sort_unstable();
-        cells.dedup();
-        if cells.is_empty() || cells.len() > MATCH_CELLS {
-            return Ok(None);
-        }
-        let place_words = context_words(plan);
-        let mut names = structured
-            .streets_in(&cells, &countries)
-            .into_iter()
-            .filter_map(|name| {
-                let describes = |word: &str| {
-                    self.documents
-                        .queries
-                        .tagger
-                        .dictionaries()
-                        .describes_street(word)
-                };
-                Some((
-                    street_words_match(&query, &name, describes)
-                        .or_else(|| street_named_in(&query, &name, describes, &place_words))?,
-                    name,
-                ))
-            })
-            .collect::<Vec<_>>();
-        names.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
-        let searcher = self.documents.queries.reader.searcher();
-        for (_, name) in names.into_iter().take(MATCHED_STREETS) {
-            let mut docs = Vec::new();
-            for list in structured.street_lists(&name, &countries) {
-                for &cell in &cells {
-                    let (from, to) = structured
-                        .list_range(&list, cell, cell, &|doc| self.documents.doc_cell(doc));
-                    docs.extend((from..to).map(|at| structured.list_doc(&list, at)));
-                }
-            }
-            if docs.is_empty() {
-                continue;
-            }
-            let numbered = match plan.house_number {
-                Some(_) => self.number_forms(&searcher, &docs, plan, None)?,
-                None => Vec::new(),
-            };
-            let (doc, form) = match numbered.iter().max_by_key(|(_, form, _)| *form) {
-                Some(&(doc, form, _)) => (doc, form),
-                None => (docs[0], FORM_STREET),
-            };
-            let Some(address) = self.documents.doc_address(doc) else {
-                continue;
-            };
-            let street_plan = QueryPlan {
-                house_number: None,
-                ..plan.clone()
-            };
+        for (index, reading) in cx.readings.iter().enumerate().filter(|(_, reading)| {
+            !reading.plan.subject.is_empty() && reading.plan.house_number.is_some()
+        }) {
+            let plan = &reading.plan;
+            let stated = &cx.stated[index];
+            let found = self.structured_reading(cx, reading, stated, accept)?;
             let ranking = plan_ranking(
-                match form {
-                    FORM_STREET => &street_plan,
-                    _ => plan,
-                },
+                plan,
                 cx.search.query_words,
                 cx.search.focus,
-                self.judging.postcodes.query_postcode_unplaced(plan)?,
+                stated.postcode.clone(),
             );
-            let hit = self
-                .documents
-                .rank_window(&searcher, &ranking)
-                .rank_documents(vec![(RankKey::text(0.0), address)], 1, &mut |hit| {
-                    Ok(cx.search.filters.admit(hit))
-                })?
-                .into_iter()
-                .next();
-            if let Some(mut hit) = hit
-                && let Some(point) = hit.record.point
-            {
-                if form == FORM_STREET && hit.record.layer != Layer::Street.as_str() {
-                    continue;
-                }
-                let mut point = [point.lon, point.lat];
-                if form == FORM_STREET
-                    && let Some(middle) = self.postcode_road_middle(plan, &docs)
-                {
-                    point = middle;
-                    street_at(&mut hit.record, middle);
-                }
-                return Ok(Some(StructuredFound {
-                    hit,
-                    point,
-                    support: 1000,
-                    form,
-                    reading: index,
-                    entry: "postcode-street",
-                    lever: LEVER_T,
-                }));
+            let Judged {
+                hits,
+                contradicted,
+                outside,
+                settled,
+            } = self.judging.judged(
+                plan,
+                Attempt::Scoped,
+                &ranking,
+                stated,
+                found,
+                cx.session,
+                usize::MAX,
+            )?;
+            let settled = settled.then_some(pool.candidates.len());
+            for hit in hits {
+                let confirmed = !plan.postcode_may_be_house_number()
+                    || hit.features.postcode != Agreement::Unknown;
+                pool.push(index, hit, Pooled::Answer { confirmed });
+            }
+            for hit in contradicted {
+                pool.push(index, hit, Pooled::Contradicted);
+            }
+            for hit in outside {
+                pool.push(index, hit, Pooled::Outside);
+            }
+            if settled.is_some() {
+                #[cfg(test)]
+                LAST_STRUCTURED.with(|last| last.set(true));
+                return Ok(settled);
             }
         }
         Ok(None)
     }
 
-    pub(super) fn postcode_road_middle(
-        &self,
-        plan: &QueryPlan,
-        docs: &[DocId],
-    ) -> Option<[f64; 2]> {
-        let wanted = plan
-            .context
-            .iter()
-            .filter(|part| part.label == Label::Postcode)
-            .filter_map(|part| compact_postcode(&part.words.join(" ")))
-            .map(|postcode| postcode_letters(&postcode))
-            .collect::<Vec<_>>();
-        let mut inside = Vec::new();
-        let mut near = Vec::new();
-        for &doc in docs {
-            if self.documents.doc_layer(doc) != Some(structured::LAYER_ADDRESS) {
-                continue;
-            }
-            let Some([lon, lat]) = self.documents.doc_point(doc) else {
-                continue;
-            };
-            let point = [dequantize(lon), dequantize(lat)];
-            near.push(point);
-            if wanted.contains(&postcode_letters(&self.documents.doc_postcodes(doc).0)) {
-                inside.push(point);
-            }
-        }
-        road::road_middle(if inside.is_empty() { &near } else { &inside })
-    }
-
-    pub(super) fn postcode_in(&self, postcode: RowIndex, areas: &[RowIndex]) -> Result<bool> {
-        let Some(context) = self.documents.pack.boundary_context(postcode)? else {
-            return Ok(true);
-        };
-        let chain = context.admin_context.entries();
-        Ok(chain.is_empty() || chain.iter().any(|entry| areas.contains(&entry.record_id)))
-    }
-
-    pub(super) fn structured_found(
-        &self,
-        cx: &StructuredContext<'_, '_>,
-        readings: &[(usize, &Reading)],
-        numbered: bool,
-        accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
-    ) -> Result<(Vec<StructuredFound>, usize)> {
-        let mut found = Vec::new();
-        let mut candidates = 0;
-        for &(index, reading) in readings {
-            let (more, documents, settled) =
-                self.structured_reading(cx, index, reading, numbered, accept)?;
-            found.extend(more);
-            candidates += documents;
-            if settled {
-                break;
-            }
-        }
-        Ok((found, candidates))
-    }
-
     pub(super) fn structured_reading(
         &self,
         cx: &StructuredContext<'_, '_>,
-        index: usize,
         reading: &Reading,
-        numbered: bool,
+        stated: &StatedPlaces,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
-    ) -> Result<(Vec<StructuredFound>, usize, bool)> {
+    ) -> Result<Vec<TextSearchHit>> {
         let structured = cx.structured;
         let plan = &reading.plan;
-        let countries = self.structured_countries(plan, &cx.search.filters);
+        let countries = Self::structured_countries(stated, &cx.search.filters);
         let mut lists = Vec::new();
-        let mut entry = "street";
-        for (street, _) in self.query_street_keys(plan) {
+        for street in self.query_street_keys(plan) {
             lists.extend(structured.street_lists(&street, &countries));
         }
-        let mut lever = 0;
-        if numbered && plan.number_kept {
-            lever |= LEVER_C;
-        }
-        let subject = plan.subject_texts();
-        if !lists.is_empty() && !self.documents.queries.tagger.names_street(&subject) {
-            lever |= LEVER_D;
-        }
-        if !numbered {
-            lever |= LEVER_F;
-        }
-        let places = Self::structured_places(structured, reading, &countries, &cx.probabilities);
-        let placed = places.weights.iter().sum::<usize>().max(1);
-        if lists.is_empty() {
+        let places = gazetteer_places(structured, stated, &countries);
+        let placed = places.len().max(1);
+        let by_place = lists.is_empty();
+        if by_place {
             lists = self.street_matches(structured, plan, &places, &countries);
             if lists.is_empty() {
-                return Ok((Vec::new(), 0, false));
+                return Ok(Vec::new());
             }
-            entry = "place";
-            lever |= LEVER_A;
         }
-        lists
-            .retain(|list| places.countries.is_empty() || places.countries.contains(&list.country));
-        let mut raw = lists.iter().map(structured::StreetList::len).sum::<usize>();
-        if raw == 0 {
-            return Ok((Vec::new(), 0, false));
+        if lists.iter().all(|list| list.len() == 0) {
+            return Ok(Vec::new());
         }
         let mut supported = Vec::new();
         for list in &lists {
-            self.list_support(
-                structured,
-                list,
-                &places.words,
-                &places.weights,
-                &mut supported,
-            );
+            self.list_support(structured, list, &places, &mut supported);
         }
-        if supported.is_empty() && !places.words.is_empty() && lever & LEVER_A == 0 {
+        if supported.is_empty() && !places.is_empty() && !by_place {
             let mut more = self.street_matches(structured, plan, &places, &countries);
-            more.retain(|list| {
-                !lists.contains(list)
-                    && (places.countries.is_empty() || places.countries.contains(&list.country))
-            });
+            more.retain(|list| !lists.contains(list));
             let mut found = Vec::new();
             for list in &more {
-                self.list_support(structured, list, &places.words, &places.weights, &mut found);
+                self.list_support(structured, list, &places, &mut found);
             }
             if !found.is_empty() {
-                raw += more.iter().map(structured::StreetList::len).sum::<usize>();
                 lists.extend(more);
                 supported = found;
-                lever |= LEVER_A;
-                entry = "place";
             }
         }
         supported.sort_unstable_by(|left: &(DocId, usize), right| {
@@ -539,12 +108,6 @@ impl StructuredSearch<'_> {
         });
         supported.dedup_by_key(|(doc, _)| *doc);
         let most = supported.iter().map(|(_, support)| *support).max();
-        let all_docs = || {
-            lists
-                .iter()
-                .flat_map(|list| (0..list.len()).map(move |at| structured.list_doc(list, at)))
-                .collect::<Vec<_>>()
-        };
         let searcher = self.documents.queries.reader.searcher();
         let base_plan = plan.with_base_house_number();
         let rank = |ranked: &QueryPlan| -> Result<Ranking> {
@@ -650,89 +213,33 @@ impl StructuredSearch<'_> {
             spots
         };
         let mut candidates = Vec::<(DocId, usize, u8, bool)>::new();
-        if numbered {
-            let docs = supported.iter().map(|(doc, _)| *doc).collect::<Vec<_>>();
-            let forms = self.number_forms(&searcher, &docs, plan, base_plan.as_ref())?;
-            let support_of = |doc: DocId| {
-                supported
-                    .binary_search_by_key(&doc, |(held, _)| *held)
-                    .map_or(0, |at| supported[at].1)
-            };
-            let numbered_most = forms.iter().map(|(doc, _, _)| support_of(*doc)).max();
-            candidates.extend(
-                forms
-                    .iter()
-                    .filter(|(doc, _, _)| Some(support_of(*doc)) == numbered_most)
-                    .map(|&(doc, form, base)| (doc, support_of(doc), form, base)),
-            );
-            if candidates.is_empty()
-                && let Some(most) = most
-            {
-                let best = supported
-                    .iter()
-                    .filter(|(_, support)| *support == most)
-                    .map(|&(doc, support)| (doc, support, FORM_STREET, false))
-                    .collect::<Vec<_>>();
-                let best_docs = best.iter().map(|(doc, ..)| *doc).collect::<Vec<_>>();
-                let spots = spots_of(best);
-                let mut found = Vec::new();
-                for spot in &spots {
-                    if let Some(hit) = self.structured_side(plan, &ranking, &spot.docs)?
-                        && keep(filters, &hit)?
-                        && let Some(point) = hit.record.point
-                    {
-                        found.push(StructuredFound {
-                            hit,
-                            point: [point.lon, point.lat],
-                            support: most,
-                            form: FORM_INTERPOLATION,
-                            reading: index,
-                            entry,
-                            lever: lever | LEVER_G,
-                        });
-                    }
-                }
-                if found.is_empty()
-                    && !self.documents.pack.tiger_ranges.is_empty()
-                    && plan.unit.is_none()
-                {
-                    let street_filters = Filters {
-                        layer: filters
-                            .named_layer()
-                            .filter(|layer| *layer != Layer::Interpolation.as_str()),
-                        ..*filters
-                    };
-                    let mut estimates = Vec::new();
-                    for spot in &spots {
-                        if let Some(street) =
-                            self.street_answer(&searcher, spot, &street_ranking, &mut |hit| {
-                                keep(&street_filters, hit)
-                            })?
-                            && let Some(hit) = self
-                                .documents
-                                .estimator()
-                                .tiger_estimate(&street, &ranking)?
-                            && keep(filters, &hit)?
-                        {
-                            estimates.push(hit);
-                        }
-                    }
-                    if let [hit] = estimates.as_slice()
-                        && let Some(point) = hit.record.point
-                    {
-                        found.push(StructuredFound {
-                            hit: hit.clone(),
-                            point: [point.lon, point.lat],
-                            support: most,
-                            form: FORM_INTERPOLATION,
-                            reading: index,
-                            entry,
-                            lever: lever | LEVER_G,
-                        });
-                    }
-                }
-                if found.is_empty()
-                    && let Some(hit) = self.structured_neighbour(plan, &ranking, &best_docs)?
+        let docs = supported.iter().map(|(doc, _)| *doc).collect::<Vec<_>>();
+        let forms = self.number_forms(&searcher, &docs, plan, base_plan.as_ref())?;
+        let support_of = |doc: DocId| {
+            supported
+                .binary_search_by_key(&doc, |(held, _)| *held)
+                .map_or(0, |at| supported[at].1)
+        };
+        let numbered_most = forms.iter().map(|(doc, _, _)| support_of(*doc)).max();
+        candidates.extend(
+            forms
+                .iter()
+                .filter(|(doc, _, _)| Some(support_of(*doc)) == numbered_most)
+                .map(|&(doc, form, base)| (doc, support_of(doc), form, base)),
+        );
+        if candidates.is_empty()
+            && let Some(most) = most
+        {
+            let best = supported
+                .iter()
+                .filter(|(_, support)| *support == most)
+                .map(|&(doc, support)| (doc, support, FORM_STREET, false))
+                .collect::<Vec<_>>();
+            let best_docs = best.iter().map(|(doc, ..)| *doc).collect::<Vec<_>>();
+            let spots = spots_of(best);
+            let mut found = Vec::new();
+            for spot in &spots {
+                if let Some(hit) = self.structured_side(plan, &ranking, &spot.docs)?
                     && keep(filters, &hit)?
                     && let Some(point) = hit.record.point
                 {
@@ -740,75 +247,89 @@ impl StructuredSearch<'_> {
                         hit,
                         point: [point.lon, point.lat],
                         support: most,
-                        form: FORM_NEIGHBOUR,
-                        reading: index,
-                        entry,
-                        lever,
+                        form: FORM_INTERPOLATION,
                     });
                 }
-                if found.is_empty() {
-                    let mut pieces = Vec::new();
-                    for spot in &spots {
-                        if let Some(street) =
-                            self.street_answer(&searcher, spot, &street_ranking, &mut |hit| {
-                                keep(filters, hit)
-                            })?
-                        {
-                            let found = StructuredFound {
-                                point: [
-                                    street.record.point.map_or(0.0, |point| point.lon),
-                                    street.record.point.map_or(0.0, |point| point.lat),
-                                ],
-                                hit: street,
-                                support: most,
-                                form: FORM_STREET,
-                                reading: index,
-                                entry,
-                                lever: lever | LEVER_G,
-                            };
-                            pieces.push((found, spot.points.clone()));
-                        }
+            }
+            if found.is_empty()
+                && !self.documents.pack.tiger_ranges.is_empty()
+                && plan.unit.is_none()
+            {
+                let street_filters = Filters {
+                    layer: filters
+                        .named_layer()
+                        .filter(|layer| *layer != Layer::Interpolation.as_str()),
+                    ..*filters
+                };
+                let mut estimates = Vec::new();
+                for spot in &spots {
+                    if let Some(street) =
+                        self.street_answer(&searcher, spot, &street_ranking, &mut |hit| {
+                            keep(&street_filters, hit)
+                        })?
+                        && let Some(hit) = self
+                            .documents
+                            .estimator()
+                            .tiger_estimate(&street, &ranking)?
+                        && keep(filters, &hit)?
+                    {
+                        estimates.push(hit);
                     }
-                    found = Self::join_road_pieces(pieces);
-                    self.documents
-                        .postcode_stretch(plan, &best_docs, &mut found);
                 }
-                found.retain(|found| found.form != FORM_STREET || found.support >= placed);
-                if !found.is_empty() {
-                    return Ok((found, raw, false));
+                if let [hit] = estimates.as_slice()
+                    && let Some(point) = hit.record.point
+                {
+                    found.push(StructuredFound {
+                        hit: hit.clone(),
+                        point: [point.lon, point.lat],
+                        support: most,
+                        form: FORM_INTERPOLATION,
+                    });
                 }
             }
-            if candidates.is_empty() {
-                if raw > STRUCTURED_CANDIDATES {
-                    return Ok((Vec::new(), raw, false));
+            if found.is_empty()
+                && let Some(hit) = self.structured_neighbour(plan, &ranking, &best_docs)?
+                && keep(filters, &hit)?
+                && let Some(point) = hit.record.point
+            {
+                found.push(StructuredFound {
+                    hit,
+                    point: [point.lon, point.lat],
+                    support: most,
+                    form: FORM_NEIGHBOUR,
+                });
+            }
+            if found.is_empty() {
+                let mut pieces = Vec::new();
+                for spot in &spots {
+                    if let Some(street) =
+                        self.street_answer(&searcher, spot, &street_ranking, &mut |hit| {
+                            keep(filters, hit)
+                        })?
+                    {
+                        let found = StructuredFound {
+                            point: [
+                                street.record.point.map_or(0.0, |point| point.lon),
+                                street.record.point.map_or(0.0, |point| point.lat),
+                            ],
+                            hit: street,
+                            support: most,
+                            form: FORM_STREET,
+                        };
+                        pieces.push((found, spot.points.clone()));
+                    }
                 }
-                let forms = self.number_forms(&searcher, &all_docs(), plan, base_plan.as_ref())?;
-                candidates.extend(
-                    forms
-                        .into_iter()
-                        .map(|(doc, form, base)| (doc, 0, form, base)),
-                );
+                found = Self::join_road_pieces(pieces);
+                self.documents
+                    .postcode_stretch(plan, &best_docs, &mut found);
             }
-            if candidates.is_empty() {
-                return Ok((Vec::new(), raw, false));
+            found.retain(|found| found.form != FORM_STREET || found.support >= placed);
+            if !found.is_empty() {
+                return Ok(unique_hits(found));
             }
-        } else {
-            match most {
-                Some(most) => candidates.extend(
-                    supported
-                        .iter()
-                        .filter(|(_, support)| *support == most)
-                        .map(|&(doc, support)| (doc, support, FORM_STREET, false)),
-                ),
-                None if raw <= STRUCTURED_CANDIDATES => candidates.extend(
-                    all_docs()
-                        .into_iter()
-                        .map(|doc| (doc, 0, FORM_STREET, false)),
-                ),
-                None => return Ok((Vec::new(), raw, false)),
-            }
-            candidates.sort_unstable_by_key(|(doc, _, _, _)| *doc);
-            candidates.dedup_by_key(|(doc, _, _, _)| *doc);
+        }
+        if candidates.is_empty() {
+            return Ok(Vec::new());
         }
         let candidate_docs = candidates.iter().map(|(doc, ..)| *doc).collect::<Vec<_>>();
         let spots = spots_of(candidates);
@@ -849,9 +370,6 @@ impl StructuredSearch<'_> {
                     point: [point.lon, point.lat],
                     support,
                     form,
-                    reading: index,
-                    entry,
-                    lever,
                 };
                 match form {
                     FORM_STREET => pieces.push((one, spot.points.clone())),
@@ -863,10 +381,7 @@ impl StructuredSearch<'_> {
         self.documents
             .postcode_stretch(plan, &candidate_docs, &mut found);
         found.retain(|found| found.form != FORM_STREET || found.support >= placed);
-        let settled = found
-            .iter()
-            .any(|found| found.form == FORM_EXACT && found.support >= placed);
-        Ok((found, raw, settled))
+        Ok(unique_hits(found))
     }
 
     pub(super) fn street_answer(
@@ -973,7 +488,7 @@ impl StructuredSearch<'_> {
         &self,
         structured: &StructuredIndex,
         plan: &QueryPlan,
-        places: &PlaceWords,
+        places: &[Vec<Place>],
         countries: &[String],
     ) -> Vec<structured::StreetList> {
         let words = plan.subject_texts();
@@ -985,7 +500,7 @@ impl StructuredSearch<'_> {
         };
         let query = key.split_whitespace().collect::<Vec<_>>();
         let mut per_word = Vec::new();
-        for places in &places.words {
+        for places in places {
             let cells = if places.iter().all(|place| !place.capped()) {
                 let mut cells = places
                     .iter()
@@ -1019,11 +534,6 @@ impl StructuredSearch<'_> {
         if cells.is_empty() {
             return Vec::new();
         }
-        let countries = if places.countries.is_empty() {
-            countries
-        } else {
-            &places.countries
-        };
         let place_words = context_words(plan);
         let mut matched = structured
             .streets_in(&cells, countries)
@@ -1090,91 +600,9 @@ impl StructuredSearch<'_> {
         Ok(forms)
     }
 
-    pub(super) fn structured_explained(
-        &self,
-        cx: &StructuredContext<'_, '_>,
-        explanation: &Explanation,
-        found: Vec<StructuredFound>,
-    ) -> Result<Option<StructuredExplained>> {
-        let mut unique = Vec::<StructuredFound>::new();
-        for found in found {
-            match unique
-                .iter_mut()
-                .find(|held| held.hit.record_id == found.hit.record_id)
-            {
-                Some(held) if (found.support, found.form) > (held.support, held.form) => {
-                    *held = found;
-                }
-                Some(_) => {}
-                None => unique.push(found),
-            }
-        }
-        let mut scored = Vec::with_capacity(unique.len());
-        for found in unique {
-            let parts = self.judging.parts(&found.hit, cx.session)?;
-            if let Some(joint) = joint_score(self.documents.queries.tagger, explanation, &parts) {
-                let gap = joint - explanation.best;
-                let unit_matches = cx.readings[found.reading]
-                    .plan
-                    .unit
-                    .as_ref()
-                    .is_some_and(|unit| parts.unit.contains(unit));
-                scored.push(Scored {
-                    gap,
-                    score: gap + STRUCTURED_W * found.support as f32 / 1000.0,
-                    unit_matches,
-                    found,
-                });
-            }
-        }
-        if scored.is_empty() {
-            return Ok(None);
-        }
-        scored.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then(right.found.form.cmp(&left.found.form))
-                .then(right.found.support.cmp(&left.found.support))
-                .then(right.unit_matches.cmp(&left.unit_matches))
-                .then(left.found.hit.record_id.cmp(&right.found.hit.record_id))
-        });
-        let best = scored[0].found.point;
-        let second = scored[1..]
-            .iter()
-            .filter(|scored| {
-                haversine_m(
-                    best[0],
-                    best[1],
-                    scored.found.point[0],
-                    scored.found.point[1],
-                ) > SPOT_M
-            })
-            .map(|scored| scored.score)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let mut heads = Vec::<[f64; 2]>::new();
-        for scored in &scored {
-            let at = scored.found.point;
-            if !heads
-                .iter()
-                .any(|head| haversine_m(head[0], head[1], at[0], at[1]) <= SPOT_M)
-            {
-                heads.push(at);
-            }
-        }
-        Ok(Some(StructuredExplained {
-            scored,
-            second,
-            spots: heads.len(),
-        }))
-    }
-
-    pub(super) fn query_street_keys(&self, plan: &QueryPlan) -> Vec<(String, &'static str)> {
+    pub(super) fn query_street_keys(&self, plan: &QueryPlan) -> Vec<String> {
         let words = plan.subject_texts();
-        let mut keys = street_keys_of_context(self.documents.queries.tagger, &words)
-            .into_iter()
-            .zip(["exact", "variant"])
-            .collect::<Vec<_>>();
+        let mut keys = street_keys_of_context(self.documents.queries.tagger, &words);
         if plan.subject.iter().any(|word| word.corrected.is_some()) {
             let corrected = plan
                 .subject
@@ -1182,156 +610,31 @@ impl StructuredSearch<'_> {
                 .map(|word| word.corrected.clone().unwrap_or_else(|| word.text.clone()))
                 .collect::<Vec<_>>();
             for key in street_keys_of_context(self.documents.queries.tagger, &corrected) {
-                if !keys.iter().any(|(held, _)| *held == key) {
-                    keys.push((key, "spelling"));
+                if !keys.contains(&key) {
+                    keys.push(key);
                 }
             }
         }
         keys
     }
 
-    pub(super) fn structured_places(
-        structured: &StructuredIndex,
-        reading: &Reading,
-        countries: &[String],
-        probabilities: &[f32],
-    ) -> PlaceWords {
-        let probability = |at: usize, piece: &Tagged| {
-            probabilities.get(at).copied().unwrap_or(match piece.label {
-                Label::Locality | Label::Region | Label::Postcode => 1.0,
-                _ => 0.0,
-            })
-        };
-        let free = |at: usize, piece: &Tagged| {
-            !matches!(
-                piece.label,
-                Label::Street | Label::HouseNumber | Label::Unit | Label::Country
-            ) && probability(at, piece) >= PLACE_FLOOR
-        };
-        let mut runs = Vec::<Vec<(String, Label, f32)>>::new();
-        let mut open = false;
-        for (at, piece) in reading.pieces.iter().enumerate() {
-            let word = (piece.token.clone(), piece.label, probability(at, piece));
-            match (free(at, piece), open) {
-                (true, true) => runs.last_mut().expect("an open run").push(word),
-                (true, false) => runs.push(vec![word]),
-                (false, _) => {}
-            }
-            open = free(at, piece);
-        }
-        let has_digit = |words: &[String]| {
-            words
-                .iter()
-                .any(|word| word.chars().any(|character| character.is_ascii_digit()))
-        };
-        let exact = |words: &[String]| {
-            let places = structured.places(&words.join(" "), countries, false);
-            if places.is_empty() && has_digit(words) && words.len() > 1 {
-                structured.places(&words.concat(), countries, false)
-            } else {
-                places
-            }
-        };
-        let fuzzy = |words: &[String]| {
-            let key = words.join(" ");
-            if has_digit(words) || key.chars().count() < FUZZY_PLACE_CHARS {
-                return Vec::new();
-            }
-            let places = structured.places(&key, countries, true);
-            if places.iter().all(|place| place.name == places[0].name) {
-                places
-            } else {
-                Vec::new()
-            }
-        };
-        let mut found = PlaceWords::default();
-        for labelled in &runs {
-            let run = labelled
-                .iter()
-                .map(|(word, ..)| word.clone())
-                .collect::<Vec<_>>();
-            let mut taken = vec![false; run.len()];
-            for lookup in [&exact as &dyn Fn(&[String]) -> Vec<Place>, &fuzzy] {
-                let mut at = 0;
-                'start: while at < run.len() {
-                    if taken[at] {
-                        at += 1;
-                        continue;
-                    }
-                    let mut end = at;
-                    while end < run.len() && !taken[end] {
-                        end += 1;
-                    }
-                    for stop in (at + 1..=end).rev() {
-                        let places = lookup(&run[at..stop]);
-                        if places.is_empty() {
-                            continue;
-                        }
-                        taken[at..stop].fill(true);
-                        found.digits.push(has_digit(&run[at..stop]));
-                        found.words.push(places);
-                        let weight = labelled[at..stop]
-                            .iter()
-                            .map(|(_, _, probability)| f64::from(*probability))
-                            .sum::<f64>()
-                            / (stop - at) as f64;
-                        found.weights.push((weight * 1000.0).round() as usize);
-                        at = stop;
-                        continue 'start;
-                    }
-                    at += 1;
-                }
-            }
-        }
-        if countries.is_empty() {
-            for (places, digits) in found.words.iter().zip(&found.digits) {
-                if *digits {
-                    for place in places {
-                        if !found.countries.contains(&place.country) {
-                            found.countries.push(place.country.clone());
-                        }
-                    }
-                }
-            }
-            if !found.countries.is_empty() {
-                let wanted = found.countries.clone();
-                for places in &mut found.words {
-                    places.retain(|place| wanted.contains(&place.country));
-                }
-                let kept = found
-                    .words
-                    .iter()
-                    .map(|places| !places.is_empty())
-                    .collect::<Vec<_>>();
-                found.words = filter_by(std::mem::take(&mut found.words), |at| kept[at]);
-                found.weights = filter_by(std::mem::take(&mut found.weights), |at| kept[at]);
-            }
-        }
-        found
-    }
-
     pub(super) fn list_support(
         &self,
         structured: &StructuredIndex,
         list: &structured::StreetList,
-        words: &[Vec<Place>],
-        weights: &[usize],
+        places: &[Vec<Place>],
         supported: &mut Vec<(DocId, usize)>,
     ) {
-        let (here, weights): (Vec<_>, Vec<_>) = words
+        let here = places
             .iter()
-            .zip(weights)
-            .map(|(places, weight)| {
-                (
-                    places
-                        .iter()
-                        .filter(|place| place.country == list.country)
-                        .collect::<Vec<_>>(),
-                    *weight,
-                )
+            .map(|places| {
+                places
+                    .iter()
+                    .filter(|place| place.country == list.country)
+                    .collect::<Vec<_>>()
             })
-            .filter(|(places, _)| !places.is_empty())
-            .unzip();
+            .filter(|places| !places.is_empty())
+            .collect::<Vec<_>>();
         if here.is_empty() {
             return;
         }
@@ -1403,14 +706,12 @@ impl StructuredSearch<'_> {
                 };
                 let support = here
                     .iter()
-                    .zip(&weights)
-                    .filter(|(places, _)| {
+                    .filter(|places| {
                         places
                             .iter()
                             .any(|place| structured.place_holds(place, cell, lon, lat))
                     })
-                    .map(|(_, weight)| *weight)
-                    .sum::<usize>();
+                    .count();
                 if support > 0 {
                     supported.push((doc, support));
                 }
@@ -1418,41 +719,12 @@ impl StructuredSearch<'_> {
         }
     }
 
-    pub(super) fn verified(
-        &self,
-        hit: &TextSearchHit,
-        towns_known: bool,
-        cx: &StructuredContext<'_, '_>,
-    ) -> bool {
-        let features = &hit.features;
-        let descriptors = self
-            .judging
-            .descriptors(cx.search.query_words.search.iter().map(String::as_str));
-        hit.record.layer != Layer::Poi.as_str()
-            && features.postcode != Agreement::Contradicts
-            && Self::in_stated_towns(hit, towns_known)
-            && features.unit != Some(false)
-            && !self.judging.street_contradicts(&descriptors, hit)
-    }
-
-    pub(super) fn in_stated_towns(hit: &TextSearchHit, towns_known: bool) -> bool {
-        let features = &hit.features;
-        match features.area {
-            _ if hit.placement.is_outside() => false,
-            Agreement::Agrees | Agreement::Unstated => true,
-            Agreement::Unknown => !towns_known,
-            Agreement::Contradicts => features.postcode == Agreement::Agrees,
-        }
-    }
-
     pub(super) fn structured_countries(
-        &self,
-        plan: &QueryPlan,
+        stated: &StatedPlaces,
         filters: &Filters<'_>,
     ) -> Vec<String> {
         if filters.countries.is_empty() {
-            self.judging
-                .written_places(&plan.context)
+            stated
                 .countries
                 .iter()
                 .map(|country| country.as_str().to_string())
@@ -1581,6 +853,52 @@ impl StructuredSearch<'_> {
     }
 }
 
+fn gazetteer_places(
+    structured: &StructuredIndex,
+    stated: &StatedPlaces,
+    countries: &[String],
+) -> Vec<Vec<Place>> {
+    [&stated.town, &stated.detail, &stated.region]
+        .into_iter()
+        .flatten()
+        .map(|level| {
+            level
+                .names
+                .iter()
+                .flat_map(|name| {
+                    let places = structured.places(&name.join(" "), countries);
+                    let digits = name
+                        .iter()
+                        .any(|word| word.chars().any(|character| character.is_ascii_digit()));
+                    if places.is_empty() && digits && name.len() > 1 {
+                        structured.places(&name.concat(), countries)
+                    } else {
+                        places
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|places| !places.is_empty())
+        .collect()
+}
+
+fn unique_hits(found: Vec<StructuredFound>) -> Vec<TextSearchHit> {
+    let mut unique = Vec::<StructuredFound>::new();
+    for found in found {
+        match unique
+            .iter_mut()
+            .find(|held| held.hit.record_id == found.hit.record_id)
+        {
+            Some(held) if (found.support, found.form) > (held.support, held.form) => {
+                *held = found;
+            }
+            Some(_) => {}
+            None => unique.push(found),
+        }
+    }
+    unique.into_iter().map(|found| found.hit).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1600,13 +918,18 @@ mod tests {
             "10 Queen Street Toronto",
             "10 Queen St, Ottawa",
             "10 Queen Street Toronto M5H 2N2",
-            "12 Queen Street",
             "7 Hauptstr Berlin",
-            "10 Quen Street Toronto",
         ] {
             assert_eq!(
                 structured_answer(&structured, query),
                 (top_ids_limited(&plain, query, 1), true),
+                "{query}"
+            );
+        }
+        for query in ["12 Queen Street", "10 Quen Street Toronto"] {
+            assert_eq!(
+                structured_answer(&structured, query),
+                (top_ids_limited(&plain, query, 1), false),
                 "{query}"
             );
         }

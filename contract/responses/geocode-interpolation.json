@@ -49,7 +49,7 @@
           "street": "matched"
         },
         "name": "50 Queen Street",
-        "score": 0.0,
+        "score": 2.3420389,
         "source": {
           "dataset": "osm"
         },

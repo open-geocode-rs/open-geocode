@@ -100,7 +100,7 @@ impl TextSearcher {
             limit.max(2),
             Parses::AddressLine,
             None,
-            None,
+            Retrieval::TextOnly,
             |session, plan, postcode, hit| {
                 let stands_in =
                     plan.house_number.is_some() && hit.record.layer == Layer::Street.as_str();

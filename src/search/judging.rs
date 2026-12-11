@@ -150,6 +150,7 @@ impl<'a> Judging<'a> {
                 .as_ref()
                 .is_none_or(|region| region.label != Label::Locality || stated.town.is_some());
         let (mut hits, mut contradicted, mut outside) = (Vec::new(), Vec::new(), Vec::new());
+        let mut settled = false;
         for mut hit in candidates {
             let verdict = placer.judge(stated, &hit, session)?;
             hit.placement = verdict.placement;
@@ -157,13 +158,19 @@ impl<'a> Judging<'a> {
                 hit.matched = self.matched(plan, ranking, stated, verdict, &hit);
             }
             let label = label_words(&hit.record);
+            let forms = label
+                .iter()
+                .map(|label| lattice::other_forms(label))
+                .collect::<Vec<_>>();
+            let written = |text: &String, corrected: &Option<String>| {
+                label.iter().zip(&forms).any(|(label, forms)| {
+                    label == text || corrected.as_ref() == Some(label) || forms.contains(text)
+                })
+            };
             let edits = sought
                 .iter()
                 .filter_map(|(text, corrected)| {
-                    let as_written = label
-                        .iter()
-                        .any(|label| label == *text || corrected.as_ref() == Some(label));
-                    if as_written {
+                    if written(text, corrected) {
                         Some(0)
                     } else {
                         label
@@ -206,11 +213,10 @@ impl<'a> Judging<'a> {
                 .as_ref()
                 .map(|_| unit_rank(&hit.record, ranking) == 0);
             features.dropped_words = count(sought.iter().filter(|(text, corrected)| {
-                !label.iter().any(|label| {
-                    label == *text
-                        || corrected.as_ref() == Some(label)
-                        || typo_distance(text, label).is_some()
-                })
+                !written(text, corrected)
+                    && !label
+                        .iter()
+                        .any(|label| typo_distance(text, label).is_some())
             }));
             if verdict.placement.is_outside() {
                 outside.push(hit);
@@ -219,6 +225,9 @@ impl<'a> Judging<'a> {
             {
                 contradicted.push(hit);
             } else {
+                if hits.is_empty() {
+                    settled = settles(plan, stated, verdict, &hit);
+                }
                 hits.push(hit);
             }
         }
@@ -229,6 +238,7 @@ impl<'a> Judging<'a> {
             hits,
             contradicted,
             outside,
+            settled,
         })
     }
 
@@ -787,6 +797,31 @@ pub(super) struct Judged {
     pub(super) hits: Vec<TextSearchHit>,
     pub(super) contradicted: Vec<TextSearchHit>,
     pub(super) outside: Vec<TextSearchHit>,
+    pub(super) settled: bool,
+}
+
+fn settles(plan: &QueryPlan, stated: &StatedPlaces, verdict: Verdict, hit: &TextSearchHit) -> bool {
+    let holds = |stand: Option<Stand>| stand.is_none_or(|stand| stand == Stand::Holds);
+    plan.house_number.is_some()
+        && plan.optional.is_empty()
+        && hit.placement == Placement::Held
+        && hit.record.layer == Layer::Address.as_str()
+        && [
+            verdict.country,
+            verdict.region,
+            verdict.district,
+            verdict.town,
+            verdict.detail,
+        ]
+        .into_iter()
+        .all(holds)
+        && verdict.postcode != Some(Stand::Contradicts)
+        && stated.resolves_every_piece(plan)
+        && hit.matched.housenumber == Some(PartMatch::Matched)
+        && hit.matched.street == Some(PartMatch::Matched)
+        && hit.features.edits == 0
+        && hit.features.dropped_words == 0
+        && hit.features.unit != Some(false)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use crate::country::CountryCode;
 use crate::parse::types::Label;
 
 use super::{
-    decode::{self, END, LABELS, Lattice, START, STATES, previous_states},
+    decode::{END, LABELS, Lattice, START, STATES, previous_states},
     weights::Weights,
 };
 
@@ -101,41 +101,6 @@ impl<'a> ForwardBackward<'a> {
 
 pub(super) fn allowed(golds: Option<&[u8]>, index: usize, label: Label) -> bool {
     golds.is_none_or(|golds| golds[index] & (1 << label as u8) != 0)
-}
-
-pub(super) fn label_marginals(lattice: &Lattice, weights: &Weights) -> Vec<[f64; LABELS]> {
-    let order = span_order(lattice);
-    let readings = decode::countries(lattice)
-        .into_iter()
-        .map(|country| {
-            let edges = span_edges(lattice, weights, country);
-            ForwardBackward::new(lattice, weights, country, None, &order, edges)
-        })
-        .collect::<Vec<_>>();
-    let total = log_sum(readings.iter().map(|reading| reading.log_z));
-    let mut marginals = vec![[0.0; LABELS]; lattice.len];
-    if !total.is_finite() {
-        return marginals;
-    }
-    for reading in &readings {
-        for (index, span) in lattice.spans.iter().enumerate() {
-            for label in 0..LABELS {
-                let onward = reading.edges[index][label] + reading.beta[span.end][label] - total;
-                let probability = previous_states(span.start)
-                    .map(|previous| {
-                        (reading.alpha[span.start][previous]
-                            + reading.transitions[previous][label]
-                            + onward)
-                            .exp()
-                    })
-                    .sum::<f64>();
-                for unit in &mut marginals[span.start..span.end] {
-                    unit[label] += probability;
-                }
-            }
-        }
-    }
-    marginals
 }
 
 fn log_add(left: f64, right: f64) -> f64 {

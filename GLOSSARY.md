@@ -99,13 +99,15 @@ One search in the stated localities finds strict and street answers together; a 
 _Avoid_: mode, attempt
 
 **Structured stage**:
-The search a query gets first: its readings find the street in the street index inside the places the gazetteer gives, place the number on it, and answer only when the verifier passes the best and two fitted models say it is likelier right than the text search's answer.
-Otherwise the text search runs as it always has; when the structured stage answers fewer than asked for, the text search gives the rest.
+The search a numbered reading gets first.
+It finds the street in the street index inside the places Resolve gives, places the number on it, judges each spot as a text answer is judged and pools it.
+When the best spot settles, the query ends there; otherwise the text search runs as it always has.
 _Avoid_: fast tier, fast lane
 
-**Verifier**:
-The rules a structured-stage answer must pass that the text search ranks by: not a POI, no contradicted postcode, inside the stated localities the Pack knows, the stated unit, no contradicted street type or direction, a street answer only from the street's own record and only for a query that states more than a lone name.
-_Avoid_: checks, guard
+**Settle**:
+A reading settles when its best structured spot is an address held by every stated place that resolves, with the house number exactly, its street by its own key, and nothing unresolved, typed wrong, dropped or contradicted.
+A settled reading ends the query.
+_Avoid_: verifier, gate
 
 **Pool**:
 Every answer the searches of one query found, each with the reading that found it and the evidence it rests on, from which the answers are chosen or ranked.

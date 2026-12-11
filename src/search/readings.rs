@@ -61,7 +61,7 @@ pub(super) fn readings(
     let mut from_text = Vec::<bool>::new();
     let breaks = Tokens::new(parsing_text).breaks;
     for (index, parsed) in parsed.into_iter().enumerate() {
-        let written = named::written_country(queries.tagger, &parsed.pieces);
+        let written = written_country(queries.tagger, &parsed.pieces);
         let read = country_not_town(parsed.pieces, written, parsed.country);
         let mut plan =
             QueryPlan::from_tagged(&read, &parsed.corrections, &breaks, context, |word| {
@@ -230,6 +230,52 @@ pub(super) fn clean_query(query: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+fn written_country(tagger: &LatticeTagger, pieces: &[Tagged]) -> Option<(String, Range<usize>)> {
+    let dictionaries = tagger.dictionaries();
+    let covered = |country: &CountryCode| dictionaries.country_weight(*country) > 0.0;
+    let country_of = |pieces: &[Tagged]| {
+        let words = pieces
+            .iter()
+            .map(|piece| piece.token.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        dictionary_key(&words)
+            .and_then(|key| dictionaries.get(NameField::Country, &key))
+            .and_then(|entry| entry.country)
+            .filter(covered)
+    };
+    let mut ends = vec![pieces.len()];
+    if pieces.len() > 1
+        && matches!(
+            pieces[pieces.len() - 1].label,
+            Label::Postcode | Label::Country
+        )
+    {
+        ends.push(pieces.len() - 1);
+    }
+    for end in ends {
+        for take in (1..=3.min(end)).rev() {
+            let window = &pieces[end - take..end];
+            if window.iter().any(|piece| {
+                matches!(
+                    piece.label,
+                    Label::Region
+                        | Label::Postcode
+                        | Label::Street
+                        | Label::HouseNumber
+                        | Label::Unit
+                )
+            }) {
+                continue;
+            }
+            if let Some(country) = country_of(window) {
+                return Some((country.as_str().to_ascii_uppercase(), end - take..end));
+            }
+        }
+    }
+    None
 }
 
 fn country_not_town(

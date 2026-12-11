@@ -80,10 +80,6 @@ impl Session {
         }
     }
 
-    pub(super) fn extend(&self, by: Duration) {
-        self.deadline.set(self.deadline.get() + by);
-    }
-
     pub(super) fn allows_search(&self) -> bool {
         let searches = self.searches.get();
         if searches > 0 && (searches >= MAX_SEARCHES || Instant::now() >= self.deadline.get()) {
@@ -172,6 +168,27 @@ impl Pool {
             .partition(|candidate| candidate.outside);
         self.candidates = inside;
         outside
+    }
+
+    pub(super) fn settled(
+        mut self,
+        at: usize,
+        readings: &[Reading],
+        limit: usize,
+    ) -> (Answer, Vec<Candidate>) {
+        let settled = self.candidates.remove(at);
+        let outside = self.take_outside();
+        let mut hits = vec![settled.hit];
+        let (answers, contradicting): (Vec<_>, Vec<_>) = self
+            .candidates
+            .into_iter()
+            .partition(|candidate| !candidate.contradicted);
+        for candidate in answers.into_iter().chain(contradicting) {
+            if hits.len() < limit {
+                push_new_record(&mut hits, candidate.hit);
+            }
+        }
+        (Answer::of(&readings[settled.reading], hits), outside)
     }
 
     pub(super) fn chosen(self, readings: &[Reading], limit: usize) -> Option<Answer> {

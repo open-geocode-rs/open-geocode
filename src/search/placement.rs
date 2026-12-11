@@ -90,6 +90,28 @@ pub(super) struct StatedPlaces {
 }
 
 impl StatedPlaces {
+    pub(super) fn resolves_every_piece(&self, plan: &QueryPlan) -> bool {
+        let resolved = [
+            &self.region,
+            &self.district,
+            &self.town,
+            &self.detail,
+            &self.region_town,
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(|stated| stated.names.iter().chain(&stated.known_forms).flatten())
+        .chain(self.country_names.iter().flatten())
+        .collect::<HashSet<_>>();
+        plan.context.iter().all(|part| match part.label {
+            Label::Postcode => !self.postcode.forms.is_empty(),
+            Label::Locality | Label::Region | Label::Country => {
+                part.words.iter().all(|word| resolved.contains(word))
+            }
+            _ => true,
+        })
+    }
+
     pub(super) fn with_best(
         mut self,
         plan: &QueryPlan,
@@ -1420,8 +1442,8 @@ mod tests {
     use crate::pack::fixture::PackFixture;
     use crate::record::PlaceLayer::{self, District, Locality, Neighbourhood, Region, SubLocality};
     use crate::search::test_corpus::{
-        address_record, chain, corpus, hit_ids, place, reading_plan, street_at, tagged,
-        write_located,
+        address_record, boundary, chain, corpus, countries, hit_ids, located, place, reading_plan,
+        street_at, tagged, write_located,
     };
     use crate::test_support::TempDir;
 
@@ -2229,6 +2251,170 @@ mod tests {
             hits.iter()
                 .map(|hit| (hit.record.id.as_str(), hit.fallback))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn every_structured_answer_is_judged() {
+        let hits = ask_placement("5 Washington Street, Columbus, Indiana");
+        let (id, fallback, _, _) = first(&hits);
+        assert_eq!((id, fallback), ("osm:node:19032", false));
+        assert!(
+            !hit_ids(&hits).contains(&"osm:node:19034"),
+            "{:?}",
+            hit_ids(&hits)
+        );
+    }
+
+    #[test]
+    fn a_settled_structured_answer_ends_the_query_at_any_limit() {
+        let searcher = TextSearcher::open(&*PLACEMENT).expect("searcher");
+        for limit in [1, 3, 10] {
+            LAST_STRUCTURED.with(|last| last.set(false));
+            TEXT_SEARCHES.with(|searches| searches.set(0));
+            let hits = searcher
+                .search(&TextSearchOptions::new(
+                    "5 Washington Street, Columbus, Indiana",
+                    limit,
+                ))
+                .expect("search");
+            assert_eq!(
+                (
+                    hits.first().map(|hit| hit.record.id.as_str()),
+                    TEXT_SEARCHES.with(Cell::get),
+                    LAST_STRUCTURED.with(Cell::get)
+                ),
+                (Some("osm:node:19032"), 0, true),
+                "limit {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_namesake_house_in_another_state_is_never_unmarked() {
+        let hits = ask_placement("100 Main Street, Columbus, Indiana");
+        assert!(
+            hits.iter()
+                .all(|hit| hit.record.id != "osm:node:19030" || hit.fallback),
+            "{:?}",
+            hits.iter()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    static SHARED_CODE: LazyLock<TempDir> =
+        LazyLock::new(|| corpus("search-shared-code", write_shared_code));
+
+    fn write_shared_code(writer: &mut PackFixture) {
+        use crate::record::PlaceLayer::{Country, Locality, Region};
+
+        let (here, there) = ([-122.08, 37.42], [-113.6, 49.13]);
+        let [us, canada] = countries(
+            writer,
+            [
+                ("US", "United States", 8101, here),
+                ("CA", "Canada", 8102, there),
+            ],
+        );
+        let california = boundary(
+            writer,
+            Region,
+            "California",
+            8103,
+            here,
+            chain(&[(Country, us)]),
+        );
+        let alberta = boundary(
+            writer,
+            Region,
+            "Alberta",
+            8104,
+            there,
+            chain(&[(Country, canada)]),
+        );
+        let mountain_view_us = boundary(
+            writer,
+            Locality,
+            "Mountain View",
+            8105,
+            here,
+            chain(&[(Country, us), (Region, california)]),
+        );
+        let mountain_view_ca = place(
+            writer,
+            Locality,
+            "Mountain View",
+            ObjectType::Node,
+            8106,
+            there,
+            chain(&[(Country, canada), (Region, alberta)]),
+        );
+        writer.set_context_names(
+            [
+                (us, "United States"),
+                (canada, "Canada"),
+                (california, "California"),
+                (alberta, "Alberta"),
+                (mountain_view_us, "Mountain View"),
+                (mountain_view_ca, "Mountain View"),
+            ]
+            .into_iter()
+            .map(|(id, name)| (id, vec![name.to_string()]))
+            .collect(),
+        );
+        let mut address = located(
+            address_record("osm:node:8110", "1600", "Amphitheatre Parkway", None, None),
+            here,
+        );
+        address.address.region = Some("CA".to_string());
+        writer
+            .add(
+                &address.into(),
+                chain(&[
+                    (Country, us),
+                    (Region, california),
+                    (Locality, mountain_view_us),
+                ]),
+            )
+            .expect("address");
+        let mut elsewhere = located(
+            address_record("osm:node:8111", "1600", "Amphitheatre Parkway", None, None),
+            [-114.07, 51.05],
+        );
+        elsewhere.address.region = Some("AB".to_string());
+        writer
+            .add(
+                &elsewhere.into(),
+                chain(&[(Country, canada), (Region, alberta)]),
+            )
+            .expect("address elsewhere");
+    }
+
+    #[test]
+    fn an_answer_in_the_stated_region_leads_and_a_namesake_elsewhere_is_marked() {
+        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
+        let hits = searcher
+            .search(&TextSearchOptions::new(
+                "1600 Amphitheatre Parkway, Mountain View, CA",
+                5,
+            ))
+            .expect("search");
+        let first = hits.first().expect("an answer");
+        assert_eq!(
+            (
+                first.record.id.as_str(),
+                first.fallback,
+                first.matched.region,
+                first.matched.country
+            ),
+            ("osm:node:8110", false, Some(PartMatch::Matched), None)
+        );
+        assert!(
+            hits.iter()
+                .all(|hit| hit.record.id != "osm:node:8111" || hit.fallback),
+            "{:?}",
+            hit_ids(&hits)
         );
     }
 }

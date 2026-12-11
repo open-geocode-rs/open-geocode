@@ -715,30 +715,6 @@ impl LatticeTagger {
         decode::best_allowed(lattice, &self.weights, &allows).map(|path| path.score)
     }
 
-    pub fn place_probabilities(&self, explanation: &Explanation) -> Vec<f32> {
-        let lattice = &explanation.lattice;
-        let marginals = forward_backward::label_marginals(lattice, &self.weights);
-        let words = lattice
-            .units
-            .token_of
-            .iter()
-            .max()
-            .map_or(0, |last| last + 1);
-        let mut sums = vec![(0.0f64, 0usize); words];
-        for (unit, marginal) in marginals.iter().enumerate() {
-            let place = [Label::Locality, Label::Region, Label::Postcode]
-                .iter()
-                .map(|label| marginal[*label as usize])
-                .sum::<f64>();
-            let token = lattice.units.token_of[unit];
-            sums[token].0 += place;
-            sums[token].1 += 1;
-        }
-        sums.into_iter()
-            .map(|(sum, count)| (sum / count.max(1) as f64).clamp(0.0, 1.0) as f32)
-            .collect()
-    }
-
     fn trailing_country(&self, tokens: &Tokens) -> Option<usize> {
         (1..=MAX_COUNTRY_TOKENS.min(tokens.len().saturating_sub(1)))
             .rev()

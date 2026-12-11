@@ -600,7 +600,7 @@ impl TextSearcher {
             (limit + 1).max(CHOOSER_HITS),
             Parses::All,
             None,
-            Some(limit),
+            Retrieval::Structured,
             accept,
         )?;
         let mut hits = variants.hits;
@@ -675,7 +675,7 @@ impl TextSearcher {
                 limit + 1,
                 Parses::All,
                 Some(&mut pooled),
-                None,
+                Retrieval::TextOnly,
                 |_, _, _, _| Ok(true),
             )?
             .hits;
@@ -1402,6 +1402,7 @@ const MAX_SEARCHES: usize = 16;
 #[cfg(test)]
 thread_local! {
     static LAST_STRUCTURED: Cell<bool> = const { Cell::new(false) };
+    static TEXT_SEARCHES: Cell<usize> = const { Cell::new(0) };
 }
 
 const STRUCTURED_CANDIDATES: usize = 4_000;
@@ -1412,60 +1413,23 @@ fn segment_docs(docs: &[DocId], base: DocId, end: DocId) -> Vec<DocId> {
     docs[from..to].iter().map(|doc| doc - base).collect()
 }
 
-const PLACE_FLOOR: f32 = 0.1;
-const AREA_ANSWERS: usize = 8;
 const STRUCTURED_READINGS: usize = 5;
 const STRUCTURED_SPOTS: usize = 8;
 const CHOOSER_HITS: usize = 10;
 const SPOT_POINTS: usize = 256;
 const STREET_DISK_M: f64 = 100.0;
-const STRUCTURED_W: f32 = 8.00;
-const STRUCTURED_MIN_FORM: u8 = 4;
-const STRUCTURED_DELTA: f32 = -0.02;
-const FEATURES: usize = 19;
-const MARGIN_CAP: f32 = 30.0;
-const P_STRUCTURED: [f32; FEATURES + 1] = [
-    -1.09688,
-    1.46787,
-    0.667334,
-    -0.0810829,
-    0.370718,
-    0.256462,
-    -0.274775,
-    -3.07266,
-    -3.1685,
-    -6.63367,
-    0.00502387,
-    -1.11694,
-    -0.103215,
-    0.0490169,
-    0.0940121,
-    -1.193,
-    0.0575686,
-    -0.0909365,
-    -0.110694,
-    -0.000170834,
-];
-const P_TEXT: [f32; FEATURES + 1] = [
-    -0.171209, 0.889543, 0.330719, -0.515181, 0.00348658, -0.398113, -0.715066, -1.04156, -1.86512,
-    -1.13006, -0.412767, -1.01375, -0.260571, 0.0460241, 0.0421718, -0.324983, -0.0255055,
-    -0.0191589, -0.0539111, 0.0151013,
-];
 const EXTENT_READ: usize = 4_000;
 const MATCH_CELLS: usize = 1_024;
 const MATCHED_STREETS: usize = 16;
 const SPOT_M: f64 = 200.0;
-const FUZZY_PLACE_CHARS: usize = 4;
 const STREET_CELLS: usize = 64;
 
 struct StructuredContext<'a, 'b> {
     structured: &'a StructuredIndex,
     readings: &'a [Reading],
-    parsed: usize,
+    stated: &'a [StatedPlaces],
     search: &'a Search<'b>,
     session: &'a Session,
-    explanation: Option<&'a Explanation>,
-    probabilities: Vec<f32>,
 }
 
 struct Answer {
@@ -1489,9 +1453,6 @@ struct StructuredFound {
     point: [f64; 2],
     support: usize,
     form: u8,
-    reading: usize,
-    entry: &'static str,
-    lever: u8,
 }
 
 struct Keyed {
@@ -1507,19 +1468,6 @@ struct Spot {
     docs: Vec<DocId>,
     tied: Vec<DocId>,
     points: Vec<[f64; 2]>,
-}
-
-struct Scored {
-    unit_matches: bool,
-    gap: f32,
-    score: f32,
-    found: StructuredFound,
-}
-
-struct StructuredExplained {
-    scored: Vec<Scored>,
-    second: f32,
-    spots: usize,
 }
 
 fn structured_layer(layer: Layer) -> u8 {
@@ -1551,64 +1499,6 @@ const FORM_RANGE: u8 = 6;
 const FORM_INTERPOLATION: u8 = 5;
 const FORM_NEIGHBOUR: u8 = 4;
 const FORM_STREET: u8 = 3;
-const FORM_POSTCODE: u8 = 2;
-const FORM_TOWN: u8 = 1;
-const FORM_REGION: u8 = 0;
-
-const LEVER_A: u8 = 1;
-const LEVER_C: u8 = 4;
-const LEVER_D: u8 = 8;
-const LEVER_F: u8 = 16;
-const LEVER_G: u8 = 32;
-const LEVER_T: u8 = 64;
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is one input feature of the model"
-)]
-fn structured_features(
-    form: u8,
-    lever: u8,
-    gap: f32,
-    margin: f32,
-    support: usize,
-    reading: usize,
-    spots: usize,
-    candidates: usize,
-) -> [f32; FEATURES] {
-    let flag = |on: bool| f32::from(u8::from(on));
-    [
-        flag(form == FORM_EXACT),
-        flag(form == FORM_RANGE_START),
-        flag(form == FORM_RANGE),
-        flag(form == FORM_INTERPOLATION),
-        flag(form == FORM_NEIGHBOUR),
-        flag(form == FORM_STREET),
-        flag(form == FORM_POSTCODE),
-        flag(form == FORM_TOWN),
-        flag(form == FORM_REGION),
-        flag(lever & LEVER_A != 0),
-        flag(lever & LEVER_C != 0),
-        flag(lever & LEVER_D != 0),
-        gap.clamp(-50.0, 10.0),
-        margin.min(MARGIN_CAP),
-        flag(margin.is_infinite()),
-        (support as f32 / 1000.0).min(8.0),
-        spots.min(8) as f32,
-        reading as f32,
-        (1.0 + candidates as f32).ln(),
-    ]
-}
-
-fn logistic(weights: &[f32; FEATURES + 1], features: &[f32; FEATURES]) -> f32 {
-    let z = weights[0]
-        + weights[1..]
-            .iter()
-            .zip(features)
-            .map(|(weight, feature)| weight * feature)
-            .sum::<f32>();
-    1.0 / (1.0 + (-z).exp())
-}
 
 fn street_at(record: &mut Summary, [lon, lat]: [f64; 2]) {
     record.point = Some(Point {
@@ -1767,14 +1657,6 @@ fn abbreviates(short: &str, long: &str) -> bool {
     short
         .chars()
         .all(|wanted| rest.by_ref().any(|character| character == wanted))
-}
-
-#[derive(Debug, Default)]
-struct PlaceWords {
-    words: Vec<Vec<Place>>,
-    digits: Vec<bool>,
-    countries: Vec<String>,
-    weights: Vec<usize>,
 }
 
 const MAX_EXPLAINED: usize = 64;
@@ -2725,8 +2607,6 @@ fn is_address_number_token(token: &str) -> bool {
 
 mod at_least;
 mod highlight;
-
-mod named;
 
 mod choose;
 
@@ -4057,6 +3937,7 @@ mod readings;
 use readings::{Parses, Reading, Readings, clean_query, readings, spelt, trim_plan};
 
 mod text_search;
+use text_search::Retrieval;
 
 mod pool;
 use pool::{Attempt, Candidate, Evidence, Pool, Pooled, Session};

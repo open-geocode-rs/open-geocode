@@ -648,22 +648,20 @@ Rejected.
 - **Reject streets whose type or direction differs.** A query may write a street's type wrong, so a hard rejection would lose the right street.
 - **Rewrite abbreviations in the indexed text.** Abbreviation lists are ambiguous across languages ("pl" is "place" and "platz"), so the query asks for each form instead.
 
-### Structured stage answers only when hand-off models agree
+### A structured answer that settles ends the query
 
-Where. `TextSearcher::structured_stage`, `TextSearcher::verified` and `TextSearcher::in_stated_towns` in `src/search/structured_search.rs`, and `STRUCTURED_W`, `STRUCTURED_DELTA` and `STRUCTURED_MIN_FORM` in `src/search/mod.rs`.
+Where. `TextSearcher::structured_stage` in `src/search/structured_search.rs`, `settles` in `src/search/judging.rs` and `TextSearcher::search_variants` in `src/search/text_search.rs`.
 
-The structured index answers an address or street before any text search only when two fitted models say it is likelier within 100 m than the text search's answer by STRUCTURED_DELTA.
-STRUCTURED_W, STRUCTURED_DELTA and STRUCTURED_MIN_FORM were chosen together so the stage answers as often as it can while its answers are as often within 100 m and 600 m as the text search's and seldom in a town the query does not name.
-Coarser types (a street, a postcode, a town, a region alone) are left to the text search.
-A business is left to the text search, which weighs it by name.
-A spot the verdict places outside the stated places is never the stage's answer.
-It joins the text search's outside candidates, where a house in a postal or neighbouring town is kept and marked.
-A street the stated town lacks costs the parser's score and is not a veto.
-A street so common that more than STRUCTURED_CANDIDATES documents match needs the text search's ranking.
+The structured index looks up each numbered reading's street inside the places Resolve gives for its town, detail and region, one gazetteer entry for each.
+Every spot it finds is judged as a text answer is, and joins the pool ahead of the text search's answers.
+A reading settles when its best spot is held by every stated place that resolves, none of them only partly, no place piece is unresolved, and it has the house number exactly, a street matched by its own key, no typo, no dropped or optional word, no contradicted unit or postcode, and is an address.
+Nothing found later can rank above that spot, so the search stops at any `limit`, and the list may hold fewer than `limit` answers.
+A query that states no place is left to the text search, since a countrywide read of a street's houses is the text search's work.
 
 Rejected.
 
-- **Always let the structured stage answer.** Its answers would sometimes be farther than 100 m or in a town the query did not name.
+- **Two fitted models deciding between the stages.** They ignored the stated region and let a town-only match answer.
+- **Answering only when the stage filled `limit`.** Most own-state queries then ran both stages.
 
 ### Typed fragments favour what is near the caller
 

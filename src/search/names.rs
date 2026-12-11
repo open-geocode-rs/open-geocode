@@ -995,25 +995,6 @@ impl TextSearcher {
         Ok(())
     }
 
-    pub(super) fn answers_first(
-        &self,
-        order: &NameOrder,
-        answer: &[TextSearchHit],
-    ) -> Result<bool> {
-        let Some(first) = answer.first() else {
-            return Ok(false);
-        };
-        let sought = self.sought(order, answer)?;
-        let ahead = |hit: &TextSearchHit| self.keys(order, sought, hit);
-        let first_key = ahead(first)?;
-        for hit in answer.iter().skip(1).chain(&order.found) {
-            if hit.record_id != first.record_id && ahead(hit)? <= first_key {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     fn judged_by_names(
         &self,
         order: &NameOrder,
