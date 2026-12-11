@@ -3957,10 +3957,11 @@ fn one_per_item(pack: &pack::Reader, hits: &mut Vec<TextSearchHit>, limit: usize
 }
 
 mod completion;
+pub(crate) use completion::TypedPlaces;
 
 impl TextSearcher {
     pub fn place_in_area(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
-        self.completion().place_in_area(options)
+        self.completion().place_in_area(options, &self.judging())
     }
 
     pub fn short_named(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
@@ -4028,13 +4029,14 @@ impl TextSearcher {
 mod place_search;
 
 impl TextSearcher {
-    pub fn place_point(
+    pub(crate) fn place_point(
         &self,
         words: &str,
         focus: Option<[f64; 2]>,
         prefix: bool,
+        typed: &TypedPlaces<'_>,
     ) -> Result<PlacePoint> {
-        self.place_search().place_point(words, focus, prefix)
+        self.place_search().place_point(words, focus, prefix, typed)
     }
 
     pub(crate) fn qualified_pois(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {

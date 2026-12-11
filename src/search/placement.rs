@@ -1282,12 +1282,7 @@ impl Placer<'_, '_> {
             return Ok(Stand::Holds);
         }
         let partly = record.towns.iter().any(|name| town.within(name))
-            || (town.postal
-                && self
-                    .judging
-                    .postcodes
-                    .postcode_agreement(record.hit, postcode)?
-                    == Some(true))
+            || self.in_postal_town(town, postcode, record.hit)?
             || self.near(town, record, session)?;
         if partly {
             return Ok(Stand::Partly);
@@ -1308,6 +1303,15 @@ impl Placer<'_, '_> {
         } else {
             Stand::Contradicts
         })
+    }
+
+    pub(super) fn in_postal_town(
+        &self,
+        town: &Stated,
+        postcode: &QueryPostcode,
+        hit: &TextSearchHit,
+    ) -> Result<bool> {
+        Ok(town.postal && self.judging.postcodes.postcode_agreement(hit, postcode)? == Some(true))
     }
 
     fn near(&self, town: &Stated, record: &Record<'_>, session: &Session) -> Result<bool> {
@@ -2230,5 +2234,100 @@ mod tests {
                 .map(|hit| (hit.record.id.as_str(), hit.fallback))
                 .collect::<Vec<_>>()
         );
+    }
+
+    async fn suggested(query: &str) -> Vec<(String, bool)> {
+        let router = crate::runtime::build_router(
+            crate::http::server::router_tests::state_for(&PLACEMENT, true),
+            None,
+            None,
+        );
+        let uri = format!(
+            "/autocomplete?q={}",
+            query.replace(' ', "%20").replace(',', "%2C")
+        );
+        let request = axum::http::Request::get(uri)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let found = crate::http::test_reply::send(&router, request).await.json();
+        found["features"]
+            .as_array()
+            .expect("features")
+            .iter()
+            .map(|feature| {
+                let properties = &feature["properties"];
+                (
+                    properties["id"].as_str().expect("id").to_string(),
+                    properties["fallback"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn autocomplete_places_a_complete_address_like_geocode() {
+        let found = suggested("100 Main Street, Columbus, Indiana").await;
+        assert!(
+            !found.iter().any(|(id, _)| id == "osm:node:19031"),
+            "{found:?}"
+        );
+        let outside_indiana = [
+            "osm:node:19030",
+            "osm:node:19034",
+            "osm:node:19035",
+            "osm:node:19095",
+        ];
+        for (id, fallback) in &found {
+            assert!(
+                *fallback || !outside_indiana.contains(&id.as_str()),
+                "{id} lies outside Indiana: {found:?}"
+            );
+        }
+        assert!(
+            found.windows(2).all(|pair| pair[0].1 <= pair[1].1),
+            "an outside suggestion comes first: {found:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_complete_address_in_another_state_completes_as_a_marked_fallback() {
+        let found = suggested("100 Main Street, Columbus, Indiana").await;
+        assert!(
+            found.contains(&("osm:node:19030".to_string(), true)),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_town_still_being_typed_never_picks_a_single_address() {
+        let searcher = placement_text();
+        let typed = TextSearchOptions::new("100 Main Street, Colu", 5);
+        let completed = searcher.complete_address(&typed).expect("complete");
+        assert_eq!(
+            completed,
+            searcher
+                .autocomplete_address(&typed, false)
+                .expect("autocomplete address")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_town_still_being_typed_holds_by_prefix() {
+        let found = suggested("100 Main Street, Colu").await;
+        let in_columbus = ["osm:node:19030", "osm:node:19032", "osm:node:19034"];
+        assert!(
+            found
+                .first()
+                .is_some_and(|(id, _)| in_columbus.contains(&id.as_str())),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .skip_while(|(id, _)| in_columbus.contains(&id.as_str()))
+                .all(|(id, _)| !in_columbus.contains(&id.as_str())),
+            "a suggestion in Columbus comes after another: {found:?}"
+        );
+        assert!(found.iter().all(|(_, fallback)| !fallback), "{found:?}");
     }
 }

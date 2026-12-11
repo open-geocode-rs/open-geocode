@@ -681,7 +681,7 @@ Rejected.
 
 ### A typed name finds the town or famous place before a nearby namesake
 
-Where. `rank` and `reach_tier` in `src/search/reach.rs`, `TextSearcher::placed_in` and the famed scan in `src/search/famed.rs`, and `kind_said_here` in `src/http/server.rs`.
+Where. `rank` and `reach_tier` in `src/search/reach.rs`, the famed scan in `src/search/famed.rs` with `Area` in `src/search/completion.rs`, and `kind_said_here` in `src/http/server.rs`.
 
 Autocomplete has broken this ranking on every rewrite, so the rules are kept here.
 A match near the caller leads only within its fame tier, so a famous city or region still comes before an unknown shop or restaurant by the caller.
@@ -689,7 +689,7 @@ A match near the caller leads only within its fame tier, so a famous city or reg
 When several famous places share the typed name, the one within the caller's reach wins, so "Springfield" from New York is Springfield, New Jersey, and from Chicago is Springfield, Illinois.
 A place barely known yields to a famous namesake even when it is near, so "Cambridge" from Boston is the city of Cambridge.
 The famed scan reads past the best known names, up to a fixed count, to find a namesake within reach, so a known village next to the caller is not hidden by towns as known farther away.
-A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it.
+A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it, judged by the placement verdict.
 A category word leads with nearby places of that kind only where it is a word in English, the request language or a language spoken where the caller is, so "Tori" from Milan is Torino and "Mont" from Toronto is Montréal, while "Tori" near Helsinki gives market squares.
 A house with the typed number comes before a unit under it, so "Bahnhofstrasse 1" is house 1, not unit 1.1.
 
