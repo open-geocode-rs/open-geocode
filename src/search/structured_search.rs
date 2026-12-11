@@ -11,6 +11,7 @@ impl StructuredSearch<'_> {
         cx: &StructuredContext<'_, '_>,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
         declined: &mut Option<Answer>,
+        outside: &mut Vec<(usize, TextSearchHit)>,
     ) -> Result<Option<Answer>> {
         let streets = cx.readings[..cx.parsed]
             .iter()
@@ -77,7 +78,8 @@ impl StructuredSearch<'_> {
         {
             return Ok(None);
         }
-        let reading = &cx.readings[best.found.reading];
+        let found_reading = best.found.reading;
+        let reading = &cx.readings[found_reading];
         let hits_of = |explained: StructuredExplained| {
             explained
                 .scored
@@ -103,8 +105,14 @@ impl StructuredSearch<'_> {
         }
         let (hits, towns_known) =
             self.structured_judged(&reading.plan, hits_of(explained), cx.search, cx.session)?;
+        let (spilled, hits): (Vec<_>, Vec<_>) =
+            hits.into_iter().partition(|hit| hit.placement.is_outside());
+        outside.extend(spilled.into_iter().map(|hit| (found_reading, hit)));
+        if hits.is_empty() {
+            return Ok(None);
+        }
         if !self.verified(&hits[0], towns_known, cx) {
-            if Self::in_stated_towns(&hits[0].features, towns_known) {
+            if Self::in_stated_towns(&hits[0], towns_known) {
                 *declined = decline(hits);
             }
             return Ok(None);
@@ -121,26 +129,40 @@ impl StructuredSearch<'_> {
         search: &Search<'_>,
         session: &Session,
     ) -> Result<(Vec<TextSearchHit>, bool)> {
-        let postcode = self.judging.postcodes.query_postcode(plan)?;
-        let stated = (!postcode.forms.is_empty()).then(|| postcode.exact.clone());
-        let (_, localities) = self.judging.localities_stated(plan, stated.as_deref())?;
-        let towns_known = localities.iter().all(Option::is_some);
-        let ranking = plan_ranking(plan, search.query_words, search.focus, postcode);
+        let stated = self
+            .judging
+            .placer()
+            .resolve(plan, search.filters.countries)?;
+        let towns_known = stated.town.is_some()
+            || !plan
+                .context
+                .iter()
+                .any(|part| part.label == Label::Locality);
+        let ranking = plan_ranking(
+            plan,
+            search.query_words,
+            search.focus,
+            stated.postcode.clone(),
+        );
         let order = hits.iter().map(|hit| hit.record_id).collect::<Vec<_>>();
         let Judged {
             hits: kept,
             contradicted,
+            outside,
         } = self.judging.judged(
             plan,
             Attempt::Scoped,
             &ranking,
-            &localities,
-            &self.judging.stated_places(&plan.context),
+            &stated,
             hits,
             session,
             usize::MAX,
         )?;
-        let mut hits = kept.into_iter().chain(contradicted).collect::<Vec<_>>();
+        let mut hits = kept
+            .into_iter()
+            .chain(contradicted)
+            .chain(outside)
+            .collect::<Vec<_>>();
         hits.sort_by_key(|hit| order.iter().position(|id| *id == hit.record_id));
         Ok((hits, towns_known))
     }
@@ -1402,13 +1424,15 @@ impl StructuredSearch<'_> {
             .descriptors(cx.search.query_words.search.iter().map(String::as_str));
         hit.record.layer != Layer::Poi.as_str()
             && features.postcode != Agreement::Contradicts
-            && Self::in_stated_towns(features, towns_known)
+            && Self::in_stated_towns(hit, towns_known)
             && features.unit != Some(false)
             && !self.judging.street_contradicts(&descriptors, hit)
     }
 
-    pub(super) fn in_stated_towns(features: &Features, towns_known: bool) -> bool {
+    pub(super) fn in_stated_towns(hit: &TextSearchHit, towns_known: bool) -> bool {
+        let features = &hit.features;
         match features.area {
+            _ if hit.placement.is_outside() => false,
             Agreement::Agrees | Agreement::Unstated => true,
             Agreement::Unknown => !towns_known,
             Agreement::Contradicts => features.postcode == Agreement::Agrees,
@@ -1422,7 +1446,7 @@ impl StructuredSearch<'_> {
     ) -> Vec<String> {
         if filters.countries.is_empty() {
             self.judging
-                .stated_places(&plan.context)
+                .written_places(&plan.context)
                 .countries
                 .iter()
                 .map(|country| country.as_str().to_string())
@@ -1632,9 +1656,20 @@ mod tests {
         let plain = TextSearcher::open(&*STRUCTURED)
             .expect("searcher")
             .without_structured();
+        let hits = structured
+            .search(&TextSearchOptions::new(
+                "10 James Street Burlington L8P 4R5",
+                5,
+            ))
+            .expect("search");
+        let first = hits.first().expect("an answer");
         assert_eq!(
-            structured_answer(&structured, "10 James Street Burlington L8P 4R5"),
-            (vec!["osm:node:301".to_string()], true)
+            (
+                first.record.id.as_str(),
+                first.fallback,
+                first.matched.locality
+            ),
+            ("osm:node:301", false, Some(PartMatch::Unmatched))
         );
         let query = "10 James Street Burlington";
         let (found, answered) = structured_answer(&structured, query);

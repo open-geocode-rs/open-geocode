@@ -1312,18 +1312,24 @@ pub(super) fn answer_plan(searcher: &TextSearcher, plan: &QueryPlan) -> Vec<Text
             continue;
         }
         let search = Search {
-            placed: &HashSet::new(),
             query_words: &QueryWords::new(&plan.text()),
             filters: Filters::default(),
             focus: None,
             limit: 5,
         };
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve(plan, &[])
+            .expect("stated places");
         let Judged {
             hits,
             contradicted: kept,
+            ..
         } = searcher
             .search_plan(
                 plan,
+                &stated,
                 attempt,
                 &search,
                 &Session::new(SEARCH_BUDGET),
@@ -1988,6 +1994,7 @@ pub(super) fn answer(searcher: &TextSearcher, reading: &str) -> Vec<String> {
     let plan = reading_plan(searcher, reading);
     answer_plan(searcher, &plan)
         .into_iter()
+        .filter(|hit| matches!(hit.placement, Placement::Held | Placement::Detail))
         .map(|hit| hit.record.id)
         .collect()
 }

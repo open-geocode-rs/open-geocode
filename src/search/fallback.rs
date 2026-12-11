@@ -17,7 +17,8 @@ impl TextSearcher {
         } = readings(&self.queries(), query_text, context, Parses::All)?;
         plans.truncate(text_count);
         let query_words = QueryWords::new(query_text);
-        let no_places = HashSet::new();
+        let judging = self.judging();
+        let placer = judging.placer();
         for plan in &plans {
             let known = self.queries().known_area_words(plan.locality_words())?;
             let areas = plan.area_plans(|part| self.queries().stated_names(part, &known));
@@ -25,6 +26,7 @@ impl TextSearcher {
                 .queries()
                 .spellings(areas.iter().map(|(area, _)| area))?;
             for (area, layers) in areas {
+                let stated = placer.resolve(&area, filters.countries)?;
                 let area = spelt(&self.queries(), &area, &spellings)?;
                 for layer in layers {
                     crate::stop::check()?;
@@ -32,7 +34,6 @@ impl TextSearcher {
                         return Ok(Vec::new());
                     }
                     let search = Search {
-                        placed: &no_places,
                         query_words: &query_words,
                         filters: Filters {
                             layer: Some(layer.as_str()),
@@ -44,8 +45,10 @@ impl TextSearcher {
                     let Judged {
                         mut hits,
                         contradicted,
+                        ..
                     } = self.search_plan(
                         &area,
+                        &stated,
                         Attempt::Scoped,
                         &search,
                         &session,

@@ -576,15 +576,20 @@ mod tests {
             .expect("spellings");
         let spelt = spelt(&searcher.queries(), &mangled, &spellings).expect("spelt");
         let search = Search {
-            placed: &HashSet::new(),
             query_words: &QueryWords::new("131 impasse de la nor\u{fffd}a"),
             filters: Filters::default(),
             focus: None,
             limit: 5,
         };
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve(&spelt, &[])
+            .expect("stated places");
         let Judged { hits, .. } = searcher
             .search_plan(
                 &spelt,
+                &stated,
                 Attempt::Scoped,
                 &search,
                 &Session::new(SEARCH_BUDGET),

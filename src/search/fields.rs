@@ -86,7 +86,7 @@ impl TextSearcher {
             .filter(|area| area.label == Label::Locality)
             .cloned()
             .collect::<Vec<_>>();
-        let places = self.judging().stated_places(&context);
+        let places = self.judging().written_places(&context);
         let Variants {
             query,
             mut hits,
@@ -149,15 +149,14 @@ impl TextSearcher {
         if !reading.could_add_witness(hit) {
             return Ok(());
         }
-        let given = (!postcode.forms.is_empty()).then_some(postcode.exact.as_str());
-        let (_, localities) = self.judging().localities_stated(plan, given)?;
+        let judging = self.judging();
+        let stated = judging.placer().resolve(plan, &[])?;
         let ranking = plan_ranking(plan, &QueryWords::default(), None, postcode.clone());
-        let Judged { hits, .. } = self.judging().judged(
+        let Judged { hits, .. } = judging.judged(
             plan,
             Attempt::Scoped,
             &ranking,
-            &localities,
-            &self.judging().stated_places(&plan.context),
+            &stated,
             vec![hit.clone()],
             session,
             1,

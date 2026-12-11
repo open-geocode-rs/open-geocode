@@ -118,7 +118,7 @@ _Avoid_: timeout, deadline
 
 **Agreement**:
 How a record relates to a stated area or postcode: it agrees, it contradicts, or nothing says either way.
-A contradicting locality, region or country removes the record; in search, a contradicting postcode ranks it last.
+A contradicting town, detail, region or country orders the record after the others and marks it as a fallback; in search, a contradicting postcode ranks it last.
 A street whose type or direction contradicts the one the query writes is another street of that name, and ranks after the ones that agree.
 _Avoid_: match, mismatch, verdict
 
@@ -147,7 +147,8 @@ _Avoid_: fallback
 
 **Fallback**:
 The finest area a query names that the Pack holds (its postcode, a place it names, its region or its country), given when nothing it asks for is found, and marked so.
-It agrees with every area the query states, so it never lies where the query did not say.
+An area given this way agrees with every area the query states, so it never lies where the query did not say.
+A match outside a stated place is a fallback too, marked so and ordered after the answers inside the stated places.
 _Avoid_: stand-in, approximate match, coarse answer
 
 **Confidence**:

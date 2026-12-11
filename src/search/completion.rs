@@ -1058,13 +1058,13 @@ impl TextSearcher {
 
         let query_words = QueryWords::new(&query);
         let session = Session::new(self.budget);
+        let stated = self.judging().placer().resolve(plan, &options.countries)?;
         for layer in layers {
             if nearby.is_some() && *layer != Layer::Interpolation {
                 continue;
             }
             crate::stop::check()?;
             let search = Search {
-                placed: &placed,
                 query_words: &query_words,
                 filters: Filters::new(Some(layer.as_str()), &options.countries, bbox),
                 focus: options.focus,
@@ -1072,6 +1072,7 @@ impl TextSearcher {
             };
             let Judged { mut hits, .. } = self.search_plan(
                 plan,
+                &stated,
                 Attempt::Scoped,
                 &search,
                 &session,

@@ -342,24 +342,17 @@ impl<'a> Queries<'a> {
         ))
     }
 
-    pub(super) fn stated_names(
-        &self,
-        part: &ContextPart,
-        known: &HashSet<String>,
-    ) -> Option<StatedNames> {
-        let words = &part.words;
+    pub(super) fn place_runs(&self, words: &[String], known: &HashSet<String>) -> Vec<Vec<String>> {
         let dictionaries = self.tagger.dictionaries();
-        let key = |words: &[String]| dictionary_key(&words.join(" "));
-        let names_place = |key: &str| {
-            dictionaries.contains(NameField::Locality, key)
-                || dictionaries.contains(NameField::Region, key)
-        };
-        let known_words = |words: &[String]| words.iter().all(|word| known.contains(word));
         let is_name = |words: &[String]| {
-            known_words(words) && key(words).is_some_and(|key| names_place(&key))
+            words.iter().all(|word| known.contains(word))
+                && dictionary_key(&words.join(" ")).is_some_and(|key| {
+                    dictionaries.contains(NameField::Locality, &key)
+                        || dictionaries.contains(NameField::Region, &key)
+                })
         };
         if is_name(words) {
-            return Some(StatedNames::whole(words.clone()));
+            return vec![words.to_vec()];
         }
         let mut names = Vec::<Vec<String>>::new();
         let mut start = 0;
@@ -378,13 +371,25 @@ impl<'a> Queries<'a> {
                 None => start += 1,
             }
         }
-        if names.is_empty() {
-            return StatedNames::known_words(part, known);
+        names
+    }
+
+    pub(super) fn stated_names(
+        &self,
+        part: &ContextPart,
+        known: &HashSet<String>,
+    ) -> Option<StatedNames> {
+        let names = self.place_runs(&part.words, known);
+        match names.as_slice() {
+            [] => return StatedNames::known_words(part, known),
+            [whole] if *whole == part.words => return Some(StatedNames::whole(whole.clone())),
+            _ => {}
         }
+        let dictionaries = self.tagger.dictionaries();
         let ids = names
             .iter()
             .map(|name| {
-                key(name)
+                dictionary_key(&name.join(" "))
                     .map(|key| dictionaries.areas(&key))
                     .unwrap_or_default()
             })
@@ -415,7 +420,7 @@ impl<'a> Queries<'a> {
             return Ok(None);
         };
         let postal = match (part.label, postcode) {
-            (Label::Locality, Some(postcode)) => self.postal_town(&names, postcode)?,
+            (Label::Locality, Some(postcode)) => self.postal_town(&names.names, postcode)?,
             _ => false,
         };
         Ok(Some(StatedArea {
@@ -425,9 +430,9 @@ impl<'a> Queries<'a> {
         }))
     }
 
-    pub(super) fn postal_town(&self, names: &StatedNames, postcode: &str) -> Result<bool> {
+    pub(super) fn postal_town(&self, names: &[Vec<String>], postcode: &str) -> Result<bool> {
         let searcher = self.reader.searcher();
-        for name in &names.names {
+        for name in names {
             let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![
                 (
                     Occur::Must,
@@ -451,6 +456,48 @@ impl<'a> Queries<'a> {
             }
         }
         Ok(false)
+    }
+
+    pub(super) fn places_named(&self, key: &str) -> Result<Vec<RowIndex>> {
+        let mut clauses = key
+            .split_whitespace()
+            .map(|word| {
+                (
+                    Occur::Must,
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(self.fields.name_text, word),
+                        IndexRecordOption::Basic,
+                    )) as Box<dyn Query>,
+                )
+            })
+            .collect::<Vec<_>>();
+        if clauses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let layers = [Layer::Locality, Layer::Neighbourhood, Layer::Place]
+            .map(|layer| (Occur::Should, self.layer_query(layer.as_str())));
+        clauses.push((Occur::Must, Box::new(BooleanQuery::new(layers.into()))));
+        let searcher = self.reader.searcher();
+        let docs = searcher.search(
+            &BooleanQuery::new(clauses),
+            &TopDocs::with_limit(MAX_PLACES_NAMED),
+        )?;
+        let records = self.pack.records();
+        let mut places = Vec::new();
+        for (_, doc) in docs {
+            let (first, count) = document_records(self.columns, &searcher, doc)?;
+            for offset in 0..count {
+                let record_id = first + offset;
+                if records
+                    .names(record_id)?
+                    .iter()
+                    .any(|name| search_key(name).as_deref() == Some(key))
+                {
+                    places.push(record_id);
+                }
+            }
+        }
+        Ok(places)
     }
 
     pub(super) fn known_area_words<'w>(

@@ -332,35 +332,6 @@ pub(super) fn structured_named(
     );
 }
 
-pub(super) fn pool_named(
-    tagger: &LatticeTagger,
-    structured: &StructuredIndex,
-    readings: &[Reading],
-    pool: &mut Pool,
-) {
-    let named = named_by_reading(
-        tagger,
-        structured,
-        readings,
-        pool.candidates.iter().map(|candidate| candidate.reading),
-    );
-    keep_named(
-        structured,
-        &named,
-        &mut pool.candidates,
-        |candidate| candidate.reading,
-        |candidate| candidate.hit.record_id,
-        |candidate| {
-            candidate
-                .hit
-                .record
-                .point
-                .map(|point| [point.lon, point.lat])
-        },
-        |candidate| hit_country(&candidate.hit),
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,87 +428,30 @@ mod tests {
             .expect("address elsewhere");
     }
 
-    fn shared_code_reading(searcher: &TextSearcher, text: &str) -> Reading {
-        Reading {
-            plan: reading_plan(searcher, text),
-            pieces: tagged(text),
-            text: text.to_string(),
-            score: 0.0,
-        }
-    }
-
-    fn pooled(hits: Vec<TextSearchHit>, reading: usize) -> Vec<Candidate> {
-        hits.into_iter()
-            .map(|hit| Candidate {
-                hit,
-                reading,
-                confirmed: false,
-                contradicted: false,
-            })
-            .collect()
-    }
-
     #[test]
-    fn an_answer_is_judged_by_the_reading_that_found_it() {
+    fn an_answer_in_the_stated_region_leads_and_a_namesake_elsewhere_is_marked() {
         let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
-        let structured = searcher.structured.as_ref().expect("structured index");
-        let address =
-            "1600/house_number amphitheatre/street parkway/street mountain/locality view/locality";
-        let readings = ["ca/country", "ca/region"]
-            .map(|code| shared_code_reading(&searcher, &format!("{address} {code}")));
-        let hits = answer_plan(&searcher, &readings[1].plan);
+        let hits = searcher
+            .search(&TextSearchOptions::new(
+                "1600 Amphitheatre Parkway, Mountain View, CA",
+                5,
+            ))
+            .expect("search");
+        let first = hits.first().expect("an answer");
         assert_eq!(
-            hits.first().map(|hit| hit.record.id.as_str()),
-            Some("osm:node:8110")
-        );
-        let mut pool = Pool {
-            candidates: pooled(hits, 1),
-        };
-        named::pool_named(&searcher.tagger, structured, &readings, &mut pool);
-        let answer = pool.chosen(&readings, 5).expect("an answer");
-        assert_eq!(answer.hits[0].record.id, "osm:node:8110");
-        assert_eq!(answer.plan, readings[1].plan);
-        assert!(
-            searcher
-                .judging()
-                .stated_places(&answer.plan.context)
-                .countries
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn an_answer_in_a_named_town_outranks_one_from_a_reading_that_names_none() {
-        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
-        let structured = searcher.structured.as_ref().expect("structured index");
-        let readings = [
-            "1600/house_number amphitheatre/street parkway/street mountain/locality view/locality ca/region",
-            "1600/house_number amphitheatre/street parkway/street mountain/street view/street ca/street",
-        ]
-        .map(|text| shared_code_reading(&searcher, text));
-        let anywhere = answer_plan(
-            &searcher,
-            &reading_plan(
-                &searcher,
-                "1600/house_number amphitheatre/street parkway/street",
+            (
+                first.record.id.as_str(),
+                first.fallback,
+                first.matched.region,
+                first.matched.country
             ),
+            ("osm:node:8110", false, Some(PartMatch::Matched), None)
         );
-        let mut found = hit_ids(&anywhere);
-        found.sort_unstable();
-        assert_eq!(found, ["osm:node:8110", "osm:node:8111"]);
-        let mut pool = Pool {
-            candidates: pooled(answer_plan(&searcher, &readings[0].plan), 0)
-                .into_iter()
-                .chain(pooled(anywhere, 1))
-                .collect(),
-        };
-        named::pool_named(&searcher.tagger, structured, &readings, &mut pool);
-        assert_eq!(
-            pool.candidates
-                .iter()
-                .map(|candidate| candidate.hit.record.id.as_str())
-                .collect::<HashSet<_>>(),
-            HashSet::from(["osm:node:8110"]),
+        assert!(
+            hits.iter()
+                .all(|hit| hit.record.id != "osm:node:8111" || hit.fallback),
+            "{:?}",
+            hit_ids(&hits)
         );
     }
 }

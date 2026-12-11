@@ -306,6 +306,8 @@ pub struct TextSearchHit {
     pub matched: QueryMatch,
     #[serde(skip)]
     pub highlights: Vec<Highlight>,
+    #[serde(skip)]
+    pub(crate) placement: Placement,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,6 +385,7 @@ const FAME_TIER: u8 = 15;
 const NEIGHBOUR_DOCUMENTS: usize = 256;
 const ROAD_SETBACK_M: f64 = 200.0;
 const NEAR_SETTLEMENTS: usize = 5;
+const MAX_PLACES_NAMED: usize = 4096;
 const NEAR_SETTLEMENT_RADIUS_M: f64 = 15_000.0;
 
 impl TextSearchHit {
@@ -398,6 +401,7 @@ impl TextSearchHit {
             signals: Signals::default(),
             matched: QueryMatch::default(),
             highlights: Vec::new(),
+            placement: Placement::Held,
         }
     }
 }
@@ -631,12 +635,6 @@ impl TextSearcher {
         }
         if let Some(order) = &variants.order {
             self.order_by_names(order, options, depth, &mut hits)?;
-        }
-        if !self.places && variants.numbered == Numbered::Yes {
-            hits.retain(|hit| respects_stated_places(hit, &variants.countries));
-            if hits.is_empty() && filters.layer.is_none() {
-                hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1)?;
-            }
         }
         if hits
             .first()
@@ -1084,46 +1082,96 @@ fn subject_match(
     record: &Summary,
     dictionaries: &Dictionaries,
 ) -> Option<PartMatch> {
-    let named = if part != Label::Street {
+    let named = if part == Label::Street {
+        street_name(record)
+    } else {
         area_layers(part)
             .iter()
             .any(|layer| layer.as_str() == record.layer)
             .then_some(record.name.as_str())?
-    } else if record.layer == Layer::Street.as_str() {
-        record.name.as_str()
-    } else {
-        record.address.street.as_deref().unwrap_or_default()
     };
-    let key = search_key(named).unwrap_or_default();
-    let label = key.split_whitespace().collect::<Vec<_>>();
-    let mut covered = vec![false; label.len()];
-    let (mut written, mut near) = (0, 0);
-    for word in &plan.subject {
-        let forms = lattice::forms_both_ways(&word.text);
-        let as_written = |label: &str| label == word.text || forms.iter().any(|form| form == label);
-        let close = |label: &str| {
-            word.corrected.as_deref() == Some(label) || typo_distance(&word.text, label).is_some()
-        };
-        if let Some(at) = label.iter().position(|label| as_written(label)) {
-            written += 1;
-            covered[at] = true;
-        } else if let Some(at) = label.iter().position(|label| close(label)) {
-            near += 1;
-            covered[at] = true;
-        }
-    }
-    let whole = label.iter().zip(&covered).all(|(word, covered)| {
-        *covered
-            || (part == Label::Street
-                && dictionaries.is_street_type(word)
-                && !dictionaries.is_direction(word))
-    });
+    let cover = SubjectCover::of(plan, named);
+    let whole = cover
+        .label
+        .iter()
+        .zip(&cover.covered)
+        .all(|(word, covered)| {
+            *covered
+                || (part == Label::Street
+                    && dictionaries.is_street_type(word)
+                    && !dictionaries.is_direction(word))
+        });
     let as_written = !plan.subject_part.1.0;
-    Some(match (written, near) {
+    Some(match (cover.written, cover.near) {
         (0, 0) => PartMatch::Unmatched,
         (written, _) if written == plan.subject.len() && whole && as_written => PartMatch::Matched,
         _ => PartMatch::Partial,
     })
+}
+
+fn street_name(record: &Summary) -> &str {
+    if record.layer == Layer::Street.as_str() {
+        record.name.as_str()
+    } else {
+        record.address.street.as_deref().unwrap_or_default()
+    }
+}
+
+fn carries_asked_house(plan: &QueryPlan, record: &Summary) -> bool {
+    let Some(number) = &plan.house_number else {
+        return false;
+    };
+    let carries_number = record
+        .address
+        .housenumber
+        .as_deref()
+        .and_then(search_key)
+        .is_some_and(|stated| {
+            number.forms.stated.contains(&stated) || number.forms.abbreviated.contains(&stated)
+        });
+    let cover = SubjectCover::of(plan, street_name(record));
+    carries_number && !plan.subject.is_empty() && cover.written + cover.near == plan.subject.len()
+}
+
+struct SubjectCover {
+    label: Vec<String>,
+    covered: Vec<bool>,
+    written: usize,
+    near: usize,
+}
+
+impl SubjectCover {
+    fn of(plan: &QueryPlan, named: &str) -> Self {
+        let label = search_key(named)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let mut covered = vec![false; label.len()];
+        let (mut written, mut near) = (0, 0);
+        for word in &plan.subject {
+            let forms = lattice::forms_both_ways(&word.text);
+            let as_written =
+                |label: &str| label == word.text || forms.iter().any(|form| form == label);
+            let close = |label: &str| {
+                word.corrected.as_deref() == Some(label)
+                    || typo_distance(&word.text, label).is_some()
+            };
+            if let Some(at) = label.iter().position(|label| as_written(label)) {
+                written += 1;
+                covered[at] = true;
+            } else if let Some(at) = label.iter().position(|label| close(label)) {
+                near += 1;
+                covered[at] = true;
+            }
+        }
+        Self {
+            label,
+            covered,
+            written,
+            near,
+        }
+    }
 }
 
 fn contradicts_country(
@@ -1727,26 +1775,6 @@ struct PlaceWords {
     digits: Vec<bool>,
     countries: Vec<String>,
     weights: Vec<usize>,
-}
-
-struct Checks {
-    places: StatedPlaces,
-    stated: Vec<StatedArea>,
-    loose: Vec<String>,
-    countries: Vec<String>,
-}
-
-impl Checks {
-    fn filters<'a>(&'a self, filters: &Filters<'a>) -> Filters<'a> {
-        if filters.countries.is_empty() {
-            Filters {
-                countries: &self.countries,
-                ..*filters
-            }
-        } else {
-            *filters
-        }
-    }
 }
 
 const MAX_EXPLAINED: usize = 64;
@@ -2507,7 +2535,6 @@ pub(crate) fn effective_autocomplete_limit(limit: usize) -> usize {
 }
 
 struct Search<'a> {
-    placed: &'a HashSet<String>,
     query_words: &'a QueryWords,
     filters: Filters<'a>,
     focus: Option<[f64; 2]>,
@@ -3826,7 +3853,10 @@ impl TextSearcher {
     }
 }
 
-use judging::{Judged, Parts, RecordAreas, Standing, StatedArea, StatedNames, StatedPlaces};
+use judging::{Judged, Parts, RecordAreas, Standing, StatedArea, StatedNames};
+
+mod placement;
+use placement::{Chain, Placement, Placer, Settlement, Stand, StatedPlaces, Verdict};
 
 mod documents;
 
@@ -4028,9 +4058,7 @@ use readings::{Parses, Reading, Readings, clean_query, readings, spelt, trim_pla
 mod text_search;
 
 mod pool;
-#[cfg(test)]
-use pool::Candidate;
-use pool::{Attempt, Evidence, Pool, Session};
+use pool::{Attempt, Candidate, Evidence, Pool, Pooled, Session};
 
 mod fallback;
 

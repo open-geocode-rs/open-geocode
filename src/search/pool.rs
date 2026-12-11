@@ -61,8 +61,10 @@ pub(super) struct Session {
     deadline: Cell<Instant>,
     searches: Cell<usize>,
     pub(super) areas: RefCell<HashMap<RowIndex, Rc<RecordAreas>>>,
-    pub(super) settlements: RefCell<HashMap<RowIndex, Rc<[String]>>>,
+    pub(super) settlements: RefCell<HashMap<RowIndex, Rc<[Settlement]>>>,
     pub(super) regions: RefCell<HashMap<RowIndex, Rc<[RowIndex]>>>,
+    pub(super) chains: RefCell<HashMap<u32, Rc<Chain>>>,
+    pub(super) homes: RefCell<HashMap<String, Rc<[RowIndex]>>>,
 }
 
 impl Session {
@@ -73,6 +75,8 @@ impl Session {
             areas: RefCell::default(),
             settlements: RefCell::default(),
             regions: RefCell::default(),
+            chains: RefCell::default(),
+            homes: RefCell::default(),
         }
     }
 
@@ -101,6 +105,14 @@ pub(super) struct Candidate {
     pub(super) reading: usize,
     pub(super) confirmed: bool,
     pub(super) contradicted: bool,
+    pub(super) outside: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pooled {
+    Answer { confirmed: bool },
+    Contradicted,
+    Outside,
 }
 
 impl Candidate {
@@ -133,13 +145,9 @@ impl Pool {
         }
     }
 
-    pub(super) fn push(
-        &mut self,
-        reading: usize,
-        mut hit: TextSearchHit,
-        confirmed: bool,
-        contradicted: bool,
-    ) {
+    pub(super) fn push(&mut self, reading: usize, mut hit: TextSearchHit, pooled: Pooled) {
+        let confirmed = pooled == Pooled::Answer { confirmed: true };
+        let contradicted = pooled == Pooled::Contradicted;
         hit.signals.reading = reading.min(usize::from(u8::MAX)) as u8;
         hit.signals.confirmed = confirmed;
         hit.signals.contradicted = contradicted;
@@ -148,13 +156,22 @@ impl Pool {
             reading,
             confirmed,
             contradicted,
+            outside: pooled == Pooled::Outside,
         });
     }
 
     pub(super) fn answers(&self) -> bool {
         self.candidates
             .iter()
-            .any(|candidate| !candidate.contradicted)
+            .any(|candidate| !candidate.contradicted && !candidate.outside)
+    }
+
+    pub(super) fn take_outside(&mut self) -> Vec<Candidate> {
+        let (outside, inside) = std::mem::take(&mut self.candidates)
+            .into_iter()
+            .partition(|candidate| candidate.outside);
+        self.candidates = inside;
+        outside
     }
 
     pub(super) fn chosen(self, readings: &[Reading], limit: usize) -> Option<Answer> {

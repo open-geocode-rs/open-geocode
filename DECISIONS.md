@@ -375,22 +375,30 @@ Rejected.
 - **Typo tolerance on numbers.** In a dense run of numbers every edit names another real address, so "12 Main St" is one edit from "13 Main St".
   One edit also turns most words of two or three letters into many others.
 
-### Named-place filtering relaxes by level and a region never holds a candidate
+### Every answer is judged once against the stated places by area ids
 
-Where. `levels`, `named_places` and `written_country` in `src/search/named.rs`.
+Where. `Placer::judge` in `src/search/placement.rs`.
 
-Candidates are held to the strictest level any meets, strictest first.
-Postcode and town together, then when both are named the postcode alone and the town alone, since either may be written as the post office names it, then the country alone.
-A region only chooses the country because a region's words also name small places ("Württemberg").
-The country is the one the query writes even if the reading takes its words as something else, so "Saint-Dizier 52100 FR" still names France.
-Countries score one for the stated country and one per named place they hold, so a postcode shared by two countries ("02130" of France and Boston) is read in the country the rest agree on, and a stated country that postcode and town both disagree with ("Duisburg 47051 France") gives way.
-A placeholder postcode ("00000" in Hong Kong) names nothing.
-When no candidate lies even in the named country the query is answered by the finest area it names, never by a hit in another country.
+Each reading's stated town, its detail, a district written with the town, the region, the postcode and the countries are resolved once to area ids, keeping the ids that nest with each other.
+Every candidate of the text search is judged against them from its admin chain, read once per context tuple, and each stated level holds, partly holds, is silent, or contradicts.
+A candidate found by a lower reading is also judged by the best reading's places that its own reading does not read as another place.
+A detail adopted this way holds, partly holds or is silent, and never contradicts, since the lower reading may read its words as the street ("4634 boulevard St-Martin Ouest, Laval").
+A town partly holds a record in a longer town whose name holds its words ("Warwick" in West Warwick), a record in its postcode when it is that postcode's postal town, and a record near its point when it has no boundary.
+A town is silent for a record that lies in no town, no district and names no locality, and such a record is kept unmarked.
+A town known only by name has no boundary, so its home areas stand in for one.
+They are the district, or else the region, of each area record in the Pack that carries the name, read once per request.
+A record outside every home area contradicts the town.
+A record inside one contradicts only when its chain holds a town mapped as a polygon (Locality to SubNeighbourhood tier) that does not carry the name, and is silent otherwise ("506 Meherrin Run, Yorktown" in Bethel Manor, a point settlement in York County).
+When no area record of the name has a chain, nothing is proven and every record without the name is silent.
+Addresses that carry the name do not bound it, since such names are often used inside a town of another name ("CPG" on addresses in Prince George, "Lorton" in Kingstowne).
+A detail is a finer place written with its town ("Mount Eden, Auckland").
+A record in the town and in no other finer place is kept unmarked, with the locality partial.
+The verdict is the only judge of placement on the text search, and the answer carries it as its placement.
 
 Rejected.
 
-- **Hold candidates to the region the query names.** Region words also name small places such as Württemberg.
-- **Require postcode and town together always.** Either may be written the way the post office names it.
+- **Judge by name sets.** Word subsets let a neighbouring town pass, and "IN" was read as India.
+- **Filter by level.** A region then held nothing, and 573 of 840 planet swapped queries were answered outside the stated region.
 
 ### Neighbour search radii fit lots and divided roads
 
@@ -417,6 +425,8 @@ The country filter narrows and does not rank, so a hit keeps the score it had un
 Country and other filters are exact terms and ranges wrapped in a constant-score query at zero.
 They narrow what is answered and never rank it.
 The index and its collection statistics stay whole, so scores stay comparable across the countries in one Pack.
+Only the request's `countries` parameter reaches `Filters.countries`.
+A country written in the query is a stated place judged by the verdict, and no longer narrows the search.
 
 Rejected.
 
@@ -518,27 +528,61 @@ Evidence.
 
 lodz, strasse, orsted, Taupō versus Taupo, Châteauneuf with a replacement character.
 
-### Stated places and names are read by whole names and nesting
+### Stated places are the parser's place pieces, resolved to area ids
 
-Where. `TextSearcher::stated_names` and `TextSearcher::postal_town` in `src/search/queries.rs`, and `TextSearcher::area_agreement`, `TextSearcher::near_settlements` and `TextSearcher::areas_of` in `src/search/judging.rs`.
+Where. `Placer::resolve` in `src/search/placement.rs`, and `TextSearcher::place_runs` and `TextSearcher::postal_town` in `src/search/queries.rs`.
 
-A locality part is read as the names in it, longest first.
-Names that lie one in another ("Mount Eden Auckland") must all agree.
-Names that cannot hold one address (Serfaus, Fiss and Ladis are neighbours) mean the query names its area more than once, so one agreeing will do.
-Only the whole name of an area a hit lies in is its own, so "Warwick" is not West Warwick.
-A locality agrees through a postal town, found from the Pack's own addresses so no table of postal towns is needed ("Alexandria, VA 22310" is a postal town over part of Fairfax County).
-It also agrees through a settlement mapped only as a point among the few nearest, for towns with no boundary.
-A point inside a boundary of its own name names nothing past it.
-A district such as Providence County names a town only for a record no town-tier area holds, since its name is often one of its towns (Woonsocket).
+A Locality piece is looked up among areas and a Region piece among regions, by its written key, then the parser's correction, then its expanded key, then its joined initials, and each id's tier comes from its record's layer.
+A Locality piece that is no area as a whole is read as the names in it, longest first.
+Pieces that share an id or nest keep the ids that nest.
+An outer and an inner town become the town and its detail.
+Neighbours named in one part ("Serfaus Fiss Ladis") count as one town that any of them holds when each has ids and no two nest.
+A town also holds an address that names it while no area of its chain carries the name, the mailing town.
+A postal town is found from the Pack's own addresses, so no table of postal towns is needed ("Alexandria, VA 22310" is a postal town over part of Fairfax County).
+A town with no boundary partly holds the records whose few nearest settlements mapped only as a point include it.
+A district that is the finest stated place holds every record whose chain holds it ("22 Bruce Street West, Huron" in Goderich).
+A district that holds a town of the same name holds only a record that lies in no town (Providence County, Woonsocket).
+A Region piece written with no town is also looked up among areas, and a record that one of those towns holds by the town rules holds the piece ("1364 East Bonnie Brae St, Ontario" in Ontario, California).
+A district written with a town ("Cranston, Providence") holds by chain membership.
+A name without an id is judged by whole name when the index knows it as an area word, and only ranks otherwise.
 
 Rejected.
 
+- **Read place words again from the raw text.** Fifteen resolvers disagreed with each other and with the parser.
 - **Treat any name word as the area.** Dayton's node would then be a sign that Clayton is Dayton, and the name of a county that holds many towns would stand for one of them.
 
 Evidence.
 
 Bootle is a town with no boundary of its own, and its streets lie only in Sefton's.
 Seaforth in Huron East and Grey Lynn in Auckland have no boundary but an address can state them.
+
+### An answer outside a stated place is a marked fallback
+
+Where. `Placer::keep_outside` in `src/search/placement.rs`, called from `search_variants` in `src/search/text_search.rs`.
+
+An answer that a stated town, detail, region or country contradicts is marked `fallback`, with the contradicted part `unmatched`, and comes after every found answer inside the stated places.
+For a query with a house number it is kept only when no found answer lies inside and a town is stated, and then in two cases.
+Every stated town and detail is the record's own by its whole name, which keeps the namesake town in another region and the stated town under a wrong region or country.
+Or the stated town is the only stated place that contradicts the record and the record shares a home area with the town, which keeps the house in a mailing or neighbouring town of the same county ("6101 South Elsie Ct, Salt Lake City" in Taylorsville).
+A found answer is an inside answer that carries the house number of the query's first numbered reading on a street that has every written street word.
+For a query without a house number every such answer is kept, after the inside ones.
+A spot the structured stage finds outside the stated places is never its answer, and joins these candidates instead.
+
+Evidence.
+
+534 of 573 confident wrong-region answers on the planet sweep were the real address in its true region, so dropping the namesake loses the house, and presenting it as sure misleads.
+
+### A written country is judged like a written region
+
+Where. `Placer::judge` in `src/search/placement.rs`.
+
+A country written in the query no longer narrows the search.
+A record in another country is placed abroad, marked `fallback` and ordered after the others.
+The request's `countries` parameter stays the only hard country filter.
+
+Why.
+
+One rule serves every stated level, and a country word the parser reads wrongly can no longer empty the search.
 
 ### Street type and direction mismatches rank down, never out
 
@@ -566,8 +610,9 @@ The structured index answers an address or street before any text search only wh
 STRUCTURED_W, STRUCTURED_DELTA and STRUCTURED_MIN_FORM were chosen together so the stage answers as often as it can while its answers are as often within 100 m and 600 m as the text search's and seldom in a town the query does not name.
 Coarser types (a street, a postcode, a town, a region alone) are left to the text search.
 A business is left to the text search, which weighs it by name.
-A stated postcode the hit agrees with outweighs a town it does not, since a query may name a postal or neighbouring town, but the town still costs score.
-A street the stated town lacks costs the parser's score and is not a veto, and outside the towns the query states an answer is never given.
+A spot the verdict places outside the stated places is never the stage's answer.
+It joins the text search's outside candidates, where a house in a postal or neighbouring town is kept and marked.
+A street the stated town lacks costs the parser's score and is not a veto.
 A street so common that more than STRUCTURED_CANDIDATES documents match needs the text search's ranking.
 
 Rejected.

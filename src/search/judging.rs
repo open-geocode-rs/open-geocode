@@ -4,11 +4,11 @@ pub(super) struct Judging<'a> {
     pub(super) postcodes: postcodes::Postcodes<'a>,
 }
 
-impl Judging<'_> {
-    pub(super) fn stated_places(&self, context: &[ContextPart]) -> StatedPlaces {
+impl<'a> Judging<'a> {
+    pub(super) fn written_places(&self, context: &[ContextPart]) -> WrittenPlaces {
         let dictionaries = self.postcodes.queries.tagger.dictionaries();
         let covered = |country: &CountryCode| dictionaries.country_weight(*country) > 0.0;
-        let mut places = StatedPlaces::default();
+        let mut places = WrittenPlaces::default();
         for part in context {
             let Some(key) = dictionary_key(&part.words.join(" ")) else {
                 continue;
@@ -21,11 +21,10 @@ impl Judging<'_> {
             };
             match part.label {
                 Label::Country => {
-                    if let Some(country) = country_of(NameField::Country) {
-                        places.country_words.extend(part.words.iter().cloned());
-                        if !places.countries.contains(&country) {
-                            places.countries.push(country);
-                        }
+                    if let Some(country) = country_of(NameField::Country)
+                        && !places.countries.contains(&country)
+                    {
+                        places.countries.push(country);
                     }
                 }
                 Label::Region => {
@@ -54,7 +53,7 @@ impl Judging<'_> {
     pub(super) fn region_agreement(
         &self,
         hit: &TextSearchHit,
-        places: &StatedPlaces,
+        places: &WrittenPlaces,
         session: &Session,
     ) -> Result<Option<bool>> {
         let (country, region) = self.place_agreement(hit, places, session)?;
@@ -68,7 +67,7 @@ impl Judging<'_> {
     pub(super) fn place_agreement(
         &self,
         hit: &TextSearchHit,
-        places: &StatedPlaces,
+        places: &WrittenPlaces,
         session: &Session,
     ) -> Result<(Option<bool>, Option<bool>)> {
         let country = hit.features.country;
@@ -111,76 +110,8 @@ impl Judging<'_> {
         Ok((in_country, in_region))
     }
 
-    pub(super) fn localities_stated(
-        &self,
-        plan: &QueryPlan,
-        postcode: Option<&str>,
-    ) -> Result<(HashSet<String>, Vec<Option<StatedArea>>)> {
-        let localities = plan
-            .context
-            .iter()
-            .filter(|part| part.label == Label::Locality)
-            .collect::<Vec<_>>();
-        let known = self
-            .postcodes
-            .queries
-            .known_area_words(localities.iter().flat_map(|part| &part.words))?;
-        let stated = localities
-            .iter()
-            .map(|part| self.postcodes.queries.stated_area(part, &known, postcode))
-            .collect::<Result<_>>()?;
-        Ok((known, stated))
-    }
-
-    pub(super) fn plan_checks(
-        &self,
-        plan: &QueryPlan,
-        placed: &HashSet<String>,
-        stated: Vec<StatedArea>,
-    ) -> Result<Checks> {
-        let places = self.stated_places(&plan.context);
-        let countries = places
-            .countries
-            .iter()
-            .map(|country| country.as_str().to_string())
-            .collect::<Vec<_>>();
-        let relabelled = plan
-            .context
-            .iter()
-            .filter(|part| !matches!(part.label, Label::Locality | Label::Postcode))
-            .flat_map(|part| &part.words)
-            .filter(|word| placed.contains(*word) && !places.country_words.contains(word))
-            .cloned();
-        let unplaced = if plan.subject.is_empty() {
-            HashSet::new()
-        } else {
-            self.postcodes
-                .queries
-                .known_area_words(plan.unplaced.iter().map(|word| &word.text))?
-        };
-        let mut loose = unplaced.into_iter().chain(relabelled).collect::<Vec<_>>();
-        loose.sort();
-        loose.dedup();
-        Ok(Checks {
-            places,
-            stated,
-            loose,
-            countries,
-        })
-    }
-
-    pub(super) fn kept(
-        &self,
-        checks: &Checks,
-        filters: &Filters<'_>,
-        hit: &TextSearchHit,
-        postcode: &QueryPostcode,
-        session: &Session,
-    ) -> Result<bool> {
-        Ok(filters.admit(hit)
-            && self.region_agreement(hit, &checks.places, session)? != Some(false)
-            && self.area_agreement(hit, &checks.stated, postcode, session)? != Some(false)
-            && self.in_loose_areas(hit, &checks.loose, session)?)
+    pub(super) fn placer(&self) -> Placer<'_, 'a> {
+        Placer { judging: self }
     }
 
     #[expect(
@@ -192,8 +123,7 @@ impl Judging<'_> {
         plan: &QueryPlan,
         attempt: Attempt,
         ranking: &Ranking,
-        localities_stated: &[Option<StatedArea>],
-        places: &StatedPlaces,
+        stated: &StatedPlaces,
         candidates: Vec<TextSearchHit>,
         session: &Session,
         limit: usize,
@@ -209,36 +139,23 @@ impl Judging<'_> {
             )
             .collect::<Vec<_>>();
         let descriptors = self.descriptors(plan.subject.iter().map(|word| word.text.as_str()));
-        let stated = if self.postcodes.queries.places {
-            None
-        } else {
-            Some(self.stated_parts(plan)?)
-        };
-        let (mut hits, mut contradicted) = (Vec::new(), Vec::new());
+        let placer = self.placer();
+        let town_stated = plan
+            .context
+            .iter()
+            .any(|part| part.label == Label::Locality)
+            && stated
+                .region
+                .as_ref()
+                .is_none_or(|region| region.label != Label::Locality || stated.town.is_some());
+        let (mut hits, mut contradicted, mut outside) = (Vec::new(), Vec::new(), Vec::new());
         for mut hit in candidates {
-            let postcode = self.postcodes.postcode_standing(&hit, &ranking.postcode)?;
-            let locality = if localities_stated.is_empty() {
-                None
-            } else if localities_stated.iter().any(Option::is_none) {
-                Some(None)
-            } else {
-                let known = localities_stated
-                    .iter()
-                    .flatten()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                Some(self.area_standing(&hit, &known, &ranking.postcode, session)?)
-            };
-            let area = match locality {
-                None => Agreement::Unstated,
-                Some(standing) => agreement(standing.map(Standing::agrees)),
-            };
-            if let Some(stated) = &stated {
-                let stands = Stands { locality, postcode };
-                hit.matched = self.matched(stated, ranking, places, &hit, stands, session)?;
+            let verdict = placer.judge(stated, &hit, session)?;
+            hit.placement = verdict.placement;
+            if !self.postcodes.queries.places {
+                hit.matched = self.matched(plan, ranking, stated, verdict, &hit);
             }
             let label = label_words(&hit.record);
-            let postcode = postcode.map(Standing::agrees);
             let edits = sought
                 .iter()
                 .filter_map(|(text, corrected)| {
@@ -266,9 +183,19 @@ impl Judging<'_> {
             features.postcode = if ranking.postcode.forms.is_empty() {
                 Agreement::Unstated
             } else {
-                agreement(postcode)
+                agreement(verdict.postcode.and_then(|stand| match stand {
+                    Stand::Holds | Stand::Partly => Some(true),
+                    Stand::Contradicts => Some(false),
+                    Stand::Silent => None,
+                }))
             };
-            features.area = area;
+            features.area = match verdict.town {
+                Some(Stand::Holds | Stand::Partly) => Agreement::Agrees,
+                Some(Stand::Contradicts) => Agreement::Contradicts,
+                Some(Stand::Silent) => Agreement::Unknown,
+                None if town_stated => Agreement::Unknown,
+                None => Agreement::Unstated,
+            };
             features.number = plan
                 .house_number
                 .as_ref()
@@ -284,7 +211,11 @@ impl Judging<'_> {
                         || typo_distance(text, label).is_some()
                 })
             }));
-            if postcode == Some(false) || self.street_contradicts(&descriptors, &hit) {
+            if verdict.placement.is_outside() {
+                outside.push(hit);
+            } else if verdict.postcode == Some(Stand::Contradicts)
+                || self.street_contradicts(&descriptors, &hit)
+            {
                 contradicted.push(hit);
             } else {
                 hits.push(hit);
@@ -292,64 +223,45 @@ impl Judging<'_> {
         }
         hits.truncate(limit);
         contradicted.truncate(limit);
-        Ok(Judged { hits, contradicted })
+        outside.truncate(limit);
+        Ok(Judged {
+            hits,
+            contradicted,
+            outside,
+        })
     }
 
-    pub(super) fn stated_parts<'p>(&self, plan: &'p QueryPlan) -> Result<StatedParts<'p>> {
-        let parts = plan
-            .context
-            .iter()
-            .filter(|part| part.label == Label::Region)
-            .collect::<Vec<_>>();
-        let known = self
-            .postcodes
-            .queries
-            .known_area_words(parts.iter().flat_map(|part| &part.words))?;
-        let mut regions = Vec::new();
-        for part in parts {
-            regions.extend(self.postcodes.queries.stated_area(part, &known, None)?);
-        }
-        Ok(StatedParts { plan, regions })
-    }
-
-    pub(super) fn matched(
+    fn matched(
         &self,
-        stated: &StatedParts<'_>,
+        plan: &QueryPlan,
         ranking: &Ranking,
-        places: &StatedPlaces,
+        stated: &StatedPlaces,
+        verdict: Verdict,
         hit: &TextSearchHit,
-        stands: Stands,
-        session: &Session,
-    ) -> Result<QueryMatch> {
-        let Stands { locality, postcode } = stands;
-        let plan = stated.plan;
+    ) -> QueryMatch {
         let states = |label: Label| plan.context.iter().any(|part| part.label == label);
-        let (states_region, states_country) = (states(Label::Region), states(Label::Country));
-        let part = |label: Label, standing: Option<Standing>| {
+        let part = |label: Label, stand: Option<Stand>| {
             let respelt = plan
                 .context
                 .iter()
                 .any(|part| part.label == label && (part.respelt || part.split));
-            match Standing::part(standing) {
+            match Stand::part(stand) {
                 PartMatch::Matched if respelt => PartMatch::Partial,
                 part => part,
             }
         };
-        let (in_country, in_region) = if states_region || states_country {
-            self.place_agreement(hit, places, session)?
-        } else {
-            (None, None)
+        let locality = match (&stated.town, &stated.region) {
+            (Some(_), _) => verdict.town,
+            (None, Some(region)) if region.label == Label::Locality => verdict.region,
+            (None, _) => None,
         };
-        let own = |agrees: bool| {
-            if agrees {
-                Standing::Own
-            } else {
-                Standing::Contradicts
+        let locality = match part(Label::Locality, locality) {
+            PartMatch::Matched
+                if stated.detail.is_some() && verdict.detail != Some(Stand::Holds) =>
+            {
+                PartMatch::Partial
             }
-        };
-        let in_region = match in_region {
-            Some(agrees) => Some(own(agrees)),
-            None => self.area_standing(hit, &stated.regions, &ranking.postcode, session)?,
+            locality => locality,
         };
         let mut matched = QueryMatch {
             housenumber: plan
@@ -361,10 +273,11 @@ impl Judging<'_> {
                 .unit
                 .as_ref()
                 .and_then(|_| unit_match(&hit.record, ranking)),
-            locality: locality.map(|standing| part(Label::Locality, standing)),
-            region: states_region.then(|| part(Label::Region, in_region)),
-            postcode: (!ranking.postcode.forms.is_empty()).then(|| Standing::part(postcode)),
-            country: states_country.then(|| part(Label::Country, in_country.map(own))),
+            locality: states(Label::Locality).then_some(locality),
+            region: states(Label::Region).then(|| part(Label::Region, verdict.region)),
+            postcode: (!ranking.postcode.forms.is_empty()).then(|| Stand::part(verdict.postcode)),
+            country: (states(Label::Country) || stated.requested)
+                .then(|| part(Label::Country, verdict.country)),
         };
         if let Some(subject) = plan.subject_part.0
             && let Some(slot) = part_of(&mut matched, subject)
@@ -377,7 +290,7 @@ impl Judging<'_> {
         {
             *slot = Some(slot.map_or(how, |held| held.max(how)));
         }
-        Ok(matched)
+        matched
     }
 
     pub(super) fn descriptors<'w>(&self, words: impl Iterator<Item = &'w str>) -> Descriptors {
@@ -492,7 +405,12 @@ impl Judging<'_> {
                     area.postal && self.postcodes.postcode_agreement(hit, postcode)? == Some(true);
                 if !agrees {
                     if settlements.is_none() {
-                        settlements = Some(self.near_settlements(hit, session)?);
+                        settlements = Some(
+                            self.near_settlements(hit, session)?
+                                .iter()
+                                .flat_map(|settlement| settlement.names.iter().cloned())
+                                .collect::<Vec<_>>(),
+                        );
                     }
                     agrees = settlements.as_deref().is_some_and(agrees_with);
                 }
@@ -512,7 +430,7 @@ impl Judging<'_> {
         &self,
         hit: &TextSearchHit,
         session: &Session,
-    ) -> Result<Rc<[String]>> {
+    ) -> Result<Rc<[Settlement]>> {
         let Some(point) = hit.record.point else {
             return Ok(Rc::default());
         };
@@ -525,7 +443,7 @@ impl Judging<'_> {
         &self,
         point: Point,
         session: &Session,
-    ) -> Result<Rc<[String]>> {
+    ) -> Result<Rc<[Settlement]>> {
         let records = self.postcodes.queries.pack.records();
         let near = self.postcodes.spatial.nearest_context_points(
             point.lon,
@@ -537,9 +455,9 @@ impl Judging<'_> {
                     && records.header(record_id)?.object()?.0 == ObjectType::Node)
             },
         )?;
-        let mut names = Vec::new();
+        let mut settlements = Vec::new();
         for candidate in near {
-            let own = records
+            let names = records
                 .names(candidate.record_id)?
                 .iter()
                 .filter_map(|name| normalized_for_match(Some(name)))
@@ -548,43 +466,15 @@ impl Judging<'_> {
                 .areas_of(candidate.record_id, session)?
                 .localities
                 .iter()
-                .any(|area| own.contains(area));
+                .any(|area| names.contains(area));
             if !bounded {
-                names.extend(own);
+                settlements.push(Settlement {
+                    id: candidate.record_id,
+                    names,
+                });
             }
         }
-        Ok(Rc::from(names))
-    }
-
-    pub(super) fn in_loose_areas(
-        &self,
-        hit: &TextSearchHit,
-        words: &[String],
-        session: &Session,
-    ) -> Result<bool> {
-        let own = label_words(&hit.record)
-            .into_iter()
-            .chain(
-                search_key(&hit.record.name)
-                    .iter()
-                    .flat_map(|name| name.split_whitespace().map(str::to_string)),
-            )
-            .collect::<HashSet<_>>();
-        let elsewhere = words
-            .iter()
-            .filter(|word| !own.contains(*word))
-            .collect::<Vec<_>>();
-        if elsewhere.is_empty() {
-            return Ok(true);
-        }
-        let areas = self.areas_of(hit.record_id, session)?;
-        let names = areas
-            .localities
-            .iter()
-            .chain(&areas.regions)
-            .flat_map(|name| name.split_whitespace())
-            .collect::<HashSet<_>>();
-        Ok(names.is_empty() || elsewhere.iter().all(|word| names.contains(word.as_str())))
+        Ok(Rc::from(settlements))
     }
 
     pub(super) fn areas_of(
@@ -747,12 +637,6 @@ impl Judging<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Stands {
-    pub(super) locality: Option<Option<Standing>>,
-    pub(super) postcode: Option<Standing>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Standing {
     Own,
@@ -873,15 +757,9 @@ impl StatedNames {
     }
 }
 
-pub(super) struct StatedParts<'p> {
-    plan: &'p QueryPlan,
-    regions: Vec<StatedArea>,
-}
-
 #[derive(Debug, Default)]
-pub(super) struct StatedPlaces {
+pub(super) struct WrittenPlaces {
     pub(super) countries: Vec<CountryCode>,
-    pub(super) country_words: Vec<String>,
     pub(super) regions: Vec<StatedRegion>,
 }
 
@@ -902,6 +780,7 @@ pub(super) struct Descriptors {
 pub(super) struct Judged {
     pub(super) hits: Vec<TextSearchHit>,
     pub(super) contradicted: Vec<TextSearchHit>,
+    pub(super) outside: Vec<TextSearchHit>,
 }
 
 #[cfg(test)]
