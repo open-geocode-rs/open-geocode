@@ -1135,7 +1135,12 @@ fn parse_query(pack: &Path, query: &str) -> Result<()> {
             .map(|tagged| format!("{}/{}", tagged.token, tagged.label.name()))
             .collect::<Vec<_>>()
             .join(" ");
-        println!("{}. {:8.3} {country}  {labelled}", rank + 1, parse.score);
+        let nesting = format!("{:?}", parse.nesting).to_lowercase();
+        println!(
+            "{}. {:8.3} {country}  {labelled}  {nesting}",
+            rank + 1,
+            parse.score
+        );
     }
     Ok(())
 }

@@ -256,7 +256,7 @@ fn a_query_pointing_to_a_country_is_read_as_that_country_only() {
 }
 
 #[test]
-fn labellings_whose_places_cannot_be_one_address_are_dropped() {
+fn labellings_whose_places_do_not_nest_are_kept_and_marked_apart() {
     use Label::*;
     let tagger = LatticeTagger::new(
         Dictionaries::from_entries([
@@ -281,11 +281,12 @@ fn labellings_whose_places_cannot_be_one_address_are_dropped() {
             .parse(query)
             .into_iter()
             .map(|parsed| {
-                parsed
+                let pieces = parsed
                     .pieces
                     .into_iter()
                     .map(|piece| (piece.token, piece.label))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (pieces, parsed.nesting)
             })
             .collect::<Vec<_>>()
     };
@@ -293,24 +294,201 @@ fn labellings_whose_places_cannot_be_one_address_are_dropped() {
         |city: &str, region: &str| vec![(city.to_string(), Locality), (region.to_string(), Region)];
     assert_eq!(
         read("名古屋市, 愛知県")[0],
-        city_and_region("名古屋市", "愛知県")
+        (city_and_region("名古屋市", "愛知県"), PlaceNesting::Nested)
     );
     let parses = read("京都市, 愛知県");
-    assert!(!parses.is_empty());
     assert!(
-        !parses.contains(&city_and_region("京都市", "愛知県")),
+        parses.contains(&(city_and_region("京都市", "愛知県"), PlaceNesting::Apart)),
         "{parses:?}"
     );
     let lattice = lattice_of(&tagger, "愛知県, 名古屋市, 京都府");
-    let one_address = |gold: &[Label]| {
+    let path = |gold: &[Label]| {
         let gold = lattice.units.expand(gold);
-        let path = decode::decode_gold(&lattice, tagger.weights(), Some(code("JP")), 1, &gold);
-        tagger.is_one_address(&lattice, &path[0])
+        decode::decode_gold(&lattice, tagger.weights(), Some(code("JP")), 1, &gold).remove(0)
     };
-    assert!(one_address(&[Region, Locality, Other]));
-    assert!(!one_address(&[Region, Locality, Region]));
-    assert!(!one_address(&[Region, Locality, Locality]));
-    assert!(!one_address(&[Region, Other, Region]));
+    let well_formed = |gold: &[Label]| LatticeTagger::is_well_formed(&lattice, &path(gold));
+    assert!(well_formed(&[Region, Locality, Other]));
+    assert!(!well_formed(&[Region, Locality, Region]));
+    assert!(!well_formed(&[Region, Other, Region]));
+    assert!(well_formed(&[Region, Locality, Locality]));
+    assert_eq!(
+        tagger.place_nesting(&lattice, &path(&[Region, Locality, Locality])),
+        PlaceNesting::Apart
+    );
+}
+
+#[test]
+fn a_place_written_twice_nests_with_itself() {
+    use Label::*;
+    let tagger = LatticeTagger::new(
+        Dictionaries::from_entries([
+            (Field::Region, "berlin", entry(100_000, "DE")),
+            (Field::Locality, "berlin", entry(90_000, "DE")),
+        ])
+        .with_areas(&[("berlin", &[9])], &[]),
+        Weights::built_in(),
+    );
+    let lattice = lattice_of(&tagger, "berlin, berlin");
+    let gold = lattice.units.expand(&[Locality, Region]);
+    let path = decode::decode_gold(&lattice, tagger.weights(), Some(code("DE")), 1, &gold);
+    assert_eq!(
+        tagger.place_nesting(&lattice, &path[0]),
+        PlaceNesting::Nested
+    );
+}
+
+#[test]
+fn a_town_nests_with_the_region_group_of_its_region() {
+    use Label::*;
+    let tagger = LatticeTagger::new(
+        Dictionaries::from_entries([
+            (Field::Region, "new england", entry(100_000, "US")),
+            (Field::Locality, "exeter", entry(9_000, "US")),
+        ])
+        .with_areas(
+            &[
+                ("new england", &[7]),
+                ("exeter", &[5]),
+                ("rhode island", &[6]),
+            ],
+            &[(5, 6), (5, 7), (6, 7)],
+        ),
+        Weights::built_in(),
+    );
+    let lattice = lattice_of(&tagger, "exeter, new england");
+    let nesting = |gold: &[Label]| {
+        let gold = lattice.units.expand(gold);
+        let path = decode::decode_gold(&lattice, tagger.weights(), Some(code("US")), 1, &gold);
+        tagger.place_nesting(&lattice, &path[0])
+    };
+    assert_eq!(nesting(&[Locality, Region, Region]), PlaceNesting::Nested);
+    assert_eq!(nesting(&[Locality, Other, Other]), PlaceNesting::Unchecked);
+}
+
+fn banded(
+    tagger: &LatticeTagger,
+    query: &str,
+    country: &str,
+    golds: &[(&[Label], f32)],
+) -> Vec<(usize, PlaceNesting)> {
+    let lattice = lattice_of(tagger, query);
+    let mut readings = golds
+        .iter()
+        .enumerate()
+        .map(|(index, (gold, score))| {
+            let gold = lattice.units.expand(gold);
+            let path =
+                decode::decode_gold(&lattice, tagger.weights(), Some(code(country)), 1, &gold)
+                    .remove(0);
+            ParsedQuery {
+                tokens: vec![Tagged {
+                    token: index.to_string(),
+                    label: Label::Other,
+                }],
+                pieces: Vec::new(),
+                corrections: Vec::new(),
+                country: path.country,
+                score: *score,
+                nesting: tagger.place_nesting(&lattice, &path),
+                towns_apart: tagger.towns_apart(&lattice, &path),
+            }
+        })
+        .collect::<Vec<_>>();
+    LatticeTagger::band(&mut readings);
+    readings
+        .iter()
+        .map(|reading| {
+            (
+                reading.tokens[0].token.parse().expect("an index"),
+                reading.nesting,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_reading_with_a_wrong_region_keeps_its_place_by_score() {
+    use Label::*;
+    let tagger = LatticeTagger::new(
+        Dictionaries::from_entries([
+            (Field::Region, "愛知県", entry(200_000, "JP")),
+            (Field::Region, "京都府", entry(100_000, "JP")),
+            (Field::Locality, "名古屋市", entry(90_000, "JP")),
+        ])
+        .with_areas(
+            &[("愛知県", &[1]), ("名古屋市", &[2]), ("京都府", &[3])],
+            &[(1, 2)],
+        ),
+        Weights::built_in(),
+    );
+    let wrong_region: &[Label] = &[Locality, Region];
+    let unchecked: &[Label] = &[Other, Region];
+    assert_eq!(
+        banded(
+            &tagger,
+            "名古屋市, 京都府",
+            "JP",
+            &[(wrong_region, 10.0), (unchecked, 5.0)]
+        ),
+        [(0, PlaceNesting::Apart), (1, PlaceNesting::Unchecked)]
+    );
+}
+
+#[test]
+fn a_street_split_into_towns_comes_after_a_reading_whose_places_nest() {
+    use Label::*;
+    let tagger = LatticeTagger::new(
+        Dictionaries::from_entries([
+            (Field::Locality, "otter", entry(500, "CA")),
+            (Field::Locality, "georgina", entry(9_000, "CA")),
+            (Field::Region, "ontario", entry(100_000, "CA")),
+        ])
+        .with_areas(
+            &[("otter", &[11]), ("georgina", &[12]), ("ontario", &[13])],
+            &[(12, 13)],
+        ),
+        Weights::built_in(),
+    );
+    let split: &[Label] = &[HouseNumber, Locality, Street, Locality, Region];
+    let nested: &[Label] = &[HouseNumber, Street, Street, Locality, Region];
+    assert_eq!(
+        banded(
+            &tagger,
+            "21 otter cove, georgina, ontario",
+            "CA",
+            &[(split, 10.0), (nested, 5.0)]
+        ),
+        [(1, PlaceNesting::Nested), (0, PlaceNesting::Apart)]
+    );
+}
+
+#[test]
+fn a_town_without_an_id_comes_after_a_reading_whose_places_nest() {
+    use Label::*;
+    let tagger = LatticeTagger::new(
+        Dictionaries::from_entries([
+            (Field::Locality, "corbeil", entry(500, "CA")),
+            (Field::Locality, "montreal", entry(90_000, "CA")),
+            (Field::Region, "qc", entry(100_000, "CA")),
+            (Field::Country, "canada", entry(100_000, "CA")),
+        ])
+        .with_areas(
+            &[("corbeil", &[21]), ("qc", &[22]), ("canada", &[23])],
+            &[(21, 23), (22, 23)],
+        ),
+        Weights::built_in(),
+    );
+    let unverified: &[Label] = &[HouseNumber, Locality, Locality, Region, Country];
+    let nested: &[Label] = &[HouseNumber, Street, Locality, Region, Country];
+    assert_eq!(
+        banded(
+            &tagger,
+            "169 corbeil, montreal, qc, canada",
+            "CA",
+            &[(unverified, 10.0), (nested, 5.0)]
+        ),
+        [(1, PlaceNesting::Nested), (0, PlaceNesting::Apart)]
+    );
 }
 
 #[test]

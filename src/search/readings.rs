@@ -33,6 +33,7 @@ pub(super) fn readings(
     let mut plans = Vec::<QueryPlan>::new();
     let mut scores = Vec::<f32>::new();
     let mut pieces = Vec::<Vec<Tagged>>::new();
+    let mut nestings = Vec::<PlaceNesting>::new();
     let compound_unit = query_text.rfind('#').and_then(|at| {
         let before = &query_text[..at];
         if queries.places || !before.contains(char::is_numeric) {
@@ -80,6 +81,7 @@ pub(super) fn readings(
         {
             plans.push(plan);
             scores.push(parsed.score);
+            nestings.push(parsed.nesting);
             pieces.push(read);
             from_text.push(index < lattice::N_BEST);
         }
@@ -97,6 +99,7 @@ pub(super) fn readings(
         plans = filter_by(plans, keep);
         scores = filter_by(scores, keep);
         pieces = filter_by(pieces, keep);
+        nestings = filter_by(nestings, keep);
         from_text = filter_by(from_text, keep);
     }
     let text_count = from_text.iter().take_while(|from| **from).count();
@@ -104,6 +107,7 @@ pub(super) fn readings(
         plans,
         scores,
         pieces,
+        nestings,
         explanation,
         text_count,
     })
@@ -151,6 +155,7 @@ pub(super) struct Readings {
     pub(super) plans: Vec<QueryPlan>,
     pub(super) scores: Vec<f32>,
     pub(super) pieces: Vec<Vec<Tagged>>,
+    pub(super) nestings: Vec<PlaceNesting>,
     pub(super) explanation: Option<Explanation>,
     pub(super) text_count: usize,
 }
@@ -251,6 +256,7 @@ pub(super) struct Reading {
     pub(super) plan: QueryPlan,
     pub(super) score: f32,
     pub(super) pieces: Vec<Tagged>,
+    pub(super) nesting: PlaceNesting,
 }
 
 #[cfg(test)]

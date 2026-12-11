@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct Judging<'a> {
     pub(super) postcodes: postcodes::Postcodes<'a>,
+    pub(super) named_places: RefCell<HashMap<String, bool>>,
 }
 
 impl<'a> Judging<'a> {
@@ -274,7 +275,12 @@ impl<'a> Judging<'a> {
                 .as_ref()
                 .and_then(|_| unit_match(&hit.record, ranking)),
             locality: states(Label::Locality).then_some(locality),
-            region: states(Label::Region).then(|| part(Label::Region, verdict.region)),
+            region: (states(Label::Region)
+                || stated
+                    .region
+                    .as_ref()
+                    .is_some_and(|region| region.label == Label::Region && !region.adopted))
+            .then(|| part(Label::Region, verdict.region)),
             postcode: (!ranking.postcode.forms.is_empty()).then(|| Stand::part(verdict.postcode)),
             country: (states(Label::Country) || stated.requested)
                 .then(|| part(Label::Country, verdict.country)),

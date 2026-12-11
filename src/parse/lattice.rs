@@ -440,6 +440,14 @@ impl Gap {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaceNesting {
+    #[default]
+    Unchecked,
+    Nested,
+    Apart,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedQuery {
     pub tokens: Vec<Tagged>,
@@ -447,6 +455,8 @@ pub struct ParsedQuery {
     pub corrections: Vec<Option<String>>,
     pub country: Option<CountryCode>,
     pub score: f32,
+    pub nesting: PlaceNesting,
+    pub towns_apart: bool,
 }
 
 impl ParsedQuery {
@@ -675,7 +685,7 @@ impl LatticeTagger {
                 None => parsed.push(reading),
             }
         }
-        parsed.sort_by(|left, right| right.score.total_cmp(&left.score));
+        Self::band(&mut parsed);
         parsed.truncate(n);
         if let Some(best) = parsed.first() {
             explanation.best = best.score;
@@ -764,10 +774,13 @@ impl LatticeTagger {
         let flat = |span: &decode::Span, label: Label| signed_allows(lattice, signed, span, label);
         let allows: Option<decode::Allows<'_>> = signed.contains(&true).then_some(&flat);
         let mut paths = decode::best(lattice, &self.weights, n, allows);
-        if !paths.iter().all(|path| self.is_one_address(lattice, path)) {
+        if !paths.iter().all(|path| {
+            Self::is_well_formed(lattice, path)
+                && self.place_nesting(lattice, path) != PlaceNesting::Apart
+        }) {
             let addresses = decode::best(lattice, &self.weights, n.max(CONSTRAINED_PATHS), allows)
                 .into_iter()
-                .filter(|path| self.is_one_address(lattice, path))
+                .filter(|path| Self::is_well_formed(lattice, path))
                 .collect::<Vec<_>>();
             if !addresses.is_empty() {
                 paths = addresses;
@@ -782,9 +795,8 @@ impl LatticeTagger {
             .map_or((&tokens.words, &lattice.units), |(cut, units)| {
                 (&cut.words, units)
             });
-        paths
+        let mut parsed = paths
             .into_iter()
-            .take(n)
             .map(|path| {
                 let labels = path.labels(lattice);
                 let (pieces, corrections) = lattice
@@ -803,12 +815,17 @@ impl LatticeTagger {
                     corrections,
                     country: path.country,
                     score: path.score,
+                    nesting: self.place_nesting(lattice, &path),
+                    towns_apart: self.towns_apart(lattice, &path),
                 }
             })
-            .collect()
+            .collect::<Vec<_>>();
+        Self::band(&mut parsed);
+        parsed.truncate(n);
+        parsed
     }
 
-    fn is_one_address(&self, lattice: &Lattice, path: &decode::Path) -> bool {
+    fn is_well_formed(lattice: &Lattice, path: &decode::Path) -> bool {
         let labels = path.labels(lattice);
         for label in [Label::Country, Label::Region, Label::Postcode] {
             let fields = labels
@@ -829,28 +846,69 @@ impl LatticeTagger {
                     .chars()
                     .any(is_numeral)
         });
-        if numberless_house {
-            return false;
+        !numberless_house
+    }
+
+    fn place_nesting(&self, lattice: &Lattice, path: &decode::Path) -> PlaceNesting {
+        let places = Self::places(
+            lattice,
+            path,
+            &[Label::Locality, Label::Region, Label::Country],
+        );
+        if places.len() < 2 {
+            PlaceNesting::Unchecked
+        } else if self.all_nest(&places) {
+            PlaceNesting::Nested
+        } else {
+            PlaceNesting::Apart
         }
-        let places = path
+    }
+
+    fn band(readings: &mut [ParsedQuery]) {
+        readings.sort_by(|left, right| {
+            left.towns_apart
+                .cmp(&right.towns_apart)
+                .then(right.score.total_cmp(&left.score))
+        });
+    }
+
+    fn towns_apart(&self, lattice: &Lattice, path: &decode::Path) -> bool {
+        self.place_nesting(lattice, path) == PlaceNesting::Apart
+            && !self.towns_verified(lattice, path)
+    }
+
+    fn towns_verified(&self, lattice: &Lattice, path: &decode::Path) -> bool {
+        let towns = path
             .segments
             .iter()
-            .filter(|segment| {
-                matches!(
-                    segment.label,
-                    Label::Locality | Label::Region | Label::Country
-                )
+            .filter(|segment| segment.label == Label::Locality)
+            .map(|segment| {
+                let span = &lattice.spans[segment.span];
+                lattice.place(span.start, span.end)
             })
+            .collect::<Option<Vec<_>>>();
+        towns.is_some_and(|towns| self.all_nest(&towns))
+    }
+
+    fn places<'a>(lattice: &'a Lattice, path: &decode::Path, labels: &[Label]) -> Vec<&'a [u32]> {
+        path.segments
+            .iter()
+            .filter(|segment| labels.contains(&segment.label))
             .filter_map(|segment| {
                 let span = &lattice.spans[segment.span];
                 lattice.place(span.start, span.end)
             })
-            .collect::<Vec<_>>();
-        places.iter().enumerate().all(|(index, left)| {
-            places[index + 1..]
-                .iter()
-                .all(|right| self.dictionaries.nest(left, right))
-        })
+            .collect()
+    }
+
+    fn all_nest(&self, places: &[&[u32]]) -> bool {
+        let nest = |left: &[u32], right: &[u32]| {
+            left.iter().any(|id| right.contains(id)) || self.dictionaries.nest(left, right)
+        };
+        places
+            .iter()
+            .enumerate()
+            .all(|(index, left)| places[index + 1..].iter().all(|right| nest(left, right)))
     }
 
     fn lattice(&self, tokens: &Tokens, suppression: &Suppression) -> Lattice {

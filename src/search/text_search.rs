@@ -22,6 +22,7 @@ impl TextSearcher {
             plans,
             scores,
             pieces,
+            nestings,
             explanation,
             text_count,
         } = readings(&self.queries(), query_text, context, parses)?;
@@ -81,11 +82,13 @@ impl TextSearcher {
             .into_iter()
             .zip(scores)
             .zip(pieces)
-            .map(|((plan, score), pieces)| Reading {
+            .zip(nestings)
+            .map(|(((plan, score), pieces), nesting)| Reading {
                 text: plan.text(),
                 plan,
                 score,
                 pieces,
+                nesting,
             })
             .collect::<Vec<_>>();
         let extra = readings.split_off(text_count.min(readings.len()));
@@ -99,20 +102,19 @@ impl TextSearcher {
                     plan,
                     score: readings[index].score,
                     pieces: readings[index].pieces.clone(),
+                    nesting: readings[index].nesting,
                 });
             }
         }
         let judging = self.judging();
         let placer = judging.placer();
         let best_plan = &readings[0].plan;
-        let best = placer.resolve(best_plan, filters.countries)?;
+        let best = placer.resolve_reading(&readings[0], filters.countries)?;
         let stated = std::iter::once(Ok(best.clone()))
             .chain(readings[1..].iter().map(|reading| {
-                Ok(placer.resolve(&reading.plan, filters.countries)?.with_best(
-                    &reading.plan,
-                    &best,
-                    best_plan,
-                ))
+                Ok(placer
+                    .resolve_reading(reading, filters.countries)?
+                    .with_best(&reading.plan, &best, best_plan))
             }))
             .collect::<Result<Vec<_>>>()?;
         let mut first = None;
@@ -217,10 +219,11 @@ impl TextSearcher {
         .unwrap_or(unanswered);
         let mut answer = if pooled.hits.is_empty()
             && first.is_none()
-            && let Some(declined) = declined
+            && let Some((declined, declined_stated)) = declined
         {
             let (hits, _) = self.structured_search().structured_judged(
                 &declined.plan,
+                &declined_stated,
                 declined.hits,
                 &search,
                 &session,

@@ -251,6 +251,26 @@ Evidence.
 The set needs 2.9 MB of cache before a lazy DFA is built.
 Without it the PikeVM is about 70 times slower.
 
+### The parser reports nesting and never drops a reading for it
+
+Where. `LatticeTagger::place_nesting`, `LatticeTagger::is_well_formed` and `LatticeTagger::band` in `src/parse/lattice.rs`.
+
+A reading whose places do not nest is kept as written and marked apart, and search judges each answer against its places.
+Only readings with two regions, two postcodes or two countries, or a house number with no numeral, are dropped.
+When a reading of the n-best is not well formed or is apart, the parser decodes a wider set of readings and keeps every well-formed one.
+The readings then come in two bands, each in score order, and the list is cut to the n-best after banding.
+The second band holds the apart readings whose towns are not verified, where a town segment has no id or two town segments do not nest.
+So the written reading of a wrong-state query keeps its place by score, and a reading that splits a street into towns never displaces one whose places nest ("21 Otter Cove, Georgina, Ontario").
+A place written twice with one id nests with itself, so a city-state written as town and region is one place.
+No score changes.
+
+Evidence.
+
+On 160 wrong-state queries the old replacement left the written reading out of the n-best 65 times, and the top reading was exact on 85.
+With the bands the written reading is missing on 3 and the top reading is exact on 147, with no town read as street (34 before).
+Controls stay at 147 of 160 exact, messy addresses at 285 of 300, and full addresses rise from 278 to 280.
+Without the bands, keeping apart readings in plain score order lowered the controls to 145 and lost register rows such as "9309 171st St East, Puyallup", where "east" and "puyallup" were read as two towns.
+
 ### A query ending in a country is also read without it
 
 Where. `LatticeTagger::parse_explained` and `LatticeTagger::trailing_country` in `src/parse/lattice.rs`.
@@ -381,7 +401,8 @@ Where. `Placer::judge` in `src/search/placement.rs`.
 
 Each reading's stated town, its detail, a district written with the town, the region, the postcode and the countries are resolved once to area ids, keeping the ids that nest with each other.
 Every candidate of the text search is judged against them from its admin chain, read once per context tuple, and each stated level holds, partly holds, is silent, or contradicts.
-A candidate found by a lower reading is also judged by the best reading's places that its own reading does not read as another place.
+A candidate found by a lower reading is also judged by the best reading's places that its own reading does not resolve to a place.
+A lower reading that writes those words as a place that does not resolve ("arizona" read as a country the Pack lacks) takes the best reading's piece with the best reading's nesting, and that piece writes its part of the match.
 A detail adopted this way holds, partly holds or is silent, and never contradicts, since the lower reading may read its words as the street ("4634 boulevard St-Martin Ouest, Laval").
 A town partly holds a record in a longer town whose name holds its words ("Warwick" in West Warwick), a record in its postcode when it is that postcode's postal town, and a record near its point when it has no boundary.
 A town is silent for a record that lies in no town, no district and names no locality, and such a record is kept unmarked.
@@ -532,11 +553,19 @@ lodz, strasse, orsted, Taupō versus Taupo, Châteauneuf with a replacement char
 
 Where. `Placer::resolve` in `src/search/placement.rs`, and `TextSearcher::place_runs` and `TextSearcher::postal_town` in `src/search/queries.rs`.
 
-A Locality piece is looked up among areas and a Region piece among regions, by its written key, then the parser's correction, then its expanded key, then its joined initials, and each id's tier comes from its record's layer.
+A Locality piece is looked up among areas and a Region piece among regions, by its written key, the parser's correction, its expanded key and its joined initials, and it holds the ids all these forms find.
+Each id's tier comes from its record's layer.
+A form of a Locality piece that finds no id but is the whole name of some place in the Pack is judged by name as a town known only by name ("St John" is also "Saint John").
+A record holds such a piece when any form holds it and contradicts it only when every form does, and a form with ids is never judged by name, so a namesake does not hold by carrying the name.
+A form that names no place is no form, so a street type read into the town ("2nd St Neola") adds nothing.
 A Locality piece that is no area as a whole is read as the names in it, longest first.
 Pieces that share an id or nest keep the ids that nest.
+When the parser reports that a reading's places do not nest, or no id of a piece nests with another piece, every piece keeps all its ids.
 An outer and an inner town become the town and its detail.
-Neighbours named in one part ("Serfaus Fiss Ladis") count as one town that any of them holds when each has ids and no two nest.
+Neighbours named in one part ("Serfaus Fiss Ladis") count as one town that any of them holds when each has ids, none names only regions, and no two nest.
+A Locality piece or name that names only regions is the region, and when it repeats the written region its locality part is written from the region ("1 Pariser Platz, Berlin, Berlin").
+A two-letter word after a stated town, with nothing but a postcode or a country after it, is the stated region when the parser labelled it other or locality and a region whose subdivision code ends in it lies in a country where the town has an id ("100 Main Street, Columbus, IN").
+The parser's labels stay as they are, so a code it labelled street or country keeps that label, and a two-letter word that is the only place word keeps the parser's reading ("Main St, LA").
 A town also holds an address that names it while no area of its chain carries the name, the mailing town.
 A postal town is found from the Pack's own addresses, so no table of postal towns is needed ("Alexandria, VA 22310" is a postal town over part of Fairfax County).
 A town with no boundary partly holds the records whose few nearest settlements mapped only as a point include it.
@@ -555,6 +584,9 @@ Evidence.
 
 Bootle is a town with no boundary of its own, and its streets lie only in Sefton's.
 Seaforth in Huron East and Grey Lynn in Auckland have no boundary but an address can state them.
+The parser labels a region code after a town as a region in 71 of 80 own-state queries and 38 of 80 wrong-state ones, and as other or locality in most of the rest.
+"47 Douglas Avenue, St John, NB" found only St. John and St. John's under the written key, so the house in Saint John was judged outside until the expanded form counted.
+Of 215 register pieces that gain a form by expansion, 9 forms name a place, all of them saint towns.
 
 ### An answer outside a stated place is a marked fallback
 
@@ -571,6 +603,20 @@ A spot the structured stage finds outside the stated places is never its answer,
 Evidence.
 
 534 of 573 confident wrong-region answers on the planet sweep were the real address in its true region, so dropping the namesake loses the house, and presenting it as sure misleads.
+
+### When stated places do not nest, the town orders and the other place marks
+
+Where. `Placer::judge` and `Placer::keep_outside` in `src/search/placement.rs`.
+
+When a reading's places do not nest ("2915 North Chester Avenue, Indianapolis, Arizona"), an answer the stated town holds while another stated place contradicts it is placed misstated.
+It is marked `fallback` with the other place `unmatched`, it is kept whenever it is found, and it comes after the answers inside every stated place.
+It never settles the query, so the later readings still run and any inside answer they find comes first.
+The town orders, since it names the address more precisely and the house can lie in only one of the two places.
+Between two towns, the first written orders.
+
+Evidence.
+
+534 of 573 confident wrong-region answers on the planet sweep were the real address in its true region.
 
 ### A written country is judged like a written region
 

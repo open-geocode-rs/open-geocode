@@ -44,7 +44,7 @@ use crate::{
     pack::{self, Point, PointPrecision, RowIndex, Summary},
     parse::{
         lattice::{
-            self, Explanation, LabelSet, LatticeTagger, Tokens, automaton_builder,
+            self, Explanation, LabelSet, LatticeTagger, PlaceNesting, Tokens, automaton_builder,
             dictionary::{Dictionaries, Field as NameField, designates_unit},
             dictionary_key, glued_stem,
         },
@@ -3849,6 +3849,7 @@ impl TextSearcher {
     fn judging(&self) -> judging::Judging<'_> {
         judging::Judging {
             postcodes: self.postcodes(),
+            named_places: RefCell::default(),
         }
     }
 }

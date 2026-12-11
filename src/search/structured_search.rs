@@ -10,7 +10,7 @@ impl StructuredSearch<'_> {
         &self,
         cx: &StructuredContext<'_, '_>,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
-        declined: &mut Option<Answer>,
+        declined: &mut Option<(Answer, StatedPlaces)>,
         outside: &mut Vec<(usize, TextSearchHit)>,
     ) -> Result<Option<Answer>> {
         let streets = cx.readings[..cx.parsed]
@@ -88,7 +88,11 @@ impl StructuredSearch<'_> {
                 .take(cx.search.limit)
                 .collect::<Vec<_>>()
         };
-        let decline = |hits: Vec<TextSearchHit>| Some(Answer::of(reading, hits));
+        let stated = self
+            .judging
+            .placer()
+            .resolve_reading(reading, cx.search.filters.countries)?;
+        let decline = |hits: Vec<TextSearchHit>| Some((Answer::of(reading, hits), stated.clone()));
         let lone_name = reading.plan.context.is_empty()
             && !reading.plan.subject.iter().any(|word| {
                 self.documents
@@ -103,8 +107,13 @@ impl StructuredSearch<'_> {
             *declined = decline(hits_of(explained));
             return Ok(None);
         }
-        let (hits, towns_known) =
-            self.structured_judged(&reading.plan, hits_of(explained), cx.search, cx.session)?;
+        let (hits, towns_known) = self.structured_judged(
+            &reading.plan,
+            &stated,
+            hits_of(explained),
+            cx.search,
+            cx.session,
+        )?;
         let (spilled, hits): (Vec<_>, Vec<_>) =
             hits.into_iter().partition(|hit| hit.placement.is_outside());
         outside.extend(spilled.into_iter().map(|hit| (found_reading, hit)));
@@ -125,14 +134,11 @@ impl StructuredSearch<'_> {
     pub(super) fn structured_judged(
         &self,
         plan: &QueryPlan,
+        stated: &StatedPlaces,
         hits: Vec<TextSearchHit>,
         search: &Search<'_>,
         session: &Session,
     ) -> Result<(Vec<TextSearchHit>, bool)> {
-        let stated = self
-            .judging
-            .placer()
-            .resolve(plan, search.filters.countries)?;
         let towns_known = stated.town.is_some()
             || !plan
                 .context
@@ -153,7 +159,7 @@ impl StructuredSearch<'_> {
             plan,
             Attempt::Scoped,
             &ranking,
-            &stated,
+            stated,
             hits,
             session,
             usize::MAX,
