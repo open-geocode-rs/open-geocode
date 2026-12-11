@@ -3734,7 +3734,7 @@ impl TextSearcher {
     }
 }
 
-use judging::{Judged, Parts, RecordAreas, Standing, StatedArea, StatedNames};
+use judging::{Judged, Parts, RecordAreas, Standing, StatedNames};
 
 mod placement;
 use placement::{Chain, Placement, Placer, Settlement, Stand, StatedPlaces, Verdict};

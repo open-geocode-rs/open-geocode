@@ -235,7 +235,8 @@ impl TextSearcher {
             &alternative,
             Depth::Retry,
             |session, plan, postcode, hit| {
-                self.witness_number_reading(reading, session, plan, postcode, hit)?;
+                let stated = self.judging().placer().resolve(plan, &[])?;
+                self.witness_number_reading(reading, session, plan, &stated, postcode, hit)?;
                 Ok(true)
             },
         )

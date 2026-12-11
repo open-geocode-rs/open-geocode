@@ -10,105 +10,18 @@ impl<'a> Judging<'a> {
         let dictionaries = self.postcodes.queries.tagger.dictionaries();
         let covered = |country: &CountryCode| dictionaries.country_weight(*country) > 0.0;
         let mut places = WrittenPlaces::default();
-        for part in context {
-            let Some(key) = dictionary_key(&part.words.join(" ")) else {
-                continue;
-            };
-            let country_of = |field| {
-                dictionaries
-                    .get(field, &key)
-                    .and_then(|entry| entry.country)
-                    .filter(covered)
-            };
-            match part.label {
-                Label::Country => {
-                    if let Some(country) = country_of(NameField::Country)
-                        && !places.countries.contains(&country)
-                    {
-                        places.countries.push(country);
-                    }
-                }
-                Label::Region => {
-                    let country = country_of(NameField::Region).filter(|country| {
-                        dictionaries
-                            .get(NameField::Country, &key)
-                            .and_then(|entry| entry.country)
-                            .is_none_or(|named| named == *country)
-                    });
-                    places.regions.push(StatedRegion {
-                        words: part.words.clone(),
-                        country,
-                        regions: dictionaries
-                            .regions(&key)
-                            .into_iter()
-                            .map(RowIndex::from)
-                            .collect(),
-                    });
-                }
-                _ => {}
+        for part in context.iter().filter(|part| part.label == Label::Country) {
+            let country = dictionary_key(&part.words.join(" "))
+                .and_then(|key| dictionaries.get(NameField::Country, &key))
+                .and_then(|entry| entry.country)
+                .filter(covered);
+            if let Some(country) = country
+                && !places.countries.contains(&country)
+            {
+                places.countries.push(country);
             }
         }
         places
-    }
-
-    pub(super) fn region_agreement(
-        &self,
-        hit: &TextSearchHit,
-        places: &WrittenPlaces,
-        session: &Session,
-    ) -> Result<Option<bool>> {
-        let (country, region) = self.place_agreement(hit, places, session)?;
-        Ok(match (country, region) {
-            (Some(false), _) | (_, Some(false)) => Some(false),
-            (None, None) => None,
-            _ => Some(true),
-        })
-    }
-
-    pub(super) fn place_agreement(
-        &self,
-        hit: &TextSearchHit,
-        places: &WrittenPlaces,
-        session: &Session,
-    ) -> Result<(Option<bool>, Option<bool>)> {
-        let country = hit.features.country;
-        let in_country = country
-            .filter(|_| !places.countries.is_empty())
-            .map(|country| places.countries.contains(&country));
-        if in_country == Some(false) {
-            return Ok((in_country, None));
-        }
-        let mut in_region = None;
-        for region in &places.regions {
-            if let (Some(stated), Some(country)) = (region.country, country)
-                && stated != country
-            {
-                return Ok((in_country, Some(false)));
-            }
-            if region.regions.is_empty() {
-                continue;
-            }
-            let chain = self.regions_of(hit.record_id, session)?;
-            let stated_by_address = hit
-                .record
-                .address
-                .region
-                .as_deref()
-                .and_then(search_key)
-                .is_some_and(|stated| {
-                    let words = stated.split_whitespace().collect::<HashSet<_>>();
-                    region
-                        .words
-                        .iter()
-                        .all(|word| words.contains(word.as_str()))
-                });
-            if stated_by_address || chain.iter().any(|id| region.regions.contains(id)) {
-                in_region = Some(true);
-            } else if !chain.is_empty() {
-                return Ok((in_country, Some(false)));
-            }
-        }
-        Ok((in_country, in_region))
     }
 
     pub(super) fn placer(&self) -> Placer<'_, 'a> {
@@ -356,90 +269,6 @@ impl<'a> Judging<'a> {
             !stated.is_empty() && !own.is_empty() && stated.is_disjoint(own)
         };
         differs(&stated.directions, &own.directions) || differs(&stated.types, &own.types)
-    }
-
-    pub(super) fn area_agreement(
-        &self,
-        hit: &TextSearchHit,
-        stated: &[StatedArea],
-        postcode: &QueryPostcode,
-        session: &Session,
-    ) -> Result<Option<bool>> {
-        Ok(self
-            .area_standing(hit, stated, postcode, session)?
-            .map(Standing::agrees))
-    }
-
-    pub(super) fn area_standing(
-        &self,
-        hit: &TextSearchHit,
-        stated: &[StatedArea],
-        postcode: &QueryPostcode,
-        session: &Session,
-    ) -> Result<Option<Standing>> {
-        if stated.is_empty() {
-            return Ok(None);
-        }
-        let areas = self.areas_of(hit.record_id, session)?;
-        let mut settlements = None;
-        let mut standing = None;
-        for area in stated {
-            let mut names = if area.label == Label::Region {
-                areas.regions.clone()
-            } else {
-                areas.localities.clone()
-            };
-            if area.label == Label::Locality && !area.names.whole {
-                names.extend(areas.regions.iter().cloned());
-            }
-            if names.is_empty() {
-                continue;
-            }
-            let names_one = |words: &Vec<String>, names: &[String]| {
-                names.iter().any(|name| {
-                    let name = name.split_whitespace().collect::<HashSet<_>>();
-                    words.iter().all(|word| name.contains(word.as_str()))
-                })
-            };
-            let agrees_with = |names: &[String]| {
-                if area.names.any {
-                    area.names.names.iter().any(|words| names_one(words, names))
-                } else {
-                    area.names.names.iter().all(|words| names_one(words, names))
-                }
-            };
-            let whole = area.names.names.iter().any(|words| {
-                let words = words.iter().map(String::as_str).collect::<HashSet<_>>();
-                names
-                    .iter()
-                    .any(|name| name.split_whitespace().collect::<HashSet<_>>() == words)
-            });
-            let named = agrees_with(&names);
-            let mut agrees = named;
-            if !agrees && area.label == Label::Locality {
-                agrees =
-                    area.postal && self.postcodes.postcode_agreement(hit, postcode)? == Some(true);
-                if !agrees {
-                    if settlements.is_none() {
-                        settlements = Some(
-                            self.near_settlements(hit, session)?
-                                .iter()
-                                .flat_map(|settlement| settlement.names.iter().cloned())
-                                .collect::<Vec<_>>(),
-                        );
-                    }
-                    agrees = settlements.as_deref().is_some_and(agrees_with);
-                }
-            }
-            if !agrees {
-                return Ok(Some(Standing::Contradicts));
-            }
-            standing = Some(match (named && whole, standing) {
-                (true, None | Some(Standing::Own)) => Standing::Own,
-                _ => Standing::Taken,
-            });
-        }
-        Ok(standing)
     }
 
     pub(super) fn near_settlements(
@@ -740,17 +569,9 @@ impl Parts {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct StatedArea {
-    pub(super) label: Label,
-    pub(super) names: StatedNames,
-    pub(super) postal: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub(super) struct StatedNames {
     pub(super) names: Vec<Vec<String>>,
     pub(super) any: bool,
-    pub(super) whole: bool,
 }
 
 impl StatedNames {
@@ -758,7 +579,6 @@ impl StatedNames {
         Self {
             names: vec![words],
             any: false,
-            whole: true,
         }
     }
 
@@ -776,14 +596,6 @@ impl StatedNames {
 #[derive(Debug, Default)]
 pub(super) struct WrittenPlaces {
     pub(super) countries: Vec<CountryCode>,
-    pub(super) regions: Vec<StatedRegion>,
-}
-
-#[derive(Debug)]
-pub(super) struct StatedRegion {
-    pub(super) words: Vec<String>,
-    pub(super) country: Option<CountryCode>,
-    pub(super) regions: Vec<RowIndex>,
 }
 
 #[derive(Debug, Default)]
@@ -990,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn a_county_names_the_town_only_of_a_record_no_town_holds() {
+    fn a_county_written_as_the_town_holds_a_house_in_a_town_of_that_county() {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
 
         assert_eq!(
@@ -999,8 +811,8 @@ mod tests {
         );
         assert_eq!(
             geocode(&searcher, "1 Social Street", Some("Providence"), None).as_deref(),
-            Some("osm:relation:6001"),
-            "Woonsocket is in Providence County, not in Providence"
+            Some("osm:node:6003"),
+            "Woonsocket lies in Providence County"
         );
         assert_eq!(
             geocode(&searcher, "7 Farm Lane", Some("Providence"), None).as_deref(),

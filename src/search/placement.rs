@@ -2453,4 +2453,44 @@ mod tests {
             hit_ids(&hits)
         );
     }
+
+    fn ask_row(address: &str, locality: &str, region: &str) -> Option<TextSearchHit> {
+        TextSearcher::open(&*PLACEMENT)
+            .expect("searcher")
+            .geocode_address(&AddressGeocodeOptions {
+                countries: Vec::new(),
+                address: address.to_string(),
+                locality: Some(locality.to_string()),
+                region: Some(region.to_string()),
+                postcode: None,
+                limit: 10,
+                layer: None,
+            })
+            .expect("geocode")
+            .map(|found| found.hit)
+    }
+
+    #[test]
+    fn a_row_with_a_stated_region_refuses_a_house_elsewhere() {
+        let hit = ask_row("100 Main Street", "Columbus", "IN").expect("an answer");
+        assert_eq!(
+            (hit.record.id.as_str(), hit.fallback),
+            ("osm:relation:19021", true)
+        );
+    }
+
+    #[test]
+    fn a_row_and_a_query_judge_a_town_alike() {
+        let row = ask_row("5 Washington Street", "Columbus", "Indiana").expect("an answer");
+        let query = ask_placement("5 Washington Street, Columbus, Indiana");
+        let query = query.first().expect("an answer");
+        assert_eq!(
+            (row.record.id.as_str(), row.fallback, row.matched),
+            (query.record.id.as_str(), query.fallback, query.matched)
+        );
+        assert_eq!(
+            (row.record.id.as_str(), row.fallback),
+            ("osm:node:19032", false)
+        );
+    }
 }

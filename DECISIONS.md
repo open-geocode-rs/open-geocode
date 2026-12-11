@@ -309,6 +309,9 @@ Geocoding a structured row is stricter than search.
 A hit outside the row's stated postcode is no answer, where in search it only ranks down.
 A street standing in for a missing number must have a given postcode confirmed by postcode data, not merely uncontradicted.
 A stated area must be confirmed and a name the Pack has never heard of neither confirms nor rejects.
+A row is judged by the same placement verdict as a query.
+It keeps only answers inside every stated place, or inside the stated town but outside its detail, and the stated places standing in when nothing else is kept.
+A district written where the town goes holds a house in any town of that district, for a row as for a query, since register rows often write the county or municipal district in the town field.
 A parse with no house number ("997" read as a unit) is not given as an exact house, because search would answer it with the street group's first address, a house the query never named.
 A weaker parse that reads the number as a unit or a word is refused for the same reason.
 
