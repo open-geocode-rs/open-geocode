@@ -553,7 +553,8 @@ mod tests {
     use super::*;
     use crate::feature_properties::PartMatch;
     use crate::search::{
-        AddressGeocodeOptions, TextAutocompleteOptions, TextSearchOptions, suggest, test_corpus::*,
+        AddressGeocodeOptions, TextAutocompleteOptions, TextSearchOptions, suggest_text,
+        test_corpus::*,
     };
 
     #[test]
@@ -637,9 +638,9 @@ mod tests {
         let estimate_id = "derived:estimate:189:osm:node:13011:osm:node:13012";
         for hit in [
             searcher
-                .autocomplete(&options)
+                .autocomplete_text(&options)
                 .expect("address suggestions"),
-            suggest(&searcher, &places, &options).expect("mixed suggestions"),
+            suggest_text(&searcher, &places, &options).expect("mixed suggestions"),
         ] {
             assert_eq!(hit.len(), 1);
             assert_eq!(hit[0].record.id, estimate_id);
@@ -650,7 +651,7 @@ mod tests {
         }
 
         let suggest_for = |query: &str| {
-            suggest(
+            suggest_text(
                 &searcher,
                 &places,
                 &TextAutocompleteOptions {
@@ -691,7 +692,7 @@ mod tests {
         ] {
             assert!(
                 searcher
-                    .autocomplete(&excluded)
+                    .autocomplete_text(&excluded)
                     .expect("suggestions")
                     .is_empty()
             );
@@ -703,7 +704,7 @@ mod tests {
         let addresses = TextSearcher::open(&*NUMBERS).expect("searcher");
         let places = addresses.places();
         let ask = |query: &str, layer: Option<Layer>| {
-            suggest(
+            suggest_text(
                 &addresses,
                 &places,
                 &TextAutocompleteOptions {
@@ -762,7 +763,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
         let places = searcher.places();
         let ask = |query: &str, layer: Option<Layer>, focus| {
-            suggest(
+            suggest_text(
                 &searcher,
                 &places,
                 &TextAutocompleteOptions {

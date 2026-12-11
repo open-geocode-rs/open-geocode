@@ -979,19 +979,19 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                     layer: None,
                     ..options.clone()
                 };
-                let hits = state.places.autocomplete(&options)?;
+                let hits = state.places.autocomplete(&options, &typed)?;
                 prefer_poi_names(state, &options, limit, hits)?.0
             }
             Some(Layer::Postcode) => {
                 let hits = state.searcher.postcode_reading(&options)?;
                 if hits.is_empty() {
-                    state.searcher.autocomplete(&options)?
+                    state.searcher.autocomplete(&options, &typed)?
                 } else {
                     hits
                 }
             }
             Some(_) => {
-                let hits = state.searcher.autocomplete(&options)?;
+                let hits = state.searcher.autocomplete(&options, &typed)?;
                 crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
             }
             None => {
@@ -1000,7 +1000,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                 if !postcode {
                     placed = state.searcher.place_in_area(&options)?;
                 }
-                let mut named = suggest(&state.searcher, &state.places, &options)?;
+                let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
                 if named.is_empty() {
                     named = state.searcher.short_named(&options)?;
                     named.extend(state.places.short_named(&options)?);

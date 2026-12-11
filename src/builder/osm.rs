@@ -6440,7 +6440,7 @@ mod tests {
         assert!(search("Memorial Bench", None).is_empty());
 
         let suggestions = places
-            .autocomplete(&TextAutocompleteOptions {
+            .autocomplete_text(&TextAutocompleteOptions {
                 query: "riverdale fa".into(),
                 limit: 5,
                 layer: None,

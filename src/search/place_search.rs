@@ -787,12 +787,12 @@ mod tests {
             (
                 "autocomplete",
                 true,
-                Box::new(|options| searcher.autocomplete(options).expect("autocomplete")),
+                Box::new(|options| searcher.autocomplete_text(options).expect("autocomplete")),
             ),
             (
                 "place autocomplete",
                 true,
-                Box::new(|options| places.autocomplete(options).expect("autocomplete")),
+                Box::new(|options| places.autocomplete_text(options).expect("autocomplete")),
             ),
             (
                 "short name",
@@ -807,7 +807,7 @@ mod tests {
             (
                 "suggest",
                 false,
-                Box::new(|options| suggest(searcher, places, options).expect("suggest")),
+                Box::new(|options| suggest_text(searcher, places, options).expect("suggest")),
             ),
             (
                 "place in area",

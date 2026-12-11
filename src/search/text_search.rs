@@ -78,45 +78,11 @@ impl TextSearcher {
             focus,
             limit,
         };
-        let mut readings = plans
-            .into_iter()
-            .zip(scores)
-            .zip(pieces)
-            .zip(nestings)
-            .map(|(((plan, score), pieces), nesting)| Reading {
-                text: plan.text(),
-                plan,
-                score,
-                pieces,
-                nesting,
-            })
-            .collect::<Vec<_>>();
-        let extra = readings.split_off(text_count.min(readings.len()));
-        let parsed = readings.len();
-        for index in 0..parsed {
-            if let Some(plan) = trim_plan(&self.tagger, &readings[index].plan)
-                && !readings.iter().any(|held| held.plan == plan)
-            {
-                readings.push(Reading {
-                    text: plan.text(),
-                    plan,
-                    score: readings[index].score,
-                    pieces: readings[index].pieces.clone(),
-                    nesting: readings[index].nesting,
-                });
-            }
-        }
+        let (mut readings, extra, parsed) =
+            text_readings(&self.tagger, plans, scores, pieces, nestings, text_count);
         let judging = self.judging();
         let placer = judging.placer();
-        let best_plan = &readings[0].plan;
-        let best = placer.resolve_reading(&readings[0], filters.countries)?;
-        let stated = std::iter::once(Ok(best.clone()))
-            .chain(readings[1..].iter().map(|reading| {
-                Ok(placer
-                    .resolve_reading(reading, filters.countries)?
-                    .with_best(&reading.plan, &best, best_plan))
-            }))
-            .collect::<Result<Vec<_>>>()?;
+        let stated = placer.resolve_readings(&readings, filters.countries)?;
         let mut first = None;
         let mut declined = None;
         let mut spilled = Vec::new();

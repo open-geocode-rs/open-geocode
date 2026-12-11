@@ -86,7 +86,7 @@ pub(super) fn readings(
             from_text.push(index < lattice::N_BEST);
         }
     }
-    if parses != Parses::All
+    if parses == Parses::AddressLine
         && plans
             .first()
             .is_some_and(|plan| plan.house_number.is_some())
@@ -111,6 +111,45 @@ pub(super) fn readings(
         explanation,
         text_count,
     })
+}
+
+pub(super) fn text_readings(
+    tagger: &LatticeTagger,
+    plans: Vec<QueryPlan>,
+    scores: Vec<f32>,
+    pieces: Vec<Vec<Tagged>>,
+    nestings: Vec<PlaceNesting>,
+    text_count: usize,
+) -> (Vec<Reading>, Vec<Reading>, usize) {
+    let mut readings = plans
+        .into_iter()
+        .zip(scores)
+        .zip(pieces)
+        .zip(nestings)
+        .map(|(((plan, score), pieces), nesting)| Reading {
+            text: plan.text(),
+            plan,
+            score,
+            pieces,
+            nesting,
+        })
+        .collect::<Vec<_>>();
+    let extra = readings.split_off(text_count.min(readings.len()));
+    let parsed = readings.len();
+    for index in 0..parsed {
+        if let Some(plan) = trim_plan(tagger, &readings[index].plan)
+            && !readings.iter().any(|held| held.plan == plan)
+        {
+            readings.push(Reading {
+                text: plan.text(),
+                plan,
+                score: readings[index].score,
+                pieces: readings[index].pieces.clone(),
+                nesting: readings[index].nesting,
+            });
+        }
+    }
+    (readings, extra, parsed)
 }
 
 pub(super) fn trim_plan(tagger: &LatticeTagger, plan: &QueryPlan) -> Option<QueryPlan> {
@@ -147,7 +186,6 @@ pub(super) fn trim_plan(tagger: &LatticeTagger, plan: &QueryPlan) -> Option<Quer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Parses {
     All,
-    Numbered,
     AddressLine,
 }
 

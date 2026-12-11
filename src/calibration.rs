@@ -297,7 +297,9 @@ fn row_examples(
         take(searcher.search(&TextSearchOptions::new(query.clone(), ANSWERS_PER_QUERY))?);
     }
     if let Some(prefix) = prefix {
-        take(searcher.autocomplete(&TextAutocompleteOptions::new(prefix, ANSWERS_PER_QUERY))?);
+        let options = TextAutocompleteOptions::new(prefix, ANSWERS_PER_QUERY);
+        let typed = searcher.typed_places(&options.query, &options.countries)?;
+        take(searcher.autocomplete(&options, &typed)?);
     }
     Ok((queries.len() + usize::from(prefix.is_some()), examples))
 }

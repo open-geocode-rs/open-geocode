@@ -2198,8 +2198,9 @@ pub fn suggest(
     addresses: &TextSearcher,
     places: &TextSearcher,
     options: &TextAutocompleteOptions,
+    typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
-    let hits = suggest_typed(addresses, places, options)?;
+    let hits = suggest_typed(addresses, places, options, typed)?;
     if !hits.is_empty() || options.query.ends_with(char::is_whitespace) {
         return Ok(hits);
     }
@@ -2217,7 +2218,8 @@ pub fn suggest(
         query: before.trim_end_matches([',', ' ']).to_owned(),
         ..options.clone()
     };
-    let mut found = suggest_typed(addresses, places, &shorter)?;
+    let shorter_places = addresses.typed_places(&shorter.query, &shorter.countries)?;
+    let mut found = suggest_typed(addresses, places, &shorter, &shorter_places)?;
     found.retain(|hit| {
         label_words(&hit.record)
             .iter()
@@ -2229,20 +2231,31 @@ pub fn suggest(
     Ok(found)
 }
 
-fn suggest_typed(
+#[cfg(test)]
+pub(crate) fn suggest_text(
     addresses: &TextSearcher,
     places: &TextSearcher,
     options: &TextAutocompleteOptions,
 ) -> Result<Vec<TextSearchHit>> {
+    let typed = addresses.typed_places(&options.query, &options.countries)?;
+    suggest(addresses, places, options, &typed)
+}
+
+fn suggest_typed(
+    addresses: &TextSearcher,
+    places: &TextSearcher,
+    options: &TextAutocompleteOptions,
+    typed: &TypedPlaces<'_>,
+) -> Result<Vec<TextSearchHit>> {
     if options.layer.as_deref() == Some(Layer::Poi.as_str()) {
-        return places.autocomplete(options);
+        return places.autocomplete(options, typed);
     }
     if addresses
         .completion()
         .numbered_completion_focus(options)
         .is_some()
     {
-        return addresses.autocomplete(options);
+        return addresses.autocomplete(options, typed);
     }
     let directional = addresses
         .completion()
@@ -2274,7 +2287,7 @@ fn suggest_typed(
             continue;
         }
         if mixed.iter().all(|hit| hit.fallback) {
-            let houses = addresses.complete_address(options)?;
+            let houses = addresses.complete_address(options, typed)?;
             if !houses.is_empty() {
                 let mut hits = completion::Autocomplete::with_streets(houses, mixed);
                 hits.truncate(effective_autocomplete_limit(options.limit));
@@ -2285,7 +2298,7 @@ fn suggest_typed(
             && !mixed.iter().any(|hit| within_bias(hit, focus))
         {
             if let Some(local) = addresses
-                .autocomplete_address(options, true)?
+                .autocomplete_address(options, true, typed)?
                 .into_iter()
                 .find(|hit| within_bias(hit, focus))
             {
@@ -2312,9 +2325,10 @@ fn suggest_typed(
         return Ok(mixed);
     }
     if let Some(normalized) = autocomplete_country_alias(options) {
-        return suggest(addresses, places, &normalized);
+        let typed = addresses.typed_places(&normalized.query, &normalized.countries)?;
+        return suggest(addresses, places, &normalized, &typed);
     }
-    addresses.complete_address(options)
+    addresses.complete_address(options, typed)
 }
 
 fn autocomplete_country_alias(
@@ -3169,7 +3183,7 @@ mod tests {
                 focus: Some(LISTED_CALLER),
                 bbox: None,
             };
-            let hits = suggest(&searcher, &searcher.places(), &options).expect("suggest");
+            let hits = suggest_text(&searcher, &searcher.places(), &options).expect("suggest");
             rank_places(&searcher, &options, hits, &Caller::default(), false)
                 .expect("ranked")
                 .first()
@@ -3189,7 +3203,7 @@ mod tests {
             focus: Some(LISTED_CALLER),
             bbox: None,
         };
-        let hits = suggest(&searcher, &searcher.places(), &options).expect("suggest");
+        let hits = suggest_text(&searcher, &searcher.places(), &options).expect("suggest");
         rank_places(&searcher, &options, hits, &Caller::default(), false)
             .expect("ranked")
             .first()
@@ -3305,7 +3319,7 @@ mod tests {
         assert!(!hits.is_empty());
         assert!(hits.iter().all(|hit| hit.confidence.is_none()));
         let suggestions = searcher
-            .autocomplete(&TextAutocompleteOptions::new("10 King St", 5))
+            .autocomplete_text(&TextAutocompleteOptions::new("10 King St", 5))
             .expect("autocomplete");
         assert!(suggestions.iter().all(|hit| hit.confidence.is_some()));
         assert!(suggestions.iter().all(|hit| hit.features.prefix));
@@ -3350,7 +3364,7 @@ mod tests {
             "house 5 lies past the east edge, though its group's extent meets the box"
         );
         let suggestions = searcher
-            .autocomplete(&TextAutocompleteOptions {
+            .autocomplete_text(&TextAutocompleteOptions {
                 bbox: Some(bbox),
                 ..TextAutocompleteOptions::new("2 Birch", 5)
             })
@@ -3669,7 +3683,7 @@ mod tests {
         assert_eq!(toronto[0], "osm:node:1304", "the stated unit ranks first");
         assert_eq!(toronto.len(), 2);
         let autocomplete = searcher
-            .autocomplete(&TextAutocompleteOptions::new("13 spruce", 5))
+            .autocomplete_text(&TextAutocompleteOptions::new("13 spruce", 5))
             .expect("autocomplete");
         assert_eq!(hit_ids(&autocomplete), vec!["osm:node:1308"]);
     }
@@ -3957,7 +3971,7 @@ fn one_per_item(pack: &pack::Reader, hits: &mut Vec<TextSearchHit>, limit: usize
 }
 
 mod completion;
-pub(crate) use completion::TypedPlaces;
+pub use completion::TypedPlaces;
 
 impl TextSearcher {
     pub fn place_in_area(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
@@ -4056,7 +4070,7 @@ impl TextSearcher {
 }
 
 mod readings;
-use readings::{Parses, Reading, Readings, clean_query, readings, spelt, trim_plan};
+use readings::{Parses, Reading, Readings, clean_query, readings, spelt, text_readings};
 
 mod text_search;
 
