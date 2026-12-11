@@ -61,32 +61,9 @@ impl TextSearcher {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-        let areas = context
-            .iter()
-            .filter(|part| matches!(part.label, Label::Locality | Label::Region))
-            .collect::<Vec<_>>();
-        let known = self
-            .queries()
-            .known_area_words(areas.iter().flat_map(|part| &part.words))?;
-        let postcode_text = context
-            .iter()
-            .find(|part| part.is_postcode())
-            .map(|part| part.words.join(" "));
-        let mut stated = Vec::new();
-        for part in &areas {
-            if let Some(area) =
-                self.queries()
-                    .stated_area(part, &known, postcode_text.as_deref())?
-            {
-                stated.push(area);
-            }
-        }
-        let stated_localities = stated
-            .iter()
-            .filter(|area| area.label == Label::Locality)
-            .cloned()
-            .collect::<Vec<_>>();
-        let places = self.judging().written_places(&context);
+        let judging = self.judging();
+        let placer = judging.placer();
+        let mut resolved = Vec::<(QueryPlan, StatedPlaces)>::new();
         let Variants {
             query,
             mut hits,
@@ -102,29 +79,17 @@ impl TextSearcher {
             None,
             None,
             |session, plan, postcode, hit| {
-                let stands_in =
-                    plan.house_number.is_some() && hit.record.layer == Layer::Street.as_str();
-                let in_postcode = match self.postcodes().postcode_agreement(hit, postcode)? {
-                    Some(agrees) => agrees,
-                    None => !stands_in || postcode.forms.is_empty(),
+                let at = if let Some(at) = resolved.iter().position(|(held, _)| held == plan) {
+                    at
+                } else {
+                    resolved.push((plan.clone(), placer.resolve(plan, &options.countries)?));
+                    resolved.len() - 1
                 };
-                let unnumbered_address =
-                    plan.house_number.is_none() && hit.record.layer == Layer::Address.as_str();
-                let in_areas = match self.judging().region_agreement(hit, &places, session)? {
-                    Some(false) => false,
-                    Some(true) => self
-                        .judging()
-                        .area_agreement(hit, &stated_localities, postcode, session)?
-                        .unwrap_or(stated_localities.is_empty()),
-                    None => self
-                        .judging()
-                        .area_agreement(hit, &stated, postcode, session)?
-                        .unwrap_or(stated.is_empty()),
-                };
-                let accepted =
-                    hit.record.point.is_some() && !unnumbered_address && in_postcode && in_areas;
+                let stated = &resolved[at].1;
+                let verdict = placer.judge(stated, hit, session)?;
+                let accepted = row_keeps(plan, verdict, hit);
                 if accepted && let Some(reading) = reading.as_deref_mut() {
-                    self.witness_number_reading(reading, session, plan, postcode, hit)?;
+                    self.witness_number_reading(reading, session, plan, stated, postcode, hit)?;
                 }
                 Ok(accepted)
             },
@@ -143,20 +108,19 @@ impl TextSearcher {
         reading: &mut number_reading::AddressVariant,
         session: &Session,
         plan: &QueryPlan,
+        stated: &StatedPlaces,
         postcode: &QueryPostcode,
         hit: &TextSearchHit,
     ) -> Result<()> {
         if !reading.could_add_witness(hit) {
             return Ok(());
         }
-        let judging = self.judging();
-        let stated = judging.placer().resolve(plan, &[])?;
         let ranking = plan_ranking(plan, &QueryWords::default(), None, postcode.clone());
-        let Judged { hits, .. } = judging.judged(
+        let Judged { hits, .. } = self.judging().judged(
             plan,
             Attempt::Scoped,
             &ranking,
-            &stated,
+            stated,
             vec![hit.clone()],
             session,
             1,
@@ -166,4 +130,16 @@ impl TextSearcher {
         }
         Ok(())
     }
+}
+
+fn row_keeps(plan: &QueryPlan, verdict: Verdict, hit: &TextSearchHit) -> bool {
+    let numbered = plan.house_number.is_some();
+    let layer = hit.record.layer.as_str();
+    let unnumbered_address = !numbered && layer == Layer::Address.as_str();
+    let street_unconfirmed =
+        numbered && layer == Layer::Street.as_str() && verdict.postcode == Some(Stand::Silent);
+    hit.record.point.is_some()
+        && !unnumbered_address
+        && !street_unconfirmed
+        && matches!(verdict.placement, Placement::Held | Placement::Detail)
 }

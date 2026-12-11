@@ -399,35 +399,7 @@ impl<'a> Queries<'a> {
                 !left.is_empty() && !right.is_empty() && !dictionaries.nest(left, right)
             })
         });
-        Some(StatedNames {
-            names,
-            any,
-            whole: false,
-        })
-    }
-
-    pub(super) fn stated_area(
-        &self,
-        part: &ContextPart,
-        known: &HashSet<String>,
-        postcode: Option<&str>,
-    ) -> Result<Option<StatedArea>> {
-        let names = match part.label {
-            Label::Locality => self.stated_names(part, known),
-            _ => StatedNames::known_words(part, known),
-        };
-        let Some(names) = names else {
-            return Ok(None);
-        };
-        let postal = match (part.label, postcode) {
-            (Label::Locality, Some(postcode)) => self.postal_town(&names.names, postcode)?,
-            _ => false,
-        };
-        Ok(Some(StatedArea {
-            label: part.label,
-            names,
-            postal,
-        }))
+        Some(StatedNames { names, any })
     }
 
     pub(super) fn postal_town(&self, names: &[Vec<String>], postcode: &str) -> Result<bool> {
