@@ -100,12 +100,12 @@ _Avoid_: mode, attempt
 
 **Structured stage**:
 The search a numbered reading gets first.
-It finds the street in the street index inside the places Resolve gives, places the number on it, judges each spot as a text answer is judged and pools it.
-When the best spot settles, the query ends there; otherwise the text search runs as it always has.
+It finds the street in the street index inside the places Resolve gives, places the number on it and judges each spot as a text answer is judged.
+When one spot settles, the query ends there; otherwise the text search runs as it always has.
 _Avoid_: fast tier, fast lane
 
 **Settle**:
-A reading settles when its best structured spot is an address held by every stated place that resolves, with the house number exactly, its street by its own key, and nothing unresolved, typed wrong, dropped or contradicted.
+A reading settles when exactly one of its structured spots is an address held by every stated place that resolves, with the house number exactly, its street by its own key, the unit as stated, and nothing unresolved, typed wrong, dropped or contradicted.
 A settled reading ends the query.
 _Avoid_: verifier, gate
 

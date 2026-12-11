@@ -11,15 +11,24 @@ impl StructuredSearch<'_> {
         cx: &StructuredContext<'_, '_>,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
         pool: &mut Pool,
+        declined: &mut Option<(usize, Vec<TextSearchHit>)>,
     ) -> Result<Option<usize>> {
         #[cfg(test)]
         LAST_STRUCTURED.with(|last| last.set(false));
+        let mut seen = HashSet::new();
+        let mut placed_outside = HashSet::new();
         for (index, reading) in cx.readings.iter().enumerate().filter(|(_, reading)| {
             !reading.plan.subject.is_empty() && reading.plan.house_number.is_some()
         }) {
             let plan = &reading.plan;
             let stated = &cx.stated[index];
-            let found = self.structured_reading(cx, reading, stated, accept)?;
+            let mut ties = Vec::new();
+            let found = self.structured_reading(cx, reading, stated, accept, &mut ties)?;
+            let first_found = found
+                .iter()
+                .filter(|hit| seen.insert(hit.record_id))
+                .map(|hit| hit.record_id)
+                .collect::<HashSet<_>>();
             let ranking = plan_ranking(
                 plan,
                 cx.search.query_words,
@@ -28,9 +37,9 @@ impl StructuredSearch<'_> {
             );
             let Judged {
                 hits,
-                contradicted,
                 outside,
-                settled,
+                settling,
+                ..
             } = self.judging.judged(
                 plan,
                 Attempt::Scoped,
@@ -40,22 +49,57 @@ impl StructuredSearch<'_> {
                 cx.session,
                 usize::MAX,
             )?;
-            let settled = settled.then_some(pool.candidates.len());
-            for hit in hits {
-                let confirmed = !plan.postcode_may_be_house_number()
-                    || hit.features.postcode != Agreement::Unknown;
-                pool.push(index, hit, Pooled::Answer { confirmed });
-            }
-            for hit in contradicted {
-                pool.push(index, hit, Pooled::Contradicted);
-            }
+            let settling = settling
+                .into_iter()
+                .filter(|&at| !placed_outside.contains(&hits[at].record_id))
+                .collect::<Vec<_>>();
             for hit in outside {
+                placed_outside.insert(hit.record_id);
                 pool.push(index, hit, Pooled::Outside);
             }
-            if settled.is_some() {
+            let mut settled = settling
+                .iter()
+                .map(|&at| hits[at].clone())
+                .collect::<Vec<_>>();
+            one_per_item(self.documents.pack, &mut settled, usize::MAX)?;
+            if let ([_], Some(&at)) = (settled.as_slice(), settling.first()) {
+                let settled = pool.candidates.len();
+                let hit = hits.into_iter().nth(at).expect("a settling spot");
+                let tied = ties
+                    .into_iter()
+                    .filter(|(best, _)| *best == hit.record_id)
+                    .map(|(_, tie)| tie)
+                    .collect::<Vec<_>>();
+                let tied = self
+                    .judging
+                    .judged(
+                        plan,
+                        Attempt::Scoped,
+                        &ranking,
+                        stated,
+                        tied,
+                        cx.session,
+                        usize::MAX,
+                    )?
+                    .hits;
+                for hit in std::iter::once(hit).chain(tied) {
+                    let confirmed = !plan.postcode_may_be_house_number()
+                        || hit.features.postcode != Agreement::Unknown;
+                    pool.push(index, hit, Pooled::Answer { confirmed });
+                }
                 #[cfg(test)]
                 LAST_STRUCTURED.with(|last| last.set(true));
-                return Ok(settled);
+                return Ok(Some(settled));
+            }
+            let hits = hits
+                .into_iter()
+                .filter(|hit| first_found.contains(&hit.record_id))
+                .collect::<Vec<_>>();
+            if !hits.is_empty() {
+                declined
+                    .get_or_insert_with(|| (index, Vec::new()))
+                    .1
+                    .extend(hits);
             }
         }
         Ok(None)
@@ -67,6 +111,7 @@ impl StructuredSearch<'_> {
         reading: &Reading,
         stated: &StatedPlaces,
         accept: &mut impl FnMut(&Session, &QueryPlan, &QueryPostcode, &TextSearchHit) -> Result<bool>,
+        ties: &mut Vec<(RowIndex, TextSearchHit)>,
     ) -> Result<Vec<TextSearchHit>> {
         let structured = cx.structured;
         let plan = &reading.plan;
@@ -356,11 +401,30 @@ impl StructuredSearch<'_> {
                 let mut key = RankKey::text(0.0);
                 key.stated = form >= FORM_RANGE_START;
                 key.postcode_agreement = agreement;
-                self.documents
-                    .rank_window(&searcher, ranking)
-                    .rank_documents(vec![(key, address)], 1, &mut |hit| keep(filters, hit))?
+                let window = self.documents.rank_window(&searcher, ranking);
+                let best = window
+                    .rank_documents(vec![(key.clone(), address)], 1, &mut |hit| {
+                        keep(filters, hit)
+                    })?
                     .into_iter()
-                    .next()
+                    .next();
+                if let Some(best) = &best {
+                    for &tied in spot.tied.iter().filter(|&&tied| tied != doc) {
+                        let Some(address) = self.documents.doc_address(tied) else {
+                            continue;
+                        };
+                        for hit in
+                            window.rank_documents(vec![(key.clone(), address)], 1, &mut |hit| {
+                                keep(filters, hit)
+                            })?
+                        {
+                            if hit.record_id != best.record_id {
+                                ties.push((best.record_id, hit));
+                            }
+                        }
+                    }
+                }
+                best
             };
             if let Some(hit) = hit
                 && let Some(point) = hit.record.point

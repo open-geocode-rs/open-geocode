@@ -131,6 +131,7 @@ impl TextSearcher {
             .position(|reading| reading.plan.house_number.is_some())
             .filter(|_| numbered == Numbered::Yes);
         let mut pool = Pool::default();
+        let mut declined = None;
         if retrieval == Retrieval::Structured
             && let Some(structured) = &self.structured
         {
@@ -141,10 +142,12 @@ impl TextSearcher {
                 search: &search,
                 session: &session,
             };
-            if let Some(at) =
-                self.structured_search()
-                    .structured_stage(&cx, &mut accept, &mut pool)?
-            {
+            if let Some(at) = self.structured_search().structured_stage(
+                &cx,
+                &mut accept,
+                &mut pool,
+                &mut declined,
+            )? {
                 let (mut answer, outside) = pool.settled(at, &readings, limit);
                 placer.keep_outside(
                     &mut answer.hits,
@@ -209,6 +212,12 @@ impl TextSearcher {
             None => pool.chosen(&readings, limit),
         }
         .unwrap_or(unanswered);
+        if answer.hits.is_empty()
+            && let Some((reading, mut hits)) = declined
+        {
+            hits.truncate(limit);
+            answer = Answer::of(&readings[reading], hits);
+        }
         placer.keep_outside(
             &mut answer.hits,
             outside,

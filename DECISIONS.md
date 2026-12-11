@@ -653,9 +653,15 @@ Rejected.
 Where. `TextSearcher::structured_stage` in `src/search/structured_search.rs`, `settles` in `src/search/judging.rs` and `TextSearcher::search_variants` in `src/search/text_search.rs`.
 
 The structured index looks up each numbered reading's street inside the places Resolve gives for its town, detail and region, one gazetteer entry for each.
-Every spot it finds is judged as a text answer is, and joins the pool ahead of the text search's answers.
-A reading settles when its best spot is held by every stated place that resolves, none of them only partly, no place piece is unresolved, and it has the house number exactly, a street matched by its own key, no typo, no dropped or optional word, no contradicted unit or postcode, and is an address.
-Nothing found later can rank above that spot, so the search stops at any `limit`, and the list may hold fewer than `limit` answers.
+Every spot it finds is judged as a text answer is.
+A spot settles when it is an address held by every stated place that resolves, none of them only partly, no place piece is unresolved, and it has the house number exactly, a street matched by its own key, no typo, no dropped or optional word, no contradicted postcode, and the unit the query states or none when it states none.
+A reading settles only when exactly one of its spots settles, counting spots the answer list would merge into one item as one, since two such spots leave open which one is meant.
+A spot that a reading ranked before places outside the stated places does not settle through a later reading, since the reading more likely meant already judged it.
+Nothing found later can rank above a settled spot, so the search stops at any `limit`, and the list may hold fewer than `limit` answers.
+Other records the lookup finds at the settled spot itself, such as the building and its flats, follow it, each judged as the spot is.
+A spot placed outside the stated places joins the pool as an outside candidate.
+Until answers are ordered by one key, a spot that does not settle is not pooled.
+Each such spot is judged under the first reading that found it, and the spots placed inside answer only when the text search finds nothing inside.
 A query that states no place is left to the text search, since a countrywide read of a street's houses is the text search's work.
 
 Rejected.

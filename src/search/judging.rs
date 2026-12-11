@@ -150,7 +150,7 @@ impl<'a> Judging<'a> {
                 .as_ref()
                 .is_none_or(|region| region.label != Label::Locality || stated.town.is_some());
         let (mut hits, mut contradicted, mut outside) = (Vec::new(), Vec::new(), Vec::new());
-        let mut settled = false;
+        let mut settling = Vec::new();
         for mut hit in candidates {
             let verdict = placer.judge(stated, &hit, session)?;
             hit.placement = verdict.placement;
@@ -225,8 +225,8 @@ impl<'a> Judging<'a> {
             {
                 contradicted.push(hit);
             } else {
-                if hits.is_empty() {
-                    settled = settles(plan, stated, verdict, &hit);
+                if settles(plan, stated, verdict, &hit) {
+                    settling.push(hits.len());
                 }
                 hits.push(hit);
             }
@@ -238,7 +238,7 @@ impl<'a> Judging<'a> {
             hits,
             contradicted,
             outside,
-            settled,
+            settling,
         })
     }
 
@@ -797,7 +797,7 @@ pub(super) struct Judged {
     pub(super) hits: Vec<TextSearchHit>,
     pub(super) contradicted: Vec<TextSearchHit>,
     pub(super) outside: Vec<TextSearchHit>,
-    pub(super) settled: bool,
+    pub(super) settling: Vec<usize>,
 }
 
 fn settles(plan: &QueryPlan, stated: &StatedPlaces, verdict: Verdict, hit: &TextSearchHit) -> bool {
@@ -821,7 +821,10 @@ fn settles(plan: &QueryPlan, stated: &StatedPlaces, verdict: Verdict, hit: &Text
         && hit.matched.street == Some(PartMatch::Matched)
         && hit.features.edits == 0
         && hit.features.dropped_words == 0
-        && hit.features.unit != Some(false)
+        && match plan.unit {
+            Some(_) => hit.features.unit == Some(true),
+            None => hit.record.address.unit.is_none(),
+        }
 }
 
 #[cfg(test)]

@@ -1665,6 +1665,22 @@ mod tests {
             [-3.0, 53.46],
             &[(Region, merseyside), (District, sefton)],
         );
+        let iowa = areas.polygon(Region, "Iowa", 19067, [-93.5, 42.0], &[]);
+        areas.polygon(
+            Locality,
+            "Des Moines",
+            19068,
+            [-93.6, 41.59],
+            &[(Region, iowa)],
+        );
+        let louisiana = areas.polygon(Region, "Louisiana", 19065, [-92.0, 31.0], &[]);
+        let iowa_la = areas.polygon(
+            Locality,
+            "Iowa",
+            19066,
+            [-93.01, 30.24],
+            &[(Region, louisiana)],
+        );
         let virginia = areas.polygon(Region, "Virginia", 19062, [-77.4, 37.5], &[]);
         let fairfax = areas.polygon(
             District,
@@ -1829,13 +1845,19 @@ mod tests {
         writer.set_subdivision_codes(HashMap::from([
             (indiana, "US-IN".to_string()),
             (ohio, "US-OH".to_string()),
+            (iowa, "US-IA".to_string()),
+            (louisiana, "US-LA".to_string()),
             (carolina, "US-NC".to_string()),
             (arizona, "US-AZ".to_string()),
             (island, "CA-PE".to_string()),
             (rhode_island, "US-RI".to_string()),
         ]));
 
-        let homes: [(House<'_>, &[(PlaceLayer, RowIndex)]); 25] = [
+        let homes: [(House<'_>, &[(PlaceLayer, RowIndex)]); 26] = [
+            (
+                at(19069, "7", "Thomson Street", [-93.01, 30.24]),
+                &[(Region, louisiana), (Locality, iowa_la)],
+            ),
             (
                 at(19010, "3", "Dorpsstraat", [5.8, 51.88]),
                 &[(Region, gelderland), (Locality, oosterhout_gld)],
@@ -2288,6 +2310,20 @@ mod tests {
                 "limit {limit}"
             );
         }
+    }
+
+    #[test]
+    fn a_house_an_earlier_reading_places_outside_does_not_settle_through_a_later_one() {
+        let hits = ask_placement("100 Main Street, Columbus Iowa");
+        assert!(!LAST_STRUCTURED.with(Cell::get));
+        assert!(
+            hits.iter()
+                .all(|hit| hit.record.id != "osm:node:19030" || hit.fallback),
+            "{:?}",
+            hits.iter()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
