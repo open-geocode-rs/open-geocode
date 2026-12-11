@@ -817,6 +817,290 @@ impl Autocomplete<'_> {
     }
 }
 
+impl TextSearcher {
+    pub fn autocomplete(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
+        let directional = self
+            .completion()
+            .qualified_directional_completion(options)?;
+        if !directional.is_empty() {
+            return Ok(directional);
+        }
+        let scoped = self.completion().numbered_completion_focus(options);
+        let street = scoped
+            .and_then(|_| search_key(&options.query))
+            .map(|query| expand_address_abbreviations(&query));
+        let ordinal = street.as_deref().and_then(|street| {
+            let mut words = street.split_whitespace().skip(1).peekable();
+            while let Some(word) = words.next() {
+                if words.peek().is_some_and(|next| is_street_type(next))
+                    && let Some(number) = street_ordinal_number(word)
+                {
+                    return Some(number);
+                }
+            }
+            None
+        });
+        let same_ordinal = |hit: &TextSearchHit| {
+            ordinal.is_none_or(|number| {
+                hit.record
+                    .address
+                    .street
+                    .as_deref()
+                    .and_then(search_key)
+                    .is_some_and(|street| {
+                        street.split_whitespace().any(|word| {
+                            word == number || street_ordinal_number(word) == Some(number)
+                        })
+                    })
+            })
+        };
+        let matching = |hit: &TextSearchHit, point| within_bias(hit, point) && same_ordinal(hit);
+        let mut far = Vec::new();
+        for completion in Completion::ALL {
+            if completion == Completion::AllWords
+                && let Some(point) = scoped
+                && matches!(options.layer.as_deref(), None | Some("address"))
+            {
+                let local = TextAutocompleteOptions {
+                    bbox: options.bbox.or_else(|| Some(bias_bounds(point))),
+                    layer: Some("address".to_string()),
+                    ..options.clone()
+                };
+                let mut hits = self
+                    .completion()
+                    .autocomplete_as(&local, Completion::AddressPrefix)?;
+                hits.retain(|hit| matching(hit, point));
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+            let mut hits = self.completion().autocomplete_as(options, completion)?;
+            if let Some(point) = scoped {
+                if options.focus.is_some() {
+                    let (near, other): (Vec<_>, Vec<_>) =
+                        hits.into_iter().partition(|hit| matching(hit, point));
+                    if far.is_empty() {
+                        far = other.into_iter().filter(same_ordinal).collect();
+                    }
+                    hits = near;
+                } else {
+                    hits.retain(|hit| matching(hit, point));
+                }
+            }
+            if !hits.is_empty() {
+                return Ok(hits);
+            }
+        }
+        if let Some(normalized) = autocomplete_country_alias(options) {
+            return self.autocomplete(&normalized);
+        }
+        let completed = self.complete_address(options)?;
+        Ok(if completed.is_empty() { far } else { completed })
+    }
+
+    pub(super) fn complete_address(
+        &self,
+        options: &TextAutocompleteOptions,
+    ) -> Result<Vec<TextSearchHit>> {
+        let hits = self.autocomplete_address(options, false)?;
+        if !hits.is_empty()
+            || self.places
+            || !matches!(
+                options.layer.as_deref(),
+                None | Some("address" | "interpolation")
+            )
+        {
+            return Ok(hits);
+        }
+        let Some((subject, qualifiers)) = options.query.split_once(',') else {
+            return Ok(hits);
+        };
+        let subject = subject.trim();
+        let qualifiers = qualifiers.trim();
+        let Some(at) = subject.find(char::is_whitespace) else {
+            return Ok(hits);
+        };
+        let last = subject.rfind(char::is_whitespace).unwrap_or(at);
+        let digits =
+            |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+        let (number, street) = if digits(&subject[..at]) {
+            (&subject[..at], subject[at..].trim())
+        } else {
+            (subject[last..].trim(), subject[..last].trim())
+        };
+        if !digits(number) || !street.chars().any(char::is_alphabetic) || qualifiers.is_empty() {
+            return Ok(hits);
+        }
+
+        let query = format!("{number} {street}, {qualifiers}");
+        let (readings, _) = self.tagger.parse_explained_n(&query, 1);
+        let Some(reading) = readings
+            .first()
+            .filter(|read| read.words(Label::Unit).next().is_none())
+        else {
+            return Ok(hits);
+        };
+        let postcode =
+            compact_postcode(&reading.words(Label::Postcode).collect::<Vec<_>>().join(" "));
+        let region = dictionary_key(&reading.words(Label::Region).collect::<Vec<_>>().join(" "));
+        let found = self.search(&TextSearchOptions {
+            countries: options.countries.clone(),
+            focus: options.focus,
+            bbox: options.bbox,
+            ..TextSearchOptions::new(query, 5)
+        })?;
+        let session = Session::new(self.budget);
+        for mut hit in found {
+            let matched = &hit.matched;
+            let address = &hit.record.address;
+            if hit.fallback
+                || !matches!(hit.record.layer.as_str(), "address" | "interpolation")
+                || options
+                    .layer
+                    .as_ref()
+                    .is_some_and(|layer| layer != &hit.record.layer)
+                || address.housenumber.as_deref() != Some(number)
+                || matched.street != Some(PartMatch::Matched)
+                || matched.locality != Some(PartMatch::Matched)
+                || matched.country == Some(PartMatch::Unmatched)
+                || postcode.as_ref().is_some_and(|asked| {
+                    address
+                        .postcode
+                        .as_deref()
+                        .and_then(compact_postcode)
+                        .as_ref()
+                        != Some(asked)
+                })
+            {
+                continue;
+            }
+            if let Some(region) = &region {
+                let chain = self.judging().regions_of(hit.record_id, &session)?;
+                let written = address.region.as_deref().and_then(dictionary_key);
+                let named = self.tagger.dictionaries().regions(region);
+                if written.as_ref() != Some(region)
+                    && !chain.iter().any(|id| {
+                        if region.len() == 2 {
+                            self.pack
+                                .subdivision_code(*id)
+                                .and_then(|iso| iso.split_once('-'))
+                                .is_some_and(|(_, code)| code.eq_ignore_ascii_case(region))
+                        } else {
+                            named.iter().any(|named| RowIndex::from(*named) == *id)
+                        }
+                    })
+                {
+                    continue;
+                }
+            }
+            hit.highlights = typed_highlights(&options.query, &hit.record.label);
+            return Ok(vec![hit]);
+        }
+        Ok(hits)
+    }
+
+    pub(super) fn autocomplete_address(
+        &self,
+        options: &TextAutocompleteOptions,
+        focus_only: bool,
+    ) -> Result<Vec<TextSearchHit>> {
+        let layers = match options.layer.as_deref() {
+            None => &[Layer::Address, Layer::Interpolation][..],
+            Some("address") => &[Layer::Address],
+            Some("interpolation") => &[Layer::Interpolation],
+            Some(_) => return Ok(Vec::new()),
+        };
+        let mut words = options.query.split_whitespace();
+        if self.places
+            || words.clone().take(3).count() < 3
+            || !words.any(|word| is_numeric_token(word.trim_matches(',')))
+        {
+            return Ok(Vec::new());
+        }
+
+        crate::stop::check()?;
+        let query = clean_query(options.query.trim());
+        let Readings { plans, .. } = readings(&self.queries(), &query, &[], Parses::Numbered)?;
+        let Some(plan) = plans.first() else {
+            return Ok(Vec::new());
+        };
+        let Some(number) = plan
+            .house_number
+            .as_ref()
+            .filter(|number| number.plain().is_some())
+        else {
+            return Ok(Vec::new());
+        };
+        if plan.unit.is_some() || plan.subject_part.0 != Some(Label::Street) {
+            return Ok(Vec::new());
+        }
+        let placed = self.queries().known_area_words(plan.locality_words())?;
+        let nearby = if placed.is_empty() {
+            if !plan.context.is_empty()
+                || !plan.unplaced.is_empty()
+                || !plan
+                    .subject
+                    .iter()
+                    .any(|word| self.describes_street(&word.text))
+            {
+                return Ok(Vec::new());
+            }
+            let Some(focus) = options.focus else {
+                return Ok(Vec::new());
+            };
+            Some(focus)
+        } else if focus_only {
+            return Ok(Vec::new());
+        } else {
+            None
+        };
+        let bbox = options.bbox.or_else(|| nearby.map(bias_bounds));
+
+        let query_words = QueryWords::new(&query);
+        let session = Session::new(self.budget);
+        for layer in layers {
+            if nearby.is_some() && *layer != Layer::Interpolation {
+                continue;
+            }
+            crate::stop::check()?;
+            let search = Search {
+                placed: &placed,
+                query_words: &query_words,
+                filters: Filters::new(Some(layer.as_str()), &options.countries, bbox),
+                focus: options.focus,
+                limit: 1,
+            };
+            let Judged { mut hits, .. } = self.search_plan(
+                plan,
+                Attempt::Scoped,
+                &search,
+                &session,
+                &mut |_, _, _, hit| {
+                    Ok(
+                        hit.record.address.housenumber.as_deref() == Some(number.text.as_str())
+                            && nearby.is_none_or(|focus| within_bias(hit, focus)),
+                    )
+                },
+            )?;
+            hits.retain(|hit| {
+                hit.matched.street == Some(PartMatch::Matched)
+                    && (nearby.is_some()
+                        || hit.matched.locality == Some(PartMatch::Matched)
+                        || (*layer == Layer::Interpolation
+                            && hit.matched.locality == Some(PartMatch::Partial)))
+            });
+            if !hits.is_empty() {
+                rate(self.confidence.as_ref(), &mut hits, Numbered::Yes);
+                for hit in &mut hits {
+                    hit.highlights = typed_highlights(&query, &hit.record.label);
+                }
+                return Ok(hits);
+            }
+        }
+        Ok(Vec::new())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

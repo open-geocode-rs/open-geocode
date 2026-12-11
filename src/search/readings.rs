@@ -245,6 +245,14 @@ fn country_not_town(
     pieces
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct Reading {
+    pub(super) text: String,
+    pub(super) plan: QueryPlan,
+    pub(super) score: f32,
+    pub(super) pieces: Vec<Tagged>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

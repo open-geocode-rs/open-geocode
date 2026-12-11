@@ -283,7 +283,7 @@ Rejected.
 
 ### A geocoded row refuses what search merely ranks down
 
-Where. `TextSearcher::geocode_address` and `TextSearcher::address_with_unconfirmed_neighbourhood` in `src/search/mod.rs`.
+Where. `TextSearcher::geocode_address` in `src/search/fields.rs` and `TextSearcher::address_with_unconfirmed_neighbourhood` in `src/search/recover.rs`.
 
 Geocoding a structured row is stricter than search.
 A hit outside the row's stated postcode is no answer, where in search it only ranks down.
@@ -487,7 +487,7 @@ The link distance is ROAD_LINK_M = 1_000.0.
 
 ### Search budget cuts the least likely readings first
 
-Where. `SEARCH_BUDGET`, `MAX_SEARCHES` and `Session` in `src/search/mod.rs`.
+Where. `SEARCH_BUDGET` and `MAX_SEARCHES` in `src/search/mod.rs` and `Session` in `src/search/pool.rs`.
 
 A query searches for at most 300 ms and then answers with the best it found.
 Readings run best first, so the budget cuts off the least likely to answer, and the tail of slow queries ends there.
@@ -678,7 +678,7 @@ Rejected.
 
 ### Evidence is compared in order, never summed
 
-Where. `Evidence`, `TextSearcher::search_variants` and `TextSearcher::search_plan` in `src/search/mod.rs`.
+Where. `Evidence` in `src/search/pool.rs`, and `TextSearcher::search_variants` and `TextSearcher::search_plan` in `src/search/text_search.rs`.
 
 A hit rests on evidence compared in a fixed order.
 First fewer typos, then a stricter pass, then a confirmed postcode, then the parser's score.
