@@ -1231,7 +1231,7 @@ fn write_autocomplete(writer: &mut PackFixture) {
     }
 
     let mut queen = interpolation("Queen Street West", "even", [2, 98], 14020);
-    queen.address.locality = Some("Toronto Centre".to_string());
+    queen.address.locality = Some("Toronto".to_string());
     writer.add(&queen.into(), None).expect("interpolation");
     writer
         .add(

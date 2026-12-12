@@ -64,21 +64,10 @@ impl Stated {
         self.ids.iter().any(|area| area.id == id)
     }
 
-    fn has_points(&self) -> bool {
-        self.ids.iter().any(|area| area.point)
-    }
-
     fn named(&self, name: &str) -> bool {
         let words = name.split_whitespace().collect::<Vec<_>>();
         self.names.iter().any(|stated| {
             stated.len() == words.len() && stated.iter().all(|word| words.contains(&word.as_str()))
-        })
-    }
-
-    fn within(&self, name: &str) -> bool {
-        let words = name.split_whitespace().collect::<Vec<_>>();
-        self.names.iter().any(|stated| {
-            stated.len() < words.len() && stated.iter().all(|word| words.contains(&word.as_str()))
         })
     }
 }
@@ -95,6 +84,7 @@ pub(super) struct StatedPlaces {
     pub(super) region_town: Option<Stated>,
     pub(super) postcode: QueryPostcode,
     pub(super) nesting: PlaceNesting,
+    pub(super) asked: Option<Arc<QueryPlan>>,
 }
 
 impl StatedPlaces {
@@ -254,6 +244,7 @@ pub(crate) enum Placement {
     Held,
     Detail,
     Silent,
+    Beside,
     Postcode,
     Misstated,
     Outside,
@@ -277,20 +268,6 @@ pub(super) struct Verdict {
     pub(super) postcode: Option<Stand>,
 }
 
-impl Verdict {
-    fn only_the_town_contradicts(self) -> bool {
-        [
-            self.country,
-            self.region,
-            self.district,
-            self.detail,
-            self.postcode,
-        ]
-        .into_iter()
-        .all(|stand| stand != Some(Stand::Contradicts))
-    }
-}
-
 #[derive(Debug, Default)]
 pub(super) struct Chain {
     country: Option<CountryCode>,
@@ -311,18 +288,13 @@ impl Chain {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct Settlement {
-    pub(super) id: RowIndex,
-    pub(super) names: Vec<String>,
-}
-
 pub(super) struct Placer<'j, 'a> {
     pub(super) judging: &'j judging::Judging<'a>,
 }
 
 struct Record<'h> {
     hit: &'h TextSearchHit,
+    tuple: Option<u32>,
     chain: Rc<Chain>,
     tier: Option<Tier>,
     towns: Vec<String>,
@@ -331,14 +303,6 @@ struct Record<'h> {
 impl Record<'_> {
     fn finer(&self, level: Tier) -> bool {
         self.tier.is_some_and(|tier| level > tier)
-    }
-
-    fn in_chain(&self, area: &Area, town: &Stated) -> bool {
-        let chain = &self.chain;
-        chain.regions.contains(&area.id)
-            || chain.towns.contains(&area.id)
-            || (chain.districts.contains(&area.id)
-                && (chain.towns.is_empty() || !town.crowded.contains(&area.id)))
     }
 
     fn is(&self, stated: &Stated) -> bool {
@@ -569,6 +533,7 @@ impl Placer<'_, '_> {
         let mut places = StatedPlaces {
             postcode: self.judging.postcodes.query_postcode(plan)?,
             nesting,
+            asked: plan.house_number.is_some().then(|| Arc::new(plan.clone())),
             ..StatedPlaces::default()
         };
         let stripped = match code {
@@ -779,14 +744,6 @@ impl Placer<'_, '_> {
                 .postcodes
                 .queries
                 .postal_town(&town.names, &places.postcode.exact)?;
-        }
-        if shadow::enabled() {
-            shadow::resolve(
-                self.judging.postcodes.queries.place_table,
-                plan,
-                &places,
-                code.is_some(),
-            )?;
         }
         Ok(Some(places))
     }
@@ -1184,7 +1141,7 @@ impl Placer<'_, '_> {
         };
         let region = match stated.region.as_ref() {
             Some(region) => {
-                let stand = self.region_stand(region, &record);
+                let stand = self.region_stand(region, &record)?;
                 let as_town = match &stated.region_town {
                     Some(town) if stand != Stand::Holds => {
                         self.town_stand(town, &stated.postcode, &record, session)? == Stand::Holds
@@ -1195,22 +1152,13 @@ impl Placer<'_, '_> {
             }
             None => None,
         };
-        let district = stated.district.as_ref().map(|district| {
-            if record.finer(Tier::District) {
-                Stand::Silent
-            } else if record.is(district)
-                || district
-                    .ids
-                    .iter()
-                    .any(|area| record.chain.districts.contains(&area.id))
-            {
-                Stand::Holds
-            } else if record.chain.districts.is_empty() {
-                Stand::Silent
-            } else {
-                Stand::Contradicts
-            }
-        });
+        let district = match stated.district.as_ref() {
+            Some(_) if record.finer(Tier::District) => Some(Stand::Silent),
+            Some(district) if self.holds_any(&district.ids, &record, None)? => Some(Stand::Holds),
+            Some(_) if record.chain.districts.is_empty() => Some(Stand::Silent),
+            Some(_) => Some(Stand::Contradicts),
+            None => None,
+        };
         let town = stated
             .town
             .as_ref()
@@ -1242,8 +1190,21 @@ impl Placer<'_, '_> {
         let outside = [region, district, town, detail]
             .into_iter()
             .any(contradicts);
+        let beside = town == Some(Stand::Contradicts)
+            && [region, district, detail, postcode]
+                .into_iter()
+                .all(|stand| !contradicts(stand))
+            && stated
+                .asked
+                .as_deref()
+                .is_some_and(|plan| carries_asked_house(plan, &hit.record));
         let placement = if contradicts(country) {
             Placement::Abroad
+        } else if beside
+            && let Some(stated_town) = &stated.town
+            && self.in_home_area(stated_town, &record, session)?
+        {
+            Placement::Beside
         } else if outside
             && stated.nesting == PlaceNesting::Apart
             && ordering.is_some_and(Stand::holds)
@@ -1269,15 +1230,6 @@ impl Placer<'_, '_> {
             detail,
             postcode,
         };
-        if shadow::enabled() {
-            shadow::judge(
-                self.judging.postcodes.queries.place_table,
-                self.pack(),
-                stated,
-                hit,
-                verdict,
-            )?;
-        }
         Ok(verdict)
     }
 
@@ -1305,15 +1257,7 @@ impl Placer<'_, '_> {
         Ok(match (numbered, &stated.town) {
             _ if hit.placement == Placement::Misstated => true,
             (None, _) => true,
-            (Some(_), Some(town)) if !found_inside => {
-                self.names_stated_towns(stated, hit, session)?
-                    || (self
-                        .judge(stated, hit, session)?
-                        .only_the_town_contradicts()
-                        && self
-                            .chain(hit, session)?
-                            .shares(&self.home_areas(town, session)?))
-            }
+            (Some(_), Some(_)) if !found_inside => self.names_stated_towns(stated, hit, session)?,
             (Some(_), _) => false,
         })
     }
@@ -1333,6 +1277,12 @@ impl Placer<'_, '_> {
         }
         Ok(Record {
             hit,
+            tuple: self
+                .pack()
+                .records()
+                .header(hit.record_id)?
+                .context
+                .map(|context| context.tuple_id),
             chain,
             tier: Layer::parse(&hit.record.layer).and_then(Tier::of),
             towns,
@@ -1409,10 +1359,11 @@ impl Placer<'_, '_> {
         Ok(chain)
     }
 
-    fn region_stand(&self, region: &Stated, record: &Record<'_>) -> Stand {
+    fn region_stand(&self, region: &Stated, record: &Record<'_>) -> Result<Stand> {
         if record.finer(Tier::Region) {
-            return Stand::Silent;
+            return Ok(Stand::Silent);
         }
+        let held = self.holds_any(&region.ids, record, None)?;
         let dictionaries = self.dictionaries();
         let in_group = || {
             record.chain.regions.iter().any(|chained| {
@@ -1440,20 +1391,13 @@ impl Placer<'_, '_> {
                         .any(|name| name.iter().all(|word| words.contains(word.as_str())))
                 })
         };
-        if record.is(region)
-            || region
-                .ids
-                .iter()
-                .any(|area| record.chain.regions.contains(&area.id))
-            || in_group()
-            || by_address()
-        {
+        Ok(if record.is(region) || held || in_group() || by_address() {
             Stand::Holds
         } else if record.chain.regions.is_empty() {
             Stand::Silent
         } else {
             Stand::Contradicts
-        }
+        })
     }
 
     fn town_stand(
@@ -1486,30 +1430,23 @@ impl Placer<'_, '_> {
         let holds = if town.ids.is_empty() {
             named || self.is_named(town, record)?
         } else {
-            let address = &record.hit.record.address;
-            let mailing = address
+            let written = record
+                .hit
+                .record
+                .address
                 .locality
                 .as_deref()
                 .and_then(|locality| normalized_for_match(Some(locality)))
-                .is_some_and(|locality| {
-                    town.named(&locality)
-                        && !record
-                            .chain
-                            .town_names
-                            .iter()
-                            .map(|(_, name)| name)
-                            .chain(&record.chain.district_names)
-                            .any(|name| *name == locality)
-                });
-            record.is(town) || town.ids.iter().any(|area| record.in_chain(area, town)) || mailing
+                .is_some_and(|locality| town.named(&locality));
+            record.is(town)
+                || written
+                || self.holds_any(&town.ids, record, Some(town))?
+                || self.written_on_its_tuple(town, record)?
         };
         if holds {
             return Ok(Stand::Holds);
         }
-        let partly = record.towns.iter().any(|name| town.within(name))
-            || self.in_postal_town(town, postcode, record.hit)?
-            || self.near(town, record, session)?;
-        if partly {
+        if self.in_postal_town(town, postcode, record.hit)? {
             return Ok(Stand::Partly);
         }
         if town.ids.is_empty() {
@@ -1539,20 +1476,65 @@ impl Placer<'_, '_> {
         Ok(town.postal && self.judging.postcodes.postcode_agreement(hit, postcode)? == Some(true))
     }
 
-    fn near(&self, town: &Stated, record: &Record<'_>, session: &Session) -> Result<bool> {
-        if !town.ids.is_empty() && !town.has_points() {
-            return Ok(false);
-        }
-        let settlements = self.judging.near_settlements(record.hit, session)?;
-        Ok(settlements.iter().any(|settlement| {
-            if town.ids.is_empty() {
-                settlement.names.iter().any(|name| town.named(name))
-            } else {
-                town.ids
-                    .iter()
-                    .any(|area| area.point && area.id == settlement.id)
+    fn holds_any(&self, ids: &[Area], record: &Record<'_>, town: Option<&Stated>) -> Result<bool> {
+        let Some(tuple) = record.tuple else {
+            return Ok(ids.iter().any(|area| area.id == record.hit.record_id));
+        };
+        for area in ids {
+            if area.id == record.hit.record_id {
+                return Ok(true);
             }
-        }))
+            let crowded = area.tier == Tier::District
+                && !record.chain.towns.is_empty()
+                && town.is_some_and(|town| town.crowded.contains(&area.id));
+            if !crowded && self.holds_tuple(std::slice::from_ref(area), tuple)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn holds_tuple(&self, areas: &[Area], tuple: u32) -> Result<bool> {
+        for area in areas {
+            if let Some(extent) = self.extent_of(area)?
+                && extent.contains(tuple)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn written_on_its_tuple(&self, town: &Stated, record: &Record<'_>) -> Result<bool> {
+        let Some(tuple) = record.tuple else {
+            return Ok(false);
+        };
+        let table = self.table();
+        for name in &town.names {
+            for form in forms(name, None) {
+                for id in table.exact(&form) {
+                    if table.entry(id)?.kind == places::Kind::Named && table.holds(id, tuple)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn in_home_area(&self, town: &Stated, record: &Record<'_>, session: &Session) -> Result<bool> {
+        let Some(tuple) = record.tuple else {
+            return Ok(false);
+        };
+        let table = self.table();
+        for &home in self.home_areas(town, session)?.iter() {
+            if let Some(id) = table.by_row(home)?
+                && table.extent(id)?.contains(tuple)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn is_named(&self, stated: &Stated, record: &Record<'_>) -> Result<bool> {
@@ -1598,18 +1580,11 @@ impl Placer<'_, '_> {
             .chain(record.chain.town_names.iter().map(|(_, name)| name.clone()))
             .chain(record.chain.district_names.iter().cloned())
             .collect::<Vec<_>>();
-        if record.is(detail)
-            || detail
-                .ids
-                .iter()
-                .any(|area| record.chain.towns.contains(&area.id))
-            || own.iter().any(|name| detail.named(name))
+        if own.iter().any(|name| detail.named(name))
+            || self.holds_any(&detail.ids, record, None)?
             || self.is_named(detail, record)?
         {
             return Ok(Stand::Holds);
-        }
-        if own.iter().any(|name| detail.within(name)) {
-            return Ok(Stand::Partly);
         }
         let of_town = |id: RowIndex, name: &str| {
             town.is_some_and(|town| town.holds_id(id) || town.named(name))
@@ -2288,7 +2263,7 @@ mod tests {
         let (id, fallback, locality, _) = first(&hits);
         assert_eq!(
             (id, fallback, locality),
-            ("osm:node:19053", false, Some(PartMatch::Partial))
+            ("osm:node:19053", false, Some(PartMatch::Matched))
         );
         assert!(
             !hit_ids(&hits).contains(&"osm:node:19054"),
@@ -2306,7 +2281,7 @@ mod tests {
         let (id, fallback, locality, _) = first(&hits);
         assert_eq!(
             (id, fallback, locality),
-            ("osm:node:19064", false, Some(PartMatch::Partial))
+            ("osm:node:19064", false, Some(PartMatch::Matched))
         );
     }
 
@@ -2593,6 +2568,143 @@ mod tests {
         );
     }
 
+    static HOME_AREA: LazyLock<TempDir> =
+        LazyLock::new(|| corpus("search-home-area", write_home_area));
+
+    fn write_home_area(writer: &mut PackFixture) {
+        let mut areas = Areas {
+            writer,
+            names: HashMap::new(),
+        };
+        let utah = areas.polygon(Region, "Utah", 19201, [-111.9, 40.6], &[]);
+        let salt_lake_county = areas.polygon(
+            District,
+            "Salt Lake County",
+            19202,
+            [-111.92, 40.67],
+            &[(Region, utah)],
+        );
+        let utah_county = areas.polygon(
+            District,
+            "Utah County",
+            19203,
+            [-111.66, 40.23],
+            &[(Region, utah)],
+        );
+        let salt_lake_city = areas.polygon(
+            Locality,
+            "Salt Lake City",
+            19204,
+            [-111.89, 40.76],
+            &[(Region, utah), (District, salt_lake_county)],
+        );
+        let taylorsville = areas.polygon(
+            Locality,
+            "Taylorsville",
+            19205,
+            [-111.94, 40.66],
+            &[(Region, utah), (District, salt_lake_county)],
+        );
+        let provo = areas.polygon(
+            Locality,
+            "Provo",
+            19206,
+            [-111.66, 40.23],
+            &[(Region, utah), (District, utah_county)],
+        );
+        let Areas { writer, names } = areas;
+        writer.set_context_names(names);
+        writer.set_subdivision_codes(HashMap::from([(utah, "US-UT".to_string())]));
+        house(
+            writer,
+            &House {
+                locality: Some("TAYLORSVILLE CITY"),
+                postcode: Some("84123"),
+                ..at(19207, "6101", "South Elsie Court", [-111.94, 40.66])
+            },
+            &[
+                (Region, utah),
+                (District, salt_lake_county),
+                (Locality, taylorsville),
+            ],
+        );
+        house(
+            writer,
+            &at(19208, "6101", "South Elsie Court", [-111.66, 40.23]),
+            &[(Region, utah), (District, utah_county), (Locality, provo)],
+        );
+        house(
+            writer,
+            &at(19209, "17", "South Elsie Court", [-111.94, 40.66]),
+            &[
+                (Region, utah),
+                (District, salt_lake_county),
+                (Locality, taylorsville),
+            ],
+        );
+        street(
+            writer,
+            19210,
+            "South Elsie Avenue",
+            [-111.89, 40.76],
+            &[
+                (Region, utah),
+                (District, salt_lake_county),
+                (Locality, salt_lake_city),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn a_found_house_in_the_county_of_the_stated_town_is_beside_it_and_unmarked() {
+        let searcher = TextSearcher::open(&*HOME_AREA).expect("searcher");
+        let query = "6101 South Elsie Court, Salt Lake City, UT";
+        let hits = ask(&searcher, query);
+        let placed = hits
+            .iter()
+            .map(|hit| (hit.record.id.as_str(), hit.fallback, hit.placement))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed.first().copied(),
+            Some(("osm:node:19207", false, Placement::Beside)),
+            "{placed:?}"
+        );
+        for (id, fallback, _) in &placed[1..] {
+            assert!(
+                *id != "osm:node:19208" || *fallback,
+                "a house in another county is marked: {placed:?}"
+            );
+            assert!(
+                *id != "osm:node:19209" || *fallback,
+                "another number in the county is outside: {placed:?}"
+            );
+        }
+
+        let row = searcher
+            .geocode_address(&AddressGeocodeOptions {
+                countries: Vec::new(),
+                address: "6101 South Elsie Court".to_string(),
+                locality: Some("Salt Lake City".to_string()),
+                region: Some("UT".to_string()),
+                postcode: None,
+                limit: 10,
+                layer: None,
+            })
+            .expect("row")
+            .expect("answer");
+        assert_eq!(
+            (row.hit.record.id.as_str(), row.hit.fallback),
+            ("osm:node:19207", false)
+        );
+
+        let found = suggested_on(&HOME_AREA, query).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:node:19207".to_string(), false)),
+            "{found:?}"
+        );
+    }
+
     fn stated_on(corpus: &TempDir, text: &str) -> StatedPlaces {
         let searcher = TextSearcher::open(corpus).expect("searcher");
         let reading = Reading {
@@ -2861,8 +2973,12 @@ mod tests {
     }
 
     async fn suggested(query: &str) -> Vec<(String, bool)> {
+        suggested_on(&PLACEMENT, query).await
+    }
+
+    async fn suggested_on(corpus: &TempDir, query: &str) -> Vec<(String, bool)> {
         let router = crate::runtime::build_router(
-            crate::http::server::router_tests::state_for(&PLACEMENT, true),
+            crate::http::server::router_tests::state_for(corpus, true),
             None,
             None,
         );

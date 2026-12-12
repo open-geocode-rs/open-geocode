@@ -21,7 +21,7 @@ use crate::{
 };
 
 const TUPLES_PER_TASK: u32 = 4096;
-const BLOCKS_PER_TASK: u64 = 256;
+const BLOCKS_PER_TASK: u64 = 16;
 const NAMED_SHARE: f64 = 0.2;
 pub const NAMED_ROW: RowIndex = RowIndex::MAX;
 

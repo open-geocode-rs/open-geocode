@@ -385,6 +385,29 @@ Evidence.
 The sidecar is named pack.confidence.json for pack.ogp, and the ranker is a sidecar in the same way.
 The Pack match is checked by Container::fingerprint.
 
+### Places are found through one place table beside the Pack
+
+Where. `src/pack/places.rs`; Resolve and Judge in `src/search/placement.rs`.
+
+Every named place of a Pack is one entry of a place table, kept as a sidecar file named pack.ogp.places beside the Pack.
+An entry holds the place's extent, the sorted list of context tuples it covers.
+Resolve finds the places a query names through the table, and two places nest when their extents share a tuple.
+Judge counts a record inside a stated place when its tuple lies in the place's extent.
+The table is tied to its Pack by fingerprint, and a server builds it when it is missing or stale, so there is one code path.
+A town name written on at least a fifth of the addresses of a tuple gives a Named entry holding that tuple.
+The fifth is low enough for the mailing name of an unincorporated area, written beside the county's own names, and high enough that a stray locality names nothing.
+
+Rejected.
+
+- **Build the table only by the pack places command.** A server would then need a second path for a Pack without one.
+- **A Named entry for any name written in a tuple.** One stray address would put a town where it is not.
+- **A Named share of one half.** A tuple whose addresses split between a mailing name and the incorporated town would name neither.
+
+Evidence.
+
+US-CA builds in 24 s and is 109 MB with 28,697 Named entries, and the planet builds in 117 s and is 920 MB with 247,954.
+Of the 29,000 addresses with postcode 84123, 17 write Salt Lake City, so no Named entry puts that postcode in Salt Lake City.
+
 ### House numbers and short words are never typos
 
 Where. `allowed_edits` in `src/search/mod.rs` and `MIN_TYPO_CHARS` in `src/util/text.rs`.

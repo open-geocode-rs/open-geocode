@@ -291,57 +291,6 @@ impl<'a> Judging<'a> {
         }
     }
 
-    pub(super) fn near_settlements(
-        &self,
-        hit: &TextSearchHit,
-        session: &Session,
-    ) -> Result<Rc<[Settlement]>> {
-        let Some(point) = hit.record.point else {
-            return Ok(Rc::default());
-        };
-        memo(&session.settlements, hit.record_id, || {
-            self.read_near_settlements(point, session)
-        })
-    }
-
-    pub(super) fn read_near_settlements(
-        &self,
-        point: Point,
-        session: &Session,
-    ) -> Result<Rc<[Settlement]>> {
-        let records = self.postcodes.queries.pack.records();
-        let near = self.postcodes.spatial.nearest_context_points(
-            point.lon,
-            point.lat,
-            NEAR_SETTLEMENT_RADIUS_M,
-            NEAR_SETTLEMENTS,
-            |layer, record_id| {
-                Ok(matches!(layer, Layer::Locality | Layer::Neighbourhood)
-                    && records.header(record_id)?.object()?.0 == ObjectType::Node)
-            },
-        )?;
-        let mut settlements = Vec::new();
-        for candidate in near {
-            let names = records
-                .names(candidate.record_id)?
-                .iter()
-                .filter_map(|name| normalized_for_match(Some(name)))
-                .collect::<Vec<_>>();
-            let bounded = self
-                .areas_of(candidate.record_id, session)?
-                .localities
-                .iter()
-                .any(|area| names.contains(area));
-            if !bounded {
-                settlements.push(Settlement {
-                    id: candidate.record_id,
-                    names,
-                });
-            }
-        }
-        Ok(Rc::from(settlements))
-    }
-
     pub(super) fn areas_of(
         &self,
         record_id: RowIndex,
@@ -802,7 +751,7 @@ mod tests {
     }
 
     #[test]
-    fn a_word_of_a_town_name_is_a_partial_match_and_the_whole_name_its_own() {
+    fn a_word_of_a_town_name_is_no_match_and_the_whole_name_its_own() {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
         let locality = |query: &str| {
             searcher
@@ -817,7 +766,7 @@ mod tests {
         );
         assert_eq!(
             locality("60 Crompton Avenue, Warwick"),
-            Some(PartMatch::Partial)
+            Some(PartMatch::Unmatched)
         );
     }
 
@@ -903,15 +852,15 @@ mod tests {
         );
         american.sort();
         assert_eq!(american, ["osm:node:8010", "osm:node:8011"]);
-        assert_eq!(
-            answer(&searcher, &format!("{street} ca/country")),
-            ["osm:node:8012"]
+        assert!(
+            answer(&searcher, &format!("{street} ca/country")).is_empty(),
+            "Addington Highlands is not Highlands"
         );
         assert_eq!(
             answer(&searcher, &format!("{street} atlantis/country")).len(),
-            3
+            2
         );
-        assert_eq!(answer(&searcher, &format!("{street} zz/region")).len(), 3);
+        assert_eq!(answer(&searcher, &format!("{street} zz/region")).len(), 2);
 
         let matched = |context: &str| {
             let plan = reading_plan(&searcher, &format!("{street} {context}"));
@@ -925,7 +874,6 @@ mod tests {
             matched("united/country states/country"),
             (None, Some(agrees))
         );
-        assert_eq!(matched("ca/country"), (None, Some(agrees)));
         assert_eq!(
             matched("nc/region us/country"),
             (Some(agrees), Some(agrees))

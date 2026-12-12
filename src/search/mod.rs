@@ -385,10 +385,7 @@ const NAMED_PLACES_WINDOW: usize = 200;
 const FAME_TIER: u8 = 15;
 const NEIGHBOUR_DOCUMENTS: usize = 256;
 const ROAD_SETBACK_M: f64 = 200.0;
-const NEAR_SETTLEMENTS: usize = 5;
 const MAX_PLACES_NAMED: usize = 4096;
-const NEAR_SETTLEMENT_RADIUS_M: f64 = 15_000.0;
-
 impl TextSearchHit {
     pub fn of_record(record_id: RowIndex, record: Summary) -> Self {
         Self {
@@ -3736,8 +3733,7 @@ impl TextSearcher {
 use judging::{Judged, Parts, RecordAreas, Standing, StatedNames};
 
 mod placement;
-mod shadow;
-use placement::{Chain, Placement, Placer, Settlement, Stand, StatedPlaces, Verdict};
+use placement::{Chain, Placement, Placer, Stand, StatedPlaces, Verdict};
 
 mod documents;
 

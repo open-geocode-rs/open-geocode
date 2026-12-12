@@ -141,5 +141,8 @@ fn row_keeps(plan: &QueryPlan, verdict: Verdict, hit: &TextSearchHit) -> bool {
     hit.record.point.is_some()
         && !unnumbered_address
         && !street_unconfirmed
-        && matches!(verdict.placement, Placement::Held | Placement::Detail)
+        && matches!(
+            verdict.placement,
+            Placement::Held | Placement::Detail | Placement::Beside
+        )
 }

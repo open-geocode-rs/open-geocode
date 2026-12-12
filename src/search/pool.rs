@@ -35,7 +35,6 @@ pub(super) struct Session {
     deadline: Cell<Instant>,
     searches: Cell<usize>,
     pub(super) areas: RefCell<HashMap<RowIndex, Rc<RecordAreas>>>,
-    pub(super) settlements: RefCell<HashMap<RowIndex, Rc<[Settlement]>>>,
     pub(super) regions: RefCell<HashMap<RowIndex, Rc<[RowIndex]>>>,
     pub(super) chains: RefCell<HashMap<u32, Rc<Chain>>>,
     pub(super) homes: RefCell<HashMap<String, Rc<[RowIndex]>>>,
@@ -47,7 +46,6 @@ impl Session {
             deadline: Cell::new(Instant::now() + budget),
             searches: Cell::new(0),
             areas: RefCell::default(),
-            settlements: RefCell::default(),
             regions: RefCell::default(),
             chains: RefCell::default(),
             homes: RefCell::default(),
@@ -77,7 +75,7 @@ pub(super) struct PlacedOutside(HashMap<RowIndex, usize>);
 
 impl PlacedOutside {
     pub(super) fn note(&mut self, hit: &TextSearchHit, reading: usize) {
-        if hit.placement.is_outside() {
+        if hit.placement.is_outside() && hit.features.dropped_words == 0 {
             self.0
                 .entry(hit.record_id)
                 .and_modify(|first| *first = (*first).min(reading))
@@ -87,6 +85,7 @@ impl PlacedOutside {
 
     pub(super) fn by_earlier(&self, hit: &TextSearchHit, reading: usize) -> bool {
         !hit.placement.is_outside()
+            && hit.placement != Placement::Beside
             && self
                 .0
                 .get(&hit.record_id)
@@ -142,10 +141,11 @@ impl Pool {
 
     pub(super) fn found(&self, readings: &[Reading]) -> impl Iterator<Item = &Candidate> {
         self.candidates.iter().filter(|candidate| {
-            Precision::of(
-                &candidate.hit,
-                readings[candidate.reading].plan.house_number.is_some(),
-            ) <= Precision::Neighbour
+            candidate.hit.features.dropped_words == 0
+                && Precision::of(
+                    &candidate.hit,
+                    readings[candidate.reading].plan.house_number.is_some(),
+                ) <= Precision::Neighbour
         })
     }
 

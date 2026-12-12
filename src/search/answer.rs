@@ -112,7 +112,9 @@ pub(super) struct AnswerKey {
 impl AnswerKey {
     fn of(hit: &TextSearchHit, numbered: bool, street: StreetFit, focus: Option<[f64; 2]>) -> Self {
         let placement = match hit.placement {
-            Placement::Held | Placement::Detail | Placement::Silent => Placement::Held,
+            Placement::Held | Placement::Detail | Placement::Silent | Placement::Beside => {
+                Placement::Held
+            }
             Placement::Postcode if !numbered => Placement::Held,
             placement => placement,
         };
