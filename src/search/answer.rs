@@ -114,9 +114,9 @@ pub(super) struct AnswerKey {
     pub(super) stand_in: bool,
     pub(super) container: u8,
     pub(super) names: u32,
+    pub(super) dropped: u8,
     pub(super) street: StreetFit,
     pub(super) edits: u8,
-    pub(super) dropped: u8,
     pub(super) unit: u8,
     pub(super) postcode: PostcodeFit,
     pub(super) ranked: Ordered,
@@ -151,9 +151,9 @@ impl AnswerKey {
             stand_in: false,
             container: 0,
             names: 0,
+            dropped: hit.features.dropped_words,
             street,
             edits: hit.features.edits,
-            dropped: hit.features.dropped_words,
             unit,
             postcode: if hit.features.postcode == Agreement::Agrees {
                 PostcodeFit::Agrees
@@ -693,5 +693,44 @@ impl<'s> Weights<'s> {
             }
         }
         Ok(if total > 0.0 { counted / total } else { 1.0 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn house_key(street: StreetFit, dropped: u8, record_id: RowIndex) -> AnswerKey {
+        AnswerKey {
+            sought: Sought::Asked,
+            placement: Placement::Held,
+            grade: Grade::House,
+            precision: Precision::Exact,
+            town: TownFit::Own,
+            inside: Placement::Held,
+            stand_in: false,
+            container: 0,
+            names: 0,
+            dropped,
+            street,
+            edits: 0,
+            unit: 1,
+            postcode: PostcodeFit::Silent,
+            ranked: Ordered(0.0),
+            reading: 0,
+            focus: 0,
+            retrieved: 0,
+            record_id,
+        }
+    }
+
+    #[test]
+    fn a_house_that_leaves_fewer_written_words_unexplained_comes_first_in_its_placement() {
+        let mut keys = [
+            house_key(StreetFit::Exact, 3, 1),
+            house_key(StreetFit::Unwritten, 1, 2),
+        ];
+        keys.sort();
+        assert_eq!(keys.map(|key| key.record_id), [2, 1]);
     }
 }
