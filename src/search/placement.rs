@@ -1494,17 +1494,17 @@ impl Placer<'_, '_> {
             let crowded = area.tier == Tier::District
                 && !record.chain.towns.is_empty()
                 && town.is_some_and(|town| town.crowded.contains(&area.id));
-            if !crowded && self.holds_tuple(std::slice::from_ref(area), tuple)? {
+            if !crowded && Self::holds_tuple(self.table(), std::slice::from_ref(area), tuple)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    pub(super) fn holds_tuple(&self, areas: &[Area], tuple: u32) -> Result<bool> {
+    pub(super) fn holds_tuple(table: &places::Reader, areas: &[Area], tuple: u32) -> Result<bool> {
         for area in areas {
-            if let Some(extent) = self.extent_of(area)?
-                && extent.contains(tuple)
+            if let Some(id) = table.by_row(area.id)?
+                && table.extent(id)?.contains(tuple)
             {
                 return Ok(true);
             }
