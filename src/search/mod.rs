@@ -96,7 +96,6 @@ pub struct TextSearcher {
     place_table: Arc<pack::places::Reader>,
 }
 
-const SAME_SPOT_M: f64 = 25.0;
 const MEMO_ENTRIES: usize = 1 << 16;
 
 struct Memo<K, V>(std::sync::Mutex<HashMap<K, V>>);
@@ -3777,17 +3776,10 @@ fn rate(confidence: Option<&confidence::Model>, hits: &mut [TextSearchHit], numb
     }
 }
 
-fn same_spot(held: &TextSearchHit, hit: &TextSearchHit) -> bool {
+fn same_address(held: &TextSearchHit, hit: &TextSearchHit) -> bool {
     held.record.layer == Layer::Address.as_str()
         && held.record.layer == hit.record.layer
         && held.record.label == hit.record.label
-        && held
-            .record
-            .point
-            .zip(hit.record.point)
-            .is_some_and(|(a, b)| {
-                crate::util::geo::haversine_m(a.lon, a.lat, b.lon, b.lat) <= SAME_SPOT_M
-            })
 }
 
 fn one_per_item(pack: &pack::Reader, hits: &mut Vec<TextSearchHit>, limit: usize) -> Result<()> {
@@ -3796,7 +3788,7 @@ fn one_per_item(pack: &pack::Reader, hits: &mut Vec<TextSearchHit>, limit: usize
     let mut kept = Vec::<TextSearchHit>::with_capacity(hits.len());
     for hit in hits.drain(..) {
         let Some(item) = records.wikidata(hit.record_id)? else {
-            if !kept.iter().any(|held| same_spot(held, &hit)) {
+            if !kept.iter().any(|held| same_address(held, &hit)) {
                 kept.push(hit);
             }
             continue;

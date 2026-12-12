@@ -3053,7 +3053,7 @@ pub(super) mod tests {
             &House {
                 locality: Some("TELLERTON CITY"),
                 postcode: Some("84123"),
-                ..at(19211, "6101", "South Elsie Court", [-111.94, 40.66])
+                ..at(19211, "6101", "South Elsie Court", [-111.94, 40.66042])
             },
             &[
                 (Region, highland),
@@ -3262,7 +3262,7 @@ pub(super) mod tests {
         );
         assert!(
             !placed.iter().any(|(id, _, _)| *id == "osm:node:19211"),
-            "one address at one spot is one answer: {placed:?}"
+            "one address label is one answer: {placed:?}"
         );
         for (id, fallback, _) in &placed[1..] {
             assert!(

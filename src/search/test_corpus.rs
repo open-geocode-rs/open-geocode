@@ -120,7 +120,7 @@ fn write_ranking(writer: &mut PackFixture) {
             None,
         );
     }
-    let far = address_record("osm:node:39", "2", "Birch Road", None, None);
+    let far = address_record("osm:node:39", "2", "Birch Road", Some("Farholm"), None);
     write_located(writer, far, [10.0, 50.0], None);
 }
 
@@ -1261,6 +1261,20 @@ fn write_autocomplete(writer: &mut PackFixture) {
     );
     distant.geometry = point_geometry(-75.7, 45.4);
     writer.add(&distant.into(), None).expect("distant address");
+}
+
+pub(super) fn assert_labels_once(hits: &[TextSearchHit]) {
+    for (at, hit) in hits.iter().enumerate() {
+        assert!(
+            hit.record.layer != Layer::Address.as_str()
+                || !hits[..at]
+                    .iter()
+                    .any(|held| held.record.layer == hit.record.layer
+                        && held.record.label == hit.record.label),
+            "{} is listed twice",
+            hit.record.label
+        );
+    }
 }
 
 pub(super) fn top_ids(searcher: &TextSearcher, query: &str) -> Vec<String> {

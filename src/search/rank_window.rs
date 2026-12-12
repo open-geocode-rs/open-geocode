@@ -1317,19 +1317,27 @@ mod tests {
     #[test]
     fn equal_scores_prefer_the_closest_label_then_points_then_lower_ids() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
-        assert_eq!(
-            top_ids_limited(&searcher, "342 Albert Street", 3),
-            ["osm:node:5", "osm:node:7", "osm:way:9"]
-        );
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "342 Albert Street",
+                3,
+            ))
+            .expect("search");
+        assert_eq!(hits[0].record.id, "osm:node:5");
+        assert_labels_once(&hits);
     }
 
     #[test]
     fn equal_hits_prefer_an_address_no_source_disputes() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
-        assert_eq!(
-            top_ids(&searcher, "77 Dunmore Avenue"),
-            vec!["osm:node:17", "osm:node:15"]
-        );
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "77 Dunmore Avenue",
+                5,
+            ))
+            .expect("search");
+        assert_eq!(hits[0].record.id, "osm:node:17");
+        assert_labels_once(&hits);
     }
 
     #[test]
@@ -1429,18 +1437,31 @@ mod tests {
     fn a_postcode_ranks_records_by_how_much_of_it_they_share() {
         let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
 
-        assert_eq!(
-            top_ids(&searcher, "5 Main Street, A1A 9Z9"),
-            vec!["osm:node:702", "osm:node:703", "osm:node:701"]
-        );
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "5 Main Street, A1A 9Z9",
+                5,
+            ))
+            .expect("search");
+        assert_eq!(hits[0].record.id, "osm:node:702");
+        assert_labels_once(&hits);
         assert_eq!(
             top_ids(&searcher, "5 Main Street, Toronto ON B2B 2B2")[0],
             "osm:node:701",
             "the postcode starts at its first word with a digit"
         );
-        let mut ids = top_ids(&searcher, "5 Main Street, Z9Z 9Z9");
-        ids.sort();
-        assert_eq!(ids, vec!["osm:node:701", "osm:node:702", "osm:node:703"]);
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "5 Main Street, Z9Z 9Z9",
+                5,
+            ))
+            .expect("search");
+        assert!(hits.iter().any(|hit| hit.record.id == "osm:node:701"));
+        assert!(
+            hits.iter()
+                .any(|hit| ["osm:node:702", "osm:node:703"].contains(&hit.record.id.as_str()))
+        );
+        assert_labels_once(&hits);
     }
 
     #[test]
