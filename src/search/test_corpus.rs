@@ -15,7 +15,7 @@ use crate::{
     text_index::PostcodeAreas,
 };
 
-pub(super) fn corpus(name: &str, write: impl FnOnce(&mut PackFixture)) -> TempDir {
+pub(crate) fn corpus(name: &str, write: impl FnOnce(&mut PackFixture)) -> TempDir {
     let dir = TempDir::new(name);
     let mut writer = PackFixture::create(&dir).expect("writer");
     write(&mut writer);
@@ -1401,7 +1401,7 @@ pub(super) fn hit_ids(hits: &[TextSearchHit]) -> Vec<&str> {
     hits.iter().map(|hit| hit.record.id.as_str()).collect()
 }
 
-pub(super) fn address_record(
+pub(crate) fn address_record(
     id: &str,
     number: &str,
     street: &str,
@@ -1462,7 +1462,7 @@ pub(super) fn street_record(id: &str, label: &str) -> StreetRecord {
     }
 }
 
-pub(super) fn write_located(
+pub(crate) fn write_located(
     writer: &mut PackFixture,
     record: AddressRecord,
     at: [f64; 2],
@@ -1551,7 +1551,7 @@ pub(super) fn interpolation(
     clippy::unnecessary_wraps,
     reason = "a test fills an optional context with it"
 )]
-pub(super) fn chain(
+pub(crate) fn chain(
     tiers: &[(crate::record::PlaceLayer, RowIndex)],
 ) -> Option<crate::pack::RecordContext> {
     Some(crate::pack::RecordContext {
@@ -1578,7 +1578,7 @@ pub(super) fn tagged(text: &str) -> Vec<Tagged> {
         .collect()
 }
 
-pub(super) fn place(
+pub(crate) fn place(
     writer: &mut PackFixture,
     layer: crate::record::PlaceLayer,
     name: &str,

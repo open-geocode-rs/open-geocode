@@ -383,6 +383,15 @@ enum PackCommand {
         pack: PathBuf,
     },
 
+    /// Build the place table of a Pack and write it beside the Pack, as
+    /// the Pack file name with `.places` added. A server reads it when it
+    /// opens the Pack.
+    Places {
+        /// Pack directory or Pack file.
+        #[arg(long)]
+        pack: PathBuf,
+    },
+
     /// Search a Pack text index and hydrate matching records.
     Search {
         /// Pack directory or Pack file.
@@ -755,6 +764,20 @@ async fn main() -> Result<()> {
                 "sections": reader.container().sections().len(),
                 "bytes": reader.container().file_size(),
                 "verified": true,
+            }))
+        }
+        Commands::Pack(PackCommand::Places { pack }) => {
+            let started = std::time::Instant::now();
+            let reader = Reader::open(pack)?;
+            let builder = open_geocode::pack::places::build(&reader)?;
+            let entries = builder.len();
+            let path = open_geocode::pack::places::sidecar_path(reader.path());
+            builder.write(&path, reader.container().fingerprint())?;
+            write_json(&serde_json::json!({
+                "path": path.display().to_string(),
+                "entries": entries,
+                "bytes": std::fs::metadata(&path)?.len(),
+                "seconds": started.elapsed().as_secs_f64(),
             }))
         }
         Commands::Pack(PackCommand::Search {

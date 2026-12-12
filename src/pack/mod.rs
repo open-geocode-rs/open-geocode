@@ -27,6 +27,7 @@ use crate::{
     records,
     text_index::PostcodeAreas,
 };
+use record_store::ContextRef;
 
 pub use crate::{
     record::context::{AdminContextTuple, RecordContext},
@@ -1811,6 +1812,26 @@ impl Reader {
             (Some(enclosing), Some(reference)) => enclosing.areas(reference.tuple_id),
             _ => Ok(Vec::new()),
         }
+    }
+
+    pub fn tuple_enclosing(&self, tuple: u32) -> Result<Vec<RowIndex>> {
+        self.enclosing
+            .as_ref()
+            .map_or(Ok(Vec::new()), |enclosing| enclosing.areas(tuple))
+    }
+
+    pub fn tuple_chain(&self, tuple: u32) -> Result<AdminContextTuple> {
+        Ok(self
+            .context
+            .resolve(ContextRef {
+                tuple_id: tuple,
+                ambiguous: false,
+            })?
+            .admin_context)
+    }
+
+    pub fn area_bbox(&self, record_id: RowIndex) -> Option<[i32; 4]> {
+        self.extents.get(record_id).map(Extent::sides)
     }
 
     pub fn area_tags(&self, area: RowIndex) -> Result<Option<AreaTags>> {

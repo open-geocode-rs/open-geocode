@@ -2759,7 +2759,7 @@ impl tantivy::query::Bm25StatisticsProvider for HouseStatistics<'_> {
 }
 
 #[cfg(test)]
-mod test_corpus;
+pub(crate) mod test_corpus;
 
 #[cfg(test)]
 mod tests {

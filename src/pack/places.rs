@@ -6,15 +6,21 @@ use std::{
     sync::Arc,
 };
 
+use std::collections::HashMap;
+
 use fst::{IntoStreamer, Map, MapBuilder, Streamer};
 use memmap2::Mmap;
+use rayon::prelude::*;
 
 use crate::{
     country::CountryCode,
     error::{Error, IoPathExt, Result},
-    pack::RowIndex,
-    record::PlaceLayer,
+    pack::{self, RowIndex},
+    parse::lattice::{dictionary::admin_aliases, dictionary_key},
+    record::{Layer, PlaceLayer, context::TierSet},
 };
+
+const TUPLES_PER_TASK: u32 = 4096;
 
 const MAGIC: &[u8; 8] = b"OGPLACES";
 pub const FORMAT_VERSION: u32 = 1;
@@ -206,6 +212,246 @@ impl Builder {
             .sync_all()?;
         fs::rename(&temporary, path).at("failed to publish the place table", path)
     }
+}
+
+struct Found {
+    row: RowIndex,
+    layer: Layer,
+    point: [i32; 2],
+}
+
+#[derive(Default)]
+struct Membership {
+    outlines: HashMap<RowIndex, Vec<u32>>,
+    chains: HashMap<RowIndex, (Vec<u32>, TierSet)>,
+}
+
+fn places_and_postcodes(pack: &pack::Reader) -> Result<Vec<Found>> {
+    let records = pack.records();
+    let blocks = (0..records.block_count())
+        .into_par_iter()
+        .map(|block| {
+            let mut found = Vec::new();
+            records.block_points(block, |row, layer, lon, lat, _| {
+                if layer.place_layer().is_some() || layer == Layer::Postcode {
+                    found.push(Found {
+                        row,
+                        layer,
+                        point: [lon, lat],
+                    });
+                }
+                Ok(())
+            })?;
+            Ok(found)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(blocks.into_iter().flatten().collect())
+}
+
+fn membership(pack: &pack::Reader) -> Result<Membership> {
+    let tuples = u32::try_from(pack.manifest().context_tuple_count)
+        .map_err(|_| corrupt("needs fewer than 2^32 context tuples"))?;
+    let parts = (0..tuples.div_ceil(TUPLES_PER_TASK))
+        .into_par_iter()
+        .map(|task| {
+            let mut part = Membership::default();
+            let first = task * TUPLES_PER_TASK;
+            for tuple in first..(first + TUPLES_PER_TASK).min(tuples) {
+                for area in pack.tuple_enclosing(tuple)? {
+                    part.outlines.entry(area).or_default().push(tuple);
+                }
+                for entry in pack.tuple_chain(tuple)?.entries() {
+                    let (held, tiers) = part.chains.entry(entry.record_id).or_default();
+                    held.push(tuple);
+                    for tier in entry.tiers.iter() {
+                        tiers.insert(tier);
+                    }
+                }
+            }
+            Ok(part)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut all = Membership::default();
+    for part in parts {
+        for (area, tuples) in part.outlines {
+            all.outlines.entry(area).or_default().extend(tuples);
+        }
+        for (record, (tuples, tiers)) in part.chains {
+            let (held, union) = all.chains.entry(record).or_default();
+            held.extend(tuples);
+            for tier in tiers.iter() {
+                union.insert(tier);
+            }
+        }
+    }
+    Ok(all)
+}
+
+pub fn name_keys(pack: &pack::Reader, row: RowIndex, layer: Layer) -> Result<Vec<String>> {
+    let records = pack.records();
+    let written = if layer == Layer::Postcode {
+        records.postcodes(row)?
+    } else {
+        records.names(row)?
+    };
+    let mut keys = Vec::<String>::new();
+    let add = |key: String, keys: &mut Vec<String>| {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    };
+    let languages = pack.language_names(row).map(str::to_string);
+    for key in written
+        .into_iter()
+        .chain(languages)
+        .filter_map(|name| dictionary_key(&name))
+    {
+        if layer != Layer::Postcode {
+            for alias in admin_aliases(&key) {
+                add(alias, &mut keys);
+            }
+            let words = key.split(' ').collect::<Vec<_>>();
+            if words.len() > 1
+                && words
+                    .iter()
+                    .all(|word| word.chars().all(char::is_alphabetic))
+            {
+                add(
+                    words
+                        .iter()
+                        .filter_map(|word| word.chars().next())
+                        .collect(),
+                    &mut keys,
+                );
+            }
+        }
+        add(key, &mut keys);
+    }
+    let codes = [pack.subdivision_code(row), pack.plate_code(row)];
+    for code in codes.into_iter().flatten() {
+        add_code(code, &mut keys);
+        if let Some((_, local)) = code.split_once('-') {
+            add_code(local, &mut keys);
+        }
+    }
+    if layer == Layer::Country
+        && let Some(code) = pack.country_code(row)
+    {
+        add_code(code.as_str(), &mut keys);
+    }
+    Ok(keys)
+}
+
+fn add_code(code: &str, keys: &mut Vec<String>) {
+    if let Some(key) = dictionary_key(code)
+        && !keys.contains(&key)
+    {
+        keys.push(key);
+    }
+}
+
+struct Made {
+    entry: Entry,
+    parent: Option<RowIndex>,
+    extent: Vec<u32>,
+    names: Vec<String>,
+}
+
+fn made(pack: &pack::Reader, found: &Found, membership: &Membership) -> Result<Made> {
+    let records = pack.records();
+    let own = records.header(found.row)?.context;
+    let chain = own
+        .map(|reference| pack.tuple_chain(reference.tuple_id))
+        .transpose()?
+        .unwrap_or_default();
+    let tier = found.layer.place_layer();
+    let (kind, mut extent) = if found.layer == Layer::Postcode {
+        (Kind::Postal, Vec::new())
+    } else if let Some(outline) = membership.outlines.get(&found.row) {
+        (Kind::Outline, outline.clone())
+    } else {
+        let held = membership.chains.get(&found.row);
+        (
+            Kind::Dot,
+            held.map(|(tuples, _)| tuples.clone()).unwrap_or_default(),
+        )
+    };
+    if extent.is_empty() {
+        extent.extend(own.map(|reference| reference.tuple_id));
+    }
+    let secondary = membership
+        .chains
+        .get(&found.row)
+        .and_then(|(_, tiers)| tiers.iter().find(|held| Some(*held) != tier));
+    let country = if found.layer == Layer::Country {
+        pack.country_code(found.row)
+    } else {
+        chain
+            .country_record_id()
+            .and_then(|country| pack.country_code(country))
+    };
+    let parent = chain
+        .entries()
+        .iter()
+        .rev()
+        .find(|entry| {
+            entry.record_id != found.row
+                && tier.is_none_or(|tier| entry.tiers.outermost().is_some_and(|held| held < tier))
+        })
+        .map(|entry| entry.record_id);
+    let prominence = records.prominence(found.row)?.unwrap_or_default();
+    let bbox = pack.area_bbox(found.row).unwrap_or([
+        found.point[0],
+        found.point[1],
+        found.point[0],
+        found.point[1],
+    ]);
+    Ok(Made {
+        entry: Entry {
+            row: found.row,
+            point: found.point,
+            bbox,
+            parent: None,
+            kind,
+            tier,
+            secondary,
+            country,
+            importance: prominence.importance,
+            prominence: prominence.to_byte(),
+            reach: 0,
+        },
+        parent,
+        extent,
+        names: name_keys(pack, found.row, found.layer)?,
+    })
+}
+
+pub fn build(pack: &pack::Reader) -> Result<Builder> {
+    let found = places_and_postcodes(pack)?;
+    let membership = membership(pack)?;
+    let made = found
+        .par_iter()
+        .map(|found| made(pack, found, &membership))
+        .collect::<Result<Vec<_>>>()?;
+    drop(membership);
+    let rows = made.iter().map(|made| made.entry.row).collect::<Vec<_>>();
+    let mut builder = Builder::default();
+    for Made {
+        mut entry,
+        parent,
+        extent,
+        names,
+    } in made
+    {
+        entry.parent = parent
+            .and_then(|parent| rows.binary_search(&parent).ok())
+            .map(|at| u32::try_from(at).expect("fewer than 2^32 places"));
+        let id = builder.add(entry, extent);
+        for key in names {
+            builder.name(key, id);
+        }
+    }
+    Ok(builder)
 }
 
 pub fn sidecar_path(pack: &Path) -> PathBuf {
@@ -613,5 +859,131 @@ mod tests {
         assert!(state.intersects(&city) && city.intersects(&state));
         assert!(!state.intersects(&none));
         assert!(state.contains(5) && !state.contains(4) && !state.contains(10));
+    }
+
+    mod from_a_pack {
+        use super::*;
+        use crate::record::{
+            ObjectType,
+            PlaceLayer::{Locality, Neighbourhood, Region},
+        };
+        use crate::search::test_corpus::{address_record, chain, corpus, place, write_located};
+
+        fn enclosed(
+            tiers: &[(PlaceLayer, RowIndex)],
+            enclosing: &[RowIndex],
+        ) -> Option<crate::pack::RecordContext> {
+            let mut context = chain(tiers)?;
+            context.enclosing = enclosing.to_vec();
+            Some(context)
+        }
+
+        #[test]
+        fn each_place_holds_the_tuples_its_outline_or_town_slot_covers() {
+            let mut rows = HashMap::new();
+            let dir = corpus("places-from-a-pack", |writer| {
+                let indiana = place(
+                    writer,
+                    Region,
+                    "Indiana",
+                    ObjectType::Relation,
+                    1,
+                    [-86.1, 39.8],
+                    None,
+                );
+                let ohio = place(
+                    writer,
+                    Region,
+                    "Ohio",
+                    ObjectType::Relation,
+                    2,
+                    [-83.0, 40.0],
+                    None,
+                );
+                let town = place(
+                    writer,
+                    Locality,
+                    "Columbus",
+                    ObjectType::Relation,
+                    3,
+                    [-85.92, 39.2],
+                    enclosed(&[(Region, indiana)], &[indiana]),
+                );
+                let namesake = place(
+                    writer,
+                    Neighbourhood,
+                    "Columbus",
+                    ObjectType::Node,
+                    4,
+                    [-83.1, 40.1],
+                    enclosed(&[(Region, ohio)], &[ohio]),
+                );
+                let first = write_located(
+                    writer,
+                    address_record("osm:node:10", "100", "Main Street", None, None),
+                    [-85.92, 39.2],
+                    enclosed(&[(Region, indiana), (Locality, town)], &[town, indiana]),
+                );
+                write_located(
+                    writer,
+                    address_record("osm:node:11", "5", "Elm Street", None, None),
+                    [-83.1, 40.1],
+                    enclosed(&[(Region, ohio), (Neighbourhood, namesake)], &[ohio]),
+                );
+                rows.extend([
+                    ("indiana", indiana),
+                    ("ohio", ohio),
+                    ("town", town),
+                    ("namesake", namesake),
+                    ("house", first),
+                ]);
+            });
+            let pack = pack::Reader::open(&dir).expect("pack");
+            let path = dir.join("table.places");
+            build(&pack).expect("build").write(&path, 9).expect("write");
+            let table = Reader::open(&path, 9).expect("open");
+            let id = |name: &str| table.by_row(rows[name]).unwrap().expect(name);
+            let tuple_of = |row: RowIndex| {
+                pack.records()
+                    .header(row)
+                    .unwrap()
+                    .context
+                    .unwrap()
+                    .tuple_id
+            };
+            let house = tuple_of(rows["house"]);
+
+            let mut columbus = table.named("columbus");
+            columbus.sort_unstable();
+            let mut expected = vec![id("town"), id("namesake")];
+            expected.sort_unstable();
+            assert_eq!(
+                columbus, expected,
+                "a namesake neighbourhood leaves the town in place"
+            );
+
+            let town = table.entry(id("town")).unwrap();
+            assert_eq!((town.kind, town.tier), (Kind::Outline, Some(Locality)));
+            assert_eq!(town.parent, Some(id("indiana")));
+            assert_eq!(
+                table.extent(id("town")).unwrap().iter().collect::<Vec<_>>(),
+                [house]
+            );
+            assert!(table.extent(id("indiana")).unwrap().contains(house));
+
+            let namesake = table.entry(id("namesake")).unwrap();
+            assert_eq!(namesake.kind, Kind::Dot);
+            let elm = table.extent(id("namesake")).unwrap();
+            assert_eq!(elm.len(), 1);
+            assert!(table.extent(id("ohio")).unwrap().contains(elm.get(0)));
+
+            let indiana = table.extent(id("indiana")).unwrap();
+            let within = table
+                .named("columbus")
+                .into_iter()
+                .filter(|&entry| table.extent(entry).unwrap().intersects(&indiana))
+                .collect::<Vec<_>>();
+            assert_eq!(within, [id("town")]);
+        }
     }
 }
