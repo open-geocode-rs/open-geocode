@@ -627,27 +627,60 @@ impl Reader {
             .collect()
     }
 
-    pub fn names_starting(&self, prefix: &str) -> Vec<(String, Vec<u32>)> {
-        let mut found = Vec::new();
-        let mut stream = self
-            .names
-            .search(fst::Automaton::starts_with(fst::automaton::Str::new(
-                prefix,
-            )))
-            .into_stream();
-        while let Some((key, value)) = stream.next() {
-            found.push((String::from_utf8_lossy(key).into_owned(), self.list(value)));
-        }
-        found
+    pub fn exact(&self, name: &str) -> Vec<u32> {
+        dictionary_key(name).map_or_else(Vec::new, |key| self.named(&key))
     }
 
-    pub fn names(&self) -> impl Iterator<Item = (String, Vec<u32>)> + '_ {
-        let mut stream = self.names.stream();
-        let mut all = Vec::new();
-        while let Some((key, value)) = stream.next() {
-            all.push((String::from_utf8_lossy(key).into_owned(), self.list(value)));
+    pub fn within(&self, name: &str, container: u32) -> Result<Vec<u32>> {
+        let container = self.extent(container)?;
+        let mut found = Vec::new();
+        for entry in self.exact(name) {
+            if self.extent(entry)?.intersects(&container) {
+                found.push(entry);
+            }
         }
-        all.into_iter()
+        Ok(found)
+    }
+
+    pub fn holds(&self, entry: u32, tuple: u32) -> Result<bool> {
+        Ok(self.extent(entry)?.contains(tuple))
+    }
+
+    pub fn prefix(&self, prefix: &str, near: Option<[i32; 2]>, limit: usize) -> Result<Vec<u32>> {
+        let Some(key) = dictionary_key(prefix) else {
+            return Ok(Vec::new());
+        };
+        let mut stream = self
+            .names
+            .search(fst::Automaton::starts_with(fst::automaton::Str::new(&key)))
+            .into_stream();
+        let mut heap = std::collections::BinaryHeap::new();
+        let mut seen = std::collections::HashSet::new();
+        while let Some((_, value)) = stream.next() {
+            for id in self.list(value) {
+                if !seen.insert(id) {
+                    continue;
+                }
+                let entry = self.entry(id)?;
+                let away = near.map_or(0, |[lon, lat]| {
+                    crate::util::geo::haversine_m(
+                        f64::from(lon) / 1e7,
+                        f64::from(lat) / 1e7,
+                        f64::from(entry.point[0]) / 1e7,
+                        f64::from(entry.point[1]) / 1e7,
+                    ) as u64
+                });
+                heap.push((std::cmp::Reverse(entry.importance), away, id));
+                if heap.len() > limit {
+                    heap.pop();
+                }
+            }
+        }
+        Ok(heap
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, id)| id)
+            .collect())
     }
 
     pub fn by_row(&self, row: RowIndex) -> Result<Option<u32>> {
@@ -859,6 +892,56 @@ mod tests {
         assert!(state.intersects(&city) && city.intersects(&state));
         assert!(!state.intersects(&none));
         assert!(state.contains(5) && !state.contains(4) && !state.contains(10));
+    }
+
+    #[test]
+    fn lookups_answer_by_name_container_prefix_and_tuple() {
+        let dir = TempDir::new("places-lookups");
+        let mut builder = Builder::default();
+        let indiana = builder.add(town(10, PlaceLayer::Region, None), vec![1, 3, 5, 9]);
+        let ohio = builder.add(town(11, PlaceLayer::Region, None), vec![20, 21]);
+        let in_indiana = builder.add(town(42, PlaceLayer::Locality, Some(indiana)), vec![3, 9]);
+        let in_ohio = builder.add(
+            Entry {
+                importance: 9,
+                ..town(43, PlaceLayer::Locality, Some(ohio))
+            },
+            vec![21],
+        );
+        let near = builder.add(
+            Entry {
+                point: [-850_000_000, 400_000_000],
+                ..town(44, PlaceLayer::Locality, Some(ohio))
+            },
+            vec![20],
+        );
+        for (key, entry) in [
+            ("indiana", indiana),
+            ("columbus", in_indiana),
+            ("columbus", in_ohio),
+            ("columbia", near),
+        ] {
+            builder.name(key.into(), entry);
+        }
+        let path = dir.join("lookups.places");
+        builder.write(&path, 5).expect("write");
+        let table = Reader::open(&path, 5).expect("open");
+
+        assert_eq!(table.exact("Columbus"), [in_indiana, in_ohio]);
+        assert_eq!(table.within("COLUMBUS", indiana).unwrap(), [in_indiana]);
+        assert_eq!(table.within("columbus", ohio).unwrap(), [in_ohio]);
+        assert!(table.within("ohio", indiana).unwrap().is_empty());
+        assert_eq!(
+            table.prefix("colum", None, 3).unwrap(),
+            [in_ohio, in_indiana, near]
+        );
+        assert_eq!(
+            table
+                .prefix("colum", Some([-850_000_000, 400_000_000]), 2)
+                .unwrap(),
+            [in_ohio, near],
+        );
+        assert!(table.holds(in_indiana, 9).unwrap() && !table.holds(in_indiana, 5).unwrap());
     }
 
     mod from_a_pack {
