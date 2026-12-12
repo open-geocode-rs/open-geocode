@@ -1642,8 +1642,8 @@ mod tests {
 
     use super::*;
     use crate::pack::fixture::PackFixture;
-    use crate::record::InterpolationRecord;
     use crate::record::PlaceLayer::{self, District, Locality, Neighbourhood, Region, SubLocality};
+    use crate::record::{InterpolationRecord, StreetRecord};
     use crate::search::test_corpus::{
         address_record, boundary, chain, corpus, countries, hit_ids, interpolation, line, located,
         place, reading_plan, street_at, tagged, write_located,
@@ -2711,6 +2711,61 @@ mod tests {
                 (Locality, tellerton),
             ],
         );
+        let in_stone_lake = [
+            (Region, highland),
+            (District, basin_county),
+            (Locality, stone_lake_city),
+        ];
+        writer
+            .add(
+                &StreetRecord {
+                    geometry: line(-111.89, [40.759, 40.767]),
+                    representative_point: [-111.89, 40.763],
+                    ..street_at("osm:way:19250", "Fernbrook Road", [-111.89, 40.763])
+                }
+                .into(),
+                chain(&in_stone_lake),
+            )
+            .expect("fernbrook road");
+        for (id, number, at_house) in [
+            (19251, "38", [-111.8902, 40.76]),
+            (19252, "42", [-111.8902, 40.7604]),
+        ] {
+            house(
+                writer,
+                &at(id, number, "Fernbrook Road", at_house),
+                &in_stone_lake,
+            );
+        }
+        writer
+            .add(
+                &InterpolationRecord {
+                    geometry: line(-111.88, [40.75, 40.751]),
+                    representative_point: [-111.88, 40.7505],
+                    ..interpolation("Wren Lane", "odd", [101, 199], 19254)
+                }
+                .into(),
+                chain(&in_stone_lake),
+            )
+            .expect("wren lane range in the stated town");
+        house(
+            writer,
+            &at(19255, "123", "Wren Brook Drive", [-111.94, 40.661]),
+            &[
+                (Region, highland),
+                (District, basin_county),
+                (Locality, tellerton),
+            ],
+        );
+        house(
+            writer,
+            &at(19253, "40", "Fernbrook Road", [-111.8902, 40.7652]),
+            &[
+                (Region, highland),
+                (District, basin_county),
+                (Locality, tellerton),
+            ],
+        );
         street(
             writer,
             19228,
@@ -2808,6 +2863,42 @@ mod tests {
             hits.first()
                 .map(|hit| (hit.record.id.as_str(), hit.fallback, hit.placement)),
             Some(("osm:node:19243", false, Placement::Held)),
+        );
+    }
+
+    #[test]
+    fn a_guess_between_neighbours_never_comes_before_the_house_it_guesses_at() {
+        let searcher = TextSearcher::open(&*HOME_AREA).expect("searcher");
+        let hits = ask(&searcher, "40 Fernbrook Road, Stone Lake City");
+        let placed = hits
+            .iter()
+            .map(|hit| (hit.record.id.as_str(), hit.fallback))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed.first(),
+            Some(&("osm:node:19253", false)),
+            "{placed:?}"
+        );
+        assert!(
+            !placed
+                .iter()
+                .any(|(id, _)| id.starts_with("derived:estimate:40:")),
+            "{placed:?}"
+        );
+    }
+
+    #[test]
+    fn a_house_on_the_written_street_comes_before_an_estimate_on_another_street_in_the_town() {
+        let searcher = TextSearcher::open(&*HOME_AREA).expect("searcher");
+        let hits = ask(&searcher, "123 Wren Brook Drive, Stone Lake City");
+        let placed = hits
+            .iter()
+            .map(|hit| (hit.record.id.as_str(), hit.fallback))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed.first(),
+            Some(&("osm:node:19255", false)),
+            "{placed:?}"
         );
     }
 

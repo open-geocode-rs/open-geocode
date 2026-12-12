@@ -67,12 +67,34 @@ pub(super) enum HouseFit {
     Elsewhere,
 }
 
+fn on_road(hit: &TextSearchHit) -> Option<(&str, [f64; 2])> {
+    hit.record
+        .address
+        .street
+        .as_deref()
+        .zip(hit.record.point)
+        .map(|(street, point)| (street, [point.lon, point.lat]))
+}
+
+fn guesses_a_held_house(hit: &TextSearchHit, held: &[TextSearchHit]) -> bool {
+    let guess = hit.record.layer == Layer::Address.as_str()
+        && hit.record.source.derived_from.as_deref()
+            == Some(crate::record::DERIVED_FROM_ADDRESS_RECORDS);
+    let Some((street, at)) = on_road(hit).filter(|_| guess) else {
+        return false;
+    };
+    held.iter().filter_map(on_road).any(|(house, house_at)| {
+        road::same_road_near(street, at, house, house_at, road::ROAD_LINK_M)
+    })
+}
+
 impl HouseFit {
-    fn of(placement: Placement, precision: Precision) -> Self {
+    fn of(placement: Placement, precision: Precision, carries_house: bool) -> Self {
         if matches!(
             placement,
             Placement::Held | Placement::Detail | Placement::Silent
         ) && precision <= Precision::Neighbour
+            && carries_house
         {
             Self::Inside
         } else {
@@ -149,7 +171,7 @@ impl AnswerKey {
         Self {
             sought: Sought::Asked,
             placement,
-            house: HouseFit::of(hit.placement, precision),
+            house: HouseFit::of(hit.placement, precision, true),
             precision,
             inside,
             names: 0,
@@ -207,6 +229,21 @@ impl TextSearcher {
         }
         pool.candidates
             .retain(|candidate| !placed_outside.by_earlier(&candidate.hit, candidate.reading));
+        if let Some(plan) = numbered {
+            let held = pool
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    !candidate.hit.placement.is_outside()
+                        && Precision::of(&candidate.hit, true) == Precision::Exact
+                        && carries_asked_house(plan, &candidate.hit.record)
+                })
+                .map(|candidate| &candidate.hit)
+                .cloned()
+                .collect::<Vec<_>>();
+            pool.candidates
+                .retain(|candidate| !guesses_a_held_house(&candidate.hit, &held));
+        }
         let any_numbered = readings
             .iter()
             .any(|reading| reading.plan.house_number.is_some());
@@ -222,6 +259,7 @@ impl TextSearcher {
                 matches!(candidate.hit.placement, Placement::Held | Placement::Detail)
                     && Precision::of(&candidate.hit, true) <= Precision::Neighbour
             });
+        let asked = numbered;
         let mut best = HashMap::<RowIndex, Ranked>::new();
         for (at, candidate) in pool.candidates.into_iter().enumerate() {
             let Candidate {
@@ -239,7 +277,11 @@ impl TextSearcher {
             let numbered = readings[reading].plan.house_number.is_some();
             let mut key = AnswerKey::of(&hit, numbered, street, focus);
             key.precision = Precision::of(&hit, numbered || any_numbered);
-            key.house = HouseFit::of(hit.placement, key.precision);
+            key.house = HouseFit::of(
+                hit.placement,
+                key.precision,
+                asked.is_none_or(|plan| carries_asked_house(plan, &hit.record)),
+            );
             if house_held && key.precision > Precision::Neighbour {
                 continue;
             }
@@ -273,7 +315,7 @@ impl TextSearcher {
             .map(|(at, hit)| {
                 let mut key = AnswerKey::of(&hit, false, StreetFit::Exact, options.focus);
                 key.precision = Precision::of(&hit, any_numbered);
-                key.house = HouseFit::of(hit.placement, key.precision);
+                key.house = HouseFit::of(hit.placement, key.precision, true);
                 key.retrieved = u32::try_from(at).unwrap_or(u32::MAX);
                 Ranked {
                     key,
