@@ -62,6 +62,26 @@ pub(super) enum StreetFit {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum HouseFit {
+    Inside,
+    Elsewhere,
+}
+
+impl HouseFit {
+    fn of(placement: Placement, precision: Precision) -> Self {
+        if matches!(
+            placement,
+            Placement::Held | Placement::Detail | Placement::Silent
+        ) && precision <= Precision::Neighbour
+        {
+            Self::Inside
+        } else {
+            Self::Elsewhere
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PostcodeFit {
     Agrees,
     Silent,
@@ -94,6 +114,7 @@ impl Ord for Ordered {
 pub(super) struct AnswerKey {
     pub(super) sought: Sought,
     pub(super) placement: Placement,
+    pub(super) house: HouseFit,
     pub(super) precision: Precision,
     pub(super) inside: Placement,
     pub(super) names: u32,
@@ -124,10 +145,12 @@ impl AnswerKey {
             (_, None) => 1,
             (_, Some(_)) => 2,
         };
+        let precision = Precision::of(hit, numbered);
         Self {
             sought: Sought::Asked,
             placement,
-            precision: Precision::of(hit, numbered),
+            house: HouseFit::of(hit.placement, precision),
+            precision,
             inside,
             names: 0,
             street,
@@ -184,15 +207,16 @@ impl TextSearcher {
         }
         pool.candidates
             .retain(|candidate| !placed_outside.by_earlier(&candidate.hit, candidate.reading));
-        let found_inside = numbered.is_some_and(|plan| {
-            pool.candidates.iter().any(|candidate| {
-                !candidate.hit.placement.is_outside()
-                    && carries_asked_house(plan, &candidate.hit.record)
-            })
-        });
         let any_numbered = readings
             .iter()
             .any(|reading| reading.plan.house_number.is_some());
+        let found_inside = numbered.is_some_and(|plan| {
+            pool.candidates.iter().any(|candidate| {
+                !candidate.hit.placement.is_outside()
+                    && candidate.hit.placement != Placement::Beside
+                    && carries_asked_house(plan, &candidate.hit.record)
+            })
+        });
         let house_held = any_numbered
             && pool.candidates.iter().any(|candidate| {
                 matches!(candidate.hit.placement, Placement::Held | Placement::Detail)
@@ -215,6 +239,7 @@ impl TextSearcher {
             let numbered = readings[reading].plan.house_number.is_some();
             let mut key = AnswerKey::of(&hit, numbered, street, focus);
             key.precision = Precision::of(&hit, numbered || any_numbered);
+            key.house = HouseFit::of(hit.placement, key.precision);
             if house_held && key.precision > Precision::Neighbour {
                 continue;
             }
@@ -248,6 +273,7 @@ impl TextSearcher {
             .map(|(at, hit)| {
                 let mut key = AnswerKey::of(&hit, false, StreetFit::Exact, options.focus);
                 key.precision = Precision::of(&hit, any_numbered);
+                key.house = HouseFit::of(hit.placement, key.precision);
                 key.retrieved = u32::try_from(at).unwrap_or(u32::MAX);
                 Ranked {
                     key,

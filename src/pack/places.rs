@@ -1210,40 +1210,36 @@ mod tests {
                     [-111.9, 40.6],
                     None,
                 );
-                let taylorsville = place(
+                let tellerton = place(
                     writer,
                     Locality,
-                    "Taylorsville",
+                    "Tellerton",
                     ObjectType::Relation,
                     2,
                     [-111.94, 40.66],
                     enclosed(&[(Region, utah)], &[utah]),
                 );
-                let chain = || {
-                    enclosed(
-                        &[(Region, utah), (Locality, taylorsville)],
-                        &[taylorsville, utah],
-                    )
-                };
+                let chain =
+                    || enclosed(&[(Region, utah), (Locality, tellerton)], &[tellerton, utah]);
                 for (id, locality) in [
-                    (10, "Salt Lake City"),
-                    (11, "Salt Lake City"),
-                    (12, "Salt Lake City"),
-                    (13, "Taylorsville"),
-                    (14, "Taylorsville"),
-                    (15, "Taylorsville"),
-                    (16, "Taylorsville"),
-                    (17, "Taylorsville"),
-                    (18, "Taylorsville"),
-                    (19, "Taylorsville"),
-                    (20, "Murray"),
+                    (10, "Stone Lake City"),
+                    (11, "Stone Lake City"),
+                    (12, "Stone Lake City"),
+                    (13, "Tellerton"),
+                    (14, "Tellerton"),
+                    (15, "Tellerton"),
+                    (16, "Tellerton"),
+                    (17, "Tellerton"),
+                    (18, "Tellerton"),
+                    (19, "Tellerton"),
+                    (20, "Marrow"),
                 ] {
                     let row = write_located(
                         writer,
                         address_record(
                             &format!("osm:node:{id}"),
                             "6101",
-                            "Elsie Court",
+                            "Wren Court",
                             Some(locality),
                             Some("84123"),
                         ),
@@ -1280,15 +1276,15 @@ mod tests {
                     .filter(|&id| table.entry(id).unwrap().kind == Kind::Named)
                     .collect::<Vec<_>>()
             };
-            let [salt_lake] = named("salt lake city")[..] else {
+            let [stone_lake] = named("stone lake city")[..] else {
                 panic!("one written town");
             };
             assert!(
-                table.holds(salt_lake, tuple).unwrap(),
+                table.holds(stone_lake, tuple).unwrap(),
                 "three of eleven is past the share"
             );
-            assert!(named("murray").is_empty(), "one of eleven is not");
-            assert_eq!(table.entry(salt_lake).unwrap().row, NAMED_ROW);
+            assert!(named("marrow").is_empty(), "one of eleven is not");
+            assert_eq!(table.entry(stone_lake).unwrap().row, NAMED_ROW);
             assert!(table.exact("wa").is_empty(), "initials are no name");
         }
     }

@@ -734,7 +734,7 @@ impl Placer<'_, '_> {
         }
         self.keep_nesting(&mut places)?;
         if let Some(town) = &mut places.town {
-            town.crowded = self.crowded(&town.ids)?;
+            town.crowded = self.crowded(town)?;
         }
         if let Some(town) = &mut places.town
             && !places.postcode.forms.is_empty()
@@ -948,7 +948,8 @@ impl Placer<'_, '_> {
         Ok(stated)
     }
 
-    fn crowded(&self, ids: &[Area]) -> Result<Vec<RowIndex>> {
+    fn crowded(&self, town: &Stated) -> Result<Vec<RowIndex>> {
+        let ids = &town.ids;
         let towns = ids
             .iter()
             .filter(|area| area.tier == Tier::Town)
@@ -956,7 +957,10 @@ impl Placer<'_, '_> {
             .collect::<Vec<_>>();
         let mut crowded = Vec::new();
         for district in ids.iter().filter(|area| area.tier == Tier::District) {
-            if self.encloses(std::slice::from_ref(district), &towns)? {
+            let name = self.pack().records().summary(district.id)?.name;
+            if search_key(&name).is_none_or(|name| !town.named(&name))
+                && self.encloses(std::slice::from_ref(district), &towns)?
+            {
                 crowded.push(district.id);
             }
         }
@@ -1638,10 +1642,11 @@ mod tests {
 
     use super::*;
     use crate::pack::fixture::PackFixture;
+    use crate::record::InterpolationRecord;
     use crate::record::PlaceLayer::{self, District, Locality, Neighbourhood, Region, SubLocality};
     use crate::search::test_corpus::{
-        address_record, boundary, chain, corpus, countries, hit_ids, located, place, reading_plan,
-        street_at, tagged, write_located,
+        address_record, boundary, chain, corpus, countries, hit_ids, interpolation, line, located,
+        place, reading_plan, street_at, tagged, write_located,
     };
     use crate::test_support::TempDir;
 
@@ -2538,33 +2543,33 @@ mod tests {
             writer,
             names: HashMap::new(),
         };
-        let texas = areas.polygon(Region, "Texas", 19101, [-97.5, 31.0], &[]);
-        let nebraska = areas.polygon(Region, "Nebraska", 19102, [-99.5, 41.5], &[]);
-        let houston = areas.polygon(
+        let eastmark = areas.polygon(Region, "Eastmark", 19101, [-97.5, 31.0], &[]);
+        let prairieland = areas.polygon(Region, "Prairieland", 19102, [-99.5, 41.5], &[]);
+        let harrowgate = areas.polygon(
             Locality,
-            "Houston",
+            "Harrowgate",
             19103,
             [-95.37, 29.76],
-            &[(Region, texas)],
+            &[(Region, eastmark)],
         );
         let namesake = areas.point(
             Neighbourhood,
-            "Houston",
+            "Harrowgate",
             19104,
             [-96.7, 40.8],
-            &[(Region, nebraska)],
+            &[(Region, prairieland)],
         );
         let Areas { writer, names } = areas;
         writer.set_context_names(names);
         house(
             writer,
-            &at(19105, "6726", "Fountain Mesa Lane", [-95.37, 29.76]),
-            &[(Region, texas), (Locality, houston)],
+            &at(19105, "6726", "Copper Fern Lane", [-95.37, 29.76]),
+            &[(Region, eastmark), (Locality, harrowgate)],
         );
         house(
             writer,
-            &at(19106, "6726", "Fountain Mesa Lane", [-96.7, 40.8]),
-            &[(Region, nebraska), (Neighbourhood, namesake)],
+            &at(19106, "6726", "Copper Fern Lane", [-96.7, 40.8]),
+            &[(Region, prairieland), (Neighbourhood, namesake)],
         );
     }
 
@@ -2576,70 +2581,210 @@ mod tests {
             writer,
             names: HashMap::new(),
         };
-        let utah = areas.polygon(Region, "Utah", 19201, [-111.9, 40.6], &[]);
-        let salt_lake_county = areas.polygon(
+        let highland = areas.polygon(Region, "Utah", 19201, [-111.9, 40.6], &[]);
+        let basin_county = areas.polygon(
             District,
-            "Salt Lake County",
+            "Basin County",
             19202,
             [-111.92, 40.67],
-            &[(Region, utah)],
+            &[(Region, highland)],
         );
-        let utah_county = areas.polygon(
+        let valley_county = areas.polygon(
             District,
-            "Utah County",
+            "Valley County",
             19203,
             [-111.66, 40.23],
-            &[(Region, utah)],
+            &[(Region, highland)],
         );
-        let salt_lake_city = areas.polygon(
+        let stone_lake_city = areas.polygon(
             Locality,
-            "Salt Lake City",
+            "Stone Lake City",
             19204,
             [-111.89, 40.76],
-            &[(Region, utah), (District, salt_lake_county)],
+            &[(Region, highland), (District, basin_county)],
         );
-        let taylorsville = areas.polygon(
+        let tellerton = areas.polygon(
             Locality,
-            "Taylorsville",
+            "Tellerton",
             19205,
             [-111.94, 40.66],
-            &[(Region, utah), (District, salt_lake_county)],
+            &[(Region, highland), (District, basin_county)],
         );
-        let provo = areas.polygon(
+        let pellham = areas.polygon(
             Locality,
-            "Provo",
+            "Pellham",
             19206,
             [-111.66, 40.23],
-            &[(Region, utah), (District, utah_county)],
+            &[(Region, highland), (District, valley_county)],
+        );
+        let norland = areas.polygon(Region, "Norland", 19220, [-72.6, 42.2], &[]);
+        let ashcombe = areas.polygon(
+            District,
+            "Ashcombe County",
+            19221,
+            [-72.6, 42.1],
+            &[(Region, norland)],
+        );
+        let in_ashcombe = [(Region, norland), (District, ashcombe)];
+        let larkmoor = areas.polygon(Locality, "Larkmoor", 19222, [-72.59, 42.1], &in_ashcombe);
+        let west_larkmoor = areas.polygon(
+            Locality,
+            "West Larkmoor",
+            19223,
+            [-72.64, 42.11],
+            &in_ashcombe,
+        );
+        let quenby = areas.polygon(Locality, "Quenby", 19224, [-72.62, 42.07], &in_ashcombe);
+        let southmark = areas.polygon(Region, "Southmark", 19225, [-83.0, 40.0], &[]);
+        let fenwick = areas.polygon(
+            District,
+            "Fenwick County",
+            19226,
+            [-83.8, 39.92],
+            &[(Region, southmark)],
+        );
+        let larkmoor_south = areas.polygon(
+            Locality,
+            "Larkmoor",
+            19227,
+            [-83.81, 39.92],
+            &[(Region, southmark), (District, fenwick)],
+        );
+        let harbourton = areas.polygon(
+            District,
+            "Harbourton",
+            19240,
+            [-111.5, 41.2],
+            &[(Region, highland)],
+        );
+        let harbourton_core = areas.polygon(
+            Locality,
+            "Harbourton",
+            19241,
+            [-111.5, 41.2],
+            &[(Region, highland), (District, harbourton)],
+        );
+        let millbrook = areas.polygon(
+            Locality,
+            "Millbrook",
+            19242,
+            [-111.45, 41.25],
+            &[(Region, highland), (District, harbourton)],
         );
         let Areas { writer, names } = areas;
         writer.set_context_names(names);
-        writer.set_subdivision_codes(HashMap::from([(utah, "US-UT".to_string())]));
+        house(
+            writer,
+            &at(19243, "12", "Quarry Lane", [-111.45, 41.25]),
+            &[
+                (Region, highland),
+                (District, harbourton),
+                (Locality, millbrook),
+            ],
+        );
+        for (id, street_name) in [(19244, "Rue du Lac"), (19245, "Rue Duchamp")] {
+            house(
+                writer,
+                &at(id, "1", street_name, [-111.5, 41.2]),
+                &[
+                    (Region, highland),
+                    (District, harbourton),
+                    (Locality, harbourton_core),
+                ],
+            );
+        }
+        writer.set_subdivision_codes(HashMap::from([
+            (highland, "US-UT".to_string()),
+            (norland, "US-MA".to_string()),
+            (southmark, "US-OH".to_string()),
+        ]));
         house(
             writer,
             &House {
-                locality: Some("TAYLORSVILLE CITY"),
+                locality: Some("TELLERTON CITY"),
                 postcode: Some("84123"),
                 ..at(19207, "6101", "South Elsie Court", [-111.94, 40.66])
             },
             &[
-                (Region, utah),
-                (District, salt_lake_county),
-                (Locality, taylorsville),
+                (Region, highland),
+                (District, basin_county),
+                (Locality, tellerton),
+            ],
+        );
+        street(
+            writer,
+            19228,
+            "Main Street",
+            [-72.59, 42.1],
+            &[
+                (Region, norland),
+                (District, ashcombe),
+                (Locality, larkmoor),
+            ],
+        );
+        writer
+            .add(
+                &InterpolationRecord {
+                    geometry: line(-72.59, [42.1, 42.101]),
+                    representative_point: [-72.59, 42.1005],
+                    ..interpolation("Main Street", "odd", [101, 199], 19232)
+                }
+                .into(),
+                chain(&[
+                    (Region, norland),
+                    (District, ashcombe),
+                    (Locality, larkmoor),
+                ]),
+            )
+            .expect("main street range in the stated town");
+        for (id, town, at_town) in [
+            (19229, quenby, [-72.62, 42.07]),
+            (19230, west_larkmoor, [-72.64, 42.11]),
+        ] {
+            house(
+                writer,
+                &at(id, "123", "Main Street", at_town),
+                &[(Region, norland), (District, ashcombe), (Locality, town)],
+            );
+        }
+        house(
+            writer,
+            &at(19231, "123", "Main Street", [-83.81, 39.92]),
+            &[
+                (Region, southmark),
+                (District, fenwick),
+                (Locality, larkmoor_south),
+            ],
+        );
+        house(
+            writer,
+            &House {
+                locality: Some("TELLERTON CITY"),
+                postcode: Some("84123"),
+                ..at(19211, "6101", "South Elsie Court", [-111.94, 40.66])
+            },
+            &[
+                (Region, highland),
+                (District, basin_county),
+                (Locality, tellerton),
             ],
         );
         house(
             writer,
             &at(19208, "6101", "South Elsie Court", [-111.66, 40.23]),
-            &[(Region, utah), (District, utah_county), (Locality, provo)],
+            &[
+                (Region, highland),
+                (District, valley_county),
+                (Locality, pellham),
+            ],
         );
         house(
             writer,
             &at(19209, "17", "South Elsie Court", [-111.94, 40.66]),
             &[
-                (Region, utah),
-                (District, salt_lake_county),
-                (Locality, taylorsville),
+                (Region, highland),
+                (District, basin_county),
+                (Locality, tellerton),
             ],
         );
         street(
@@ -2648,17 +2793,28 @@ mod tests {
             "South Elsie Avenue",
             [-111.89, 40.76],
             &[
-                (Region, utah),
-                (District, salt_lake_county),
-                (Locality, salt_lake_city),
+                (Region, highland),
+                (District, basin_county),
+                (Locality, stone_lake_city),
             ],
+        );
+    }
+
+    #[test]
+    fn a_city_at_district_tier_holds_the_houses_of_its_communities() {
+        let searcher = TextSearcher::open(&*HOME_AREA).expect("searcher");
+        let hits = ask(&searcher, "12 Quarry Lane, Harbourton");
+        assert_eq!(
+            hits.first()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback, hit.placement)),
+            Some(("osm:node:19243", false, Placement::Held)),
         );
     }
 
     #[tokio::test]
     async fn a_found_house_in_the_county_of_the_stated_town_is_beside_it_and_unmarked() {
         let searcher = TextSearcher::open(&*HOME_AREA).expect("searcher");
-        let query = "6101 South Elsie Court, Salt Lake City, UT";
+        let query = "6101 South Elsie Court, Stone Lake City, UT";
         let hits = ask(&searcher, query);
         let placed = hits
             .iter()
@@ -2668,6 +2824,10 @@ mod tests {
             placed.first().copied(),
             Some(("osm:node:19207", false, Placement::Beside)),
             "{placed:?}"
+        );
+        assert!(
+            !placed.iter().any(|(id, _, _)| *id == "osm:node:19211"),
+            "one address at one spot is one answer: {placed:?}"
         );
         for (id, fallback, _) in &placed[1..] {
             assert!(
@@ -2684,7 +2844,7 @@ mod tests {
             .geocode_address(&AddressGeocodeOptions {
                 countries: Vec::new(),
                 address: "6101 South Elsie Court".to_string(),
-                locality: Some("Salt Lake City".to_string()),
+                locality: Some("Stone Lake City".to_string()),
                 region: Some("UT".to_string()),
                 postcode: None,
                 limit: 10,
@@ -2697,11 +2857,28 @@ mod tests {
             ("osm:node:19207", false)
         );
 
-        let found = suggested_on(&HOME_AREA, query).await;
+        let hits = searcher
+            .search(&TextSearchOptions::new("123 Main Street, Larkmoor, MA", 10))
+            .expect("search");
+        let placed = hits
+            .iter()
+            .map(|hit| (hit.record.id.as_str(), hit.fallback, hit.placement))
+            .collect::<Vec<_>>();
         assert_eq!(
-            found.first(),
-            Some(&("osm:node:19207".to_string(), false)),
-            "{found:?}"
+            placed.first().map(|(id, fallback, _)| (*id, *fallback)),
+            Some(("osm:way:19232:interp:101-199", false)),
+            "an estimate inside the stated town comes before a house beside it: {placed:?}"
+        );
+        assert!(
+            matches!(
+                placed.get(1),
+                Some(&(
+                    "osm:node:19229" | "osm:node:19230",
+                    false,
+                    Placement::Beside
+                ))
+            ),
+            "the house beside the stated town follows, unmarked: {placed:?}"
         );
     }
 
@@ -2730,27 +2907,27 @@ mod tests {
             .expect("town");
         let stated = stated_on(
             &NAMESAKE_TOWN,
-            "6726/house_number fountain/street mesa/street lane/street houston/locality",
+            "6726/house_number copper/street fern/street lane/street harrowgate/locality",
         );
         let ids = stated.town.expect("town").ids;
         assert!(ids.iter().any(|area| area.id == town), "{ids:?}");
         let stated = stated_on(
             &NAMESAKE_TOWN,
-            "6726/house_number fountain/street mesa/street lane/street houston/locality texas/region",
+            "6726/house_number copper/street fern/street lane/street harrowgate/locality eastmark/region",
         );
         let ids = stated.town.expect("town").ids;
         assert_eq!(ids.iter().map(|area| area.id).collect::<Vec<_>>(), [town]);
 
         let searcher = TextSearcher::open(&*NAMESAKE_TOWN).expect("searcher");
-        let hits = ask(&searcher, "6726 Fountain Mesa Lane, Houston, Texas");
+        let hits = ask(&searcher, "6726 Copper Fern Lane, Harrowgate, Eastmark");
         let (id, fallback, _, _) = first(&hits);
         assert_eq!((id, fallback), ("osm:node:19105", false));
         let row = searcher
             .geocode_address(&AddressGeocodeOptions {
                 countries: Vec::new(),
-                address: "6726 Fountain Mesa Lane".to_string(),
-                locality: Some("Houston".to_string()),
-                region: Some("Texas".to_string()),
+                address: "6726 Copper Fern Lane".to_string(),
+                locality: Some("Harrowgate".to_string()),
+                region: Some("Eastmark".to_string()),
                 postcode: None,
                 limit: 10,
                 layer: None,
