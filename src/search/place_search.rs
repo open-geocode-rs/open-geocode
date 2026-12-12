@@ -1,4 +1,6 @@
 use super::*;
+use crate::pack::places;
+use crate::record::place_rank;
 
 pub(super) struct PlaceSearch<'a> {
     pub(super) completion: completion::Autocomplete<'a>,
@@ -108,6 +110,417 @@ impl PlaceSearch<'_> {
                 .and_then(|(hit, _)| point(hit)),
             known: known.as_ref().and_then(|(hit, _)| point(hit)),
         })
+    }
+
+    pub(super) fn coarse(
+        &self,
+        query_text: &str,
+        filters: &Filters<'_>,
+        focus: Option<[f64; 2]>,
+        limit: usize,
+        typing: bool,
+    ) -> Result<Option<(Vec<TextSearchHit>, QueryPlan, bool)>> {
+        let queries = &self.completion.documents.queries;
+        let Readings {
+            plans,
+            pieces,
+            nestings,
+            ..
+        } = readings(queries, query_text, &[], Parses::All)?;
+        let (Some(plan), Some(pieces), Some(nesting)) = (
+            plans.into_iter().next(),
+            pieces.into_iter().next(),
+            nestings.first(),
+        ) else {
+            return Ok(None);
+        };
+        let table = queries.place_table;
+        let tail = typing
+            .then(|| Tokens::new(query_text).words.pop())
+            .flatten()
+            .and_then(|word| search_key(&word));
+        let lookup = |text: &str| -> Result<Vec<u32>> {
+            let exact = table.exact(text);
+            let typed = tail.as_ref().is_some_and(|tail| {
+                search_key(text)
+                    .is_some_and(|key| key == *tail || key.ends_with(&format!(" {tail}")))
+            });
+            if exact.is_empty() && typed {
+                return table.prefix(text, None, TYPED_NAMES);
+            }
+            Ok(exact)
+        };
+        let Some((runs, guessed)) = place_runs(query_text, &pieces, &lookup)? else {
+            return Ok(None);
+        };
+        let Some(finest) = runs
+            .iter()
+            .filter(|(label, _)| *label != Label::Other)
+            .map(|(label, _)| fineness(*label))
+            .min()
+        else {
+            return Ok(None);
+        };
+        let records = self.completion.documents.pack.records();
+        let mut named = Vec::with_capacity(runs.len());
+        for (_, text) in &runs {
+            let mut ids = Vec::new();
+            for id in lookup(text)? {
+                if !matches!(
+                    table.entry(id)?.kind,
+                    places::Kind::Named | places::Kind::Postal
+                ) {
+                    ids.push(id);
+                }
+            }
+            named.push(ids);
+        }
+        let mut sought = None;
+        for (at, (label, _)) in runs.iter().enumerate() {
+            if fineness(*label) != finest {
+                continue;
+            }
+            let mut best = (false, 0);
+            for &id in &named[at] {
+                let extent = table.extent(id)?;
+                let mut nests = true;
+                for (other, ids) in named.iter().enumerate() {
+                    if other == at || ids.is_empty() {
+                        continue;
+                    }
+                    let mut any = false;
+                    for &held in ids {
+                        any |= held != id && table.extent(held)?.intersects(&extent);
+                    }
+                    nests &= any;
+                }
+                let rank = records
+                    .place_type(table.entry(id)?.row)?
+                    .as_deref()
+                    .and_then(place_rank)
+                    .unwrap_or(0);
+                best = best.max((nests, rank));
+            }
+            if sought.is_none_or(|(_, held)| best > held) {
+                sought = Some((at, best));
+            }
+        }
+        let Some((sought, _)) = sought else {
+            return Ok(None);
+        };
+        let postal = |label: Label, entry: &places::Entry| {
+            (label == Label::Postcode) == (entry.kind == places::Kind::Postal)
+                && entry.kind != places::Kind::Named
+        };
+        let reading = Reading {
+            text: plan.text(),
+            plan,
+            score: 0.0,
+            pieces,
+            nesting: *nesting,
+        };
+        let stated_countries = if runs.iter().any(|(label, _)| *label == Label::Country) {
+            self.judging
+                .placer()
+                .resolve_reading(&reading, &[])?
+                .countries
+        } else {
+            Vec::new()
+        };
+        let plan = reading.plan;
+        let mut containers = Vec::with_capacity(runs.len() - 1);
+        for (at, (label, text)) in runs.iter().enumerate() {
+            if at == sought {
+                continue;
+            }
+            let mut found = Vec::new();
+            for id in lookup(text)? {
+                if postal(*label, &table.entry(id)?) {
+                    found.push(id);
+                }
+            }
+            if *label == Label::Other
+                && search_key(text).is_some_and(|key| crate::categories::of_query(&key).is_some())
+            {
+                return Ok(None);
+            }
+            let stated = if *label == Label::Country && !stated_countries.is_empty() {
+                Container::Countries(stated_countries.clone(), found)
+            } else if found.is_empty() {
+                return Ok(None);
+            } else {
+                Container::Places(found)
+            };
+            containers.push((*label, stated));
+        }
+        let (label, text) = &runs[sought];
+        let countries = filters
+            .countries
+            .iter()
+            .map(|country| country.trim())
+            .filter(|country| !country.is_empty())
+            .collect::<Vec<_>>();
+        let mut candidates = Vec::new();
+        for id in lookup(text)? {
+            let entry = table.entry(id)?;
+            let admitted = countries.is_empty()
+                || entry.country.is_some_and(|country| {
+                    countries
+                        .iter()
+                        .any(|asked| asked.eq_ignore_ascii_case(country.as_str()))
+                });
+            if postal(*label, &entry) && admitted {
+                candidates.push(id);
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let mut inside = Vec::new();
+        let mut unknown = Vec::new();
+        for &id in &candidates {
+            let entry = table.entry(id)?;
+            let extent = table.extent(id)?;
+            if extent.is_empty() && entry.country.is_none() {
+                unknown.push(id);
+                continue;
+            }
+            let mut nests = true;
+            for (_, stated) in &containers {
+                nests &= match stated {
+                    Container::Countries(countries, held) => {
+                        let mut any = entry
+                            .country
+                            .is_some_and(|country| countries.contains(&country));
+                        for &container in held {
+                            any |= container != id && table.extent(container)?.intersects(&extent);
+                        }
+                        any
+                    }
+                    Container::Places(held) => {
+                        let mut any = false;
+                        for &container in held {
+                            any |= container != id && table.extent(container)?.intersects(&extent);
+                        }
+                        any
+                    }
+                };
+            }
+            if nests {
+                inside.push(id);
+            }
+        }
+        let written = as_written(query_text, text);
+        let fallback = inside.is_empty() && unknown.is_empty() && !containers.is_empty();
+        if fallback && guessed {
+            return Ok(None);
+        }
+        let mut chosen = if fallback { candidates } else { inside };
+        self.order_places(&mut chosen, *label, &written, focus)?;
+        if !fallback {
+            self.order_places(&mut unknown, *label, &written, focus)?;
+            chosen.extend(unknown);
+        }
+        let mut kept = Vec::<u32>::with_capacity(limit);
+        for id in chosen {
+            if !self.same_place_as(&kept, id)? {
+                kept.push(id);
+            }
+        }
+        let mut answers = Vec::with_capacity(kept.len() + containers.len());
+        for &id in &kept {
+            answers.push((id, *label, fallback, None));
+        }
+        if !fallback && let Some(&first) = kept.first() {
+            let extent = table.extent(first)?;
+            let mut coarser = Vec::new();
+            for (outer, stated) in &containers {
+                let Container::Places(held) = stated else {
+                    continue;
+                };
+                let mut nesting = Vec::new();
+                for &id in held {
+                    if id != first && table.extent(id)?.intersects(&extent) {
+                        nesting.push(id);
+                    }
+                }
+                let text = runs
+                    .iter()
+                    .find(|(written, _)| written == outer)
+                    .map_or("", |(_, text)| text.as_str());
+                self.order_places(&mut nesting, *outer, &as_written(query_text, text), focus)?;
+                if let Some(&id) = nesting.first() {
+                    let rank = records
+                        .place_type(table.entry(id)?.row)?
+                        .as_deref()
+                        .and_then(place_rank)
+                        .unwrap_or(0);
+                    coarser.push((std::cmp::Reverse(rank), id, *outer));
+                }
+            }
+            coarser.sort();
+            for (_, id, outer) in coarser {
+                if !kept.contains(&id) {
+                    answers.push((id, outer, false, None));
+                }
+            }
+        }
+        if fallback
+            && let Some((outer, Container::Places(held))) = containers
+                .iter()
+                .filter(|(_, stated)| matches!(stated, Container::Places(_)))
+                .max_by_key(|(label, _)| fineness(*label))
+        {
+            let mut ids = held.clone();
+            let outer_text = runs
+                .iter()
+                .find(|(written, _)| written == outer)
+                .map_or("", |(_, text)| text.as_str());
+            self.order_places(&mut ids, *outer, &as_written(query_text, outer_text), focus)?;
+            answers.extend(ids.first().map(|id| (*id, *outer, true, Some(*label))));
+        }
+        let mut hits = Vec::with_capacity(answers.len());
+        for (id, asked, marked, standing_in) in answers {
+            let row = table.entry(id)?.row;
+            let mut hit =
+                TextSearchHit::of_record(row, self.completion.documents.pack.record_summary(row)?);
+            if !filters.admit(&hit) {
+                continue;
+            }
+            hit.named_place = true;
+            hit.fallback = marked;
+            let whole = search_key(&hit.record.name) == search_key(&written);
+            if let Some(slot) = named_part(&hit.record.layer)
+                .or(Some(asked))
+                .and_then(|part| part_of(&mut hit.matched, part))
+            {
+                *slot = Some(if whole || standing_in.is_some() {
+                    PartMatch::Matched
+                } else {
+                    PartMatch::Partial
+                });
+            }
+            for (label, _) in &containers {
+                if let Some(slot) = part_of(&mut hit.matched, *label)
+                    && slot.is_none()
+                {
+                    *slot = Some(if marked {
+                        PartMatch::Unmatched
+                    } else {
+                        PartMatch::Matched
+                    });
+                }
+            }
+            if let Some(slot) = standing_in.and_then(|sought| part_of(&mut hit.matched, sought)) {
+                *slot = Some(PartMatch::Unmatched);
+            }
+            hits.push(hit);
+        }
+        if hits.is_empty() {
+            return Ok(None);
+        }
+        one_per_item(self.completion.documents.pack, &mut hits, limit)?;
+        Ok(Some((hits, plan, containers.is_empty())))
+    }
+
+    fn order_places(
+        &self,
+        ids: &mut [u32],
+        label: Label,
+        text: &str,
+        focus: Option<[f64; 2]>,
+    ) -> Result<()> {
+        let written = text.to_lowercase();
+        let key = search_key(text);
+        let table = self.completion.documents.queries.place_table;
+        let records = self.completion.documents.pack.records();
+        let asked = area_layers(label);
+        let mut keyed = Vec::with_capacity(ids.len());
+        for &id in ids.iter() {
+            let entry = table.entry(id)?;
+            let layer = records.header(entry.row)?.layer;
+            let name = records.summary(entry.row)?.name;
+            let named = if name.to_lowercase() == written {
+                0u8
+            } else if search_key(&name) == key {
+                1
+            } else {
+                2
+            };
+            let fits = if asked.first() == Some(&layer) {
+                0u8
+            } else if asked.contains(&layer) {
+                1
+            } else {
+                2
+            };
+            let rank = records
+                .place_type(entry.row)?
+                .as_deref()
+                .and_then(place_rank)
+                .unwrap_or(u8::MAX);
+            let parent = entry
+                .parent
+                .map(|parent| table.entry(parent).map(|parent| parent.importance))
+                .transpose()?
+                .unwrap_or(0);
+            let away = focus.map_or(0, |[lon, lat]| {
+                haversine_m(
+                    lon,
+                    lat,
+                    f64::from(entry.point[0]) / 1e7,
+                    f64::from(entry.point[1]) / 1e7,
+                ) as u64
+            });
+            keyed.push((
+                (
+                    named,
+                    fits,
+                    std::cmp::Reverse(entry.importance),
+                    std::cmp::Reverse(parent),
+                    rank,
+                    entry.tier,
+                    away,
+                ),
+                id,
+            ));
+        }
+        keyed.sort();
+        for (slot, (_, id)) in ids.iter_mut().zip(keyed) {
+            *slot = id;
+        }
+        Ok(())
+    }
+
+    fn same_place_as(&self, kept: &[u32], id: u32) -> Result<bool> {
+        let table = self.completion.documents.queries.place_table;
+        let records = self.completion.documents.pack.records();
+        let ancestors = |id: u32| -> Result<Vec<u32>> {
+            let mut held = Vec::new();
+            let mut at = table.entry(id)?.parent;
+            while let Some(parent) = at
+                && held.len() < SAME_PLACE_DEPTH
+            {
+                held.push(parent);
+                at = table.entry(parent)?.parent;
+            }
+            Ok(held)
+        };
+        let name = |id: u32| -> Result<Option<String>> {
+            Ok(search_key(&records.summary(table.entry(id)?.row)?.name))
+        };
+        let own = ancestors(id)?;
+        let named = name(id)?;
+        for &held in kept {
+            if held == id {
+                return Ok(true);
+            }
+            let related = own.contains(&held) || ancestors(held)?.contains(&id);
+            if related && name(held)? == named {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn places_by_name(
@@ -481,6 +894,130 @@ impl PlaceSearch<'_> {
             .map(|(_, hit, by_name)| (hit, by_name))
             .collect())
     }
+}
+
+type NamedRun = (Label, String);
+
+const TYPED_NAMES: usize = 64;
+const SAME_PLACE_DEPTH: usize = 8;
+
+enum Container {
+    Countries(Vec<CountryCode>, Vec<u32>),
+    Places(Vec<u32>),
+}
+
+fn as_written(query_text: &str, text: &str) -> String {
+    let key = search_key(text);
+    query_text
+        .split([',', ';'])
+        .map(str::trim)
+        .find(|field| search_key(field) == key)
+        .unwrap_or(text)
+        .to_string()
+}
+
+fn fineness(label: Label) -> u8 {
+    match label {
+        Label::Postcode => 0,
+        Label::Locality | Label::Region => 1,
+        Label::Country => 2,
+        _ => 4,
+    }
+}
+
+type Run = (Label, Vec<(Option<char>, String)>);
+
+fn run_text(words: &[(Option<char>, String)]) -> String {
+    let mut text = String::new();
+    for (at, (joiner, word)) in words.iter().enumerate() {
+        if at > 0 {
+            text.push(joiner.unwrap_or(' '));
+        }
+        text.push_str(word);
+    }
+    text
+}
+
+fn place_runs(
+    query_text: &str,
+    pieces: &[Tagged],
+    lookup: &impl Fn(&str) -> Result<Vec<u32>>,
+) -> Result<Option<(Vec<NamedRun>, bool)>> {
+    let tokens = Tokens::new(query_text);
+    let aligned = tokens.len() == pieces.len();
+    let mut fields = Vec::<Vec<Run>>::new();
+    for (at, piece) in pieces.iter().enumerate() {
+        if !matches!(
+            piece.label,
+            Label::Locality | Label::Region | Label::Postcode | Label::Country | Label::Other
+        ) {
+            return Ok(None);
+        }
+        let word = if aligned {
+            tokens.words[at].clone()
+        } else {
+            piece.token.clone()
+        };
+        let joiner = aligned.then(|| tokens.joiners[at]).flatten();
+        if fields.is_empty() || (aligned && tokens.breaks[at]) {
+            fields.push(Vec::new());
+        }
+        let Some(field) = fields.last_mut() else {
+            return Ok(None);
+        };
+        match field.last_mut() {
+            Some((label, words)) if *label == piece.label => words.push((joiner, word)),
+            _ => field.push((piece.label, vec![(joiner, word)])),
+        }
+    }
+    let names = |words: &[(Option<char>, String)]| -> Result<bool> {
+        Ok(!lookup(&run_text(words))?.is_empty())
+    };
+    let mut runs = Vec::new();
+    let mut guessed = false;
+    for field in fields {
+        let whole = field
+            .iter()
+            .flat_map(|(_, words)| words.iter().cloned())
+            .collect::<Vec<_>>();
+        if field.len() > 1 && names(&whole)? {
+            let Some(label) = field
+                .iter()
+                .map(|(label, _)| *label)
+                .min_by_key(|label| fineness(*label))
+            else {
+                return Ok(None);
+            };
+            runs.push((label, run_text(&whole)));
+            continue;
+        }
+        let mut split = Vec::<(Label, String)>::new();
+        for (label, words) in field {
+            if names(&words)? {
+                split.push((label, run_text(&words)));
+                continue;
+            }
+            let mut from = 0;
+            while from < words.len() {
+                let mut found = None;
+                for to in (from + 1..=words.len()).rev() {
+                    if names(&words[from..to])? {
+                        found = Some(to);
+                        break;
+                    }
+                }
+                if let Some(to) = found {
+                    split.push((label, run_text(&words[from..to])));
+                    guessed |= from > 0;
+                    from = to;
+                } else {
+                    return Ok(None);
+                }
+            }
+        }
+        runs.extend(split);
+    }
+    Ok((!runs.is_empty()).then_some((runs, guessed)))
 }
 
 #[cfg(test)]

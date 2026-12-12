@@ -540,6 +540,47 @@ impl TextSearcher {
         self.search_at_with(options, depth, request, |_| Ok(true))
     }
 
+    pub(crate) fn place_only(
+        &self,
+        options: &TextSearchOptions,
+        typing: bool,
+    ) -> Result<Option<(Vec<TextSearchHit>, bool)>> {
+        self.place_only_within(options, typing, &Request::new(self.budget))
+    }
+
+    fn place_only_within(
+        &self,
+        options: &TextSearchOptions,
+        typing: bool,
+        request: &Request,
+    ) -> Result<Option<(Vec<TextSearchHit>, bool)>> {
+        let limit = effective_limit(options.limit);
+        let written = options.query.trim();
+        if limit == 0 || written.is_empty() {
+            return Ok(None);
+        }
+        let typing = typing
+            && !options
+                .query
+                .ends_with(|end: char| end.is_whitespace() || end == ',');
+        let query_text = clean_query(written);
+        let Some((mut places, plan, bare)) = self.place_search(request).coarse(
+            &query_text,
+            &Filters::of(options),
+            options.focus,
+            limit,
+            typing,
+        )?
+        else {
+            return Ok(None);
+        };
+        self.present(&mut places, &[plan], Numbered::No)?;
+        if !self.places {
+            stated_country(&options.countries, &mut places);
+        }
+        Ok(Some((places, bare)))
+    }
+
     fn search_at_with(
         &self,
         options: &TextSearchOptions,
@@ -560,19 +601,21 @@ impl TextSearcher {
         let query_text = cleaned.as_str();
 
         let filters = Filters::of(options);
-        let mut named = self.place_search(request).places_by_name(
+        let mut lead = Vec::new();
+        if depth == Depth::Query
+            && let Some((places, bare)) = self.place_only_within(options, false, request)?
+        {
+            if !bare || places.len() >= limit {
+                return Ok(places);
+            }
+            lead = places;
+        }
+        let named = self.place_search(request).places_by_name(
             query_text,
             &filters,
             options.focus,
             limit,
         )?;
-        if named.len() >= limit {
-            self.present(&mut named, &[], Numbered::No)?;
-            if !self.places {
-                stated_country(&options.countries, &mut named);
-            }
-            return Ok(named);
-        }
         let forms = if depth == Depth::Query {
             let listed = self
                 .listing()
@@ -618,6 +661,13 @@ impl TextSearcher {
         self.present(&mut hits, &variants.plans, variants.numbered)?;
         if !self.places {
             stated_country(&options.countries, &mut hits);
+        }
+        if !lead.is_empty() {
+            hits.retain(|hit| !lead.iter().any(|held| held.record_id == hit.record_id));
+            lead.extend(hits);
+            lead.truncate(limit);
+            hits = lead;
+            answer::never_rising(&mut hits);
         }
         Ok(hits)
     }

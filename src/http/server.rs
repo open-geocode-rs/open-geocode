@@ -671,6 +671,17 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             let typed_places = state
                 .searcher
                 .typed_places(&options.query, &options.countries)?;
+            let limit = crate::search::effective_limit(options.limit);
+            if let Some((mut hits, bare)) = state.places.place_only(&options, false)?
+                && (!bare || hits.len() >= limit)
+            {
+                hits.truncate(limit);
+                let focus = options.focus;
+                let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
+                api::distinct_place_labels(&mut collection);
+                api::measure_from(&mut collection, focus);
+                return Ok(collection);
+            }
             let mut found = state.places.search(&options)?;
             typed_places.place(&mut found)?;
             for hit in found {
@@ -744,6 +755,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             }
             let focus = options.focus;
             let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
+            api::distinct_place_labels(&mut collection);
             api::measure_from(&mut collection, focus);
             return Ok(collection);
         }
@@ -968,122 +980,132 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         }
         _ => Arc::default(),
     };
+    let placed = match layer {
+        None => state.searcher.place_only(&options, true)?,
+        Some(_) => None,
+    };
     let typed = state
         .searcher
         .typed_places(&options.query, &options.countries)?;
-    let mut collection = loop {
-        let limit = effective_autocomplete_limit(options.limit);
-        let mut hits = match layer {
-            Some(Layer::Poi) => {
-                let options = TextAutocompleteOptions {
-                    layer: None,
-                    ..options.clone()
-                };
-                let hits = state.places.autocomplete(&options, &typed)?;
-                prefer_poi_names(state, &options, limit, hits)?.0
-            }
-            Some(Layer::Postcode) => {
-                let hits = state.searcher.postcode_reading(&options)?;
-                if hits.is_empty() {
-                    state.searcher.autocomplete(&options, &typed)?
-                } else {
-                    hits
+    let mut collection = if let Some((hits, false)) = placed {
+        let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+        found.features.truncate(asked);
+        found
+    } else {
+        loop {
+            let limit = effective_autocomplete_limit(options.limit);
+            let mut hits = match layer {
+                Some(Layer::Poi) => {
+                    let options = TextAutocompleteOptions {
+                        layer: None,
+                        ..options.clone()
+                    };
+                    let hits = state.places.autocomplete(&options, &typed)?;
+                    prefer_poi_names(state, &options, limit, hits)?.0
                 }
-            }
-            Some(_) => {
-                let hits = state.searcher.autocomplete(&options, &typed)?;
-                crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
-            }
-            None => {
-                let mut placed = state.searcher.postcode_reading(&options)?;
-                let postcode = !placed.is_empty();
-                if !postcode {
-                    placed = state.searcher.place_in_area(&options)?;
+                Some(Layer::Postcode) => {
+                    let hits = state.searcher.postcode_reading(&options)?;
+                    if hits.is_empty() {
+                        state.searcher.autocomplete(&options, &typed)?
+                    } else {
+                        hits
+                    }
                 }
-                let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
-                if named.is_empty() {
-                    named = state.searcher.short_named(&options)?;
-                    named.extend(state.places.short_named(&options)?);
+                Some(_) => {
+                    let hits = state.searcher.autocomplete(&options, &typed)?;
+                    crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
                 }
-                let addressed = named
-                    .first()
-                    .is_some_and(|hit| hit.features.number == Some(true));
-                let ranked = if addressed {
-                    named
-                } else {
-                    let said_here =
-                        || Ok(kind_said_here(state, &options.query, &languages, &caller));
-                    let (mut named, kind) = nearest_of_category(
-                        state,
-                        &options,
-                        limit,
-                        named,
-                        placed.is_empty(),
-                        said_here,
-                        &typed,
-                    )?;
-                    let kind = if said_here()? { kind } else { 0 };
-                    let rest = named.split_off(kind);
-                    let ranked = crate::search::rank_places(
-                        &state.searcher,
-                        &options,
-                        rest,
-                        &caller,
-                        !placed.is_empty(),
-                    )?;
-                    for hit in ranked {
-                        if !named.iter().any(|kept| kept.record_id == hit.record_id) {
-                            named.push(hit);
+                None => {
+                    let mut placed = state.searcher.postcode_reading(&options)?;
+                    let postcode = !placed.is_empty();
+                    if !postcode {
+                        placed = state.searcher.place_in_area(&options)?;
+                    }
+                    let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
+                    if named.is_empty() {
+                        named = state.searcher.short_named(&options)?;
+                        named.extend(state.places.short_named(&options)?);
+                    }
+                    let addressed = named
+                        .first()
+                        .is_some_and(|hit| hit.features.number == Some(true));
+                    let ranked = if addressed {
+                        named
+                    } else {
+                        let said_here =
+                            || Ok(kind_said_here(state, &options.query, &languages, &caller));
+                        let (mut named, kind) = nearest_of_category(
+                            state,
+                            &options,
+                            limit,
+                            named,
+                            placed.is_empty(),
+                            said_here,
+                            &typed,
+                        )?;
+                        let kind = if said_here()? { kind } else { 0 };
+                        let rest = named.split_off(kind);
+                        let ranked = crate::search::rank_places(
+                            &state.searcher,
+                            &options,
+                            rest,
+                            &caller,
+                            !placed.is_empty(),
+                        )?;
+                        for hit in ranked {
+                            if !named.iter().any(|kept| kept.record_id == hit.record_id) {
+                                named.push(hit);
+                            }
+                        }
+                        named
+                    };
+                    let fame = |hit: &TextSearchHit| -> Result<u8> {
+                        Ok(state
+                            .pack
+                            .records()
+                            .prominence(hit.record_id)?
+                            .map_or(0, |prominence| prominence.importance))
+                    };
+                    let mut placed_fame = 0u8;
+                    for hit in &placed {
+                        placed_fame = placed_fame.max(fame(hit)?);
+                    }
+                    let mut hits = Vec::new();
+                    let mut rest = ranked.into_iter().peekable();
+                    while let Some(hit) = rest.peek() {
+                        let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
+                        if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
+                            break;
+                        }
+                        hits.extend(rest.next());
+                    }
+                    for hit in placed.into_iter().chain(rest) {
+                        if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
+                            hits.push(hit);
                         }
                     }
-                    named
-                };
-                let fame = |hit: &TextSearchHit| -> Result<u8> {
-                    Ok(state
-                        .pack
-                        .records()
-                        .prominence(hit.record_id)?
-                        .map_or(0, |prominence| prominence.importance))
-                };
-                let mut placed_fame = 0u8;
-                for hit in &placed {
-                    placed_fame = placed_fame.max(fame(hit)?);
+                    hits
                 }
-                let mut hits = Vec::new();
-                let mut rest = ranked.into_iter().peekable();
-                while let Some(hit) = rest.peek() {
-                    let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
-                    if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
-                        break;
-                    }
-                    hits.extend(rest.next());
-                }
-                for hit in placed.into_iter().chain(rest) {
-                    if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
-                        hits.push(hit);
-                    }
-                }
-                hits
-            }
-        };
-        typed.place(&mut hits)?;
-        let mut hits = places_before_their_access_points(hits);
-        typed.score(&mut hits)?;
-        let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
-        let held = found.features.len();
-        api::fold_same_places(&mut found.features);
-        house::one_per_house(&mut found.features);
-        let Some(more) = house::ask_again(
-            asked,
-            limit,
-            held,
-            found.features.len(),
-            crate::search::MAX_AUTOCOMPLETE_LIMIT,
-        ) else {
-            found.features.truncate(asked);
-            break found;
-        };
-        options.limit = more;
+            };
+            typed.place(&mut hits)?;
+            let mut hits = places_before_their_access_points(hits);
+            typed.score(&mut hits)?;
+            let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+            let held = found.features.len();
+            api::fold_same_places(&mut found.features);
+            house::one_per_house(&mut found.features);
+            let Some(more) = house::ask_again(
+                asked,
+                limit,
+                held,
+                found.features.len(),
+                crate::search::MAX_AUTOCOMPLETE_LIMIT,
+            ) else {
+                found.features.truncate(asked);
+                break found;
+            };
+            options.limit = more;
+        }
     };
     api::measure_from(&mut collection, focus);
     api::localize_forward(&state.pack, &mut collection, &languages);
@@ -1787,6 +1809,7 @@ fn geocode_answer(state: &AppState, request: GeocodeRequest) -> Result<ForwardCo
         }
     };
     let mut collection = api::forward_collection(&state.pack, query, hits)?;
+    api::distinct_place_labels(&mut collection);
     api::measure_from(&mut collection, focus);
     Ok(collection)
 }
@@ -2987,6 +3010,191 @@ pub(crate) mod router_tests {
                 "Londonderry, NH, United States",
                 "London, WV, United States",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_place_asked_by_name_is_that_place_on_every_route() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Prominence, Record};
+
+        let dir = TempDir::new("coarse-places");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: "city".to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Node, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let us = writer
+            .add(
+                &place(PlaceLayer::Country, "United States", 1, [-98.0, 39.0], 0),
+                None,
+            )
+            .expect("country");
+        let mut subdivisions = std::collections::HashMap::new();
+        let mut region = |writer: &mut PackFixture, name, id, code: &str, at| {
+            let record = writer
+                .add(
+                    &place(PlaceLayer::Region, name, id, at, 0),
+                    within(&[(PlaceLayer::Country, us)]),
+                )
+                .expect("region");
+            subdivisions.insert(record, code.to_string());
+            record
+        };
+        let ohio = region(&mut writer, "Ohio", 2, "US-OH", [-82.8, 40.3]);
+        let indiana = region(&mut writer, "Indiana", 3, "US-IN", [-86.3, 39.9]);
+        for (id, at, importance, state) in [
+            (21, [-82.99, 39.96], 150, ohio),
+            (22, [-85.92, 39.20], 90, indiana),
+        ] {
+            writer
+                .add(
+                    &place(PlaceLayer::Locality, "Columbus", id, at, importance),
+                    within(&[(PlaceLayer::Country, us), (PlaceLayer::Region, state)]),
+                )
+                .expect("locality");
+        }
+        let japan = writer
+            .add(
+                &place(PlaceLayer::Country, "日本", 40, [138.0, 36.0], 0),
+                None,
+            )
+            .expect("country");
+        let kochi = writer
+            .add(
+                &place(PlaceLayer::Region, "高知県", 41, [133.5, 33.5], 0),
+                within(&[(PlaceLayer::Country, japan)]),
+            )
+            .expect("region");
+        subdivisions.insert(kochi, "JP-39".to_string());
+        writer
+            .add(
+                &place(PlaceLayer::Locality, "佐川町", 42, [133.29, 33.50], 0),
+                within(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, kochi)]),
+            )
+            .expect("locality");
+        writer
+            .add(
+                &PoiRecord {
+                    prominence: Prominence {
+                        importance: 250,
+                        ..Default::default()
+                    },
+                    ..poi(30, "Columbus", "tourism:attraction", [-82.98, 39.95])
+                }
+                .into(),
+                within(&[(PlaceLayer::Country, us), (PlaceLayer::Region, ohio)]),
+            )
+            .expect("POI");
+        writer.set_country_codes(std::collections::HashMap::from([
+            (us, CountryCode::parse("US").expect("code")),
+            (japan, CountryCode::parse("JP").expect("code")),
+        ]));
+        writer.set_subdivision_codes(subdivisions);
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = |uri: &'static str| {
+            let router = router.clone();
+            async move {
+                let found = send(&router, request("GET", uri)).await.json();
+                found["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .map(|feature| {
+                        let properties = &feature["properties"];
+                        (
+                            properties["id"].as_str().unwrap_or_default().to_string(),
+                            properties["label"].as_str().unwrap_or_default().to_string(),
+                            properties["fallback"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let ids = |found: &[(String, String, bool)]| {
+            found
+                .iter()
+                .map(|(id, _, _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let named = ask("/geocode?q=Columbus").await;
+        assert_eq!(ids(&named), ["osm:node:21", "osm:node:22"]);
+        assert_eq!(
+            named
+                .iter()
+                .map(|(_, label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["Columbus, OH, United States", "Columbus, IN, United States"]
+        );
+        for uri in [
+            "/geocode?q=Columbus%2C%20Indiana",
+            "/autocomplete?q=Columbus%2C%20Indiana",
+            "/places?q=Columbus%2C%20Indiana",
+        ] {
+            let found = ask(uri).await;
+            assert_eq!(
+                found.first().map(|(id, _, _)| id.as_str()),
+                Some("osm:node:22"),
+                "{uri}"
+            );
+            assert!(found.iter().all(|(_, _, marked)| !marked), "{uri}");
+            assert!(
+                !ids(&found).contains(&"osm:node:21".to_string()),
+                "{uri}: {found:?}"
+            );
+        }
+        assert_eq!(
+            ids(&ask("/geocode?q=Columbus%2C%20Indiana").await),
+            ["osm:node:22", "osm:node:3"],
+            "the place asked, then the place it lies in"
+        );
+        assert_eq!(
+            ids(
+                &ask("/geocode?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA%E4%B9%99")
+                    .await
+            ),
+            ["osm:node:42", "osm:node:41"],
+            "a town written after its region, then the region"
+        );
+        let places = ask("/places?q=Columbus").await;
+        assert_eq!(ids(&places)[..2], ["osm:node:21", "osm:node:22"]);
+        let compat = send(
+            &router,
+            request(
+                "GET",
+                "/compat/mapbox/search/geocode/v6/forward?q=Columbus%2C%20Indiana&access_token=pk.x",
+            ),
+        )
+        .await
+        .json();
+        assert_eq!(
+            compat["features"][0]["properties"]["context"]["region"]["name"], "Indiana",
+            "{compat}"
+        );
+        assert!(
+            compat["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .all(|feature| feature["properties"]["context"]["region"]["name"] != "Ohio"),
+            "{compat}"
         );
     }
 
