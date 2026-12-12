@@ -417,7 +417,10 @@ impl TextSearcher {
         let context = Arc::new(ContextPostings::open(pack.container())?);
         context.check(&reader.searcher())?;
         let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
-        let tagger = Arc::new(LatticeTagger::from_container(pack.container())?);
+        let place_table = Arc::new(pack::places::load(&pack)?);
+        let tagger = Arc::new(
+            LatticeTagger::from_container(pack.container())?.with_places(Arc::clone(&place_table)),
+        );
         pack.container().prefault_sections(
             "parse/",
             crate::resources::Resources::probe().available_memory_bytes,
@@ -453,7 +456,6 @@ impl TextSearcher {
                 .map(Arc::new);
         let famed =
             famed::Famed::open(pack.container(), pack.records().record_count())?.map(Arc::new);
-        let place_table = Arc::new(pack::places::load(&pack)?);
         Ok(Self {
             spatial,
             pack,
@@ -481,6 +483,10 @@ impl TextSearcher {
 
     pub fn place_table(&self) -> &pack::places::Reader {
         &self.place_table
+    }
+
+    pub fn tagger(&self) -> &LatticeTagger {
+        &self.tagger
     }
 
     pub fn places(&self) -> Self {

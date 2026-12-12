@@ -1989,8 +1989,9 @@ fn written_in(name: &str, code: &str) -> bool {
 
 impl crate::parse::lattice::LatticeTagger {
     pub fn open(pack: &Path) -> Result<Self> {
-        let path = resolve_pack_path(pack)?;
-        Self::from_container(&Container::open(&path)?)
+        let pack = Reader::open(pack)?;
+        Ok(Self::from_container(pack.container())?
+            .with_places(std::sync::Arc::new(places::load(&pack)?)))
     }
 }
 
