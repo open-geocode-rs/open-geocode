@@ -216,6 +216,7 @@ impl<'a> Judging<'a> {
                 .filter(|(stem, _)| stem.chars().filter(|c| c.is_alphabetic()).count() >= 3)
             {
                 descriptors.names.push(stem.to_string());
+                descriptors.written.push(glued.to_string());
                 descriptors.types.insert(glued.to_string());
                 descriptors.types.extend(lattice::other_forms(glued));
                 continue;
@@ -225,6 +226,7 @@ impl<'a> Judging<'a> {
             };
             kind.insert(word.to_string());
             kind.extend(lattice::other_forms(word));
+            descriptors.written.push(word.to_string());
         }
         descriptors
     }
@@ -261,12 +263,14 @@ impl<'a> Judging<'a> {
             return StreetFit::Exact;
         };
         let own = self.descriptors(street.split_whitespace());
-        let unwritten =
-            |stated: &HashSet<String>, own: &HashSet<String>| stated.is_empty() && !own.is_empty();
-        if unwritten(&stated.directions, &own.directions)
-            || unwritten(&stated.types, &own.types)
-            || own.names.len() > stated.names.len()
-        {
+        let written = |word: &String| {
+            stated.directions.contains(word)
+                || stated.types.contains(word)
+                || lattice::other_forms(word)
+                    .iter()
+                    .any(|form| stated.directions.contains(form) || stated.types.contains(form))
+        };
+        if !own.written.iter().all(written) || own.names.len() > stated.names.len() {
             StreetFit::Unwritten
         } else {
             StreetFit::Exact
@@ -549,6 +553,7 @@ pub(super) struct Descriptors {
     pub(super) directions: HashSet<String>,
     pub(super) types: HashSet<String>,
     pub(super) names: Vec<String>,
+    pub(super) written: Vec<String>,
 }
 
 pub(super) struct Judged {
@@ -1194,6 +1199,52 @@ mod tests {
                 "osm:node:12010",
                 with(&[(locality, Matched), (postcode, Matched)])
             )
+        );
+    }
+
+    static QUALIFIED: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-qualified-street", |writer| {
+            let [country] = countries(writer, [("LU", "Lorvania", 7101, [6.1, 49.6])]);
+            let town = boundary(
+                writer,
+                PlaceLayer::Locality,
+                "Brindelau",
+                7102,
+                [6.12, 49.62],
+                chain(&[(PlaceLayer::Country, country)]),
+            );
+            writer.set_context_names(
+                [(town, vec!["Brindelau".to_string()])]
+                    .into_iter()
+                    .collect(),
+            );
+            let inside = chain(&[(PlaceLayer::Country, country), (PlaceLayer::Locality, town)]);
+            for (id, street, at) in [
+                ("osm:node:7110", "Oberer Kalmweg", [6.121, 49.621]),
+                ("osm:node:7111", "Kalmweg", [6.124, 49.623]),
+            ] {
+                let record = address_record(id, "7", street, Some("Brindelau"), Some("7344"));
+                write_located(writer, record, at, inside.clone());
+            }
+        })
+    });
+
+    #[test]
+    fn a_street_with_an_unwritten_qualifier_comes_after_the_written_street() {
+        let searcher = TextSearcher::open(&*QUALIFIED).expect("searcher");
+        for query in [
+            "Kalmweg 7, Brindelau",
+            "Kalmweg 7, 7344 Brindelau, Lorvania",
+        ] {
+            assert_eq!(top_ids(&searcher, query)[0], "osm:node:7111", "{query}");
+        }
+        assert_eq!(
+            geocode(&searcher, "Kalmweg 7", Some("Brindelau"), None).as_deref(),
+            Some("osm:node:7111")
+        );
+        assert_eq!(
+            top_ids(&searcher, "Oberer Kalmweg 7, Brindelau")[0],
+            "osm:node:7110"
         );
     }
 }
