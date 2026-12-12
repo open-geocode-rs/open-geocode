@@ -95,6 +95,31 @@ impl StatedPlaces {
             .flat_map(|stated| &stated.unnamed)
     }
 
+    pub(super) fn keeps_regions_of(&self, earlier: &Self) -> bool {
+        let countries = earlier
+            .countries
+            .iter()
+            .all(|country| self.countries.contains(country));
+        let regions = earlier.region.as_ref().is_none_or(|region| {
+            self.region.as_ref().is_some_and(|kept| {
+                if region.ids.is_empty() {
+                    region.names.iter().all(|name| kept.names.contains(name))
+                } else {
+                    region
+                        .ids
+                        .iter()
+                        .filter(|area| area.tier <= Tier::Region)
+                        .all(|area| {
+                            kept.ids
+                                .iter()
+                                .any(|held| held.id == area.id && held.tier <= area.tier)
+                        })
+                }
+            })
+        });
+        countries && regions
+    }
+
     pub(super) fn resolves_every_piece(&self, plan: &QueryPlan) -> bool {
         let resolved = [
             &self.region,
@@ -2864,6 +2889,57 @@ mod tests {
                 .map(|hit| (hit.record.id.as_str(), hit.fallback, hit.placement)),
             Some(("osm:node:19243", false, Placement::Held)),
         );
+    }
+
+    #[test]
+    fn only_a_reading_that_keeps_the_stated_region_lifts_an_outside_mark() {
+        let region = |ids: &[RowIndex]| Stated {
+            label: Label::Region,
+            names: vec![vec!["northmark".to_string()]],
+            ids: ids
+                .iter()
+                .map(|&id| Area {
+                    id,
+                    tier: Tier::Region,
+                    point: false,
+                })
+                .collect(),
+            known_forms: Vec::new(),
+            postal: false,
+            unnamed: Vec::new(),
+            crowded: Vec::new(),
+            adopted: false,
+        };
+        let stated = [
+            StatedPlaces {
+                region: Some(region(&[7])),
+                ..StatedPlaces::default()
+            },
+            StatedPlaces {
+                region: Some(region(&[7])),
+                ..StatedPlaces::default()
+            },
+            StatedPlaces::default(),
+        ];
+        let placed = |placement: Placement| TextSearchHit {
+            placement,
+            ..TextSearchHit::of_record(
+                42,
+                Summary {
+                    id: "osm:node:42".to_string(),
+                    ..crate::search::test_corpus::street_summary()
+                },
+            )
+        };
+        let mut placed_outside = PlacedOutside::default();
+        placed_outside.note(&placed(Placement::Outside), 0);
+        assert!(!placed_outside.by_earlier(&placed(Placement::Held), 1, &stated));
+        let mut unexplained = placed(Placement::Held);
+        unexplained.features.dropped_words = 1;
+        assert!(placed_outside.by_earlier(&unexplained, 1, &stated));
+        assert!(placed_outside.by_earlier(&placed(Placement::Held), 2, &stated));
+        assert!(placed_outside.by_earlier(&placed(Placement::Beside), 2, &stated));
+        assert!(!placed_outside.by_earlier(&placed(Placement::Outside), 2, &stated));
     }
 
     #[test]

@@ -227,8 +227,9 @@ impl TextSearcher {
         for candidate in &pool.candidates {
             placed_outside.note(&candidate.hit, candidate.reading);
         }
-        pool.candidates
-            .retain(|candidate| !placed_outside.by_earlier(&candidate.hit, candidate.reading));
+        pool.candidates.retain(|candidate| {
+            !placed_outside.by_earlier(&candidate.hit, candidate.reading, stated)
+        });
         if let Some(plan) = numbered {
             let held = pool
                 .candidates

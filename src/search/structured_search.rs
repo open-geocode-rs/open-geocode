@@ -45,7 +45,7 @@ impl StructuredSearch<'_> {
             )?;
             let settling = settling
                 .into_iter()
-                .filter(|&at| !placed_outside.by_earlier(&hits[at], index))
+                .filter(|&at| !placed_outside.by_earlier(&hits[at], index, cx.stated))
                 .collect::<Vec<_>>();
             for hit in outside {
                 placed_outside.note(&hit, index);
