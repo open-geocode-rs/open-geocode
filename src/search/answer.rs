@@ -406,6 +406,81 @@ impl TextSearcher {
         Ok(ranked.into_iter().map(|ranked| ranked.hit).collect())
     }
 
+    pub(super) fn stated_after(
+        &self,
+        hits: &mut Vec<TextSearchHit>,
+        plans: &[QueryPlan],
+        limit: usize,
+    ) -> Result<()> {
+        let Some(top) = hits.first().filter(|hit| hit.fallback) else {
+            return Ok(());
+        };
+        let Some(plan) = reading_of(plans, top) else {
+            return Ok(());
+        };
+        let table = self.queries().place_table;
+        let own = table.by_row(top.record_id)?;
+        let tuple = self
+            .pack
+            .records()
+            .header(top.record_id)?
+            .context
+            .map(|context| context.tuple_id);
+        let judging = self.judging();
+        let stated = judging.placer().resolve(plan, &[])?;
+        let mut added = Vec::new();
+        let mut written = Vec::new();
+        for slot in [
+            &stated.detail,
+            &stated.town,
+            &stated.district,
+            &stated.region,
+            &stated.region_town,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if slot.ids.is_empty() || written.contains(&&slot.names) {
+                continue;
+            }
+            written.push(&slot.names);
+            let mut entries = Vec::new();
+            let mut holds = false;
+            for area in &slot.ids {
+                let Some(id) = table.by_row(area.id)? else {
+                    continue;
+                };
+                let extent = table.extent(id)?;
+                holds |= match (own, tuple) {
+                    (Some(own), _) => own == id || table.extent(own)?.intersects(&extent),
+                    (None, Some(tuple)) => extent.contains(tuple),
+                    (None, None) => true,
+                };
+                entries.push((std::cmp::Reverse(table.entry(id)?.importance), area.id));
+            }
+            entries.sort();
+            if let Some(&(_, row)) = entries.first()
+                && !holds
+                && !added.contains(&row)
+                && !hits.iter().any(|hit| hit.record_id == row)
+            {
+                added.push(row);
+            }
+        }
+        added.truncate(limit.saturating_sub(hits.len()));
+        if added.is_empty() {
+            return Ok(());
+        }
+        for row in added {
+            let mut hit = TextSearchHit::of_record(row, self.pack.record_summary(row)?);
+            hit.named_place = true;
+            hit.fallback = true;
+            hits.push(hit);
+        }
+        never_rising(hits);
+        Ok(())
+    }
+
     pub(super) fn present(
         &self,
         hits: &mut [TextSearchHit],

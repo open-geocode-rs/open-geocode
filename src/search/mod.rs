@@ -545,7 +545,14 @@ impl TextSearcher {
         options: &TextSearchOptions,
         typing: bool,
     ) -> Result<Option<(Vec<TextSearchHit>, bool)>> {
-        self.place_only_within(options, typing, &Request::new(self.budget))
+        let limit = effective_limit(options.limit);
+        let Some((mut places, bare, plan)) =
+            self.place_only_within(options, typing, &Request::new(self.budget))?
+        else {
+            return Ok(None);
+        };
+        self.stated_after(&mut places, &[plan], limit)?;
+        Ok(Some((places, bare)))
     }
 
     fn place_only_within(
@@ -553,7 +560,7 @@ impl TextSearcher {
         options: &TextSearchOptions,
         typing: bool,
         request: &Request,
-    ) -> Result<Option<(Vec<TextSearchHit>, bool)>> {
+    ) -> Result<Option<(Vec<TextSearchHit>, bool, QueryPlan)>> {
         let limit = effective_limit(options.limit);
         let written = options.query.trim();
         if limit == 0 || written.is_empty() {
@@ -574,11 +581,11 @@ impl TextSearcher {
         else {
             return Ok(None);
         };
-        self.present(&mut places, &[plan], Numbered::No)?;
+        self.present(&mut places, std::slice::from_ref(&plan), Numbered::No)?;
         if !self.places {
             stated_country(&options.countries, &mut places);
         }
-        Ok(Some((places, bare)))
+        Ok(Some((places, bare, plan)))
     }
 
     fn search_at_with(
@@ -603,7 +610,8 @@ impl TextSearcher {
         let filters = Filters::of(options);
         let mut lead = Vec::new();
         if depth == Depth::Query
-            && let Some((places, bare)) = self.place_only_within(options, false, request)?
+            && let Some((mut places, bare, plan)) =
+                self.place_only_within(options, false, request)?
         {
             let below_town = places.first().is_some_and(|place| {
                 matches!(
@@ -612,6 +620,7 @@ impl TextSearcher {
                 )
             });
             if !(bare || below_town) || places.len() >= limit {
+                self.stated_after(&mut places, &[plan], limit)?;
                 return Ok(places);
             }
             lead = places;
@@ -689,6 +698,7 @@ impl TextSearcher {
             hits = lead;
             answer::never_rising(&mut hits);
         }
+        self.stated_after(&mut hits, &variants.plans, limit)?;
         Ok(hits)
     }
 
