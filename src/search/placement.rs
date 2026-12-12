@@ -893,6 +893,25 @@ impl Placer<'_, '_> {
             stated.unnamed.clone_from(&unnamed);
             stated
         };
+        let regional = (runs.len() > 1 && apart)
+            .then(|| {
+                ids.iter()
+                    .rposition(|ids| ids.iter().any(|area| area.tier == Tier::Region))
+            })
+            .flatten();
+        if let Some(at) = regional {
+            return Ok(runs
+                .into_iter()
+                .zip(ids)
+                .enumerate()
+                .map(|(run, (name, mut ids))| {
+                    if run == at {
+                        ids.retain(|area| area.tier == Tier::Region);
+                    }
+                    (with_unnamed(stated(vec![name], ids)), Origin { piece, run })
+                })
+                .collect());
+        }
         if any {
             return Ok(vec![(
                 with_unnamed(stated(runs, ids.into_iter().flatten().collect())),
@@ -2803,6 +2822,22 @@ pub(super) mod tests {
             [-111.45, 41.25],
             &[(Region, highland), (District, harbourton)],
         );
+        let felsland = areas.polygon(Region, "Felsland", 19260, [14.0, 47.0], &[]);
+        let ostmark = areas.polygon(Region, "Ostmark", 19261, [16.4, 48.2], &[]);
+        let ostmark_town = areas.polygon(
+            Locality,
+            "Ostmark",
+            19262,
+            [16.4, 48.2],
+            &[(Region, ostmark)],
+        );
+        let kogelbach = areas.polygon(
+            Locality,
+            "Kogelbach",
+            19263,
+            [14.0, 47.0],
+            &[(Region, felsland)],
+        );
         let Areas { writer, names } = areas;
         writer.set_context_names(names);
         house(
@@ -2888,6 +2923,16 @@ pub(super) mod tests {
                 (District, basin_county),
                 (Locality, tellerton),
             ],
+        );
+        house(
+            writer,
+            &at(19264, "11", "Hammerweg", [14.0, 47.0]),
+            &[(Region, felsland), (Locality, kogelbach)],
+        );
+        house(
+            writer,
+            &at(19265, "5", "Ringweg", [16.4, 48.2]),
+            &[(Region, ostmark), (Locality, ostmark_town)],
         );
         house(
             writer,
@@ -2995,6 +3040,43 @@ pub(super) mod tests {
             hits.first()
                 .map(|hit| (hit.record.id.as_str(), hit.fallback, hit.placement)),
             Some(("osm:node:19243", false, Placement::Held)),
+        );
+    }
+
+    #[test]
+    fn a_region_named_inside_a_town_piece_is_the_stated_region() {
+        let stated = stated_on(
+            &HOME_AREA,
+            "11/house_number hammerweg/street kogelbach/locality ostmark/locality",
+        );
+        let region = stated.region.expect("the region name states the region");
+        assert!(
+            region.ids.iter().all(|area| area.tier == Tier::Region),
+            "{region:?}"
+        );
+        assert_eq!(region.names, [["ostmark"]]);
+        assert_eq!(stated.town.expect("town").names, [["kogelbach"]]);
+
+        let stated = stated_on(
+            &HOME_AREA,
+            "5/house_number ringweg/street ostmark/locality ostmark/locality",
+        );
+        assert!(
+            stated
+                .town
+                .is_some_and(|town| town.ids.iter().any(|area| area.tier == Tier::Town)),
+            "a town inside its namesake region stays a town"
+        );
+
+        let searcher = TextSearcher::open(&*HOME_AREA).expect("searcher");
+        let hits = ask(&searcher, "Hammerweg 11, Kogelbach Ostmark");
+        assert!(
+            hits.iter()
+                .all(|hit| hit.record.id != "osm:node:19264" || hit.fallback),
+            "{:?}",
+            hits.iter()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback))
+                .collect::<Vec<_>>()
         );
     }
 
