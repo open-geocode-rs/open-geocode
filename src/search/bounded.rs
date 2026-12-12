@@ -9,6 +9,7 @@ use tantivy::{
 };
 
 use super::{SegmentColumns, near::Ranges};
+use crate::pack::{self, RowIndex, places};
 
 type Columns = Arc<HashMap<SegmentId, SegmentColumns>>;
 
@@ -310,5 +311,234 @@ impl DocSet for ExtentScorer {
 impl Scorer for ExtentScorer {
     fn score(&mut self) -> Score {
         1.0
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Scope {
+    pack: Arc<pack::Reader>,
+    table: Arc<places::Reader>,
+    levels: Arc<[Vec<u32>]>,
+}
+
+impl fmt::Debug for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scope")
+            .field("levels", &self.levels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Scope {
+    pub(super) fn new(
+        pack: Arc<pack::Reader>,
+        table: Arc<places::Reader>,
+        levels: Vec<Vec<u32>>,
+    ) -> Self {
+        Self {
+            pack,
+            table,
+            levels: levels.into(),
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.levels.is_empty()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.levels.iter().enumerate().any(|(at, level)| {
+            self.levels[at + 1..].iter().any(|other| {
+                !level.iter().any(|&entry| {
+                    other.iter().any(|&with| {
+                        entry == with
+                            || match (self.table.extent(entry), self.table.extent(with)) {
+                                (Ok(entry), Ok(with)) => entry.intersects(&with),
+                                _ => true,
+                            }
+                    })
+                })
+            })
+        })
+    }
+
+    pub(super) fn holds_tuple(&self, tuple: u32) -> bool {
+        self.levels.iter().all(|level| {
+            level
+                .iter()
+                .any(|&entry| self.table.holds(entry, tuple).unwrap_or(true))
+        })
+    }
+
+    pub(super) fn holds_record(&self, record: RowIndex) -> bool {
+        if self.is_open() {
+            return true;
+        }
+        match self.pack.records().header(record) {
+            Ok(header) => header
+                .context
+                .is_none_or(|context| self.holds_tuple(context.tuple_id)),
+            Err(_) => true,
+        }
+    }
+
+    pub(super) fn wrap(&self, query: Box<dyn Query>, columns: Columns) -> Box<dyn Query> {
+        if self.is_open() {
+            return query;
+        }
+        Box::new(InScope {
+            query,
+            scope: self.clone(),
+            columns,
+        })
+    }
+}
+
+struct InScope {
+    query: Box<dyn Query>,
+    scope: Scope,
+    columns: Columns,
+}
+
+impl Clone for InScope {
+    fn clone(&self) -> Self {
+        Self {
+            query: self.query.box_clone(),
+            scope: self.scope.clone(),
+            columns: Arc::clone(&self.columns),
+        }
+    }
+}
+
+impl fmt::Debug for InScope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InScope")
+            .field("query", &self.query)
+            .field("scope", &self.scope)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Query for InScope {
+    fn weight(&self, enable_scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
+        Ok(Box::new(InScopeWeight {
+            weight: self.query.weight(enable_scoring)?,
+            scope: self.scope.clone(),
+            columns: Arc::clone(&self.columns),
+        }))
+    }
+
+    fn query_terms<'a>(&'a self, visitor: &mut dyn FnMut(&'a Term, bool)) {
+        self.query.query_terms(visitor);
+    }
+}
+
+struct InScopeWeight {
+    weight: Box<dyn Weight>,
+    scope: Scope,
+    columns: Columns,
+}
+
+impl Weight for InScopeWeight {
+    fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
+        let columns = self.columns.get(&reader.segment_id()).ok_or_else(|| {
+            TantivyError::InternalError("text index segment has no fast fields".into())
+        })?;
+        let mut scorer = InScopeScorer {
+            scorer: self.weight.scorer(reader, boost)?,
+            records: columns.record_id.clone(),
+            counts: columns.record_count.clone(),
+            scope: self.scope.clone(),
+            held: HashMap::new(),
+            doc: TERMINATED,
+        };
+        scorer.settle();
+        Ok(Box::new(scorer))
+    }
+
+    fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {
+        let mut scorer = self.scorer(reader, 1.0)?;
+        if scorer.seek(doc) != doc {
+            return Err(TantivyError::InvalidArgument(format!(
+                "Document #({doc}) does not match"
+            )));
+        }
+        Ok(Explanation::new("InScope", scorer.score()))
+    }
+}
+
+struct InScopeScorer {
+    scorer: Box<dyn Scorer>,
+    records: Column<u64>,
+    counts: Column<u64>,
+    scope: Scope,
+    held: HashMap<u32, bool>,
+    doc: DocId,
+}
+
+impl InScopeScorer {
+    fn holds(&mut self, doc: DocId) -> bool {
+        let Some(first) = self.records.first(doc) else {
+            return true;
+        };
+        let last = first + self.counts.first(doc).unwrap_or(1).max(1) - 1;
+        self.holds_record(first) || (last != first && self.holds_record(last))
+    }
+
+    fn holds_record(&mut self, record: RowIndex) -> bool {
+        let tuple = match self.scope.pack.records().header(record) {
+            Ok(header) => match header.context {
+                Some(context) => context.tuple_id,
+                None => return true,
+            },
+            Err(_) => return true,
+        };
+        if let Some(&held) = self.held.get(&tuple) {
+            return held;
+        }
+        let held = self.scope.holds_tuple(tuple);
+        self.held.insert(tuple, held);
+        held
+    }
+
+    fn settle(&mut self) -> DocId {
+        let mut doc = self.scorer.doc();
+        while doc != TERMINATED && !self.holds(doc) {
+            doc = self.scorer.advance();
+        }
+        self.doc = doc;
+        doc
+    }
+}
+
+impl DocSet for InScopeScorer {
+    fn advance(&mut self) -> DocId {
+        if self.doc == TERMINATED {
+            return TERMINATED;
+        }
+        self.scorer.advance();
+        self.settle()
+    }
+
+    fn seek(&mut self, target: DocId) -> DocId {
+        if self.doc == TERMINATED || target <= self.doc {
+            return self.doc;
+        }
+        self.scorer.seek(target);
+        self.settle()
+    }
+
+    fn doc(&self) -> DocId {
+        self.doc
+    }
+
+    fn size_hint(&self) -> u32 {
+        self.scorer.size_hint()
+    }
+}
+
+impl Scorer for InScopeScorer {
+    fn score(&mut self) -> Score {
+        self.scorer.score()
     }
 }

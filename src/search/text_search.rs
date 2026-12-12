@@ -1,4 +1,35 @@
+use super::bounded::Scope;
+use super::placement::Area;
 use super::*;
+
+#[derive(Debug, Clone)]
+pub(super) struct Reach {
+    scope: Scope,
+    pub(super) inputs: Scope,
+    bounds: Vec<BoundingBox>,
+    lenient: bool,
+    estimate: bool,
+}
+
+fn around([lon, lat]: [f64; 2], radius_m: f64) -> BoundingBox {
+    const METRES_PER_DEGREE: f64 = 110_000.0;
+    let lat_span = radius_m / METRES_PER_DEGREE;
+    let min_lat = (lat - lat_span).max(-90.0);
+    let max_lat = (lat + lat_span).min(90.0);
+    let cos = min_lat
+        .abs()
+        .max(max_lat.abs())
+        .to_radians()
+        .cos()
+        .max(0.01);
+    let lon_span = (lat_span / cos).min(180.0);
+    BoundingBox {
+        min_lon: (lon - lon_span).max(-180.0),
+        min_lat,
+        max_lon: (lon + lon_span).min(180.0),
+        max_lat,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Retrieval {
@@ -262,9 +293,12 @@ impl TextSearcher {
             if pool.found_inside(readings, index) {
                 break;
             }
+            let reach = self.reach(&stated[index])?;
+            let mut estimate = true;
             for attempt in Attempt::ALL {
                 if !attempt.searches(&reading.plan)
-                    || (attempt == Attempt::Open && pool.found_inside(readings, index + 1))
+                    || (attempt == Attempt::Open
+                        && (!reach.lenient || pool.found_inside(readings, index + 1)))
                 {
                     continue;
                 }
@@ -281,14 +315,21 @@ impl TextSearcher {
                         mut contradicted,
                         mut outside,
                         ..
-                    } = self.search_plan(
+                    } = self.search_plan_in(
                         &plan,
                         &stated[index],
                         attempt,
+                        &Reach {
+                            estimate: estimate && attempt == Attempt::Scoped,
+                            ..reach.clone()
+                        },
                         search,
                         session,
                         &mut *accept,
                     )?;
+                    if attempt == Attempt::Scoped {
+                        estimate = false;
+                    }
                     if variant > 0 {
                         for hit in hits.iter_mut().chain(&mut contradicted).chain(&mut outside) {
                             let number = &mut hit.matched.housenumber;
@@ -314,6 +355,115 @@ impl TextSearcher {
             }
         }
         Ok(())
+    }
+
+    fn reach(&self, stated: &StatedPlaces) -> Result<Reach> {
+        let table = &self.place_table;
+        let entries = |ids: &[Area]| -> Result<Option<Vec<u32>>> {
+            if ids.is_empty() || ids.iter().any(|area| area.point) {
+                return Ok(None);
+            }
+            let mut entries = Vec::with_capacity(ids.len());
+            for area in ids {
+                match table.by_row(area.id)? {
+                    Some(entry) => entries.push(entry),
+                    None => return Ok(None),
+                }
+            }
+            Ok(Some(entries))
+        };
+        let region = match (&stated.region, &stated.region_town) {
+            (Some(region), None) => entries(&region.ids)?,
+            (Some(region), Some(town)) => {
+                entries(&region.ids)?
+                    .zip(entries(&town.ids)?)
+                    .map(|(mut region, town)| {
+                        region.extend(town);
+                        region
+                    })
+            }
+            (None, _) => None,
+        };
+        let scope = Scope::new(
+            Arc::clone(&self.pack),
+            Arc::clone(&self.place_table),
+            region.iter().cloned().collect(),
+        );
+        let mut town = Vec::new();
+        for area in stated.town.iter().flat_map(|town| &town.ids) {
+            let Some(entry) = table.by_row(area.id)? else {
+                town.clear();
+                break;
+            };
+            town.push(entry);
+        }
+        let inputs = Scope::new(
+            Arc::clone(&self.pack),
+            Arc::clone(&self.place_table),
+            region
+                .iter()
+                .cloned()
+                .chain((!town.is_empty()).then_some(town))
+                .collect(),
+        );
+        let resolved = [
+            &stated.region,
+            &stated.district,
+            &stated.detail,
+            &stated.region_town,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|place| !place.ids.is_empty());
+        let mut points = Vec::new();
+        if let Some(town) = stated
+            .town
+            .as_ref()
+            .filter(|_| stated.nesting != PlaceNesting::Apart)
+        {
+            for area in town.ids.iter().filter(|area| area.point) {
+                if scope.holds_record(area.id) {
+                    let (_, lon, lat) = self.pack.records().point(area.id)?;
+                    points.push(around([lon, lat], NEAR_SETTLEMENT_RADIUS_M));
+                }
+            }
+        }
+        let lenient = match &stated.town {
+            Some(town) if town.ids.is_empty() => true,
+            Some(_) => !points.is_empty(),
+            None => !resolved,
+        };
+        let mut area = None::<BoundingBox>;
+        for entry in region.iter().flatten() {
+            let [west, south, east, north] = table.entry(*entry)?.bbox.map(dequantize);
+            let bbox = BoundingBox {
+                min_lon: west,
+                min_lat: south,
+                max_lon: east,
+                max_lat: north,
+            };
+            area = Some(match area {
+                Some(held) => BoundingBox {
+                    min_lon: held.min_lon.min(bbox.min_lon),
+                    min_lat: held.min_lat.min(bbox.min_lat),
+                    max_lon: held.max_lon.max(bbox.max_lon),
+                    max_lat: held.max_lat.max(bbox.max_lat),
+                },
+                None => bbox,
+            });
+        }
+        let bounds = if points.is_empty() {
+            area.into_iter().collect()
+        } else {
+            points
+        };
+        Ok(Reach {
+            scope,
+            inputs,
+            bounds,
+            lenient,
+            estimate: true,
+        })
     }
 
     fn explain(&self, explanation: &Explanation, session: &Session, pool: &mut Pool) -> Result<()> {
@@ -346,6 +496,35 @@ impl TextSearcher {
         session: &Session,
         accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Judged> {
+        let open = Scope::new(
+            Arc::clone(&self.pack),
+            Arc::clone(&self.place_table),
+            Vec::new(),
+        );
+        let reach = Reach {
+            scope: open.clone(),
+            inputs: open,
+            bounds: Vec::new(),
+            lenient: true,
+            estimate: true,
+        };
+        self.search_plan_in(plan, stated, attempt, &reach, search, session, accept)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
+    fn search_plan_in(
+        &self,
+        plan: &QueryPlan,
+        stated: &StatedPlaces,
+        attempt: Attempt,
+        reach: &Reach,
+        search: &Search<'_>,
+        session: &Session,
+        accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
+    ) -> Result<Judged> {
         let Search {
             query_words,
             ref filters,
@@ -371,7 +550,22 @@ impl TextSearcher {
         let outside_of = |hit: &TextSearchHit| -> Result<bool> {
             Ok(placer.judge(stated, hit, session)?.placement.is_outside())
         };
-        let query = self.queries().build_query(plan, pass, filters, &areas)?;
+        let mut query = self.queries().build_query(plan, pass, filters, &areas)?;
+        if attempt == Attempt::Open {
+            query = reach.scope.wrap(query, Arc::clone(&self.columns));
+            query = match reach.bounds.as_slice() {
+                [] => query,
+                [bound] => Box::new(self.queries().bounded(query, *bound)),
+                bounds => Box::new(Union::max(
+                    bounds
+                        .iter()
+                        .map(|bound| -> Box<dyn Query> {
+                            Box::new(self.queries().bounded(query.box_clone(), *bound))
+                        })
+                        .collect(),
+                )),
+            };
+        }
         let mut range_seeds = Vec::new();
         let mut outside = Vec::new();
         let can_estimate = attempt == Attempt::Scoped
@@ -427,6 +621,8 @@ impl TextSearcher {
                 })?)
         };
         let estimated = attempt == Attempt::Scoped
+            && reach.estimate
+            && !reach.inputs.is_empty()
             && plan.house_number.is_some()
             && !candidates.iter().any(|hit| hit.signals.house_level)
             && filters
@@ -434,7 +630,7 @@ impl TextSearcher {
                 .is_none_or(|layer| layer == Layer::Address.as_str());
         if estimated {
             let neighbouring = self
-                .place_between_neighbours(plan, pass, &ranking, &areas, filters)?
+                .place_between_neighbours(plan, pass, &ranking, &areas, filters, reach)?
                 .map_or(Ok(None), |hit| {
                     keep(&hit).map(|allowed| allowed.then_some(hit))
                 })?;
@@ -442,7 +638,11 @@ impl TextSearcher {
                 candidates.insert(0, hit);
             } else if !self.pack.tiger_ranges.is_empty() && plan.unit.is_none() {
                 let mut unique = None;
-                for street in candidates.iter().chain(&range_seeds) {
+                for street in candidates
+                    .iter()
+                    .chain(&range_seeds)
+                    .filter(|street| reach.inputs.holds_record(street.record_id))
+                {
                     if let Some(hit) = self
                         .documents()
                         .estimator()
@@ -463,5 +663,232 @@ impl TextSearcher {
         }
         candidates.extend(outside);
         judging.judged(plan, attempt, &ranking, stated, candidates, session, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::LazyLock;
+
+    use super::*;
+    use crate::pack::fixture::PackFixture;
+    use crate::record::PlaceLayer::{Locality, Region};
+    use crate::search::test_corpus::{
+        address_record, chain, corpus, line, place, street_record, write_located,
+    };
+    use crate::test_support::TempDir;
+
+    static SCOPED: LazyLock<TempDir> = LazyLock::new(|| corpus("search-scoped", write_scoped));
+
+    fn write_scoped(writer: &mut PackFixture) {
+        let alda = place(
+            writer,
+            Region,
+            "Alda",
+            ObjectType::Relation,
+            19501,
+            [10.0, 50.0],
+            None,
+        );
+        let brava = place(
+            writer,
+            Region,
+            "Brava",
+            ObjectType::Relation,
+            19502,
+            [10.3, 50.0],
+            None,
+        );
+        let in_alda = place(
+            writer,
+            Locality,
+            "Springfield",
+            ObjectType::Relation,
+            19503,
+            [10.0, 50.0],
+            chain(&[(Region, alda)]),
+        );
+        let in_brava = place(
+            writer,
+            Locality,
+            "Springfield",
+            ObjectType::Relation,
+            19504,
+            [10.3, 50.0],
+            chain(&[(Region, brava)]),
+        );
+        for (id, number, at, town, region) in [
+            (19510, "90", [10.0, 50.0], in_alda, alda),
+            (19511, "110", [10.0, 50.001], in_alda, alda),
+            (19512, "100", [10.3, 50.0], in_brava, brava),
+            (19513, "104", [10.3, 50.0002], in_brava, brava),
+        ] {
+            write_located(
+                writer,
+                address_record(
+                    &format!("osm:node:{id}"),
+                    number,
+                    "Main Street",
+                    Some("Springfield"),
+                    None,
+                ),
+                at,
+                chain(&[(Region, region), (Locality, town)]),
+            );
+        }
+        for (id, lon, town, region) in
+            [(19514, 10.0, in_alda, alda), (19515, 10.3, in_brava, brava)]
+        {
+            let mut street = street_record(&format!("osm:way:{id}"), "Main Street");
+            street.locality = Some("Springfield".to_string());
+            street.geometry = line(lon, [49.999, 50.002]);
+            street.representative_point = [lon, 50.0];
+            writer
+                .add(&street.into(), chain(&[(Region, region), (Locality, town)]))
+                .expect("street");
+        }
+        let ashby = place(
+            writer,
+            Locality,
+            "Ashby",
+            ObjectType::Node,
+            19520,
+            [10.0, 51.0],
+            chain(&[(Region, alda)]),
+        );
+        let house = |writer: &mut PackFixture, id: i64, at: [f64; 2], region: RowIndex| {
+            write_located(
+                writer,
+                address_record(&format!("osm:node:{id}"), "7", "Oak Lane", None, None),
+                at,
+                chain(&[(Region, region)]),
+            );
+        };
+        house(writer, 19522, [10.05, 51.0], brava);
+        let mut elm = street_record("osm:way:19523", "Elm Road");
+        elm.locality = Some("Ashby".to_string());
+        elm.geometry = line(10.0, [51.0, 51.001]);
+        elm.representative_point = [10.0, 51.0];
+        writer
+            .add(&elm.into(), chain(&[(Region, alda), (Locality, ashby)]))
+            .expect("street");
+        house(writer, 19521, [10.01, 51.0], alda);
+        writer.set_context_names(
+            [
+                (alda, "Alda"),
+                (brava, "Brava"),
+                (in_alda, "Springfield"),
+                (in_brava, "Springfield"),
+                (ashby, "Ashby"),
+            ]
+            .into_iter()
+            .map(|(id, name)| (id, vec![name.to_string()]))
+            .collect(),
+        );
+    }
+
+    fn scoped_text() -> TextSearcher {
+        TextSearcher::open(&*SCOPED)
+            .expect("searcher")
+            .without_structured()
+    }
+
+    #[test]
+    fn an_estimate_is_never_built_from_a_neighbour_outside_the_stated_place() {
+        let hits = scoped_text()
+            .search(&TextSearchOptions::new(
+                "102 Main Street, Springfield, Alda",
+                5,
+            ))
+            .expect("search");
+        let first = hits.first().expect("an answer");
+        let point = first.record.point.expect("a point");
+        assert!(
+            !first.fallback && point.lon < 10.1 && (50.0..=50.001).contains(&point.lat),
+            "{:?}",
+            hits.iter()
+                .map(|hit| (&hit.record.label, hit.fallback, hit.record.point))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_document_outside_the_stated_place_is_never_scored() {
+        let searcher = scoped_text();
+        let text = "7 Oak Lane, Ashby, Alda";
+        let Readings {
+            plans,
+            scores,
+            pieces,
+            nestings,
+            ..
+        } = readings(&searcher.queries(), text, &[], Parses::All).expect("readings");
+        let readings = plans
+            .into_iter()
+            .zip(scores)
+            .zip(pieces)
+            .zip(nestings)
+            .map(|(((plan, score), pieces), nesting)| Reading {
+                text: plan.text(),
+                plan,
+                score,
+                pieces,
+                nesting,
+            })
+            .take(1)
+            .collect::<Vec<_>>();
+        let judging = searcher.judging();
+        let stated = judging
+            .placer()
+            .resolve_readings(&readings, &[])
+            .expect("stated");
+        assert!(
+            stated[0].town.is_some() && stated[0].region.is_some(),
+            "{:?}",
+            readings[0].text
+        );
+        let query_words = QueryWords::new(text);
+        let search = Search {
+            query_words: &query_words,
+            filters: Filters::default(),
+            focus: None,
+            limit: 5,
+        };
+        let session = Session::new(searcher.budget);
+        let reach = searcher.reach(&stated[0]).expect("reach");
+        let mut offered = Vec::new();
+        let Judged {
+            hits,
+            contradicted,
+            outside,
+            ..
+        } = searcher
+            .search_plan_in(
+                &readings[0].plan,
+                &stated[0],
+                Attempt::Open,
+                &reach,
+                &search,
+                &session,
+                &mut |offer: &Offered<'_>| {
+                    offered.push(offer.hit.record.id.clone());
+                    Ok(true)
+                },
+            )
+            .expect("lenient search");
+        let found = hits
+            .iter()
+            .chain(&contradicted)
+            .chain(&outside)
+            .map(|hit| hit.record.id.clone())
+            .collect::<Vec<_>>();
+        assert!(found.contains(&"osm:node:19521".to_string()), "{found:?}");
+        assert!(
+            !offered
+                .iter()
+                .chain(&found)
+                .any(|id| id == "osm:node:19522"),
+            "offered {offered:?}, found {found:?}"
+        );
     }
 }

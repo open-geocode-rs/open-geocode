@@ -840,10 +840,10 @@ impl StructuredSearch<'_> {
             .filter_map(|&doc| self.documents.doc_address(doc))
             .take(take)
             .collect::<Vec<_>>();
-        let (mut lower, mut higher) = self
-            .documents
-            .estimator()
-            .neighbours_of(&searcher, docs, ranking, number)?;
+        let (mut lower, mut higher) =
+            self.documents
+                .estimator()
+                .neighbours_of(&searcher, docs, ranking, number, |_| true)?;
         held_to_places(plan, &mut lower, &mut higher);
         Ok((lower, higher))
     }

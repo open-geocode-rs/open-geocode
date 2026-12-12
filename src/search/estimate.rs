@@ -13,6 +13,7 @@ use super::{
     TextSearchHit, TextSearcher,
     rank_window::{document_records, segment_columns},
     road,
+    text_search::Reach,
 };
 use crate::{
     error::Result,
@@ -51,11 +52,13 @@ impl TextSearcher {
         ranking: &Ranking,
         areas: &AreaWords,
         filters: &Filters<'_>,
+        reach: &Reach,
     ) -> Result<Option<TextSearchHit>> {
         let Some(number) = plan.house_number.as_ref().map(|number| number.base) else {
             return Ok(None);
         };
-        let (lower, higher) = self.neighbours(plan, pass, ranking, areas, filters, number)?;
+        let (lower, higher) =
+            self.neighbours(plan, pass, ranking, areas, filters, reach, number)?;
         self.documents().estimator().place_between(
             number,
             &lower,
@@ -64,6 +67,10 @@ impl TextSearcher {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     fn neighbours(
         &self,
         plan: &QueryPlan,
@@ -71,6 +78,7 @@ impl TextSearcher {
         ranking: &Ranking,
         areas: &AreaWords,
         filters: &Filters<'_>,
+        reach: &Reach,
         number: u32,
     ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
         let searcher = self.reader.searcher();
@@ -82,7 +90,10 @@ impl TextSearcher {
         )));
         let docs = self.queries().house_search(
             &searcher,
-            &BooleanQuery::new(clauses),
+            &*reach.inputs.wrap(
+                Box::new(BooleanQuery::new(clauses)),
+                Arc::clone(&self.columns),
+            ),
             &TopDocs::with_limit(NEIGHBOUR_DOCUMENTS),
         )?;
         self.documents().estimator().neighbours_of(
@@ -90,6 +101,7 @@ impl TextSearcher {
             docs.into_iter().map(|(_, doc)| doc).collect(),
             ranking,
             number,
+            |record_id| reach.inputs.holds_record(record_id),
         )
     }
 }
@@ -324,6 +336,7 @@ impl Estimator<'_> {
         docs: Vec<DocAddress>,
         ranking: &Ranking,
         number: u32,
+        inside: impl Fn(RowIndex) -> bool,
     ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
         let mut lower = Vec::new();
         let mut higher = Vec::new();
@@ -349,6 +362,9 @@ impl Estimator<'_> {
                     .map(String::as_str),
             );
             let mut consider = |record_id: RowIndex, stated: &str| {
+                if !inside(record_id) {
+                    return;
+                }
                 if let Some(base) = base_house_number(stated) {
                     let side = if base <= number {
                         &mut lower
