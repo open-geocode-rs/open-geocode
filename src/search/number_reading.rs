@@ -108,6 +108,14 @@ impl AddressVariant {
         Some(first)
     }
 
+    pub(super) fn reads_apart<'h>(&self, hits: impl Iterator<Item = &'h TextSearchHit>) -> bool {
+        let mut confirmed = hits.filter(|hit| self.confirms(hit)).map(written_address);
+        let Some(first) = confirmed.next() else {
+            return false;
+        };
+        confirmed.any(|address| !first.same(&address))
+    }
+
     pub(super) fn holds_written(&self, hits: &[TextSearchHit]) -> bool {
         !self.partial && (self.ambiguous || hits.iter().any(|hit| self.confirms(hit)))
     }
@@ -244,22 +252,7 @@ impl AddressVariant {
         None
     }
 
-    pub(super) fn could_add_witness(&self, hit: &TextSearchHit) -> bool {
-        !self.ambiguous
-            && !self
-                .witnessed
-                .as_ref()
-                .is_some_and(|seen| seen.same(&written_address(hit)))
-            && self.matches_written(hit)
-    }
-
-    pub(super) fn add_witness(&mut self, hit: &TextSearchHit) {
-        if self.confirms(hit) {
-            self.ambiguous = self.witnessed.replace(written_address(hit)).is_some();
-        }
-    }
-
-    fn confirms(&self, hit: &TextSearchHit) -> bool {
+    pub(super) fn confirms(&self, hit: &TextSearchHit) -> bool {
         self.matches_written(hit)
             && (Self::reads_right(hit)
                 || (!self.french
@@ -297,7 +290,7 @@ impl AddressVariant {
             })
     }
 
-    fn reads_right(hit: &TextSearchHit) -> bool {
+    pub(super) fn reads_right(hit: &TextSearchHit) -> bool {
         let matched = hit.matched;
         let scope = [matched.locality, matched.region, matched.postcode];
         matched.housenumber == Some(PartMatch::Matched)
@@ -753,20 +746,6 @@ fn area_ends(text: &str) -> Vec<&str> {
 
 fn same_number(stored: &str, reading: &str) -> bool {
     STORED_NUMBER.is_match(stored) && search_key(stored).as_deref() == Some(reading)
-}
-
-pub(super) fn allows_retry<'a>(
-    layer: Option<&str>,
-    hits: impl Iterator<Item = &'a TextSearchHit>,
-) -> bool {
-    layer.is_none_or(|layer| layer == Layer::Address.as_str())
-        && !hits.into_iter().any(|hit| {
-            !hit.fallback
-                && hit.matched.housenumber == Some(PartMatch::Matched)
-                && hit.matched.street == Some(PartMatch::Matched)
-                && ![hit.matched.locality, hit.matched.region, hit.matched.unit]
-                    .contains(&Some(PartMatch::Unmatched))
-        })
 }
 
 #[cfg(test)]

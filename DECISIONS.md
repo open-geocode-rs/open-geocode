@@ -303,7 +303,7 @@ Rejected.
 
 ### A geocoded row refuses what search merely ranks down
 
-Where. `TextSearcher::geocode_address` in `src/search/fields.rs` and `TextSearcher::address_with_unconfirmed_neighbourhood` in `src/search/recover.rs`.
+Where. `TextSearcher::geocode_address` in `src/search/fields.rs`.
 
 Geocoding a structured row is stricter than search.
 A hit outside the row's stated postcode is no answer, where in search it only ranks down.
@@ -318,6 +318,21 @@ A weaker parse that reads the number as a unit or a word is refused for the same
 Rejected.
 
 - **Accept the street stand-in as search does.** The query fell through to parses that matched another street, "10 Eruera Street" to "10 Kevin Street".
+
+### Another form of the written address is a reading, never a second search
+
+Where. `form_texts` and `TextSearcher::read_forms` in `src/search/readings.rs`.
+
+Other forms of the written address are read as more readings of the same request and searched in the same pool.
+They are a French number suffix joined to its number ("6 quater" as "6quater"), a number written in another form, the stored forms of a row's number, an ordinal before a street type written as its number with the type in full and abbreviated, and the streets of the town that an abbreviated street begins.
+They run only when no answer in the pool already reads the number and the street with no stated place unmatched, and no namesake outside the stated places was found, since a wrong-state query would otherwise run them on every namesake.
+A form's answer joins the pool only when it confirms the written address, and a number form that two different addresses confirm adds nothing.
+When the query has no focus and an answer missed its postcode, the stated postcode's own point is the focus of the forms.
+A neighbourhood written with its town is judged by the placement verdict and needs no form.
+
+Rejected.
+
+- **Run the whole search again for each form.** Each run had its own budget, so a numeric street form cost 240 to 840 ms and the neighbourhood retry ran on 73 of 160 wrong-state queries.
 
 ### A street standing in for a number is placed on its line, not its centroid
 

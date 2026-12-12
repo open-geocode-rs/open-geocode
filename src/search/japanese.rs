@@ -175,33 +175,6 @@ impl TextSearcher {
             .map(|row| self.listing().listed_hit(row, japan))
             .collect()
     }
-
-    pub(super) fn retry_number(
-        &self,
-        options: &TextSearchOptions,
-        reading: &mut number_reading::AddressVariant,
-    ) -> Result<Vec<TextSearchHit>> {
-        let alternative = options.retry_as(reading.query.clone(), Layer::Address);
-        self.search_at_with(&alternative, Depth::Retry, |offered| {
-            self.witness_number_reading(reading, offered)?;
-            Ok(true)
-        })
-    }
-}
-
-pub(super) fn lead_with(
-    mut hits: Vec<TextSearchHit>,
-    chosen: Option<TextSearchHit>,
-    limit: usize,
-) -> Vec<TextSearchHit> {
-    let Some(hit) = chosen else {
-        return hits;
-    };
-    hits.retain(|existing| existing.record_id != hit.record_id);
-    hits.insert(0, hit);
-    hits.truncate(effective_limit(limit));
-    answer::never_rising(&mut hits);
-    hits
 }
 
 #[cfg(test)]

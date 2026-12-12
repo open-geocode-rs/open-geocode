@@ -66,7 +66,6 @@ pub(super) struct Offered<'o> {
     pub(super) session: &'o Session,
     pub(super) plan: &'o QueryPlan,
     pub(super) stated: &'o StatedPlaces,
-    pub(super) postcode: &'o QueryPostcode,
     pub(super) hit: &'o TextSearchHit,
 }
 

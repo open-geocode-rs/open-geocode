@@ -226,15 +226,6 @@ impl TextSearchOptions {
             bbox: None,
         }
     }
-
-    fn retry_as(&self, query: String, layer: Layer) -> Self {
-        Self {
-            query,
-            layer: Some(layer.as_str().to_owned()),
-            limit: DEFAULT_SEARCH_LIMIT,
-            ..self.clone()
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -534,40 +525,7 @@ impl TextSearcher {
     }
 
     pub fn search(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
-        let hits = self.search_at(options, Depth::Query)?;
-        let layer = options.layer.as_deref();
-        if effective_limit(options.limit) == 0
-            || self.places
-            || layer.is_some_and(|layer| layer != Layer::Address.as_str())
-        {
-            return Ok(hits);
-        }
-        if let Some(mut reading) =
-            number_reading::french_variant(&options.query, layer, hits.first())
-        {
-            let retry = self.retry_number(options, &mut reading)?;
-            return Ok(lead_with(
-                hits,
-                reading.unique_confirmed(retry),
-                options.limit,
-            ));
-        }
-        if number_reading::allows_retry(layer, hits.iter())
-            && self
-                .listing()
-                .readings_as_stored(&options.query)
-                .iter()
-                .all(|reading| reading.streets.is_empty())
-            && let Some(mut reading) = number_reading::address_variant(&options.query)
-        {
-            let retry = self.retry_number(options, &mut reading)?;
-            return Ok(lead_with(
-                hits,
-                reading.unique_confirmed(retry),
-                options.limit,
-            ));
-        }
-        Ok(hits)
+        self.search_at(options, Depth::Query)
     }
 
     fn search_at(&self, options: &TextSearchOptions, depth: Depth) -> Result<Vec<TextSearchHit>> {
@@ -603,6 +561,19 @@ impl TextSearcher {
             }
             return Ok(named);
         }
+        let forms = if depth == Depth::Query {
+            let listed = self
+                .listing()
+                .readings_as_stored(query_text)
+                .iter()
+                .any(|reading| !reading.streets.is_empty());
+            form_texts(query_text, options.layer.as_deref())
+                .into_iter()
+                .filter(|form| !(listed && form.kind == FormKind::Variant))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let variants = self.search_variants(
             query_text,
             &[],
@@ -612,6 +583,7 @@ impl TextSearcher {
             Parses::All,
             None,
             Retrieval::Structured,
+            forms,
             accept,
         )?;
         let mut hits = self.order(
@@ -625,20 +597,6 @@ impl TextSearcher {
                 .iter()
                 .any(|plan| plan.house_number.is_some()),
         )?;
-        if depth == Depth::Query && !self.places && variants.numbered == Numbered::Yes {
-            let recovered = if let Some(hit) = self.address_with_numeric_street(options, &hits)? {
-                Some(hit)
-            } else {
-                self.address_with_abbreviated_street(options, &hits)?
-            };
-            if let Some(hit) = recovered {
-                hits.insert(0, hit);
-            } else if let Some(hit) = self.address_with_unconfirmed_neighbourhood(options, &hits)? {
-                promote_neighbourhood(&mut hits, hit, &variants.countries);
-            } else if options.layer.is_none() {
-                self.prefer_exact_street(options, &mut hits)?;
-            }
-        }
         if hits.is_empty() && filters.layer.is_none() {
             hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1)?;
         }
@@ -671,6 +629,7 @@ impl TextSearcher {
                 Parses::All,
                 Some(&mut pooled),
                 Retrieval::TextOnly,
+                Vec::new(),
                 |_| Ok(true),
             )?
             .answers
@@ -1177,23 +1136,6 @@ impl SubjectCover {
     }
 }
 
-fn contradicts_country(
-    matched: Option<PartMatch>,
-    stated: &[CountryCode],
-    actual: Option<CountryCode>,
-) -> bool {
-    matched == Some(PartMatch::Unmatched)
-        && !stated.is_empty()
-        && actual.is_some_and(|country| !stated.contains(&country))
-}
-
-fn respects_stated_places(hit: &TextSearchHit, countries: &[CountryCode]) -> bool {
-    let parts = &hit.matched;
-    let unplaced =
-        parts.region == Some(PartMatch::Unmatched) && parts.postcode == Some(PartMatch::Unmatched);
-    !(unplaced || contradicts_country(parts.country, countries, hit.features.country))
-}
-
 fn stated_country(countries: &[String], hits: &mut [TextSearchHit]) {
     if countries.is_empty() {
         return;
@@ -1223,7 +1165,6 @@ impl Numbered {
 enum Depth {
     Query,
     Bare,
-    Retry,
 }
 
 struct Variants {
@@ -1231,7 +1172,6 @@ struct Variants {
     answers: Vec<answer::Ranked>,
     numbered: Numbered,
     order: Option<names::NameOrder>,
-    countries: Vec<CountryCode>,
     plans: Vec<QueryPlan>,
 }
 
@@ -1375,6 +1315,9 @@ const MAX_SEARCHES: usize = 16;
 thread_local! {
     static LAST_STRUCTURED: Cell<bool> = const { Cell::new(false) };
     static TEXT_SEARCHES: Cell<usize> = const { Cell::new(0) };
+    static PIPELINE_ENTRIES: Cell<usize> = const { Cell::new(0) };
+    static FORM_READINGS: Cell<usize> = const { Cell::new(0) };
+    static FORM_ANSWERS: Cell<usize> = const { Cell::new(0) };
 }
 
 const STRUCTURED_CANDIDATES: usize = 4_000;
@@ -1402,6 +1345,7 @@ struct StructuredContext<'a, 'b> {
     stated: &'a [StatedPlaces],
     search: &'a Search<'b>,
     session: &'a Session,
+    from: usize,
 }
 
 struct StructuredFound {
@@ -3222,22 +3166,6 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_retry_replaces_stale_metadata_on_the_leading_hit() {
-        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
-        let mut hits = searcher
-            .search(&TextSearchOptions::new("77 Dunmore Avenue", 1))
-            .expect("address search");
-        let mut confirmed = hits[0].clone();
-        assert_eq!(confirmed.record.id, "osm:node:17");
-        assert_eq!(confirmed.matched.housenumber, Some(PartMatch::Matched));
-        confirmed.confidence = None;
-        hits[0].matched.housenumber = Some(PartMatch::Partial);
-        hits[0].confidence = Some(0.5);
-
-        assert_eq!(lead_with(hits, Some(confirmed.clone()), 1), [confirmed]);
-    }
-
-    #[test]
     fn geocode_filters_hits_ranked_beyond_the_requested_limit() {
         let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
 
@@ -3342,33 +3270,6 @@ mod tests {
         assert_eq!(found[0].matched.locality, Some(PartMatch::Partial));
         let found = ask("184 Pedro Street, Old Market, Maridale");
         assert!(found.iter().all(|hit| hit.record.id != "osm:node:2042"));
-    }
-
-    #[test]
-    fn neighbourhood_recovery_promotes_the_scored_address_once() {
-        let searcher = TextSearcher::open(&*AREAS).expect("searcher");
-        let options = TextSearchOptions::new("182 Pedro Street, Old Market, Maridale", 5);
-        let recovered = searcher
-            .address_with_unconfirmed_neighbourhood(&options, &[])
-            .expect("recover address")
-            .expect("address");
-        let mut scored = recovered.clone();
-        scored.matched.unit = Some(PartMatch::Unmatched);
-        let mut other = recovered.clone();
-        other.record.id = "osm:node:2042".to_owned();
-        let mut hits = vec![other.clone(), scored.clone()];
-        promote_neighbourhood(&mut hits, recovered.clone(), &[]);
-        assert_eq!(hit_ids(&hits), ["osm:node:2041", "osm:node:2042"]);
-        assert_eq!(hits[0].matched.unit, Some(PartMatch::Unmatched));
-
-        scored.matched.region = Some(PartMatch::Unmatched);
-        scored.matched.postcode = Some(PartMatch::Unmatched);
-        let mut hits = vec![other, scored];
-        let verified = recovered.matched;
-        promote_neighbourhood(&mut hits, recovered, &[]);
-        hits.retain(|hit| respects_stated_places(hit, &[]));
-        assert_eq!(hit_ids(&hits), ["osm:node:2041", "osm:node:2042"]);
-        assert_eq!(hits[0].matched, verified);
     }
 
     #[test]
@@ -3907,7 +3808,10 @@ impl TextSearcher {
 }
 
 mod readings;
-use readings::{Parses, Reading, Readings, clean_query, readings, spelt, text_readings, trim_plan};
+use readings::{
+    FormKind, FormRequest, FormText, Parses, Reading, Readings, clean_query, form_texts, readings,
+    spelt, text_readings, trim_plan,
+};
 
 mod text_search;
 use text_search::Retrieval;
@@ -3921,10 +3825,7 @@ use pool::{Attempt, Candidate, Offered, PlacedOutside, Pool, Pooled, Session};
 
 mod fallback;
 
-mod recover;
-use recover::promote_neighbourhood;
-
 mod fields;
 
 mod japanese;
-use japanese::{JapaneseListing, lead_with};
+use japanese::JapaneseListing;

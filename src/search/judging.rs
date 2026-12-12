@@ -6,24 +6,6 @@ pub(super) struct Judging<'a> {
 }
 
 impl<'a> Judging<'a> {
-    pub(super) fn written_places(&self, context: &[ContextPart]) -> WrittenPlaces {
-        let dictionaries = self.postcodes.queries.tagger.dictionaries();
-        let covered = |country: &CountryCode| dictionaries.country_weight(*country) > 0.0;
-        let mut places = WrittenPlaces::default();
-        for part in context.iter().filter(|part| part.label == Label::Country) {
-            let country = dictionary_key(&part.words.join(" "))
-                .and_then(|key| dictionaries.get(NameField::Country, &key))
-                .and_then(|entry| entry.country)
-                .filter(covered);
-            if let Some(country) = country
-                && !places.countries.contains(&country)
-            {
-                places.countries.push(country);
-            }
-        }
-        places
-    }
-
     pub(super) fn placer(&self) -> Placer<'_, 'a> {
         Placer { judging: self }
     }
@@ -563,11 +545,6 @@ impl StatedNames {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct WrittenPlaces {
-    pub(super) countries: Vec<CountryCode>,
-}
-
-#[derive(Debug, Default)]
 pub(super) struct Descriptors {
     pub(super) directions: HashSet<String>,
     pub(super) types: HashSet<String>,
@@ -616,15 +593,17 @@ mod tests {
     use std::sync::LazyLock;
 
     #[test]
-    fn an_unjudged_country_only_rejects_a_verified_conflict() {
+    fn a_stated_country_contradicts_only_a_record_known_to_lie_elsewhere() {
         let expected = CountryCode::parse("LU").expect("country code");
         let other = CountryCode::parse("BE").expect("country code");
-        let unmatched = Some(PartMatch::Unmatched);
+        let contradicts = |stated: &[CountryCode], record| {
+            placement::country_stand(stated, false, record) == Some(Stand::Contradicts)
+        };
 
-        assert!(!contradicts_country(unmatched, &[expected], Some(expected)));
-        assert!(!contradicts_country(unmatched, &[expected], None));
-        assert!(!contradicts_country(unmatched, &[], Some(other)));
-        assert!(contradicts_country(unmatched, &[expected], Some(other)));
+        assert!(!contradicts(&[expected], Some(expected)));
+        assert!(!contradicts(&[expected], None));
+        assert!(!contradicts(&[], Some(other)));
+        assert!(contradicts(&[expected], Some(other)));
     }
 
     static STATED: LazyLock<TempDir> = LazyLock::new(|| {
