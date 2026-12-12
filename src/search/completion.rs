@@ -652,11 +652,15 @@ impl Autocomplete<'_> {
             if head.bytes().any(|byte| byte.is_ascii_digit()) {
                 continue;
             }
+            let own_field = options
+                .query
+                .rsplit_once(',')
+                .is_some_and(|(_, last)| search_key(last).as_deref() == Some(area.as_str()));
             let placed = Area::of(
                 judging,
                 &[&area],
                 &options.countries,
-                still_typing(&options.query),
+                still_typing(&options.query) && own_field,
             )?;
             if !placed.resolves(0) {
                 continue;

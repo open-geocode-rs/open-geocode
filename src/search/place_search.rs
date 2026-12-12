@@ -1448,6 +1448,24 @@ mod tests {
         assert!(searcher.place_in_area(&options).expect("area").is_empty());
     }
 
+    #[test]
+    fn an_area_being_typed_holds_a_place_only_after_a_comma() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let typed = |query: &str| {
+            searcher
+                .place_in_area(&TextSearchOptions::new(query, SCOPE_LIMIT))
+                .expect("place in area")
+                .into_iter()
+                .map(|hit| hit.record.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(typed("Lindon, Belg"), ["osm:node:9202"]);
+        assert!(
+            typed("Lindon Belg").is_empty(),
+            "a word begun in the field of a name may go on to name a record"
+        );
+    }
+
     fn in_scope_of(pack: &pack::Reader, options: &TextSearchOptions, hit: &TextSearchHit) -> bool {
         let layer = options
             .layer
