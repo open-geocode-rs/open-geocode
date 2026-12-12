@@ -31,11 +31,21 @@ fn write_ranking(writer: &mut PackFixture) {
     prince.geometry = point_geometry(-75.6, 45.4);
     let mut way = address_record("osm:node:9", "342", "Albert Street", None, None);
     way.source.object_type = ObjectType::Way;
+    let apart = |mut record: AddressRecord, lon: f64| {
+        record.geometry = point_geometry(lon, 44.0);
+        record
+    };
     for record in [
         prince,
-        way,
-        address_record("osm:node:7", "342", "Albert Street", None, None),
-        address_record("osm:node:5", "342", "Albert Street", None, None),
+        apart(way, -75.0),
+        apart(
+            address_record("osm:node:7", "342", "Albert Street", None, None),
+            -75.1,
+        ),
+        apart(
+            address_record("osm:node:5", "342", "Albert Street", None, None),
+            -75.2,
+        ),
     ] {
         writer.add(&record.into(), None).expect("write");
     }
@@ -43,8 +53,11 @@ fn write_ranking(writer: &mut PackFixture) {
     let mut disputed = address_record("osm:node:15", "77", "Dunmore Avenue", None, None);
     disputed.disputed = true;
     for record in [
-        disputed,
-        address_record("osm:node:17", "77", "Dunmore Avenue", None, None),
+        apart(disputed, -75.3),
+        apart(
+            address_record("osm:node:17", "77", "Dunmore Avenue", None, None),
+            -75.4,
+        ),
     ] {
         writer.add(&record.into(), None).expect("write");
     }

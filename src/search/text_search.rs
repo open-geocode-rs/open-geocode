@@ -1,5 +1,5 @@
 use super::bounded::Scope;
-use super::placement::Area;
+use super::placement::{Area, Tier};
 use super::*;
 
 const POINT_TOWN_REACH_M: f64 = 15_000.0;
@@ -336,7 +336,7 @@ impl TextSearcher {
             if pool.found_inside(readings, index) {
                 break;
             }
-            let reach = self.reach(&stated[index])?;
+            let reach = self.reach(&stated[index], request)?;
             let mut estimate = true;
             for attempt in Attempt::ALL {
                 if !attempt.searches(&reading.plan)
@@ -400,7 +400,7 @@ impl TextSearcher {
         Ok(())
     }
 
-    fn reach(&self, stated: &StatedPlaces) -> Result<Reach> {
+    fn reach(&self, stated: &StatedPlaces, request: &Request) -> Result<Reach> {
         let table = &self.place_table;
         let entries = |ids: &[Area]| -> Result<Option<Vec<Area>>> {
             if ids.is_empty() || ids.iter().any(|area| area.point) {
@@ -425,10 +425,30 @@ impl TextSearcher {
             }
             (None, _) => None,
         };
+        let homes = match &stated.town {
+            Some(town) if !town.ids.is_empty() && town.ids.iter().all(|area| !area.point) => {
+                let mut homes = Vec::new();
+                for &home in self.judging().placer().home_areas(town, request)?.iter() {
+                    if table.by_row(home)?.is_some() {
+                        homes.push(Area {
+                            id: home,
+                            tier: Tier::District,
+                            point: false,
+                        });
+                    }
+                }
+                homes
+            }
+            _ => Vec::new(),
+        };
         let scope = Scope::new(
             Arc::clone(&self.pack),
             Arc::clone(&self.place_table),
-            region.iter().cloned().collect(),
+            region
+                .iter()
+                .cloned()
+                .chain((!homes.is_empty()).then(|| homes.clone()))
+                .collect(),
         );
         let mut town = Vec::new();
         for area in stated.town.iter().flat_map(|town| &town.ids) {
@@ -471,7 +491,7 @@ impl TextSearcher {
         }
         let lenient = match &stated.town {
             Some(town) if town.ids.is_empty() => true,
-            Some(_) => !points.is_empty(),
+            Some(_) => !points.is_empty() || !homes.is_empty(),
             None => !resolved,
         };
         let mut area = None::<BoundingBox>;
@@ -480,6 +500,9 @@ impl TextSearcher {
                 continue;
             };
             let [west, south, east, north] = table.entry(entry)?.bbox.map(dequantize);
+            if west >= east || south >= north {
+                continue;
+            }
             let bbox = BoundingBox {
                 min_lon: west,
                 min_lat: south,
@@ -896,7 +919,7 @@ mod tests {
             limit: 5,
         };
         let request = Request::new(Budget::DEFAULT);
-        let reach = searcher.reach(&stated[0]).expect("reach");
+        let reach = searcher.reach(&stated[0], &request).expect("reach");
         let mut offered = Vec::new();
         let Judged {
             hits,

@@ -39,25 +39,32 @@ pub(super) struct Offered<'o> {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct PlacedOutside(HashMap<RowIndex, usize>);
+pub(super) struct PlacedOutside(HashMap<RowIndex, Vec<usize>>);
 
 impl PlacedOutside {
     pub(super) fn note(&mut self, hit: &TextSearchHit, reading: usize) {
         if hit.placement.is_outside() && hit.features.dropped_words == 0 {
-            self.0
-                .entry(hit.record_id)
-                .and_modify(|first| *first = (*first).min(reading))
-                .or_insert(reading);
+            let readings = self.0.entry(hit.record_id).or_default();
+            if !readings.contains(&reading) {
+                readings.push(reading);
+            }
         }
     }
 
-    pub(super) fn by_earlier(&self, hit: &TextSearchHit, reading: usize) -> bool {
+    pub(super) fn by_earlier(
+        &self,
+        hit: &TextSearchHit,
+        reading: usize,
+        stated: &[StatedPlaces],
+    ) -> bool {
         !hit.placement.is_outside()
-            && hit.placement != Placement::Beside
-            && self
-                .0
-                .get(&hit.record_id)
-                .is_some_and(|first| *first < reading)
+            && self.0.get(&hit.record_id).is_some_and(|earlier| {
+                earlier.iter().any(|&first| {
+                    first < reading
+                        && (hit.features.dropped_words > 0
+                            || !stated[reading].keeps_regions_of(&stated[first]))
+                })
+            })
     }
 }
 
