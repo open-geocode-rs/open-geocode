@@ -88,6 +88,27 @@ pub(super) struct StatedPlaces {
 }
 
 impl StatedPlaces {
+    pub(super) fn container_depth(&self, record: RowIndex) -> Option<u8> {
+        let slots = [
+            &self.detail,
+            &self.town,
+            &self.district,
+            &self.region_town,
+            &self.region,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|stated| !stated.ids.is_empty());
+        let finest = slots
+            .clone()
+            .map(|stated| names::fineness(stated.label))
+            .min()?;
+        slots
+            .filter(|stated| stated.ids.iter().any(|area| area.id == record))
+            .map(|stated| names::fineness(stated.label) - finest)
+            .min()
+    }
+
     pub(super) fn unnamed(&self) -> impl Iterator<Item = &String> {
         [&self.district, &self.town, &self.detail, &self.region_town]
             .into_iter()

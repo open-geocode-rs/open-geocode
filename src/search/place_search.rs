@@ -1,3 +1,6 @@
+use std::cmp::Reverse;
+
+use super::names::fineness;
 use super::*;
 use crate::pack::places;
 use crate::record::place_rank;
@@ -153,14 +156,7 @@ impl PlaceSearch<'_> {
         let Some((runs, guessed)) = place_runs(query_text, &pieces, &lookup)? else {
             return Ok(None);
         };
-        let Some(finest) = runs
-            .iter()
-            .filter(|(label, _)| *label != Label::Other)
-            .map(|(label, _)| fineness(*label))
-            .min()
-        else {
-            return Ok(None);
-        };
+        let postcode = runs.iter().any(|(label, _)| *label == Label::Postcode);
         let records = self.completion.documents.pack.records();
         let mut named = Vec::with_capacity(runs.len());
         for (_, text) in &runs {
@@ -177,10 +173,10 @@ impl PlaceSearch<'_> {
         }
         let mut sought = None;
         for (at, (label, _)) in runs.iter().enumerate() {
-            if fineness(*label) != finest {
+            if *label == Label::Other || postcode != (*label == Label::Postcode) {
                 continue;
             }
-            let mut best = (false, 0);
+            let mut best = (false, None, 0, Reverse(usize::MAX));
             for &id in &named[at] {
                 let extent = table.extent(id)?;
                 let mut nests = true;
@@ -199,7 +195,8 @@ impl PlaceSearch<'_> {
                     .as_deref()
                     .and_then(place_rank)
                     .unwrap_or(0);
-                best = best.max((nests, rank));
+                let tier = table.entry(id)?.tier;
+                best = best.max((nests, tier, rank, Reverse(extent.len())));
             }
             if sought.is_none_or(|(_, held)| best > held) {
                 sought = Some((at, best));
@@ -914,15 +911,6 @@ fn as_written(query_text: &str, text: &str) -> String {
         .find(|field| search_key(field) == key)
         .unwrap_or(text)
         .to_string()
-}
-
-fn fineness(label: Label) -> u8 {
-    match label {
-        Label::Postcode => 0,
-        Label::Locality | Label::Region => 1,
-        Label::Country => 2,
-        _ => 4,
-    }
 }
 
 type Run = (Label, Vec<(Option<char>, String)>);

@@ -3173,6 +3173,17 @@ pub(crate) mod router_tests {
             ["osm:node:42", "osm:node:41"],
             "a town written after its region, then the region"
         );
+        for uri in [
+            "/geocode?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA",
+            "/autocomplete?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA",
+            "/places?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA",
+        ] {
+            assert_eq!(
+                ids(&ask(uri).await).first().map(String::as_str),
+                Some("osm:node:42"),
+                "{uri}: the town comes before the region it lies in"
+            );
+        }
         let places = ask("/places?q=Columbus").await;
         assert_eq!(ids(&places)[..2], ["osm:node:21", "osm:node:22"]);
         let compat = send(

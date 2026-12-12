@@ -96,6 +96,7 @@ pub(super) struct AnswerKey {
     pub(super) placement: Placement,
     pub(super) precision: Precision,
     pub(super) inside: Placement,
+    pub(super) container: u8,
     pub(super) names: u32,
     pub(super) street: StreetFit,
     pub(super) edits: u8,
@@ -129,6 +130,7 @@ impl AnswerKey {
             placement,
             precision: Precision::of(hit, numbered),
             inside,
+            container: 0,
             names: 0,
             street,
             edits: hit.features.edits,
@@ -215,6 +217,10 @@ impl TextSearcher {
             let numbered = readings[reading].plan.house_number.is_some();
             let mut key = AnswerKey::of(&hit, numbered, street, focus);
             key.precision = Precision::of(&hit, numbered || any_numbered);
+            key.container = std::iter::once(&stated[reading])
+                .chain(stated)
+                .find_map(|places| places.container_depth(hit.record_id))
+                .unwrap_or(0);
             if house_held && key.precision > Precision::Neighbour {
                 continue;
             }

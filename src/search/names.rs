@@ -4,6 +4,16 @@ use crate::util::geo::nearest_lon_within;
 
 use super::*;
 
+pub(super) fn fineness(label: Label) -> u8 {
+    match label {
+        Label::Postcode => 0,
+        Label::Locality => 1,
+        Label::Region => 2,
+        Label::Country => 3,
+        _ => 4,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Naming {
     AsWritten,
