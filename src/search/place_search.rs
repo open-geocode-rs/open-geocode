@@ -854,7 +854,7 @@ impl PlaceSearch<'_> {
         };
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
         let query = match filters.bbox {
-            Some(bbox) => Box::new(self.completion.documents.queries.bounded(query, bbox)),
+            Some(bbox) => Box::new(self.completion.documents.queries.bounded(query, &[bbox])),
             None => query,
         };
         let searcher = self.completion.documents.queries.reader.searcher();

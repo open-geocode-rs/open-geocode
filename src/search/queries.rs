@@ -127,14 +127,13 @@ impl<'a> Queries<'a> {
         Ok(Box::new(BooleanQuery::new(optional_union(clauses))))
     }
 
-    pub(super) fn bounded(&self, query: Box<dyn Query>, bbox: BoundingBox) -> Bounded {
-        let bounds = quantized_bounds(bbox);
-        Bounded::new(
-            query,
-            bounds,
-            Arc::clone(self.columns),
-            self.blocks.overlapping(bounds),
-        )
+    pub(super) fn bounded(&self, query: Box<dyn Query>, boxes: &[BoundingBox]) -> Bounded {
+        let bounds = boxes
+            .iter()
+            .map(|&bbox| quantized_bounds(bbox))
+            .collect::<Vec<_>>();
+        let ranges = self.blocks.overlapping_any(&bounds);
+        Bounded::new(query, bounds, Arc::clone(self.columns), ranges)
     }
 
     pub(super) fn area_words(&self, record_id: RowIndex) -> Result<Arc<[String]>> {
@@ -1171,7 +1170,7 @@ impl<'a> Queries<'a> {
         clauses.push(self.parcel_clause());
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
         Ok(Some(match filters.bbox {
-            Some(bbox) => Box::new(self.bounded(query, bbox)),
+            Some(bbox) => Box::new(self.bounded(query, &[bbox])),
             None => query,
         }))
     }
@@ -1287,13 +1286,17 @@ mod tests {
     ];
 
     #[test]
-    fn a_bounded_query_skips_blocks_and_keeps_every_overlapping_match() {
+    fn a_bounded_query_skips_blocks_and_keeps_every_match_overlapping_any_box() {
         let (searcher, text, columns, blocks) = extent_index();
+        let sets = EXTENT_BOXES
+            .iter()
+            .map(|&bounds| vec![bounds])
+            .chain(EXTENT_BOXES.windows(2).map(<[_]>::to_vec))
+            .collect::<Vec<_>>();
         for word in ["a", "b"] {
             let inner = union::tests::term(text, word);
             let every = union::tests::scored(&searcher, inner.as_ref());
-            for bounds in EXTENT_BOXES {
-                let [low_lon, low_lat, high_lon, high_lat] = bounds;
+            for boxes in &sets {
                 let expected = every
                     .iter()
                     .filter(|(address, _)| {
@@ -1301,34 +1304,36 @@ mod tests {
                             [&searcher.segment_reader(address.segment_ord).segment_id()]
                             .extent;
                         let doc = address.doc_id;
-                        held.min_lon
-                            .first(doc)
-                            .is_some_and(|value| value <= high_lon)
-                            && held
-                                .max_lon
+                        boxes.iter().any(|&[low_lon, low_lat, high_lon, high_lat]| {
+                            held.min_lon
                                 .first(doc)
-                                .is_some_and(|value| value >= low_lon)
-                            && held
-                                .min_lat
-                                .first(doc)
-                                .is_some_and(|value| value <= high_lat)
-                            && held
-                                .max_lat
-                                .first(doc)
-                                .is_some_and(|value| value >= low_lat)
+                                .is_some_and(|value| value <= high_lon)
+                                && held
+                                    .max_lon
+                                    .first(doc)
+                                    .is_some_and(|value| value >= low_lon)
+                                && held
+                                    .min_lat
+                                    .first(doc)
+                                    .is_some_and(|value| value <= high_lat)
+                                && held
+                                    .max_lat
+                                    .first(doc)
+                                    .is_some_and(|value| value >= low_lat)
+                        })
                     })
                     .copied()
                     .collect::<Vec<_>>();
                 let bounded = Bounded::new(
                     inner.box_clone(),
-                    bounds,
+                    boxes.clone(),
                     Arc::clone(&columns),
-                    blocks.overlapping(bounds),
+                    blocks.overlapping_any(boxes),
                 );
                 assert_eq!(
                     union::tests::scored(&searcher, &bounded),
                     expected,
-                    "{word} {bounds:?}"
+                    "{word} {boxes:?}"
                 );
             }
         }

@@ -45,7 +45,10 @@ impl Blocks {
     }
 
     pub(super) fn overlapping(&self, bounds: [i64; 4]) -> Ranges {
-        let [low_lon, low_lat, high_lon, high_lat] = bounds;
+        self.overlapping_any(&[bounds])
+    }
+
+    pub(super) fn overlapping_any(&self, boxes: &[[i64; 4]]) -> Ranges {
         let ranges = self
             .extents
             .iter()
@@ -55,11 +58,12 @@ impl Blocks {
                     let Some([min_lon, min_lat, max_lon, max_lat]) = *extent else {
                         continue;
                     };
-                    if min_lon > high_lon
-                        || max_lon < low_lon
-                        || min_lat > high_lat
-                        || max_lat < low_lat
-                    {
+                    if !boxes.iter().any(|&[low_lon, low_lat, high_lon, high_lat]| {
+                        min_lon <= high_lon
+                            && max_lon >= low_lon
+                            && min_lat <= high_lat
+                            && max_lat >= low_lat
+                    }) {
                         continue;
                     }
                     let start = block as DocId * BLOCK_DOCS;

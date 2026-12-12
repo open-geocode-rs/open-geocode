@@ -90,7 +90,14 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::search::test_corpus::{address_options, address_record, corpus, located, street_at};
+    use tantivy::query::{EnableScoring, Query};
+
+    use crate::record::PlaceLayer::Region;
+    use crate::search::bounded::Scope;
+    use crate::search::placement::{Area, Tier};
+    use crate::search::test_corpus::{
+        address_options, address_record, chain, corpus, located, place, street_at, write_located,
+    };
     use crate::test_support::TempDir;
 
     const STREET_HOUSES: usize = 40_000;
@@ -181,6 +188,114 @@ mod tests {
             "{}",
             unbounded.walked()
         );
+    }
+
+    const OUTSIDE_HOUSES: usize = 20_000;
+
+    static SCATTERED: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-request-scattered", |writer| {
+            let alda = place(
+                writer,
+                Region,
+                "Alda",
+                ObjectType::Relation,
+                29501,
+                [10.0, 50.0],
+                None,
+            );
+            let brava = place(
+                writer,
+                Region,
+                "Brava",
+                ObjectType::Relation,
+                29502,
+                [10.3, 50.0],
+                None,
+            );
+            for at in 0..OUTSIDE_HOUSES + 2 {
+                let (lon, region) = if at % (OUTSIDE_HOUSES / 2 + 1) == 0 {
+                    (10.0, alda)
+                } else {
+                    (10.3, brava)
+                };
+                write_located(
+                    writer,
+                    address_record(
+                        &format!("osm:node:{}", 29_600 + at),
+                        "7",
+                        &format!("Oak Lane {at}"),
+                        None,
+                        None,
+                    ),
+                    [lon, 50.0],
+                    chain(&[(Region, region)]),
+                );
+            }
+            writer.set_context_names(
+                [(alda, "Alda"), (brava, "Brava")]
+                    .into_iter()
+                    .map(|(id, name)| (id, vec![name.to_string()]))
+                    .collect(),
+            );
+        })
+    });
+
+    #[test]
+    fn a_filter_charges_the_documents_it_steps_over_and_stops_at_the_budget() {
+        let searcher = TextSearcher::open(&*SCATTERED)
+            .expect("searcher")
+            .without_structured();
+        let table = &searcher.place_table;
+        let alda = (0..u32::try_from(table.len()).expect("table size"))
+            .map(|id| table.entry(id).expect("entry").row)
+            .find(|&row| {
+                searcher
+                    .pack
+                    .record_summary(row)
+                    .is_ok_and(|record| record.name == "Alda")
+            })
+            .expect("Alda");
+        let number = || exact_term(searcher.fields.street_text, "oak");
+        let in_alda = Scope::new(
+            Arc::clone(&searcher.pack),
+            Arc::clone(&searcher.place_table),
+            vec![vec![Area {
+                id: alda,
+                tier: Tier::Region,
+                point: false,
+            }]],
+        )
+        .wrap(number(), Arc::clone(&searcher.columns));
+        let near_alda = Box::new(searcher.queries().bounded(
+            number(),
+            &[BoundingBox {
+                min_lon: 9.99,
+                min_lat: 49.99,
+                max_lon: 10.01,
+                max_lat: 50.01,
+            }],
+        ));
+        let tantivy = searcher.reader.searcher();
+        for (filter, query) in [("scope", in_alda), ("box", near_alda as Box<dyn Query>)] {
+            let weight = query
+                .weight(EnableScoring::disabled_from_searcher(&tantivy))
+                .expect("weight");
+            let request = Request::new(Budget {
+                searches: MAX_SEARCHES,
+                walked: 2_000,
+            });
+            let mut found = 0;
+            top::walk(&tantivy, weight.as_ref(), None, &request, |_, _| {
+                found += 1;
+                Ok(())
+            })
+            .expect("walk");
+            assert!(
+                request.spent() && request.walked() <= 2_000 + 4_096,
+                "{filter} found {found} and charged {}",
+                request.walked()
+            );
+        }
     }
 
     #[test]

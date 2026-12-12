@@ -619,19 +619,10 @@ impl TextSearcher {
         };
         let mut query = self.queries().build_query(plan, pass, filters, &areas)?;
         if attempt == Attempt::Open {
+            if !reach.bounds.is_empty() {
+                query = Box::new(self.queries().bounded(query, &reach.bounds));
+            }
             query = reach.scope.wrap(query, Arc::clone(&self.columns));
-            query = match reach.bounds.as_slice() {
-                [] => query,
-                [bound] => Box::new(self.queries().bounded(query, *bound)),
-                bounds => Box::new(Union::max(
-                    bounds
-                        .iter()
-                        .map(|bound| -> Box<dyn Query> {
-                            Box::new(self.queries().bounded(query.box_clone(), *bound))
-                        })
-                        .collect(),
-                )),
-            };
         }
         let mut range_seeds = Vec::new();
         let mut outside = Vec::new();

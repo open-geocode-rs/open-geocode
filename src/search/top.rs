@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{cell::Cell, cmp::Ordering};
 
 use tantivy::{DocAddress, DocId, DocSet, Score, Searcher, TERMINATED, query::Weight};
 
@@ -10,6 +10,17 @@ use super::{
 use crate::error::Result;
 
 const CHECK_EVERY: usize = 4_096;
+
+thread_local! {
+    static PASSED: Cell<u64> = const { Cell::new(0) };
+    static ROOM: Cell<u64> = const { Cell::new(u64::MAX) };
+}
+
+pub(super) fn pass(documents: u64) -> bool {
+    let passed = PASSED.get().saturating_add(documents);
+    PASSED.set(passed);
+    passed < ROOM.get()
+}
 
 pub(super) struct Top<K> {
     entries: Vec<(K, DocAddress)>,
@@ -142,6 +153,19 @@ pub(super) fn walk(
     request: &Request,
     mut visit: impl FnMut(DocAddress, Score) -> Result<()>,
 ) -> Result<bool> {
+    struct Restore(u64, u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PASSED.set(self.0);
+            ROOM.set(self.1);
+        }
+    }
+    let _restore = Restore(PASSED.replace(0), ROOM.replace(room(request)));
+    let charge = |documents: usize| {
+        request.walk(documents);
+        request.walk(usize::try_from(PASSED.replace(0)).unwrap_or(usize::MAX));
+        ROOM.set(room(request));
+    };
     let every = [(0, TERMINATED)];
     let mut outside = false;
     let mut seen = 0usize;
@@ -167,7 +191,7 @@ pub(super) fn walk(
                 while doc < end {
                     if seen.is_multiple_of(CHECK_EVERY) {
                         crate::stop::check()?;
-                        request.walk(seen - charged);
+                        charge(seen - charged);
                         charged = seen;
                         if request.spent() {
                             break 'segments;
@@ -185,8 +209,12 @@ pub(super) fn walk(
             }
         }
     }
-    request.walk(seen - charged);
+    charge(seen - charged);
     Ok(outside)
+}
+
+fn room(request: &Request) -> u64 {
+    u64::try_from(request.room()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
