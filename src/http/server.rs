@@ -4361,6 +4361,23 @@ pub(crate) mod router_tests {
                 None,
             )
             .expect("prefecture");
+        writer
+            .add(
+                &Record::Place(
+                    PlaceLayer::SubRegion,
+                    PlaceRecord {
+                        alt_names: Vec::new(),
+                        name: "京都府".to_owned(),
+                        place_type: "admin_level:4".to_owned(),
+                        geometry: point_geometry(135.76, 35.02),
+                        source: SourceProvenance::osm(ObjectType::Relation, 2),
+                        prominence: Default::default(),
+                        wikidata: None,
+                    },
+                ),
+                None,
+            )
+            .expect("stated prefecture");
         for (row, number, lon) in [
             (1, "31-57", 135.61),
             (2, "31-57", 135.63),

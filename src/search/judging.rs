@@ -629,23 +629,39 @@ mod tests {
 
     static STATED: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-stated", |writer| {
-            let kochi = boundary(writer, PlaceLayer::Region, "高知県", 1, [133.3, 33.6], None);
+            let [japan] = countries(writer, [("JP", "日本", 6, [139.69, 35.68])]);
+            let in_japan = chain(&[(PlaceLayer::Country, japan)]);
+            let kochi = boundary(
+                writer,
+                PlaceLayer::Region,
+                "高知県",
+                1,
+                [133.3, 33.6],
+                in_japan.clone(),
+            );
             let sakawa = boundary(
                 writer,
                 PlaceLayer::Locality,
                 "佐川町",
                 2,
                 [133.29, 33.5],
-                chain(&[(PlaceLayer::Region, kochi)]),
+                chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, kochi)]),
             );
-            let ibaraki = boundary(writer, PlaceLayer::Region, "茨城県", 3, [140.3, 36.3], None);
+            let ibaraki = boundary(
+                writer,
+                PlaceLayer::Region,
+                "茨城県",
+                3,
+                [140.3, 36.3],
+                in_japan,
+            );
             let chikusei = boundary(
                 writer,
                 PlaceLayer::Locality,
                 "筑西市",
                 4,
                 [139.98, 36.3],
-                chain(&[(PlaceLayer::Region, ibaraki)]),
+                chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, ibaraki)]),
             );
             place(
                 writer,
@@ -672,6 +688,7 @@ mod tests {
                 elsewhere,
                 [139.98, 36.31],
                 chain(&[
+                    (PlaceLayer::Country, japan),
                     (PlaceLayer::Region, ibaraki),
                     (PlaceLayer::Locality, chikusei),
                 ]),

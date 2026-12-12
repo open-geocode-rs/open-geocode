@@ -116,10 +116,6 @@ impl AddressVariant {
         self.prefix.trim_end()
     }
 
-    pub(super) fn names_last(&self, hit: &TextSearchHit) -> bool {
-        written_street(&self.prefix, &hit.record.name)
-    }
-
     pub(super) fn on_written_street(&self, hit: &TextSearchHit) -> bool {
         hit.record.layer == Layer::Address.as_str()
             && hit
@@ -174,43 +170,6 @@ impl AddressVariant {
             at(&written, 0).abs_diff(at(&stored, 0)),
             at(&written, 1).abs_diff(at(&stored, 1)),
         )
-    }
-
-    pub(super) fn on_street(&self, hits: &[TextSearchHit]) -> Option<TextSearchHit> {
-        let block = self.number.split(' ').next()?;
-        let on_street = hits.iter().filter(|hit| {
-            placed_address(hit)
-                && hit
-                    .record
-                    .address
-                    .street
-                    .as_deref()
-                    .is_some_and(|street| written_street(&self.prefix, street))
-                && self.writes_town(hit)
-        });
-        let in_block = |hit: &&TextSearchHit| {
-            hit.record
-                .address
-                .housenumber
-                .as_deref()
-                .and_then(search_key)
-                .is_some_and(|number| number.split(' ').next() == Some(block))
-        };
-        let mut hit = on_street
-            .clone()
-            .find(in_block)
-            .or_else(|| on_street.clone().next())?
-            .clone();
-        hit.confidence = None;
-        hit.matched.housenumber = Some(if in_block(&&hit) {
-            PartMatch::Partial
-        } else {
-            PartMatch::Unmatched
-        });
-        if let Some(unit) = self.unit_match(hit.record.address.unit.as_deref()) {
-            hit.matched.unit = Some(unit);
-        }
-        Some(hit)
     }
 
     pub(super) fn into_stored(self, stored: impl Fn(&str) -> u64) -> Vec<Self> {
@@ -436,121 +395,6 @@ pub(super) fn french_variant(
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum NumberMatch {
-    None,
-    Far,
-    Near,
-    Base,
-    Whole,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct WrittenMatch {
-    pub(super) town: bool,
-    pub(super) street: bool,
-    pub(super) small_area: bool,
-    pub(super) number: NumberMatch,
-}
-
-impl WrittenMatch {
-    const NONE: Self = Self {
-        town: false,
-        street: false,
-        small_area: false,
-        number: NumberMatch::None,
-    };
-
-    pub(super) const AREA: Self = Self {
-        town: true,
-        street: true,
-        ..Self::NONE
-    };
-
-    pub(super) fn on_street(self) -> bool {
-        self.town && self.street
-    }
-
-    pub(super) fn below_area(self) -> bool {
-        self.number <= NumberMatch::Far
-    }
-}
-
-pub(super) fn written_match(
-    query: &str,
-    readings: &[AddressVariant],
-    hit: &TextSearchHit,
-) -> WrittenMatch {
-    if hit.record.layer != Layer::Address.as_str() || hit.fallback {
-        return WrittenMatch::NONE;
-    }
-    let written = compact(query).unwrap_or_default();
-    readings
-        .iter()
-        .filter(|reading| !reading.partial)
-        .map(|reading| reading.written_match(&written, hit))
-        .max()
-        .unwrap_or(WrittenMatch::NONE)
-}
-
-impl AddressVariant {
-    fn written_match(&self, written: &str, hit: &TextSearchHit) -> WrittenMatch {
-        let address = &hit.record.address;
-        let street = [&address.street, &address.place]
-            .into_iter()
-            .flatten()
-            .chain(&address.areas)
-            .find(|name| written_street(&self.prefix, name));
-        let town = match (address.locality.as_deref(), street) {
-            (None, street) => street.is_some(),
-            (Some(town), Some(street)) => self.town_before(street, town),
-            (Some(town), None) => names_town(&self.prefix, town),
-        };
-        let number = match (street, address.housenumber.as_deref()) {
-            (Some(_), Some(stored))
-                if self.matches_number(stored)
-                    && self.unit_match(address.unit.as_deref()) != Some(PartMatch::Unmatched) =>
-            {
-                NumberMatch::Whole
-            }
-            (Some(_), Some(stored)) if self.number_distance(stored).0 == 0 => NumberMatch::Base,
-            (Some(_), Some(stored)) if self.number_distance(stored).0 <= super::NEAR_NUMBERS => {
-                NumberMatch::Near
-            }
-            (Some(_), Some(_)) => NumberMatch::Far,
-            _ => NumberMatch::None,
-        };
-        let deeper = street
-            .and_then(|street| compact(street))
-            .and_then(|street| {
-                written
-                    .find(&street)
-                    .map(|at| &written[at + street.len()..])
-            })
-            .unwrap_or_default();
-        let small_area = address.areas.iter().any(|area| {
-            compact(area).is_some_and(|area| !area.is_empty() && deeper.contains(&area))
-        });
-        WrittenMatch {
-            town,
-            street: street.is_some(),
-            small_area,
-            number,
-        }
-    }
-
-    fn town_before(&self, street: &str, town: &str) -> bool {
-        let Some(street) = compact(street) else {
-            return false;
-        };
-        area_ends(&self.prefix).into_iter().any(|prefix| {
-            compact(prefix)
-                .and_then(|prefix| prefix.strip_suffix(street.as_str()).map(str::to_owned))
-                .is_some_and(|before| before.is_empty() || names_town(&before, town))
-        })
-    }
-}
-
 pub(super) fn place_texts(text: &str) -> Vec<&str> {
     let text = text.trim_end();
     let mut cuts = text
@@ -598,20 +442,6 @@ fn town_ends(town: &str) -> impl Iterator<Item = &str> {
     town.char_indices()
         .filter(|(at, _)| *at == 0 || town[..*at].ends_with(['郡', '市']))
         .map(|(at, _)| &town[at..])
-}
-
-pub(super) fn ends_in_town(text: &str, town: &str) -> bool {
-    let (Some(text), Some(town)) = (compact(text), compact(town)) else {
-        return false;
-    };
-    town_ends(&town).any(|end| end.chars().count() >= 2 && text.ends_with(end))
-}
-
-pub(super) fn names_town(text: &str, town: &str) -> bool {
-    let (Some(text), Some(town)) = (compact(text), compact(town)) else {
-        return false;
-    };
-    town_ends(&town).any(|end| end.chars().count() >= 2 && text.contains(end))
 }
 
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
@@ -740,31 +570,6 @@ static SMALL_AREA: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("valid small area pattern")
 });
-
-const JAPANESE_PREFECTURES: &str = "北海道 青森県 岩手県 宮城県 秋田県 山形県 福島県
-茨城県 栃木県 群馬県 埼玉県 千葉県 東京都 神奈川県
-新潟県 富山県 石川県 福井県 山梨県 長野県 岐阜県 静岡県 愛知県
-三重県 滋賀県 京都府 大阪府 兵庫県 奈良県 和歌山県
-鳥取県 島根県 岡山県 広島県 山口県
-徳島県 香川県 愛媛県 高知県
-福岡県 佐賀県 長崎県 熊本県 大分県 宮崎県 鹿児島県 沖縄県";
-
-pub(super) fn is_prefecture(name: &str) -> bool {
-    JAPANESE_PREFECTURES
-        .split_whitespace()
-        .any(|prefecture| prefecture == name.trim())
-}
-
-pub(super) fn stated_prefecture(text: &str) -> Option<&'static str> {
-    let text = text.trim_start();
-    let text = text
-        .strip_prefix("日本")
-        .unwrap_or(text)
-        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '、' | '，'));
-    JAPANESE_PREFECTURES
-        .split_whitespace()
-        .find(|prefecture| text.starts_with(prefecture))
-}
 
 pub(super) fn named_small_area(query: &str, hits: Vec<TextSearchHit>) -> Vec<TextSearchHit> {
     let key = |text: &str| search_key(text).map(|key| key.replace(' ', ""));
@@ -967,8 +772,8 @@ pub(super) fn allows_retry<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        address_variants, alternate, ends_in_town, french_variant, place_texts, same_number,
-        written_as_house, written_street,
+        address_variants, alternate, french_variant, place_texts, same_number, written_as_house,
+        written_street,
     };
 
     #[test]
@@ -1107,15 +912,5 @@ mod tests {
             place_texts("石川県宝達志水町"),
             ["石川県", "石川県宝達志水町", "宝達志水町"]
         );
-    }
-
-    #[test]
-    fn a_town_ends_the_stated_text() {
-        assert!(ends_in_town("高知県佐川町", "佐川町"));
-        assert!(ends_in_town("高知県佐川町", "高岡郡佐川町"));
-        assert!(ends_in_town("宮城県仙台市", "仙台市"));
-        assert!(!ends_in_town("福岡県", "福岡"));
-        assert!(!ends_in_town("福岡県春日市桜ケ丘", "春日市"));
-        assert!(!ends_in_town("石川県宝達志水町", "町"));
     }
 }
