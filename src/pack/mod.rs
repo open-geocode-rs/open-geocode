@@ -41,6 +41,7 @@ pub mod enclosing;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod ids;
+pub mod places;
 mod publication;
 pub mod record_store;
 pub mod spatial_index;
