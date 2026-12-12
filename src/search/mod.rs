@@ -661,8 +661,21 @@ impl TextSearcher {
                 .any(|plan| plan.house_number.is_some()),
             request,
         )?;
-        if hits.is_empty() && filters.layer.is_none() {
-            hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1, request)?;
+        if hits.iter().all(|hit| hit.placement.is_outside())
+            && (hits.is_empty() || variants.numbered == Numbered::No)
+            && filters.layer.is_none()
+        {
+            let mut written =
+                self.fallback(query_text, &[], &filters, options.focus, limit + 1, request)?;
+            let taken = written
+                .iter()
+                .map(|hit| hit.record_id)
+                .collect::<HashSet<_>>();
+            written.extend(
+                hits.into_iter()
+                    .filter(|hit| !taken.contains(&hit.record_id)),
+            );
+            hits = written;
         }
         one_per_item(&self.pack, &mut hits, limit)?;
         self.present(&mut hits, &variants.plans, variants.numbered)?;
@@ -3352,7 +3365,7 @@ mod tests {
         assert_eq!(found[0].record.id, "osm:node:2041");
         assert_eq!(found[0].matched.locality, Some(PartMatch::Partial));
         let found = ask("184 Pedro Street, Old Market, Maridale");
-        assert!(found.iter().all(|hit| hit.record.id != "osm:node:2042"));
+        assert_eq!(found[0].record.id, "osm:node:2042");
     }
 
     #[test]

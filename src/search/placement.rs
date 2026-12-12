@@ -1193,7 +1193,9 @@ impl Placer<'_, '_> {
             .map(|town| self.town_stand(town, &stated.postcode, &record, session))
             .transpose()?;
         let detail = match &stated.detail {
-            Some(detail) => Some(self.detail_stand(detail, stated.town.as_ref(), &record)?),
+            Some(detail) => {
+                Some(self.detail_stand(detail, stated.town.as_ref(), &record, session)?)
+            }
             None => None,
         };
         let postcode = if stated.postcode.forms.is_empty() {
@@ -1580,11 +1582,12 @@ impl Placer<'_, '_> {
         detail: &Stated,
         town: Option<&Stated>,
         record: &Record<'_>,
+        session: &Request,
     ) -> Result<Stand> {
-        let stand = self.detail_form_stand(detail, town, record)?;
+        let stand = self.detail_form_stand(detail, town, record, session)?;
         match detail.by_name() {
             Some(named) if stand != Stand::Holds => {
-                Ok(stand.min(self.detail_form_stand(&named, town, record)?))
+                Ok(stand.min(self.detail_form_stand(&named, town, record, session)?))
             }
             _ => Ok(stand),
         }
@@ -1595,6 +1598,7 @@ impl Placer<'_, '_> {
         detail: &Stated,
         town: Option<&Stated>,
         record: &Record<'_>,
+        session: &Request,
     ) -> Result<Stand> {
         if record.finer(Tier::Town) || town.is_some_and(|town| record.is(town)) {
             return Ok(Stand::Silent);
@@ -1623,11 +1627,86 @@ impl Placer<'_, '_> {
                 .finer
                 .iter()
                 .any(|(id, name)| !of_town(*id, name));
-        Ok(if elsewhere && !detail.adopted {
-            Stand::Contradicts
+        Ok(
+            if elsewhere && !detail.adopted && self.placed_in_town(detail, town, session)? {
+                Stand::Contradicts
+            } else {
+                Stand::Silent
+            },
+        )
+    }
+
+    fn placed_in_town(
+        &self,
+        detail: &Stated,
+        town: Option<&Stated>,
+        session: &Request,
+    ) -> Result<bool> {
+        let Some(town) = town else {
+            return Ok(false);
+        };
+        let key = detail
+            .ids
+            .iter()
+            .chain(&town.ids)
+            .map(|area| area.id)
+            .chain([RowIndex::try_from(detail.ids.len()).unwrap_or(RowIndex::MAX)])
+            .collect::<Vec<_>>();
+        if let Some(placed) = session.details.borrow().get(&key) {
+            return Ok(*placed);
+        }
+        let table = self.table();
+        let mut placed = false;
+        for area in &detail.ids {
+            if let Some(id) = table.by_row(area.id)?
+                && table.entry(id)?.kind == places::Kind::Outline
+                && self.nest(std::slice::from_ref(area), &town.ids)?
+            {
+                placed = true;
+                break;
+            }
+        }
+        session.details.borrow_mut().insert(key, placed);
+        Ok(placed)
+    }
+
+    pub(super) fn in_own_town(
+        &self,
+        stated: &StatedPlaces,
+        hit: &TextSearchHit,
+        session: &Request,
+    ) -> Result<bool> {
+        let Some(town) = &stated.town else {
+            return Ok(false);
+        };
+        let record = self.record(hit, session)?;
+        let address = &hit.record.address;
+        let written = [&address.locality, &address.place]
+            .into_iter()
+            .flatten()
+            .filter_map(|name| normalized_for_match(Some(name)))
+            .collect::<Vec<_>>();
+        let own = if written.is_empty() {
+            record
+                .chain
+                .town_names
+                .iter()
+                .map(|(_, name)| name.clone())
+                .collect()
         } else {
-            Stand::Silent
-        })
+            written
+        };
+        if record.is(town) {
+            return Ok(true);
+        }
+        let named = own.iter().any(|name| {
+            town.named(name)
+                || stated
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| detail.named(name))
+        });
+        Ok(named && (town.ids.is_empty() || self.holds_any(&town.ids, &record, Some(town))?))
     }
 }
 
@@ -3193,5 +3272,288 @@ pub(super) mod tests {
         assert!(score(true) > score(false));
         searcher.set_ranker(Some(ranker));
         assert_eq!(first(&ask(&searcher, query)).0, "osm:node:19032");
+    }
+
+    static PLANET_RULES: LazyLock<TempDir> =
+        LazyLock::new(|| corpus("search-planet-rules", write_planet_rules));
+
+    fn write_planet_rules(writer: &mut PackFixture) {
+        use crate::search::test_corpus::postcode_record;
+
+        let mut areas = Areas {
+            writer,
+            names: HashMap::new(),
+        };
+        let region = areas.polygon(Region, "Wexmoor", 19501, [40.0, -30.0], &[]);
+        let harlby_area = areas.polygon(
+            District,
+            "Harlby",
+            19502,
+            [40.2, -30.2],
+            &[(Region, region)],
+        );
+        let harlby = areas.polygon(
+            Locality,
+            "Harlby",
+            19503,
+            [40.1, -30.1],
+            &[(Region, region), (District, harlby_area)],
+        );
+        let lunden = areas.polygon(
+            Neighbourhood,
+            "Lunden",
+            19504,
+            [40.3, -30.3],
+            &[
+                (Region, region),
+                (District, harlby_area),
+                (Locality, harlby),
+            ],
+        );
+        let velmora = areas.polygon(
+            Locality,
+            "Velmora",
+            19510,
+            [41.0, -30.0],
+            &[(Region, region)],
+        );
+        let brisk = areas.polygon(
+            Neighbourhood,
+            "Brisk Hollow",
+            19511,
+            [41.01, -30.01],
+            &[(Region, region), (Locality, velmora)],
+        );
+        areas.point(
+            Neighbourhood,
+            "Tarnby",
+            19512,
+            [41.05, -30.05],
+            &[(Region, region), (Locality, velmora)],
+        );
+        let mossgate = areas.polygon(
+            Neighbourhood,
+            "Mossgate",
+            19513,
+            [41.08, -30.08],
+            &[(Region, region), (Locality, velmora)],
+        );
+        let brennick = areas.polygon(
+            Locality,
+            "Brennick",
+            19520,
+            [42.0, -30.0],
+            &[(Region, region)],
+        );
+        let far = areas.polygon(Region, "Dunmark", 19523, [43.0, -30.0], &[]);
+        let namesake = areas.polygon(Locality, "Brennick", 19521, [43.0, -30.0], &[(Region, far)]);
+        areas.polygon(
+            Locality,
+            "Calderby",
+            19530,
+            [44.0, -30.0],
+            &[(Region, region)],
+        );
+        let pellham = areas.polygon(
+            Locality,
+            "Pellham",
+            19531,
+            [45.0, -30.0],
+            &[(Region, region)],
+        );
+        areas.polygon(
+            Neighbourhood,
+            "Kunthof",
+            19524,
+            [43.0, -30.0],
+            &[(Region, far), (Locality, namesake)],
+        );
+        let Areas { writer, names } = areas;
+        writer.set_context_names(names);
+        house(
+            writer,
+            &House {
+                locality: Some("Lunden"),
+                ..at(19505, "15", "Norvale Road", [40.3, -30.3])
+            },
+            &[
+                (Region, region),
+                (District, harlby_area),
+                (Locality, harlby),
+                (Neighbourhood, lunden),
+            ],
+        );
+        let mut own = address_record("osm:node:19506", "15", "Norvale Road", Some("Harlby"), None);
+        own.address.unit = Some("B".to_string());
+        write_located(
+            writer,
+            own,
+            [40.1, -30.1],
+            chain(&[
+                (Region, region),
+                (District, harlby_area),
+                (Locality, harlby),
+            ]),
+        );
+        house(
+            writer,
+            &at(19514, "12", "Quill Lane", [41.01, -30.01]),
+            &[
+                (Region, region),
+                (Locality, velmora),
+                (Neighbourhood, brisk),
+            ],
+        );
+        house(
+            writer,
+            &at(19515, "3", "Ember Row", [41.08, -30.08]),
+            &[
+                (Region, region),
+                (Locality, velmora),
+                (Neighbourhood, mossgate),
+            ],
+        );
+        writer
+            .add(
+                &postcode_record("4471", None, [42.0, -30.0]),
+                chain(&[(Region, region), (Locality, brennick)]),
+            )
+            .expect("postcode");
+        street(
+            writer,
+            19522,
+            "Brennick Road",
+            [43.0, -30.0],
+            &[(Region, far), (Locality, namesake)],
+        );
+        street(
+            writer,
+            19532,
+            "Gallery Lane",
+            [45.0, -30.0],
+            &[(Region, region), (Locality, pellham)],
+        );
+    }
+
+    fn ask_rules(query: &str) -> Vec<TextSearchHit> {
+        ask(
+            &TextSearcher::open(&*PLANET_RULES)
+                .expect("searcher")
+                .without_structured(),
+            query,
+        )
+    }
+
+    fn row_on_rules(address: &str, locality: &str) -> Option<TextSearchHit> {
+        TextSearcher::open(&*PLANET_RULES)
+            .expect("searcher")
+            .geocode_address(&AddressGeocodeOptions {
+                countries: Vec::new(),
+                address: address.to_string(),
+                locality: Some(locality.to_string()),
+                region: None,
+                postcode: None,
+                limit: 10,
+                layer: None,
+            })
+            .expect("geocode")
+            .map(|found| found.hit)
+    }
+
+    #[test]
+    fn a_house_in_the_written_town_comes_before_one_in_a_wider_area_of_that_name() {
+        let hits = ask_rules("15 Norvale Road, Harlby");
+        assert_eq!(first(&hits).0, "osm:node:19506", "{:?}", hit_ids(&hits));
+        let row = row_on_rules("15 Norvale Road", "Harlby").expect("an answer");
+        assert_eq!(row.record.id, "osm:node:19506");
+    }
+
+    #[test]
+    fn a_detail_the_pack_cannot_place_in_the_town_keeps_the_house() {
+        let row = row_on_rules("12 Quill Lane, Tarnby", "Velmora").expect("an answer");
+        assert_eq!(
+            (row.record.id.as_str(), row.fallback),
+            ("osm:node:19514", false)
+        );
+    }
+
+    fn rank_readings(texts: &[&str]) -> Vec<TextSearchHit> {
+        let searcher = TextSearcher::open(&*PLANET_RULES)
+            .expect("searcher")
+            .without_structured();
+        let readings = texts
+            .iter()
+            .map(|text| Reading {
+                plan: reading_plan(&searcher, text),
+                pieces: tagged(text),
+                text: (*text).to_string(),
+                score: 0.0,
+                nesting: PlaceNesting::Unchecked,
+            })
+            .collect::<Vec<_>>();
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve_readings(&readings, &[])
+            .expect("resolve");
+        let query_words = QueryWords::new(&readings[0].plan.text());
+        let search = Search {
+            query_words: &query_words,
+            filters: Filters::default(),
+            focus: None,
+            limit: 5,
+        };
+        let session = Request::new(Budget::DEFAULT);
+        let mut pool = Pool {
+            candidates: Vec::new(),
+        };
+        for index in (0..readings.len()).rev() {
+            searcher
+                .gather(
+                    &readings,
+                    &stated,
+                    index..index + 1,
+                    &search,
+                    &session,
+                    &mut |_| Ok(true),
+                    &mut pool,
+                )
+                .expect("gather");
+        }
+        let numbered = readings
+            .iter()
+            .find(|reading| reading.plan.house_number.is_some())
+            .map(|reading| &reading.plan);
+        searcher
+            .rank_pool(pool, &readings, &stated, numbered, None, &session, 5)
+            .expect("rank")
+            .into_iter()
+            .map(|ranked| ranked.hit)
+            .collect()
+    }
+
+    #[test]
+    fn a_postcode_the_top_reading_matches_comes_before_a_weaker_reading_street_guess() {
+        let hits = rank_readings(&[
+            "4471/postcode brennick/locality",
+            "4471/house_number brennick/street road/street",
+        ]);
+        let first = hits.first().expect("an answer");
+        assert_eq!(first.record.layer, "postcode", "{:?}", hit_ids(&hits));
+    }
+
+    #[test]
+    fn a_house_a_lower_reading_confirms_comes_before_the_top_reading_places() {
+        let hits = rank_readings(&[
+            "velmora/locality",
+            "12/house_number quill/street lane/street velmora/locality",
+        ]);
+        assert_eq!(first(&hits).0, "osm:node:19514", "{:?}", hit_ids(&hits));
+    }
+
+    #[test]
+    fn the_written_town_comes_before_places_elsewhere_when_nothing_lies_inside() {
+        let hits = ask_rules("Kunsthof Calderby");
+        assert_eq!(first(&hits).0, "osm:relation:19530", "{:?}", hit_ids(&hits));
     }
 }
