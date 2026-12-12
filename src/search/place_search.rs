@@ -124,12 +124,26 @@ impl PlaceSearch<'_> {
         typing: bool,
     ) -> Result<Option<(Vec<TextSearchHit>, QueryPlan, bool)>> {
         let queries = &self.completion.documents.queries;
+        let read = readings(queries, query_text, &[], Parses::All)?;
+        self.coarse_read(query_text, read, filters, focus, limit, typing)
+    }
+
+    fn coarse_read(
+        &self,
+        query_text: &str,
+        read: Readings,
+        filters: &Filters<'_>,
+        focus: Option<[f64; 2]>,
+        limit: usize,
+        typing: bool,
+    ) -> Result<Option<(Vec<TextSearchHit>, QueryPlan, bool)>> {
+        let queries = &self.completion.documents.queries;
         let Readings {
             plans,
             pieces,
             nestings,
             ..
-        } = readings(queries, query_text, &[], Parses::All)?;
+        } = read;
         let (Some(plan), Some(pieces), Some(nesting)) = (
             plans.into_iter().next(),
             pieces.into_iter().next(),
@@ -309,7 +323,7 @@ impl PlaceSearch<'_> {
         }
         let written = as_written(query_text, text);
         let fallback = inside.is_empty() && unknown.is_empty() && !containers.is_empty();
-        if fallback && guessed {
+        if fallback && (guessed || *label == Label::Postcode) {
             return Ok(None);
         }
         let mut chosen = if fallback { candidates } else { inside };
@@ -1219,6 +1233,77 @@ mod tests {
             ["osm:way:9021"]
         );
         assert!(answer(&searcher, "knowsley/street road/street peoria/locality").is_empty());
+    }
+
+    #[test]
+    fn a_postcode_outside_the_stated_town_is_no_place_answer() {
+        use crate::record::PlaceLayer::{Country, Locality};
+        let enclosed = |tiers: &[(PlaceLayer, RowIndex)], enclosing: &[RowIndex]| {
+            let mut context = chain(tiers).expect("chain");
+            context.enclosing = enclosing.to_vec();
+            Some(context)
+        };
+        let dir = corpus("coarse-postcode-outside", |writer| {
+            let [home, away] = countries(
+                writer,
+                [
+                    ("CH", "Helvaria", 1, [7.9, 46.6]),
+                    ("NO", "Nordmark", 2, [10.5, 59.9]),
+                ],
+            );
+            let town = place(
+                writer,
+                Locality,
+                "Wellmoor",
+                ObjectType::Relation,
+                3,
+                [7.9, 46.6],
+                enclosed(&[(Country, home)], &[home]),
+            );
+            writer
+                .add(
+                    &postcode_record("3825", None, [7.9, 46.6]),
+                    enclosed(&[(Country, home), (Locality, town)], &[town, home]),
+                )
+                .expect("postcode");
+            writer
+                .add(
+                    &postcode_record("4821", None, [10.5, 59.9]),
+                    enclosed(&[(Country, away)], &[away]),
+                )
+                .expect("postcode");
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let request = Request::new(Budget::DEFAULT);
+        let coarse = |reading: &str| {
+            let read = Readings {
+                plans: vec![reading_plan(&searcher, reading)],
+                scores: vec![0.0],
+                pieces: vec![tagged(reading)],
+                nestings: vec![PlaceNesting::Nested],
+                explanation: None,
+                text_count: 1,
+            };
+            let text = tagged(reading)
+                .into_iter()
+                .map(|piece| piece.token)
+                .collect::<Vec<_>>()
+                .join(" ");
+            searcher
+                .place_search(&request)
+                .coarse_read(&text, read, &Filters::default(), None, 5, false)
+                .expect("coarse")
+                .map(|(hits, _, _)| {
+                    hits.into_iter()
+                        .map(|hit| (hit.record.layer, hit.fallback))
+                        .collect::<Vec<_>>()
+                })
+        };
+        assert_eq!(
+            coarse("3825/postcode wellmoor/locality").expect("the town's own postcode")[0],
+            ("postcode".to_string(), false)
+        );
+        assert_eq!(coarse("4821/postcode wellmoor/locality"), None);
     }
 
     #[test]
