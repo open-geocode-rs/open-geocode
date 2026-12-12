@@ -1090,6 +1090,9 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             typed.place(&mut hits)?;
             let mut hits = places_before_their_access_points(hits);
             typed.score(&mut hits)?;
+            state
+                .searcher
+                .follow_stated(&options.query, &mut hits, limit)?;
             let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
             let held = found.features.len();
             api::fold_same_places(&mut found.features);
@@ -3427,6 +3430,24 @@ pub(crate) mod router_tests {
                 ]),
             );
         }
+        for at in 0..12 {
+            let id = format!("osm:node:{}", 7510 + at);
+            let number = (20 + 2 * at).to_string();
+            let street = format!(
+                "Alder Road {}",
+                ["North", "South"][usize::from(at % 2 == 0)]
+            );
+            write_located(
+                &mut writer,
+                address_record(&id, &number, &street, Some("Brenmoor"), None),
+                [21.103 + f64::from(at) * 0.001, 50.103],
+                chain(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, ostra),
+                    (PlaceLayer::Locality, town),
+                ]),
+            );
+        }
         writer.set_country_codes(std::collections::HashMap::from([(
             country,
             CountryCode::parse("VA").expect("code"),
@@ -3472,6 +3493,11 @@ pub(crate) mod router_tests {
                     "{route} {query}: the finest stated place first, marked: {found:?}"
                 );
                 assert_eq!(
+                    found.get(1),
+                    Some(&stated),
+                    "{route} {query}: the contradicted stated place follows at once: {found:?}"
+                );
+                assert_eq!(
                     found.iter().filter(|answer| **answer == stated).count(),
                     1,
                     "{route} {query}: the contradicted stated place follows once: {found:?}"
@@ -3490,18 +3516,27 @@ pub(crate) mod router_tests {
                 "{route}: {found:?}"
             );
         }
-        let found =
-            ask("/geocode?q=12%20Alder%20Road%2C%20Brenmoor%2C%20Wesmark".to_string()).await;
-        assert_eq!(
-            found.first(),
-            Some(&("osm:node:7501".to_string(), true)),
-            "the house in the stated town comes first, marked: {found:?}"
-        );
-        assert_eq!(
-            found.iter().filter(|answer| **answer == stated).count(),
-            1,
-            "the contradicted stated region follows once: {found:?}"
-        );
+        for route in ["geocode", "autocomplete"] {
+            let found = ask(format!(
+                "/{route}?q=12%20Alder%20Road%2C%20Brenmoor%2C%20Wesmark%20"
+            ))
+            .await;
+            assert_eq!(
+                found.first(),
+                Some(&("osm:node:7501".to_string(), true)),
+                "{route}: the house in the stated town comes first, marked: {found:?}"
+            );
+            assert_eq!(
+                found.get(1),
+                Some(&stated),
+                "{route}: the contradicted stated region follows the house at once: {found:?}"
+            );
+            assert_eq!(
+                found.iter().filter(|answer| **answer == stated).count(),
+                1,
+                "{route}: the contradicted stated region follows once: {found:?}"
+            );
+        }
         let found = ask("/geocode?q=12%20Alder%20Road%2C%20Brenmoor%2C%20Ostra".to_string()).await;
         assert_eq!(
             found.first(),

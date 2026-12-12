@@ -475,6 +475,25 @@ impl TextSearcher {
         Ok(ranked.into_iter().map(|ranked| ranked.hit).collect())
     }
 
+    pub(crate) fn follow_stated(
+        &self,
+        query: &str,
+        hits: &mut Vec<TextSearchHit>,
+        limit: usize,
+    ) -> Result<()> {
+        if !hits.first().is_some_and(|hit| hit.fallback) {
+            return Ok(());
+        }
+        let plans = readings(
+            &self.queries(),
+            &clean_query(query.trim()),
+            &[],
+            Parses::All,
+        )?
+        .plans;
+        self.stated_after(hits, &plans, limit)
+    }
+
     pub(super) fn stated_after(
         &self,
         hits: &mut Vec<TextSearchHit>,
@@ -531,21 +550,25 @@ impl TextSearcher {
             if let Some(&(_, row)) = entries.first()
                 && !holds
                 && !added.contains(&row)
-                && !hits.iter().any(|hit| hit.record_id == row)
+                && hits.first().is_none_or(|hit| hit.record_id != row)
             {
                 added.push(row);
             }
         }
-        added.truncate(limit.saturating_sub(hits.len()));
         if added.is_empty() {
             return Ok(());
         }
-        for row in added {
-            let mut hit = TextSearchHit::of_record(row, self.pack.record_summary(row)?);
+        for (at, row) in (1..).zip(added) {
+            let mut hit = match hits.iter().position(|hit| hit.record_id == row) {
+                Some(found) => hits.remove(found),
+                None => TextSearchHit::of_record(row, self.pack.record_summary(row)?),
+            };
             hit.named_place = true;
             hit.fallback = true;
-            hits.push(hit);
+            hit.score = hits[at - 1].score;
+            hits.insert(at, hit);
         }
+        hits.truncate(limit);
         never_rising(hits);
         Ok(())
     }
