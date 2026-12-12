@@ -118,9 +118,22 @@ impl NameOrder {
     pub(super) fn judge_found(
         &mut self,
         mut judge: impl FnMut(&TextSearchHit) -> Result<Placement>,
+        mut tier: impl FnMut(RowIndex) -> Result<Option<PlaceLayer>>,
     ) -> Result<()> {
-        for hit in &mut self.found {
-            hit.placement = judge(hit)?;
+        let mut judged = Vec::with_capacity(self.found.len());
+        for hit in &self.found {
+            judged.push((judge(hit)?, tier(hit.record_id)?));
+        }
+        let finest = judged.iter().filter_map(|(_, tier)| *tier).max();
+        let contradicted = finest.is_some()
+            && judged
+                .iter()
+                .filter(|(_, tier)| *tier == finest)
+                .all(|(placement, _)| placement.is_outside());
+        for (hit, (placement, tier)) in self.found.iter_mut().zip(judged) {
+            if !(contradicted && tier == finest) {
+                hit.placement = placement;
+            }
         }
         Ok(())
     }
@@ -1019,6 +1032,13 @@ impl TextSearcher {
             hits.push(hit);
         }
         Ok(unnamed)
+    }
+
+    pub(super) fn place_tier(&self, record: RowIndex) -> Result<Option<PlaceLayer>> {
+        Ok(match self.place_table.by_row(record)? {
+            Some(id) => self.place_table.entry(id)?.tier,
+            None => None,
+        })
     }
 
     fn placed_elsewhere(&self, order: &NameOrder, hit: &TextSearchHit) -> Result<bool> {

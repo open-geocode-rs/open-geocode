@@ -146,14 +146,17 @@ impl TextSearcher {
         let mut stated = placer.resolve_readings(&readings, filters.countries)?;
         if let Some(order) = &mut order {
             let judging = judging_readings(&readings, &stated);
-            order.judge_found(|hit| {
-                let mut best = None;
-                for stated in &judging {
-                    let placement = placer.judge(stated, hit, request)?.placement;
-                    best = Some(best.map_or(placement, |held: Placement| held.min(placement)));
-                }
-                Ok(best.unwrap_or_default())
-            })?;
+            order.judge_found(
+                |hit| {
+                    let mut best = None;
+                    for stated in &judging {
+                        let placement = placer.judge(stated, hit, request)?.placement;
+                        best = Some(best.map_or(placement, |held: Placement| held.min(placement)));
+                    }
+                    Ok(best.unwrap_or_default())
+                },
+                |record| self.place_tier(record),
+            )?;
         }
         let mut pool = Pool::default();
         let mut settled = false;
