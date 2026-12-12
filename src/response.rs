@@ -1233,6 +1233,31 @@ pub(crate) fn place_labels(collection: &mut ForwardCollection) {
     }
 }
 
+pub(crate) fn distinct_place_labels(collection: &mut ForwardCollection) {
+    for county in [false, true] {
+        let labels = collection
+            .features
+            .iter()
+            .map(|feature| feature.properties.common.label.clone())
+            .collect::<Vec<_>>();
+        for (at, feature) in collection.features.iter_mut().enumerate() {
+            let common = &mut feature.properties.common;
+            let clashes = labels
+                .iter()
+                .enumerate()
+                .any(|(other, label)| other != at && *label == common.label);
+            if !clashes {
+                continue;
+            }
+            let mut plain = common.clone();
+            plain.label.clone_from(&plain.name);
+            if let Some(label) = place_label(&plain, county) {
+                common.label = label;
+            }
+        }
+    }
+}
+
 fn place_label(common: &Common, county: bool) -> Option<String> {
     use crate::address_template::{StateForm, state_form};
 

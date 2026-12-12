@@ -589,16 +589,24 @@ impl TextSearcher {
         let query_text = cleaned.as_str();
 
         let filters = Filters::of(options);
-        let mut named =
+        let mut lead = Vec::new();
+        if depth == Depth::Query
+            && let Some((mut places, plan, bare)) =
+                self.place_search()
+                    .coarse(query_text, &filters, options.focus, limit)?
+        {
+            self.present(&mut places, &[plan], Numbered::No)?;
+            if !self.places {
+                stated_country(&options.countries, &mut places);
+            }
+            if !bare || places.len() >= limit {
+                return Ok(places);
+            }
+            lead = places;
+        }
+        let named =
             self.place_search()
                 .places_by_name(query_text, &filters, options.focus, limit)?;
-        if named.len() >= limit {
-            self.present(&mut named, &[], Numbered::No)?;
-            if !self.places {
-                stated_country(&options.countries, &mut named);
-            }
-            return Ok(named);
-        }
         let variants = self.search_variants(
             query_text,
             &[],
@@ -642,6 +650,13 @@ impl TextSearcher {
         self.present(&mut hits, &variants.plans, variants.numbered)?;
         if !self.places {
             stated_country(&options.countries, &mut hits);
+        }
+        if !lead.is_empty() {
+            hits.retain(|hit| !lead.iter().any(|held| held.record_id == hit.record_id));
+            lead.extend(hits);
+            lead.truncate(limit);
+            hits = lead;
+            answer::never_rising(&mut hits);
         }
         Ok(hits)
     }

@@ -744,6 +744,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             }
             let focus = options.focus;
             let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
+            api::distinct_place_labels(&mut collection);
             api::measure_from(&mut collection, focus);
             return Ok(collection);
         }
@@ -1787,6 +1788,7 @@ fn geocode_answer(state: &AppState, request: GeocodeRequest) -> Result<ForwardCo
         }
     };
     let mut collection = api::forward_collection(&state.pack, query, hits)?;
+    api::distinct_place_labels(&mut collection);
     api::measure_from(&mut collection, focus);
     Ok(collection)
 }
@@ -2987,6 +2989,191 @@ pub(crate) mod router_tests {
                 "Londonderry, NH, United States",
                 "London, WV, United States",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_place_asked_by_name_is_that_place_on_every_route() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Prominence, Record};
+
+        let dir = TempDir::new("coarse-places");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: "city".to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Node, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let us = writer
+            .add(
+                &place(PlaceLayer::Country, "United States", 1, [-98.0, 39.0], 0),
+                None,
+            )
+            .expect("country");
+        let mut subdivisions = std::collections::HashMap::new();
+        let mut region = |writer: &mut PackFixture, name, id, code: &str, at| {
+            let record = writer
+                .add(
+                    &place(PlaceLayer::Region, name, id, at, 0),
+                    within(&[(PlaceLayer::Country, us)]),
+                )
+                .expect("region");
+            subdivisions.insert(record, code.to_string());
+            record
+        };
+        let ohio = region(&mut writer, "Ohio", 2, "US-OH", [-82.8, 40.3]);
+        let indiana = region(&mut writer, "Indiana", 3, "US-IN", [-86.3, 39.9]);
+        for (id, at, importance, state) in [
+            (21, [-82.99, 39.96], 150, ohio),
+            (22, [-85.92, 39.20], 90, indiana),
+        ] {
+            writer
+                .add(
+                    &place(PlaceLayer::Locality, "Columbus", id, at, importance),
+                    within(&[(PlaceLayer::Country, us), (PlaceLayer::Region, state)]),
+                )
+                .expect("locality");
+        }
+        let japan = writer
+            .add(
+                &place(PlaceLayer::Country, "日本", 40, [138.0, 36.0], 0),
+                None,
+            )
+            .expect("country");
+        let kochi = writer
+            .add(
+                &place(PlaceLayer::Region, "高知県", 41, [133.5, 33.5], 0),
+                within(&[(PlaceLayer::Country, japan)]),
+            )
+            .expect("region");
+        subdivisions.insert(kochi, "JP-39".to_string());
+        writer
+            .add(
+                &place(PlaceLayer::Locality, "佐川町", 42, [133.29, 33.50], 0),
+                within(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, kochi)]),
+            )
+            .expect("locality");
+        writer
+            .add(
+                &PoiRecord {
+                    prominence: Prominence {
+                        importance: 250,
+                        ..Default::default()
+                    },
+                    ..poi(30, "Columbus", "tourism:attraction", [-82.98, 39.95])
+                }
+                .into(),
+                within(&[(PlaceLayer::Country, us), (PlaceLayer::Region, ohio)]),
+            )
+            .expect("POI");
+        writer.set_country_codes(std::collections::HashMap::from([
+            (us, CountryCode::parse("US").expect("code")),
+            (japan, CountryCode::parse("JP").expect("code")),
+        ]));
+        writer.set_subdivision_codes(subdivisions);
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = |uri: &'static str| {
+            let router = router.clone();
+            async move {
+                let found = send(&router, request("GET", uri)).await.json();
+                found["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .map(|feature| {
+                        let properties = &feature["properties"];
+                        (
+                            properties["id"].as_str().unwrap_or_default().to_string(),
+                            properties["label"].as_str().unwrap_or_default().to_string(),
+                            properties["fallback"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let ids = |found: &[(String, String, bool)]| {
+            found
+                .iter()
+                .map(|(id, _, _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let named = ask("/geocode?q=Columbus").await;
+        assert_eq!(ids(&named), ["osm:node:21", "osm:node:22"]);
+        assert_eq!(
+            named
+                .iter()
+                .map(|(_, label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["Columbus, OH, United States", "Columbus, IN, United States"]
+        );
+        for uri in [
+            "/geocode?q=Columbus%2C%20Indiana",
+            "/autocomplete?q=Columbus%2C%20Indiana",
+            "/places?q=Columbus%2C%20Indiana",
+        ] {
+            let found = ask(uri).await;
+            assert_eq!(
+                found.first().map(|(id, _, _)| id.as_str()),
+                Some("osm:node:22"),
+                "{uri}"
+            );
+            assert!(found.iter().all(|(_, _, marked)| !marked), "{uri}");
+            assert!(
+                !ids(&found).contains(&"osm:node:21".to_string()),
+                "{uri}: {found:?}"
+            );
+        }
+        assert_eq!(
+            ids(&ask("/geocode?q=Columbus%2C%20Indiana").await),
+            ["osm:node:22", "osm:node:3"],
+            "the place asked, then the place it lies in"
+        );
+        assert_eq!(
+            ids(
+                &ask("/geocode?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA%E4%B9%99")
+                    .await
+            ),
+            ["osm:node:42", "osm:node:41"],
+            "a town written after its region, then the region"
+        );
+        let places = ask("/places?q=Columbus").await;
+        assert_eq!(ids(&places)[..2], ["osm:node:21", "osm:node:22"]);
+        let compat = send(
+            &router,
+            request(
+                "GET",
+                "/compat/mapbox/search/geocode/v6/forward?q=Columbus%2C%20Indiana&access_token=pk.x",
+            ),
+        )
+        .await
+        .json();
+        assert_eq!(
+            compat["features"][0]["properties"]["context"]["region"]["name"], "Indiana",
+            "{compat}"
+        );
+        assert!(
+            compat["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .all(|feature| feature["properties"]["context"]["region"]["name"] != "Ohio"),
+            "{compat}"
         );
     }
 
