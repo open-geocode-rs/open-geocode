@@ -275,6 +275,7 @@ impl PlaceSearch<'_> {
         }
         let mut inside = Vec::new();
         let mut unknown = Vec::new();
+        let mut agreeing = HashMap::<u32, Vec<bool>>::with_capacity(candidates.len());
         for &id in &candidates {
             let entry = table.entry(id)?;
             let extent = table.extent(id)?;
@@ -282,30 +283,24 @@ impl PlaceSearch<'_> {
                 unknown.push(id);
                 continue;
             }
-            let mut nests = true;
+            let mut agrees = Vec::with_capacity(containers.len());
             for (_, stated) in &containers {
-                nests &= match stated {
-                    Container::Countries(countries, held) => {
-                        let mut any = entry
-                            .country
-                            .is_some_and(|country| countries.contains(&country));
-                        for &container in held {
-                            any |= container != id && table.extent(container)?.intersects(&extent);
-                        }
-                        any
-                    }
-                    Container::Places(held) => {
-                        let mut any = false;
-                        for &container in held {
-                            any |= container != id && table.extent(container)?.intersects(&extent);
-                        }
-                        any
-                    }
+                let (countries, held) = match stated {
+                    Container::Countries(countries, held) => (countries.as_slice(), held),
+                    Container::Places(held) => (&[][..], held),
                 };
+                let mut any = entry
+                    .country
+                    .is_some_and(|country| countries.contains(&country));
+                for &container in held {
+                    any |= container != id && table.extent(container)?.intersects(&extent);
+                }
+                agrees.push(any);
             }
-            if nests {
+            if agrees.iter().all(|agrees| *agrees) {
                 inside.push(id);
             }
+            agreeing.insert(id, agrees);
         }
         let written = as_written(query_text, text);
         let fallback = inside.is_empty() && unknown.is_empty() && !containers.is_empty();
@@ -314,7 +309,13 @@ impl PlaceSearch<'_> {
         }
         let mut chosen = if fallback { candidates } else { inside };
         self.order_places(&mut chosen, *label, &written, focus)?;
-        if !fallback {
+        if fallback {
+            let labels = containers
+                .iter()
+                .map(|(label, _)| *label)
+                .collect::<Vec<_>>();
+            by_agreement(&mut chosen, &labels, &agreeing);
+        } else {
             self.order_places(&mut unknown, *label, &written, focus)?;
             chosen.extend(unknown);
         }
@@ -397,15 +398,12 @@ impl PlaceSearch<'_> {
                     PartMatch::Partial
                 });
             }
-            for (label, _) in &containers {
+            let agrees = agreeing.get(&id);
+            for (at, (label, _)) in containers.iter().enumerate() {
                 if let Some(slot) = part_of(&mut hit.matched, *label)
                     && slot.is_none()
                 {
-                    *slot = Some(if marked {
-                        PartMatch::Unmatched
-                    } else {
-                        PartMatch::Matched
-                    });
+                    *slot = Some(container_match(marked, agrees, at));
                 }
             }
             if let Some(slot) = standing_in.and_then(|sought| part_of(&mut hit.matched, sought)) {
@@ -903,6 +901,26 @@ enum Container {
     Places(Vec<u32>),
 }
 
+fn container_match(marked: bool, agrees: Option<&Vec<bool>>, at: usize) -> PartMatch {
+    if !marked || agrees.is_some_and(|agrees| agrees.get(at) == Some(&true)) {
+        PartMatch::Matched
+    } else {
+        PartMatch::Unmatched
+    }
+}
+
+fn by_agreement(ids: &mut [u32], labels: &[Label], agreeing: &HashMap<u32, Vec<bool>>) {
+    let mut finer_first = (0..labels.len()).collect::<Vec<_>>();
+    finer_first.sort_by_key(|&at| fineness(labels[at]));
+    ids.sort_by_cached_key(|id| {
+        let agrees = agreeing.get(id);
+        finer_first
+            .iter()
+            .map(|&at| agrees.is_none_or(|agrees| agrees.get(at) != Some(&true)))
+            .collect::<Vec<_>>()
+    });
+}
+
 fn as_written(query_text: &str, text: &str) -> String {
     let key = search_key(text);
     query_text
@@ -1012,6 +1030,27 @@ fn place_runs(
 mod tests {
     use super::*;
     use crate::search::test_corpus::*;
+
+    #[test]
+    fn with_nothing_inside_every_stated_place_the_namesake_in_the_stated_region_leads() {
+        let labels = [Label::Other, Label::Region];
+        let agreeing = HashMap::from([
+            (1, vec![false, false]),
+            (2, vec![false, true]),
+            (3, vec![false, false]),
+        ]);
+        let mut ids = [1, 2, 3];
+        by_agreement(&mut ids, &labels, &agreeing);
+        assert_eq!(ids, [2, 1, 3]);
+        assert_eq!(
+            [
+                container_match(true, agreeing.get(&2), 1),
+                container_match(true, agreeing.get(&1), 1),
+                container_match(false, agreeing.get(&1), 1),
+            ],
+            [PartMatch::Matched, PartMatch::Unmatched, PartMatch::Matched]
+        );
+    }
 
     #[test]
     fn pois_named_after_a_place_or_street_are_found_apart_from_it() {
