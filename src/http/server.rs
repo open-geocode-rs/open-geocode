@@ -671,6 +671,17 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             let typed_places = state
                 .searcher
                 .typed_places(&options.query, &options.countries)?;
+            let limit = crate::search::effective_limit(options.limit);
+            if let Some((mut hits, bare)) = state.places.place_only(&options, false)?
+                && (!bare || hits.len() >= limit)
+            {
+                hits.truncate(limit);
+                let focus = options.focus;
+                let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
+                api::distinct_place_labels(&mut collection);
+                api::measure_from(&mut collection, focus);
+                return Ok(collection);
+            }
             let mut found = state.places.search(&options)?;
             typed_places.place(&mut found)?;
             for hit in found {
@@ -969,122 +980,132 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         }
         _ => Arc::default(),
     };
+    let placed = match layer {
+        None => state.searcher.place_only(&options, true)?,
+        Some(_) => None,
+    };
     let typed = state
         .searcher
         .typed_places(&options.query, &options.countries)?;
-    let mut collection = loop {
-        let limit = effective_autocomplete_limit(options.limit);
-        let mut hits = match layer {
-            Some(Layer::Poi) => {
-                let options = TextAutocompleteOptions {
-                    layer: None,
-                    ..options.clone()
-                };
-                let hits = state.places.autocomplete(&options, &typed)?;
-                prefer_poi_names(state, &options, limit, hits)?.0
-            }
-            Some(Layer::Postcode) => {
-                let hits = state.searcher.postcode_reading(&options)?;
-                if hits.is_empty() {
-                    state.searcher.autocomplete(&options, &typed)?
-                } else {
-                    hits
+    let mut collection = if let Some((hits, false)) = placed {
+        let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+        found.features.truncate(asked);
+        found
+    } else {
+        loop {
+            let limit = effective_autocomplete_limit(options.limit);
+            let mut hits = match layer {
+                Some(Layer::Poi) => {
+                    let options = TextAutocompleteOptions {
+                        layer: None,
+                        ..options.clone()
+                    };
+                    let hits = state.places.autocomplete(&options, &typed)?;
+                    prefer_poi_names(state, &options, limit, hits)?.0
                 }
-            }
-            Some(_) => {
-                let hits = state.searcher.autocomplete(&options, &typed)?;
-                crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
-            }
-            None => {
-                let mut placed = state.searcher.postcode_reading(&options)?;
-                let postcode = !placed.is_empty();
-                if !postcode {
-                    placed = state.searcher.place_in_area(&options)?;
+                Some(Layer::Postcode) => {
+                    let hits = state.searcher.postcode_reading(&options)?;
+                    if hits.is_empty() {
+                        state.searcher.autocomplete(&options, &typed)?
+                    } else {
+                        hits
+                    }
                 }
-                let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
-                if named.is_empty() {
-                    named = state.searcher.short_named(&options)?;
-                    named.extend(state.places.short_named(&options)?);
+                Some(_) => {
+                    let hits = state.searcher.autocomplete(&options, &typed)?;
+                    crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
                 }
-                let addressed = named
-                    .first()
-                    .is_some_and(|hit| hit.features.number == Some(true));
-                let ranked = if addressed {
-                    named
-                } else {
-                    let said_here =
-                        || Ok(kind_said_here(state, &options.query, &languages, &caller));
-                    let (mut named, kind) = nearest_of_category(
-                        state,
-                        &options,
-                        limit,
-                        named,
-                        placed.is_empty(),
-                        said_here,
-                        &typed,
-                    )?;
-                    let kind = if said_here()? { kind } else { 0 };
-                    let rest = named.split_off(kind);
-                    let ranked = crate::search::rank_places(
-                        &state.searcher,
-                        &options,
-                        rest,
-                        &caller,
-                        !placed.is_empty(),
-                    )?;
-                    for hit in ranked {
-                        if !named.iter().any(|kept| kept.record_id == hit.record_id) {
-                            named.push(hit);
+                None => {
+                    let mut placed = state.searcher.postcode_reading(&options)?;
+                    let postcode = !placed.is_empty();
+                    if !postcode {
+                        placed = state.searcher.place_in_area(&options)?;
+                    }
+                    let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
+                    if named.is_empty() {
+                        named = state.searcher.short_named(&options)?;
+                        named.extend(state.places.short_named(&options)?);
+                    }
+                    let addressed = named
+                        .first()
+                        .is_some_and(|hit| hit.features.number == Some(true));
+                    let ranked = if addressed {
+                        named
+                    } else {
+                        let said_here =
+                            || Ok(kind_said_here(state, &options.query, &languages, &caller));
+                        let (mut named, kind) = nearest_of_category(
+                            state,
+                            &options,
+                            limit,
+                            named,
+                            placed.is_empty(),
+                            said_here,
+                            &typed,
+                        )?;
+                        let kind = if said_here()? { kind } else { 0 };
+                        let rest = named.split_off(kind);
+                        let ranked = crate::search::rank_places(
+                            &state.searcher,
+                            &options,
+                            rest,
+                            &caller,
+                            !placed.is_empty(),
+                        )?;
+                        for hit in ranked {
+                            if !named.iter().any(|kept| kept.record_id == hit.record_id) {
+                                named.push(hit);
+                            }
+                        }
+                        named
+                    };
+                    let fame = |hit: &TextSearchHit| -> Result<u8> {
+                        Ok(state
+                            .pack
+                            .records()
+                            .prominence(hit.record_id)?
+                            .map_or(0, |prominence| prominence.importance))
+                    };
+                    let mut placed_fame = 0u8;
+                    for hit in &placed {
+                        placed_fame = placed_fame.max(fame(hit)?);
+                    }
+                    let mut hits = Vec::new();
+                    let mut rest = ranked.into_iter().peekable();
+                    while let Some(hit) = rest.peek() {
+                        let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
+                        if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
+                            break;
+                        }
+                        hits.extend(rest.next());
+                    }
+                    for hit in placed.into_iter().chain(rest) {
+                        if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
+                            hits.push(hit);
                         }
                     }
-                    named
-                };
-                let fame = |hit: &TextSearchHit| -> Result<u8> {
-                    Ok(state
-                        .pack
-                        .records()
-                        .prominence(hit.record_id)?
-                        .map_or(0, |prominence| prominence.importance))
-                };
-                let mut placed_fame = 0u8;
-                for hit in &placed {
-                    placed_fame = placed_fame.max(fame(hit)?);
+                    hits
                 }
-                let mut hits = Vec::new();
-                let mut rest = ranked.into_iter().peekable();
-                while let Some(hit) = rest.peek() {
-                    let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
-                    if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
-                        break;
-                    }
-                    hits.extend(rest.next());
-                }
-                for hit in placed.into_iter().chain(rest) {
-                    if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
-                        hits.push(hit);
-                    }
-                }
-                hits
-            }
-        };
-        typed.place(&mut hits)?;
-        let mut hits = places_before_their_access_points(hits);
-        typed.score(&mut hits)?;
-        let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
-        let held = found.features.len();
-        api::fold_same_places(&mut found.features);
-        house::one_per_house(&mut found.features);
-        let Some(more) = house::ask_again(
-            asked,
-            limit,
-            held,
-            found.features.len(),
-            crate::search::MAX_AUTOCOMPLETE_LIMIT,
-        ) else {
-            found.features.truncate(asked);
-            break found;
-        };
-        options.limit = more;
+            };
+            typed.place(&mut hits)?;
+            let mut hits = places_before_their_access_points(hits);
+            typed.score(&mut hits)?;
+            let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+            let held = found.features.len();
+            api::fold_same_places(&mut found.features);
+            house::one_per_house(&mut found.features);
+            let Some(more) = house::ask_again(
+                asked,
+                limit,
+                held,
+                found.features.len(),
+                crate::search::MAX_AUTOCOMPLETE_LIMIT,
+            ) else {
+                found.features.truncate(asked);
+                break found;
+            };
+            options.limit = more;
+        }
     };
     api::measure_from(&mut collection, focus);
     api::localize_forward(&state.pack, &mut collection, &languages);

@@ -570,6 +570,38 @@ impl TextSearcher {
         self.search_at_with(options, depth, |_| Ok(true))
     }
 
+    pub(crate) fn place_only(
+        &self,
+        options: &TextSearchOptions,
+        typing: bool,
+    ) -> Result<Option<(Vec<TextSearchHit>, bool)>> {
+        let limit = effective_limit(options.limit);
+        let written = options.query.trim();
+        if limit == 0 || written.is_empty() {
+            return Ok(None);
+        }
+        let typing = typing
+            && !options
+                .query
+                .ends_with(|end: char| end.is_whitespace() || end == ',');
+        let query_text = clean_query(written);
+        let Some((mut places, plan, bare)) = self.place_search().coarse(
+            &query_text,
+            &Filters::of(options),
+            options.focus,
+            limit,
+            typing,
+        )?
+        else {
+            return Ok(None);
+        };
+        self.present(&mut places, &[plan], Numbered::No)?;
+        if !self.places {
+            stated_country(&options.countries, &mut places);
+        }
+        Ok(Some((places, bare)))
+    }
+
     fn search_at_with(
         &self,
         options: &TextSearchOptions,
@@ -591,14 +623,8 @@ impl TextSearcher {
         let filters = Filters::of(options);
         let mut lead = Vec::new();
         if depth == Depth::Query
-            && let Some((mut places, plan, bare)) =
-                self.place_search()
-                    .coarse(query_text, &filters, options.focus, limit)?
+            && let Some((places, bare)) = self.place_only(options, false)?
         {
-            self.present(&mut places, &[plan], Numbered::No)?;
-            if !self.places {
-                stated_country(&options.countries, &mut places);
-            }
             if !bare || places.len() >= limit {
                 return Ok(places);
             }

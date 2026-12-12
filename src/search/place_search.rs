@@ -118,6 +118,7 @@ impl PlaceSearch<'_> {
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
         limit: usize,
+        typing: bool,
     ) -> Result<Option<(Vec<TextSearchHit>, QueryPlan, bool)>> {
         let queries = &self.completion.documents.queries;
         let Readings {
@@ -134,9 +135,22 @@ impl PlaceSearch<'_> {
             return Ok(None);
         };
         let table = queries.place_table;
-        let Some(runs) = place_runs(query_text, &pieces, table, |word| {
-            search_key(word).is_some_and(|key| queries.tagger.dictionaries().describes_street(&key))
-        }) else {
+        let tail = typing
+            .then(|| Tokens::new(query_text).words.pop())
+            .flatten()
+            .and_then(|word| search_key(&word));
+        let lookup = |text: &str| -> Result<Vec<u32>> {
+            let exact = table.exact(text);
+            let typed = tail.as_ref().is_some_and(|tail| {
+                search_key(text)
+                    .is_some_and(|key| key == *tail || key.ends_with(&format!(" {tail}")))
+            });
+            if exact.is_empty() && typed {
+                return table.prefix(text, None, TYPED_NAMES);
+            }
+            Ok(exact)
+        };
+        let Some((runs, guessed)) = place_runs(query_text, &pieces, &lookup)? else {
             return Ok(None);
         };
         let Some(finest) = runs
@@ -151,7 +165,7 @@ impl PlaceSearch<'_> {
         let mut named = Vec::with_capacity(runs.len());
         for (_, text) in &runs {
             let mut ids = Vec::new();
-            for id in table.exact(text) {
+            for id in lookup(text)? {
                 if !matches!(
                     table.entry(id)?.kind,
                     places::Kind::Named | places::Kind::Postal
@@ -220,7 +234,7 @@ impl PlaceSearch<'_> {
                 continue;
             }
             let mut found = Vec::new();
-            for id in table.exact(text) {
+            for id in lookup(text)? {
                 if postal(*label, &table.entry(id)?) {
                     found.push(id);
                 }
@@ -247,7 +261,7 @@ impl PlaceSearch<'_> {
             .filter(|country| !country.is_empty())
             .collect::<Vec<_>>();
         let mut candidates = Vec::new();
-        for id in table.exact(text) {
+        for id in lookup(text)? {
             let entry = table.entry(id)?;
             let admitted = countries.is_empty()
                 || entry.country.is_some_and(|country| {
@@ -298,6 +312,9 @@ impl PlaceSearch<'_> {
         }
         let written = as_written(query_text, text);
         let fallback = inside.is_empty() && unknown.is_empty() && !containers.is_empty();
+        if fallback && guessed {
+            return Ok(None);
+        }
         let mut chosen = if fallback { candidates } else { inside };
         self.order_places(&mut chosen, *label, &written, focus)?;
         if !fallback {
@@ -879,6 +896,9 @@ impl PlaceSearch<'_> {
     }
 }
 
+type NamedRun = (Label, String);
+
+const TYPED_NAMES: usize = 64;
 const SAME_PLACE_DEPTH: usize = 8;
 
 enum Container {
@@ -921,9 +941,8 @@ fn run_text(words: &[(Option<char>, String)]) -> String {
 fn place_runs(
     query_text: &str,
     pieces: &[Tagged],
-    table: &places::Reader,
-    street_word: impl Fn(&str) -> bool,
-) -> Option<Vec<(Label, String)>> {
+    lookup: &impl Fn(&str) -> Result<Vec<u32>>,
+) -> Result<Option<(Vec<NamedRun>, bool)>> {
     let tokens = Tokens::new(query_text);
     let aligned = tokens.len() == pieces.len();
     let mut fields = Vec::<Vec<Run>>::new();
@@ -932,7 +951,7 @@ fn place_runs(
             piece.label,
             Label::Locality | Label::Region | Label::Postcode | Label::Country | Label::Other
         ) {
-            return None;
+            return Ok(None);
         }
         let word = if aligned {
             tokens.words[at].clone()
@@ -943,57 +962,62 @@ fn place_runs(
         if fields.is_empty() || (aligned && tokens.breaks[at]) {
             fields.push(Vec::new());
         }
-        let field = fields.last_mut()?;
+        let Some(field) = fields.last_mut() else {
+            return Ok(None);
+        };
         match field.last_mut() {
             Some((label, words)) if *label == piece.label => words.push((joiner, word)),
             _ => field.push((piece.label, vec![(joiner, word)])),
         }
     }
-    let names = |words: &[(Option<char>, String)]| !table.exact(&run_text(words)).is_empty();
+    let names = |words: &[(Option<char>, String)]| -> Result<bool> {
+        Ok(!lookup(&run_text(words))?.is_empty())
+    };
     let mut runs = Vec::new();
+    let mut guessed = false;
     for field in fields {
         let whole = field
             .iter()
             .flat_map(|(_, words)| words.iter().cloned())
             .collect::<Vec<_>>();
-        if field.len() > 1 && names(&whole) {
-            let label = field
+        if field.len() > 1 && names(&whole)? {
+            let Some(label) = field
                 .iter()
                 .map(|(label, _)| *label)
-                .min_by_key(|label| fineness(*label))?;
+                .min_by_key(|label| fineness(*label))
+            else {
+                return Ok(None);
+            };
             runs.push((label, run_text(&whole)));
             continue;
         }
         let mut split = Vec::<(Label, String)>::new();
-        let mut unnamed = Vec::<(Label, String)>::new();
         for (label, words) in field {
-            if names(&words) {
+            if names(&words)? {
                 split.push((label, run_text(&words)));
                 continue;
             }
             let mut from = 0;
             while from < words.len() {
-                let found = (from + 1..=words.len())
-                    .rev()
-                    .find(|&to| names(&words[from..to]));
+                let mut found = None;
+                for to in (from + 1..=words.len()).rev() {
+                    if names(&words[from..to])? {
+                        found = Some(to);
+                        break;
+                    }
+                }
                 if let Some(to) = found {
                     split.push((label, run_text(&words[from..to])));
+                    guessed |= from > 0;
                     from = to;
                 } else {
-                    if aligned || street_word(&words[from].1) {
-                        return None;
-                    }
-                    unnamed.push((label, words[from].1.clone()));
-                    from += 1;
+                    return Ok(None);
                 }
             }
         }
-        if split.is_empty() {
-            runs.extend(unnamed);
-        }
         runs.extend(split);
     }
-    (!runs.is_empty()).then_some(runs)
+    Ok((!runs.is_empty()).then_some((runs, guessed)))
 }
 
 #[cfg(test)]
