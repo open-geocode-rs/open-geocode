@@ -605,7 +605,13 @@ impl TextSearcher {
         if depth == Depth::Query
             && let Some((places, bare)) = self.place_only_within(options, false, request)?
         {
-            if !bare || places.len() >= limit {
+            let below_town = places.first().is_some_and(|place| {
+                matches!(
+                    Layer::parse(&place.record.layer),
+                    Some(Layer::Neighbourhood | Layer::Place)
+                )
+            });
+            if !(bare || below_town) || places.len() >= limit {
                 return Ok(places);
             }
             lead = places;
@@ -646,6 +652,7 @@ impl TextSearcher {
             variants.answers,
             named,
             variants.order.as_ref(),
+            &variants.plans,
             options,
             depth,
             variants

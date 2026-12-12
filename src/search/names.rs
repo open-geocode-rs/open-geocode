@@ -617,7 +617,7 @@ impl TextSearcher {
         Ok(best)
     }
 
-    fn areas_holding(&self, record: RowIndex) -> Result<Vec<RowIndex>> {
+    pub(super) fn areas_holding(&self, record: RowIndex) -> Result<Vec<RowIndex>> {
         Ok(self
             .pack
             .boundary_context(record)?

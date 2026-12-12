@@ -3210,6 +3210,129 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn a_house_found_inside_the_finest_stated_place_comes_before_its_stand_in() {
+        use crate::country::CountryCode;
+        use crate::record::{ObjectType, PlaceLayer};
+        use crate::search::test_corpus::{address_record, chain, place, write_located};
+
+        let dir = TempDir::new("stand-in-after-inside");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let town_at = [140.31, 38.42];
+        let japan = place(
+            &mut writer,
+            PlaceLayer::Country,
+            "日本",
+            ObjectType::Relation,
+            60,
+            [138.0, 36.0],
+            None,
+        );
+        let region = place(
+            &mut writer,
+            PlaceLayer::Region,
+            "霞ヶ原県",
+            ObjectType::Relation,
+            61,
+            [140.2, 38.3],
+            chain(&[(PlaceLayer::Country, japan)]),
+        );
+        let town = place(
+            &mut writer,
+            PlaceLayer::Locality,
+            "雲錦市",
+            ObjectType::Relation,
+            62,
+            town_at,
+            chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, region)]),
+        );
+        let area = place(
+            &mut writer,
+            PlaceLayer::Neighbourhood,
+            "丙",
+            ObjectType::Relation,
+            63,
+            [140.32, 38.43],
+            chain(&[
+                (PlaceLayer::Country, japan),
+                (PlaceLayer::Region, region),
+                (PlaceLayer::Locality, town),
+            ]),
+        );
+        for (id, number, street, lon, lat, inside) in [
+            ("osm:node:6101", "1-1", "桜台東", 140.305, 38.415, None),
+            ("osm:node:6102", "2-5", "桜台東", 140.306, 38.416, None),
+            ("osm:node:6103", "120", "丙", 140.321, 38.431, Some(area)),
+            ("osm:node:6104", "121", "丙", 140.322, 38.432, Some(area)),
+        ] {
+            let mut house = address_record(id, number, street, Some("雲錦市"), None);
+            house.address.region = Some("霞ヶ原県".to_owned());
+            let mut tiers = vec![
+                (PlaceLayer::Country, japan),
+                (PlaceLayer::Region, region),
+                (PlaceLayer::Locality, town),
+            ];
+            tiers.extend(inside.map(|area| (PlaceLayer::Neighbourhood, area)));
+            write_located(&mut writer, house, [lon, lat], chain(&tiers));
+        }
+        writer.set_country_codes(std::collections::HashMap::from([(
+            japan,
+            CountryCode::parse("JP").expect("code"),
+        )]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = |uri: String| {
+            let router = router.clone();
+            async move {
+                let found = send(&router, request("GET", &uri)).await.json();
+                found["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .map(|feature| {
+                        let properties = &feature["properties"];
+                        (
+                            properties["id"].as_str().unwrap_or_default().to_string(),
+                            properties["fallback"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let block = "%E9%9C%9E%E3%83%B6%E5%8E%9F%E7%9C%8C%E9%9B%B2%E9%8C%A6%E5%B8%82%E6%A1%9C%E5%8F%B0%E6%9D%B1";
+        let neighbourhood =
+            "%E9%9C%9E%E3%83%B6%E5%8E%9F%E7%9C%8C%E9%9B%B2%E9%8C%A6%E5%B8%82%E4%B8%99";
+        let found = ask(format!("/geocode?q={block}")).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:node:6101".to_string(), false)),
+            "a house on the written block comes first and unmarked: {found:?}"
+        );
+        assert!(
+            found.contains(&("osm:relation:62".to_string(), true)),
+            "the town follows as a marked stand-in: {found:?}"
+        );
+        let found = ask(format!("/geocode?q={neighbourhood}")).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:relation:63".to_string(), false)),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|(id, _)| id == "osm:node:6103"),
+            "the houses inside the written area follow it: {found:?}"
+        );
+        for route in ["autocomplete", "places"] {
+            let found = ask(format!("/{route}?q={neighbourhood}")).await;
+            assert_eq!(
+                found.first(),
+                Some(&("osm:relation:63".to_string(), false)),
+                "{route}: {found:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn autocomplete_writes_a_state_as_a_code_a_name_or_not_at_all() {
         use crate::country::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};

@@ -96,6 +96,7 @@ pub(super) struct AnswerKey {
     pub(super) placement: Placement,
     pub(super) precision: Precision,
     pub(super) inside: Placement,
+    pub(super) stand_in: bool,
     pub(super) container: u8,
     pub(super) names: u32,
     pub(super) street: StreetFit,
@@ -130,6 +131,7 @@ impl AnswerKey {
             placement,
             precision: Precision::of(hit, numbered),
             inside,
+            stand_in: false,
             container: 0,
             names: 0,
             street,
@@ -247,6 +249,7 @@ impl TextSearcher {
         answers: Vec<Ranked>,
         named: Vec<TextSearchHit>,
         names: Option<&names::NameOrder>,
+        plans: &[QueryPlan],
         options: &TextSearchOptions,
         depth: Depth,
         any_numbered: bool,
@@ -312,6 +315,43 @@ impl TextSearcher {
                     }),
             );
         }
+        let judging = self.judging();
+        let placer = judging.placer();
+        let stand_ins = StandIns::new(plans.iter());
+        let mut carried = Vec::with_capacity(ranked.len());
+        for ranked in &ranked {
+            carried.push(carried_words(&self.pack, &ranked.hit)?);
+        }
+        for at in 0..ranked.len() {
+            let hit = &ranked[at].hit;
+            if !Precision::of(hit, true).is_coarse() {
+                continue;
+            }
+            let mut named = carried[at].clone();
+            for area in self.areas_holding(hit.record_id)? {
+                for name in self.pack.records().names(area)? {
+                    named.extend(
+                        search_key(&name)
+                            .iter()
+                            .flat_map(|name| name.split_whitespace().map(str::to_string)),
+                    );
+                }
+            }
+            let beyond =
+                stand_ins.beyond(&placer, &[usize::from(hit.signals.reading)], hit, |word| {
+                    named.contains(word)
+                })?;
+            let finer_inside = !beyond.is_empty()
+                && ranked.iter().zip(&carried).any(|(other, words)| {
+                    !Precision::of(&other.hit, true).is_coarse()
+                        && !other.hit.placement.is_outside()
+                        && beyond.iter().all(|word| words.contains(word))
+                });
+            if finer_inside {
+                ranked[at].key.stand_in = true;
+                ranked[at].key.sought = Sought::StandIn;
+            }
+        }
         if self.places {
             ranked.sort_by_key(|ranked| {
                 (
@@ -337,36 +377,23 @@ impl TextSearcher {
         let asks_number = numbered == Numbered::Yes;
         let judging = self.judging();
         let placer = judging.placer();
+        let stand_ins = StandIns::new(plans.iter());
         for hit in hits.iter_mut() {
-            let Some(plan) = reading_of(plans, hit) else {
+            if reading_of(plans, hit).is_none() {
                 continue;
-            };
+            }
             let precision = Precision::of(hit, asks_number);
             let label = label_words(&hit.record);
-            let coarse = Precision::of(hit, true).is_coarse();
-            let held_region = plans
-                .iter()
-                .flat_map(|plan| &plan.context)
-                .filter(|part| matches!(part.label, Label::Region | Label::Country))
-                .flat_map(|part| &part.words)
-                .filter(|_| hit.matched.region == Some(PartMatch::Matched))
-                .collect::<Vec<_>>();
-            let held = |word: &String| held_region.contains(&word);
-            let named = |word: &String| label.contains(word);
-            let mut asked_beyond_the_area = false;
-            if coarse {
-                for plan in plans.first().into_iter().chain([plan]) {
-                    let unnamed = placer
-                        .resolve(&place_as_written(plan), &[])?
-                        .unnamed()
-                        .any(|word| !held(word) && !named(word));
-                    asked_beyond_the_area |= unnamed || asks_beyond(plan, held, named);
-                }
-            }
-            let area_for_a_street_or_poi = coarse && asked_beyond_the_area;
             if hit.placement.is_outside()
                 || (asks_number && precision >= Precision::Street)
-                || area_for_a_street_or_poi
+                || !stand_ins
+                    .beyond(
+                        &placer,
+                        &[0, usize::from(hit.signals.reading)],
+                        hit,
+                        |word| label.contains(word),
+                    )?
+                    .is_empty()
             {
                 hit.fallback = true;
             }
@@ -382,6 +409,76 @@ impl TextSearcher {
         never_rising(hits);
         Ok(())
     }
+}
+
+struct StandIns<'p> {
+    plans: Vec<&'p QueryPlan>,
+    unnamed: Vec<std::cell::OnceCell<Vec<String>>>,
+}
+
+impl<'p> StandIns<'p> {
+    fn new(plans: impl Iterator<Item = &'p QueryPlan>) -> Self {
+        let plans = plans.collect::<Vec<_>>();
+        let unnamed = plans.iter().map(|_| std::cell::OnceCell::new()).collect();
+        Self { plans, unnamed }
+    }
+
+    fn unnamed(&self, placer: &Placer<'_, '_>, at: usize) -> Result<&[String]> {
+        if let Some(words) = self.unnamed[at].get() {
+            return Ok(words);
+        }
+        let words = placer
+            .resolve(&place_as_written(self.plans[at]), &[])?
+            .unnamed()
+            .cloned()
+            .collect();
+        Ok(self.unnamed[at].get_or_init(|| words))
+    }
+
+    fn beyond(
+        &self,
+        placer: &Placer<'_, '_>,
+        asked: &[usize],
+        hit: &TextSearchHit,
+        named: impl Fn(&String) -> bool,
+    ) -> Result<Vec<String>> {
+        if self.plans.is_empty() || !Precision::of(hit, true).is_coarse() {
+            return Ok(Vec::new());
+        }
+        let held_region = self
+            .plans
+            .iter()
+            .flat_map(|plan| &plan.context)
+            .filter(|part| matches!(part.label, Label::Region | Label::Country))
+            .flat_map(|part| &part.words)
+            .filter(|_| hit.matched.region == Some(PartMatch::Matched))
+            .collect::<Vec<_>>();
+        let held = |word: &String| held_region.contains(&word);
+        let mut beyond = Vec::new();
+        for &at in asked {
+            let at = if at < self.plans.len() { at } else { 0 };
+            beyond.extend(
+                self.unnamed(placer, at)?
+                    .iter()
+                    .filter(|word| !held(word) && !named(word))
+                    .cloned(),
+            );
+            beyond.extend(asks_beyond(self.plans[at], held, &named));
+        }
+        Ok(beyond)
+    }
+}
+
+fn carried_words(pack: &pack::Reader, hit: &TextSearchHit) -> Result<Vec<String>> {
+    let mut words = label_words(&hit.record);
+    for name in pack.records().names(hit.record_id)? {
+        words.extend(
+            search_key(&name)
+                .iter()
+                .flat_map(|name| name.split_whitespace().map(str::to_string)),
+        );
+    }
+    Ok(words)
 }
 
 fn place_as_written(plan: &QueryPlan) -> QueryPlan {
@@ -413,12 +510,12 @@ fn asks_beyond(
     plan: &QueryPlan,
     held: impl Fn(&String) -> bool,
     named: impl Fn(&String) -> bool,
-) -> bool {
+) -> Vec<String> {
     let street_or_poi = matches!(
         plan.subject_part.0,
         Some(Label::Street | Label::Other) | None
     );
-    let mut asked = plan
+    let asked = plan
         .subject
         .iter()
         .filter(|_| street_or_poi)
@@ -426,8 +523,12 @@ fn asks_beyond(
         .chain(plan.unplaced.iter().map(|word| &word.text))
         .chain(&plan.unit_words)
         .filter(|word| !held(word))
-        .peekable();
-    asked.peek().is_some() && asked.all(|word| !named(word))
+        .cloned()
+        .collect::<Vec<_>>();
+    if asked.iter().any(&named) {
+        return Vec::new();
+    }
+    asked
 }
 
 fn reading_of<'p>(plans: &'p [QueryPlan], hit: &TextSearchHit) -> Option<&'p QueryPlan> {
