@@ -324,9 +324,16 @@ impl PlaceSearch<'_> {
         if candidates.is_empty() {
             return Ok(None);
         }
+        let rank_of = |id: u32| -> Result<Option<u8>> {
+            let Some(row) = table.entry(id)?.row else {
+                return Ok(None);
+            };
+            Ok(records.place_type(row)?.as_deref().and_then(place_rank))
+        };
         let mut inside = Vec::new();
         let mut unknown = Vec::new();
         let mut agreeing = HashMap::<u32, Vec<bool>>::with_capacity(candidates.len());
+        let mut holders = Vec::new();
         for &id in &candidates {
             let entry = table.entry(id)?;
             let extent = table.extent(id)?;
@@ -334,6 +341,15 @@ impl PlaceSearch<'_> {
                 unknown.push(id);
                 continue;
             }
+            let mut ancestors = Vec::new();
+            let mut at = entry.parent;
+            while let Some(parent) = at
+                && !ancestors.contains(&parent)
+            {
+                ancestors.push(parent);
+                at = table.entry(parent)?.parent;
+            }
+            let mut below_country = false;
             let mut agrees = Vec::with_capacity(containers.len());
             for (_, stated) in &containers {
                 let (countries, held) = match stated {
@@ -344,12 +360,17 @@ impl PlaceSearch<'_> {
                     .country
                     .is_some_and(|country| countries.contains(&country));
                 for &container in held {
-                    any |= container != id && table.extent(container)?.intersects(&extent);
+                    if container != id && table.extent(container)?.intersects(&extent) {
+                        any = true;
+                        below_country |= ancestors.contains(&container)
+                            && rank_of(container)? > place_rank("country");
+                    }
                 }
                 agrees.push(any);
             }
             if agrees.iter().all(|agrees| *agrees) {
                 inside.push(id);
+                holders.push((id, below_country));
             }
             agreeing.insert(id, agrees);
         }
@@ -368,6 +389,11 @@ impl PlaceSearch<'_> {
                 .collect::<Vec<_>>();
             by_agreement(&mut chosen, &labels, &agreeing);
         } else {
+            chosen.sort_by_key(|id| {
+                !holders
+                    .iter()
+                    .any(|(held, below_country)| held == id && *below_country)
+            });
             self.order_places(&mut unknown, *label, &written, focus, bare)?;
             chosen.extend(unknown);
         }
@@ -382,9 +408,16 @@ impl PlaceSearch<'_> {
         if !fallback && let Some(&first) = kept.first() {
             let extent = table.extent(first)?;
             let mut coarser = Vec::new();
+            let first_country = table.entry(first)?.country;
             for (outer, stated) in &containers {
-                let Container::Places(held) = stated else {
-                    continue;
+                let held = match stated {
+                    Container::Places(held) => held,
+                    Container::Countries(countries, held) => {
+                        if first_country.is_some_and(|country| countries.contains(&country)) {
+                            continue;
+                        }
+                        held
+                    }
                 };
                 let mut nesting = Vec::new();
                 for &id in held {
@@ -1046,9 +1079,25 @@ fn stated_places(
         }
         Ok(found)
     };
-    let Some((runs, guessed, own_field)) = place_runs(query_text, pieces, &lookup)? else {
+    let Some((mut runs, mut guessed, mut own_field)) = place_runs(query_text, pieces, &lookup)?
+    else {
         return Ok(None);
     };
+    if tail.is_some()
+        && let Some((split, split_guessed, split_own_field)) =
+            place_runs(query_text, pieces, &|text: &str| Ok(table.exact(text)))?
+        && split.len() > runs.len()
+    {
+        let mut split_named = Vec::with_capacity(split.len());
+        for (_, text) in &split {
+            split_named.push(places_among(table, &table.exact(text))?);
+        }
+        if nests(table, &split_named)? {
+            runs = split;
+            guessed = split_guessed;
+            own_field = split_own_field;
+        }
+    }
     let typed = runs
         .last()
         .filter(|(_, text)| ends_typed(text))
@@ -1137,6 +1186,29 @@ fn run_text(words: &[(Option<char>, String)]) -> String {
         text.push_str(word);
     }
     text
+}
+
+fn nests(table: &places::Reader, named: &[Vec<u32>]) -> Result<bool> {
+    for (at, ids) in named.iter().enumerate() {
+        for &id in ids {
+            let extent = table.extent(id)?;
+            let mut held = true;
+            for (other, outer) in named.iter().enumerate() {
+                if other == at {
+                    continue;
+                }
+                let mut meets = false;
+                for &container in outer {
+                    meets |= container != id && table.extent(container)?.intersects(&extent);
+                }
+                held &= meets;
+            }
+            if held {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn place_runs(
