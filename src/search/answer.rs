@@ -164,7 +164,7 @@ impl TextSearcher {
         stated: &[StatedPlaces],
         numbered: Option<&QueryPlan>,
         focus: Option<[f64; 2]>,
-        session: &Session,
+        request: &Request,
         limit: usize,
     ) -> Result<Vec<Ranked>> {
         let judging = self.judging();
@@ -202,7 +202,7 @@ impl TextSearcher {
                 mut hit, reading, ..
             } = candidate;
             if hit.placement.is_outside()
-                && !placer.keeps_outside(&stated[reading], &hit, numbered, found_inside, session)?
+                && !placer.keeps_outside(&stated[reading], &hit, numbered, found_inside, request)?
             {
                 continue;
             }
@@ -230,6 +230,10 @@ impl TextSearcher {
         Ok(ranked)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     pub(super) fn order(
         &self,
         answers: Vec<Ranked>,
@@ -238,6 +242,7 @@ impl TextSearcher {
         options: &TextSearchOptions,
         depth: Depth,
         any_numbered: bool,
+        request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let first = named.len();
         let mut ranked = named
@@ -274,7 +279,7 @@ impl TextSearcher {
                 .map(|ranked| (ranked.hit.record_id, ranked.key))
                 .collect::<HashMap<_, _>>();
             let mut hits = unnumbered.into_iter().map(|ranked| ranked.hit).collect();
-            let unnamed = self.order_by_names(order, options, depth, &mut hits)?;
+            let unnamed = self.order_by_names(order, options, depth, &mut hits, request)?;
             ranked = numbered;
             ranked.extend(
                 hits.into_iter()

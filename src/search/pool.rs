@@ -31,41 +31,8 @@ impl Attempt {
     }
 }
 
-pub(super) struct Session {
-    deadline: Cell<Instant>,
-    searches: Cell<usize>,
-    pub(super) areas: RefCell<HashMap<RowIndex, Rc<RecordAreas>>>,
-    pub(super) settlements: RefCell<HashMap<RowIndex, Rc<[Settlement]>>>,
-    pub(super) regions: RefCell<HashMap<RowIndex, Rc<[RowIndex]>>>,
-    pub(super) chains: RefCell<HashMap<u32, Rc<Chain>>>,
-    pub(super) homes: RefCell<HashMap<String, Rc<[RowIndex]>>>,
-}
-
-impl Session {
-    pub(super) fn new(budget: Duration) -> Self {
-        Self {
-            deadline: Cell::new(Instant::now() + budget),
-            searches: Cell::new(0),
-            areas: RefCell::default(),
-            settlements: RefCell::default(),
-            regions: RefCell::default(),
-            chains: RefCell::default(),
-            homes: RefCell::default(),
-        }
-    }
-
-    pub(super) fn allows_search(&self) -> bool {
-        let searches = self.searches.get();
-        if searches > 0 && (searches >= MAX_SEARCHES || Instant::now() >= self.deadline.get()) {
-            return false;
-        }
-        self.searches.set(searches + 1);
-        true
-    }
-}
-
 pub(super) struct Offered<'o> {
-    pub(super) session: &'o Session,
+    pub(super) request: &'o Request,
     pub(super) plan: &'o QueryPlan,
     pub(super) stated: &'o StatedPlaces,
     pub(super) postcode: &'o QueryPostcode,

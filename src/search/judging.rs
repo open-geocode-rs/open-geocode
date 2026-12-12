@@ -39,7 +39,7 @@ impl<'a> Judging<'a> {
         ranking: &Ranking,
         stated: &StatedPlaces,
         candidates: Vec<TextSearchHit>,
-        session: &Session,
+        request: &Request,
         limit: usize,
     ) -> Result<Judged> {
         let sought = plan
@@ -65,7 +65,7 @@ impl<'a> Judging<'a> {
         let (mut hits, mut contradicted, mut outside) = (Vec::new(), Vec::new(), Vec::new());
         let mut settling = Vec::new();
         for mut hit in candidates {
-            let verdict = placer.judge(stated, &hit, session)?;
+            let verdict = placer.judge(stated, &hit, request)?;
             hit.placement = verdict.placement;
             if !self.postcodes.queries.places {
                 hit.matched = self.matched(plan, ranking, stated, verdict, &hit);
@@ -294,20 +294,20 @@ impl<'a> Judging<'a> {
     pub(super) fn near_settlements(
         &self,
         hit: &TextSearchHit,
-        session: &Session,
+        request: &Request,
     ) -> Result<Rc<[Settlement]>> {
         let Some(point) = hit.record.point else {
             return Ok(Rc::default());
         };
-        memo(&session.settlements, hit.record_id, || {
-            self.read_near_settlements(point, session)
+        memo(&request.settlements, hit.record_id, || {
+            self.read_near_settlements(point, request)
         })
     }
 
     pub(super) fn read_near_settlements(
         &self,
         point: Point,
-        session: &Session,
+        request: &Request,
     ) -> Result<Rc<[Settlement]>> {
         let records = self.postcodes.queries.pack.records();
         let near = self.postcodes.spatial.nearest_context_points(
@@ -328,7 +328,7 @@ impl<'a> Judging<'a> {
                 .filter_map(|name| normalized_for_match(Some(name)))
                 .collect::<Vec<_>>();
             let bounded = self
-                .areas_of(candidate.record_id, session)?
+                .areas_of(candidate.record_id, request)?
                 .localities
                 .iter()
                 .any(|area| names.contains(area));
@@ -345,14 +345,14 @@ impl<'a> Judging<'a> {
     pub(super) fn areas_of(
         &self,
         record_id: RowIndex,
-        session: &Session,
+        request: &Request,
     ) -> Result<Rc<RecordAreas>> {
-        memo(&session.areas, record_id, || {
+        memo(&request.areas, record_id, || {
             Ok(Rc::new(self.read_areas(record_id)?))
         })
     }
 
-    pub(super) fn parts(&self, hit: &TextSearchHit, session: &Session) -> Result<Parts> {
+    pub(super) fn parts(&self, hit: &TextSearchHit, request: &Request) -> Result<Parts> {
         let words = |text: Option<&str>| -> HashSet<String> {
             text.and_then(search_key)
                 .iter()
@@ -362,7 +362,7 @@ impl<'a> Judging<'a> {
         };
         let record = &hit.record;
         let address = &record.address;
-        let areas = self.areas_of(hit.record_id, session)?;
+        let areas = self.areas_of(hit.record_id, request)?;
         let area_words = |names: &[String]| -> HashSet<String> {
             names
                 .iter()
@@ -375,7 +375,7 @@ impl<'a> Judging<'a> {
             street: words(address.street.as_deref().or(address.place.as_deref())),
             locality: area_words(&areas.localities),
             region: area_words(&areas.regions),
-            regions: self.regions_of(hit.record_id, session)?,
+            regions: self.regions_of(hit.record_id, request)?,
             postcode: words(address.postcode.as_deref()),
         };
         let own = words(Some(&record.name));
@@ -394,9 +394,9 @@ impl<'a> Judging<'a> {
     pub(super) fn regions_of(
         &self,
         record_id: RowIndex,
-        session: &Session,
+        request: &Request,
     ) -> Result<Rc<[RowIndex]>> {
-        memo(&session.regions, record_id, || {
+        memo(&request.regions, record_id, || {
             Ok(Rc::from(
                 self.postcodes
                     .queries
@@ -938,7 +938,14 @@ mod tests {
             ContextPart::of(Label::Region, Some("NC")).expect("part"),
         ];
         let fallback = searcher
-            .fallback("999 Nowhere Lane", &context, &Filters::default(), None, 5)
+            .fallback(
+                "999 Nowhere Lane",
+                &context,
+                &Filters::default(),
+                None,
+                5,
+                &Request::new(Budget::DEFAULT),
+            )
             .expect("fallback");
         assert_eq!(hit_ids(&fallback), ["osm:relation:8006"]);
         assert!(fallback.iter().all(|hit| hit.fallback));
@@ -955,7 +962,14 @@ mod tests {
         let nowhere = [ContextPart::of(Label::Locality, Some("Atlantis")).expect("part")];
         assert!(
             searcher
-                .fallback("999 Nowhere Lane", &nowhere, &Filters::default(), None, 5)
+                .fallback(
+                    "999 Nowhere Lane",
+                    &nowhere,
+                    &Filters::default(),
+                    None,
+                    5,
+                    &Request::new(Budget::DEFAULT),
+                )
                 .expect("fallback")
                 .is_empty(),
             "a town the Pack does not know is no answer"
@@ -1038,6 +1052,7 @@ mod tests {
                 &Filters::default(),
                 None,
                 5,
+                &Request::new(Budget::DEFAULT),
             )
             .expect("fallback");
         assert_eq!(hit_ids(&fallback), ["osm:relation:11006"]);

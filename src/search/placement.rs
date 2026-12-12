@@ -1006,7 +1006,7 @@ impl Placer<'_, '_> {
         Ok(crowded)
     }
 
-    fn home_areas(&self, town: &Stated, session: &Session) -> Result<Rc<[RowIndex]>> {
+    fn home_areas(&self, town: &Stated, session: &Request) -> Result<Rc<[RowIndex]>> {
         let key = format!("{:?}{:?}", town.names, town.ids);
         if let Some(homes) = session.homes.borrow().get(&key) {
             return Ok(Rc::clone(homes));
@@ -1169,7 +1169,7 @@ impl Placer<'_, '_> {
         &self,
         stated: &StatedPlaces,
         hit: &TextSearchHit,
-        session: &Session,
+        session: &Request,
     ) -> Result<Verdict> {
         let record = self.record(hit, session)?;
         let country_of = record.hit.features.country.or(record.chain.country);
@@ -1285,7 +1285,7 @@ impl Placer<'_, '_> {
         &self,
         stated: &StatedPlaces,
         hit: &TextSearchHit,
-        session: &Session,
+        session: &Request,
     ) -> Result<bool> {
         let record = self.record(hit, session)?;
         let names = |stated: &Stated| {
@@ -1300,7 +1300,7 @@ impl Placer<'_, '_> {
         hit: &TextSearchHit,
         numbered: Option<&QueryPlan>,
         found_inside: bool,
-        session: &Session,
+        session: &Request,
     ) -> Result<bool> {
         Ok(match (numbered, &stated.town) {
             _ if hit.placement == Placement::Misstated => true,
@@ -1318,7 +1318,7 @@ impl Placer<'_, '_> {
         })
     }
 
-    fn record<'h>(&self, hit: &'h TextSearchHit, session: &Session) -> Result<Record<'h>> {
+    fn record<'h>(&self, hit: &'h TextSearchHit, session: &Request) -> Result<Record<'h>> {
         let chain = self.chain(hit, session)?;
         let address = &hit.record.address;
         let mut towns = [&address.locality, &address.place]
@@ -1339,7 +1339,7 @@ impl Placer<'_, '_> {
         })
     }
 
-    fn chain(&self, hit: &TextSearchHit, session: &Session) -> Result<Rc<Chain>> {
+    fn chain(&self, hit: &TextSearchHit, session: &Request) -> Result<Rc<Chain>> {
         let pack = self.pack();
         let Some(reference) = pack.records().header(hit.record_id)?.context else {
             return Ok(Rc::default());
@@ -1461,7 +1461,7 @@ impl Placer<'_, '_> {
         town: &Stated,
         postcode: &QueryPostcode,
         record: &Record<'_>,
-        session: &Session,
+        session: &Request,
     ) -> Result<Stand> {
         let stand = self.form_stand(town, postcode, record, session)?;
         match town.by_name() {
@@ -1477,7 +1477,7 @@ impl Placer<'_, '_> {
         town: &Stated,
         postcode: &QueryPostcode,
         record: &Record<'_>,
-        session: &Session,
+        session: &Request,
     ) -> Result<Stand> {
         if record.finer(Tier::Town) {
             return Ok(Stand::Silent);
@@ -1539,7 +1539,7 @@ impl Placer<'_, '_> {
         Ok(town.postal && self.judging.postcodes.postcode_agreement(hit, postcode)? == Some(true))
     }
 
-    fn near(&self, town: &Stated, record: &Record<'_>, session: &Session) -> Result<bool> {
+    fn near(&self, town: &Stated, record: &Record<'_>, session: &Request) -> Result<bool> {
         if !town.ids.is_empty() && !town.has_points() {
             return Ok(false);
         }
@@ -2356,7 +2356,7 @@ mod tests {
             focus: None,
             limit: 5,
         };
-        let session = Session::new(SEARCH_BUDGET);
+        let session = Request::new(Budget::DEFAULT);
         let mut pool = Pool {
             candidates: Vec::new(),
         };

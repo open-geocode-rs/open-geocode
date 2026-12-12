@@ -6,6 +6,7 @@ impl TextSearcher {
         options: &TextSearchOptions,
         hits: Vec<TextSearchHit>,
         settled: bool,
+        request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let layer = options.layer.as_deref();
         let filters = Filters::new(layer, &options.countries, options.bbox);
@@ -61,7 +62,7 @@ impl TextSearcher {
                 }
                 searched_unlisted = true;
             }
-            let retry = self.retry_number(options, reading)?;
+            let retry = self.retry_number(options, reading, request)?;
             held |= reading.holds_written(&retry);
             if street.is_none() {
                 street = reading.on_street(&retry);
@@ -118,14 +119,14 @@ impl TextSearcher {
             && !settled_on_street
             && let Some(text) = area_text
         {
-            let town = self.stated_town(options, &text)?;
+            let town = self.stated_town(options, &text, request)?;
             let answered = town
                 .as_ref()
                 .or_else(|| first.as_ref().filter(|hit| coarse(hit)));
             let area = match (answered, variants.is_empty()) {
                 (None, _) => None,
-                (Some(_), true) => self.area_named_last(options, &text, answered)?,
-                (Some(_), false) => self.named_area(options, answered)?,
+                (Some(_), true) => self.area_named_last(options, &text, answered, request)?,
+                (Some(_), false) => self.named_area(options, answered, request)?,
             };
             let outside = |hit: &TextSearchHit| {
                 town.as_ref().is_some_and(|town| {
@@ -152,6 +153,7 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         answered: Option<&TextSearchHit>,
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         let mut tried = Vec::<String>::new();
         for reading in number_reading::address_variants(&options.query) {
@@ -163,7 +165,7 @@ impl TextSearcher {
             tried.push(text.to_owned());
             let area = options.retry_as(text.to_owned(), Layer::Neighbourhood);
             let found = self
-                .search_at(&area, Depth::Retry)?
+                .search_at(&area, Depth::Retry, request)?
                 .into_iter()
                 .find(|hit| {
                     !hit.fallback
@@ -184,6 +186,7 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         text: &str,
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         for prefix in number_reading::place_texts(text)
             .into_iter()
@@ -191,7 +194,7 @@ impl TextSearcher {
         {
             let towns = options.retry_as(prefix.to_owned(), Layer::Locality);
             let found = self
-                .search_at(&towns, Depth::Retry)?
+                .search_at(&towns, Depth::Retry, request)?
                 .into_iter()
                 .find(|hit| {
                     !hit.fallback
@@ -211,10 +214,11 @@ impl TextSearcher {
         options: &TextSearchOptions,
         text: &str,
         answered: Option<&TextSearchHit>,
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         let area = options.retry_as(text.to_owned(), Layer::Neighbourhood);
         Ok(self
-            .search_at(&area, Depth::Retry)?
+            .search_at(&area, Depth::Retry, request)?
             .into_iter()
             .find(|hit| {
                 !hit.fallback
@@ -229,9 +233,10 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         reading: &mut number_reading::AddressVariant,
+        request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let alternative = options.retry_as(reading.query.clone(), Layer::Address);
-        self.search_at_with(&alternative, Depth::Retry, |offered| {
+        self.search_at_with(&alternative, Depth::Retry, request, |offered| {
             self.witness_number_reading(reading, offered)?;
             Ok(true)
         })

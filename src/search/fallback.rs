@@ -8,8 +8,9 @@ impl TextSearcher {
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
         limit: usize,
+        request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
-        let session = Session::new(self.budget);
+        request.begin_pipeline();
         let Readings {
             mut plans,
             text_count,
@@ -30,7 +31,7 @@ impl TextSearcher {
                 let area = spelt(&self.queries(), &area, &spellings)?;
                 for layer in layers {
                     crate::stop::check()?;
-                    if !session.allows_search() {
+                    if !request.allows_search() {
                         return Ok(Vec::new());
                     }
                     let search = Search {
@@ -51,7 +52,7 @@ impl TextSearcher {
                         &stated,
                         Attempt::Scoped,
                         &search,
-                        &session,
+                        request,
                         &mut |_| Ok(true),
                     )?;
                     hits.extend(contradicted);

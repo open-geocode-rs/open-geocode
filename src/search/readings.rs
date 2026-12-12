@@ -658,7 +658,7 @@ mod tests {
                 &stated,
                 Attempt::Scoped,
                 &search,
-                &Session::new(SEARCH_BUDGET),
+                &Request::new(Budget::DEFAULT),
                 &mut |_| Ok(true),
             )
             .expect("search");

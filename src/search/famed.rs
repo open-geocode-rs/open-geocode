@@ -850,6 +850,7 @@ impl TextSearcher {
         famed: &Famed,
         options: &TextAutocompleteOptions,
         more: bool,
+        request: &super::Request,
     ) -> Result<Vec<TextSearchHit>> {
         let Some(text) = search_key(options.query.trim()) else {
             return Ok(Vec::new());
@@ -891,7 +892,6 @@ impl TextSearcher {
             };
             self.famed_named(famed, options, pass, &mut found, (any, any_hit))?;
             let judging = self.judging();
-            let session = super::Session::new(self.budget);
             for at in (1..tokens.len()).rev() {
                 let (name, place) = tokens.split_at(at);
                 let area = super::completion::Area::of(
@@ -903,7 +903,7 @@ impl TextSearcher {
                 if !area.resolves(0) {
                     continue;
                 }
-                let placed = |hit: &TextSearchHit, _: &Names| area.holds(hit, &session);
+                let placed = |hit: &TextSearchHit, _: &Names| area.holds(hit, request);
                 self.famed_in_a_row(famed, options, name, &mut found, (any, &placed))?;
             }
         }

@@ -5,6 +5,7 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         hits: &[TextSearchHit],
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         if hits.first().is_some_and(|hit| {
             hit.matched.housenumber == Some(PartMatch::Matched)
@@ -45,6 +46,7 @@ impl TextSearcher {
                 &Filters::new(None, &options.countries, options.bbox),
                 None,
                 1,
+                request,
             )?
             .into_iter()
             .find_map(|hit| {
@@ -69,7 +71,7 @@ impl TextSearcher {
                 ..options.clone()
             };
             if let Some(hit) = self
-                .search_at(&retry, Depth::Retry)?
+                .search_at(&retry, Depth::Retry, request)?
                 .into_iter()
                 .find(|hit| {
                     hit.matched.housenumber == Some(PartMatch::Matched)
@@ -89,6 +91,7 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         hits: &[TextSearchHit],
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         let Some(anchor) = hits.first().filter(|hit| {
             hit.matched.housenumber != Some(PartMatch::Matched)
@@ -146,7 +149,7 @@ impl TextSearcher {
             ..TextAutocompleteOptions::new(words[..end].join(" "), 3)
         };
         for candidate in self
-            .completion()
+            .completion(request)
             .autocomplete_as(&complete, Completion::AddressPrefix)?
         {
             let Some(street) = candidate.record.address.street.as_deref() else {
@@ -157,7 +160,7 @@ impl TextSearcher {
                 ..options.clone()
             };
             if let Some(hit) = self
-                .search_at(&retry, Depth::Retry)?
+                .search_at(&retry, Depth::Retry, request)?
                 .into_iter()
                 .find(|hit| {
                     hit.record_id == candidate.record_id
@@ -177,6 +180,7 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         hits: &mut Vec<TextSearchHit>,
+        request: &Request,
     ) -> Result<()> {
         let Some(first) = hits.first().filter(|hit| {
             hit.matched.housenumber == Some(PartMatch::Matched)
@@ -227,7 +231,7 @@ impl TextSearcher {
             ..options.clone()
         };
         if let Some(chosen) = self
-            .search_at(&retry, Depth::Retry)?
+            .search_at(&retry, Depth::Retry, request)?
             .into_iter()
             .find(answers_named_street)
         {
@@ -241,6 +245,7 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         hits: &[TextSearchHit],
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         let exact = |hit: &TextSearchHit| {
             hit.record.layer == Layer::Address.as_str()
@@ -310,7 +315,7 @@ impl TextSearcher {
             layer: Some(Layer::Address.as_str().to_string()),
             ..options.clone()
         };
-        let hits = self.search_at(&retry, Depth::Retry)?;
+        let hits = self.search_at(&retry, Depth::Retry, request)?;
         let mut exact = hits.into_iter().filter(exact);
         let Some(mut hit) = exact.next() else {
             return Ok(None);

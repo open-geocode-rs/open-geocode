@@ -6,7 +6,6 @@ use std::{
     path::Path,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 use crate::error::{Error, Result};
@@ -85,7 +84,7 @@ pub struct TextSearcher {
     confidence: Option<confidence::Model>,
     ranker: Option<Ranker>,
     places: bool,
-    budget: Duration,
+    budget: Budget,
     structured: Option<Arc<StructuredIndex>>,
     prefix_lists: Option<Arc<prefix_lists::PrefixLists>>,
     famed: Option<Arc<famed::Famed>>,
@@ -329,10 +328,6 @@ pub struct AddressGeocodeHit {
 }
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 10;
-#[cfg(not(test))]
-pub const SEARCH_BUDGET: Duration = Duration::from_millis(300);
-#[cfg(test)]
-pub const SEARCH_BUDGET: Duration = Duration::from_secs(3_600);
 pub const MAX_AUTOCOMPLETE_LIMIT: usize = 20;
 const POSTCODE_RECORDS_READ: usize = 16;
 
@@ -469,7 +464,7 @@ impl TextSearcher {
             confidence,
             ranker,
             places: false,
-            budget: SEARCH_BUDGET,
+            budget: Budget::DEFAULT,
             structured,
             prefix_lists,
             famed,
@@ -503,7 +498,7 @@ impl TextSearcher {
         self
     }
 
-    pub fn with_budget(mut self, budget: Duration) -> Self {
+    pub fn with_budget(mut self, budget: Budget) -> Self {
         self.budget = budget;
         self
     }
@@ -533,7 +528,15 @@ impl TextSearcher {
     }
 
     pub fn search(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
-        let hits = self.search_at(options, Depth::Query)?;
+        self.search_within(options, &Request::new(self.budget))
+    }
+
+    fn search_within(
+        &self,
+        options: &TextSearchOptions,
+        request: &Request,
+    ) -> Result<Vec<TextSearchHit>> {
+        let hits = self.search_at(options, Depth::Query, request)?;
         let layer = options.layer.as_deref();
         if effective_limit(options.limit) == 0
             || self.places
@@ -544,7 +547,7 @@ impl TextSearcher {
         if let Some(mut reading) =
             number_reading::french_variant(&options.query, layer, hits.first())
         {
-            let retry = self.retry_number(options, &mut reading)?;
+            let retry = self.retry_number(options, &mut reading, request)?;
             return Ok(lead_with(
                 hits,
                 reading.unique_confirmed(retry),
@@ -554,7 +557,7 @@ impl TextSearcher {
         let settled = !number_reading::allows_retry(layer, hits.iter());
         if !japanese_address(options, &hits) {
             if !settled && let Some(mut reading) = number_reading::address_variant(&options.query) {
-                let retry = self.retry_number(options, &mut reading)?;
+                let retry = self.retry_number(options, &mut reading, request)?;
                 return Ok(lead_with(
                     hits,
                     reading.unique_confirmed(retry),
@@ -563,17 +566,23 @@ impl TextSearcher {
             }
             return Ok(hits);
         }
-        self.search_japanese_address(options, hits, settled)
+        self.search_japanese_address(options, hits, settled, request)
     }
 
-    fn search_at(&self, options: &TextSearchOptions, depth: Depth) -> Result<Vec<TextSearchHit>> {
-        self.search_at_with(options, depth, |_| Ok(true))
+    fn search_at(
+        &self,
+        options: &TextSearchOptions,
+        depth: Depth,
+        request: &Request,
+    ) -> Result<Vec<TextSearchHit>> {
+        self.search_at_with(options, depth, request, |_| Ok(true))
     }
 
     fn search_at_with(
         &self,
         options: &TextSearchOptions,
         depth: Depth,
+        request: &Request,
         accept: impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Vec<TextSearchHit>> {
         let limit = effective_limit(options.limit);
@@ -589,9 +598,12 @@ impl TextSearcher {
         let query_text = cleaned.as_str();
 
         let filters = Filters::of(options);
-        let mut named =
-            self.place_search()
-                .places_by_name(query_text, &filters, options.focus, limit)?;
+        let mut named = self.place_search(request).places_by_name(
+            query_text,
+            &filters,
+            options.focus,
+            limit,
+        )?;
         if named.len() >= limit {
             self.present(&mut named, &[], Numbered::No)?;
             if !self.places {
@@ -608,6 +620,7 @@ impl TextSearcher {
             Parses::All,
             None,
             Retrieval::Structured,
+            request,
             accept,
         )?;
         let mut hits = self.order(
@@ -620,23 +633,27 @@ impl TextSearcher {
                 .plans
                 .iter()
                 .any(|plan| plan.house_number.is_some()),
+            request,
         )?;
         if depth == Depth::Query && !self.places && variants.numbered == Numbered::Yes {
-            let recovered = if let Some(hit) = self.address_with_numeric_street(options, &hits)? {
-                Some(hit)
-            } else {
-                self.address_with_abbreviated_street(options, &hits)?
-            };
+            let recovered =
+                if let Some(hit) = self.address_with_numeric_street(options, &hits, request)? {
+                    Some(hit)
+                } else {
+                    self.address_with_abbreviated_street(options, &hits, request)?
+                };
             if let Some(hit) = recovered {
                 hits.insert(0, hit);
-            } else if let Some(hit) = self.address_with_unconfirmed_neighbourhood(options, &hits)? {
+            } else if let Some(hit) =
+                self.address_with_unconfirmed_neighbourhood(options, &hits, request)?
+            {
                 promote_neighbourhood(&mut hits, hit, &variants.countries);
             } else if options.layer.is_none() {
-                self.prefer_exact_street(options, &mut hits)?;
+                self.prefer_exact_street(options, &mut hits, request)?;
             }
         }
         if hits.is_empty() && filters.layer.is_none() {
-            hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1)?;
+            hits = self.fallback(query_text, &[], &filters, options.focus, limit + 1, request)?;
         }
         one_per_item(&self.pack, &mut hits, limit)?;
         self.present(&mut hits, &variants.plans, variants.numbered)?;
@@ -656,6 +673,7 @@ impl TextSearcher {
             return Ok((Vec::new(), Vec::new()));
         }
         let filters = Filters::of(options);
+        let request = Request::new(self.budget);
         let mut pooled = Vec::new();
         let mut hits = self
             .search_variants(
@@ -667,6 +685,7 @@ impl TextSearcher {
                 Parses::All,
                 Some(&mut pooled),
                 Retrieval::TextOnly,
+                &request,
                 |_| Ok(true),
             )?
             .answers
@@ -729,8 +748,13 @@ impl TextSearcher {
             ..Ranking::default()
         };
         let records = self.pack.records();
-        self.documents()
-            .ranked_hits(&BooleanQuery::new(query), &ranking, limit, &mut |hit| {
+        let request = Request::new(self.budget);
+        self.documents().ranked_hits(
+            &BooleanQuery::new(query),
+            &ranking,
+            limit,
+            &request,
+            &mut |hit| {
                 Ok(hit.record.layer == Layer::Poi.as_str()
                     && filters.admit(hit)
                     && hit.record.point.is_some_and(|point| {
@@ -741,7 +765,8 @@ impl TextSearcher {
                     && records.poi_category_is(hit.record_id, |category| {
                         crate::categories::holds(categories, category)
                     })?)
-            })
+            },
+        )
     }
 
     pub(crate) fn street_keys(&self, words: &[String]) -> Vec<String> {
@@ -1396,8 +1421,6 @@ fn filter_by<T>(items: Vec<T>, keep: impl Fn(usize) -> bool) -> Vec<T> {
         .collect()
 }
 
-const MAX_SEARCHES: usize = 16;
-
 #[cfg(test)]
 thread_local! {
     static LAST_STRUCTURED: Cell<bool> = const { Cell::new(false) };
@@ -1428,7 +1451,7 @@ struct StructuredContext<'a, 'b> {
     readings: &'a [Reading],
     stated: &'a [StatedPlaces],
     search: &'a Search<'b>,
-    session: &'a Session,
+    request: &'a Request,
 }
 
 struct StructuredFound {
@@ -2043,10 +2066,11 @@ pub fn rank_places(
     if !reach::ranks(options) {
         return Ok(hits);
     }
-    let famous = match searcher.completion().listed_places(options)? {
+    let request = Request::new(searcher.budget);
+    let famous = match searcher.completion(&request).listed_places(options)? {
         Some(listed) => listed,
         None => match &searcher.famed {
-            Some(famed) => searcher.famed_places(famed, options, !read)?,
+            Some(famed) => searcher.famed_places(famed, options, !read, &request)?,
             None => Vec::new(),
         },
     };
@@ -2116,24 +2140,27 @@ fn suggest_typed(
     if options.layer.as_deref() == Some(Layer::Poi.as_str()) {
         return places.autocomplete(options, typed);
     }
+    let request = typed.request();
     if addresses
-        .completion()
+        .completion(request)
         .numbered_completion_focus(options)
         .is_some()
     {
         return addresses.autocomplete(options, typed);
     }
     let directional = addresses
-        .completion()
+        .completion(request)
         .qualified_directional_completion(options)?;
     if !directional.is_empty() {
         return Ok(directional);
     }
     let tier = |completion, only_near: bool| -> Result<Vec<TextSearchHit>> {
         let mut addresses = addresses
-            .completion()
+            .completion(request)
             .autocomplete_as(options, completion)?;
-        let mut places = places.completion().autocomplete_as(options, completion)?;
+        let mut places = places
+            .completion(request)
+            .autocomplete_as(options, completion)?;
         if let (true, Some(focus)) = (only_near, options.focus) {
             addresses.retain(|hit| within_bias(hit, focus));
             places.retain(|hit| within_bias(hit, focus));
@@ -3106,7 +3133,9 @@ mod tests {
             focus: Some(LISTED_CALLER),
             bbox: None,
         };
-        let found = searcher.famed_places(famed, &options, true).expect("famed");
+        let found = searcher
+            .famed_places(famed, &options, true, &Request::new(Budget::DEFAULT))
+            .expect("famed");
         assert!(found.iter().any(|hit| hit.record.id == "osm:node:19"));
         assert_eq!(first_ranked("oslo").as_deref(), Some("osm:node:19"));
     }
@@ -3377,7 +3406,7 @@ mod tests {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
         let options = TextSearchOptions::new("182 Pedro Street, Old Market, Maridale", 5);
         let recovered = searcher
-            .address_with_unconfirmed_neighbourhood(&options, &[])
+            .address_with_unconfirmed_neighbourhood(&options, &[], &Request::new(Budget::DEFAULT))
             .expect("recover address")
             .expect("address");
         let mut scored = recovered.clone();
@@ -3841,11 +3870,14 @@ pub use completion::TypedPlaces;
 
 impl TextSearcher {
     pub fn place_in_area(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
-        self.completion().place_in_area(options, &self.judging())
+        let request = Request::new(self.budget);
+        self.completion(&request)
+            .place_in_area(options, &self.judging())
     }
 
     pub fn short_named(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
-        self.completion().short_named(options)
+        let request = Request::new(self.budget);
+        self.completion(&request).short_named(options)
     }
 
     pub(crate) fn in_scope(
@@ -3856,11 +3888,12 @@ impl TextSearcher {
         in_scope(&self.pack, options, hit)
     }
 
-    fn completion(&self) -> completion::Autocomplete<'_> {
+    fn completion<'a>(&'a self, request: &'a Request) -> completion::Autocomplete<'a> {
         completion::Autocomplete {
             documents: self.documents(),
             confidence: self.confidence.as_ref(),
             prefix_lists: self.prefix_lists.as_deref(),
+            request,
         }
     }
 }
@@ -3916,20 +3949,23 @@ impl TextSearcher {
         prefix: bool,
         typed: &TypedPlaces<'_>,
     ) -> Result<PlacePoint> {
-        self.place_search().place_point(words, focus, prefix, typed)
+        self.place_search(typed.request())
+            .place_point(words, focus, prefix, typed)
     }
 
     pub(crate) fn qualified_pois(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
-        self.place_search().qualified_pois(options)
+        let request = Request::new(self.budget);
+        self.place_search(&request).qualified_pois(options)
     }
 
     pub(crate) fn matches_poi_name(&self, hit: &TextSearchHit, query: &str) -> Result<bool> {
-        self.place_search().matches_poi_name(hit, query)
+        let request = Request::new(self.budget);
+        self.place_search(&request).matches_poi_name(hit, query)
     }
 
-    fn place_search(&self) -> place_search::PlaceSearch<'_> {
+    fn place_search<'a>(&'a self, request: &'a Request) -> place_search::PlaceSearch<'a> {
         place_search::PlaceSearch {
-            completion: self.completion(),
+            completion: self.completion(request),
             judging: self.judging(),
         }
     }
@@ -3946,7 +3982,11 @@ use answer::StreetFit;
 
 mod pool;
 use answer::Precision;
-use pool::{Attempt, Candidate, Offered, PlacedOutside, Pool, Pooled, Session};
+use pool::{Attempt, Candidate, Offered, PlacedOutside, Pool, Pooled};
+
+mod request;
+use request::Request;
+pub use request::{Budget, MAX_SEARCHES, MAX_WALKED};
 
 mod fallback;
 

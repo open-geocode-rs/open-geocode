@@ -9,6 +9,7 @@ pub(super) struct Autocomplete<'a> {
     pub(super) documents: documents::Documents<'a>,
     pub(super) confidence: Option<&'a confidence::Model>,
     pub(super) prefix_lists: Option<&'a prefix_lists::PrefixLists>,
+    pub(super) request: &'a Request,
 }
 
 pub struct TypedPlaces<'s> {
@@ -21,7 +22,13 @@ pub struct TypedPlaces<'s> {
     places_typed: Vec<bool>,
     readings: Vec<OnceCell<ReadPlaces>>,
     names: AreaNames,
-    session: Session,
+    request: Request,
+}
+
+impl TypedPlaces<'_> {
+    pub(super) fn request(&self) -> &Request {
+        &self.request
+    }
 }
 
 impl fmt::Debug for TypedPlaces<'_> {
@@ -133,7 +140,7 @@ impl TypedPlaces<'_> {
         let placer = judging.placer();
         let judge = |stated: &Option<StatedPlaces>| -> Result<Placement> {
             match stated {
-                Some(stated) => Ok(placer.judge(stated, hit, &self.session)?.placement),
+                Some(stated) => Ok(placer.judge(stated, hit, &self.request)?.placement),
                 None => Ok(Placement::Held),
             }
         };
@@ -143,7 +150,7 @@ impl TypedPlaces<'_> {
         let by_prefix = || -> Result<bool> {
             Ok(names_begin(&judging, hit, &typing.words, &self.names)?
                 || (match &typing.head {
-                    Some(head) => lies_in(placer.judge(head, hit, &self.session)?.placement),
+                    Some(head) => lies_in(placer.judge(head, hit, &self.request)?.placement),
                     None => false,
                 } && names_begin(&judging, hit, &typing.last, &self.names)?))
         };
@@ -454,34 +461,34 @@ impl Area<'_, '_> {
         &self,
         read: &[StatedPlaces],
         hit: &TextSearchHit,
-        session: &Session,
+        request: &Request,
     ) -> Result<bool> {
         for stated in read {
-            if lies_in(self.placer.judge(stated, hit, session)?.placement) {
+            if lies_in(self.placer.judge(stated, hit, request)?.placement) {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    pub(super) fn holds(&self, hit: &TextSearchHit, session: &Session) -> Result<bool> {
+    pub(super) fn holds(&self, hit: &TextSearchHit, request: &Request) -> Result<bool> {
         let mut judged = false;
         for (at, read) in self.readings.iter().enumerate() {
             let inside = match &self.typing {
                 Some((typed_at, typed)) if *typed_at == at => {
                     if names_begin(self.judging, hit, &typed.words, &self.names)?
-                        || (self.lies_in_any(&typed.head, hit, session)?
+                        || (self.lies_in_any(&typed.head, hit, request)?
                             && names_begin(self.judging, hit, &typed.last, &self.names)?)
                     {
                         true
                     } else if read.is_empty() {
                         return Ok(false);
                     } else {
-                        self.lies_in_any(read, hit, session)?
+                        self.lies_in_any(read, hit, request)?
                     }
                 }
                 _ if read.is_empty() => continue,
-                _ => self.lies_in_any(read, hit, session)?,
+                _ => self.lies_in_any(read, hit, request)?,
             };
             if !inside {
                 return Ok(false);
@@ -605,7 +612,7 @@ impl Autocomplete<'_> {
             })
             .unwrap_or_default();
         let mut found = Vec::<(u8, TextSearchHit)>::new();
-        let session = Session::new(SEARCH_BUDGET);
+        let request = self.request;
         for tail in 1..words.len().min(4) {
             let (head, area) = words.split_at(words.len() - tail);
             let (head, area) = (head.join(" "), area.join(" "));
@@ -641,7 +648,7 @@ impl Autocomplete<'_> {
                 {
                     continue;
                 }
-                if placed.holds(&hit, &session)? {
+                if placed.holds(&hit, request)? {
                     found.push((importance(self.documents.pack, hit.record_id)?, hit));
                 }
             }
@@ -766,11 +773,13 @@ impl Autocomplete<'_> {
             typed_words: 1,
             ..Ranking::default()
         };
-        let mut hits = self
-            .documents
-            .ranked_hits(&query, &ranking, FAME_WINDOW, &mut |hit| {
-                Ok(filters.admit(hit) && reach::is_famed(&hit.record.layer))
-            })?;
+        let mut hits = self.documents.ranked_hits(
+            &query,
+            &ranking,
+            FAME_WINDOW,
+            self.request,
+            &mut |hit| Ok(filters.admit(hit) && reach::is_famed(&hit.record.layer)),
+        )?;
         let dictionaries = self.documents.queries.tagger.dictionaries();
         for id in dictionaries
             .areas(&text)
@@ -836,11 +845,13 @@ impl Autocomplete<'_> {
             typed_words: u8::try_from(tokens.len()).unwrap_or(u8::MAX),
             ..Ranking::default()
         };
-        let mut hits = self
-            .documents
-            .ranked_hits(&query, &ranking, FAME_WINDOW, &mut |hit| {
-                Ok(filters.admit(hit) && reach::is_famed(&hit.record.layer))
-            })?;
+        let mut hits = self.documents.ranked_hits(
+            &query,
+            &ranking,
+            FAME_WINDOW,
+            self.request,
+            &mut |hit| Ok(filters.admit(hit) && reach::is_famed(&hit.record.layer)),
+        )?;
         let highlighter = highlight::Highlighter::new(Completion::InOrder, None, tokens, true);
         for hit in &mut hits {
             hit.features.prefix = true;
@@ -1028,11 +1039,13 @@ impl Autocomplete<'_> {
             typed_words: u8::try_from(street.len() + 2).unwrap_or(u8::MAX),
             ..Ranking::default()
         };
-        let mut hits =
-            self.documents
-                .ranked_hits(&query, &ranking, TOWN_PREFIX_WINDOW, &mut |hit| {
-                    Ok(filters.admit(hit))
-                })?;
+        let mut hits = self.documents.ranked_hits(
+            &query,
+            &ranking,
+            TOWN_PREFIX_WINDOW,
+            self.request,
+            &mut |hit| Ok(filters.admit(hit)),
+        )?;
         let town_starts = |hit: &TextSearchHit| {
             let address = &hit.record.address;
             [address.locality.as_deref(), address.place.as_deref()]
@@ -1136,6 +1149,7 @@ impl Autocomplete<'_> {
             &BooleanQuery::new(clauses),
             &ranking,
             TOWN_PREFIX_WINDOW,
+            self.request,
             &mut |hit| {
                 let estimated = hit
                     .record
@@ -1240,11 +1254,11 @@ impl Autocomplete<'_> {
             regional: true,
             ..Ranking::default()
         };
-        let mut hits = self
-            .documents
-            .ranked_hits(&query, &ranking, limit + 1, &mut |hit| {
-                Ok(filters.admit(hit))
-            })?;
+        let mut hits =
+            self.documents
+                .ranked_hits(&query, &ranking, limit + 1, self.request, &mut |hit| {
+                    Ok(filters.admit(hit))
+                })?;
         for hit in &mut hits {
             let features = &mut hit.features;
             features.prefix = true;
@@ -1295,7 +1309,7 @@ impl TextSearcher {
             places_typed: Vec::new(),
             readings: Vec::new(),
             names: AreaNames::default(),
-            session: Session::new(self.budget),
+            request: Request::new(self.budget),
         };
         if typed.text.split_whitespace().nth(1).is_none() {
             return Ok(typed);
@@ -1357,12 +1371,14 @@ impl TextSearcher {
         typed: &TypedPlaces<'_>,
     ) -> Result<Vec<TextSearchHit>> {
         let directional = self
-            .completion()
+            .completion(&typed.request)
             .qualified_directional_completion(options)?;
         if !directional.is_empty() {
             return Ok(directional);
         }
-        let scoped = self.completion().numbered_completion_focus(options);
+        let scoped = self
+            .completion(&typed.request)
+            .numbered_completion_focus(options);
         let street = scoped
             .and_then(|_| search_key(&options.query))
             .map(|query| expand_address_abbreviations(&query));
@@ -1404,14 +1420,16 @@ impl TextSearcher {
                     ..options.clone()
                 };
                 let mut hits = self
-                    .completion()
+                    .completion(&typed.request)
                     .autocomplete_as(&local, Completion::AddressPrefix)?;
                 hits.retain(|hit| matching(hit, point));
                 if !hits.is_empty() {
                     return Ok(hits);
                 }
             }
-            let mut hits = self.completion().autocomplete_as(options, completion)?;
+            let mut hits = self
+                .completion(&typed.request)
+                .autocomplete_as(options, completion)?;
             if let Some(point) = scoped {
                 if options.focus.is_some() {
                     let (near, other): (Vec<_>, Vec<_>) =
@@ -1522,12 +1540,15 @@ impl TextSearcher {
             }
             None => query,
         };
-        let found = self.search(&TextSearchOptions {
-            countries: options.countries.clone(),
-            focus: options.focus,
-            bbox: options.bbox,
-            ..TextSearchOptions::new(sought, 5)
-        })?;
+        let found = self.search_within(
+            &TextSearchOptions {
+                countries: options.countries.clone(),
+                focus: options.focus,
+                bbox: options.bbox,
+                ..TextSearchOptions::new(sought, 5)
+            },
+            &typed.request,
+        )?;
         let houses = found.into_iter().filter(|hit| {
             let address = &hit.record.address;
             matches!(hit.record.layer.as_str(), "address" | "interpolation")
@@ -1548,7 +1569,7 @@ impl TextSearcher {
         });
         let completed = match being_typed {
             Some(_) => complete_typed(typed, houses)?,
-            None => self.complete_stated(options, &reading, houses)?,
+            None => self.complete_stated(options, &reading, houses, &typed.request)?,
         };
         Ok(completed
             .map(|mut hit| {
@@ -1563,6 +1584,7 @@ impl TextSearcher {
         options: &TextAutocompleteOptions,
         reading: &Reading,
         houses: impl Iterator<Item = TextSearchHit>,
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         let judging = self.judging();
         let placer = judging.placer();
@@ -1578,14 +1600,13 @@ impl TextSearcher {
         {
             return Ok(None);
         }
-        let session = Session::new(self.budget);
         let mut outside = None;
         for mut hit in houses {
             if hit.placement.is_outside() {
                 outside.get_or_insert(hit);
                 continue;
             }
-            let verdict = placer.judge(&stated, &hit, &session)?;
+            let verdict = placer.judge(&stated, &hit, request)?;
             let town = match (&stated.town, verdict.town) {
                 (_, Some(Stand::Holds)) => true,
                 (Some(town), Some(Stand::Partly)) => {
@@ -1669,7 +1690,7 @@ impl TextSearcher {
         let bbox = options.bbox.or_else(|| nearby.map(bias_bounds));
 
         let query_words = QueryWords::new(&query);
-        let session = Session::new(self.budget);
+        let request = &typed.request;
         let stated = self.judging().placer().resolve(plan, &options.countries)?;
         for layer in layers {
             if nearby.is_some() && *layer != Layer::Interpolation {
@@ -1687,7 +1708,7 @@ impl TextSearcher {
                 &stated,
                 Attempt::Scoped,
                 &search,
-                &session,
+                request,
                 &mut |offered| {
                     let hit = offered.hit;
                     Ok(
@@ -2032,7 +2053,7 @@ mod tests {
         let options = TextAutocompleteOptions::new("pike place mar", 5);
 
         let in_order = places
-            .completion()
+            .completion(&Request::new(Budget::DEFAULT))
             .autocomplete_as(&options, Completion::InOrder)
             .expect("in order");
         assert_eq!(in_order[0].record.id, "osm:node:1");

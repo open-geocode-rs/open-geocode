@@ -171,7 +171,7 @@ impl PlaceSearch<'_> {
         let query = options.query.trim();
         let filters = Filters::new(Some("poi"), &options.countries, options.bbox);
         let limit = effective_limit(options.limit);
-        let session = Session::new(SEARCH_BUDGET);
+        let request = self.completion.request;
         let mut splits = Vec::new();
         let lowercase = query.to_ascii_lowercase();
         if let Some((at, connector)) = [" near ", " in "]
@@ -311,7 +311,7 @@ impl PlaceSearch<'_> {
                     .enumerate()
                     .all(|(at, part)| area.resolves(at) || on_road(part))
                     && (qualifiers.iter().all(|part| on_road(part))
-                        || area.holds(&hit, &session)?);
+                        || area.holds(&hit, request)?);
                 if matches_initials || placed {
                     hit.highlights = typed_highlights(query, &hit.record.label);
                     matched.push(hit);
@@ -642,13 +642,13 @@ mod tests {
         let unstated = searcher.typed_places("", &[]).expect("typed places");
 
         let from_seattle = searcher
-            .place_search()
+            .place_search(&Request::new(Budget::DEFAULT))
             .place_point("amsterdam", Some([-122.33, 47.61]), false, &unstated)
             .expect("place");
         assert_eq!(from_seattle.near, None);
         assert_eq!(from_seattle.known, Some([4.89, 52.37]));
         let from_bozeman = searcher
-            .place_search()
+            .place_search(&Request::new(Budget::DEFAULT))
             .place_point("amsterdam", Some([-111.2, 45.7]), false, &unstated)
             .expect("place");
         assert_eq!(from_bozeman.near, Some([-111.3, 45.8]));
@@ -661,7 +661,7 @@ mod tests {
 
         let near = |words| {
             searcher
-                .place_search()
+                .place_search(&Request::new(Budget::DEFAULT))
                 .place_point(words, Some([-82.01, 42.0]), false, &unstated)
                 .expect("place")
                 .near
@@ -799,7 +799,7 @@ mod tests {
                 true,
                 Box::new(|options| {
                     searcher
-                        .completion()
+                        .completion(&Request::new(Budget::DEFAULT))
                         .short_named(options)
                         .expect("short name")
                 }),

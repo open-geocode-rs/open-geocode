@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use tantivy::{DocAddress, DocId, DocSet, Score, Searcher, TERMINATED, query::Weight};
 
 use super::{
+    Request,
     near::Ranges,
     rank_window::{RankKey, RankKeys, SegmentFocus, SegmentRankKeys},
 };
@@ -138,43 +139,53 @@ pub(super) fn walk(
     searcher: &Searcher,
     weight: &dyn Weight,
     ranges: Option<&Ranges>,
+    request: &Request,
     mut visit: impl FnMut(DocAddress, Score) -> Result<()>,
 ) -> Result<bool> {
     let every = [(0, TERMINATED)];
     let mut outside = false;
     let mut seen = 0usize;
-    for (ord, reader) in searcher.segment_readers().iter().enumerate() {
-        let runs: &[(DocId, DocId)] = match ranges {
-            Some(ranges) => ranges.runs(&reader.segment_id()),
-            None => &every,
-        };
-        if runs.is_empty() {
-            outside = true;
-            continue;
-        }
-        let alive = reader.alive_bitset();
-        let mut scorer = weight.scorer(reader, 1.0)?;
-        let mut doc = scorer.doc();
-        for &(start, end) in runs {
-            if doc < start {
+    let mut charged = 0usize;
+    'segments: {
+        for (ord, reader) in searcher.segment_readers().iter().enumerate() {
+            let runs: &[(DocId, DocId)] = match ranges {
+                Some(ranges) => ranges.runs(&reader.segment_id()),
+                None => &every,
+            };
+            if runs.is_empty() {
                 outside = true;
-                doc = scorer.seek(start);
+                continue;
             }
-            while doc < end {
-                if seen.is_multiple_of(CHECK_EVERY) {
-                    crate::stop::check()?;
+            let alive = reader.alive_bitset();
+            let mut scorer = weight.scorer(reader, 1.0)?;
+            let mut doc = scorer.doc();
+            for &(start, end) in runs {
+                if doc < start {
+                    outside = true;
+                    doc = scorer.seek(start);
                 }
-                seen += 1;
-                if alive.is_none_or(|alive| alive.is_alive(doc)) {
-                    visit(DocAddress::new(ord as u32, doc), scorer.score())?;
+                while doc < end {
+                    if seen.is_multiple_of(CHECK_EVERY) {
+                        crate::stop::check()?;
+                        request.walk(seen - charged);
+                        charged = seen;
+                        if request.spent() {
+                            break 'segments;
+                        }
+                    }
+                    seen += 1;
+                    if alive.is_none_or(|alive| alive.is_alive(doc)) {
+                        visit(DocAddress::new(ord as u32, doc), scorer.score())?;
+                    }
+                    doc = scorer.advance();
                 }
-                doc = scorer.advance();
             }
-        }
-        if doc != TERMINATED {
-            outside = true;
+            if doc != TERMINATED {
+                outside = true;
+            }
         }
     }
+    request.walk(seen - charged);
     Ok(outside)
 }
 

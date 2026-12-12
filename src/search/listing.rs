@@ -353,7 +353,9 @@ mod tests {
         };
         assert_eq!(
             searcher.search(&ambiguous).unwrap(),
-            searcher.search_at(&ambiguous, Depth::Query).unwrap()
+            searcher
+                .search_at(&ambiguous, Depth::Query, &Request::new(Budget::DEFAULT))
+                .unwrap()
         );
         assert_eq!(
             geocode(&searcher, "Quay Street 1番12号", Some("Queensport"), None),
@@ -490,6 +492,7 @@ mod tests {
             .search_at(
                 &TextSearchOptions::new("高槻市大蔵司二丁目169-132", 5),
                 Depth::Query,
+                &Request::new(Budget::DEFAULT),
             )
             .expect("raw");
         assert!(
