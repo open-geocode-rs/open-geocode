@@ -22,11 +22,12 @@ impl TextSearcher {
         pooled: Option<&mut Vec<TextSearchHit>>,
         retrieval: Retrieval,
         forms: Vec<FormText>,
+        request: &Request,
         mut accept: impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Variants> {
         #[cfg(test)]
         PIPELINE_ENTRIES.with(|entries| entries.set(entries.get() + 1));
-        let session = Session::new(self.budget);
+        request.begin_pipeline();
         let Readings {
             plans,
             scores,
@@ -44,7 +45,7 @@ impl TextSearcher {
         let numbered = Numbered::of(first_plan);
         let order = match (numbered, pieces.first()) {
             (Numbered::No, Some(best)) if !self.places => {
-                self.name_order(query_text, best, filters, focus)?
+                self.name_order(query_text, best, filters, focus, request)?
             }
             _ => None,
         };
@@ -105,7 +106,7 @@ impl TextSearcher {
                     readings: &readings[..looked_up],
                     stated: &stated,
                     search: &search,
-                    session: &session,
+                    request,
                     from: 0,
                 },
                 &mut accept,
@@ -120,7 +121,7 @@ impl TextSearcher {
                 parsed,
                 looked_up,
                 &search,
-                &session,
+                request,
                 &mut accept,
                 &mut pool,
             )?;
@@ -137,7 +138,7 @@ impl TextSearcher {
                     forms,
                     retrieval,
                     search: &search,
-                    session: &session,
+                    request,
                 },
                 &mut readings,
                 &mut stated,
@@ -145,7 +146,7 @@ impl TextSearcher {
                 &mut pool,
             )?;
             if let Some(explanation) = &explanation {
-                self.explain(explanation, &session, &mut pool)?;
+                self.explain(explanation, request, &mut pool)?;
             }
             if retrieval == Retrieval::Structured && !self.places {
                 self.japanese_listing(
@@ -154,7 +155,7 @@ impl TextSearcher {
                         readings: &readings,
                         stated: &stated,
                         filters,
-                        session: &session,
+                        request,
                     },
                     &mut pool,
                 )?;
@@ -182,7 +183,7 @@ impl TextSearcher {
             &stated,
             numbered_reading.map(|at| &readings[at].plan),
             focus,
-            &session,
+            request,
             limit,
         )?;
         for answer in &mut answers {
@@ -231,7 +232,7 @@ impl TextSearcher {
         parsed: usize,
         looked_up: usize,
         search: &Search<'_>,
-        session: &Session,
+        request: &Request,
         accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
         pool: &mut Pool,
     ) -> Result<()> {
@@ -246,7 +247,7 @@ impl TextSearcher {
         for reading in searched[..parsed].iter_mut().chain(trimmed) {
             reading.plan = spelt(&self.queries(), &reading.plan, &spellings)?;
         }
-        self.gather(readings, stated, 0..parsed, search, session, accept, pool)?;
+        self.gather(readings, stated, 0..parsed, search, request, accept, pool)?;
         let judging = self.judging();
         let placer = judging.placer();
         let numbered = readings
@@ -262,7 +263,7 @@ impl TextSearcher {
                     &candidate.hit,
                     numbered,
                     false,
-                    session,
+                    request,
                 )?
             {
                 found = true;
@@ -275,7 +276,7 @@ impl TextSearcher {
                 stated,
                 looked_up..readings.len(),
                 search,
-                session,
+                request,
                 accept,
                 pool,
             )?;
@@ -293,7 +294,7 @@ impl TextSearcher {
         stated: &[StatedPlaces],
         range: Range<usize>,
         search: &Search<'_>,
-        session: &Session,
+        request: &Request,
         accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
         pool: &mut Pool,
     ) -> Result<()> {
@@ -313,7 +314,7 @@ impl TextSearcher {
                 });
                 for (variant, plan) in variants.enumerate() {
                     crate::stop::check()?;
-                    if !session.allows_search() {
+                    if !request.allows_search() {
                         return Ok(());
                     }
                     let Judged {
@@ -326,7 +327,7 @@ impl TextSearcher {
                         &stated[index],
                         attempt,
                         search,
-                        session,
+                        request,
                         &mut *accept,
                     )?;
                     if variant > 0 {
@@ -356,7 +357,7 @@ impl TextSearcher {
         Ok(())
     }
 
-    fn explain(&self, explanation: &Explanation, session: &Session, pool: &mut Pool) -> Result<()> {
+    fn explain(&self, explanation: &Explanation, request: &Request, pool: &mut Pool) -> Result<()> {
         let mut explained = HashMap::<RowIndex, Option<f32>>::new();
         for candidate in &mut pool.candidates {
             crate::stop::check()?;
@@ -367,7 +368,7 @@ impl TextSearcher {
                 if explained.len() >= MAX_EXPLAINED {
                     continue;
                 }
-                let parts = self.judging().parts(&candidate.hit, session)?;
+                let parts = self.judging().parts(&candidate.hit, request)?;
                 let joint = joint_score(&self.tagger, explanation, &parts);
                 explained.insert(record_id, joint);
                 joint
@@ -383,7 +384,7 @@ impl TextSearcher {
         stated: &StatedPlaces,
         attempt: Attempt,
         search: &Search<'_>,
-        session: &Session,
+        request: &Request,
         accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Judged> {
         let Search {
@@ -409,7 +410,7 @@ impl TextSearcher {
         let judging = self.judging();
         let placer = judging.placer();
         let outside_of = |hit: &TextSearchHit| -> Result<bool> {
-            Ok(placer.judge(stated, hit, session)?.placement.is_outside())
+            Ok(placer.judge(stated, hit, request)?.placement.is_outside())
         };
         let query = self.queries().build_query(plan, pass, filters, &areas)?;
         let mut range_seeds = Vec::new();
@@ -418,46 +419,46 @@ impl TextSearcher {
             && plan.house_number.is_some()
             && plan.unit.is_none()
             && !self.pack.tiger_ranges.is_empty();
-        let mut candidates = self
-            .documents()
-            .ranked_hits(&query, &ranking, limit, &mut |hit| {
-                if !filters.admit(hit) {
-                    return Ok(false);
-                }
-                if outside_of(hit)? {
-                    if outside.len() < limit
-                        && accept(&Offered {
-                            session,
-                            plan,
-                            stated,
-                            hit,
-                        })?
-                    {
-                        outside.push(hit.clone());
+        let mut candidates =
+            self.documents()
+                .ranked_hits(&query, &ranking, limit, request, &mut |hit| {
+                    if !filters.admit(hit) {
+                        return Ok(false);
                     }
-                    return Ok(false);
-                }
-                if accept(&Offered {
-                    session,
-                    plan,
-                    stated,
-                    hit,
-                })? {
-                    return Ok(true);
-                }
-                if can_estimate
-                    && hit.record.layer == Layer::Street.as_str()
-                    && range_seeds.len() < limit
-                {
-                    range_seeds.push(hit.clone());
-                }
-                Ok(false)
-            })?;
+                    if outside_of(hit)? {
+                        if outside.len() < limit
+                            && accept(&Offered {
+                                request,
+                                plan,
+                                stated,
+                                hit,
+                            })?
+                        {
+                            outside.push(hit.clone());
+                        }
+                        return Ok(false);
+                    }
+                    if accept(&Offered {
+                        request,
+                        plan,
+                        stated,
+                        hit,
+                    })? {
+                        return Ok(true);
+                    }
+                    if can_estimate
+                        && hit.record.layer == Layer::Street.as_str()
+                        && range_seeds.len() < limit
+                    {
+                        range_seeds.push(hit.clone());
+                    }
+                    Ok(false)
+                })?;
         let mut keep = |hit: &TextSearchHit| -> Result<bool> {
             Ok(filters.admit(hit)
                 && !outside_of(hit)?
                 && accept(&Offered {
-                    session,
+                    request,
                     plan,
                     stated,
                     hit,
@@ -499,6 +500,6 @@ impl TextSearcher {
             }
         }
         candidates.extend(outside);
-        judging.judged(plan, attempt, &ranking, stated, candidates, session, limit)
+        judging.judged(plan, attempt, &ranking, stated, candidates, request, limit)
     }
 }

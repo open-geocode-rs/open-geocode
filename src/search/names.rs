@@ -111,6 +111,7 @@ impl TextSearcher {
         pieces: &[Tagged],
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
+        request: &Request,
     ) -> Result<Option<NameOrder>> {
         let mut parts = Vec::new();
         let mut found = Vec::<TextSearchHit>::new();
@@ -118,7 +119,7 @@ impl TextSearcher {
         while let Some(field) = fields.next() {
             if let Some(next) = fields.peek()
                 && let Some((part, hits)) =
-                    self.literal_comma_locality(&field, next, filters, focus)?
+                    self.literal_comma_locality(&field, next, filters, focus, request)?
             {
                 fields.next();
                 for hit in hits {
@@ -129,7 +130,7 @@ impl TextSearcher {
             }
             let mut runs = Vec::new();
             for (words, label) in &field {
-                runs.extend(self.part(words, *label, filters, focus)?);
+                runs.extend(self.part(words, *label, filters, focus, request)?);
             }
             let mut naming_whole = 0;
             for run in &runs {
@@ -141,7 +142,7 @@ impl TextSearcher {
                     .iter()
                     .max_by_key(|(words, _)| words.len())
                     .map_or(Label::Other, |(_, label)| *label);
-                self.part(&words, label, filters, focus)?
+                self.part(&words, label, filters, focus, request)?
             } else {
                 None
             };
@@ -185,7 +186,7 @@ impl TextSearcher {
                 if !part.may_name_a_street() {
                     continue;
                 }
-                for hit in self.records_named(&part.key, &streets, *near, within, true)? {
+                for hit in self.records_named(&part.key, &streets, *near, within, true, request)? {
                     match postcode {
                         Some(by) => near_postcode.push((at, *by, hit)),
                         None => part.admit(hit, &mut found),
@@ -214,7 +215,7 @@ impl TextSearcher {
                 .collect::<Vec<_>>();
             let mut gathered = HashSet::new();
             for asked in &street_keys {
-                for (hit, by_name) in self.place_search().by_name(
+                for (hit, by_name) in self.place_search(request).by_name(
                     asked,
                     asked,
                     &addresses,
@@ -246,7 +247,7 @@ impl TextSearcher {
             let mut seen = HashSet::new();
             for near in postcode.areas.iter().filter_map(|area| area.points.first()) {
                 for asked in &street_keys {
-                    for (hit, by_name) in self.place_search().by_name(
+                    for (hit, by_name) in self.place_search(request).by_name(
                         asked,
                         asked,
                         &addresses,
@@ -313,6 +314,7 @@ impl TextSearcher {
         right: &[(Vec<String>, Label)],
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
+        request: &Request,
     ) -> Result<Option<(Part, Vec<TextSearchHit>)>> {
         let left = field_words(left);
         let right = field_words(right);
@@ -331,7 +333,8 @@ impl TextSearcher {
         else {
             return Ok(None);
         };
-        let Some((part, hits)) = self.part(&joined, Label::Locality, filters, focus)? else {
+        let Some((part, hits)) = self.part(&joined, Label::Locality, filters, focus, request)?
+        else {
             return Ok(None);
         };
         for hit in &hits {
@@ -419,6 +422,7 @@ impl TextSearcher {
         label: Label,
         filters: &Filters<'_>,
         focus: Option<[f64; 2]>,
+        request: &Request,
     ) -> Result<Option<(Part, Vec<TextSearchHit>)>> {
         let Some(key) = search_key(&words.join(" ")) else {
             return Ok(None);
@@ -439,7 +443,7 @@ impl TextSearcher {
                 areas.extend(self.pack.countries_of(code));
             }
         }
-        let mut hits = self.records_named(&key, filters, focus, &[], false)?;
+        let mut hits = self.records_named(&key, filters, focus, &[], false, request)?;
         if key.chars().any(|c| c.is_ascii_digit())
             && let Some(code) = crate::text_index::compact_postcode(&key)
         {
@@ -495,10 +499,11 @@ impl TextSearcher {
         focus: Option<[f64; 2]>,
         within: &[String],
         other_type: bool,
+        request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let mut named = Vec::new();
         for asked in self.asked_keys(key) {
-            for (hit, _) in self.place_search().by_name(
+            for (hit, _) in self.place_search(request).by_name(
                 &asked,
                 &asked,
                 filters,
@@ -920,6 +925,7 @@ impl TextSearcher {
         options: &TextSearchOptions,
         depth: Depth,
         hits: &mut Vec<TextSearchHit>,
+        request: &Request,
     ) -> Result<Vec<bool>> {
         let sought = self.sought(order, hits)?;
         let searched = hits.len();
@@ -982,6 +988,7 @@ impl TextSearcher {
                     ..options.clone()
                 },
                 Depth::Bare,
+                request,
             )?;
             for (keys, _, hit) in &mut keyed {
                 keys.alone = bare

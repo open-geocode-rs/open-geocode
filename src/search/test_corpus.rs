@@ -1332,7 +1332,7 @@ pub(super) fn answer_plan(searcher: &TextSearcher, plan: &QueryPlan) -> Vec<Text
                 &stated,
                 attempt,
                 &search,
-                &Session::new(SEARCH_BUDGET),
+                &Request::new(Budget::DEFAULT),
                 &mut |_| Ok(true),
             )
             .expect("search");

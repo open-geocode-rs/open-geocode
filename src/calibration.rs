@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use rayon::prelude::*;
 use serde::Serialize;
@@ -80,7 +80,7 @@ pub fn run(options: &Options) -> Result<Report> {
     }
     let pack = Arc::new(pack::Reader::open(&options.pack)?);
     let mut searcher =
-        TextSearcher::from_pack(Arc::clone(&pack))?.with_budget(Duration::from_secs(3_600));
+        TextSearcher::from_pack(Arc::clone(&pack))?.with_budget(crate::search::Budget::UNLIMITED);
     searcher.set_ranker(None);
     let mut rng = SplitMix64(options.seed);
     let names = business_names(&pack, &mut rng)?;

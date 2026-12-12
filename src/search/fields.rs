@@ -14,7 +14,17 @@ impl TextSearcher {
         focus: Option<[f64; 2]>,
         bbox: Option<BoundingBox>,
     ) -> Result<Option<AddressGeocodeHit>> {
-        let (query, hits) = self.geocode_address_candidates(options, focus, bbox)?;
+        self.geocode_address_within(options, focus, bbox, &Request::new(self.budget))
+    }
+
+    pub(super) fn geocode_address_within(
+        &self,
+        options: &AddressGeocodeOptions,
+        focus: Option<[f64; 2]>,
+        bbox: Option<BoundingBox>,
+        request: &Request,
+    ) -> Result<Option<AddressGeocodeHit>> {
+        let (query, hits) = self.geocode_address_candidates(options, focus, bbox, request)?;
         Ok(hits
             .into_iter()
             .next()
@@ -26,6 +36,7 @@ impl TextSearcher {
         options: &AddressGeocodeOptions,
         focus: Option<[f64; 2]>,
         bbox: Option<BoundingBox>,
+        request: &Request,
     ) -> Result<(String, Vec<TextSearchHit>)> {
         let limit = effective_limit(options.limit);
         if limit == 0 {
@@ -74,8 +85,9 @@ impl TextSearcher {
             None,
             Retrieval::TextOnly,
             forms,
+            request,
             |offered| {
-                let verdict = placer.judge(offered.stated, offered.hit, offered.session)?;
+                let verdict = placer.judge(offered.stated, offered.hit, offered.request)?;
                 Ok(row_keeps(offered.plan, verdict, offered.hit))
             },
         )?;
@@ -85,7 +97,7 @@ impl TextSearcher {
             .collect::<Vec<_>>();
         if hits.is_empty() && options.layer.is_none() {
             let filters = Filters::new(None, &options.countries, bbox);
-            hits = self.fallback(address, &context, &filters, focus, 2)?;
+            hits = self.fallback(address, &context, &filters, focus, 2, request)?;
         }
         self.present(&mut hits, &plans, numbered)?;
         stated_country(&options.countries, &mut hits);

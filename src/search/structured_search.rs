@@ -42,7 +42,7 @@ impl StructuredSearch<'_> {
                 &ranking,
                 stated,
                 found,
-                cx.session,
+                cx.request,
                 usize::MAX,
             )?;
             let settling = settling
@@ -76,7 +76,7 @@ impl StructuredSearch<'_> {
                         &ranking,
                         stated,
                         tied,
-                        cx.session,
+                        cx.request,
                         usize::MAX,
                     )?
                     .hits;
@@ -177,7 +177,7 @@ impl StructuredSearch<'_> {
                 return Ok(false);
             }
             accept(&Offered {
-                session: cx.session,
+                request: cx.request,
                 plan,
                 stated,
                 hit,

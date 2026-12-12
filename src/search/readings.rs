@@ -416,13 +416,13 @@ pub(super) struct FormRequest<'f, 'q> {
     pub(super) forms: Vec<FormText>,
     pub(super) retrieval: Retrieval,
     pub(super) search: &'f Search<'q>,
-    pub(super) session: &'f Session,
+    pub(super) request: &'f Request,
 }
 
 impl TextSearcher {
     pub(super) fn read_forms(
         &self,
-        request: FormRequest<'_, '_>,
+        form: FormRequest<'_, '_>,
         held: &mut Vec<Reading>,
         stated: &mut Vec<StatedPlaces>,
         accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
@@ -435,8 +435,8 @@ impl TextSearcher {
             mut forms,
             retrieval,
             search,
-            session,
-        } = request;
+            request,
+        } = form;
         let filters = &search.filters;
         let Some(first) = held.first() else {
             return Ok(());
@@ -465,8 +465,8 @@ impl TextSearcher {
             FormKind::Variant => true,
             FormKind::Ordinal | FormKind::Street => numbered,
         });
-        if numbered && session.allows_search() {
-            for text in self.abbreviated_streets(query_text, filters, pool)? {
+        if numbered && request.allows_search() {
+            for text in self.abbreviated_streets(query_text, filters, pool, request)? {
                 if !forms.iter().any(|form| form.text == text) {
                     forms.push(FormText {
                         text,
@@ -555,7 +555,7 @@ impl TextSearcher {
                                 readings: held,
                                 stated,
                                 search,
-                                session,
+                                request,
                                 from: index,
                             },
                             accept,
@@ -571,7 +571,7 @@ impl TextSearcher {
                         stated,
                         index..index + 1,
                         search,
-                        session,
+                        request,
                         accept,
                         &mut found,
                     )?;
@@ -647,6 +647,7 @@ impl TextSearcher {
         query_text: &str,
         filters: &Filters<'_>,
         pool: &Pool,
+        request: &Request,
     ) -> Result<Vec<String>> {
         let Some(point) = pool
             .candidates
@@ -709,7 +710,7 @@ impl TextSearcher {
         };
         let town = town.join(" ");
         Ok(self
-            .completion()
+            .completion(request)
             .autocomplete_as(&complete, Completion::AddressPrefix)?
             .into_iter()
             .filter(|candidate| filters.admit(candidate))
@@ -1277,7 +1278,7 @@ mod tests {
                 &stated,
                 Attempt::Scoped,
                 &search,
-                &Session::new(SEARCH_BUDGET),
+                &Request::new(Budget::DEFAULT),
                 &mut |_| Ok(true),
             )
             .expect("search");

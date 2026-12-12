@@ -11,8 +11,9 @@ impl Listing<'_> {
         reading: &number_reading::AddressVariant,
         parcels: bool,
         filters: &Filters<'_>,
+        request: &Request,
     ) -> Result<Option<Listed>> {
-        if reading.streets.is_empty() {
+        if reading.streets.is_empty() || request.spent() || !request.allows_search() {
             return Ok(None);
         }
         let (street_field, number_field) = if parcels {
@@ -72,12 +73,14 @@ impl Listing<'_> {
             clauses
         };
         let list = |query: BooleanQuery| {
-            let collector = TopDocs::with_limit(STREET_DOCUMENTS);
-            if parcels {
+            let collector = TopDocs::with_limit(STREET_DOCUMENTS.min(request.room()).max(1));
+            let found = if parcels {
                 searcher.search(&query, &collector)
             } else {
                 self.queries.house_search(&searcher, &query, &collector)
-            }
+            }?;
+            request.walk(found.len());
+            Ok::<_, tantivy::TantivyError>(found)
         };
         let mut numbered = on_street();
         numbered.push((Occur::Must, exact_term(number_field, reading.number())));
@@ -211,6 +214,7 @@ impl Listing<'_> {
         query: &str,
         numbered: bool,
         filters: &Filters<'_>,
+        request: &Request,
         inside: impl Fn(&TextSearchHit) -> Result<bool>,
     ) -> Result<Option<TextSearchHit>> {
         let Some(field) = self.queries.fields.parcel_street else {
@@ -230,7 +234,7 @@ impl Listing<'_> {
             if !listings.insert(listing) {
                 continue;
             }
-            let Some(listed) = self.list_street(reading, true, filters)? else {
+            let Some(listed) = self.list_street(reading, true, filters, request)? else {
                 continue;
             };
             let mut scoped = Vec::new();
@@ -326,7 +330,9 @@ mod tests {
         };
         assert_eq!(
             searcher.search(&ambiguous).unwrap(),
-            searcher.search_at(&ambiguous, Depth::Query).unwrap()
+            searcher
+                .search_at(&ambiguous, Depth::Query, &Request::new(Budget::DEFAULT))
+                .unwrap()
         );
         assert_eq!(
             geocode(&searcher, "Quay Street 1番12号", Some("Queensport"), None),

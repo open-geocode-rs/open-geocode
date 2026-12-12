@@ -557,18 +557,21 @@ Evidence.
 Examples are Roosevelt Boulevard against E ROOSEVELT BLVD, Pražská třída against Pražská tř., and hauptstr read as haupt str.
 The link distance is ROAD_LINK_M = 1_000.0.
 
-### Search budget cuts the least likely readings first
+### One budget per request, counted in work
 
-Where. `SEARCH_BUDGET` and `MAX_SEARCHES` in `src/search/mod.rs` and `Session` in `src/search/pool.rs`.
+Where. `Request` and `Budget` in `src/search/request.rs`, and `walk` in `src/search/top.rs`.
 
-A query searches for at most 300 ms and then answers with the best it found.
-Readings run best first, so the budget cuts off the least likely to answer, and the tail of slow queries ends there.
-The first search always runs so every query is searched.
-Tests use an hour and are bounded only by MAX_SEARCHES, because a clock would make answers depend on machine load.
+Each API call makes one `Request` and passes it to every stage and nested call, so they share one count of walked documents and one memo.
+A request walks at most `MAX_WALKED` (350,000) documents, about what 300 ms walked on the measured hardware.
+A walk adds what it read to the request every 4,096 documents and stops once the budget is spent, answering from the documents it read, so no request walks more than `MAX_WALKED` plus 4,096.
+A pipeline run (the search, the stand-in search and each retry of the same request) runs at most `MAX_SEARCHES` (16) searches, best reading first, so the count cuts the readings least likely to answer.
+The first search of a run always runs, and once the documents are spent it walks nothing.
+The wall clock only times the whole lookup out with a 503, so an answer never depends on how loaded the machine is.
 
 Rejected.
 
-- **A clock in tests.** Tests run unoptimised on a loaded machine, so their answers would depend on it.
+- **A 300 ms budget per call.** A loaded machine cut readings an idle one searched, so answers changed with load (7 known-issues verdicts and 12 of 7,983 register tops), and nested calls each started a fresh budget.
+- **One search count shared by the retries.** The main search spends its 16 searches on a query that only a retry reading answers, so the row retry of a number written with its block was lost; it is shared once the retries become readings.
 
 ### Search keys use the Latin-ASCII table, and exact keys keep accents
 
@@ -926,6 +929,7 @@ Documents are collected by text score alone so the index can skip those that can
 A house number, range and postcode are scored in the query so what the key ranks first scores first.
 When the window ends inside a run of equal scores, the run is collected whole up to TIE_WINDOW so the rest of the key can choose, such as "Richmond" the town among a hundred Richmond Roads.
 A run past the tie window, or a near-first search, keys every match, paid by such runs alone.
+A walk that spends the request's document budget stops and answers from the documents it read, and the tie run keys only as many documents as the budget has left.
 
 Rejected.
 
@@ -3064,12 +3068,12 @@ Rejected.
 Where. `run` in `src/calibration.rs`.
 
 Calibration queries are built from address rows the Pack was not built from.
-The searcher gets a one hour budget so there is effectively no clock, which keeps what calibration learns independent of how loaded the machine was.
+The searcher gets an unlimited work budget, so every reading is searched and walked whole.
 
 Rejected.
 
 - **Fit the confidence model on rows the Pack was built from.** Such a row is found as itself, so a model fit to it rates every answer too high.
-- **Use the normal search time budget during calibration.** Results would depend on how loaded the machine was.
+- **Use the normal request budget during calibration.** The model would learn from answers the budget cut short.
 
 ### Reverse areas come from the query point
 

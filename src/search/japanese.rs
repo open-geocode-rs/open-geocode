@@ -5,7 +5,7 @@ pub(super) struct JapaneseListing<'s, 'q> {
     pub(super) readings: &'q [Reading],
     pub(super) stated: &'q [StatedPlaces],
     pub(super) filters: &'q Filters<'q>,
-    pub(super) session: &'s Session,
+    pub(super) request: &'s Request,
 }
 
 impl TextSearcher {
@@ -19,7 +19,7 @@ impl TextSearcher {
             readings,
             stated,
             filters,
-            session,
+            request,
         } = *source;
         let Some(stated) = stated.first() else {
             return Ok(());
@@ -47,7 +47,7 @@ impl TextSearcher {
                 .is_none_or(|country| Some(country) == japan)
         };
         let judge = |mut hit: TextSearchHit| -> Result<TextSearchHit> {
-            let verdict = placer.judge(stated, &hit, session)?;
+            let verdict = placer.judge(stated, &hit, request)?;
             hit.placement = verdict.placement;
             hit.matched.region = verdict.region.map(|stand| Stand::part(Some(stand)));
             if let Some(town) = verdict.town {
@@ -75,7 +75,10 @@ impl TextSearcher {
             if !listings.insert((reading.streets.clone(), reading.number().to_owned())) {
                 continue;
             }
-            let Some(listed) = self.listing().list_street(reading, false, filters)? else {
+            let Some(listed) = self
+                .listing()
+                .list_street(reading, false, filters, request)?
+            else {
                 continue;
             };
             held |= reading.holds_written(&listed.exact);
@@ -114,12 +117,15 @@ impl TextSearcher {
         }
         if !number_reading::written_as_house(query) {
             let inside = |hit: &TextSearchHit| -> Result<bool> {
-                Ok(japanese(hit) && !placer.judge(stated, hit, session)?.placement.is_outside())
+                Ok(japanese(hit) && !placer.judge(stated, hit, request)?.placement.is_outside())
             };
-            if let Some(hit) =
-                self.listing()
-                    .parcel_answer(query, held || inside_house, filters, inside)?
-            {
+            if let Some(hit) = self.listing().parcel_answer(
+                query,
+                held || inside_house,
+                filters,
+                request,
+                inside,
+            )? {
                 pool.push(0, judge(hit)?, Pooled::Answer { confirmed: true });
             }
         }

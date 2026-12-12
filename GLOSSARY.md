@@ -114,7 +114,8 @@ Every answer the searches of one query found, each with the reading that found i
 _Avoid_: candidates (alone), results
 
 **Budget**:
-How long one query may search, and how many searches it may run, before it answers with the best its pool holds.
+The work one request may do, counted in documents walked and searches run, before it answers with the best its pool holds.
+It never counts time, so an answer does not depend on how loaded the machine is.
 Readings run best first, so what the budget cuts off is what is least likely to answer.
 _Avoid_: timeout, deadline
 
