@@ -26,6 +26,7 @@ Commands:
   build    Build a Pack from an OSM .pbf extract, from a city up to the planet
   inspect  Inspect Pack records as readable JSON
   verify   Check a Pack file against its section checksums, for example after copying or downloading it
+  places   Build the place table of a Pack ahead of time and write it beside the Pack, as the Pack file name with `.places` added. A server that finds it missing or out of date builds it when it opens the Pack
   search   Search a Pack text index and hydrate matching records
   reverse  Reverse geocode one coordinate from a Pack spatial index
   bench    Benchmark Pack size, open time, and query latency
@@ -140,6 +141,18 @@ $ open-geocode pack verify --help
 Check a Pack file against its section checksums, for example after copying or downloading it
 
 Usage: open-geocode pack verify --pack <PACK>
+
+Options:
+      --pack <PACK>
+          Pack directory or Pack file
+
+  -h, --help
+          Print help
+
+$ open-geocode pack places --help
+Build the place table of a Pack ahead of time and write it beside the Pack, as the Pack file name with `.places` added. A server that finds it missing or out of date builds it when it opens the Pack
+
+Usage: open-geocode pack places --pack <PACK>
 
 Options:
       --pack <PACK>

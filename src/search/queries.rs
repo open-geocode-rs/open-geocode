@@ -13,6 +13,7 @@ pub(super) struct Queries<'a> {
     pub(super) near_words: &'a Memo<NearWords, Arc<[String]>>,
     pub(super) area_words: &'a Memo<RowIndex, Arc<[String]>>,
     pub(super) token_totals: &'a HashMap<Field, u64>,
+    pub(super) place_table: &'a crate::pack::places::Reader,
 }
 
 impl<'a> Queries<'a> {

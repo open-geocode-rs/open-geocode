@@ -193,7 +193,7 @@ impl StatedPlaces {
     }
 }
 
-fn forms(words: &[String], corrected: Option<&[String]>) -> Vec<String> {
+pub(super) fn forms(words: &[String], corrected: Option<&[String]>) -> Vec<String> {
     let expanded = words
         .iter()
         .map(|word| {
@@ -773,6 +773,14 @@ impl Placer<'_, '_> {
                 .queries
                 .postal_town(&town.names, &places.postcode.exact)?;
         }
+        if shadow::enabled() {
+            shadow::resolve(
+                self.judging.postcodes.queries.place_table,
+                plan,
+                &places,
+                code.is_some(),
+            )?;
+        }
         Ok(Some(places))
     }
 
@@ -1203,7 +1211,7 @@ impl Placer<'_, '_> {
         } else {
             Placement::Silent
         };
-        Ok(Verdict {
+        let verdict = Verdict {
             placement,
             country,
             region,
@@ -1211,7 +1219,17 @@ impl Placer<'_, '_> {
             town,
             detail,
             postcode,
-        })
+        };
+        if shadow::enabled() {
+            shadow::judge(
+                self.judging.postcodes.queries.place_table,
+                self.pack(),
+                stated,
+                hit,
+                verdict,
+            )?;
+        }
+        Ok(verdict)
     }
 
     pub(super) fn names_stated_towns(

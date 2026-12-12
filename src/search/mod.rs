@@ -94,6 +94,7 @@ pub struct TextSearcher {
     blocks: Arc<near::Blocks>,
     near_words: Arc<Memo<NearWords, Arc<[String]>>>,
     area_words: Arc<Memo<RowIndex, Arc<[String]>>>,
+    place_table: Arc<pack::places::Reader>,
 }
 
 const MEMO_ENTRIES: usize = 1 << 16;
@@ -455,6 +456,7 @@ impl TextSearcher {
                 .map(Arc::new);
         let famed =
             famed::Famed::open(pack.container(), pack.records().record_count())?.map(Arc::new);
+        let place_table = Arc::new(pack::places::load(&pack)?);
         Ok(Self {
             spatial,
             pack,
@@ -476,7 +478,12 @@ impl TextSearcher {
             near_words: Arc::default(),
             area_words: Arc::default(),
             token_totals: Arc::new(token_totals),
+            place_table,
         })
+    }
+
+    pub fn place_table(&self) -> &pack::places::Reader {
+        &self.place_table
     }
 
     pub fn places(&self) -> Self {
@@ -3623,6 +3630,7 @@ impl TextSearcher {
             near_words: &self.near_words,
             area_words: &self.area_words,
             token_totals: &self.token_totals,
+            place_table: &self.place_table,
         }
     }
 }
@@ -3728,6 +3736,7 @@ impl TextSearcher {
 use judging::{Judged, Parts, RecordAreas, Standing, StatedNames};
 
 mod placement;
+mod shadow;
 use placement::{Chain, Placement, Placer, Settlement, Stand, StatedPlaces, Verdict};
 
 mod documents;

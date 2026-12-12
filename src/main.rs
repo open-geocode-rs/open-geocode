@@ -383,9 +383,9 @@ enum PackCommand {
         pack: PathBuf,
     },
 
-    /// Build the place table of a Pack and write it beside the Pack, as
-    /// the Pack file name with `.places` added. A server reads it when it
-    /// opens the Pack.
+    /// Build the place table of a Pack ahead of time and write it beside
+    /// the Pack, as the Pack file name with `.places` added. A server that
+    /// finds it missing or out of date builds it when it opens the Pack.
     Places {
         /// Pack directory or Pack file.
         #[arg(long)]

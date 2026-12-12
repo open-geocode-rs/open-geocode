@@ -23,7 +23,7 @@ use crate::{
 const TUPLES_PER_TASK: u32 = 4096;
 
 const MAGIC: &[u8; 8] = b"OGPLACES";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 const HEADER_BYTES: usize = 56;
 pub const ENTRY_BYTES: usize = 56;
 const NO_PARENT: u32 = u32::MAX;
@@ -185,7 +185,7 @@ impl Builder {
             lists.extend(list);
         }
         let fst = map.into_inner()?;
-        let temporary = path.with_extension("places-partial");
+        let temporary = path.with_extension(format!("places-{}", uuid::Uuid::new_v4()));
         let file = File::create(&temporary).at("failed to create the place table", &temporary)?;
         let mut out = BufWriter::new(file);
         let mut header = Vec::with_capacity(HEADER_BYTES);
@@ -309,20 +309,6 @@ pub fn name_keys(pack: &pack::Reader, row: RowIndex, layer: Layer) -> Result<Vec
         if layer != Layer::Postcode {
             for alias in admin_aliases(&key) {
                 add(alias, &mut keys);
-            }
-            let words = key.split(' ').collect::<Vec<_>>();
-            if words.len() > 1
-                && words
-                    .iter()
-                    .all(|word| word.chars().all(char::is_alphabetic))
-            {
-                add(
-                    words
-                        .iter()
-                        .filter_map(|word| word.chars().next())
-                        .collect(),
-                    &mut keys,
-                );
             }
         }
         add(key, &mut keys);
@@ -452,6 +438,30 @@ pub fn build(pack: &pack::Reader) -> Result<Builder> {
         }
     }
     Ok(builder)
+}
+
+pub fn load(pack: &pack::Reader) -> Result<Reader> {
+    let path = sidecar_path(pack.path());
+    let fingerprint = pack.container().fingerprint();
+    if let Ok(table) = Reader::open(&path, fingerprint) {
+        return Ok(table);
+    }
+    let started = std::time::Instant::now();
+    build(pack)?
+        .write(&path, fingerprint)
+        .map_err(|error| {
+            Error::Inconsistent(format!(
+                "the place table {} is missing or out of date and could not be written ({error}); run `open-geocode pack places --pack {}` where the Pack's folder is writable",
+                path.display(),
+                pack.path().display()
+            ))
+        })?;
+    eprintln!(
+        "built the place table {} in {:.1} s",
+        path.display(),
+        started.elapsed().as_secs_f64()
+    );
+    Reader::open(&path, fingerprint)
 }
 
 pub fn sidecar_path(pack: &Path) -> PathBuf {
@@ -1067,6 +1077,31 @@ mod tests {
                 .filter(|&entry| table.extent(entry).unwrap().intersects(&indiana))
                 .collect::<Vec<_>>();
             assert_eq!(within, [id("town")]);
+        }
+
+        #[test]
+        fn a_searcher_builds_a_missing_or_stale_table_beside_the_pack() {
+            let dir = corpus("places-load", |writer| {
+                place(
+                    writer,
+                    Region,
+                    "Indiana",
+                    ObjectType::Relation,
+                    1,
+                    [-86.1, 39.8],
+                    None,
+                );
+            });
+            let pack = pack::Reader::open(&dir).expect("pack");
+            let path = sidecar_path(pack.path());
+            let searcher = crate::search::TextSearcher::open(&dir).expect("searcher");
+            assert_eq!(searcher.place_table().exact("indiana").len(), 1);
+            assert!(path.exists(), "written beside the Pack");
+
+            Builder::default().write(&path, 1).expect("stale");
+            assert!(Reader::open(&path, pack.container().fingerprint()).is_err());
+            let searcher = crate::search::TextSearcher::open(&dir).expect("searcher");
+            assert_eq!(searcher.place_table().len(), 1, "rebuilt for this Pack");
         }
     }
 }
