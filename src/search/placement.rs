@@ -1434,16 +1434,8 @@ impl Placer<'_, '_> {
         let holds = if town.ids.is_empty() {
             named || self.is_named(town, record)?
         } else {
-            let written = record
-                .hit
-                .record
-                .address
-                .locality
-                .as_deref()
-                .and_then(|locality| normalized_for_match(Some(locality)))
-                .is_some_and(|locality| town.named(&locality));
             record.is(town)
-                || written
+                || self.writes_town(town, record)?
                 || self.holds_any(&town.ids, record, Some(town))?
                 || self.written_on_its_tuple(town, record)?
         };
@@ -1502,6 +1494,40 @@ impl Placer<'_, '_> {
         for area in areas {
             if let Some(extent) = self.extent_of(area)?
                 && extent.contains(tuple)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn writes_town(&self, town: &Stated, record: &Record<'_>) -> Result<bool> {
+        let Some(locality) = normalized_for_match(record.hit.record.address.locality.as_deref())
+        else {
+            return Ok(false);
+        };
+        let words = locality.split_whitespace().collect::<Vec<_>>();
+        for end in (1..=words.len()).rev() {
+            if town.named(&words[..end].join(" ")) {
+                let mut mailing = true;
+                for word in &words[end..] {
+                    mailing &= self.names_its_region_or_postcode(word, record)?;
+                }
+                if mailing {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn names_its_region_or_postcode(&self, word: &str, record: &Record<'_>) -> Result<bool> {
+        let table = self.table();
+        for id in table.exact(word) {
+            let entry = table.entry(id)?;
+            if entry.kind == places::Kind::Postal
+                || (entry.tier == Some(PlaceLayer::Region)
+                    && record.chain.regions.contains(&entry.row))
             {
                 return Ok(true);
             }
@@ -1645,8 +1671,8 @@ mod tests {
     use crate::record::PlaceLayer::{self, District, Locality, Neighbourhood, Region, SubLocality};
     use crate::record::{InterpolationRecord, StreetRecord};
     use crate::search::test_corpus::{
-        address_record, boundary, chain, corpus, countries, hit_ids, interpolation, line, located,
-        place, reading_plan, street_at, tagged, write_located,
+        address_record, boundary, chain, corpus, countries, geocode, hit_ids, interpolation, line,
+        located, place, postcode_record, reading_plan, street_at, tagged, write_located,
     };
     use crate::test_support::TempDir;
 
@@ -2650,6 +2676,17 @@ mod tests {
             [-83.81, 39.92],
             &[(Region, southmark), (District, fenwick)],
         );
+        let thornby = areas.polygon(
+            District,
+            "Thornby County",
+            19260,
+            [-72.3, 42.4],
+            &[(Region, norland)],
+        );
+        let in_thornby = [(Region, norland), (District, thornby)];
+        let brindle = areas.polygon(Locality, "Brindle", 19261, [-72.3, 42.4], &in_thornby);
+        let in_fenwick = [(Region, southmark), (District, fenwick)];
+        let dunmere = areas.polygon(Locality, "Dunmere", 19262, [-83.7, 39.95], &in_fenwick);
         let harbourton = areas.polygon(
             District,
             "Harbourton",
@@ -2693,6 +2730,26 @@ mod tests {
                 ],
             );
         }
+        house(
+            writer,
+            &House {
+                locality: Some("LARKMOOR MA 01105"),
+                ..at(19263, "30", "Calmwater Lane", [-72.3, 42.4])
+            },
+            &[(Region, norland), (District, thornby), (Locality, brindle)],
+        );
+        writer
+            .add(&postcode_record("01105", None, [-72.31, 42.41]), None)
+            .expect("postcode of the mailing town");
+        house(
+            writer,
+            &at(19264, "30", "Calmwater Lane", [-83.7, 39.95]),
+            &[
+                (Region, southmark),
+                (District, fenwick),
+                (Locality, dunmere),
+            ],
+        );
         writer.set_subdivision_codes(HashMap::from([
             (highland, "US-UT".to_string()),
             (norland, "US-MA".to_string()),
@@ -2884,6 +2941,25 @@ mod tests {
                 .iter()
                 .any(|(id, _)| id.starts_with("derived:estimate:40:")),
             "{placed:?}"
+        );
+    }
+
+    #[test]
+    fn a_house_whose_written_town_is_the_stated_town_with_its_mailing_line_is_inside() {
+        let searcher = TextSearcher::open(&*HOME_AREA).expect("searcher");
+        let hits = ask(&searcher, "30 Calmwater Lane, Larkmoor");
+        let placed = hits
+            .iter()
+            .map(|hit| (hit.record.id.as_str(), hit.fallback))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed.first(),
+            Some(&("osm:node:19263", false)),
+            "{placed:?}"
+        );
+        assert_eq!(
+            geocode(&searcher, "30 Calmwater Lane", Some("Larkmoor"), None).as_deref(),
+            Some("osm:node:19263")
         );
     }
 
