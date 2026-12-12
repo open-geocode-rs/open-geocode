@@ -3317,13 +3317,8 @@ mod tests {
             [42.0, -30.0],
             &[(Region, region)],
         );
-        let oldacre = areas.polygon(
-            Locality,
-            "Oldacre",
-            19521,
-            [43.0, -30.0],
-            &[(Region, region)],
-        );
+        let far = areas.polygon(Region, "Dunmark", 19523, [43.0, -30.0], &[]);
+        let namesake = areas.polygon(Locality, "Brennick", 19521, [43.0, -30.0], &[(Region, far)]);
         areas.polygon(
             Locality,
             "Calderby",
@@ -3337,6 +3332,13 @@ mod tests {
             19531,
             [45.0, -30.0],
             &[(Region, region)],
+        );
+        areas.polygon(
+            Neighbourhood,
+            "Kunthof",
+            19524,
+            [43.0, -30.0],
+            &[(Region, far), (Locality, namesake)],
         );
         let Areas { writer, names } = areas;
         writer.set_context_names(names);
@@ -3394,7 +3396,7 @@ mod tests {
             19522,
             "Brennick Road",
             [43.0, -30.0],
-            &[(Region, region), (Locality, oldacre)],
+            &[(Region, far), (Locality, namesake)],
         );
         street(
             writer,
@@ -3445,5 +3447,85 @@ mod tests {
             (row.record.id.as_str(), row.fallback),
             ("osm:node:19514", false)
         );
+    }
+
+    fn rank_readings(texts: &[&str]) -> Vec<TextSearchHit> {
+        let searcher = TextSearcher::open(&*PLANET_RULES)
+            .expect("searcher")
+            .without_structured();
+        let readings = texts
+            .iter()
+            .map(|text| Reading {
+                plan: reading_plan(&searcher, text),
+                pieces: tagged(text),
+                text: (*text).to_string(),
+                score: 0.0,
+                nesting: PlaceNesting::Unchecked,
+            })
+            .collect::<Vec<_>>();
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve_readings(&readings, &[])
+            .expect("resolve");
+        let query_words = QueryWords::new(&readings[0].plan.text());
+        let search = Search {
+            query_words: &query_words,
+            filters: Filters::default(),
+            focus: None,
+            limit: 5,
+        };
+        let session = Session::new(SEARCH_BUDGET);
+        let mut pool = Pool {
+            candidates: Vec::new(),
+        };
+        for index in (0..readings.len()).rev() {
+            searcher
+                .gather(
+                    &readings,
+                    &stated,
+                    index..index + 1,
+                    &search,
+                    &session,
+                    &mut |_| Ok(true),
+                    &mut pool,
+                )
+                .expect("gather");
+        }
+        let numbered = readings
+            .iter()
+            .find(|reading| reading.plan.house_number.is_some())
+            .map(|reading| &reading.plan);
+        searcher
+            .rank_pool(pool, &readings, &stated, numbered, None, &session, 5)
+            .expect("rank")
+            .into_iter()
+            .map(|ranked| ranked.hit)
+            .collect()
+    }
+
+    #[test]
+    fn a_postcode_the_top_reading_matches_comes_before_a_weaker_reading_street_guess() {
+        let hits = rank_readings(&[
+            "4471/postcode brennick/locality",
+            "4471/house_number brennick/street road/street",
+        ]);
+        let first = hits.first().expect("an answer");
+        assert_eq!(first.record.layer, "postcode", "{:?}", hit_ids(&hits));
+    }
+
+    #[test]
+    fn a_house_a_lower_reading_confirms_comes_before_the_top_reading_places() {
+        let hits = rank_readings(&[
+            "velmora/locality",
+            "12/house_number quill/street lane/street velmora/locality",
+        ]);
+        assert_eq!(first(&hits).0, "osm:node:19514", "{:?}", hit_ids(&hits));
+    }
+
+    #[test]
+    fn the_written_town_comes_before_places_elsewhere_when_nothing_lies_inside() {
+        let hits = ask_rules("Kunsthof Calderby");
+        assert_eq!(first(&hits).0, "osm:relation:19530", "{:?}", hit_ids(&hits));
     }
 }

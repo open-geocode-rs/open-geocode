@@ -55,6 +55,13 @@ impl Precision {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Grade {
+    House,
+    Place,
+    Guess,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TownFit {
     Own,
     Wider,
@@ -100,6 +107,7 @@ impl Ord for Ordered {
 pub(super) struct AnswerKey {
     pub(super) sought: Sought,
     pub(super) placement: Placement,
+    pub(super) grade: Grade,
     pub(super) precision: Precision,
     pub(super) town: TownFit,
     pub(super) inside: Placement,
@@ -134,6 +142,7 @@ impl AnswerKey {
         Self {
             sought: Sought::Asked,
             placement,
+            grade: Grade::Place,
             precision: Precision::of(hit, numbered),
             town: TownFit::Wider,
             inside,
@@ -223,6 +232,18 @@ impl TextSearcher {
             let numbered = readings[reading].plan.house_number.is_some();
             let mut key = AnswerKey::of(&hit, numbered, street, focus);
             key.precision = Precision::of(&hit, numbered || any_numbered);
+            if any_numbered {
+                key.grade = if numbered && key.precision <= Precision::Neighbour {
+                    Grade::House
+                } else if readings[..=reading]
+                    .iter()
+                    .all(|reading| reading.plan.house_number.is_none())
+                {
+                    Grade::Place
+                } else {
+                    Grade::Guess
+                };
+            }
             if numbered && placer.in_own_town(&stated[reading], &hit, session)? {
                 key.town = TownFit::Own;
             }
@@ -259,6 +280,9 @@ impl TextSearcher {
             .map(|(at, hit)| {
                 let mut key = AnswerKey::of(&hit, false, StreetFit::Exact, options.focus);
                 key.precision = Precision::of(&hit, any_numbered);
+                if any_numbered {
+                    key.grade = Grade::Guess;
+                }
                 key.retrieved = u32::try_from(at).unwrap_or(u32::MAX);
                 Ranked {
                     key,
@@ -298,6 +322,9 @@ impl TextSearcher {
                             let mut key =
                                 AnswerKey::of(&hit, false, StreetFit::Exact, options.focus);
                             key.precision = Precision::of(&hit, any_numbered);
+                            if any_numbered {
+                                key.grade = Grade::Guess;
+                            }
                             key
                         });
                         key.names = u32::try_from(at).unwrap_or(u32::MAX);
