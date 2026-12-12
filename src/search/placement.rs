@@ -1293,7 +1293,11 @@ impl Placer<'_, '_> {
             Placement::Misstated
         } else if outside {
             Placement::Outside
-        } else if contradicts(postcode) {
+        } else if contradicts(postcode)
+            && ![region, district, town, detail]
+                .into_iter()
+                .any(|stand| stand.is_some_and(Stand::holds))
+        {
             Placement::Postcode
         } else if finest.is_none_or(Stand::holds) {
             Placement::Held
@@ -3898,7 +3902,7 @@ pub(super) mod tests {
         );
         let far = areas.polygon(Region, "Dunmark", 19523, [43.0, -30.0], &[]);
         let namesake = areas.polygon(Locality, "Brennick", 19521, [43.0, -30.0], &[(Region, far)]);
-        areas.polygon(
+        let calderby = areas.polygon(
             Locality,
             "Calderby",
             19530,
@@ -3977,6 +3981,29 @@ pub(super) mod tests {
             [43.0, -30.0],
             &[(Region, far), (Locality, namesake)],
         );
+        for (postcode, at) in [
+            ("6120", [44.0, -30.0]),
+            ("7390", [44.5, -30.5]),
+            ("8455", [44.52, -30.52]),
+        ] {
+            writer
+                .add(&postcode_record(postcode, None, at), None)
+                .expect("postcode");
+        }
+        for (id, street, postcode, point) in [
+            (19533, "Tarrow Close", "7390", [44.5, -30.5]),
+            (19534, "Tarrow Lane", "6120", [44.0, -30.0]),
+        ] {
+            house(
+                writer,
+                &House {
+                    locality: Some("Calderby"),
+                    postcode: Some(postcode),
+                    ..at(id, "8", street, point)
+                },
+                &[(Region, region), (Locality, calderby)],
+            );
+        }
         street(
             writer,
             19532,
@@ -4106,5 +4133,41 @@ pub(super) mod tests {
     fn the_written_town_comes_before_places_elsewhere_when_nothing_lies_inside() {
         let hits = ask_rules("Kunsthof Calderby");
         assert_eq!(first(&hits).0, "osm:relation:19530", "{:?}", hit_ids(&hits));
+    }
+
+    #[test]
+    fn a_house_the_written_town_holds_comes_before_another_street_that_only_agrees_on_the_postcode()
+    {
+        let with_town = rank_readings(&[
+            "8/house_number tarrow/street lane/street 7390/postcode calderby/locality",
+        ]);
+        assert_eq!(
+            first(&with_town).0,
+            "osm:node:19534",
+            "{:?}",
+            hit_ids(&with_town)
+        );
+        let hits = ask_rules("8 Tarrow Lane, 7390 Calderby");
+        assert_eq!(first(&hits).0, "osm:node:19534", "{:?}", hit_ids(&hits));
+        let row = TextSearcher::open(&*PLANET_RULES)
+            .expect("searcher")
+            .geocode_address(&AddressGeocodeOptions {
+                countries: Vec::new(),
+                address: "8 Tarrow Lane".to_string(),
+                locality: Some("Calderby".to_string()),
+                region: None,
+                postcode: Some("7390".to_string()),
+                limit: 10,
+                layer: None,
+            })
+            .expect("geocode")
+            .expect("an answer");
+        assert_eq!(row.hit.record.id, "osm:node:19534");
+    }
+
+    #[test]
+    fn a_house_outside_the_only_written_place_stays_behind_one_inside_it() {
+        let hits = rank_readings(&["8/house_number tarrow/street lane/street 7390/postcode"]);
+        assert_eq!(first(&hits).0, "osm:node:19533", "{:?}", hit_ids(&hits));
     }
 }
