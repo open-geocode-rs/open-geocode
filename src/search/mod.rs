@@ -368,9 +368,7 @@ pub(super) const NEAR_NUMBERS: u64 = 5;
 const SHORT_LAST_WORD: usize = 2;
 const STREET_EXACT: usize = 8;
 const MAX_RETRIES: usize = 4;
-const MAX_AREAS: usize = 4;
 const MAX_TOWN_TEXTS: usize = 8;
-const AREA_REACH_M: f64 = 20_000.0;
 const RANGE_SCORE: Score = 1e-3;
 const NAME_BOOST: Score = 5.5;
 const NUMBER_BOOST: Score = 2.0;
@@ -551,19 +549,22 @@ impl TextSearcher {
                 options.limit,
             ));
         }
-        let settled = !number_reading::allows_retry(layer, hits.iter());
-        if !japanese_address(options, &hits) {
-            if !settled && let Some(mut reading) = number_reading::address_variant(&options.query) {
-                let retry = self.retry_number(options, &mut reading)?;
-                return Ok(lead_with(
-                    hits,
-                    reading.unique_confirmed(retry),
-                    options.limit,
-                ));
-            }
-            return Ok(hits);
+        if number_reading::allows_retry(layer, hits.iter())
+            && self
+                .listing()
+                .readings_as_stored(&options.query)
+                .iter()
+                .all(|reading| reading.streets.is_empty())
+            && let Some(mut reading) = number_reading::address_variant(&options.query)
+        {
+            let retry = self.retry_number(options, &mut reading)?;
+            return Ok(lead_with(
+                hits,
+                reading.unique_confirmed(retry),
+                options.limit,
+            ));
         }
-        self.search_japanese_address(options, hits, settled)
+        Ok(hits)
     }
 
     fn search_at(&self, options: &TextSearchOptions, depth: Depth) -> Result<Vec<TextSearchHit>> {
@@ -1310,37 +1311,6 @@ fn count<T>(items: impl Iterator<Item = T>) -> u8 {
 struct Listed {
     exact: Vec<TextSearchHit>,
     stand_in: Option<TextSearchHit>,
-}
-
-fn fragment(hit: &TextSearchHit) -> bool {
-    hit.record.name.chars().count() < 2
-}
-
-fn coarse(hit: &TextSearchHit) -> bool {
-    ![
-        Layer::Address,
-        Layer::Street,
-        Layer::Neighbourhood,
-        Layer::Poi,
-        Layer::Interpolation,
-    ]
-    .iter()
-    .any(|layer| hit.record.layer == layer.as_str())
-}
-
-fn within(inner: &TextSearchHit, outer: &TextSearchHit) -> bool {
-    let Some(point) = inner.record.point else {
-        return false;
-    };
-    match (outer.record.bbox, outer.record.point) {
-        (Some([west, south, east, north]), _) => {
-            (west..=east).contains(&point.lon) && (south..=north).contains(&point.lat)
-        }
-        (None, Some(at)) => {
-            crate::util::geo::haversine_m(point.lon, point.lat, at.lon, at.lat) <= AREA_REACH_M
-        }
-        (None, None) => true,
-    }
 }
 
 fn agreement(agrees: Option<bool>) -> Agreement {
@@ -2632,7 +2602,6 @@ pub(crate) use reach::FAME_GROUP;
 use at_least::AtLeast;
 use bounded::{Bounded, Extent};
 use estimate::{NEIGHBOUR_STREET_RADIUS_M, Neighbour};
-use number_reading::{NumberMatch, WrittenMatch};
 use phrase_prefix::PhrasePrefix;
 use rank_window::{
     FOCUS_BANDS_M, FameKeys, RankKey, document_country, document_records, focus_band,
@@ -3956,4 +3925,4 @@ use recover::promote_neighbourhood;
 mod fields;
 
 mod japanese;
-use japanese::{japanese_address, lead_with};
+use japanese::{JapaneseListing, lead_with};

@@ -128,6 +128,18 @@ impl TextSearcher {
             if let Some(explanation) = &explanation {
                 self.explain(explanation, &session, &mut pool)?;
             }
+            if retrieval == Retrieval::Structured && !self.places {
+                self.japanese_listing(
+                    &JapaneseListing {
+                        query: query_text,
+                        readings: &readings,
+                        stated: &stated,
+                        filters,
+                        session: &session,
+                    },
+                    &mut pool,
+                )?;
+            }
         }
         pool.weigh(&readings);
         if let Some(pooled) = pooled {

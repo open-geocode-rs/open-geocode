@@ -211,6 +211,7 @@ impl Listing<'_> {
         query: &str,
         numbered: bool,
         filters: &Filters<'_>,
+        inside: impl Fn(&TextSearchHit) -> Result<bool>,
     ) -> Result<Option<TextSearchHit>> {
         let Some(field) = self.queries.fields.parcel_street else {
             return Ok(None);
@@ -218,7 +219,6 @@ impl Listing<'_> {
         if !self.queries.pack.records().holds_parcels() {
             return Ok(None);
         }
-        let prefecture = number_reading::stated_prefecture(query);
         let readings = self.readings_stored_in(query, field);
         let mut stand_in = None;
         let mut listings = HashSet::<(Vec<String>, String)>::new();
@@ -235,7 +235,7 @@ impl Listing<'_> {
             };
             let mut scoped = Vec::new();
             for mut hit in listed.exact {
-                if reading.on_written_street(&hit) && self.parcel_in_prefecture(&hit, prefecture)? {
+                if reading.on_written_street(&hit) && inside(&hit)? {
                     hit.matched.housenumber = Some(PartMatch::Matched);
                     hit.matched.street = Some(PartMatch::Matched);
                     hit.matched.locality = Some(PartMatch::Matched);
@@ -249,39 +249,12 @@ impl Listing<'_> {
             if stand_in.is_none()
                 && let Some(hit) = listed.stand_in
                 && hit.matched.housenumber != Some(PartMatch::Matched)
-                && self.parcel_in_prefecture(&hit, prefecture)?
+                && inside(&hit)?
             {
                 stand_in = Some(hit);
             }
         }
         Ok(stand_in.filter(|_| !numbered))
-    }
-
-    pub(super) fn parcel_in_prefecture(
-        &self,
-        hit: &TextSearchHit,
-        stated: Option<&str>,
-    ) -> Result<bool> {
-        let Some(stated) = stated else {
-            return Ok(true);
-        };
-        if let Some(region) = hit.record.address.region.as_deref()
-            && number_reading::is_prefecture(region)
-        {
-            return Ok(stated == region.trim());
-        }
-        let Some(context) = self.queries.pack.boundary_context(hit.record_id)? else {
-            return Ok(true);
-        };
-        for tier in [PlaceLayer::SubRegion, PlaceLayer::Region] {
-            if let Some(region) = context.admin_context.get(tier) {
-                let names = self.queries.pack.records().names(region)?;
-                if names.iter().any(|name| number_reading::is_prefecture(name)) {
-                    return Ok(names.iter().any(|name| name.trim() == stated));
-                }
-            }
-        }
-        Ok(true)
     }
 
     pub(super) fn listed_hit(
@@ -486,11 +459,8 @@ mod tests {
             first("高槻市大字原1142").as_deref(),
             Some("registry:parcels:row:3")
         );
-        let raw = searcher
-            .search_at(
-                &TextSearchOptions::new("高槻市大蔵司二丁目169-132", 5),
-                Depth::Query,
-            )
+        let (raw, _) = searcher
+            .search_pool(&TextSearchOptions::new("高槻市大蔵司二丁目169-132", 5))
             .expect("raw");
         assert!(
             raw.iter()
