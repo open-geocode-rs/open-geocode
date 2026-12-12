@@ -168,26 +168,37 @@ impl PlaceSearch<'_> {
         };
         let postcode = runs.iter().any(|(label, _)| *label == Label::Postcode);
         let records = self.completion.documents.pack.records();
+        if runs.iter().any(|(label, text)| {
+            *label == Label::Other
+                && search_key(text).is_some_and(|key| crate::categories::of_query(&key).is_some())
+        }) {
+            return Ok(None);
+        }
         let mut bests = Vec::with_capacity(runs.len());
         for (at, (label, _)) in runs.iter().enumerate() {
-            if *label == Label::Other || postcode != (*label == Label::Postcode) {
+            if postcode != (*label == Label::Postcode) {
                 continue;
             }
-            let mut best = (false, None, 0, Reverse(usize::MAX));
+            let mut best = (false, 0, None, 0, Reverse(usize::MAX));
             let mut finest = (Reverse(2), None, 0, Reverse(usize::MAX));
             let asked = area_layers(*label);
             for &id in &named[at] {
                 let extent = table.extent(id)?;
                 let mut nests = true;
+                let mut held_by = usize::MAX;
                 for (other, ids) in named.iter().enumerate() {
                     if other == at || ids.is_empty() {
                         continue;
                     }
-                    let mut any = false;
+                    let mut widest = None;
                     for &held in ids {
-                        any |= held != id && table.extent(held)?.intersects(&extent);
+                        let outer = table.extent(held)?;
+                        if held != id && outer.intersects(&extent) {
+                            widest = widest.max(Some(outer.len()));
+                        }
                     }
-                    nests &= any;
+                    nests &= widest.is_some();
+                    held_by = held_by.min(widest.unwrap_or(0));
                 }
                 let entry = table.entry(id)?;
                 let Some(row) = entry.row else {
@@ -199,7 +210,7 @@ impl PlaceSearch<'_> {
                     .and_then(place_rank)
                     .unwrap_or(0);
                 let tier = entry.tier;
-                best = best.max((nests, tier, rank, Reverse(extent.len())));
+                best = best.max((nests, held_by, tier, rank, Reverse(extent.len())));
                 let layer = records.header(row)?.layer;
                 let fits = if asked.first() == Some(&layer) {
                     0u8
@@ -271,7 +282,7 @@ impl PlaceSearch<'_> {
         };
         let plan = reading.plan;
         let mut containers = Vec::with_capacity(runs.len() - 1);
-        for (at, (label, text)) in runs.iter().enumerate() {
+        for (at, (label, _)) in runs.iter().enumerate() {
             if at == sought {
                 continue;
             }
@@ -280,11 +291,6 @@ impl PlaceSearch<'_> {
                 if postal(*label, &table.entry(id)?) {
                     found.push(id);
                 }
-            }
-            if *label == Label::Other
-                && search_key(text).is_some_and(|key| crate::categories::of_query(&key).is_some())
-            {
-                return Ok(None);
             }
             let stated = if *label == Label::Country && !stated_countries.is_empty() {
                 Container::Countries(stated_countries.clone(), found)
@@ -372,9 +378,7 @@ impl PlaceSearch<'_> {
             }
         }
         let mut answers = Vec::with_capacity(kept.len() + containers.len());
-        for &id in &kept {
-            answers.push((id, *label, fallback));
-        }
+        answers.extend(kept.first().map(|id| (*id, *label, fallback)));
         if !fallback && let Some(&first) = kept.first() {
             let extent = table.extent(first)?;
             let mut coarser = Vec::new();
@@ -416,6 +420,9 @@ impl PlaceSearch<'_> {
                     answers.push((id, outer, false));
                 }
             }
+        }
+        for &id in kept.iter().skip(1) {
+            answers.push((id, *label, fallback));
         }
         let mut hits = Vec::with_capacity(answers.len());
         for (id, asked, marked) in answers {

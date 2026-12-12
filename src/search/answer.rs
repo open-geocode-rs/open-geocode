@@ -584,24 +584,44 @@ impl TextSearcher {
         let judging = self.judging();
         let placer = judging.placer();
         let stand_ins = StandIns::new(plans.iter());
+        let table = self.queries().place_table;
+        let mut above = Vec::<(Vec<String>, u32)>::new();
         for hit in hits.iter_mut() {
             if reading_of(plans, hit).is_none() {
                 continue;
             }
             let precision = Precision::of(hit, asks_number);
-            let label = label_words(&hit.record);
+            let mut label = label_words(&hit.record);
+            label.extend(own_codes(&self.pack, hit.record_id));
+            let own = table.by_row(hit.record_id)?;
+            let beyond = stand_ins.beyond(
+                &placer,
+                &[0, usize::from(hit.signals.reading)],
+                hit,
+                |word| label.contains(word),
+            )?;
+            let mut holds_explained = false;
+            if let Some(own) = own
+                && !beyond.is_empty()
+            {
+                let extent = table.extent(own)?;
+                for (words, inner) in &above {
+                    let held = table.extent(*inner)?;
+                    holds_explained |= held.len() < extent.len()
+                        && held.intersects(&extent)
+                        && beyond.iter().all(|word| words.contains(word));
+                }
+            }
             if hit.placement.is_outside()
                 || (asks_number && precision >= Precision::Street)
-                || !stand_ins
-                    .beyond(
-                        &placer,
-                        &[0, usize::from(hit.signals.reading)],
-                        hit,
-                        |word| label.contains(word),
-                    )?
-                    .is_empty()
+                || !(beyond.is_empty() || holds_explained)
             {
                 hit.fallback = true;
+            }
+            if !hit.fallback
+                && let Some(own) = own
+            {
+                above.push((label, own));
             }
         }
         rate(self.confidence.as_ref(), hits, numbered);
@@ -741,6 +761,25 @@ fn reading_of<'p>(plans: &'p [QueryPlan], hit: &TextSearchHit) -> Option<&'p Que
     plans
         .get(usize::from(hit.signals.reading))
         .or_else(|| plans.first())
+}
+
+fn own_codes(pack: &pack::Reader, record: RowIndex) -> Vec<String> {
+    let mut codes = Vec::new();
+    for code in [pack.subdivision_code(record), pack.plate_code(record)]
+        .into_iter()
+        .flatten()
+    {
+        codes.extend(search_key(code));
+        codes.extend(
+            code.split_once('-')
+                .and_then(|(_, local)| search_key(local)),
+        );
+    }
+    codes.extend(
+        pack.country_code(record)
+            .and_then(|code| search_key(code.as_str())),
+    );
+    codes
 }
 
 pub(super) fn never_rising(hits: &mut [TextSearchHit]) {

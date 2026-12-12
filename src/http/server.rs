@@ -3336,6 +3336,136 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn a_town_with_its_region_code_comes_before_namesakes_nesting_finer() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
+        use crate::search::test_corpus::{address_record, write_located};
+
+        let dir = TempDir::new("town-with-code");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: "town".to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Relation, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let country = writer
+            .add(
+                &place(PlaceLayer::Country, "Varnland", 90, [20.0, 50.0], 200),
+                None,
+            )
+            .expect("country");
+        let wesmark = writer
+            .add(
+                &place(PlaceLayer::Region, "Wesmark", 91, [19.0, 50.0], 150),
+                within(&[(PlaceLayer::Country, country)]),
+            )
+            .expect("region");
+        let ostra = writer
+            .add(
+                &place(PlaceLayer::Region, "Ostra", 92, [21.0, 50.0], 120),
+                within(&[(PlaceLayer::Country, country)]),
+            )
+            .expect("region");
+        let town = writer
+            .add(
+                &place(PlaceLayer::Locality, "Quellby", 93, [19.1, 50.1], 60),
+                within(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, wesmark),
+                ]),
+            )
+            .expect("town");
+        let namesake = writer
+            .add(
+                &place(PlaceLayer::Locality, "Quellby", 94, [21.1, 50.1], 5),
+                within(&[(PlaceLayer::Country, country), (PlaceLayer::Region, ostra)]),
+            )
+            .expect("namesake");
+        writer
+            .add(
+                &place(PlaceLayer::Neighbourhood, "Wm", 95, [21.11, 50.11], 1),
+                within(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, ostra),
+                    (PlaceLayer::Locality, namesake),
+                ]),
+            )
+            .expect("hamlet");
+        for at in 0..6 {
+            let id = format!("osm:node:{}", 9600 + at);
+            write_located(
+                &mut writer,
+                address_record(
+                    &id,
+                    &(at + 1).to_string(),
+                    "Mill Lane",
+                    Some("Quellby"),
+                    None,
+                ),
+                [19.1 + f64::from(at) * 0.01, 50.1],
+                within(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, wesmark),
+                    (PlaceLayer::Locality, town),
+                ]),
+            );
+        }
+        writer.set_country_codes(std::collections::HashMap::from([(
+            country,
+            CountryCode::parse("US").expect("code"),
+        )]));
+        writer.set_subdivision_codes(std::collections::HashMap::from([
+            (wesmark, "US-WM".to_string()),
+            (ostra, "US-OS".to_string()),
+        ]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = send(
+                &router,
+                request("GET", &format!("/{route}?q=Quellby%2C%20WM%20")),
+            )
+            .await
+            .json();
+            let ids = found["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .map(|feature| feature["properties"]["id"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids.first(),
+                Some(&"osm:relation:93"),
+                "{route}: the town inside the region the code names comes first: {ids:?}"
+            );
+            assert_eq!(
+                ids.get(1),
+                Some(&"osm:relation:91"),
+                "{route}: the region follows the town: {ids:?}"
+            );
+            assert_eq!(
+                found["features"][1]["properties"]["fallback"].as_bool(),
+                None,
+                "{route}: the region holding the town is not marked: {found}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_bare_name_answers_its_best_known_place_whatever_its_tier() {
         use crate::country::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
