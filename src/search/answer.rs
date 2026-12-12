@@ -120,6 +120,7 @@ impl HouseFit {
 pub(super) enum PostcodeFit {
     Agrees,
     Silent,
+    Contradicts,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -200,10 +201,10 @@ impl AnswerKey {
             street,
             edits: hit.features.edits,
             unit,
-            postcode: if hit.features.postcode == Agreement::Agrees {
-                PostcodeFit::Agrees
-            } else {
-                PostcodeFit::Silent
+            postcode: match hit.features.postcode {
+                Agreement::Agrees => PostcodeFit::Agrees,
+                Agreement::Contradicts => PostcodeFit::Contradicts,
+                Agreement::Unstated | Agreement::Unknown => PostcodeFit::Silent,
             },
             ranked: Ordered(hit.signals.ranked),
             reading: hit.signals.reading,
