@@ -120,7 +120,9 @@ impl<'a> Judging<'a> {
             {
                 contradicted.push(hit);
             } else {
-                if settles(plan, stated, verdict, &hit) {
+                if settles(plan, stated, verdict, &hit)
+                    && self.street_fit(&descriptors, &hit) == StreetFit::Exact
+                {
                     settling.push(hits.len());
                 }
                 hits.push(hit);

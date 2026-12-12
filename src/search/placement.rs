@@ -3923,6 +3923,7 @@ pub(super) mod tests {
             [43.0, -30.0],
             &[(Region, far), (Locality, namesake)],
         );
+        let merle = areas.polygon(Locality, "Merle", 19540, [46.0, -30.0], &[(Region, region)]);
         let Areas { writer, names } = areas;
         writer.set_context_names(names);
         house(
@@ -4004,6 +4005,36 @@ pub(super) mod tests {
                 &[(Region, region), (Locality, calderby)],
             );
         }
+        for (id, street, town, parents, point) in [
+            (19541, "Rue du Gue", "Merle", merle, [46.0, -30.0]),
+            (19542, "Rue du Merle", "Calderby", calderby, [44.1, -30.1]),
+            (19543, "Rue du Merle", "Pellham", pellham, [45.1, -30.1]),
+        ] {
+            house(
+                writer,
+                &House {
+                    locality: Some(town),
+                    ..at(id, "4", street, point)
+                },
+                &[(Region, region), (Locality, parents)],
+            );
+        }
+        house(
+            writer,
+            &House {
+                locality: Some("Calderby"),
+                ..at(19544, "7", "Oberer Kalmweg", [44.2, -30.2])
+            },
+            &[(Region, region), (Locality, calderby)],
+        );
+        house(
+            writer,
+            &House {
+                locality: Some("Calderby"),
+                ..at(19545, "9", "Kalmweg", [44.21, -30.21])
+            },
+            &[(Region, region), (Locality, calderby)],
+        );
         street(
             writer,
             19532,
@@ -4169,5 +4200,73 @@ pub(super) mod tests {
     fn a_house_outside_the_only_written_place_stays_behind_one_inside_it() {
         let hits = rank_readings(&["8/house_number tarrow/street lane/street 7390/postcode"]);
         assert_eq!(first(&hits).0, "osm:node:19533", "{:?}", hit_ids(&hits));
+    }
+
+    fn settles_in_structured_stage(texts: &[&str]) -> bool {
+        let searcher = TextSearcher::open(&*PLANET_RULES).expect("searcher");
+        let readings = texts
+            .iter()
+            .map(|text| Reading {
+                plan: reading_plan(&searcher, text),
+                pieces: tagged(text),
+                text: (*text).to_string(),
+                score: 0.0,
+                nesting: PlaceNesting::Unchecked,
+            })
+            .collect::<Vec<_>>();
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve_readings(&readings, &[])
+            .expect("resolve");
+        let query_words = QueryWords::new(&readings[0].plan.text());
+        let search = Search {
+            query_words: &query_words,
+            filters: Filters::default(),
+            focus: None,
+            limit: 5,
+        };
+        let request = Request::new(Budget::DEFAULT);
+        let structured = searcher.structured.as_ref().expect("structured index");
+        let mut pool = Pool {
+            candidates: Vec::new(),
+        };
+        searcher
+            .structured_search()
+            .structured_stage(
+                &StructuredContext {
+                    structured,
+                    readings: &readings,
+                    stated: &stated,
+                    search: &search,
+                    request: &request,
+                    from: 0,
+                },
+                &mut |_| Ok(true),
+                &mut pool,
+                &mut Vec::new(),
+            )
+            .expect("structured stage")
+    }
+
+    #[test]
+    fn a_lower_reading_never_settles_before_the_top_reading_is_searched() {
+        assert!(!settles_in_structured_stage(&[
+            "4/house_number rue/street du/street gue/street merle/street",
+            "4/house_number rue/street du/street gue/street merle/locality",
+        ]));
+        assert!(settles_in_structured_stage(&[
+            "4/house_number rue/street du/street gue/street merle/locality",
+        ]));
+    }
+
+    #[test]
+    fn a_street_with_an_unwritten_qualifier_does_not_settle() {
+        assert!(!settles_in_structured_stage(&[
+            "7/house_number kalmweg/street calderby/locality",
+        ]));
+        assert!(settles_in_structured_stage(&[
+            "7/house_number oberer/street kalmweg/street calderby/locality",
+        ]));
     }
 }
