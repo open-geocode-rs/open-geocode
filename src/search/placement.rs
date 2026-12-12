@@ -1,4 +1,5 @@
 use super::*;
+use crate::pack::places;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Tier {
@@ -22,6 +23,12 @@ impl Tier {
             | Layer::Street => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tiers {
+    All,
+    Regions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,10 +457,9 @@ impl Placer<'_, '_> {
             return None;
         }
         let regions = dictionary_key(&piece.token)
-            .map(|key| self.dictionaries().regions(&key))
+            .map(|key| self.regions_keyed(&key))
             .unwrap_or_default()
             .into_iter()
-            .map(RowIndex::from)
             .filter_map(|id| {
                 let (country, code) = self.pack().subdivision_code(id)?.split_once('-')?;
                 (code.eq_ignore_ascii_case(&piece.token))
@@ -625,9 +631,7 @@ impl Placer<'_, '_> {
                     }
                 }
                 Label::Region if places.region.is_none() => {
-                    let ids = self.areas_named(&part.words, part.corrected.as_deref(), |key| {
-                        dictionaries.regions(key)
-                    })?;
+                    let ids = self.areas_named(&part.words, part.corrected.as_deref(), Tiers::Regions)?;
                     if !ids.is_empty() {
                         places.region = Some(Stated {
                             label: Label::Region,
@@ -681,7 +685,10 @@ impl Placer<'_, '_> {
             let with_town = places.district.is_none()
                 && towns
                     .iter()
-                    .any(|(town, _)| self.nest(&district.ids, &town.ids));
+                    .map(|(town, _)| self.nest(&district.ids, &town.ids))
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter()
+                    .any(|nests| nests);
             if with_town {
                 places.district = Some(district);
             } else {
@@ -704,7 +711,7 @@ impl Placer<'_, '_> {
                 (None, Some(words)) => Some(Stated {
                     label: Label::Locality,
                     names: vec![words.clone()],
-                    ids: self.areas_named(words, None, |key| dictionaries.areas(key))?,
+                    ids: self.areas_named(words, None, Tiers::All)?,
                     known_forms: Vec::new(),
                     postal: false,
                     unnamed: Vec::new(),
@@ -731,7 +738,7 @@ impl Placer<'_, '_> {
             let ids = region
                 .names
                 .iter()
-                .map(|name| self.areas_named(name, None, |key| dictionaries.areas(key)))
+                .map(|name| self.areas_named(name, None, Tiers::All))
                 .collect::<Result<Vec<_>>>()?
                 .into_iter()
                 .flatten()
@@ -760,7 +767,7 @@ impl Placer<'_, '_> {
                 });
             }
         }
-        self.keep_nesting(&mut places);
+        self.keep_nesting(&mut places)?;
         if let Some(town) = &mut places.town {
             town.crowded = self.crowded(&town.ids)?;
         }
@@ -790,7 +797,6 @@ impl Placer<'_, '_> {
         part: &ContextPart,
         known: &HashSet<String>,
     ) -> Result<Vec<(Stated, Origin)>> {
-        let dictionaries = self.dictionaries();
         let stated = |names: Vec<Vec<String>>, ids: Vec<Area>| Stated {
             label: Label::Locality,
             names,
@@ -801,9 +807,7 @@ impl Placer<'_, '_> {
             crowded: Vec::new(),
             adopted: false,
         };
-        let whole = self.areas_named(&part.words, part.corrected.as_deref(), |key| {
-            dictionaries.areas(key)
-        })?;
+        let whole = self.areas_named(&part.words, part.corrected.as_deref(), Tiers::All)?;
         let mut known_forms = Vec::new();
         for form in forms(&part.words, part.corrected.as_deref()) {
             let words = form
@@ -811,7 +815,7 @@ impl Placer<'_, '_> {
                 .map(str::to_string)
                 .collect::<Vec<_>>();
             let finds_ids =
-                dictionary_key(&form).is_some_and(|key| !dictionaries.areas(&key).is_empty());
+                dictionary_key(&form).is_some_and(|key| !self.table().named(&key).is_empty());
             if !finds_ids
                 && !known_forms.contains(&words)
                 && (words.iter().all(|word| known.contains(word))
@@ -846,16 +850,19 @@ impl Placer<'_, '_> {
         }
         let ids = runs
             .iter()
-            .map(|run| self.areas_named(run, None, |key| dictionaries.areas(key)))
+            .map(|run| self.areas_named(run, None, Tiers::All))
             .collect::<Result<Vec<_>>>()?;
+        let mut apart = true;
+        for (index, left) in ids.iter().enumerate() {
+            for right in &ids[index + 1..] {
+                apart &= !self.nest(left, right)?;
+            }
+        }
         let any = runs.len() > 1
             && ids
                 .iter()
                 .all(|ids| ids.iter().any(|area| area.tier != Tier::Region))
-            && ids
-                .iter()
-                .enumerate()
-                .all(|(index, left)| ids[index + 1..].iter().all(|right| !self.nest(left, right)));
+            && apart;
         let unnamed = part
             .words
             .iter()
@@ -901,27 +908,52 @@ impl Placer<'_, '_> {
         Ok(named)
     }
 
+    fn table(&self) -> &places::Reader {
+        self.judging.postcodes.queries.place_table
+    }
+
+    fn regions_keyed(&self, key: &str) -> Vec<RowIndex> {
+        let table = self.table();
+        table
+            .named(key)
+            .into_iter()
+            .filter_map(|id| table.entry(id).ok())
+            .filter(|entry| {
+                matches!(entry.tier, Some(PlaceLayer::Region | PlaceLayer::SubRegion))
+                    && entry.kind != places::Kind::Postal
+            })
+            .map(|entry| entry.row)
+            .collect()
+    }
+
     fn areas_named(
         &self,
         words: &[String],
         corrected: Option<&[String]>,
-        lookup: impl Fn(&str) -> Vec<u32>,
+        tiers: Tiers,
     ) -> Result<Vec<Area>> {
+        let table = self.table();
         let mut ids = Vec::new();
         for key in forms(words, corrected)
             .iter()
             .filter_map(|form| dictionary_key(form))
         {
-            for id in lookup(&key) {
-                if !ids.contains(&id) {
-                    ids.push(id);
+            for id in table.named(&key) {
+                let entry = table.entry(id)?;
+                let fits = match tiers {
+                    Tiers::All => !matches!(entry.kind, places::Kind::Postal | places::Kind::Named),
+                    Tiers::Regions => {
+                        matches!(entry.tier, Some(PlaceLayer::Region | PlaceLayer::SubRegion))
+                    }
+                };
+                if fits && !ids.contains(&entry.row) {
+                    ids.push(entry.row);
                 }
             }
         }
         let records = self.pack().records();
         let mut areas = Vec::with_capacity(ids.len());
         for id in ids {
-            let id = RowIndex::from(id);
             let header = records.header(id)?;
             if let Some(tier) = Tier::of(header.layer) {
                 areas.push(Area {
@@ -1014,30 +1046,46 @@ impl Placer<'_, '_> {
         Ok(homes)
     }
 
-    fn nest(&self, left: &[Area], right: &[Area]) -> bool {
-        let ids = |areas: &[Area]| {
-            areas
-                .iter()
-                .filter_map(|area| u32::try_from(area.id).ok())
-                .collect::<Vec<_>>()
-        };
-        left.iter()
-            .any(|area| right.iter().any(|other| other.id == area.id))
-            || self.dictionaries().nest(&ids(left), &ids(right))
+    fn extent_of(&self, area: &Area) -> Result<Option<places::Extent<'_>>> {
+        let table = self.table();
+        table
+            .by_row(area.id)?
+            .map(|id| table.extent(id))
+            .transpose()
+    }
+
+    fn nest(&self, left: &[Area], right: &[Area]) -> Result<bool> {
+        for area in left {
+            let Some(extent) = self.extent_of(area)? else {
+                continue;
+            };
+            for other in right {
+                if other.id == area.id {
+                    return Ok(true);
+                }
+                if let Some(with) = self.extent_of(other)?
+                    && with.intersects(&extent)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     fn encloses(&self, outer: &[Area], inner: &[Area]) -> Result<bool> {
+        let records = self.pack().records();
         for area in inner {
-            let Some(context) = self.pack().boundary_context(area.id)? else {
+            let Some(own) = records.header(area.id)?.context else {
                 continue;
             };
-            if context
-                .admin_context
-                .entries()
-                .iter()
-                .any(|entry| outer.iter().any(|outer| outer.id == entry.record_id))
-            {
-                return Ok(true);
+            for outer in outer {
+                if outer.id != area.id
+                    && let Some(extent) = self.extent_of(outer)?
+                    && extent.contains(own.tuple_id)
+                {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
@@ -1049,7 +1097,7 @@ impl Placer<'_, '_> {
         (second, second_at): (Stated, Origin),
     ) -> Result<(Stated, Stated)> {
         match (first.ids.is_empty(), second.ids.is_empty()) {
-            (false, false) if self.nest(&first.ids, &second.ids) => {
+            (false, false) if self.nest(&first.ids, &second.ids)? => {
                 if self.encloses(&first.ids, &second.ids)? {
                     Ok((first, second))
                 } else {
@@ -1062,9 +1110,9 @@ impl Placer<'_, '_> {
         }
     }
 
-    fn keep_nesting(&self, places: &mut StatedPlaces) {
+    fn keep_nesting(&self, places: &mut StatedPlaces) -> Result<()> {
         if places.nesting == PlaceNesting::Apart {
-            return;
+            return Ok(());
         }
         let mut apart = false;
         let held = [
@@ -1095,16 +1143,16 @@ impl Placer<'_, '_> {
                 .filter(|(other, ids)| *other != index && !ids.is_empty())
                 .map(|(_, ids)| ids)
                 .collect::<Vec<_>>();
-            let nesting = stated
-                .ids
-                .iter()
-                .filter(|area| {
-                    others
-                        .iter()
-                        .all(|others| self.nest(std::slice::from_ref(area), others))
-                })
-                .copied()
-                .collect::<Vec<_>>();
+            let mut nesting = Vec::new();
+            for area in &stated.ids {
+                let mut nests = true;
+                for others in &others {
+                    nests &= self.nest(std::slice::from_ref(area), others)?;
+                }
+                if nests {
+                    nesting.push(*area);
+                }
+            }
             if nesting.is_empty() {
                 apart |= !stated.ids.is_empty() && !others.is_empty();
             } else {
@@ -1114,6 +1162,7 @@ impl Placer<'_, '_> {
         if apart {
             places.nesting = PlaceNesting::Apart;
         }
+        Ok(())
     }
 
     pub(super) fn judge(
@@ -2506,6 +2555,99 @@ mod tests {
         }
     }
 
+    static NAMESAKE_TOWN: LazyLock<TempDir> =
+        LazyLock::new(|| corpus("search-namesake-town", write_namesake_town));
+
+    fn write_namesake_town(writer: &mut PackFixture) {
+        let mut areas = Areas {
+            writer,
+            names: HashMap::new(),
+        };
+        let texas = areas.polygon(Region, "Texas", 19101, [-97.5, 31.0], &[]);
+        let nebraska = areas.polygon(Region, "Nebraska", 19102, [-99.5, 41.5], &[]);
+        let houston = areas.polygon(
+            Locality,
+            "Houston",
+            19103,
+            [-95.37, 29.76],
+            &[(Region, texas)],
+        );
+        let namesake = areas.point(
+            Neighbourhood,
+            "Houston",
+            19104,
+            [-96.7, 40.8],
+            &[(Region, nebraska)],
+        );
+        let Areas { writer, names } = areas;
+        writer.set_context_names(names);
+        house(
+            writer,
+            &at(19105, "6726", "Fountain Mesa Lane", [-95.37, 29.76]),
+            &[(Region, texas), (Locality, houston)],
+        );
+        house(
+            writer,
+            &at(19106, "6726", "Fountain Mesa Lane", [-96.7, 40.8]),
+            &[(Region, nebraska), (Neighbourhood, namesake)],
+        );
+    }
+
+    fn stated_on(corpus: &TempDir, text: &str) -> StatedPlaces {
+        let searcher = TextSearcher::open(corpus).expect("searcher");
+        let reading = Reading {
+            plan: reading_plan(&searcher, text),
+            pieces: tagged(text),
+            text: text.to_string(),
+            score: 0.0,
+            nesting: PlaceNesting::Unchecked,
+        };
+        searcher
+            .judging()
+            .placer()
+            .resolve_reading(&reading, &[])
+            .expect("resolve")
+    }
+
+    #[test]
+    fn a_town_keeps_its_id_when_a_neighbourhood_elsewhere_shares_its_name() {
+        let pack = pack::Reader::open(&*NAMESAKE_TOWN).expect("pack");
+        let town = pack
+            .find_by_source_id("osm:relation:19103")
+            .unwrap()
+            .expect("town");
+        let stated = stated_on(
+            &NAMESAKE_TOWN,
+            "6726/house_number fountain/street mesa/street lane/street houston/locality",
+        );
+        let ids = stated.town.expect("town").ids;
+        assert!(ids.iter().any(|area| area.id == town), "{ids:?}");
+        let stated = stated_on(
+            &NAMESAKE_TOWN,
+            "6726/house_number fountain/street mesa/street lane/street houston/locality texas/region",
+        );
+        let ids = stated.town.expect("town").ids;
+        assert_eq!(ids.iter().map(|area| area.id).collect::<Vec<_>>(), [town]);
+
+        let searcher = TextSearcher::open(&*NAMESAKE_TOWN).expect("searcher");
+        let hits = ask(&searcher, "6726 Fountain Mesa Lane, Houston, Texas");
+        let (id, fallback, _, _) = first(&hits);
+        assert_eq!((id, fallback), ("osm:node:19105", false));
+        let row = searcher
+            .geocode_address(&AddressGeocodeOptions {
+                countries: Vec::new(),
+                address: "6726 Fountain Mesa Lane".to_string(),
+                locality: Some("Houston".to_string()),
+                region: Some("Texas".to_string()),
+                postcode: None,
+                limit: 10,
+                layer: None,
+            })
+            .expect("row")
+            .expect("answer");
+        assert_eq!(row.hit.record.id, "osm:node:19105");
+    }
+
     fn stated_by(text: &str) -> StatedPlaces {
         let searcher = placement_text();
         let reading = Reading {
@@ -2623,6 +2765,10 @@ mod tests {
             .map(|(id, name)| (id, vec![name.to_string()]))
             .collect(),
         );
+        writer.set_subdivision_codes(HashMap::from([
+            (california, "US-CA".to_string()),
+            (alberta, "CA-AB".to_string()),
+        ]));
         let mut address = located(
             address_record("osm:node:8110", "1600", "Amphitheatre Parkway", None, None),
             here,

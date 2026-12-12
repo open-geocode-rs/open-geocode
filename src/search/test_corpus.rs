@@ -2046,6 +2046,11 @@ pub(super) fn write_countries(
         at,
         chain(&[(Country, canada)]),
     );
+    writer.set_subdivision_codes(HashMap::from([
+        (carolina, "US-NC".to_string()),
+        (texas, "US-TX".to_string()),
+        (ontario, "CA-ON".to_string()),
+    ]));
     let in_region = |country, region| chain(&[(Country, country), (Region, region)]);
     let highlands_nc = boundary(
         writer,

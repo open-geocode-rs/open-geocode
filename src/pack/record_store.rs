@@ -1909,6 +1909,16 @@ impl Reader {
         }
     }
 
+    pub fn address_locality(&self, id: RowIndex) -> Result<Option<String>> {
+        let Entry {
+            header, mut fields, ..
+        } = self.entry(id, false)?;
+        if header.layer != Layer::Address {
+            return Ok(None);
+        }
+        Ok(self.address_fields(&mut fields)?.0.locality)
+    }
+
     pub fn names(&self, id: RowIndex) -> Result<Vec<String>> {
         let Entry {
             header, mut fields, ..

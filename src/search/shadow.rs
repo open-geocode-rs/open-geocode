@@ -36,7 +36,9 @@ fn looked_up(table: &places::Reader, names: &[Vec<String>]) -> Result<Vec<u32>> 
     for name in names {
         for form in forms(name, None) {
             for id in table.exact(&form) {
-                if !ids.contains(&id) && table.entry(id)?.kind != Kind::Postal {
+                if !ids.contains(&id)
+                    && !matches!(table.entry(id)?.kind, Kind::Postal | Kind::Named)
+                {
                     ids.push(id);
                 }
             }

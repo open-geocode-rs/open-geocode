@@ -21,9 +21,12 @@ use crate::{
 };
 
 const TUPLES_PER_TASK: u32 = 4096;
+const BLOCKS_PER_TASK: u64 = 256;
+const NAMED_SHARE: f64 = 0.2;
+pub const NAMED_ROW: RowIndex = RowIndex::MAX;
 
 const MAGIC: &[u8; 8] = b"OGPLACES";
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 const HEADER_BYTES: usize = 56;
 pub const ENTRY_BYTES: usize = 56;
 const NO_PARENT: u32 = u32::MAX;
@@ -412,6 +415,92 @@ fn made(pack: &pack::Reader, found: &Found, membership: &Membership) -> Result<M
     })
 }
 
+#[derive(Default)]
+struct Written {
+    names: HashMap<(String, u32), (u32, [i32; 2])>,
+    totals: HashMap<u32, u32>,
+}
+
+fn written_towns(pack: &pack::Reader) -> Result<Written> {
+    let records = pack.records();
+    let blocks = records.block_count();
+    let parts = (0..blocks.div_ceil(BLOCKS_PER_TASK))
+        .into_par_iter()
+        .map(|task| {
+            let mut part = Written::default();
+            let first = task * BLOCKS_PER_TASK;
+            for block in first..(first + BLOCKS_PER_TASK).min(blocks) {
+                let mut addresses = Vec::new();
+                records.block_points(block, |row, layer, lon, lat, _| {
+                    if layer == Layer::Address {
+                        addresses.push((row, [lon, lat]));
+                    }
+                    Ok(())
+                })?;
+                for (row, point) in addresses {
+                    let Some(tuple) = records.header(row)?.context.map(|context| context.tuple_id)
+                    else {
+                        continue;
+                    };
+                    let Some(key) = records
+                        .address_locality(row)?
+                        .and_then(|locality| dictionary_key(&locality))
+                    else {
+                        continue;
+                    };
+                    *part.totals.entry(tuple).or_default() += 1;
+                    part.names.entry((key, tuple)).or_insert((0, point)).0 += 1;
+                }
+            }
+            Ok(part)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut all = Written::default();
+    for part in parts {
+        for (tuple, count) in part.totals {
+            *all.totals.entry(tuple).or_default() += count;
+        }
+        for (key, (count, point)) in part.names {
+            all.names.entry(key).or_insert((0, point)).0 += count;
+        }
+    }
+    Ok(all)
+}
+
+fn named_entries(written: Written) -> Vec<(String, Entry, Vec<u32>)> {
+    let Written { names, totals } = written;
+    let mut kept = BTreeMap::<String, (Vec<u32>, (u32, [i32; 2]))>::new();
+    for ((key, tuple), (count, point)) in names {
+        let total = totals.get(&tuple).copied().unwrap_or(count);
+        if f64::from(count) < f64::from(total) * NAMED_SHARE {
+            continue;
+        }
+        let (extent, best) = kept.entry(key).or_default();
+        extent.push(tuple);
+        if count > best.0 {
+            *best = (count, point);
+        }
+    }
+    kept.into_iter()
+        .map(|(key, (extent, (_, point)))| {
+            let entry = Entry {
+                row: NAMED_ROW,
+                point,
+                bbox: [point[0], point[1], point[0], point[1]],
+                parent: None,
+                kind: Kind::Named,
+                tier: None,
+                secondary: None,
+                country: None,
+                importance: 0,
+                prominence: 0,
+                reach: 0,
+            };
+            (key, entry, extent)
+        })
+        .collect()
+}
+
 pub fn build(pack: &pack::Reader) -> Result<Builder> {
     let found = places_and_postcodes(pack)?;
     let membership = membership(pack)?;
@@ -436,6 +525,10 @@ pub fn build(pack: &pack::Reader) -> Result<Builder> {
         for key in names {
             builder.name(key, id);
         }
+    }
+    for (key, entry, extent) in named_entries(written_towns(pack)?) {
+        let id = builder.add(entry, extent);
+        builder.name(key, id);
     }
     Ok(builder)
 }
@@ -1102,6 +1195,101 @@ mod tests {
             assert!(Reader::open(&path, pack.container().fingerprint()).is_err());
             let searcher = crate::search::TextSearcher::open(&dir).expect("searcher");
             assert_eq!(searcher.place_table().len(), 1, "rebuilt for this Pack");
+        }
+
+        #[test]
+        fn a_town_name_written_on_most_addresses_of_a_tuple_names_that_tuple() {
+            let mut rows = HashMap::new();
+            let dir = corpus("places-named", |writer| {
+                let utah = place(
+                    writer,
+                    Region,
+                    "Utah",
+                    ObjectType::Relation,
+                    1,
+                    [-111.9, 40.6],
+                    None,
+                );
+                let taylorsville = place(
+                    writer,
+                    Locality,
+                    "Taylorsville",
+                    ObjectType::Relation,
+                    2,
+                    [-111.94, 40.66],
+                    enclosed(&[(Region, utah)], &[utah]),
+                );
+                let chain = || {
+                    enclosed(
+                        &[(Region, utah), (Locality, taylorsville)],
+                        &[taylorsville, utah],
+                    )
+                };
+                for (id, locality) in [
+                    (10, "Salt Lake City"),
+                    (11, "Salt Lake City"),
+                    (12, "Salt Lake City"),
+                    (13, "Taylorsville"),
+                    (14, "Taylorsville"),
+                    (15, "Taylorsville"),
+                    (16, "Taylorsville"),
+                    (17, "Taylorsville"),
+                    (18, "Taylorsville"),
+                    (19, "Taylorsville"),
+                    (20, "Murray"),
+                ] {
+                    let row = write_located(
+                        writer,
+                        address_record(
+                            &format!("osm:node:{id}"),
+                            "6101",
+                            "Elsie Court",
+                            Some(locality),
+                            Some("84123"),
+                        ),
+                        [-111.94, 40.66],
+                        chain(),
+                    );
+                    rows.insert(id, row);
+                }
+                place(
+                    writer,
+                    Neighbourhood,
+                    "Woodland Acres",
+                    ObjectType::Node,
+                    3,
+                    [-111.9, 40.6],
+                    enclosed(&[(Region, utah)], &[utah]),
+                );
+            });
+            let pack = pack::Reader::open(&dir).expect("pack");
+            let path = dir.join("named.places");
+            build(&pack).expect("build").write(&path, 4).expect("write");
+            let table = Reader::open(&path, 4).expect("open");
+            let tuple = pack
+                .records()
+                .header(rows[&10])
+                .unwrap()
+                .context
+                .unwrap()
+                .tuple_id;
+            let named = |key: &str| {
+                table
+                    .named(key)
+                    .into_iter()
+                    .filter(|&id| table.entry(id).unwrap().kind == Kind::Named)
+                    .collect::<Vec<_>>()
+            };
+            let [salt_lake] = named("salt lake city")[..] else {
+                panic!("one written town");
+            };
+            assert!(
+                table.holds(salt_lake, tuple).unwrap(),
+                "three of eleven is past the share"
+            );
+            assert!(named("murray").is_empty(), "one of eleven is not");
+            assert_eq!(table.entry(salt_lake).unwrap().row, NAMED_ROW);
+            assert!(table.exact("wa").is_empty(), "initials are no name");
         }
     }
 }
