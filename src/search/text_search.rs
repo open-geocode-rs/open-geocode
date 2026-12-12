@@ -39,6 +39,23 @@ pub(super) enum Retrieval {
     TextOnly,
 }
 
+pub(super) fn judging_readings<'s>(
+    readings: &[Reading],
+    stated: &'s [StatedPlaces],
+) -> Vec<&'s StatedPlaces> {
+    let nesting = readings
+        .iter()
+        .zip(stated)
+        .filter(|(reading, _)| reading.nesting == PlaceNesting::Nested)
+        .map(|(_, stated)| stated)
+        .collect::<Vec<_>>();
+    if nesting.is_empty() {
+        stated.iter().take(1).collect()
+    } else {
+        nesting
+    }
+}
+
 impl TextSearcher {
     #[expect(
         clippy::too_many_arguments,
@@ -127,8 +144,16 @@ impl TextSearcher {
         let judging = self.judging();
         let placer = judging.placer();
         let mut stated = placer.resolve_readings(&readings, filters.countries)?;
-        if let (Some(order), Some(best)) = (&mut order, stated.first()) {
-            order.judge_found(|hit| Ok(placer.judge(best, hit, request)?.placement))?;
+        if let Some(order) = &mut order {
+            let judging = judging_readings(&readings, &stated);
+            order.judge_found(|hit| {
+                let mut best = None;
+                for stated in &judging {
+                    let placement = placer.judge(stated, hit, request)?.placement;
+                    best = Some(best.map_or(placement, |held: Placement| held.min(placement)));
+                }
+                Ok(best.unwrap_or_default())
+            })?;
         }
         let mut pool = Pool::default();
         let mut settled = false;

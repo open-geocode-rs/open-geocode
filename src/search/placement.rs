@@ -4165,6 +4165,41 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn every_reading_whose_places_nest_judges_a_name_and_none_other() {
+        let searcher = TextSearcher::open(&*PLANET_RULES)
+            .expect("searcher")
+            .without_structured();
+        let read = |text: &str, nesting: PlaceNesting| Reading {
+            plan: reading_plan(&searcher, text),
+            pieces: tagged(text),
+            text: text.to_string(),
+            score: 0.0,
+            nesting,
+        };
+        let mut readings = vec![
+            read("brennick/other", PlaceNesting::Unchecked),
+            read("brennick/locality wexmoor/region", PlaceNesting::Nested),
+            read("brennick/locality dunmark/region", PlaceNesting::Nested),
+        ];
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve_readings(&readings, &[])
+            .expect("resolve");
+        let judged = |readings: &[Reading]| {
+            crate::search::text_search::judging_readings(readings, &stated)
+                .into_iter()
+                .filter_map(|judging| stated.iter().position(|each| std::ptr::eq(judging, each)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(judged(&readings), [1, 2]);
+        for reading in &mut readings {
+            reading.nesting = PlaceNesting::Unchecked;
+        }
+        assert_eq!(judged(&readings), [0]);
+    }
+
+    #[test]
     fn a_named_street_in_a_namesake_town_elsewhere_is_marked_and_follows_the_stated_town() {
         let hits = ask_rules("Brennick Road, Brennick, Wexmoor");
         let at = |id: &str| hits.iter().position(|hit| hit.record.id == id);
