@@ -16,11 +16,13 @@ impl StructuredSearch<'_> {
         #[cfg(test)]
         LAST_STRUCTURED.with(|last| last.set(false));
         let mut placed_outside = PlacedOutside::default();
+        let mut first = None;
         for (index, reading) in cx.readings.iter().enumerate().filter(|(index, reading)| {
             *index >= cx.from
                 && !reading.plan.subject.is_empty()
                 && reading.plan.house_number.is_some()
         }) {
+            let top = *first.get_or_insert(index) == index;
             let plan = &reading.plan;
             let stated = &cx.stated[index];
             let mut ties = Vec::new();
@@ -61,7 +63,7 @@ impl StructuredSearch<'_> {
             let confirmed = |hit: &TextSearchHit| {
                 !plan.postcode_may_be_house_number() || hit.features.postcode != Agreement::Unknown
             };
-            if let ([_], Some(&at)) = (settled.as_slice(), settling.first()) {
+            if let ([_], Some(&at), true) = (settled.as_slice(), settling.first(), top) {
                 let hit = hits.into_iter().nth(at).expect("a settling spot");
                 let tied = ties
                     .into_iter()
