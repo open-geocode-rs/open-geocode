@@ -21,8 +21,11 @@ impl TextSearcher {
         parses: Parses,
         pooled: Option<&mut Vec<TextSearchHit>>,
         retrieval: Retrieval,
+        forms: Vec<FormText>,
         mut accept: impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Variants> {
+        #[cfg(test)]
+        PIPELINE_ENTRIES.with(|entries| entries.set(entries.get() + 1));
         let session = Session::new(self.budget);
         let Readings {
             plans,
@@ -39,7 +42,6 @@ impl TextSearcher {
         };
         crate::stop::check()?;
         let numbered = Numbered::of(first_plan);
-        let countries = self.judging().written_places(&first_plan.context).countries;
         let order = match (numbered, pieces.first()) {
             (Numbered::No, Some(best)) if !self.places => {
                 self.name_order(query_text, best, filters, focus)?
@@ -87,9 +89,10 @@ impl TextSearcher {
                 });
             }
         }
+        let formed = readings.len();
         let judging = self.judging();
         let placer = judging.placer();
-        let stated = placer.resolve_readings(&readings, filters.countries)?;
+        let mut stated = placer.resolve_readings(&readings, filters.countries)?;
         let mut pool = Pool::default();
         let mut settled = false;
         let mut waiting = Vec::new();
@@ -103,6 +106,7 @@ impl TextSearcher {
                     stated: &stated,
                     search: &search,
                     session: &session,
+                    from: 0,
                 },
                 &mut accept,
                 &mut pool,
@@ -125,6 +129,21 @@ impl TextSearcher {
                     pool.push(reading, hit, Pooled::Answer { confirmed });
                 }
             }
+            self.read_forms(
+                FormRequest {
+                    query_text,
+                    context,
+                    parses,
+                    forms,
+                    retrieval,
+                    search: &search,
+                    session: &session,
+                },
+                &mut readings,
+                &mut stated,
+                &mut accept,
+                &mut pool,
+            )?;
             if let Some(explanation) = &explanation {
                 self.explain(explanation, &session, &mut pool)?;
             }
@@ -163,11 +182,21 @@ impl TextSearcher {
                 .collect::<Vec<_>>();
             unjudged_unmatched(&stated, &mut answer.hit.matched);
         }
+        #[cfg(test)]
+        FORM_ANSWERS.with(|forms| {
+            forms.set(
+                forms.get()
+                    + answers
+                        .iter()
+                        .filter(|answer| usize::from(answer.hit.signals.reading) >= formed)
+                        .count(),
+            );
+        });
         let query = answers
             .first()
-            .map_or(&readings[0], |answer| {
-                &readings[usize::from(answer.hit.signals.reading)]
-            })
+            .map(|answer| usize::from(answer.hit.signals.reading))
+            .filter(|&reading| reading < formed)
+            .map_or(&readings[0], |reading| &readings[reading])
             .text
             .clone();
         Ok(Variants {
@@ -175,7 +204,6 @@ impl TextSearcher {
             answers,
             numbered,
             order,
-            countries,
             plans: readings.into_iter().map(|reading| reading.plan).collect(),
         })
     }

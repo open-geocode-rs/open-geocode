@@ -108,6 +108,14 @@ impl AddressVariant {
         Some(first)
     }
 
+    pub(super) fn reads_apart<'h>(&self, hits: impl Iterator<Item = &'h TextSearchHit>) -> bool {
+        let mut confirmed = hits.filter(|hit| self.confirms(hit)).map(written_address);
+        let Some(first) = confirmed.next() else {
+            return false;
+        };
+        confirmed.any(|address| !first.same(&address))
+    }
+
     pub(super) fn holds_written(&self, hits: &[TextSearchHit]) -> bool {
         !self.partial && (self.ambiguous || hits.iter().any(|hit| self.confirms(hit)))
     }
@@ -300,7 +308,7 @@ impl AddressVariant {
         }
     }
 
-    fn confirms(&self, hit: &TextSearchHit) -> bool {
+    pub(super) fn confirms(&self, hit: &TextSearchHit) -> bool {
         self.matches_written(hit)
             && (Self::reads_right(hit)
                 || (!self.french
@@ -338,7 +346,7 @@ impl AddressVariant {
             })
     }
 
-    fn reads_right(hit: &TextSearchHit) -> bool {
+    pub(super) fn reads_right(hit: &TextSearchHit) -> bool {
         let matched = hit.matched;
         let scope = [matched.locality, matched.region, matched.postcode];
         matched.housenumber == Some(PartMatch::Matched)

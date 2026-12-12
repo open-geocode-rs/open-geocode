@@ -16,8 +16,10 @@ impl StructuredSearch<'_> {
         #[cfg(test)]
         LAST_STRUCTURED.with(|last| last.set(false));
         let mut placed_outside = PlacedOutside::default();
-        for (index, reading) in cx.readings.iter().enumerate().filter(|(_, reading)| {
-            !reading.plan.subject.is_empty() && reading.plan.house_number.is_some()
+        for (index, reading) in cx.readings.iter().enumerate().filter(|(index, reading)| {
+            *index >= cx.from
+                && !reading.plan.subject.is_empty()
+                && reading.plan.house_number.is_some()
         }) {
             let plan = &reading.plan;
             let stated = &cx.stated[index];

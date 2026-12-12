@@ -266,6 +266,21 @@ impl Placement {
     }
 }
 
+pub(super) fn country_stand(
+    stated: &[CountryCode],
+    requested: bool,
+    record: Option<CountryCode>,
+) -> Option<Stand> {
+    if stated.is_empty() {
+        return requested.then_some(Stand::Holds);
+    }
+    Some(match record {
+        Some(country) if stated.contains(&country) => Stand::Holds,
+        Some(_) => Stand::Contradicts,
+        None => Stand::Silent,
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Verdict {
     pub(super) placement: Placement,
@@ -1173,15 +1188,7 @@ impl Placer<'_, '_> {
     ) -> Result<Verdict> {
         let record = self.record(hit, session)?;
         let country_of = record.hit.features.country.or(record.chain.country);
-        let country = if stated.countries.is_empty() {
-            stated.requested.then_some(Stand::Holds)
-        } else {
-            Some(match country_of {
-                Some(country) if stated.countries.contains(&country) => Stand::Holds,
-                Some(_) => Stand::Contradicts,
-                None => Stand::Silent,
-            })
-        };
+        let country = country_stand(&stated.countries, stated.requested, country_of);
         let region = match stated.region.as_ref() {
             Some(region) => {
                 let stand = self.region_stand(region, &record);
@@ -1658,7 +1665,7 @@ fn written_after(pieces: &[Tagged], words: &[String]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::LazyLock;
 
     use super::*;
@@ -1670,7 +1677,7 @@ mod tests {
     };
     use crate::test_support::TempDir;
 
-    static PLACEMENT: LazyLock<TempDir> =
+    pub(in crate::search) static PLACEMENT: LazyLock<TempDir> =
         LazyLock::new(|| corpus("search-placement", write_placement));
 
     fn placement_text() -> TextSearcher {

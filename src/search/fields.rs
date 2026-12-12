@@ -14,22 +14,7 @@ impl TextSearcher {
         focus: Option<[f64; 2]>,
         bbox: Option<BoundingBox>,
     ) -> Result<Option<AddressGeocodeHit>> {
-        let (query, hits) = self.geocode_address_candidates(options, focus, bbox, None)?;
-        if number_reading::allows_retry(options.layer.as_deref(), hits.iter()) {
-            for mut reading in self.listing().readings_as_stored(&options.address) {
-                let alternative = AddressGeocodeOptions {
-                    address: reading.query.clone(),
-                    layer: Some(Layer::Address.as_str().to_owned()),
-                    limit: DEFAULT_SEARCH_LIMIT,
-                    ..options.clone()
-                };
-                let (_, retry) =
-                    self.geocode_address_candidates(&alternative, focus, bbox, Some(&mut reading))?;
-                if let Some(hit) = reading.unique_confirmed(retry) {
-                    return Ok(Some(AddressGeocodeHit { query, hit }));
-                }
-            }
-        }
+        let (query, hits) = self.geocode_address_candidates(options, focus, bbox)?;
         Ok(hits
             .into_iter()
             .next()
@@ -41,7 +26,6 @@ impl TextSearcher {
         options: &AddressGeocodeOptions,
         focus: Option<[f64; 2]>,
         bbox: Option<BoundingBox>,
-        mut reading: Option<&mut number_reading::AddressVariant>,
     ) -> Result<(String, Vec<TextSearchHit>)> {
         let limit = effective_limit(options.limit);
         if limit == 0 {
@@ -61,6 +45,17 @@ impl TextSearcher {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+        let layer = options.layer.as_deref();
+        let mut forms = form_texts(address, layer);
+        for stored in self.listing().readings_as_stored(address) {
+            if !forms.iter().any(|form| form.text == stored.query) {
+                forms.push(FormText {
+                    text: stored.query.clone(),
+                    kind: FormKind::Variant,
+                    number: Some(stored),
+                });
+            }
+        }
         let judging = self.judging();
         let placer = judging.placer();
         let Variants {
@@ -78,13 +73,10 @@ impl TextSearcher {
             Parses::AddressLine,
             None,
             Retrieval::TextOnly,
+            forms,
             |offered| {
                 let verdict = placer.judge(offered.stated, offered.hit, offered.session)?;
-                let accepted = row_keeps(offered.plan, verdict, offered.hit);
-                if accepted && let Some(reading) = reading.as_deref_mut() {
-                    self.witness_number_reading(reading, offered)?;
-                }
-                Ok(accepted)
+                Ok(row_keeps(offered.plan, verdict, offered.hit))
             },
         )?;
         let mut hits = answers

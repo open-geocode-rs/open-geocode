@@ -334,6 +334,417 @@ fn country_not_town(
     pieces
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FormKind {
+    French,
+    Variant,
+    Ordinal,
+    Street,
+}
+
+#[derive(Clone)]
+pub(super) struct FormText {
+    pub(super) text: String,
+    pub(super) kind: FormKind,
+    pub(super) number: Option<number_reading::AddressVariant>,
+}
+
+pub(super) fn form_texts(query_text: &str, layer: Option<&str>) -> Vec<FormText> {
+    if layer.is_some_and(|layer| layer != Layer::Address.as_str()) {
+        return Vec::new();
+    }
+    let french = number_reading::french_variant(query_text, layer, None).map(|variant| FormText {
+        text: variant.query.clone(),
+        kind: FormKind::French,
+        number: Some(variant),
+    });
+    let variant = number_reading::address_variant(query_text).map(|variant| FormText {
+        text: variant.query.clone(),
+        kind: FormKind::Variant,
+        number: Some(variant),
+    });
+    let ordinals = ordinal_texts(query_text).into_iter().map(|text| FormText {
+        text,
+        kind: FormKind::Ordinal,
+        number: None,
+    });
+    let mut forms = Vec::<FormText>::new();
+    for form in french.into_iter().chain(variant).chain(ordinals) {
+        if form.text != query_text && !forms.iter().any(|held| held.text == form.text) {
+            forms.push(form);
+        }
+    }
+    forms
+}
+
+fn ordinal_texts(query_text: &str) -> Vec<String> {
+    let Some(key) = search_key(query_text) else {
+        return Vec::new();
+    };
+    let expanded = expand_address_abbreviations(&key);
+    let mut words = expanded.split_whitespace().collect::<Vec<_>>();
+    let Some((index, number)) = words
+        .windows(2)
+        .enumerate()
+        .skip(1)
+        .find_map(|(index, pair)| {
+            if !is_street_type(pair[1]) {
+                return None;
+            }
+            street_ordinal_number(pair[0]).map(|number| (index, number))
+        })
+    else {
+        return Vec::new();
+    };
+    words[index] = number;
+    let street_type = words[index + 1];
+    let abbreviated = STREET_TYPE_ABBREVIATIONS
+        .iter()
+        .find_map(|(short, full)| (*full == street_type).then_some(*short));
+    let mut texts = Vec::new();
+    for road_type in std::iter::once(street_type).chain(abbreviated) {
+        words[index + 1] = road_type;
+        texts.push(words.join(" "));
+    }
+    texts
+}
+
+pub(super) struct FormRequest<'f, 'q> {
+    pub(super) query_text: &'f str,
+    pub(super) context: &'f [ContextPart],
+    pub(super) parses: Parses,
+    pub(super) forms: Vec<FormText>,
+    pub(super) retrieval: Retrieval,
+    pub(super) search: &'f Search<'q>,
+    pub(super) session: &'f Session,
+}
+
+impl TextSearcher {
+    pub(super) fn read_forms(
+        &self,
+        request: FormRequest<'_, '_>,
+        held: &mut Vec<Reading>,
+        stated: &mut Vec<StatedPlaces>,
+        accept: &mut impl FnMut(&Offered<'_>) -> Result<bool>,
+        pool: &mut Pool,
+    ) -> Result<()> {
+        let FormRequest {
+            query_text,
+            context,
+            parses,
+            mut forms,
+            retrieval,
+            search,
+            session,
+        } = request;
+        let filters = &search.filters;
+        let Some(first) = held.first() else {
+            return Ok(());
+        };
+        let numbered = first.plan.house_number.is_some();
+        if self.places || !forms_run(filters.layer, pool, held) {
+            return Ok(());
+        }
+        let japan = CountryCode::parse("JP");
+        let in_japan = pool
+            .candidates
+            .iter()
+            .any(|candidate| candidate.hit.features.country == japan);
+        let french_answered = pool.candidates.iter().any(|candidate| {
+            let hit = &candidate.hit;
+            !hit.fallback
+                && !hit.placement.is_outside()
+                && hit.record.layer == Layer::Address.as_str()
+                && hit.matched.housenumber == Some(PartMatch::Matched)
+                && hit.matched.street == Some(PartMatch::Matched)
+                && ![
+                    hit.matched.locality,
+                    hit.matched.postcode,
+                    hit.matched.region,
+                    hit.matched.country,
+                ]
+                .contains(&Some(PartMatch::Unmatched))
+        });
+        forms.retain(|form| match form.kind {
+            FormKind::French => !french_answered,
+            FormKind::Variant => !in_japan,
+            FormKind::Ordinal | FormKind::Street => numbered,
+        });
+        if numbered && session.allows_search() {
+            for text in self.abbreviated_streets(query_text, filters, pool)? {
+                if !forms.iter().any(|form| form.text == text) {
+                    forms.push(FormText {
+                        text,
+                        kind: FormKind::Street,
+                        number: None,
+                    });
+                }
+            }
+        }
+        if forms.is_empty() {
+            return Ok(());
+        }
+        let focused;
+        let search = match search.focus {
+            None if pool
+                .candidates
+                .iter()
+                .any(|candidate| candidate.hit.matched.postcode == Some(PartMatch::Unmatched)) =>
+            {
+                match self.form_focus(&first.plan)? {
+                    Some(point) => {
+                        focused = Search {
+                            focus: Some(point),
+                            ..*search
+                        };
+                        &focused
+                    }
+                    None => search,
+                }
+            }
+            _ => search,
+        };
+        let judging = self.judging();
+        let placer = judging.placer();
+        let mut found = Pool::default();
+        for form in forms {
+            let before = found.candidates.len();
+            let cleaned = clean_query(&form.text);
+            let Readings {
+                plans,
+                scores,
+                pieces,
+                nestings,
+                text_count,
+                ..
+            } = readings(&self.queries(), &cleaned, context, parses)?;
+            let parsed = plans
+                .into_iter()
+                .zip(scores)
+                .zip(pieces)
+                .zip(nestings)
+                .take(text_count);
+            for (((plan, score), pieces), nesting) in parsed {
+                crate::stop::check()?;
+                let index = held.len();
+                if found.found_inside(held, index) {
+                    break;
+                }
+                let spellings = self.queries().spellings(std::iter::once(&plan))?;
+                let plan = spelt(&self.queries(), &plan, &spellings)?;
+                if held.iter().any(|reading| reading.plan == plan) {
+                    continue;
+                }
+                #[cfg(test)]
+                FORM_READINGS.with(|forms| forms.set(forms.get() + 1));
+                let reading = Reading {
+                    text: plan.text(),
+                    plan,
+                    score,
+                    pieces,
+                    nesting,
+                };
+                stated.push(placer.resolve_after(
+                    &reading,
+                    &stated[0],
+                    &held[0],
+                    filters.countries,
+                )?);
+                held.push(reading);
+                let mut waiting = Vec::new();
+                let settled = match &self.structured {
+                    Some(structured) if retrieval == Retrieval::Structured => {
+                        self.structured_search().structured_stage(
+                            &StructuredContext {
+                                structured,
+                                readings: held,
+                                stated,
+                                search,
+                                session,
+                                from: index,
+                            },
+                            accept,
+                            &mut found,
+                            &mut waiting,
+                        )?
+                    }
+                    _ => false,
+                };
+                if !settled {
+                    self.gather(
+                        held,
+                        stated,
+                        index..index + 1,
+                        search,
+                        session,
+                        accept,
+                        &mut found,
+                    )?;
+                    if !found.found_inside(held, held.len()) {
+                        for (reading, hit, confirmed) in waiting {
+                            found.push(reading, hit, Pooled::Answer { confirmed });
+                        }
+                    }
+                }
+                let confirms = |hit: &TextSearchHit| {
+                    form.number.as_ref().map_or_else(
+                        || number_reading::AddressVariant::reads_right(hit),
+                        |number| number.confirms(hit),
+                    )
+                };
+                let mut at = 0;
+                found.candidates.retain(|candidate| {
+                    at += 1;
+                    at <= before || confirms(&candidate.hit)
+                });
+                if settled {
+                    break;
+                }
+            }
+            if let Some(number) = &form.number
+                && number.reads_apart(
+                    found.candidates[before..]
+                        .iter()
+                        .map(|candidate| &candidate.hit),
+                )
+            {
+                found.candidates.truncate(before);
+            }
+            if found.found_inside(held, held.len()) {
+                break;
+            }
+        }
+        pool.candidates.append(&mut found.candidates);
+        Ok(())
+    }
+
+    fn form_focus(&self, plan: &QueryPlan) -> Result<Option<[f64; 2]>> {
+        let Some(written) = plan
+            .context
+            .iter()
+            .rev()
+            .find(|part| part.is_postcode())
+            .and_then(|part| search_key(&part.words.join(" ")))
+        else {
+            return Ok(None);
+        };
+        let mut points = Vec::new();
+        for id in self
+            .postcodes()
+            .postcode_records(std::slice::from_ref(&written), POSTCODE_RECORDS_READ)?
+        {
+            let summary = self.pack.record_summary(id)?;
+            if summary.layer == Layer::Postcode.as_str()
+                && search_key(&summary.name).as_deref() == Some(written.as_str())
+                && let Some(point) = summary.point
+            {
+                points.push([point.lon, point.lat]);
+            }
+        }
+        Ok(match points.as_slice() {
+            [point] => Some(*point),
+            _ => None,
+        })
+    }
+
+    fn abbreviated_streets(
+        &self,
+        query_text: &str,
+        filters: &Filters<'_>,
+        pool: &Pool,
+    ) -> Result<Vec<String>> {
+        let Some(point) = pool
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.reading == 0 && !candidate.hit.placement.is_outside())
+            .find(|candidate| {
+                let matched = &candidate.hit.matched;
+                matched.housenumber != Some(PartMatch::Matched)
+                    && matched.locality == Some(PartMatch::Matched)
+                    && matched.street == Some(PartMatch::Partial)
+            })
+            .and_then(|candidate| candidate.hit.record.point)
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(query) = search_key(query_text) else {
+            return Ok(Vec::new());
+        };
+        let expanded = expand_address_abbreviations(&query);
+        let words = expanded.split_whitespace().collect::<Vec<_>>();
+        let Some((number, _)) = words
+            .split_first()
+            .filter(|(number, _)| is_numeric_token(number))
+        else {
+            return Ok(Vec::new());
+        };
+        let Some(kind) = words
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find_map(|(index, word)| is_street_type(word).then_some(index))
+        else {
+            return Ok(Vec::new());
+        };
+        let end = kind
+            + 1
+            + usize::from(words.get(kind + 1).is_some_and(|word| {
+                matches!(
+                    *word,
+                    "north"
+                        | "south"
+                        | "west"
+                        | "east"
+                        | "northwest"
+                        | "northeast"
+                        | "southwest"
+                        | "southeast"
+                )
+            }));
+        let Some(town) = words.get(end..).filter(|town| !town.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let focus = [point.lon, point.lat];
+        let complete = TextAutocompleteOptions {
+            layer: Some(Layer::Address.as_str().to_owned()),
+            countries: filters.countries.to_vec(),
+            focus: Some(focus),
+            bbox: filters.bbox.or_else(|| Some(bias_bounds(focus))),
+            ..TextAutocompleteOptions::new(words[..end].join(" "), 3)
+        };
+        let town = town.join(" ");
+        Ok(self
+            .completion()
+            .autocomplete_as(&complete, Completion::AddressPrefix)?
+            .into_iter()
+            .filter(|candidate| filters.admit(candidate))
+            .filter_map(|candidate| {
+                let street = candidate.record.address.street?;
+                Some(format!("{number} {street}, {town}"))
+            })
+            .collect())
+    }
+}
+
+fn forms_run(layer: Option<&str>, pool: &Pool, readings: &[Reading]) -> bool {
+    layer.is_none_or(|layer| layer == Layer::Address.as_str())
+        && !pool.candidates.iter().any(|candidate| {
+            let hit = &candidate.hit;
+            !hit.fallback
+                && !hit.placement.is_outside()
+                && hit.matched.housenumber == Some(PartMatch::Matched)
+                && hit.matched.street == Some(PartMatch::Matched)
+                && ![hit.matched.locality, hit.matched.region, hit.matched.unit]
+                    .contains(&Some(PartMatch::Unmatched))
+        })
+        && !pool.found(readings).any(|candidate| {
+            matches!(
+                candidate.hit.placement,
+                Placement::Outside | Placement::Misstated
+            )
+        })
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Reading {
     pub(super) text: String,
@@ -346,7 +757,220 @@ pub(super) struct Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::PlaceLayer;
     use crate::search::test_corpus::*;
+    use crate::test_support::TempDir;
+    use std::sync::LazyLock;
+
+    static FORMS: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-forms", |writer| {
+            let [france, usa] = countries(
+                writer,
+                [
+                    ("FR", "France", 9201, [5.5, 47.2]),
+                    ("US", "United States", 9202, [-122.0, 37.4]),
+                ],
+            );
+            let jouhe = boundary(
+                writer,
+                PlaceLayer::Locality,
+                "Jouhe",
+                9211,
+                [5.48, 47.15],
+                chain(&[(PlaceLayer::Country, france)]),
+            );
+            let view = boundary(
+                writer,
+                PlaceLayer::Locality,
+                "Mountain View",
+                9212,
+                [-122.08, 37.42],
+                chain(&[(PlaceLayer::Country, usa)]),
+            );
+            let gotham = boundary(
+                writer,
+                PlaceLayer::Locality,
+                "Gotham",
+                9213,
+                [-122.3, 37.6],
+                chain(&[(PlaceLayer::Country, usa)]),
+            );
+            writer
+                .add(
+                    &crate::search::test_corpus::street_at(
+                        "osm:way:9231",
+                        "Amphitheatre Parkway",
+                        [-122.085, 37.423],
+                    )
+                    .into(),
+                    chain(&[(PlaceLayer::Country, usa), (PlaceLayer::Locality, view)]),
+                )
+                .expect("street");
+            for (id, number, street, town, name, at) in [
+                (
+                    "osm:node:9221",
+                    "6quater",
+                    "Rue du Mont",
+                    jouhe,
+                    "Jouhe",
+                    [5.481, 47.151],
+                ),
+                (
+                    "osm:node:9222",
+                    "1600",
+                    "Amphitheatre Parkway",
+                    view,
+                    "Mountain View",
+                    [-122.084, 37.422],
+                ),
+                (
+                    "osm:node:9223",
+                    "350",
+                    "5th Avenue",
+                    gotham,
+                    "Gotham",
+                    [-122.301, 37.601],
+                ),
+            ] {
+                let country = if name == "Jouhe" { france } else { usa };
+                write_located(
+                    writer,
+                    address_record(id, number, street, Some(name), None),
+                    at,
+                    chain(&[(PlaceLayer::Country, country), (PlaceLayer::Locality, town)]),
+                );
+            }
+        })
+    });
+
+    fn counted<T>(run: impl FnOnce() -> T) -> (T, usize, usize, usize) {
+        PIPELINE_ENTRIES.with(|entries| entries.set(0));
+        FORM_READINGS.with(|forms| forms.set(0));
+        FORM_ANSWERS.with(|answers| answers.set(0));
+        let value = run();
+        (
+            value,
+            PIPELINE_ENTRIES.with(Cell::get),
+            FORM_READINGS.with(Cell::get),
+            FORM_ANSWERS.with(Cell::get),
+        )
+    }
+
+    #[test]
+    fn no_request_runs_the_pipeline_twice() {
+        let placement = TextSearcher::open(&*placement::tests::PLACEMENT).expect("searcher");
+        for (query, id) in [
+            ("100 Main Street, Columbus, Indiana", "osm:node:19030"),
+            ("10 Eden Road, Mount Eden, Auckland", "osm:node:19072"),
+        ] {
+            let (hits, entries, ..) = counted(|| {
+                placement
+                    .search(&TextSearchOptions::new(query, 5))
+                    .expect("search")
+            });
+            assert_eq!((hits[0].record.id.as_str(), entries), (id, 1), "{query}");
+        }
+        let numbers = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let (found, entries, ..) =
+            counted(|| geocode(&numbers, "Quay Street 1番12号", Some("Portside"), None));
+        assert_eq!((found.as_deref(), entries), (Some("osm:node:101"), 1));
+    }
+
+    #[test]
+    fn a_wrong_state_query_runs_no_form_reading() {
+        let searcher = TextSearcher::open(&*placement::tests::PLACEMENT).expect("searcher");
+        let (hits, entries, forms, _) = counted(|| {
+            searcher
+                .search(&TextSearchOptions::new(
+                    "100 Main Street, Columbus, Indiana",
+                    5,
+                ))
+                .expect("search")
+        });
+        assert_eq!(
+            (hits[0].record.id.as_str(), hits[0].fallback, entries, forms),
+            ("osm:node:19030", true, 1, 0)
+        );
+    }
+
+    #[test]
+    fn each_retry_kind_answers_through_a_form_reading_in_one_pass() {
+        let forms = TextSearcher::open(&*FORMS).expect("searcher");
+        let numbers = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let address = |query: &str| TextSearchOptions {
+            layer: Some(Layer::Address.as_str().to_owned()),
+            ..TextSearchOptions::new(query, 1)
+        };
+        for (searcher, query, id) in [
+            (&forms, "6 quater Rue du Mont, Jouhe", "osm:node:9221"),
+            (&numbers, "Portside, Quay Street 1番12号", "osm:node:101"),
+        ] {
+            let (hits, entries, read, answered) =
+                counted(|| searcher.search(&address(query)).expect("search"));
+            assert_eq!(hits[0].record.id, id, "{query}");
+            assert_eq!(entries, 1, "{query}");
+            assert!(read > 0 && answered > 0, "{query}");
+        }
+        let (found, entries, read, answered) =
+            counted(|| geocode(&numbers, "Quay Street 1番12号", Some("Portside"), None));
+        assert_eq!((found.as_deref(), entries), (Some("osm:node:101"), 1));
+        assert!(read > 0 && answered > 0);
+        assert_eq!(
+            form_texts("350 Fifth Avenue, Gotham", None)
+                .into_iter()
+                .map(|form| (form.text, form.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("350 5 avenue gotham".to_owned(), FormKind::Ordinal),
+                ("350 5 ave gotham".to_owned(), FormKind::Ordinal),
+            ]
+        );
+    }
+
+    #[test]
+    fn form_readings_answer_inside_the_request_scope() {
+        let searcher = TextSearcher::open(&*FORMS).expect("searcher");
+        let query = "6 quater Rue du Mont, Jouhe";
+        let away = BoundingBox {
+            min_lon: -123.0,
+            min_lat: 37.0,
+            max_lon: -122.0,
+            max_lat: 38.0,
+        };
+        for options in [
+            TextSearchOptions {
+                countries: vec!["US".to_owned()],
+                ..TextSearchOptions::new(query, 5)
+            },
+            TextSearchOptions {
+                bbox: Some(away),
+                ..TextSearchOptions::new(query, 5)
+            },
+            TextSearchOptions {
+                layer: Some(Layer::Street.as_str().to_owned()),
+                ..TextSearchOptions::new(query, 5)
+            },
+        ] {
+            let (hits, entries, ..) = counted(|| searcher.search(&options).expect("search"));
+            assert!(
+                hits.iter().all(|hit| hit.record.id != "osm:node:9221"),
+                "{:?} {:?} {:?}",
+                options.countries,
+                options.bbox,
+                options.layer
+            );
+            assert_eq!(entries, 1);
+        }
+        let (_, _, read, _) = counted(|| {
+            searcher
+                .search(&TextSearchOptions {
+                    layer: Some(Layer::Street.as_str().to_owned()),
+                    ..TextSearchOptions::new(query, 5)
+                })
+                .expect("search")
+        });
+        assert_eq!(read, 0, "a street layer reads no address form");
+    }
 
     fn tagged_plan(text: &str) -> Option<QueryPlan> {
         QueryPlan::from_tagged(&tagged(text), &[], &[], &[], |_| false)
