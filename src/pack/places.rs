@@ -26,7 +26,7 @@ const NAMED_SHARE: f64 = 0.2;
 pub const NAMED_ROW: RowIndex = RowIndex::MAX;
 
 const MAGIC: &[u8; 8] = b"OGPLACES";
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 const HEADER_BYTES: usize = 56;
 pub const ENTRY_BYTES: usize = 56;
 const NO_PARENT: u32 = u32::MAX;
@@ -304,9 +304,15 @@ pub fn name_keys(pack: &pack::Reader, row: RowIndex, layer: Layer) -> Result<Vec
         }
     };
     let languages = pack.language_names(row).map(str::to_string);
-    for key in written
+    let names = written.into_iter().chain(languages).collect::<Vec<_>>();
+    let shortened = if layer == Layer::Postcode {
+        Vec::new()
+    } else {
+        names.iter().flat_map(|name| unqualified(name)).collect()
+    };
+    for key in names
         .into_iter()
-        .chain(languages)
+        .chain(shortened)
         .filter_map(|name| dictionary_key(&name))
     {
         if layer != Layer::Postcode {
@@ -329,6 +335,42 @@ pub fn name_keys(pack: &pack::Reader, row: RowIndex, layer: Layer) -> Result<Vec
         add_code(code.as_str(), &mut keys);
     }
     Ok(keys)
+}
+
+fn unqualified(name: &str) -> Vec<String> {
+    let words = name.split_whitespace().collect::<Vec<_>>();
+    let capital = |word: &str| word.chars().next().is_some_and(char::is_uppercase);
+    let lower = |word: &str| word.chars().next().is_some_and(char::is_lowercase);
+    let mut forms = Vec::new();
+    if let Some(open) = words.iter().position(|word| word.starts_with('('))
+        && open > 0
+        && words[open..].last().is_some_and(|word| word.ends_with(')'))
+    {
+        forms.push(words[..open].join(" "));
+    }
+    if !capital(words.first().copied().unwrap_or_default()) {
+        return forms;
+    }
+    let mut at = 1;
+    while at < words.len() {
+        if !lower(words[at]) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < words.len() && lower(words[at]) {
+            at += 1;
+        }
+        if at < words.len() && capital(words[at]) {
+            let mut kept = words[..start].to_vec();
+            kept.extend_from_slice(&words[at..]);
+            forms.push(kept.join(" "));
+            if words[at - 1].ends_with('.') {
+                forms.push(words[..start].join(" "));
+            }
+        }
+    }
+    forms
 }
 
 fn add_code(code: &str, keys: &mut Vec<String>) {
@@ -1286,6 +1328,53 @@ mod tests {
             assert!(named("marrow").is_empty(), "one of eleven is not");
             assert_eq!(table.entry(stone_lake).unwrap().row, NAMED_ROW);
             assert!(table.exact("wa").is_empty(), "initials are no name");
+        }
+
+        #[test]
+        fn a_town_named_with_a_qualifier_goes_by_its_shorter_names() {
+            let mut rows = HashMap::new();
+            let dir = corpus("places-qualified", |writer| {
+                for (id, name) in [
+                    (1, "Feldmark am Weiher"),
+                    (2, "Brockel (QX)"),
+                    (3, "Radlingen b. Aarstedt"),
+                    (4, "Rio de Tellmoor"),
+                    (5, "New Tellmoor City"),
+                ] {
+                    let row = place(
+                        writer,
+                        Locality,
+                        name,
+                        ObjectType::Relation,
+                        id,
+                        [8.0, 47.0],
+                        None,
+                    );
+                    rows.insert(id, row);
+                }
+            });
+            let pack = pack::Reader::open(&dir).expect("pack");
+            let path = dir.join("qualified.places");
+            build(&pack).expect("build").write(&path, 4).expect("write");
+            let table = Reader::open(&path, 4).expect("open");
+            let rows_named = |key: &str| {
+                table
+                    .named(key)
+                    .into_iter()
+                    .map(|id| table.entry(id).unwrap().row)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rows_named("feldmark weiher"), [rows[&1]]);
+            assert!(
+                rows_named("feldmark").is_empty(),
+                "a connector is no 'near'"
+            );
+            assert_eq!(rows_named("brockel"), [rows[&2]]);
+            assert_eq!(rows_named("radlingen aarstedt"), [rows[&3]]);
+            assert_eq!(rows_named("radlingen"), [rows[&3]]);
+            assert_eq!(rows_named("rio tellmoor"), [rows[&4]]);
+            assert!(rows_named("rio").is_empty());
+            assert!(rows_named("new city").is_empty(), "capitalised words stay");
         }
     }
 }
