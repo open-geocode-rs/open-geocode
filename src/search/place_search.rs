@@ -142,35 +142,18 @@ impl PlaceSearch<'_> {
             .then(|| Tokens::new(query_text).words.pop())
             .flatten()
             .and_then(|word| search_key(&word));
-        let lookup = |text: &str| -> Result<Vec<u32>> {
-            let exact = table.exact(text);
-            let typed = tail.as_ref().is_some_and(|tail| {
-                search_key(text)
-                    .is_some_and(|key| key == *tail || key.ends_with(&format!(" {tail}")))
-            });
-            if exact.is_empty() && typed {
-                return table.prefix(text, None, TYPED_NAMES);
-            }
-            Ok(exact)
-        };
-        let Some((runs, guessed)) = place_runs(query_text, &pieces, &lookup)? else {
+        let Some(Stated {
+            runs,
+            readings,
+            named,
+            typed,
+            guessed,
+        }) = stated_places(table, query_text, &pieces, tail.as_deref())?
+        else {
             return Ok(None);
         };
         let postcode = runs.iter().any(|(label, _)| *label == Label::Postcode);
         let records = self.completion.documents.pack.records();
-        let mut named = Vec::with_capacity(runs.len());
-        for (_, text) in &runs {
-            let mut ids = Vec::new();
-            for id in lookup(text)? {
-                if !matches!(
-                    table.entry(id)?.kind,
-                    places::Kind::Named | places::Kind::Postal
-                ) {
-                    ids.push(id);
-                }
-            }
-            named.push(ids);
-        }
         let mut sought = None;
         for (at, (label, _)) in runs.iter().enumerate() {
             if *label == Label::Other || postcode != (*label == Label::Postcode) {
@@ -202,7 +185,7 @@ impl PlaceSearch<'_> {
                 sought = Some((at, best));
             }
         }
-        let Some((sought, _)) = sought else {
+        let Some((sought, _)) = sought.filter(|(at, _)| typed != Some(*at)) else {
             return Ok(None);
         };
         let postal = |label: Label, entry: &places::Entry| {
@@ -231,7 +214,7 @@ impl PlaceSearch<'_> {
                 continue;
             }
             let mut found = Vec::new();
-            for id in lookup(text)? {
+            for &id in &readings[at] {
                 if postal(*label, &table.entry(id)?) {
                     found.push(id);
                 }
@@ -258,7 +241,7 @@ impl PlaceSearch<'_> {
             .filter(|country| !country.is_empty())
             .collect::<Vec<_>>();
         let mut candidates = Vec::new();
-        for id in lookup(text)? {
+        for &id in &readings[sought] {
             let entry = table.entry(id)?;
             let admitted = countries.is_empty()
                 || entry.country.is_some_and(|country| {
@@ -913,6 +896,122 @@ fn as_written(query_text: &str, text: &str) -> String {
         .to_string()
 }
 
+struct Stated {
+    runs: Vec<NamedRun>,
+    readings: Vec<Vec<u32>>,
+    named: Vec<Vec<u32>>,
+    typed: Option<usize>,
+    guessed: bool,
+}
+
+fn stated_places(
+    table: &places::Reader,
+    query_text: &str,
+    pieces: &[Tagged],
+    tail: Option<&str>,
+) -> Result<Option<Stated>> {
+    let ends_typed = |text: &str| {
+        tail.is_some_and(|tail| {
+            search_key(text).is_some_and(|key| key == tail || key.ends_with(&format!(" {tail}")))
+        })
+    };
+    let lookup = |text: &str| -> Result<Vec<u32>> {
+        let mut found = table.exact(text);
+        if ends_typed(text) {
+            for id in table.prefix(text, None, TYPED_NAMES)? {
+                if !found.contains(&id) {
+                    found.push(id);
+                }
+            }
+        }
+        Ok(found)
+    };
+    let Some((runs, guessed, own_field)) = place_runs(query_text, pieces, &lookup)? else {
+        return Ok(None);
+    };
+    let typed = runs
+        .last()
+        .filter(|(_, text)| ends_typed(text))
+        .map(|_| runs.len() - 1);
+    let mut readings = Vec::with_capacity(runs.len());
+    for (at, (_, text)) in runs.iter().enumerate() {
+        readings.push(if typed == Some(at) {
+            Vec::new()
+        } else {
+            table.exact(text)
+        });
+    }
+    let mut named = Vec::with_capacity(runs.len());
+    for ids in &readings {
+        let mut kept = Vec::new();
+        for &id in ids {
+            if !matches!(
+                table.entry(id)?.kind,
+                places::Kind::Named | places::Kind::Postal
+            ) {
+                kept.push(id);
+            }
+        }
+        named.push(kept);
+    }
+    if let Some(at) = typed {
+        let text = &runs[at].1;
+        let contains = |id: u32| -> Result<bool> {
+            let Some(tier) = table.entry(id)?.tier else {
+                return Ok(false);
+            };
+            let extent = table.extent(id)?;
+            let mut stated = false;
+            for ids in named.iter().filter(|ids| !ids.is_empty()) {
+                let mut held = false;
+                for &inner in ids {
+                    held |= inner != id
+                        && table.entry(inner)?.tier.is_some_and(|inner| tier < inner)
+                        && table.extent(inner)?.intersects(&extent);
+                }
+                if !held {
+                    return Ok(false);
+                }
+                stated = true;
+            }
+            Ok(stated)
+        };
+        let mut kept = Vec::new();
+        for id in table.exact(text) {
+            if contains(id)? {
+                kept.push(id);
+            }
+        }
+        if kept.is_empty() && own_field {
+            let mut begun = Vec::new();
+            for id in table.prefix(text, None, TYPED_NAMES)? {
+                if contains(id)? {
+                    begun.push((table.entry(id)?.tier, id));
+                }
+            }
+            let nearest = begun.iter().map(|(tier, _)| *tier).max();
+            kept.extend(
+                begun
+                    .into_iter()
+                    .filter(|(tier, _)| Some(*tier) == nearest)
+                    .map(|(_, id)| id),
+            );
+        }
+        if kept.is_empty() {
+            return Ok(None);
+        }
+        named[at].clone_from(&kept);
+        readings[at] = kept;
+    }
+    Ok(Some(Stated {
+        runs,
+        readings,
+        named,
+        typed,
+        guessed,
+    }))
+}
+
 type Run = (Label, Vec<(Option<char>, String)>);
 
 fn run_text(words: &[(Option<char>, String)]) -> String {
@@ -930,7 +1029,7 @@ fn place_runs(
     query_text: &str,
     pieces: &[Tagged],
     lookup: &impl Fn(&str) -> Result<Vec<u32>>,
-) -> Result<Option<(Vec<NamedRun>, bool)>> {
+) -> Result<Option<(Vec<NamedRun>, bool, bool)>> {
     let tokens = Tokens::new(query_text);
     let aligned = tokens.len() == pieces.len();
     let mut fields = Vec::<Vec<Run>>::new();
@@ -963,6 +1062,8 @@ fn place_runs(
     };
     let mut runs = Vec::new();
     let mut guessed = false;
+    let mut own_field = false;
+    let several = fields.len() > 1;
     for field in fields {
         let whole = field
             .iter()
@@ -977,6 +1078,7 @@ fn place_runs(
                 return Ok(None);
             };
             runs.push((label, run_text(&whole)));
+            own_field = several;
             continue;
         }
         let mut split = Vec::<(Label, String)>::new();
@@ -1003,15 +1105,112 @@ fn place_runs(
                 }
             }
         }
+        own_field = several && split.len() == 1;
         runs.extend(split);
     }
-    Ok((!runs.is_empty()).then_some((runs, guessed)))
+    Ok((!runs.is_empty()).then_some((runs, guessed, own_field)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::search::test_corpus::*;
+
+    #[test]
+    fn a_word_still_being_typed_reads_as_a_place_holding_the_others() {
+        use crate::country::CountryCode;
+        use crate::record::PlaceLayer;
+
+        let dir = crate::test_support::TempDir::new("typed-containers");
+        let mut builder = places::Builder::default();
+        let mut add = |row, tier, importance, extent: &[u32], names: &[&str]| {
+            let id = builder.add(
+                places::Entry {
+                    row,
+                    point: [0, 0],
+                    bbox: [0, 0, 0, 0],
+                    parent: None,
+                    kind: places::Kind::Outline,
+                    tier: Some(tier),
+                    secondary: None,
+                    country: CountryCode::parse("US"),
+                    importance,
+                    prominence: 0,
+                    reach: 0,
+                },
+                extent.to_vec(),
+            );
+            for name in names {
+                builder.name((*name).to_string(), id);
+            }
+            id
+        };
+        let corvania = add(
+            1,
+            PlaceLayer::Country,
+            200,
+            &[1, 2, 3, 4, 5, 6],
+            &["corvania", "mervania"],
+        );
+        let halvern = add(2, PlaceLayer::Region, 120, &[1, 2, 3], &["halvern", "hv"]);
+        let marrow = add(3, PlaceLayer::Region, 110, &[4, 5], &["marrow"]);
+        let musewick = add(4, PlaceLayer::Region, 100, &[1, 2, 6], &["musewick"]);
+        add(5, PlaceLayer::Locality, 80, &[1, 2], &["brindlemoor"]);
+        add(6, PlaceLayer::Locality, 60, &[4], &["brindlemoor"]);
+        add(7, PlaceLayer::Neighbourhood, 0, &[2], &["c"]);
+        add(8, PlaceLayer::Locality, 0, &[6], &["m"]);
+        let path = dir.join("pack.places");
+        builder.write(&path, 1).expect("write");
+        let table = places::Reader::open(&path, 1).expect("open");
+        let typed_as = |query: &str, labels: &[Label]| {
+            let tokens = Tokens::new(query);
+            let pieces = tokens
+                .words
+                .iter()
+                .zip(labels)
+                .map(|(word, label)| Tagged {
+                    token: word.clone(),
+                    label: *label,
+                })
+                .collect::<Vec<_>>();
+            let tail = tokens.words.last().and_then(|word| search_key(word));
+            stated_places(&table, query, &pieces, tail.as_deref())
+                .expect("stated")
+                .map(|stated| {
+                    let at = stated.typed.expect("the typed word is a run");
+                    stated.readings[at].clone()
+                })
+        };
+
+        assert_eq!(
+            typed_as("Halvern, C", &[Label::Region, Label::Country]),
+            Some(vec![corvania]),
+            "a letter after a comma begins the country holding the region, never a quarter inside it"
+        );
+        assert_eq!(
+            typed_as("Brindlemoor, Hal", &[Label::Locality, Label::Region]),
+            Some(vec![halvern])
+        );
+        assert_eq!(
+            typed_as("Brindlemoor, M", &[Label::Locality, Label::Region]),
+            Some(vec![marrow, musewick]),
+            "a place named by the letter alone holds no Brindlemoor, so the nearest places it begins do"
+        );
+        assert_eq!(
+            typed_as("Brindlemoor hv", &[Label::Locality, Label::Region]),
+            Some(vec![halvern]),
+            "a whole name may close the field it shares"
+        );
+        assert_eq!(
+            typed_as("Brindlemoor Muse", &[Label::Locality, Label::Region]),
+            None,
+            "a word only begun in the field of a name may go on to name a record"
+        );
+        assert_eq!(
+            typed_as("Brindlemoor Muse", &[Label::Locality, Label::Locality]),
+            None
+        );
+    }
 
     #[test]
     fn pois_named_after_a_place_or_street_are_found_apart_from_it() {
