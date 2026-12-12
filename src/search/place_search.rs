@@ -171,12 +171,14 @@ impl PlaceSearch<'_> {
             }
             named.push(ids);
         }
-        let mut sought = None;
+        let mut bests = Vec::with_capacity(runs.len());
         for (at, (label, _)) in runs.iter().enumerate() {
             if *label == Label::Other || postcode != (*label == Label::Postcode) {
                 continue;
             }
             let mut best = (false, None, 0, Reverse(usize::MAX));
+            let mut finest = (Reverse(2), None, 0, Reverse(usize::MAX));
+            let asked = area_layers(*label);
             for &id in &named[at] {
                 let extent = table.extent(id)?;
                 let mut nests = true;
@@ -197,12 +199,51 @@ impl PlaceSearch<'_> {
                     .unwrap_or(0);
                 let tier = table.entry(id)?.tier;
                 best = best.max((nests, tier, rank, Reverse(extent.len())));
+                let layer = records.header(table.entry(id)?.row)?.layer;
+                let fits = if asked.first() == Some(&layer) {
+                    0u8
+                } else if asked.contains(&layer) {
+                    1
+                } else {
+                    2
+                };
+                finest = finest.max((Reverse(fits), tier, rank, Reverse(extent.len())));
             }
-            if sought.is_none_or(|(_, held)| best > held) {
-                sought = Some((at, best));
+            bests.push((at, finest, best));
+        }
+        let mut contradicted = false;
+        for (one, (at, ..)) in bests.iter().enumerate() {
+            for (other, ..) in &bests[one + 1..] {
+                let mut placed = (false, false);
+                let mut meet = false;
+                for &id in &named[*at] {
+                    let extent = table.extent(id)?;
+                    placed.0 |= !extent.is_empty();
+                    for &held in &named[*other] {
+                        let held = table.extent(held)?;
+                        placed.1 |= !held.is_empty();
+                        meet |= held.intersects(&extent);
+                    }
+                }
+                contradicted |= placed.0 && placed.1 && !meet;
             }
         }
-        let Some((sought, _)) = sought else {
+        let Some(&(sought, ..)) =
+            bests
+                .iter()
+                .max_by(|(_, one_finest, one), (_, two_finest, two)| {
+                    let order = if contradicted {
+                        (one_finest.1, one_finest.2, one_finest.3).cmp(&(
+                            two_finest.1,
+                            two_finest.2,
+                            two_finest.3,
+                        ))
+                    } else {
+                        one.cmp(two)
+                    };
+                    order.then(std::cmp::Ordering::Greater)
+                })
+        else {
             return Ok(None);
         };
         let postal = |label: Label, entry: &places::Entry| {
@@ -326,7 +367,7 @@ impl PlaceSearch<'_> {
         }
         let mut answers = Vec::with_capacity(kept.len() + containers.len());
         for &id in &kept {
-            answers.push((id, *label, fallback, None));
+            answers.push((id, *label, fallback));
         }
         if !fallback && let Some(&first) = kept.first() {
             let extent = table.extent(first)?;
@@ -358,26 +399,12 @@ impl PlaceSearch<'_> {
             coarser.sort();
             for (_, id, outer) in coarser {
                 if !kept.contains(&id) {
-                    answers.push((id, outer, false, None));
+                    answers.push((id, outer, false));
                 }
             }
         }
-        if fallback
-            && let Some((outer, Container::Places(held))) = containers
-                .iter()
-                .filter(|(_, stated)| matches!(stated, Container::Places(_)))
-                .max_by_key(|(label, _)| fineness(*label))
-        {
-            let mut ids = held.clone();
-            let outer_text = runs
-                .iter()
-                .find(|(written, _)| written == outer)
-                .map_or("", |(_, text)| text.as_str());
-            self.order_places(&mut ids, *outer, &as_written(query_text, outer_text), focus)?;
-            answers.extend(ids.first().map(|id| (*id, *outer, true, Some(*label))));
-        }
         let mut hits = Vec::with_capacity(answers.len());
-        for (id, asked, marked, standing_in) in answers {
+        for (id, asked, marked) in answers {
             let row = table.entry(id)?.row;
             let mut hit =
                 TextSearchHit::of_record(row, self.completion.documents.pack.record_summary(row)?);
@@ -391,7 +418,7 @@ impl PlaceSearch<'_> {
                 .or(Some(asked))
                 .and_then(|part| part_of(&mut hit.matched, part))
             {
-                *slot = Some(if whole || standing_in.is_some() {
+                *slot = Some(if whole {
                     PartMatch::Matched
                 } else {
                     PartMatch::Partial
@@ -407,9 +434,6 @@ impl PlaceSearch<'_> {
                         PartMatch::Matched
                     });
                 }
-            }
-            if let Some(slot) = standing_in.and_then(|sought| part_of(&mut hit.matched, sought)) {
-                *slot = Some(PartMatch::Unmatched);
             }
             hits.push(hit);
         }

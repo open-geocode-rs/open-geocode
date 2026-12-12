@@ -3333,6 +3333,188 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn a_stated_place_that_contradicts_the_answer_follows_it_marked() {
+        use crate::country::CountryCode;
+        use crate::record::{ObjectType, PlaceLayer};
+        use crate::search::test_corpus::{address_record, chain, place, write_located};
+
+        let dir = TempDir::new("contradicted-stated-place");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let country = place(
+            &mut writer,
+            PlaceLayer::Country,
+            "Varnland",
+            ObjectType::Relation,
+            70,
+            [20.0, 50.0],
+            None,
+        );
+        let ostra = place(
+            &mut writer,
+            PlaceLayer::Region,
+            "Ostra",
+            ObjectType::Relation,
+            71,
+            [21.0, 50.0],
+            chain(&[(PlaceLayer::Country, country)]),
+        );
+        let wesmark = place(
+            &mut writer,
+            PlaceLayer::Region,
+            "Wesmark",
+            ObjectType::Relation,
+            72,
+            [19.0, 50.0],
+            chain(&[(PlaceLayer::Country, country)]),
+        );
+        let town = place(
+            &mut writer,
+            PlaceLayer::Locality,
+            "Brenmoor",
+            ObjectType::Relation,
+            73,
+            [21.1, 50.1],
+            chain(&[(PlaceLayer::Country, country), (PlaceLayer::Region, ostra)]),
+        );
+        let other = place(
+            &mut writer,
+            PlaceLayer::Locality,
+            "Quellby",
+            ObjectType::Relation,
+            74,
+            [19.1, 50.1],
+            chain(&[
+                (PlaceLayer::Country, country),
+                (PlaceLayer::Region, wesmark),
+            ]),
+        );
+        for (id, number, at, region, locality, name) in [
+            (
+                "osm:node:7501",
+                "12",
+                [21.101, 50.101],
+                ostra,
+                town,
+                "Brenmoor",
+            ),
+            (
+                "osm:node:7502",
+                "14",
+                [21.102, 50.102],
+                ostra,
+                town,
+                "Brenmoor",
+            ),
+            (
+                "osm:node:7503",
+                "3",
+                [19.101, 50.101],
+                wesmark,
+                other,
+                "Quellby",
+            ),
+        ] {
+            let house = address_record(id, number, "Alder Road", Some(name), None);
+            write_located(
+                &mut writer,
+                house,
+                at,
+                chain(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, region),
+                    (PlaceLayer::Locality, locality),
+                ]),
+            );
+        }
+        writer.set_country_codes(std::collections::HashMap::from([(
+            country,
+            CountryCode::parse("VA").expect("code"),
+        )]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = |uri: String| {
+            let router = router.clone();
+            async move {
+                let found = send(&router, request("GET", &uri)).await.json();
+                found["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .map(|feature| {
+                        let properties = &feature["properties"];
+                        (
+                            properties["id"].as_str().unwrap_or_default().to_string(),
+                            properties["fallback"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let town = ("osm:relation:73".to_string(), true);
+        let stated = ("osm:relation:72".to_string(), true);
+        for (query, routes) in [
+            (
+                "Brenmoor%2C%20Wesmark",
+                &["geocode", "autocomplete", "places"][..],
+            ),
+            ("Varnland%2C%20Brenmoor%2C%20Wesmark", &["geocode"][..]),
+            (
+                "Brenmoor%2C%20Wesmark%2C%20Varnland",
+                &["geocode", "autocomplete", "places"][..],
+            ),
+        ] {
+            for route in routes {
+                let found = ask(format!("/{route}?q={query}")).await;
+                assert_eq!(
+                    found.first(),
+                    Some(&town),
+                    "{route} {query}: the finest stated place first, marked: {found:?}"
+                );
+                assert_eq!(
+                    found.iter().filter(|answer| **answer == stated).count(),
+                    1,
+                    "{route} {query}: the contradicted stated place follows once: {found:?}"
+                );
+            }
+        }
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = ask(format!("/{route}?q=Brenmoor%2C%20Ostra")).await;
+            assert_eq!(
+                found.first(),
+                Some(&("osm:relation:73".to_string(), false)),
+                "{route}: {found:?}"
+            );
+            assert!(
+                found.iter().all(|(_, marked)| !marked),
+                "{route}: {found:?}"
+            );
+        }
+        let found =
+            ask("/geocode?q=12%20Alder%20Road%2C%20Brenmoor%2C%20Wesmark".to_string()).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:node:7501".to_string(), true)),
+            "the house in the stated town comes first, marked: {found:?}"
+        );
+        assert_eq!(
+            found.iter().filter(|answer| **answer == stated).count(),
+            1,
+            "the contradicted stated region follows once: {found:?}"
+        );
+        let found = ask("/geocode?q=12%20Alder%20Road%2C%20Brenmoor%2C%20Ostra".to_string()).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:node:7501".to_string(), false)),
+            "{found:?}"
+        );
+        assert!(
+            !found.iter().any(|(id, _)| id == "osm:relation:71"),
+            "a stated region that holds the house adds nothing: {found:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn autocomplete_writes_a_state_as_a_code_a_name_or_not_at_all() {
         use crate::country::CountryCode;
         use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
