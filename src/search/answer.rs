@@ -55,6 +55,12 @@ impl Precision {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TownFit {
+    Own,
+    Wider,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum StreetFit {
     Exact,
     Unwritten,
@@ -95,6 +101,7 @@ pub(super) struct AnswerKey {
     pub(super) sought: Sought,
     pub(super) placement: Placement,
     pub(super) precision: Precision,
+    pub(super) town: TownFit,
     pub(super) inside: Placement,
     pub(super) names: u32,
     pub(super) street: StreetFit,
@@ -128,6 +135,7 @@ impl AnswerKey {
             sought: Sought::Asked,
             placement,
             precision: Precision::of(hit, numbered),
+            town: TownFit::Wider,
             inside,
             names: 0,
             street,
@@ -215,6 +223,9 @@ impl TextSearcher {
             let numbered = readings[reading].plan.house_number.is_some();
             let mut key = AnswerKey::of(&hit, numbered, street, focus);
             key.precision = Precision::of(&hit, numbered || any_numbered);
+            if numbered && placer.in_own_town(&stated[reading], &hit, session)? {
+                key.town = TownFit::Own;
+            }
             if house_held && key.precision > Precision::Neighbour {
                 continue;
             }

@@ -38,6 +38,7 @@ pub(super) struct Session {
     pub(super) regions: RefCell<HashMap<RowIndex, Rc<[RowIndex]>>>,
     pub(super) chains: RefCell<HashMap<u32, Rc<Chain>>>,
     pub(super) homes: RefCell<HashMap<String, Rc<[RowIndex]>>>,
+    pub(super) details: RefCell<HashMap<Vec<RowIndex>, bool>>,
 }
 
 impl Session {
@@ -49,6 +50,7 @@ impl Session {
             regions: RefCell::default(),
             chains: RefCell::default(),
             homes: RefCell::default(),
+            details: RefCell::default(),
         }
     }
 
