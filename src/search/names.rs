@@ -114,6 +114,18 @@ impl Keys {
     };
 }
 
+impl NameOrder {
+    pub(super) fn judge_found(
+        &mut self,
+        mut judge: impl FnMut(&TextSearchHit) -> Result<Placement>,
+    ) -> Result<()> {
+        for hit in &mut self.found {
+            hit.placement = judge(hit)?;
+        }
+        Ok(())
+    }
+}
+
 impl TextSearcher {
     pub(super) fn name_order(
         &self,
@@ -932,7 +944,11 @@ impl TextSearcher {
             if !hits.iter().any(|held| held.record_id == hit.record_id)
                 && self.in_scope(options, hit)?
             {
-                hits.push(hit.clone());
+                let mut hit = hit.clone();
+                if hit.placement.is_outside() && !self.placed_elsewhere(order, &hit)? {
+                    hit.placement = Placement::Held;
+                }
+                hits.push(hit);
             }
         }
         for hit in hits.iter_mut() {
@@ -999,10 +1015,19 @@ impl TextSearcher {
         }
         let mut unnamed = vec![false; hits.len()];
         for (keys, _, hit) in keyed {
-            unnamed.push(keys.unnamed);
+            unnamed.push(keys.unnamed || keys.placing == Placing::Not);
             hits.push(hit);
         }
         Ok(unnamed)
+    }
+
+    fn placed_elsewhere(&self, order: &NameOrder, hit: &TextSearchHit) -> Result<bool> {
+        for (at, part) in order.parts.iter().enumerate() {
+            if self.naming(&part.key, hit.record_id, &hit.record.layer)? < Naming::None {
+                return Ok(self.placing(order, at, hit.record_id)?.0 == Placing::Not);
+            }
+        }
+        Ok(false)
     }
 
     fn judged_by_names(
@@ -1792,9 +1817,18 @@ mod tests {
             .find(|hit| hit.record.id == "osm:relation:5")
             .expect("the county");
         assert_ne!(county.matched.locality, Some(PartMatch::Matched));
-        let elsewhere = matched("Hope Street, Exeter");
-        assert_eq!(elsewhere.street, Some(PartMatch::Matched));
-        assert_eq!(elsewhere.locality, Some(PartMatch::Unmatched));
+        let hits = ask(searcher(), "Hope Street, Exeter");
+        let at = |id: &str| hits.iter().position(|hit| hit.record.id == id);
+        let elsewhere = at("osm:way:100").expect("the street elsewhere");
+        assert_eq!(
+            (
+                hits[elsewhere].matched.street,
+                hits[elsewhere].matched.locality,
+                hits[elsewhere].fallback
+            ),
+            (Some(PartMatch::Matched), Some(PartMatch::Unmatched), true)
+        );
+        assert!(at("osm:relation:11").is_some_and(|town| town < elsewhere));
     }
 
     fn areas_and_streets(searcher: &TextSearcher) -> Vec<(u64, String, String)> {

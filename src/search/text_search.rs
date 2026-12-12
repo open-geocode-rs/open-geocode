@@ -76,7 +76,7 @@ impl TextSearcher {
         };
         crate::stop::check()?;
         let numbered = Numbered::of(first_plan);
-        let order = match (numbered, pieces.first()) {
+        let mut order = match (numbered, pieces.first()) {
             (Numbered::No, Some(best)) if !self.places => {
                 self.name_order(query_text, best, filters, focus, request)?
             }
@@ -127,6 +127,9 @@ impl TextSearcher {
         let judging = self.judging();
         let placer = judging.placer();
         let mut stated = placer.resolve_readings(&readings, filters.countries)?;
+        if let (Some(order), Some(best)) = (&mut order, stated.first()) {
+            order.judge_found(|hit| Ok(placer.judge(best, hit, request)?.placement))?;
+        }
         let mut pool = Pool::default();
         let mut settled = false;
         let mut waiting = Vec::new();

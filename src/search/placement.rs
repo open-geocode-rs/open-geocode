@@ -4165,6 +4165,21 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_named_street_in_a_namesake_town_elsewhere_is_marked_and_follows_the_stated_town() {
+        let hits = ask_rules("Brennick Road, Brennick, Wexmoor");
+        let at = |id: &str| hits.iter().position(|hit| hit.record.id == id);
+        let street = at("osm:way:19522");
+        assert!(
+            street.is_none_or(|street| hits[street].fallback
+                && at("osm:relation:19520").is_some_and(|town| town < street)),
+            "{:?}",
+            hits.iter()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn the_written_town_comes_before_places_elsewhere_when_nothing_lies_inside() {
         let hits = ask_rules("Kunsthof Calderby");
         assert_eq!(first(&hits).0, "osm:relation:19530", "{:?}", hit_ids(&hits));
