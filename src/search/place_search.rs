@@ -349,7 +349,8 @@ impl PlaceSearch<'_> {
             return Ok(None);
         }
         let mut chosen = if fallback { candidates } else { inside };
-        self.order_places(&mut chosen, *label, &written, focus)?;
+        let bare = containers.is_empty();
+        self.order_places(&mut chosen, *label, &written, focus, bare)?;
         if fallback {
             let labels = containers
                 .iter()
@@ -357,7 +358,7 @@ impl PlaceSearch<'_> {
                 .collect::<Vec<_>>();
             by_agreement(&mut chosen, &labels, &agreeing);
         } else {
-            self.order_places(&mut unknown, *label, &written, focus)?;
+            self.order_places(&mut unknown, *label, &written, focus, bare)?;
             chosen.extend(unknown);
         }
         let mut kept = Vec::<u32>::with_capacity(limit);
@@ -387,7 +388,13 @@ impl PlaceSearch<'_> {
                     .iter()
                     .find(|(written, _)| written == outer)
                     .map_or("", |(_, text)| text.as_str());
-                self.order_places(&mut nesting, *outer, &as_written(query_text, text), focus)?;
+                self.order_places(
+                    &mut nesting,
+                    *outer,
+                    &as_written(query_text, text),
+                    focus,
+                    false,
+                )?;
                 if let Some(&id) = nesting.first() {
                     let rank = records
                         .place_type(table.entry(id)?.row)?
@@ -448,6 +455,7 @@ impl PlaceSearch<'_> {
         label: Label,
         text: &str,
         focus: Option<[f64; 2]>,
+        bare: bool,
     ) -> Result<()> {
         let written = text.to_lowercase();
         let key = search_key(text);
@@ -461,7 +469,17 @@ impl PlaceSearch<'_> {
             let name = records.summary(entry.row)?.name;
             let named = if name.to_lowercase() == written {
                 0u8
-            } else if search_key(&name) == key {
+            } else if search_key(&name) == key
+                || key.as_deref().is_some_and(|key| {
+                    super::names::is_code_of(
+                        self.completion.documents.pack,
+                        self.completion.documents.queries.tagger.dictionaries(),
+                        key,
+                        entry.row,
+                        layer.as_str(),
+                    )
+                })
+            {
                 1
             } else {
                 2
@@ -491,8 +509,14 @@ impl PlaceSearch<'_> {
                     f64::from(entry.point[1]) / 1e7,
                 ) as u64
             });
+            let known = if bare {
+                (named == 2, std::cmp::Reverse(entry.importance))
+            } else {
+                (false, std::cmp::Reverse(0))
+            };
             keyed.push((
                 (
+                    known,
                     named,
                     fits,
                     std::cmp::Reverse(entry.importance),

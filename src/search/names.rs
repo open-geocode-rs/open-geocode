@@ -552,18 +552,7 @@ impl TextSearcher {
     }
 
     fn is_code_of(&self, key: &str, record: RowIndex, layer: &str) -> bool {
-        if layer == Layer::Country.as_str() {
-            return country_code(key)
-                .is_some_and(|code| self.pack.countries_of(code).contains(&record));
-        }
-        layer == Layer::Region.as_str()
-            && lattice::dictionary_key(key).is_some_and(|key| {
-                self.tagger
-                    .dictionaries()
-                    .regions(&key)
-                    .into_iter()
-                    .any(|region| RowIndex::from(region) == record)
-            })
+        is_code_of(&self.pack, self.tagger.dictionaries(), key, record, layer)
     }
 
     fn naming_as(&self, key: &str, record: RowIndex, layer: &str) -> Result<Naming> {
@@ -1084,6 +1073,25 @@ fn spellings(key: &str) -> Vec<String> {
         spellings.push(words.concat());
     }
     spellings
+}
+
+pub(super) fn is_code_of(
+    pack: &pack::Reader,
+    dictionaries: &Dictionaries,
+    key: &str,
+    record: RowIndex,
+    layer: &str,
+) -> bool {
+    if layer == Layer::Country.as_str() {
+        return country_code(key).is_some_and(|code| pack.countries_of(code).contains(&record));
+    }
+    layer == Layer::Region.as_str()
+        && lattice::dictionary_key(key).is_some_and(|key| {
+            dictionaries
+                .regions(&key)
+                .into_iter()
+                .any(|region| RowIndex::from(region) == record)
+        })
 }
 
 fn country_code(key: &str) -> Option<CountryCode> {

@@ -3336,6 +3336,79 @@ pub(crate) mod router_tests {
     }
 
     #[tokio::test]
+    async fn a_bare_name_answers_its_best_known_place_whatever_its_tier() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
+
+        let dir = TempDir::new("bare-best-known");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: "town".to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Relation, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let country = writer
+            .add(
+                &place(PlaceLayer::Country, "Varnland", 80, [20.0, 50.0], 200),
+                None,
+            )
+            .expect("country");
+        let region = |writer: &mut PackFixture, name, id, at, importance| {
+            writer
+                .add(
+                    &place(PlaceLayer::Region, name, id, at, importance),
+                    within(&[(PlaceLayer::Country, country)]),
+                )
+                .expect("region")
+        };
+        region(&mut writer, "Calvoria", 81, [21.0, 50.0], 180);
+        let other = region(&mut writer, "Dunmere", 82, [19.0, 50.0], 120);
+        writer
+            .add(
+                &place(PlaceLayer::Locality, "Calvoria", 83, [19.1, 50.1], 10),
+                within(&[(PlaceLayer::Country, country), (PlaceLayer::Region, other)]),
+            )
+            .expect("locality");
+        writer.set_country_codes(std::collections::HashMap::from([(
+            country,
+            CountryCode::parse("VA").expect("code"),
+        )]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = send(&router, request("GET", &format!("/{route}?q=Calvoria")))
+                .await
+                .json();
+            let ids = found["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .map(|feature| feature["properties"]["id"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids.first(),
+                Some(&"osm:relation:81"),
+                "{route}: the best-known place of the name comes first: {ids:?}"
+            );
+            assert!(ids.contains(&"osm:relation:83"), "{route}: {ids:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_stated_place_that_contradicts_the_answer_follows_it_marked() {
         use crate::country::CountryCode;
         use crate::record::{ObjectType, PlaceLayer};
