@@ -109,7 +109,39 @@ impl TypedPlaces<'_> {
     }
 
     pub(super) fn placement(&self, hit: &TextSearchHit) -> Result<Placement> {
+        if self.named_by_every_word(hit)? {
+            return Ok(Placement::Held);
+        }
         self.best(0..self.readings.len(), hit)
+    }
+
+    fn named_by_every_word(&self, hit: &TextSearchHit) -> Result<bool> {
+        let Some(text) = search_key(&self.text) else {
+            return Ok(false);
+        };
+        let words = text.split_whitespace().collect::<Vec<_>>();
+        if words.len() < 2 {
+            return Ok(false);
+        }
+        let typing = still_typing(&self.text);
+        let pack = &self.searcher.pack;
+        let names = std::iter::once(hit.record.name.clone())
+            .chain(pack.records().names(hit.record_id)?)
+            .filter_map(|name| search_key(&name));
+        for name in names {
+            let mut left = name.split_whitespace().collect::<Vec<_>>();
+            let explained = words.iter().enumerate().all(|(at, word)| {
+                let last = typing && at + 1 == words.len();
+                let found = left
+                    .iter()
+                    .position(|own| own == word || (last && own.starts_with(word)));
+                found.map(|at| left.swap_remove(at)).is_some()
+            });
+            if explained {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn proof(&self, hit: &TextSearchHit) -> Result<Placement> {
@@ -1936,6 +1968,83 @@ mod tests {
 
         let found = suggest_text(&searcher, &places, &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:node:1");
+    }
+
+    #[test]
+    fn a_place_whose_own_name_holds_every_typed_word_is_not_placed_outside_the_town_in_it() {
+        use crate::record::PlaceLayer::{Locality, Region};
+        let temp_dir = TempDir::new("autocomplete-own-name");
+        let mut writer = PackFixture::create(&temp_dir).expect("writer");
+        let vellmark = place(
+            &mut writer,
+            Region,
+            "Vellmark",
+            ObjectType::Relation,
+            1,
+            [12.0, 50.0],
+            None,
+        );
+        let varnholt = place(
+            &mut writer,
+            Locality,
+            "Varnholt",
+            ObjectType::Relation,
+            2,
+            [12.0, 50.0],
+            chain(&[(Region, vellmark)]),
+        );
+        let quellby = place(
+            &mut writer,
+            Locality,
+            "Quellby",
+            ObjectType::Relation,
+            3,
+            [12.2, 50.1],
+            chain(&[(Region, vellmark)]),
+        );
+        let grand = writer
+            .add(
+                &poi(
+                    4,
+                    "Varnholt Grand Airport",
+                    "aeroway:aerodrome",
+                    [12.2, 50.1],
+                )
+                .into(),
+                chain(&[(Locality, quellby), (Region, vellmark)]),
+            )
+            .expect("grand airport");
+        let field = writer
+            .add(
+                &poi(5, "Mill Field Airport", "aeroway:aerodrome", [12.0, 50.0]).into(),
+                chain(&[(Locality, varnholt), (Region, vellmark)]),
+            )
+            .expect("field airport");
+        writer.finish().expect("finish");
+        let searcher = TextSearcher::open(&temp_dir).expect("searcher");
+        let hit = |row| {
+            TextSearchHit::of_record(row, searcher.pack.record_summary(row).expect("summary"))
+        };
+        let placed = |query: &str| {
+            let typed = searcher.typed_places(query, &[]).expect("typed places");
+            let mut hits = vec![hit(grand), hit(field)];
+            typed.place(&mut hits).expect("place");
+            hits.into_iter()
+                .map(|hit| (hit.record.id, hit.fallback))
+                .collect::<Vec<_>>()
+        };
+
+        for query in ["varnholt airport", "varnholt airp", "airport varnholt"] {
+            assert_eq!(
+                placed(query),
+                [
+                    ("osm:node:4".to_string(), false),
+                    ("osm:node:5".to_string(), false)
+                ],
+                "{query}"
+            );
+        }
+        assert_eq!(placed("field airport varnholt")[0].0, "osm:node:5");
     }
 
     #[test]
