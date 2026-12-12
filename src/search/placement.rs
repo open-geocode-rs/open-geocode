@@ -618,12 +618,15 @@ impl Placer<'_, '_> {
                 Label::Country => {
                     countries_written = true;
                     let country = match part.words.as_slice() {
-                        [word] if word.chars().count() == 2 => CountryCode::parse(word),
-                        _ => dictionary_key(&part.words.join(" "))
-                            .and_then(|key| dictionaries.get(NameField::Country, &key))
-                            .and_then(|entry| entry.country),
+                        [word] => CountryCode::parse(word).filter(covered),
+                        _ => None,
                     }
-                    .filter(covered);
+                    .or_else(|| {
+                        dictionary_key(&part.words.join(" "))
+                            .and_then(|key| dictionaries.get(NameField::Country, &key))
+                            .and_then(|entry| entry.country)
+                            .filter(covered)
+                    });
                     if let Some(country) = country {
                         places.country_names.push(part.words.clone());
                         if !places.countries.contains(&country) {
@@ -2865,6 +2868,52 @@ pub(super) mod tests {
             .expect("row")
             .expect("answer");
         assert_eq!(row.hit.record.id, "osm:node:19105");
+    }
+
+    static TWO_NAMED_COUNTRY: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-two-named-country", |writer| {
+            let at = [12.5, 41.9];
+            let mut country = crate::search::test_corpus::place_record(
+                "Velmora",
+                "boundary",
+                at,
+                crate::record::SourceProvenance::osm(ObjectType::Relation, 19901),
+            );
+            country.alt_names = vec!["瀬波".to_owned()];
+            let velmora = writer
+                .add(
+                    &crate::record::Record::Place(PlaceLayer::Country, country),
+                    None,
+                )
+                .expect("country");
+            writer.set_country_codes(
+                [(velmora, CountryCode::parse("QV").expect("country code"))].into(),
+            );
+            writer.set_context_names(
+                [(velmora, vec!["Velmora".to_owned(), "瀬波".to_owned()])].into(),
+            );
+            write_located(
+                writer,
+                address_record("osm:node:19902", "7", "Amber Lane", None, None),
+                at,
+                chain(&[(PlaceLayer::Country, velmora)]),
+            );
+        })
+    });
+
+    #[test]
+    fn every_name_form_of_a_written_country_states_it() {
+        for written in ["velmora", "瀬波", "qv"] {
+            let stated = stated_on(
+                &TWO_NAMED_COUNTRY,
+                &format!("7/house_number amber/street lane/street {written}/country"),
+            );
+            assert_eq!(
+                stated.countries,
+                CountryCode::parse("QV").into_iter().collect::<Vec<_>>(),
+                "{written}"
+            );
+        }
     }
 
     fn stated_by(text: &str) -> StatedPlaces {
