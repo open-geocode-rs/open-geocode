@@ -189,14 +189,18 @@ impl PlaceSearch<'_> {
                     }
                     nests &= any;
                 }
+                let entry = table.entry(id)?;
+                let Some(row) = entry.row else {
+                    continue;
+                };
                 let rank = records
-                    .place_type(table.entry(id)?.row)?
+                    .place_type(row)?
                     .as_deref()
                     .and_then(place_rank)
                     .unwrap_or(0);
-                let tier = table.entry(id)?.tier;
+                let tier = entry.tier;
                 best = best.max((nests, tier, rank, Reverse(extent.len())));
-                let layer = records.header(table.entry(id)?.row)?.layer;
+                let layer = records.header(row)?.layer;
                 let fits = if asked.first() == Some(&layer) {
                     0u8
                 } else if asked.contains(&layer) {
@@ -395,9 +399,11 @@ impl PlaceSearch<'_> {
                     focus,
                     false,
                 )?;
-                if let Some(&id) = nesting.first() {
+                if let Some(&id) = nesting.first()
+                    && let Some(row) = table.entry(id)?.row
+                {
                     let rank = records
-                        .place_type(table.entry(id)?.row)?
+                        .place_type(row)?
                         .as_deref()
                         .and_then(place_rank)
                         .unwrap_or(0);
@@ -413,7 +419,9 @@ impl PlaceSearch<'_> {
         }
         let mut hits = Vec::with_capacity(answers.len());
         for (id, asked, marked) in answers {
-            let row = table.entry(id)?.row;
+            let Some(row) = table.entry(id)?.row else {
+                continue;
+            };
             let mut hit =
                 TextSearchHit::of_record(row, self.completion.documents.pack.record_summary(row)?);
             if !filters.admit(&hit) {
@@ -465,8 +473,12 @@ impl PlaceSearch<'_> {
         let mut keyed = Vec::with_capacity(ids.len());
         for &id in ids.iter() {
             let entry = table.entry(id)?;
-            let layer = records.header(entry.row)?.layer;
-            let name = records.summary(entry.row)?.name;
+            let Some(row) = entry.row else {
+                keyed.push((None, id));
+                continue;
+            };
+            let layer = records.header(row)?.layer;
+            let name = records.summary(row)?.name;
             let named = if name.to_lowercase() == written {
                 0u8
             } else if search_key(&name) == key
@@ -475,7 +487,7 @@ impl PlaceSearch<'_> {
                         self.completion.documents.pack,
                         self.completion.documents.queries.tagger.dictionaries(),
                         key,
-                        entry.row,
+                        row,
                         layer.as_str(),
                     )
                 })
@@ -492,7 +504,7 @@ impl PlaceSearch<'_> {
                 2
             };
             let rank = records
-                .place_type(entry.row)?
+                .place_type(row)?
                 .as_deref()
                 .and_then(place_rank)
                 .unwrap_or(u8::MAX);
@@ -515,7 +527,7 @@ impl PlaceSearch<'_> {
                 (false, std::cmp::Reverse(0))
             };
             keyed.push((
-                (
+                Some((
                     known,
                     named,
                     fits,
@@ -524,11 +536,13 @@ impl PlaceSearch<'_> {
                     rank,
                     entry.tier,
                     away,
-                ),
+                )),
                 id,
             ));
         }
-        keyed.sort();
+        keyed.sort_by(|(one, one_id), (two, two_id)| {
+            (one.is_none(), one, one_id).cmp(&(two.is_none(), two, two_id))
+        });
         for (slot, (_, id)) in ids.iter_mut().zip(keyed) {
             *slot = id;
         }
@@ -550,7 +564,10 @@ impl PlaceSearch<'_> {
             Ok(held)
         };
         let name = |id: u32| -> Result<Option<String>> {
-            Ok(search_key(&records.summary(table.entry(id)?.row)?.name))
+            let Some(row) = table.entry(id)?.row else {
+                return Ok(None);
+            };
+            Ok(search_key(&records.summary(row)?.name))
         };
         let own = ancestors(id)?;
         let named = name(id)?;
@@ -987,6 +1004,19 @@ struct Stated {
     guessed: bool,
 }
 
+fn places_among(table: &places::Reader, ids: &[u32]) -> Result<Vec<u32>> {
+    let mut kept = Vec::with_capacity(ids.len());
+    for &id in ids {
+        if !matches!(
+            table.entry(id)?.kind,
+            places::Kind::Named | places::Kind::Postal
+        ) {
+            kept.push(id);
+        }
+    }
+    Ok(kept)
+}
+
 fn stated_places(
     table: &places::Reader,
     query_text: &str,
@@ -1026,16 +1056,7 @@ fn stated_places(
     }
     let mut named = Vec::with_capacity(runs.len());
     for ids in &readings {
-        let mut kept = Vec::new();
-        for &id in ids {
-            if !matches!(
-                table.entry(id)?.kind,
-                places::Kind::Named | places::Kind::Postal
-            ) {
-                kept.push(id);
-            }
-        }
-        named.push(kept);
+        named.push(places_among(table, ids)?);
     }
     if let Some(at) = typed {
         let text = &runs[at].1;
@@ -1081,7 +1102,7 @@ fn stated_places(
             );
         }
         if kept.is_empty() && own_field {
-            kept = table.exact(text);
+            kept = places_among(table, &table.exact(text))?;
         }
         if kept.is_empty() {
             return Ok(None);
@@ -1233,7 +1254,7 @@ mod tests {
         let mut add = |row, tier, importance, extent: &[u32], names: &[&str]| {
             let id = builder.add(
                 places::Entry {
-                    row,
+                    row: Some(row),
                     point: [0, 0],
                     bbox: [0, 0, 0, 0],
                     parent: None,
@@ -1531,6 +1552,78 @@ mod tests {
             ["osm:way:9021"]
         );
         assert!(answer(&searcher, "knowsley/street road/street peoria/locality").is_empty());
+    }
+
+    #[test]
+    fn a_town_being_typed_after_a_place_it_does_not_hold_reads_no_town_written_only_on_addresses() {
+        use crate::record::PlaceLayer::{Country, Locality};
+        let dir = corpus("coarse-typed-written-town", |writer| {
+            let [home] = countries(writer, [("VA", "Varnland", 1, [20.0, 50.0])]);
+            let in_home = || chain(&[(Country, home)]);
+            let town = place(
+                writer,
+                Locality,
+                "Larkfield",
+                ObjectType::Relation,
+                2,
+                [20.1, 50.1],
+                in_home(),
+            );
+            place(
+                writer,
+                Locality,
+                "Quillmoor",
+                ObjectType::Relation,
+                3,
+                [24.0, 52.0],
+                in_home(),
+            );
+            for (at, number) in ["2", "4", "6"].into_iter().enumerate() {
+                write_located(
+                    writer,
+                    address_record(
+                        &format!("osm:node:{}", 8101 + at),
+                        number,
+                        "Tallow Lane",
+                        Some("Larkfield"),
+                        None,
+                    ),
+                    [20.101 + at as f64 * 0.001, 50.101],
+                    chain(&[(Country, home), (Locality, town)]),
+                );
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let table = &searcher.place_table;
+        assert!(
+            table.exact("larkfield").iter().any(|&id| table
+                .entry(id)
+                .expect("entry")
+                .row
+                .is_none()),
+            "the town written on addresses is a name with no record"
+        );
+        let request = Request::new(Budget::DEFAULT);
+        let reading = "quillmoor/locality larkfield/locality";
+        let read = Readings {
+            plans: vec![reading_plan(&searcher, reading)],
+            scores: vec![0.0],
+            pieces: vec![tagged(reading)],
+            nestings: vec![PlaceNesting::Nested],
+            explanation: None,
+            text_count: 1,
+        };
+        searcher
+            .place_search(&request)
+            .coarse_read(
+                "Quillmoor, Larkfield",
+                read,
+                &Filters::default(),
+                None,
+                5,
+                true,
+            )
+            .expect("a typed town that holds no stated place reads without failing");
     }
 
     #[test]

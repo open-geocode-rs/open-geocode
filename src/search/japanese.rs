@@ -169,9 +169,11 @@ impl TextSearcher {
                     Some(PlaceLayer::Locality) => &mut towns,
                     _ => continue,
                 };
-                if !found.contains(&entry.row) && reach::country_of(&self.pack, entry.row)? == japan
+                if let Some(row) = entry.row
+                    && !found.contains(&row)
+                    && reach::country_of(&self.pack, row)? == japan
                 {
-                    found.push(entry.row);
+                    found.push(row);
                 }
             }
         }

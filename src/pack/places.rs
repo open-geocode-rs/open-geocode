@@ -23,7 +23,7 @@ use crate::{
 const TUPLES_PER_TASK: u32 = 4096;
 const BLOCKS_PER_TASK: u64 = 16;
 const NAMED_SHARE: f64 = 0.2;
-pub const NAMED_ROW: RowIndex = RowIndex::MAX;
+const NAMED_ROW: RowIndex = RowIndex::MAX;
 
 const MAGIC: &[u8; 8] = b"OGPLACES";
 pub const FORMAT_VERSION: u32 = 4;
@@ -55,7 +55,7 @@ impl Kind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
-    pub row: RowIndex,
+    pub row: Option<RowIndex>,
     pub point: [i32; 2],
     pub bbox: [i32; 4],
     pub parent: Option<u32>,
@@ -90,7 +90,7 @@ fn corrupt(detail: &str) -> Error {
 impl Entry {
     fn put(&self, extent: (u32, u32), out: &mut Vec<u8>) {
         let start = out.len();
-        out.extend_from_slice(&self.row.to_le_bytes());
+        out.extend_from_slice(&self.row.unwrap_or(NAMED_ROW).to_le_bytes());
         for value in self.point.iter().chain(&self.bbox) {
             out.extend_from_slice(&value.to_le_bytes());
         }
@@ -116,9 +116,10 @@ impl Entry {
             bits => tier_of(bits - 1)?,
         };
         let parent = u32_at(32);
+        let row = u64::from_le_bytes(bytes[0..8].try_into().expect("8"));
         Ok((
             Self {
-                row: u64::from_le_bytes(bytes[0..8].try_into().expect("8")),
+                row: (row != NAMED_ROW).then_some(row),
                 point: [i32_at(8), i32_at(12)],
                 bbox: [i32_at(16), i32_at(20), i32_at(24), i32_at(28)],
                 parent: (parent != NO_PARENT).then_some(parent),
@@ -439,7 +440,7 @@ fn made(pack: &pack::Reader, found: &Found, membership: &Membership) -> Result<M
     ]);
     Ok(Made {
         entry: Entry {
-            row: found.row,
+            row: Some(found.row),
             point: found.point,
             bbox,
             parent: None,
@@ -526,7 +527,7 @@ fn named_entries(written: Written) -> Vec<(String, Entry, Vec<u32>)> {
     kept.into_iter()
         .map(|(key, (extent, (_, point)))| {
             let entry = Entry {
-                row: NAMED_ROW,
+                row: None,
                 point,
                 bbox: [point[0], point[1], point[0], point[1]],
                 parent: None,
@@ -551,7 +552,10 @@ pub fn build(pack: &pack::Reader) -> Result<Builder> {
         .map(|found| made(pack, found, &membership))
         .collect::<Result<Vec<_>>>()?;
     drop(membership);
-    let rows = made.iter().map(|made| made.entry.row).collect::<Vec<_>>();
+    let rows = made
+        .iter()
+        .map(|made| made.entry.row.unwrap_or(NAMED_ROW))
+        .collect::<Vec<_>>();
     let mut builder = Builder::default();
     for Made {
         mut entry,
@@ -832,7 +836,7 @@ impl Reader {
         let (mut low, mut high) = (0usize, self.entries);
         while low < high {
             let mid = low + (high - low) / 2;
-            let held = self.raw(mid)?.0.row;
+            let held = self.raw(mid)?.0.row.unwrap_or(NAMED_ROW);
             match held.cmp(&row) {
                 std::cmp::Ordering::Less => low = mid + 1,
                 std::cmp::Ordering::Greater => high = mid,
@@ -924,7 +928,7 @@ mod tests {
 
     fn town(row: RowIndex, tier: PlaceLayer, parent: Option<u32>) -> Entry {
         Entry {
-            row,
+            row: Some(row),
             point: [-860_000_000, 392_000_000],
             bbox: [-861_000_000, 391_000_000, -859_000_000, 393_000_000],
             parent,
@@ -1326,7 +1330,7 @@ mod tests {
                 "three of eleven is past the share"
             );
             assert!(named("marrow").is_empty(), "one of eleven is not");
-            assert_eq!(table.entry(stone_lake).unwrap().row, NAMED_ROW);
+            assert_eq!(table.entry(stone_lake).unwrap().row, None);
             assert!(table.exact("wa").is_empty(), "initials are no name");
         }
 
@@ -1361,7 +1365,7 @@ mod tests {
                 table
                     .named(key)
                     .into_iter()
-                    .map(|id| table.entry(id).unwrap().row)
+                    .filter_map(|id| table.entry(id).unwrap().row)
                     .collect::<Vec<_>>()
             };
             assert_eq!(rows_named("feldmark weiher"), [rows[&1]]);

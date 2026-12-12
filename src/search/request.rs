@@ -247,7 +247,7 @@ mod tests {
             .without_structured();
         let table = &searcher.place_table;
         let alda = (0..u32::try_from(table.len()).expect("table size"))
-            .map(|id| table.entry(id).expect("entry").row)
+            .filter_map(|id| table.entry(id).expect("entry").row)
             .find(|&row| {
                 searcher
                     .pack

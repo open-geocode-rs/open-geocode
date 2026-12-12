@@ -55,7 +55,7 @@ fn with_places(tagger: LatticeTagger, places: &[(&str, PlaceLayer, &[u32])]) -> 
     for &(key, tier, extent) in places {
         let id = builder.add(
             places::Entry {
-                row: u64::from(builder.len() as u32),
+                row: Some(u64::from(builder.len() as u32)),
                 point: [0, 0],
                 bbox: [0, 0, 0, 0],
                 parent: None,

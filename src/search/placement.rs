@@ -962,7 +962,7 @@ impl Placer<'_, '_> {
                 matches!(entry.tier, Some(PlaceLayer::Region | PlaceLayer::SubRegion))
                     && entry.kind != places::Kind::Postal
             })
-            .map(|entry| entry.row)
+            .filter_map(|entry| entry.row)
             .collect()
     }
 
@@ -986,8 +986,10 @@ impl Placer<'_, '_> {
                         matches!(entry.tier, Some(PlaceLayer::Region | PlaceLayer::SubRegion))
                     }
                 };
-                if fits && !ids.contains(&entry.row) {
-                    ids.push(entry.row);
+                if let (true, Some(row)) = (fits, entry.row)
+                    && !ids.contains(&row)
+                {
+                    ids.push(row);
                 }
             }
         }
@@ -1608,7 +1610,9 @@ impl Placer<'_, '_> {
             let entry = table.entry(id)?;
             if entry.kind == places::Kind::Postal
                 || (entry.tier == Some(PlaceLayer::Region)
-                    && record.chain.regions.contains(&entry.row))
+                    && entry
+                        .row
+                        .is_some_and(|row| record.chain.regions.contains(&row)))
             {
                 return Ok(true);
             }
