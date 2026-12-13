@@ -4,16 +4,19 @@ use std::{
 };
 
 use tantivy::{
-    DocAddress, Searcher, collector::TopDocs, columnar::StrColumn, index::SegmentId,
-    query::BooleanQuery,
+    DocAddress, Searcher,
+    columnar::StrColumn,
+    index::SegmentId,
+    query::{BooleanQuery, EnableScoring, Query},
 };
 
 use super::{
-    AreaWords, Filters, NEIGHBOUR_DOCUMENTS, Pass, QueryPlan, Ranking, SegmentColumns,
+    AreaWords, Filters, NEIGHBOUR_DOCUMENTS, Pass, QueryPlan, Ranking, Request, SegmentColumns,
     TextSearchHit, TextSearcher,
     rank_window::{document_records, segment_columns},
     road,
     text_search::Reach,
+    top,
 };
 use crate::{
     error::Result,
@@ -45,6 +48,10 @@ impl<'a> super::documents::Documents<'a> {
 }
 
 impl TextSearcher {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
     pub(super) fn place_between_neighbours(
         &self,
         plan: &QueryPlan,
@@ -53,12 +60,13 @@ impl TextSearcher {
         areas: &AreaWords,
         filters: &Filters<'_>,
         reach: &Reach,
+        request: &Request,
     ) -> Result<Option<TextSearchHit>> {
         let Some(number) = plan.house_number.as_ref().map(|number| number.base) else {
             return Ok(None);
         };
         let (lower, higher) =
-            self.neighbours(plan, pass, ranking, areas, filters, reach, number)?;
+            self.neighbours(plan, pass, ranking, areas, filters, reach, number, request)?;
         self.documents().estimator().place_between(
             number,
             &lower,
@@ -80,6 +88,7 @@ impl TextSearcher {
         filters: &Filters<'_>,
         reach: &Reach,
         number: u32,
+        request: &Request,
     ) -> Result<(Vec<Neighbour>, Vec<Neighbour>)> {
         let searcher = self.reader.searcher();
         let mut clauses = self.queries().subject_clauses(plan, pass, areas);
@@ -88,17 +97,30 @@ impl TextSearcher {
             filters.countries,
             None,
         )));
-        let docs = self.queries().house_search(
+        let mut query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
+        if !reach.bounds.is_empty() {
+            query = Box::new(self.queries().bounded(query, &reach.bounds));
+        }
+        let query = reach.inputs.wrap(query, Arc::clone(&self.columns));
+        let statistics = self.queries().house_statistics(&searcher);
+        let weight = query.weight(EnableScoring::enabled_from_statistics_provider(
+            &statistics,
             &searcher,
-            &*reach.inputs.wrap(
-                Box::new(BooleanQuery::new(clauses)),
-                Arc::clone(&self.columns),
-            ),
-            &TopDocs::with_limit(NEIGHBOUR_DOCUMENTS),
+        ))?;
+        let mut docs = top::Top::new(NEIGHBOUR_DOCUMENTS);
+        top::walk(
+            &searcher,
+            weight.as_ref(),
+            None,
+            request,
+            |address, score| {
+                docs.offer(score, address);
+                Ok(())
+            },
         )?;
         self.documents().estimator().neighbours_of(
             &searcher,
-            docs.into_iter().map(|(_, doc)| doc).collect(),
+            docs.into_sorted().into_iter().map(|(_, doc)| doc).collect(),
             ranking,
             number,
             |record_id| reach.inputs.holds_record(record_id),
@@ -772,6 +794,35 @@ mod tests {
             with_other_zip
                 .is_none_or(|found| found.hit.record.layer != Layer::Interpolation.as_str())
         );
+    }
+
+    #[test]
+    fn a_range_on_the_written_street_beats_a_rooftop_missing_its_direction() {
+        let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");
+        for q in ["12 Queen St W Toronto", "12 Queen Street West, Toronto"] {
+            for limit in [1, 5] {
+                let options = TextSearchOptions::new(q, limit);
+                let hits = searcher.search(&options).expect("search");
+                assert_eq!(
+                    hits.first().map(|hit| hit.record.id.as_str()),
+                    Some("osm:way:14020:interp:2-98"),
+                    "{q} {limit} {:?}",
+                    hit_ids(&hits)
+                );
+                let hits = suggest_text(
+                    &searcher,
+                    &searcher.places(),
+                    &TextAutocompleteOptions::new(q, limit),
+                )
+                .expect("complete");
+                assert_eq!(
+                    hits.first().map(|hit| hit.record.id.as_str()),
+                    Some("osm:way:14020:interp:2-98"),
+                    "{q} {limit} {:?}",
+                    hit_ids(&hits)
+                );
+            }
+        }
     }
 
     #[test]

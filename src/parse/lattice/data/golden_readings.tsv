@@ -1,0 +1,18 @@
+# Golden queries: the best reading every trained parser must give each query.
+# A build checks every line whose country and names its Pack holds, and rejects its weights if one is read otherwise.
+# country	query	labels, one a word	source
+NL	Hoofdstraat 37, 6049 EA Herten, Netherlands	street house_number postcode postcode locality country	#92
+NZ	10 Eden Road Mount Eden	house_number street street locality locality	40646ab6
+NZ	10 Ellerslie Panmure	house_number street street	6fa0b0cc
+	47 Mill Road	house_number street street	ca9fd926
+NZ	Ponsonby Road Christchurch	street street locality	#30, #36
+NZ	Lambton Quay Auckland	street street locality	#30
+NZ	Hastings Hawke's Bay	locality region region region	#28
+US	Highlands NC	locality region	7927f30e
+US	portland maine	locality region	#236
+US	Cranston Street, Providence	street street locality	#245
+JP	愛知県	region	d1402363
+FR	rue Victor Hugo 59000 Lille	street street street postcode locality	#245
+FR	6 R Molière, Dunkerque	house_number street street locality	#285
+FR	Duisburg 47051 France	locality postcode country	DECISIONS.md, a stated country that disagrees with the postcode
+ES	C/ Almirante Cadarso 26, 46006 Valencia	street street street house_number postcode locality	#200

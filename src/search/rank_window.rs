@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     io,
     ops::Range,
-    sync::Arc,
 };
 
 use tantivy::{
@@ -27,7 +26,7 @@ use crate::{
     confidence::Features,
     error::{Error, Result},
     geo::{dequantize, quantize},
-    pack::{self, Point, PointPrecision, RowIndex, Summary},
+    pack::{Point, PointPrecision, RowIndex, Summary},
     parse::lattice,
     rank::Signals,
     record::{Layer, ObjectType, Prominence, place_rank},
@@ -182,7 +181,6 @@ impl RankWindow<'_> {
         RankKeys {
             ranking: self.ranking,
             columns: self.estimator.columns,
-            pack: self.estimator.pack,
         }
     }
 
@@ -690,7 +688,6 @@ impl SegmentFocus {
 pub(super) struct RankKeys<'a> {
     pub(super) ranking: &'a Ranking,
     columns: &'a HashMap<SegmentId, SegmentColumns>,
-    pack: &'a Arc<pack::Reader>,
 }
 
 pub(super) struct SegmentRankKeys {
@@ -775,18 +772,14 @@ impl PostcodeColumn {
 }
 
 struct PostcodeNearness {
-    record_id: Column<u64>,
-    pack: Arc<pack::Reader>,
+    extent: ExtentColumns,
     postcode: QueryPostcode,
 }
 
 impl PostcodeNearness {
     fn band(&self, doc: DocId) -> Option<u8> {
-        let distance = self
-            .record_id
-            .first(doc)
-            .and_then(|record_id| self.pack.records().point(record_id).ok())
-            .and_then(|(_, lon, lat)| self.postcode.distance_m(lon, lat))?;
+        let [lon, lat] = super::extent_middle(self.extent.extent(doc)?).map(dequantize);
+        let distance = self.postcode.distance_m(lon, lat)?;
         POSTCODE_NEARNESS_BANDS_M
             .iter()
             .position(|band| distance <= *band)
@@ -852,8 +845,7 @@ impl RankKeys<'_> {
                 own: column(&columns.rank_postcode)?,
                 area: column(&columns.area_postcode)?,
                 nearness: (!named.areas.is_empty()).then(|| PostcodeNearness {
-                    record_id: columns.record_id.clone(),
-                    pack: Arc::clone(self.pack),
+                    extent: columns.extent.clone(),
                     postcode: named.clone(),
                 }),
             })
@@ -1228,7 +1220,7 @@ mod tests {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
         let expired = crate::stop::Stop::new(
             std::time::Duration::ZERO,
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
         let found = crate::stop::within(expired, || {
             ranked_now(
@@ -1417,6 +1409,27 @@ mod tests {
             &Ranking::default(),
         );
         assert!(first < known);
+    }
+
+    #[test]
+    fn ranking_by_postcode_distance_leaves_record_reads_for_the_winning_window() {
+        let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
+        let ranking = Ranking {
+            postcode: crate::search::QueryPostcode {
+                forms: vec!["3902".to_owned()],
+                exact: "3902".to_owned(),
+                areas: vec![crate::search::PostcodeArea::new(
+                    vec![[145.0, -38.0]],
+                    1000.0,
+                )],
+                explicit: true,
+            },
+            ..Ranking::default()
+        };
+        let before = crate::pack::record_store::reads();
+        let hits = ranked_now(&searcher, &tantivy::query::AllQuery, &ranking, 2, 1).expect("rank");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(crate::pack::record_store::reads(), before);
     }
 
     #[test]

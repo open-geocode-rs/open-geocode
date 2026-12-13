@@ -123,6 +123,16 @@ pub(super) enum PostcodeFit {
     Contradicts,
 }
 
+impl PostcodeFit {
+    fn of(agreement: Agreement) -> Self {
+        match agreement {
+            Agreement::Agrees => Self::Agrees,
+            Agreement::Contradicts => Self::Contradicts,
+            Agreement::Unstated | Agreement::Unknown => Self::Silent,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ordered(pub(super) f32);
 
@@ -201,11 +211,7 @@ impl AnswerKey {
             street,
             edits: hit.features.edits,
             unit,
-            postcode: match hit.features.postcode {
-                Agreement::Agrees => PostcodeFit::Agrees,
-                Agreement::Contradicts => PostcodeFit::Contradicts,
-                Agreement::Unstated | Agreement::Unknown => PostcodeFit::Silent,
-            },
+            postcode: PostcodeFit::of(hit.features.postcode),
             ranked: Ordered(hit.signals.ranked),
             reading: hit.signals.reading,
             focus: focus_band_of(focus, hit.record.point).min(BIAS_BANDS as u8),
@@ -245,6 +251,28 @@ impl TextSearcher {
                 judging.descriptors(reading.plan.subject.iter().map(|word| word.text.as_str()))
             })
             .collect::<Vec<_>>();
+        if numbered.is_some()
+            && let Some(first) = stated.first().filter(|places| {
+                places
+                    .town
+                    .as_ref()
+                    .is_some_and(|town| !town.ids.is_empty())
+            })
+        {
+            for candidate in &mut pool.candidates {
+                if candidate.reading == 0
+                    || candidate.hit.placement.is_outside()
+                    || Precision::of(&candidate.hit, true) != Precision::Street
+                {
+                    continue;
+                }
+                let verdict = placer.judge(first, &candidate.hit, request)?;
+                if verdict.town == Some(Stand::Contradicts) {
+                    candidate.hit.placement = verdict.placement;
+                    candidate.hit.matched.locality = Some(PartMatch::Unmatched);
+                }
+            }
+        }
         let mut placed_outside = PlacedOutside::default();
         for candidate in &pool.candidates {
             placed_outside.note(&candidate.hit, candidate.reading);
@@ -282,6 +310,26 @@ impl TextSearcher {
                 matches!(candidate.hit.placement, Placement::Held | Placement::Detail)
                     && Precision::of(&candidate.hit, true) <= Precision::Neighbour
             });
+        let exact_address = numbered
+            .filter(|plan| {
+                !plan.context.is_empty() && plan.context.iter().all(ContextPart::is_postcode)
+            })
+            .and_then(|plan| {
+                pool.candidates
+                    .iter()
+                    .map(|candidate| &candidate.hit)
+                    .filter(|hit| {
+                        !hit.placement.is_outside()
+                            && hit.matched.housenumber == Some(PartMatch::Matched)
+                            && hit.matched.street == Some(PartMatch::Matched)
+                            && carries_asked_house(plan, &hit.record)
+                    })
+                    .map(|hit| match hit.record.address.postcode {
+                        None => PostcodeFit::Silent,
+                        Some(_) => PostcodeFit::of(hit.features.postcode),
+                    })
+                    .min()
+            });
         let asked = numbered;
         let mut best = HashMap::<RowIndex, Ranked>::new();
         for (at, candidate) in pool.candidates.into_iter().enumerate() {
@@ -300,12 +348,24 @@ impl TextSearcher {
             let numbered = readings[reading].plan.house_number.is_some();
             let mut key = AnswerKey::of(&hit, numbered, street, focus);
             key.precision = Precision::of(&hit, numbered || any_numbered);
+            if exact_address.is_some_and(|fit| {
+                fit != PostcodeFit::Contradicts || hit.matched.postcode != Some(PartMatch::Matched)
+            }) && hit
+                .matched
+                .street
+                .is_some_and(|street| street != PartMatch::Matched)
+            {
+                key.sought = Sought::StandIn;
+            }
             key.container = std::iter::once(&stated[reading])
                 .chain(stated)
                 .find_map(|places| places.container_depth(hit.record_id))
                 .unwrap_or(0);
             if any_numbered {
-                key.grade = if numbered && key.precision <= Precision::Neighbour {
+                key.grade = if numbered
+                    && key.precision <= Precision::Neighbour
+                    && (street != StreetFit::Contradicts || hit.features.edits > 0)
+                {
                     Grade::House
                 } else if readings[..=reading]
                     .iter()
@@ -576,7 +636,7 @@ impl TextSearcher {
 
     pub(super) fn present(
         &self,
-        hits: &mut [TextSearchHit],
+        hits: &mut Vec<TextSearchHit>,
         plans: &[QueryPlan],
         numbered: Numbered,
     ) -> Result<()> {
@@ -623,6 +683,17 @@ impl TextSearcher {
             {
                 above.push((label, own));
             }
+        }
+        if asks_number
+            && hits.first().is_some_and(|hit| {
+                !hit.fallback
+                    && hit.matched.street == Some(PartMatch::Matched)
+                    && hit.matched.region == Some(PartMatch::Matched)
+            })
+        {
+            hits.retain(|hit| {
+                !hit.placement.is_outside() || hit.matched.region != Some(PartMatch::Unmatched)
+            });
         }
         rate(self.confidence.as_ref(), hits, numbered);
         let mut weights = Weights::new(self);

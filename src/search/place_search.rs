@@ -128,7 +128,7 @@ impl PlaceSearch<'_> {
         self.coarse_read(query_text, read, filters, focus, limit, typing)
     }
 
-    fn coarse_read(
+    pub(super) fn coarse_read(
         &self,
         query_text: &str,
         read: Readings,
@@ -376,8 +376,19 @@ impl PlaceSearch<'_> {
         }
         let written = as_written(query_text, text);
         let fallback = inside.is_empty() && unknown.is_empty() && !containers.is_empty();
-        if fallback && (guessed || *label == Label::Postcode) {
-            return Ok(None);
+        if fallback {
+            if guessed || *label == Label::Postcode {
+                return Ok(None);
+            }
+            for (_, container) in &containers {
+                if let Container::Places(ids) = container {
+                    for &id in ids {
+                        if table.entry(id)?.tier == Some(crate::record::PlaceLayer::Locality) {
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
         }
         let mut chosen = if fallback { candidates } else { inside };
         let bare = containers.is_empty();
@@ -570,6 +581,7 @@ impl PlaceSearch<'_> {
                 Some((
                     known,
                     named,
+                    !bare && layer == Layer::Region,
                     fits,
                     std::cmp::Reverse(entry.importance),
                     std::cmp::Reverse(parent),

@@ -501,7 +501,6 @@ impl Weight for InScopeWeight {
             counts: columns.record_count.clone(),
             scope: self.scope.clone(),
             held: HashMap::new(),
-            read: 0,
             doc: TERMINATED,
         };
         scorer.settle();
@@ -526,7 +525,6 @@ struct InScopeScorer {
     counts: Column<u64>,
     scope: Scope,
     held: HashMap<u32, bool>,
-    read: u64,
     doc: DocId,
 }
 
@@ -543,7 +541,6 @@ impl InScopeScorer {
     }
 
     fn holds_record(&mut self, record: RowIndex) -> bool {
-        self.read += 1;
         let tuple = match self.scope.pack.records().header(record) {
             Ok(header) => match header.context {
                 Some(context) => context.tuple_id,
@@ -563,12 +560,13 @@ impl InScopeScorer {
         let mut doc = self.scorer.doc();
         while doc != TERMINATED {
             let held = self.holds(doc);
-            let read = std::mem::take(&mut self.read);
             if held {
-                top::pass(read);
+                if !top::pass(0) {
+                    doc = TERMINATED;
+                }
                 break;
             }
-            doc = if top::pass(read + 1) {
+            doc = if top::pass(1) {
                 self.scorer.advance()
             } else {
                 TERMINATED

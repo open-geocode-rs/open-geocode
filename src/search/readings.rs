@@ -198,6 +198,31 @@ pub(super) struct Readings {
     pub(super) text_count: usize,
 }
 
+impl Readings {
+    pub(super) fn into_readings(self) -> Vec<Reading> {
+        let Self {
+            plans,
+            scores,
+            pieces,
+            nestings,
+            ..
+        } = self;
+        plans
+            .into_iter()
+            .zip(scores)
+            .zip(pieces)
+            .zip(nestings)
+            .map(|(((plan, score), pieces), nesting)| Reading {
+                text: plan.text(),
+                plan,
+                score,
+                pieces,
+                nesting,
+            })
+            .collect::<Vec<_>>()
+    }
+}
+
 pub(super) fn clean_query(query: &str) -> String {
     let query = query.replace('\u{fffd}', "");
     let mut words = Vec::<String>::new();

@@ -621,6 +621,10 @@ impl LatticeTagger {
         self.weights = weights;
     }
 
+    pub(crate) fn into_weights(self) -> Weights {
+        self.weights
+    }
+
     pub fn names_street(&self, words: &[String]) -> bool {
         let Some(key) = dictionary_key(&words.join(" ")) else {
             return false;

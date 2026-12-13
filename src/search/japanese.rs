@@ -8,23 +8,10 @@ pub(super) struct JapaneseListing<'s, 'q> {
     pub(super) request: &'s Request,
 }
 
-impl TextSearcher {
-    pub(super) fn japanese_listing(
-        &self,
-        source: &JapaneseListing<'_, '_>,
-        pool: &mut Pool,
-    ) -> Result<()> {
-        let JapaneseListing {
-            query,
-            readings,
-            stated,
-            filters,
-            request,
-        } = *source;
-        let Some(stated) = stated.first() else {
-            return Ok(());
-        };
+impl JapaneseListing<'_, '_> {
+    fn scope(&self) -> Option<&StatedPlaces> {
         let japan = CountryCode::parse("JP");
+        let filters = self.filters;
         if filters
             .layer
             .is_some_and(|layer| layer != Layer::Address.as_str())
@@ -34,41 +21,118 @@ impl TextSearcher {
                     .iter()
                     .any(|country| CountryCode::parse(country) == japan))
         {
-            return Ok(());
+            return None;
         }
+        self.stated.first()
+    }
+
+    fn numbered(&self) -> bool {
+        self.readings
+            .first()
+            .is_some_and(|reading| reading.plan.house_number.is_some())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct JapaneseListed {
+    found: bool,
+    guesses: Vec<(TextSearchHit, Pooled)>,
+}
+
+struct Offers<'p> {
+    written: Vec<number_reading::AddressVariant>,
+    pool: &'p mut Pool,
+    guesses: Vec<(TextSearchHit, Pooled)>,
+}
+
+impl Offers<'_> {
+    fn carries_written(&self, hit: &TextSearchHit) -> bool {
+        hit.record
+            .address
+            .housenumber
+            .as_deref()
+            .is_some_and(|stored| {
+                self.written
+                    .iter()
+                    .any(|reading| reading.matches_number(stored))
+            })
+    }
+
+    fn offer(&mut self, hit: TextSearchHit, pooled: Pooled) -> bool {
+        let written = self.carries_written(&hit);
+        if written {
+            self.pool.push(0, hit, pooled);
+        } else {
+            self.guesses.push((hit, pooled));
+        }
+        written
+    }
+}
+
+fn inside_house(pool: &Pool, numbered: bool) -> bool {
+    pool.candidates.iter().any(|candidate| {
+        !candidate.hit.placement.is_outside()
+            && Precision::of(&candidate.hit, numbered) == Precision::Exact
+            && candidate.hit.matched.street == Some(PartMatch::Matched)
+    })
+}
+
+impl TextSearcher {
+    fn judge_japanese(
+        &self,
+        stated: &StatedPlaces,
+        mut hit: TextSearchHit,
+        request: &Request,
+    ) -> Result<TextSearchHit> {
+        let verdict = self.judging().placer().judge(stated, &hit, request)?;
+        hit.placement = verdict.placement;
+        hit.matched.region = verdict.region.map(|stand| Stand::part(Some(stand)));
+        if let Some(town) = verdict.town {
+            hit.matched.locality = Some(Stand::part(Some(town)));
+        }
+        Ok(hit)
+    }
+
+    pub(super) fn japanese_listing(
+        &self,
+        source: &JapaneseListing<'_, '_>,
+        pool: &mut Pool,
+    ) -> Result<JapaneseListed> {
+        let JapaneseListing {
+            query,
+            filters,
+            request,
+            ..
+        } = *source;
+        let Some(stated) = source.scope() else {
+            return Ok(JapaneseListed::default());
+        };
+        let japan = CountryCode::parse("JP");
         let judging = self.judging();
         let placer = judging.placer();
-        let numbered = readings
-            .first()
-            .is_some_and(|reading| reading.plan.house_number.is_some());
         let japanese = |hit: &TextSearchHit| {
             hit.features
                 .country
                 .is_none_or(|country| Some(country) == japan)
         };
-        let judge = |mut hit: TextSearchHit| -> Result<TextSearchHit> {
-            let verdict = placer.judge(stated, &hit, request)?;
-            hit.placement = verdict.placement;
-            hit.matched.region = verdict.region.map(|stand| Stand::part(Some(stand)));
-            if let Some(town) = verdict.town {
-                hit.matched.locality = Some(Stand::part(Some(town)));
-            }
-            Ok(hit)
-        };
-        let mut inside_house = pool.candidates.iter().any(|candidate| {
-            !candidate.hit.placement.is_outside()
-                && Precision::of(&candidate.hit, numbered) == Precision::Exact
-                && candidate.hit.matched.street == Some(PartMatch::Matched)
-        });
+        let judge = |hit: TextSearchHit| self.judge_japanese(stated, hit, request);
+        let scope = self.reach(stated, request)?.inputs;
+        let mut inside_house = inside_house(pool, source.numbered());
+        let mut found = false;
         let mut held = false;
         let mut stand_in = None;
         let mut listings = HashSet::<(Vec<String>, String)>::new();
-        for reading in self
-            .listing()
-            .readings_as_stored(query)
-            .iter()
-            .take(MAX_RETRIES)
-        {
+        let readings = self.listing().readings_as_stored(query);
+        let mut offers = Offers {
+            written: readings
+                .iter()
+                .filter(|reading| !reading.partial)
+                .cloned()
+                .collect(),
+            pool,
+            guesses: Vec::new(),
+        };
+        for reading in readings.iter().take(MAX_RETRIES) {
             if reading.partial && (inside_house || held) {
                 break;
             }
@@ -77,7 +141,7 @@ impl TextSearcher {
             }
             let Some(listed) = self
                 .listing()
-                .list_street(reading, false, filters, request)?
+                .list_street(reading, false, filters, &scope, request)?
             else {
                 continue;
             };
@@ -89,14 +153,14 @@ impl TextSearcher {
                     let mut hit = hit;
                     hit.matched.housenumber = Some(PartMatch::Matched);
                     hit.matched.street = Some(PartMatch::Matched);
-                    pool.push(0, hit, Pooled::Outside);
+                    offers.offer(hit, Pooled::Outside);
                 } else {
                     inside.push(hit);
                 }
             }
             if let Some(hit) = reading.unique_confirmed(inside) {
                 inside_house = true;
-                pool.push(0, hit, Pooled::Answer { confirmed: true });
+                found = offers.offer(hit, Pooled::Answer { confirmed: true });
                 break;
             }
             if stand_in.is_none() {
@@ -113,7 +177,7 @@ impl TextSearcher {
             } else {
                 Pooled::Answer { confirmed: false }
             };
-            pool.push(0, hit, pooled);
+            offers.offer(hit, pooled);
         }
         if !number_reading::written_as_house(query) {
             let inside = |hit: &TextSearchHit| -> Result<bool> {
@@ -123,18 +187,38 @@ impl TextSearcher {
                 query,
                 held || inside_house,
                 filters,
+                &scope,
                 request,
                 inside,
             )? {
-                pool.push(0, judge(hit)?, Pooled::Answer { confirmed: true });
+                found |= offers.offer(judge(hit)?, Pooled::Answer { confirmed: true });
             }
         }
-        if !inside_house && filters.layer.is_none() {
-            for hit in self.japanese_stand_ins(query)? {
-                let hit = judge(hit)?;
-                if !hit.placement.is_outside() && filters.admit(&hit) {
-                    pool.push(0, hit, Pooled::Answer { confirmed: false });
-                }
+        Ok(JapaneseListed {
+            found,
+            guesses: offers.guesses,
+        })
+    }
+
+    pub(super) fn japanese_places(
+        &self,
+        source: &JapaneseListing<'_, '_>,
+        listed: JapaneseListed,
+        pool: &mut Pool,
+    ) -> Result<()> {
+        for (hit, pooled) in listed.guesses {
+            pool.push(0, hit, pooled);
+        }
+        let Some(stated) = source.scope() else {
+            return Ok(());
+        };
+        if listed.found || source.filters.layer.is_some() || inside_house(pool, source.numbered()) {
+            return Ok(());
+        }
+        for hit in self.japanese_stand_ins(source.query)? {
+            let hit = self.judge_japanese(stated, hit, source.request)?;
+            if !hit.placement.is_outside() && source.filters.admit(&hit) {
+                pool.push(0, hit, Pooled::Answer { confirmed: false });
             }
         }
         Ok(())
@@ -162,7 +246,11 @@ impl TextSearcher {
             .into_iter()
             .take(MAX_TOWN_TEXTS)
         {
-            for id in self.place_table.exact(name) {
+            let spellings = numbered_area::respellings(name);
+            for id in std::iter::once(name)
+                .chain(spellings.iter().map(String::as_str))
+                .flat_map(|form| self.place_table.exact(form))
+            {
                 let entry = self.place_table.entry(id)?;
                 let found = match entry.tier {
                     Some(PlaceLayer::Neighbourhood) => &mut areas,
@@ -188,7 +276,7 @@ impl TextSearcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::PlaceLayer;
+    use crate::record::{ObjectType, PlaceLayer};
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
     use std::sync::LazyLock;
@@ -299,6 +387,232 @@ mod tests {
             ),
             Some(("osm:node:19803".to_owned(), false, Some(PartMatch::Matched)))
         );
+    }
+
+    static BLOCKS: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-japanese-blocks", |writer| {
+            let [japan, _] = countries(
+                writer,
+                [
+                    ("JP", "日本", 19821, [139.69, 35.68]),
+                    ("BR", "Brasil", 19822, [-47.9, -15.8]),
+                ],
+            );
+            let kagoshima = boundary(
+                writer,
+                PlaceLayer::Region,
+                "鹿児島県",
+                19823,
+                [130.55, 31.56],
+                chain(&[(PlaceLayer::Country, japan)]),
+            );
+            let izumi = boundary(
+                writer,
+                PlaceLayer::Locality,
+                "出水市",
+                19824,
+                IZUMI,
+                chain(&[
+                    (PlaceLayer::Country, japan),
+                    (PlaceLayer::Region, kagoshima),
+                ]),
+            );
+            let mut house = address_record(
+                "osm:node:19825",
+                "13-16",
+                "昭和町５丁目",
+                Some("出水市"),
+                None,
+            );
+            house.address.region = Some("鹿児島県".to_owned());
+            write_located(
+                writer,
+                house,
+                IZUMI,
+                chain(&[
+                    (PlaceLayer::Country, japan),
+                    (PlaceLayer::Region, kagoshima),
+                    (PlaceLayer::Locality, izumi),
+                ]),
+            );
+            for at in 0..64 {
+                let house = address_record(
+                    &format!("osm:node:{}", 19_900 + at),
+                    "13",
+                    &format!("Rua {at} 16"),
+                    Some("Lagoa"),
+                    None,
+                );
+                write_located(
+                    writer,
+                    house,
+                    [-47.9 + f64::from(at) * 0.01, -15.8],
+                    chain(&[]),
+                );
+            }
+        })
+    });
+
+    #[test]
+    fn a_fielded_address_lists_the_written_block_before_open_search() {
+        let searcher = TextSearcher::open(&*BLOCKS).expect("searcher");
+        let request = Request::new(Budget {
+            searches: 1,
+            ..Budget::DEFAULT
+        });
+        let row = address_options("出水市昭和町5-13-16", 1);
+        let found = searcher
+            .geocode_address_within(&row, None, None, &request)
+            .expect("fielded");
+        assert_eq!(
+            found.as_ref().map(|found| found.hit.record.id.as_str()),
+            Some("osm:node:19825")
+        );
+    }
+
+    #[test]
+    fn a_written_street_and_number_is_listed_before_the_open_search_spends_the_request() {
+        let searcher = TextSearcher::open(&*BLOCKS).expect("searcher");
+        for searches in [1, 2, 3, MAX_SEARCHES] {
+            for query in [
+                "鹿児島県出水市昭和町5-13-16",
+                "出水市昭和町5-13-16",
+                "昭和町5-13-16",
+            ] {
+                let budget = Budget {
+                    searches,
+                    walked: MAX_WALKED,
+                    ..Budget::DEFAULT
+                };
+                let request = Request::new(budget);
+                let hits = searcher
+                    .search_within(&TextSearchOptions::new(query, 5), &request)
+                    .expect("search");
+                assert_eq!(
+                    hits.first().map(|hit| hit.record.id.as_str()),
+                    Some("osm:node:19825"),
+                    "{query} {searches}: {:?}",
+                    hit_ids(&hits)
+                );
+            }
+        }
+    }
+
+    fn block_town(name: &str, guessed: bool) -> TempDir {
+        corpus(name, |writer| {
+            let [japan, _] = countries(
+                writer,
+                [
+                    ("JP", "日本", 19841, [139.69, 35.68]),
+                    ("KR", "한국", 19842, [127.0, 37.5]),
+                ],
+            );
+            let region = boundary(
+                writer,
+                PlaceLayer::Region,
+                "鹿児島県",
+                19843,
+                [130.55, 31.56],
+                chain(&[(PlaceLayer::Country, japan)]),
+            );
+            let at = [130.40, 32.10];
+            let town = place(
+                writer,
+                PlaceLayer::Locality,
+                "雲水市",
+                ObjectType::Node,
+                19844,
+                at,
+                chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, region)]),
+            );
+            let inside = chain(&[
+                (PlaceLayer::Country, japan),
+                (PlaceLayer::Region, region),
+                (PlaceLayer::Locality, town),
+            ]);
+            if guessed {
+                let mut guess =
+                    address_record("osm:node:19845", "10", "笹原三丁目", Some("雲水市"), None);
+                guess.address.region = Some("鹿児島県".to_owned());
+                write_located(writer, guess, [at[0] + 0.003, at[1]], inside.clone());
+            }
+            let mut exact = address_record("osm:node:19846", "10-1", "", Some("雲水市"), None);
+            exact.address.street = None;
+            exact.address.areas = vec!["笹原三丁目".to_owned()];
+            write_located(writer, exact, [at[0] + 0.001, at[1]], inside);
+        })
+    }
+
+    static GUESSED: LazyLock<TempDir> =
+        LazyLock::new(|| block_town("search-japanese-guessed", true));
+    static UNGUESSED: LazyLock<TempDir> =
+        LazyLock::new(|| block_town("search-japanese-unguessed", false));
+
+    #[test]
+    fn a_numbered_neighbourhood_keeps_its_name_across_numeral_forms() {
+        let dir = corpus("numbered-neighbourhood", |writer| {
+            let at = [130.40, 32.10];
+            let [japan] = countries(writer, [("JP", "日本", 19850, at)]);
+            let town = place(
+                writer,
+                PlaceLayer::Locality,
+                "雲水市",
+                ObjectType::Node,
+                19851,
+                at,
+                chain(&[(PlaceLayer::Country, japan)]),
+            );
+            let inside = chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Locality, town)]);
+            place(
+                writer,
+                PlaceLayer::Neighbourhood,
+                "花町一丁目",
+                ObjectType::Node,
+                19852,
+                at,
+                inside.clone(),
+            );
+            write_located(
+                writer,
+                address_record("osm:node:19853", "10", "新川", Some("雲水市"), None),
+                at,
+                inside,
+            );
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let hits = searcher
+            .japanese_stand_ins("雲水市花町1丁目1234番1")
+            .expect("places");
+        assert_eq!(
+            hits.first().map(|h| h.record.id.as_str()),
+            Some("osm:node:19852")
+        );
+    }
+
+    #[test]
+    fn a_listed_guess_never_stops_the_search_for_the_written_number() {
+        let searches = |dir: &TempDir, query: &str| {
+            let searcher = TextSearcher::open(dir).expect("searcher");
+            TEXT_SEARCHES.with(|searches| searches.set(0));
+            let hits = searcher
+                .search(&TextSearchOptions::new(query, 5))
+                .expect("search");
+            let ids = hits
+                .iter()
+                .map(|hit| hit.record.id.clone())
+                .collect::<Vec<_>>();
+            (TEXT_SEARCHES.with(Cell::get), ids)
+        };
+        for query in ["雲水市笹原3-10-1", "鹿児島県雲水市笹原3-10-1"] {
+            let (guessed, hits) = searches(&GUESSED, query);
+            let (unguessed, _) = searches(&UNGUESSED, query);
+            assert_eq!(guessed, unguessed, "{query}: {hits:?}");
+            assert_eq!(
+                hits.first().map(String::as_str),
+                Some("osm:node:19846"),
+                "{query}"
+            );
+        }
     }
 
     #[test]

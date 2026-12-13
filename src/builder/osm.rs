@@ -299,6 +299,8 @@ thread_local! {
     static FAIL_BEFORE_CHECKPOINT: std::cell::Cell<Option<Step>> =
         const { std::cell::Cell::new(None) };
     static FAIL_BEFORE_TRAINING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static GOLDEN_READINGS: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn build_in_current_pool(options: &BuildOsmOptions, plan: BuildPlan) -> Result<BuilderReport> {
@@ -2649,10 +2651,18 @@ impl<'a> Run<'a> {
         let resources = Resources::probe();
         self.memory.sample(&resources);
         self.build.report.resources.at_training = resources;
+        #[cfg(test)]
+        let readings = match GOLDEN_READINGS.get() {
+            Some(golden) => training::Readings::with_golden(golden)?,
+            None => training::Readings::checked_in()?,
+        };
+        #[cfg(not(test))]
+        let readings = training::Readings::checked_in()?;
         let (weights, training) = training::train_with(
             &sealed.path(),
             sampler,
             &self.typed_queries,
+            &readings,
             &self.scratch,
             &self.memory,
             self.budget,
@@ -4799,6 +4809,38 @@ mod tests {
     }
 
     static TOWN: LazyLock<Built> = LazyLock::new(|| Built::new("town", vec![("town", town())]));
+
+    #[test]
+    fn a_build_whose_trained_parser_misreads_a_golden_query_fails() {
+        let dir = temp_dir("golden-misread");
+        let input = dir.join("town.osm.pbf");
+        write_pbf(&input, &town());
+        GOLDEN_READINGS.set(Some("\tKing Street, Toronto\tother other other\ttest"));
+        let built = build_osm_pack(&BuildOsmOptions {
+            inputs: vec![input],
+            pack: dir.join("pack"),
+            input_sources: vec!["town".into()],
+            ..BuildOsmOptions::default()
+        });
+        GOLDEN_READINGS.set(None);
+        let Err(Error::GoldenReadingsMisread(message)) = built else {
+            panic!(
+                "expected a misread golden query, got {:?}",
+                built.map(|_| ())
+            );
+        };
+        let (header, misread) = message.split_once('\n').expect("a misread line");
+        assert_eq!(
+            header,
+            "the trained parser reads golden queries of src/parse/lattice/data/golden_readings.tsv wrong, so its weights are rejected:"
+        );
+        assert!(
+            misread
+                .starts_with("  \"King Street, Toronto\" should read -- other other other, read "),
+            "{misread}"
+        );
+        assert!(!dir.join("pack").join("CURRENT").exists());
+    }
 
     static TWO_COUNTRIES: LazyLock<Built> = LazyLock::new(|| {
         Built::new(

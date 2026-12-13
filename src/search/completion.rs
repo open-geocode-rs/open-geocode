@@ -26,6 +26,43 @@ pub struct TypedPlaces<'s> {
 }
 
 impl TypedPlaces<'_> {
+    pub(super) fn has_region(&self) -> bool {
+        self.best.region.is_some()
+    }
+
+    pub(super) fn addressed(
+        &self,
+        options: &TextAutocompleteOptions,
+    ) -> Result<Vec<TextSearchHit>> {
+        let Some(reading) = self.first.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let plan = &reading.plan;
+        if plan.house_number.is_none()
+            || plan.subject.is_empty()
+            || self
+                .best
+                .town
+                .as_ref()
+                .is_none_or(|town| town.ids.is_empty())
+            || !self.best.resolves_every_piece(plan)
+        {
+            return Ok(Vec::new());
+        }
+        let mut hits = self.searcher.search_within(options, &self.request)?;
+        hits.retain(|hit| {
+            Precision::of(hit, true) <= Precision::Neighbour
+                && !hit.fallback
+                && hit.matched.locality == Some(PartMatch::Matched)
+                && carries_asked_house(plan, &hit.record)
+        });
+        for hit in &mut hits {
+            hit.highlights = typed_highlights(&options.query, &hit.record.label);
+            hit.features.number = Some(true);
+        }
+        Ok(hits)
+    }
+
     pub(super) fn request(&self) -> &Request {
         &self.request
     }
@@ -64,6 +101,9 @@ impl TypedPlaces<'_> {
             return Ok(());
         }
         for hit in hits.iter_mut() {
+            if hit.placement == Placement::Beside {
+                continue;
+            }
             hit.placement = self.placement(hit)?;
             hit.fallback |= hit.placement.is_outside();
         }
@@ -816,13 +856,7 @@ impl Autocomplete<'_> {
             self.request,
             &mut |hit| Ok(filters.admit(hit) && reach::is_famed(&hit.record.layer)),
         )?;
-        let dictionaries = self.documents.queries.tagger.dictionaries();
-        for id in dictionaries
-            .areas(&text)
-            .into_iter()
-            .chain(dictionaries.regions(&text))
-        {
-            let record_id = RowIndex::from(id);
+        for record_id in self.documents.queries.area_rows(&text)? {
             if !hits.iter().any(|hit| hit.record_id == record_id) {
                 let hit = TextSearchHit::of_record(
                     record_id,
@@ -1638,6 +1672,9 @@ impl TextSearcher {
         }
         let mut outside = None;
         for mut hit in houses {
+            if hit.placement == Placement::Beside && !hit.fallback {
+                return Ok(Some(hit));
+            }
             if hit.placement.is_outside() {
                 outside.get_or_insert(hit);
                 continue;
@@ -1737,7 +1774,7 @@ impl TextSearcher {
                 query_words: &query_words,
                 filters: Filters::new(Some(layer.as_str()), &options.countries, bbox),
                 focus: options.focus,
-                limit: 1,
+                limit: CHOOSER_HITS,
             };
             let Judged { mut hits, .. } = self.search_plan(
                 plan,
@@ -1761,6 +1798,7 @@ impl TextSearcher {
                             && hit.matched.locality == Some(PartMatch::Partial)))
             });
             if !hits.is_empty() {
+                hits.truncate(1);
                 rate(self.confidence.as_ref(), &mut hits, Numbered::Yes);
                 for hit in &mut hits {
                     hit.highlights = typed_highlights(&query, &hit.record.label);

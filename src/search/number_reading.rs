@@ -409,6 +409,9 @@ pub(super) fn place_texts(text: &str) -> Vec<&str> {
         .map(|at| &text[..*at])
         .collect::<Vec<_>>();
     texts.push(text);
+    if !numbered_area::respellings(text).is_empty() {
+        texts.extend(cuts[1..cuts.len() - 1].iter().map(|at| &text[*at..]));
+    }
     texts.extend(cuts.windows(2).map(|pair| &text[pair[0]..pair[1]]));
     texts.retain(|part| part.chars().count() >= 2);
     let mut seen = Vec::<&str>::new();

@@ -1,8 +1,9 @@
 use super::*;
+use tantivy::query::EnableScoring;
 
 pub(super) struct Listing<'a> {
     pub(super) queries: queries::Queries<'a>,
-    pub(super) columns: &'a HashMap<SegmentId, SegmentColumns>,
+    pub(super) columns: &'a Arc<HashMap<SegmentId, SegmentColumns>>,
 }
 
 impl Listing<'_> {
@@ -11,6 +12,7 @@ impl Listing<'_> {
         reading: &number_reading::AddressVariant,
         parcels: bool,
         filters: &Filters<'_>,
+        scope: &bounded::Scope,
         request: &Request,
     ) -> Result<Option<Listed>> {
         if reading.streets.is_empty() || request.spent() || !request.allows_search() {
@@ -72,15 +74,21 @@ impl Listing<'_> {
             );
             clauses
         };
-        let list = |query: BooleanQuery| {
-            let collector = TopDocs::with_limit(STREET_DOCUMENTS.min(request.room()).max(1));
-            let found = if parcels {
-                searcher.search(&query, &collector)
+        let statistics = self.queries.house_statistics(&searcher);
+        let list = |query: BooleanQuery| -> Result<Vec<(Score, DocAddress)>> {
+            let query = scope.wrap(Box::new(query), Arc::clone(self.columns));
+            let scoring = if parcels {
+                EnableScoring::enabled_from_searcher(&searcher)
             } else {
-                self.queries.house_search(&searcher, &query, &collector)
-            }?;
-            request.walk(found.len());
-            Ok::<_, tantivy::TantivyError>(found)
+                EnableScoring::enabled_from_statistics_provider(&statistics, &searcher)
+            };
+            let weight = query.weight(scoring)?;
+            let mut found = top::Top::new(STREET_DOCUMENTS);
+            top::walk(&searcher, weight.as_ref(), None, request, |doc, score| {
+                found.offer(score, doc);
+                Ok(())
+            })?;
+            Ok(found.into_sorted())
         };
         let mut numbered = on_street();
         numbered.push((Occur::Must, exact_term(number_field, reading.number())));
@@ -214,6 +222,7 @@ impl Listing<'_> {
         query: &str,
         numbered: bool,
         filters: &Filters<'_>,
+        scope: &bounded::Scope,
         request: &Request,
         inside: impl Fn(&TextSearchHit) -> Result<bool>,
     ) -> Result<Option<TextSearchHit>> {
@@ -234,7 +243,7 @@ impl Listing<'_> {
             if !listings.insert(listing) {
                 continue;
             }
-            let Some(listed) = self.list_street(reading, true, filters, request)? else {
+            let Some(listed) = self.list_street(reading, true, filters, scope, request)? else {
                 continue;
             };
             let mut scoped = Vec::new();

@@ -146,6 +146,18 @@ impl QueryPlan {
             let correction = corrections.get(index).cloned().flatten();
             let at = runs.len().saturating_sub(1);
             match runs.last_mut() {
+                Some((label, ..))
+                    if *label == Label::Region
+                        && tagged.label == Label::Region
+                        && breaks.get(index).copied().unwrap_or(false) =>
+                {
+                    *label = Label::Locality;
+                    runs.push((
+                        tagged.label,
+                        vec![tagged.token.clone()],
+                        correction.map(|word| vec![word]),
+                    ));
+                }
                 Some((label, words, corrected)) if *label == tagged.label => {
                     if breaks.get(index).copied().unwrap_or(false) {
                         split.insert(at);

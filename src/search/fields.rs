@@ -57,16 +57,15 @@ impl TextSearcher {
         .flatten()
         .collect::<Vec<_>>();
         let layer = options.layer.as_deref();
-        let mut forms = form_texts(address, layer);
-        for stored in self.listing().readings_as_stored(address) {
-            if !forms.iter().any(|form| form.text == stored.query) {
-                forms.push(FormText {
-                    text: stored.query.clone(),
-                    kind: FormKind::Variant,
-                    number: Some(stored),
-                });
-            }
-        }
+        let listed = self
+            .listing()
+            .readings_as_stored(address)
+            .iter()
+            .any(|reading| !reading.streets.is_empty());
+        let forms = form_texts(address, layer)
+            .into_iter()
+            .filter(|form| !(listed && form.kind == FormKind::Variant))
+            .collect();
         let judging = self.judging();
         let placer = judging.placer();
         let Variants {

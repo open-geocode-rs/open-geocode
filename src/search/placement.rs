@@ -692,6 +692,20 @@ impl Placer<'_, '_> {
         places.requested = !countries_written && !requested.is_empty();
         let mut towns = Vec::<(Stated, Origin)>::new();
         let mut districts = Vec::<(Stated, Origin)>::new();
+        let written = candidates
+            .iter()
+            .map(|(stated, _)| stated.ids.clone())
+            .chain(places.region.iter().map(|region| region.ids.clone()))
+            .collect::<Vec<_>>();
+        for (at, (stated, _)) in candidates.iter_mut().enumerate() {
+            let others = written
+                .iter()
+                .enumerate()
+                .filter(|(other, ids)| *other != at && !ids.is_empty())
+                .map(|(_, ids)| ids.as_slice())
+                .collect::<Vec<_>>();
+            stated.ids = self.meaning(std::mem::take(&mut stated.ids), &others)?;
+        }
         for (stated, origin) in candidates {
             let only = |tier: Tier| {
                 !stated.ids.is_empty() && stated.ids.iter().all(|area| area.tier == tier)
@@ -929,6 +943,27 @@ impl Placer<'_, '_> {
                 (with_unnamed(stated(vec![name], ids)), Origin { piece, run })
             })
             .collect())
+    }
+
+    fn meaning(&self, ids: Vec<Area>, others: &[&[Area]]) -> Result<Vec<Area>> {
+        if !ids.iter().any(|area| area.tier == Tier::Town) {
+            return Ok(ids);
+        }
+        let (towns, wider): (Vec<Area>, Vec<Area>) = ids
+            .into_iter()
+            .partition(|area| area.tier >= Tier::District);
+        if wider.is_empty() {
+            return Ok(towns);
+        }
+        for other in others {
+            if self.encloses(&wider, other)? && !self.nest(&towns, other)? {
+                return Ok(wider);
+            }
+        }
+        if self.encloses(&wider, &towns)? {
+            return Ok(towns);
+        }
+        Ok(towns.into_iter().chain(wider).collect())
     }
 
     fn names_a_place(&self, form: &str) -> Result<bool> {
@@ -1525,7 +1560,17 @@ impl Placer<'_, '_> {
         if holds {
             return Ok(Stand::Holds);
         }
-        if self.in_postal_town(town, postcode, record.hit)? {
+        if self.in_postal_town(town, postcode, record.hit)?
+            && (record.hit.record.layer != Layer::Street.as_str()
+                || record.chain.districts.is_empty()
+                || self.home_areas(town, session)?.is_empty()
+                || self.in_home_area(town, record, session)?
+                || self
+                    .judging
+                    .postcodes
+                    .postcode_standing(record.hit, postcode)?
+                    == Some(Standing::Own))
+        {
             return Ok(Stand::Partly);
         }
         if town.ids.is_empty() {
@@ -1552,7 +1597,13 @@ impl Placer<'_, '_> {
         postcode: &QueryPostcode,
         hit: &TextSearchHit,
     ) -> Result<bool> {
-        Ok(town.postal && self.judging.postcodes.postcode_agreement(hit, postcode)? == Some(true))
+        if !town.postal {
+            return Ok(false);
+        }
+        Ok(matches!(
+            self.judging.postcodes.postcode_standing(hit, postcode)?,
+            Some(Standing::Own | Standing::Taken)
+        ))
     }
 
     fn holds_any(&self, ids: &[Area], record: &Record<'_>, town: Option<&Stated>) -> Result<bool> {
@@ -3272,6 +3323,17 @@ pub(super) mod tests {
             !placed.iter().any(|(id, _, _)| *id == "osm:node:19211"),
             "one address label is one answer: {placed:?}"
         );
+        let options = TextAutocompleteOptions::new(query, 5);
+        let typed = searcher.typed_places(query, &[]).expect("typed");
+        let mut suggestions =
+            suggest(&searcher, &searcher.places(), &options, &typed).expect("suggest");
+        typed.place(&mut suggestions).expect("place");
+        assert_eq!(
+            suggestions
+                .first()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback)),
+            Some(("osm:node:19207", false))
+        );
         for (id, fallback, _) in &placed[1..] {
             assert!(
                 *id != "osm:node:19208" || *fallback,
@@ -3322,6 +3384,10 @@ pub(super) mod tests {
                 ))
             ),
             "the house beside the stated town follows, unmarked: {placed:?}"
+        );
+        assert!(
+            !placed.iter().any(|(id, _, _)| *id == "osm:node:19231"),
+            "{placed:?}"
         );
     }
 
@@ -3573,6 +3639,49 @@ pub(super) mod tests {
                 chain(&[(Country, canada), (Region, alberta)]),
             )
             .expect("address elsewhere");
+    }
+
+    #[test]
+    fn adjacent_region_labels_keep_the_place_after_the_comma() {
+        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
+        let plan = QueryPlan::from_tagged(&tagged("1600/house_number amphitheatre/street parkway/street mountain/region view/region alberta/region"), &[], &[false,false,false,false,false,true], &[], |word| searcher.describes_street(word)).expect("plan");
+        let places = searcher
+            .judging()
+            .placer()
+            .resolve(&plan, &[])
+            .expect("resolve");
+        assert!(places.region.is_some_and(|r| r.named("alberta")));
+        assert!(places.town.is_some_and(|r| r.named("mountain view")));
+    }
+
+    #[test]
+    fn a_town_read_with_a_region_code_keeps_the_namesake_in_that_region() {
+        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
+        let text = "mountain/locality view/locality ca/region";
+        for typing in [false, true] {
+            let read = Readings {
+                plans: vec![reading_plan(&searcher, text)],
+                scores: vec![0.0],
+                pieces: vec![tagged(text)],
+                nestings: vec![PlaceNesting::Nested],
+                explanation: None,
+                text_count: 1,
+            };
+            let (hits, _, _) = searcher
+                .place_search(&Request::new(Budget::DEFAULT))
+                .coarse_read(
+                    "mountain view ca",
+                    read,
+                    &Filters::default(),
+                    None,
+                    5,
+                    typing,
+                )
+                .expect("search")
+                .expect("town");
+            assert_eq!(hits[0].record.id, "osm:relation:8105");
+            assert!(!hits[0].fallback);
+        }
     }
 
     #[test]
@@ -3928,6 +4037,17 @@ pub(super) mod tests {
             &[(Region, far), (Locality, namesake)],
         );
         let merle = areas.polygon(Locality, "Merle", 19540, [46.0, -30.0], &[(Region, region)]);
+        let ostervik = areas.polygon(
+            Locality,
+            "Ostervik",
+            19553,
+            [50.1, -30.1],
+            &[(Region, region)],
+        );
+        areas.writer.set_extents(vec![(
+            ostervik,
+            crate::geo::Extent::from_sides([500_000_000, -302_000_000, 502_000_000, -300_000_000]),
+        )]);
         let Areas { writer, names } = areas;
         writer.set_context_names(names);
         house(
@@ -4009,6 +4129,33 @@ pub(super) mod tests {
                 &[(Region, region), (Locality, calderby)],
             );
         }
+        for (id, street, postcode, point) in [
+            (19680, "Route de Fontaines", Some("7390"), [44.5, -30.5]),
+            (19681, "Ruelle de Fontaines", None, [44.39, -30.5]),
+        ] {
+            house(
+                writer,
+                &House {
+                    locality: Some("Calderby"),
+                    postcode,
+                    ..at(id, "5", street, point)
+                },
+                &[(Region, region), (Locality, calderby)],
+            );
+        }
+        for (id, street, point) in [
+            (19557, "Tollan Squar", [50.05, -30.05]),
+            (19558, "Ostervik", [50.06, -30.06]),
+        ] {
+            house(
+                writer,
+                &House {
+                    locality: Some("Ostervik"),
+                    ..at(id, "9", street, point)
+                },
+                &[(Region, region), (Locality, ostervik)],
+            );
+        }
         for (id, street, town, parents, point) in [
             (19541, "Rue du Gue", "Merle", merle, [46.0, -30.0]),
             (19542, "Rue du Merle", "Calderby", calderby, [44.1, -30.1]),
@@ -4038,6 +4185,11 @@ pub(super) mod tests {
                 ..at(19545, "9", "Kalmweg", [44.21, -30.21])
             },
             &[(Region, region), (Locality, calderby)],
+        );
+        house(
+            writer,
+            &at(19525, "7", "Brennick Road", [43.0, -30.0]),
+            &[(Region, far), (Locality, namesake)],
         );
         street(
             writer,
@@ -4215,6 +4367,29 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_numbered_street_in_a_namesake_town_elsewhere_follows_the_stated_town_and_a_found_house_leads()
+     {
+        let trail = |hits: &[TextSearchHit]| {
+            hits.iter()
+                .map(|hit| (hit.record.id.clone(), hit.fallback))
+                .collect::<Vec<_>>()
+        };
+        let hits = ask_rules("40 Brennick Road, Brennick, Wexmoor");
+        let at = |id: &str| hits.iter().position(|hit| hit.record.id == id);
+        assert_eq!(at("osm:relation:19520"), Some(0), "{:?}", trail(&hits));
+        assert!(
+            hits[1..].iter().all(|hit| hit.fallback),
+            "{:?}",
+            trail(&hits)
+        );
+        let hits = ask_rules("7 Brennick Road, Brennick, Wexmoor");
+        let at = |id: &str| hits.iter().position(|hit| hit.record.id == id);
+        assert_eq!(at("osm:node:19525"), Some(0), "{:?}", trail(&hits));
+        assert!(hits[0].fallback, "{:?}", trail(&hits));
+        assert!(at("osm:relation:19520").is_some(), "{:?}", trail(&hits));
+    }
+
+    #[test]
     fn the_written_town_comes_before_places_elsewhere_when_nothing_lies_inside() {
         let hits = ask_rules("Kunsthof Calderby");
         assert_eq!(first(&hits).0, "osm:relation:19530", "{:?}", hit_ids(&hits));
@@ -4251,9 +4426,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_missing_postcode_does_not_contradict_the_written_street() {
+        let hits = rank_readings(&[
+            "5/house_number ruelle/street de/street fontaines/street 7390/postcode",
+        ]);
+        assert_eq!(first(&hits).0, "osm:node:19681", "{:?}", hit_ids(&hits));
+    }
+
+    #[test]
     fn a_house_outside_the_only_written_place_stays_behind_one_inside_it() {
         let hits = rank_readings(&["8/house_number tarrow/street lane/street 7390/postcode"]);
         assert_eq!(first(&hits).0, "osm:node:19533", "{:?}", hit_ids(&hits));
+    }
+
+    #[test]
+    fn a_misspelt_street_type_keeps_the_house_before_another_street_with_its_number() {
+        let hits = rank_readings(&[
+            "9/house_number tollan/street sq/street ostervik/locality",
+            "9/house_number ostervik/street",
+        ]);
+        assert_eq!(first(&hits).0, "osm:node:19557", "{:?}", hit_ids(&hits));
     }
 
     fn settles_in_structured_stage(texts: &[&str]) -> bool {
@@ -4322,5 +4514,301 @@ pub(super) mod tests {
         assert!(settles_in_structured_stage(&[
             "7/house_number oberer/street kalmweg/street calderby/locality",
         ]));
+    }
+
+    static TOWN_IN_ITS_REGION: LazyLock<TempDir> =
+        LazyLock::new(|| corpus("search-town-in-its-region", write_town_in_its_region));
+
+    fn write_town_in_its_region(writer: &mut PackFixture) {
+        let mut areas = Areas {
+            writer,
+            names: HashMap::new(),
+        };
+        let region = areas.polygon(Region, "Marrowdale", 19601, [50.0, -20.0], &[]);
+        let county = areas.polygon(
+            District,
+            "Wendle Vale",
+            19605,
+            [50.1, -20.1],
+            &[(Region, region)],
+        );
+        let city = areas.polygon(
+            Locality,
+            "Marrowdale",
+            19602,
+            [50.1, -20.1],
+            &[(Region, region), (District, county)],
+        );
+        let far = areas.polygon(Region, "Tessmark", 19603, [60.0, -20.0], &[]);
+        areas.point(
+            Locality,
+            "Marrowdale",
+            19604,
+            [60.1, -20.1],
+            &[(Region, far)],
+        );
+        let names = [
+            "Orlin", "Pask", "Quenby", "Rothe", "Sallow", "Tamber", "Ulden", "Varrow", "Wenlock",
+            "Yarden", "Zell", "Abbering", "Brede", "Corvin", "Dunholt", "Elsby", "Fennick",
+            "Garrow", "Holm", "Ivers",
+        ];
+        let towns = (0_i32..)
+            .zip(names)
+            .map(|(at, name)| {
+                let point = [50.5 + f64::from(at) * 0.01, -20.5];
+                let town = areas.polygon(
+                    Locality,
+                    name,
+                    19610 + i64::from(at),
+                    point,
+                    &[(Region, region)],
+                );
+                (at, name, town, point)
+            })
+            .collect::<Vec<_>>();
+        let Areas { writer, names } = areas;
+        writer.set_context_names(names);
+        writer.set_extents(vec![(
+            city,
+            crate::geo::Extent::from_sides([500_500_000, -201_500_000, 501_500_000, -200_500_000]),
+        )]);
+        for (at, name, town, point) in towns {
+            house(
+                writer,
+                &House {
+                    locality: Some(name),
+                    ..at_house(19640 + i64::from(at), point)
+                },
+                &[(Region, region), (Locality, town)],
+            );
+        }
+        house(
+            writer,
+            &House {
+                locality: Some("Marrowdale"),
+                ..at_house(19699, [50.1, -20.1])
+            },
+            &[(Region, region), (District, county), (Locality, city)],
+        );
+    }
+
+    fn at_house(id: i64, point: [f64; 2]) -> House<'static> {
+        at(id, "1", "Larkspur Square", point)
+    }
+
+    #[test]
+    fn a_house_in_another_town_of_the_region_named_like_the_town_never_matches_the_town() {
+        let searcher = TextSearcher::open(&*TOWN_IN_ITS_REGION)
+            .expect("searcher")
+            .without_structured();
+        let hits = ask(&searcher, "1 Larkspur Square, Marrowdale");
+        let matched = hits
+            .iter()
+            .filter(|hit| hit.record.id != "osm:node:19699")
+            .filter(|hit| hit.matched.locality == Some(PartMatch::Matched))
+            .map(|hit| hit.record.id.as_str())
+            .collect::<Vec<_>>();
+        assert!(matched.is_empty(), "{matched:?}");
+    }
+
+    static WRITTEN_CONTAINER: LazyLock<TempDir> =
+        LazyLock::new(|| corpus("search-written-container", write_written_container));
+
+    fn write_written_container(writer: &mut PackFixture) {
+        use crate::record::PlaceLayer::Country;
+
+        let (inside, far) = ([30.0, 10.0], [35.0, 15.0]);
+        let [zembla, quandar] = countries(
+            writer,
+            [
+                ("ZB", "Zembla", 19701, far),
+                ("QQ", "Quandar", 19702, inside),
+            ],
+        );
+        let mut areas = Areas {
+            writer,
+            names: HashMap::new(),
+        };
+        let quell = areas.polygon(Region, "Quell", 19703, inside, &[(Country, quandar)]);
+        let zorbia = areas.polygon(Region, "Zorbia", 19704, [30.5, 10.5], &[(Country, quandar)]);
+        let harrowby = areas.polygon(
+            Locality,
+            "Harrowby",
+            19705,
+            [30.1, 10.1],
+            &[(Country, quandar), (Region, quell)],
+        );
+        let pellow = areas.polygon(
+            Locality,
+            "Pellow",
+            19708,
+            [30.3, 10.3],
+            &[(Country, quandar), (Region, quell)],
+        );
+        let dunmere = areas.polygon(
+            Locality,
+            "Dunmere",
+            19706,
+            [30.6, 10.6],
+            &[(Country, quandar), (Region, zorbia)],
+        );
+        areas.point(Locality, "Quell", 19707, far, &[(Country, zembla)]);
+        let Areas { writer, mut names } = areas;
+        names.insert(zembla, vec!["Zembla".to_string()]);
+        names.insert(quandar, vec!["Quandar".to_string()]);
+        writer.set_context_names(names);
+        writer.set_subdivision_codes(HashMap::from([
+            (quell, "QQ-QL".to_string()),
+            (zorbia, "QQ-ZB".to_string()),
+        ]));
+        house(
+            writer,
+            &House {
+                locality: Some("Harrowby"),
+                ..at(19710, "5", "Fenn Road", [30.1, 10.1])
+            },
+            &[(Country, quandar), (Region, quell), (Locality, harrowby)],
+        );
+        house(
+            writer,
+            &House {
+                locality: Some("Dunmere"),
+                ..at(19711, "9", "Moss Lane", [30.6, 10.6])
+            },
+            &[(Country, quandar), (Region, zorbia), (Locality, dunmere)],
+        );
+        street(
+            writer,
+            19712,
+            "Skyline Drive",
+            [30.3, 10.3],
+            &[(Country, quandar), (Region, quell), (Locality, pellow)],
+        );
+    }
+
+    #[test]
+    fn a_name_written_after_a_town_it_encloses_is_the_container_and_not_its_namesake_towns() {
+        for text in [
+            "5/house_number fenn/street road/street harrowby/locality quell/locality",
+            "9/house_number moss/street lane/street dunmere/locality zb/locality",
+        ] {
+            let stated = stated_on(&WRITTEN_CONTAINER, text);
+            let region = [&stated.region, &stated.town, &stated.detail]
+                .into_iter()
+                .flatten()
+                .any(|place| place.ids.iter().any(|area| area.tier == Tier::Region));
+            assert!(region, "{text} {stated:?}");
+        }
+        let searcher = TextSearcher::open(&*WRITTEN_CONTAINER)
+            .expect("searcher")
+            .without_structured();
+        for (query, house) in [
+            ("5 Fenn Road, Harrowby, Quell", "osm:node:19710"),
+            ("9 Moss Lane, Dunmere, ZB", "osm:node:19711"),
+        ] {
+            let hits = ask(&searcher, query);
+            assert_eq!(
+                hits.first()
+                    .map(|hit| (hit.record.id.as_str(), hit.fallback)),
+                Some((house, false)),
+                "{query} {:?}",
+                hit_ids(&hits)
+            );
+        }
+    }
+
+    #[test]
+    fn a_town_named_by_both_an_outline_and_a_point_is_searched_inside_the_outline() {
+        let searcher = TextSearcher::open(&*TOWN_IN_ITS_REGION)
+            .expect("searcher")
+            .without_structured();
+        let hits = ask(&searcher, "1 Larkspur Square, Marrowdale");
+        assert_eq!(
+            hits.first()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback)),
+            Some(("osm:node:19699", false)),
+            "{:?}",
+            hit_ids(&hits)
+        );
+        let row = searcher
+            .geocode_address(&AddressGeocodeOptions {
+                countries: Vec::new(),
+                address: "1 Larkspur Square".to_string(),
+                locality: Some("Marrowdale".to_string()),
+                region: None,
+                postcode: None,
+                limit: 5,
+                layer: None,
+            })
+            .expect("geocode")
+            .map(|found| found.hit.record.id);
+        assert_eq!(row.as_deref(), Some("osm:node:19699"));
+    }
+
+    #[test]
+    fn a_reading_that_reads_the_stated_town_as_street_words_cannot_place_a_street_elsewhere_inside()
+    {
+        let searcher = TextSearcher::open(&*WRITTEN_CONTAINER)
+            .expect("searcher")
+            .without_structured();
+        let mut street = ask(&searcher, "Skyline Drive, Pellow")
+            .into_iter()
+            .find(|hit| hit.record.id == "osm:way:19712")
+            .expect("the street");
+        street.placement = Placement::Held;
+        let texts = [
+            "1/house_number skyline/street drive/street harrowby/locality quell/region",
+            "1/house_number skyline/street drive/street harrowby/street quell/locality",
+        ];
+        let readings = texts
+            .iter()
+            .map(|text| Reading {
+                plan: reading_plan(&searcher, text),
+                pieces: tagged(text),
+                text: (*text).to_string(),
+                score: 0.0,
+                nesting: PlaceNesting::Unchecked,
+            })
+            .collect::<Vec<_>>();
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve_readings(&readings, &[])
+            .expect("resolve");
+        let pool = Pool {
+            candidates: vec![Candidate {
+                hit: street,
+                reading: 1,
+            }],
+        };
+        let hits = searcher
+            .rank_pool(
+                pool,
+                &readings,
+                &stated,
+                Some(&readings[0].plan),
+                None,
+                &Request::new(Budget::DEFAULT),
+                5,
+            )
+            .expect("rank")
+            .into_iter()
+            .map(|ranked| ranked.hit)
+            .collect::<Vec<_>>();
+        assert!(
+            hits.iter().all(|hit| hit.placement.is_outside()),
+            "{:?}",
+            hits.iter()
+                .map(|hit| (hit.record.id.as_str(), hit.placement))
+                .collect::<Vec<_>>()
+        );
+        let hits = ask(&searcher, "1 Skyline Drive, Harrowby, Quell");
+        assert_eq!(
+            hits.first()
+                .map(|hit| (hit.record.id.as_str(), hit.fallback)),
+            Some(("osm:relation:19705", true)),
+            "{:?}",
+            hit_ids(&hits)
+        );
     }
 }

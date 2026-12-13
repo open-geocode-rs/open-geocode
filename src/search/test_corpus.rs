@@ -1243,6 +1243,13 @@ fn write_autocomplete(writer: &mut PackFixture) {
         write_located(writer, record, [-84.4001, lat], None);
     }
 
+    for (id, street) in [
+        ("osm:node:14051", "Queen Street Crescent"),
+        ("osm:node:14052", "Queen Street East"),
+    ] {
+        let wrong = address_record(id, "12", street, Some("Toronto"), None);
+        write_located(writer, wrong, [-79.05, 43.05], None);
+    }
     let mut queen = interpolation("Queen Street West", "even", [2, 98], 14020);
     queen.address.locality = Some("Toronto".to_string());
     writer.add(&queen.into(), None).expect("interpolation");

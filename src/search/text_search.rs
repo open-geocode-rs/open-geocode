@@ -6,9 +6,9 @@ const POINT_TOWN_REACH_M: f64 = 15_000.0;
 
 #[derive(Debug, Clone)]
 pub(super) struct Reach {
-    scope: Scope,
+    pub(super) scope: Scope,
     pub(super) inputs: Scope,
-    bounds: Vec<BoundingBox>,
+    pub(super) bounds: Vec<BoundingBox>,
     lenient: bool,
     estimate: bool,
 }
@@ -78,22 +78,18 @@ impl TextSearcher {
         #[cfg(test)]
         PIPELINE_ENTRIES.with(|entries| entries.set(entries.get() + 1));
         request.begin_pipeline();
-        let Readings {
-            plans,
-            scores,
-            pieces,
-            nestings,
-            explanation,
-            text_count,
-        } = readings(&self.queries(), query_text, context, parses)?;
-        let Some(first_plan) = plans.first() else {
+        let mut parsed_query = readings(&self.queries(), query_text, context, parses)?;
+        let text_count = parsed_query.text_count;
+        let explanation = parsed_query.explanation.take();
+        let mut readings = parsed_query.into_readings();
+        let Some(first_plan) = readings.first().map(|reading| &reading.plan) else {
             return Err(Error::UnparsableQuery {
                 query: query_text.to_string(),
             });
         };
         crate::stop::check()?;
         let numbered = Numbered::of(first_plan);
-        let mut order = match (numbered, pieces.first()) {
+        let mut order = match (numbered, readings.first().map(|reading| &reading.pieces)) {
             (Numbered::No, Some(best)) if !self.places => {
                 self.name_order(query_text, best, filters, focus, request)?
             }
@@ -109,19 +105,6 @@ impl TextSearcher {
             focus,
             limit,
         };
-        let mut readings = plans
-            .into_iter()
-            .zip(scores)
-            .zip(pieces)
-            .zip(nestings)
-            .map(|(((plan, score), pieces), nesting)| Reading {
-                text: plan.text(),
-                plan,
-                score,
-                pieces,
-                nesting,
-            })
-            .collect::<Vec<_>>();
         let parsed = text_count.min(readings.len());
         let looked_up = readings.len();
         for index in 0..parsed {
@@ -179,6 +162,23 @@ impl TextSearcher {
             )?;
         }
         if !settled {
+            let listing = !self.places
+                && (retrieval == Retrieval::Structured || parses == Parses::AddressLine)
+                && query_text.chars().any(lattice::is_unspaced);
+            let listed = if listing {
+                self.japanese_listing(
+                    &JapaneseListing {
+                        query: query_text,
+                        readings: &readings,
+                        stated: &stated,
+                        filters,
+                        request,
+                    },
+                    &mut pool,
+                )?
+            } else {
+                JapaneseListed::default()
+            };
             self.retrieve_text(
                 &mut readings,
                 &stated,
@@ -212,8 +212,8 @@ impl TextSearcher {
             if let Some(explanation) = &explanation {
                 self.explain(explanation, request, &mut pool)?;
             }
-            if retrieval == Retrieval::Structured && !self.places {
-                self.japanese_listing(
+            if listing {
+                self.japanese_places(
                     &JapaneseListing {
                         query: query_text,
                         readings: &readings,
@@ -221,6 +221,7 @@ impl TextSearcher {
                         filters,
                         request,
                     },
+                    listed,
                     &mut pool,
                 )?;
             }
@@ -431,7 +432,7 @@ impl TextSearcher {
         Ok(())
     }
 
-    fn reach(&self, stated: &StatedPlaces, request: &Request) -> Result<Reach> {
+    pub(super) fn reach(&self, stated: &StatedPlaces, request: &Request) -> Result<Reach> {
         let table = &self.place_table;
         let entries = |ids: &[Area]| -> Result<Option<Vec<Area>>> {
             if ids.is_empty() || ids.iter().any(|area| area.point) {
@@ -508,15 +509,21 @@ impl TextSearcher {
         .flatten()
         .any(|place| !place.ids.is_empty());
         let mut points = Vec::new();
+        let mut outlines = Vec::new();
         if let Some(town) = stated
             .town
             .as_ref()
             .filter(|_| stated.nesting != PlaceNesting::Apart)
         {
-            for area in town.ids.iter().filter(|area| area.point) {
-                if scope.holds_record(area.id) {
+            for area in &town.ids {
+                if !scope.holds_record(area.id) {
+                    continue;
+                }
+                if area.point {
                     let (_, lon, lat) = self.pack.records().point(area.id)?;
                     points.push(around([lon, lat], POINT_TOWN_REACH_M));
+                } else if let Some(entry) = table.by_row(area.id)? {
+                    outlines.extend(bounding_box(table.entry(entry)?.bbox));
                 }
             }
         }
@@ -530,15 +537,8 @@ impl TextSearcher {
             let Some(entry) = table.by_row(place.id)? else {
                 continue;
             };
-            let [west, south, east, north] = table.entry(entry)?.bbox.map(dequantize);
-            if west >= east || south >= north {
+            let Some(bbox) = bounding_box(table.entry(entry)?.bbox) else {
                 continue;
-            }
-            let bbox = BoundingBox {
-                min_lon: west,
-                min_lat: south,
-                max_lon: east,
-                max_lat: north,
             };
             area = Some(match area {
                 Some(held) => BoundingBox {
@@ -553,6 +553,7 @@ impl TextSearcher {
         let bounds = if points.is_empty() {
             area.into_iter().collect()
         } else {
+            points.extend(outlines);
             points
         };
         Ok(Reach {
@@ -716,7 +717,7 @@ impl TextSearcher {
                 .is_none_or(|layer| layer == Layer::Address.as_str());
         if estimated {
             let neighbouring = self
-                .place_between_neighbours(plan, pass, &ranking, &areas, filters, reach)?
+                .place_between_neighbours(plan, pass, &ranking, &areas, filters, reach, request)?
                 .map_or(Ok(None), |hit| {
                     keep(&hit).map(|allowed| allowed.then_some(hit))
                 })?;
@@ -750,6 +751,16 @@ impl TextSearcher {
         candidates.extend(outside);
         judging.judged(plan, attempt, &ranking, stated, candidates, request, limit)
     }
+}
+
+fn bounding_box(bbox: [i32; 4]) -> Option<BoundingBox> {
+    let [west, south, east, north] = bbox.map(dequantize);
+    (west < east && south < north).then_some(BoundingBox {
+        min_lon: west,
+        min_lat: south,
+        max_lon: east,
+        max_lat: north,
+    })
 }
 
 #[cfg(test)]
@@ -895,6 +906,156 @@ mod tests {
             hits.iter()
                 .map(|hit| (&hit.record.label, hit.fallback, hit.record.point))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    const NEIGHBOUR_HOUSES: usize = 12_000;
+
+    static CROWDED: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-crowded-street", |writer| {
+            let alda = place(
+                writer,
+                Region,
+                "Alda",
+                ObjectType::Relation,
+                39501,
+                [10.0, 50.0],
+                None,
+            );
+            let town = place(
+                writer,
+                Locality,
+                "Springfield",
+                ObjectType::Relation,
+                39502,
+                [10.0, 50.0],
+                chain(&[(Region, alda)]),
+            );
+            for at in 0..NEIGHBOUR_HOUSES {
+                write_located(
+                    writer,
+                    address_record(
+                        &format!("osm:node:{}", 39_600 + at),
+                        &(2 * at + 11).to_string(),
+                        "Main Street",
+                        Some(["Springfield", "Ogdenville"][at % 2]),
+                        None,
+                    ),
+                    [10.0 + (at % 100) as f64 * 0.0001, 50.0],
+                    chain(&[(Region, alda), (Locality, town)]),
+                );
+            }
+            writer.set_context_names(
+                [(alda, "Alda"), (town, "Springfield")]
+                    .into_iter()
+                    .map(|(id, name)| (id, vec![name.to_string()]))
+                    .collect(),
+            );
+        })
+    });
+
+    #[test]
+    fn a_search_stops_reading_records_at_the_request_read_budget() {
+        let searcher = TextSearcher::open(&*CROWDED)
+            .expect("searcher")
+            .without_structured();
+        let options = TextSearchOptions::new("8 Main Street, Springfield, Alda", 5);
+        let unbounded = Request::new(Budget::UNLIMITED);
+        searcher
+            .search_within(&options, &unbounded)
+            .expect("search");
+        let unbounded = unbounded.read();
+        let request = Request::new(Budget {
+            reads: 1_000,
+            ..Budget::DEFAULT
+        });
+        searcher.search_within(&options, &request).expect("search");
+        assert!(
+            unbounded > 10_000 && request.read() <= 2_000,
+            "unbounded read {unbounded}, bounded read {}",
+            request.read()
+        );
+    }
+
+    #[test]
+    fn the_house_number_estimate_stops_at_the_request_budget() {
+        let searcher = TextSearcher::open(&*CROWDED)
+            .expect("searcher")
+            .without_structured();
+        let text = "8 Main Street, Springfield, Alda";
+        let Readings {
+            plans,
+            scores,
+            pieces,
+            nestings,
+            ..
+        } = readings(&searcher.queries(), text, &[], Parses::All).expect("readings");
+        let readings = plans
+            .into_iter()
+            .zip(scores)
+            .zip(pieces)
+            .zip(nestings)
+            .map(|(((plan, score), pieces), nesting)| Reading {
+                text: plan.text(),
+                plan,
+                score,
+                pieces,
+                nesting,
+            })
+            .take(1)
+            .collect::<Vec<_>>();
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve_readings(&readings, &[])
+            .expect("stated");
+        let plan = &readings[0].plan;
+        let pass = Attempt::Scoped.pass();
+        let ranking = plan_ranking(
+            plan,
+            &QueryWords::new(text),
+            None,
+            stated[0].postcode.clone(),
+        );
+        let areas = AreaWords {
+            known: searcher
+                .queries()
+                .known_area_words(plan.locality_words())
+                .expect("known"),
+            postcodes: searcher
+                .postcodes()
+                .postcode_weights(&plan.area_terms())
+                .expect("postcodes"),
+            stand_ins: searcher
+                .queries()
+                .stand_in_weights(plan)
+                .expect("stand-ins"),
+            postal: None,
+        };
+        let request = Request::new(Budget {
+            searches: MAX_SEARCHES,
+            walked: 2_000,
+            ..Budget::DEFAULT
+        });
+        let reach = searcher.reach(&stated[0], &request).expect("reach");
+        assert!(!reach.inputs.is_open(), "{:?}", stated[0]);
+        let before = request.walked();
+        searcher
+            .place_between_neighbours(
+                plan,
+                pass,
+                &ranking,
+                &areas,
+                &Filters::default(),
+                &reach,
+                &request,
+            )
+            .expect("estimate");
+        let charged = request.walked() - before;
+        assert!(
+            charged > 0 && request.walked() <= 2_000 + 4_096,
+            "charged {charged}, walked {}",
+            request.walked()
         );
     }
 

@@ -11,23 +11,29 @@ impl TextSearcher {
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         request.begin_pipeline();
-        let Readings {
-            mut plans,
-            text_count,
-            ..
-        } = readings(&self.queries(), query_text, context, Parses::All)?;
-        plans.truncate(text_count);
+        let parsed = readings(&self.queries(), query_text, context, Parses::All)?;
+        let count = parsed.text_count;
+        let readings = parsed.into_readings();
         let query_words = QueryWords::new(query_text);
         let judging = self.judging();
         let placer = judging.placer();
-        for plan in &plans {
+        for reading in readings.iter().take(count) {
+            let plan = &reading.plan;
+            let stated = placer.resolve_reading(reading, filters.countries)?;
             let known = self.queries().known_area_words(plan.locality_words())?;
-            let areas = plan.area_plans(|part| self.queries().stated_names(part, &known));
+            let mut areas = plan.area_plans(|part| self.queries().stated_names(part, &known));
+            if plan.house_number.is_some()
+                && stated
+                    .town
+                    .as_ref()
+                    .is_some_and(|town| !town.ids.is_empty())
+            {
+                areas.sort_by_key(|(area, _)| area.subject_part.0 != Some(Label::Locality));
+            }
             let spellings = self
                 .queries()
                 .spellings(areas.iter().map(|(area, _)| area))?;
             for (area, layers) in areas {
-                let stated = placer.resolve(&area, filters.countries)?;
                 let area = spelt(&self.queries(), &area, &spellings)?;
                 for layer in layers {
                     crate::stop::check()?;
@@ -41,7 +47,7 @@ impl TextSearcher {
                             ..*filters
                         },
                         focus,
-                        limit,
+                        limit: limit.max(CHOOSER_HITS + 1),
                     };
                     let Judged {
                         mut hits,

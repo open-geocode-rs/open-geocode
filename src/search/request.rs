@@ -2,22 +2,26 @@ use super::*;
 
 pub const MAX_SEARCHES: usize = 16;
 pub const MAX_WALKED: u64 = 350_000;
+pub const MAX_READS: u64 = 65_536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
     pub searches: usize,
     pub walked: u64,
+    pub reads: u64,
 }
 
 impl Budget {
     pub const DEFAULT: Self = Self {
         searches: MAX_SEARCHES,
         walked: MAX_WALKED,
+        reads: MAX_READS,
     };
 
     pub const UNLIMITED: Self = Self {
         searches: usize::MAX,
         walked: u64::MAX,
+        reads: u64::MAX,
     };
 }
 
@@ -31,6 +35,7 @@ pub(super) struct Request {
     budget: Budget,
     searches: Cell<usize>,
     walked: Cell<u64>,
+    reads_from: u64,
     pub(super) areas: RefCell<HashMap<RowIndex, Rc<RecordAreas>>>,
     pub(super) regions: RefCell<HashMap<RowIndex, Rc<[RowIndex]>>>,
     pub(super) chains: RefCell<HashMap<u32, Rc<Chain>>>,
@@ -44,6 +49,7 @@ impl Request {
             budget,
             searches: Cell::new(0),
             walked: Cell::new(0),
+            reads_from: crate::pack::record_store::reads(),
             areas: RefCell::default(),
             regions: RefCell::default(),
             chains: RefCell::default(),
@@ -71,7 +77,15 @@ impl Request {
     }
 
     pub(super) fn spent(&self) -> bool {
-        self.walked.get() >= self.budget.walked
+        self.walked.get() >= self.budget.walked || self.read() >= self.budget.reads
+    }
+
+    pub(super) fn read_limit(&self) -> u64 {
+        self.reads_from.saturating_add(self.budget.reads)
+    }
+
+    pub(super) fn read(&self) -> u64 {
+        crate::pack::record_store::reads().wrapping_sub(self.reads_from)
     }
 
     pub(super) fn room(&self) -> usize {
@@ -154,6 +168,7 @@ mod tests {
             let request = Request::new(Budget {
                 searches: MAX_SEARCHES,
                 walked: 10_000,
+                ..Budget::DEFAULT
             });
             searcher
                 .search_within(&TextSearchOptions::new(query, 5), &request)
@@ -166,6 +181,7 @@ mod tests {
             let row = Request::new(Budget {
                 searches: MAX_SEARCHES,
                 walked: 10_000,
+                ..Budget::DEFAULT
             });
             searcher
                 .geocode_address_within(&address_options(query, 5), None, None, &row)
@@ -283,6 +299,7 @@ mod tests {
             let request = Request::new(Budget {
                 searches: MAX_SEARCHES,
                 walked: 2_000,
+                ..Budget::DEFAULT
             });
             let mut found = 0;
             top::walk(&tantivy, weight.as_ref(), None, &request, |_, _| {

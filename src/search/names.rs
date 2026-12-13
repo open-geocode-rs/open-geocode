@@ -462,18 +462,9 @@ impl TextSearcher {
         let Some(key) = search_key(&words.join(" ")) else {
             return Ok(None);
         };
-        let dictionaries = self.tagger.dictionaries();
         let mut areas = HashSet::new();
         for spelling in spellings(&key) {
-            if let Some(dictionary_key) = lattice::dictionary_key(&spelling) {
-                areas.extend(
-                    dictionaries
-                        .areas(&dictionary_key)
-                        .into_iter()
-                        .chain(dictionaries.regions(&dictionary_key))
-                        .map(RowIndex::from),
-                );
-            }
+            areas.extend(self.queries().area_rows(&spelling)?);
             if let Some(code) = country_code(&spelling) {
                 areas.extend(self.pack.countries_of(code));
             }

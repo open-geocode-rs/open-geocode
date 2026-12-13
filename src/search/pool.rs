@@ -125,7 +125,10 @@ impl Pool {
     }
 
     pub(super) fn found_inside(&self, readings: &[Reading], before: usize) -> bool {
-        self.found(readings)
-            .any(|candidate| candidate.reading < before && !candidate.hit.placement.is_outside())
+        self.found(readings).any(|candidate| {
+            candidate.reading < before
+                && !candidate.hit.placement.is_outside()
+                && candidate.hit.placement != Placement::Beside
+        })
     }
 }

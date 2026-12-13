@@ -200,7 +200,11 @@ impl<'a> Queries<'a> {
             } else {
                 what(&word.text)
             };
-            let occur = if word.required {
+            let occur = if word.required
+                || (pass == Pass::Lenient
+                    && plan.house_number.is_some()
+                    && self.tagger.dictionaries().is_direction(&word.text))
+            {
                 all_stand_in &= stands_in;
                 named.push((Occur::Should, what(&word.text)));
                 Occur::Must
@@ -386,6 +390,19 @@ impl<'a> Queries<'a> {
         names
     }
 
+    pub(super) fn area_rows(&self, text: &str) -> Result<Vec<RowIndex>> {
+        let mut rows = Vec::new();
+        for id in self.place_table.exact(text) {
+            let entry = self.place_table.entry(id)?;
+            if entry.kind != crate::pack::places::Kind::Postal
+                && let Some(row) = entry.row
+            {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
     pub(super) fn stated_names(
         &self,
         part: &ContextPart,
@@ -397,18 +414,23 @@ impl<'a> Queries<'a> {
             [whole] if *whole == part.words => return Some(StatedNames::whole(whole.clone())),
             _ => {}
         }
-        let dictionaries = self.tagger.dictionaries();
+        let table = self.place_table;
         let ids = names
             .iter()
-            .map(|name| {
-                dictionary_key(&name.join(" "))
-                    .map(|key| dictionaries.areas(&key))
-                    .unwrap_or_default()
-            })
+            .map(|name| table.exact(&name.join(" ")))
             .collect::<Vec<_>>();
         let any = ids.iter().enumerate().any(|(index, left)| {
             ids[index + 1..].iter().any(|right| {
-                !left.is_empty() && !right.is_empty() && !dictionaries.nest(left, right)
+                !left.is_empty()
+                    && !right.is_empty()
+                    && !left.iter().any(|&a| {
+                        table.extent(a).is_ok_and(|extent| {
+                            right.iter().any(|&b| {
+                                a == b
+                                    || table.extent(b).is_ok_and(|other| extent.intersects(&other))
+                            })
+                        })
+                    })
             })
         });
         Some(StatedNames { names, any })

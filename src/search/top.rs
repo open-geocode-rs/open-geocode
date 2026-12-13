@@ -14,12 +14,13 @@ const CHECK_EVERY: usize = 4_096;
 thread_local! {
     static PASSED: Cell<u64> = const { Cell::new(0) };
     static ROOM: Cell<u64> = const { Cell::new(u64::MAX) };
+    static READ_LIMIT: Cell<u64> = const { Cell::new(u64::MAX) };
 }
 
 pub(super) fn pass(documents: u64) -> bool {
     let passed = PASSED.get().saturating_add(documents);
     PASSED.set(passed);
-    passed < ROOM.get()
+    passed < ROOM.get() && crate::pack::record_store::reads() < READ_LIMIT.get()
 }
 
 pub(super) struct Top<K> {
@@ -153,14 +154,19 @@ pub(super) fn walk(
     request: &Request,
     mut visit: impl FnMut(DocAddress, Score) -> Result<()>,
 ) -> Result<bool> {
-    struct Restore(u64, u64);
+    struct Restore(u64, u64, u64);
     impl Drop for Restore {
         fn drop(&mut self) {
             PASSED.set(self.0);
             ROOM.set(self.1);
+            READ_LIMIT.set(self.2);
         }
     }
-    let _restore = Restore(PASSED.replace(0), ROOM.replace(room(request)));
+    let _restore = Restore(
+        PASSED.replace(0),
+        ROOM.replace(room(request)),
+        READ_LIMIT.replace(request.read_limit()),
+    );
     let charge = |documents: usize| {
         request.walk(documents);
         request.walk(usize::try_from(PASSED.replace(0)).unwrap_or(usize::MAX));

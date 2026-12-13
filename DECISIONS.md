@@ -193,6 +193,35 @@ Monaco with OpenAddresses, A1 +0.0, A2 +0.0, A3 +3.8, A4 +6.5.
 The Monaco cut without OpenAddresses trained with 301 rendered rows and 25,668 typed rows. Its scores against the planet Pack changed by −6.4, +0.0, −0.8 and −1.9. With the same cut and F8 weights the changes were −9.5, −9.9, −3.3 and −7.2.
 Estonia, Latvia and Luxembourg in one Pack without OpenAddresses, A1 +1.5, A2 +0.8, A3 +1.4, A4 +2.0 over the three and Lithuania.
 
+### Golden queries gate every trained parser and hard queries fix its misreadings
+
+Where. `Readings`, `HARD_SHARE_PER_MILLE` and `applies` in `src/builder/training/readings.rs`, `train_with` in `src/builder/training.rs`, `src/parse/lattice/data/golden_readings.tsv` and `src/parse/lattice/data/hard_readings.tsv`.
+
+The weights are learned again from each Pack's own records, so a reading fixed in one Pack can flip in the next.
+Two checked-in files keep a fixed reading fixed, and both give each query its country, the label of each word and the issue or commit it came from.
+After training, the build reads every golden query with the new weights, and if one best reading has other labels or another country the build fails and names it.
+Every build trains on the hard queries beside the rendered and typed rows, and never holds one out, so a reading the parser got wrong is learned again at every training.
+The hard queries a Pack holds share one per mille of its other training rows between them, and each is trained at least once.
+A share keeps their weight the same against the rest of a training at any Pack size, where a fixed count of copies would swamp a small Pack and vanish in the planet one.
+One per mille is about 11,000 rows on the planet Pack's 11 million, over a thousand copies of each of the 7 hard queries, and 2 rows on a test Pack of 2,000, so it is felt in a large training and barely moves a small one.
+The share is not yet measured, since no Pack has been built with it, and is to be confirmed at the next real Pack training.
+A parser bug is fixed by adding its query to the hard queries, and the golden queries guard it once a training reads it right.
+A line counts in a Pack that holds its country, if it states one, and names every street, locality, region and country it labels, because a Pack without those names cannot read the query right.
+Hard rows do not count toward the 1,000 rows a Pack needs before it trains.
+
+Rejected.
+
+- **A fixed number of copies of each hard query.** The same count weighs differently in every Pack, so 32 copies of 7 queries are a tenth of a 2,000-row test Pack and lost among the planet Pack's 11 million rows.
+- **Edit a trained weight by hand.** The next training overwrites it, and nothing shows the edit is still needed.
+- **A postcode shape feature for each country.** The parser already has one, the `postcode_country` feature from `postcodes.tsv`, and "6049 EA" matches only NL there.
+- **Check every golden line in every Pack.** A Pack of one state or city cannot read a query naming places it lacks, so its build would fail for no fault of the weights.
+
+Evidence.
+
+On the planet Pack `planet-37044d9f`, all 15 golden queries read right and all 7 hard queries read wrong.
+"Hoofdstraat 37, 6049 EA Herten" reads as DE with "ea" as a word of nothing, and with ", Netherlands" it reads as NL.
+"Peterborough ON" reads right on the US and Canada Pack `us-ca-d58fece3` and wrong on the planet Pack, so the same code learns different readings from different records.
+
 ### Street type abbreviations expand but St before a number or at the start is left as Saint
 
 Where. `expand_address_abbreviations` in `src/util/street_words.rs`.
@@ -300,6 +329,17 @@ Rejected.
 
 - **Score the unit as ordinary query words.** A flat's number is rarer than the house's, so its own score would rank a street with many flats above the street the query names.
   "Unit 2, 1 Balfour Street" was answered on a Balfour Road with a 2/1.
+
+### A Japanese address line and a free text address share the block listing
+
+Where. `search_variants` in `src/search/text_search.rs` and `japanese_listing` in `src/search/japanese.rs`.
+
+The listing applies the resolved city before collecting a limited window of addresses.
+A listing from all cities can fill that window with a common block name in other towns.
+A guessed number waits for the remaining readings to look for the written number.
+A numbered neighbourhood can be stored with numerals different from the ones typed.
+A place lookup checks the same numeral forms as the street listing and keeps the whole neighbourhood after a municipality boundary even when its name contains another place marker.
+In the 540 address replay on the planet Pack, 244 fielded answers lay within 100 metres of the supplied point, up from 194 on the original build.
 
 ### A geocoded row refuses what search merely ranks down
 
@@ -564,6 +604,14 @@ Where. `Request` and `Budget` in `src/search/request.rs`, and `walk` in `src/sea
 Each API call makes one `Request` and passes it to every stage and nested call, so they share one count of walked documents and one memo.
 A request walks at most `MAX_WALKED` (350,000) documents, about what 300 ms walked on the measured hardware.
 A walk adds what it read to the request every 4,096 documents and stops once the budget is spent, answering from the documents it read, so no request walks more than `MAX_WALKED` plus 4,096.
+The search stops starting new walks after 65,536 record block reads on its worker.
+The meter counts block accesses, including cache hits, so it measures work independently of disk latency.
+The last batch and the records needed to present the results can take the count past the threshold.
+The neighbour search uses the same walk and the same area limits as the request.
+The postcode distance used to select a candidate window comes from the middle of the indexed extent.
+Judge still uses the record itself for the final placement.
+Reading the point from every record in a large result set spent the read budget before reaching the house in "190 Route du Château 40330".
+The distance test checks that selecting the window reads no record blocks.
 A pipeline run (the search, the stand-in search and each retry of the same request) runs at most `MAX_SEARCHES` (16) searches, best reading first, so the count cuts the readings least likely to answer.
 The first search of a run always runs, and once the documents are spent it walks nothing.
 The wall clock only times the whole lookup out with a 503, so an answer never depends on how loaded the machine is.
@@ -677,13 +725,33 @@ Why.
 
 One rule serves every stated level, and a country word the parser reads wrongly can no longer empty the search.
 
-### Street type and direction mismatches rank down, never out
+### A direction distinguishes streets of the same name
 
-Where. `TextSearcher::street_contradicts` and `TextSearcher::descriptors` in `src/search/judging.rs`, `TextSearcher::street_keys` in `src/search/mod.rs` and `SubjectWord` in `src/search/plan.rs`.
+Where. `street_contradicts` in `src/search/judging.rs`, `found_inside` in `src/search/pool.rs` and `rank_pool` in `src/search/answer.rs`.
 
-A street with every word of the stated name but a different type or direction ranks after the streets that agree ("South US Highway 281" for "North US Highway 281", "16th Avenue North" for "16th St N").
-It is never rejected, because a query may write a type wrong.
-A street that says nothing of a kind contradicts nothing, and nor does one of another name, since a POI's name word may be a direction somewhere ("Tim" is east in Indonesian).
+When the name agrees, a missing or conflicting direction and a conflicting street type count against the answer.
+A street without a recorded type may still match.
+A house beside the stated town stays in the pool while the search looks inside the town.
+Stopping there hid the range on King Street West in Toronto behind a rooftop on another street.
+The range answers "12 king st w Toronto" even though King Street Crescent and King Street East both have a number 12.
+A numbered answer that matches the street and the stated region leaves out alternatives that contradict that region.
+When only the house in another region fits, it can still lead as a marked fallback.
+A letter can abbreviate both a street type and a direction in different languages.
+The forms for “R” include “Rue”, so a written “R” agrees with a record that spells out “Rue”.
+In a query with a house number and postcode alone beside the street, a missing postcode on the exact house is weaker evidence than an explicit conflicting postcode.
+The latter can keep a different street in the requested postcode ahead.
+The former leaves the exact street first.
+
+### A place boundary survives adjacent region labels
+
+Where. `QueryPlan::from_tagged` in `src/search/plan.rs` and `TypedPlaces::addressed` in `src/search/completion.rs`.
+
+A municipality and its province can share a name.
+When a separator divides two consecutive region runs, the earlier piece is a locality candidate and the later piece remains a region.
+Joining those pieces into a single name lost the written province in “Paardenmarkt 61, Antwerpen, Namur”.
+A resolved region code ends a typed address even when a street word also starts with the code.
+When a numbered address resolves its places, completion can use its house or estimate within the same request budget.
+The search for a substitute place has a minimum candidate window so a small response limit cannot hide the town behind the country.
 A type glued onto a name counts as a type ("plein" of "wilderinksplein") and is left out of the key, so "Hauptstr", "Hauptstraße" and "Haupt Straße" key as one.
 But two streets differing only by the glued type stay two, and the one of the type written answers.
 Names of fewer than three letters take no glued type ("16th").

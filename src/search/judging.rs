@@ -252,9 +252,12 @@ impl<'a> Judging<'a> {
             return false;
         }
         let differs = |stated: &HashSet<String>, own: &HashSet<String>| {
-            !stated.is_empty() && !own.is_empty() && stated.is_disjoint(own)
+            !stated.is_empty() && stated.is_disjoint(own)
         };
-        differs(&stated.directions, &own.directions) || differs(&stated.types, &own.types)
+        (differs(&stated.directions, &own.directions) && stated.directions.is_disjoint(&own.types))
+            || (!own.types.is_empty()
+                && differs(&stated.types, &own.types)
+                && stated.types.is_disjoint(&own.directions))
     }
 
     pub(super) fn street_fit(&self, stated: &Descriptors, hit: &TextSearchHit) -> StreetFit {
@@ -447,10 +450,6 @@ pub(super) enum Standing {
 }
 
 impl Standing {
-    pub(super) fn agrees(self) -> bool {
-        self != Self::Contradicts
-    }
-
     pub(super) fn part(standing: Option<Self>) -> PartMatch {
         match standing {
             Some(Self::Own) => PartMatch::Matched,
@@ -924,6 +923,29 @@ mod tests {
                 .expect("fallback")
                 .is_empty(),
             "a town the Pack does not know is no answer"
+        );
+    }
+
+    #[test]
+    fn a_street_type_abbreviation_can_also_be_a_direction_in_another_language() {
+        let dir = corpus("shared-abbreviation", |writer| {
+            write_located(
+                writer,
+                address_record("osm:node:980", "15", "Rue des Pins", None, None),
+                [5.0, 48.0],
+                None,
+            );
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let hits = searcher
+            .search(&TextSearchOptions::new("15 Rue des Pins", 5))
+            .expect("search");
+        let judging = searcher.judging();
+        let stated = judging.descriptors(["r", "des", "pins"].into_iter());
+        assert!(!judging.street_contradicts(&stated, &hits[0]), "{stated:?}");
+        assert_eq!(
+            answer(&searcher, "15/house_number r/street des/street pins/street")[0],
+            "osm:node:980"
         );
     }
 

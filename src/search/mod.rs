@@ -670,21 +670,23 @@ impl TextSearcher {
                 .any(|plan| plan.house_number.is_some()),
             request,
         )?;
-        if hits.iter().all(|hit| hit.placement.is_outside())
-            && (hits.is_empty() || variants.numbered == Numbered::No)
-            && filters.layer.is_none()
-        {
-            let mut written =
+        if hits.iter().all(|hit| hit.placement.is_outside()) && filters.layer.is_none() {
+            let written =
                 self.fallback(query_text, &[], &filters, options.focus, limit + 1, request)?;
             let taken = written
                 .iter()
                 .map(|hit| hit.record_id)
                 .collect::<HashSet<_>>();
-            written.extend(
-                hits.into_iter()
-                    .filter(|hit| !taken.contains(&hit.record_id)),
-            );
-            hits = written;
+            let (mut found, rest): (Vec<_>, Vec<_>) = hits
+                .into_iter()
+                .filter(|hit| !taken.contains(&hit.record_id))
+                .partition(|hit| {
+                    hit.matched.housenumber == Some(PartMatch::Matched)
+                        && hit.matched.street == Some(PartMatch::Matched)
+                });
+            found.extend(written);
+            found.extend(rest);
+            hits = found;
         }
         one_per_item(&self.pack, &mut hits, limit)?;
         self.present(&mut hits, &variants.plans, variants.numbered)?;
@@ -2173,7 +2175,44 @@ fn suggest_typed(
         if mixed.is_empty() {
             continue;
         }
-        if mixed.iter().all(|hit| hit.fallback) {
+        let prefix = !typed.has_region()
+            && mixed.first().is_some_and(|hit| {
+                !hit.fallback
+                    && hit.features.number == Some(true)
+                    && completion::still_typing(&options.query)
+                    && autocomplete_tokens(&options.query)
+                        .last()
+                        .is_some_and(|last| {
+                            label_words(&hit.record)
+                                .iter()
+                                .any(|word| word.len() > last.len() && word.starts_with(last))
+                        })
+            });
+        if prefix {
+            return Ok(mixed);
+        }
+        let mut addressed = typed.addressed(options)?;
+        if let Some(first) = addressed.first() {
+            if first.matched.region == Some(PartMatch::Matched) {
+                addressed.truncate(effective_autocomplete_limit(options.limit));
+                return Ok(addressed);
+            }
+            for hit in mixed {
+                if !hit.placement.is_outside()
+                    && !hit.fallback
+                    && !typed.placement(&hit)?.is_outside()
+                {
+                    push_new_record(&mut addressed, hit);
+                }
+            }
+            addressed.truncate(effective_autocomplete_limit(options.limit));
+            return Ok(addressed);
+        }
+        if mixed.iter().all(|hit| hit.fallback)
+            || mixed
+                .first()
+                .is_some_and(|hit| hit.fallback && hit.record.layer == Layer::Street.as_str())
+        {
             let houses = addresses.complete_address(options, typed)?;
             if !houses.is_empty() {
                 let mut hits = completion::Autocomplete::with_streets(houses, mixed);
@@ -2215,7 +2254,12 @@ fn suggest_typed(
         let typed = addresses.typed_places(&normalized.query, &normalized.countries)?;
         return suggest(addresses, places, &normalized, &typed);
     }
-    addresses.complete_address(options, typed)
+    let addressed = typed.addressed(options)?;
+    if addressed.is_empty() {
+        addresses.complete_address(options, typed)
+    } else {
+        Ok(addressed)
+    }
 }
 
 fn autocomplete_country_alias(
@@ -3946,11 +3990,11 @@ use pool::{Attempt, Candidate, Offered, PlacedOutside, Pool, Pooled};
 
 mod request;
 use request::Request;
-pub use request::{Budget, MAX_SEARCHES, MAX_WALKED};
+pub use request::{Budget, MAX_READS, MAX_SEARCHES, MAX_WALKED};
 
 mod fallback;
 
 mod fields;
 
 mod japanese;
-use japanese::JapaneseListing;
+use japanese::{JapaneseListed, JapaneseListing};
