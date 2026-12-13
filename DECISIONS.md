@@ -6,6 +6,16 @@ Change or delete an entry in the same pull request that changes its code.
 
 ## Search invariants
 
+### Equivalent spelling variants share a listing attempt
+
+Where. `listing_attempts` in `src/search/listing.rs`.
+
+A small area can be written with or without its field marker.
+Both readings may ask for exactly the same stored streets and number.
+Counting the spelling variants before skipping duplicates could exhaust the four attempts before the parent lot was tried.
+For Sōja the query without a prefecture fell back to the city centre while a fielded request found number 923.
+Addresses and parcels now count distinct street and number lookups in the original order, preserving the same work limit.
+
 ### A longer town name and a different street type leave both parts uncertain
 
 Where. `src/search/names.rs`.

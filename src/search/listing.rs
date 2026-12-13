@@ -1,6 +1,16 @@
 use super::*;
 use tantivy::query::EnableScoring;
 
+pub(super) fn listing_attempts(
+    readings: &[number_reading::AddressVariant],
+) -> impl Iterator<Item = &number_reading::AddressVariant> {
+    let mut seen = HashSet::new();
+    readings
+        .iter()
+        .filter(move |reading| seen.insert((&reading.streets, reading.number())))
+        .take(MAX_RETRIES)
+}
+
 pub(super) struct Listing<'a> {
     pub(super) queries: queries::Queries<'a>,
     pub(super) columns: &'a Arc<HashMap<SegmentId, SegmentColumns>>,
@@ -234,14 +244,9 @@ impl Listing<'_> {
         }
         let readings = self.readings_stored_in(query, field);
         let mut stand_in = None;
-        let mut listings = HashSet::<(Vec<String>, String)>::new();
-        for reading in readings.iter().take(MAX_RETRIES) {
+        for reading in listing_attempts(&readings) {
             if reading.partial && stand_in.is_some() {
                 break;
-            }
-            let listing = (reading.streets.clone(), reading.number().to_owned());
-            if !listings.insert(listing) {
-                continue;
             }
             let Some(listed) = self.list_street(reading, true, filters, scope, request)? else {
                 continue;
@@ -317,6 +322,35 @@ mod tests {
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
     use std::sync::LazyLock;
+
+    #[test]
+    fn equivalent_small_area_spellings_do_not_spend_the_parent_lot_attempt() {
+        for prefix in ["雲水市", "鹿児島県雲水市"] {
+            for (parent, area) in [("下原", "東市場"), ("西野", "田井")] {
+                for lot in ["123", "456"] {
+                    let query = format!("{prefix}{parent}字{area}{lot}番1");
+                    let readings = number_reading::address_variants(&query)
+                        .into_iter()
+                        .flat_map(|r| r.into_stored(|s| u64::from(s == parent || s == area)))
+                        .collect::<Vec<_>>();
+                    let attempts = listing_attempts(&readings)
+                        .map(|r| (r.streets[0].as_str(), r.number()))
+                        .collect::<Vec<_>>();
+                    let number = format!("{lot} 1");
+                    assert_eq!(
+                        attempts,
+                        [
+                            (area, number.as_str()),
+                            (parent, number.as_str()),
+                            (area, lot),
+                            (parent, lot)
+                        ],
+                        "{query}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn number_reading_needs_a_single_corroborated_address() {

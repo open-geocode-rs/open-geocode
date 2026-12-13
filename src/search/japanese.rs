@@ -121,7 +121,6 @@ impl TextSearcher {
         let mut found = false;
         let mut held = false;
         let mut stand_in = None;
-        let mut listings = HashSet::<(Vec<String>, String)>::new();
         let readings = self.listing().readings_as_stored(query);
         let mut offers = Offers {
             written: readings
@@ -132,12 +131,9 @@ impl TextSearcher {
             pool,
             guesses: Vec::new(),
         };
-        for reading in readings.iter().take(MAX_RETRIES) {
+        for reading in listing::listing_attempts(&readings) {
             if reading.partial && (inside_house || held) {
                 break;
-            }
-            if !listings.insert((reading.streets.clone(), reading.number().to_owned())) {
-                continue;
             }
             let Some(listed) = self
                 .listing()

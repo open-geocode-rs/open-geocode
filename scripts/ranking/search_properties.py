@@ -52,6 +52,8 @@ def cases():
             ("20 bd st martin paris", "paris"),
         ]:
             yield endpoint, {"q": query}, check
+    for prefix in ["", "岡山県"]:
+        yield "geocode", {"q": prefix + "総社市下原字東市場923番1"}, "lot"
     yield "geocode", {"q": "Lambton Quay Auckland"}, "auckland"
     yield "geocode", {"q": "Roosevelt Blvd N"}, "street"
     yield "places", {"q": "Esso"}, "esso"
@@ -101,6 +103,7 @@ def holds(check, hit):
         "barcelona": locality == "Barcelona" and "CATALUNYA" in name.upper() and not fallback,
         "town": layer == "locality" and name == "Mountain View" and region == "US-CA",
         "massachusetts": region == "US-MA" and label.startswith("123 "),
+        "lot": hit["id"] == "openaddresses:jp/okayama:row:277153" and layer == "address",
         "auckland": hit["id"] == "osm:node:292806332" and layer == "locality" and fallback,
         "street": "roosevelt" in label.casefold(),
         "esso": layer == "poi" and name.casefold() == "esso",
