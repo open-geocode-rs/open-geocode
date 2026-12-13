@@ -119,3 +119,30 @@ class RegionSweep(unittest.TestCase):
         for rows in [[], [result("B", False)] * 2]:
             with self.assertRaises(ValueError):
                 list(sweep.failures(cases, rows))
+
+
+class ScoredChecks(unittest.TestCase):
+    def test_both_forms_compare_independently_at_the_radius(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rows.csv"
+            path.write_text(
+                "id,query,old text rank1_m,new text rank1_m,old structured rank1_m,new structured rank1_m\n"
+                "example,q,100,100.1,inf,99.9\n"
+            )
+            before = registers.japan(path, "base")
+            after = registers.japan(path, "cand")
+            self.assertCountEqual([row[-1] for row in registers.changes(before, after)], ["loss", "gain"])
+
+    def test_empty_missing_and_duplicate_outcomes_are_invalid(self):
+        row = {"key": "one", "query": "a", "pass": True}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.jsonl"
+            for invalid in [[], [row, row], [row | {"pass": "false"}]]:
+                path.write_text("\n".join(map(json.dumps, invalid)))
+                with self.assertRaises(ValueError):
+                    registers.scored(path, "cand")
+            path.write_text(json.dumps(row))
+            before = registers.scored(path, "base")
+            path.write_text(json.dumps(row | {"query": "b"}))
+            with self.assertRaises(ValueError):
+                list(registers.changes(before, registers.scored(path, "cand")))

@@ -68,3 +68,23 @@ Run `python3 scripts/ranking/sweep_properties.py --exclude-country KR "$SWAP_CAS
 Every swapped query needs a nonempty reply with the requested region or an explicit fallback.
 The checker rejects incomplete and duplicate result sets.
 The country exclusion matches the frozen planet harness.
+
+## Japan and other scored runs
+
+The Japan score CSV contains the reference and candidate in one file.
+Check the reference against the candidate by passing that file twice.
+Check an earlier candidate by using its score CSV as the first file with `--source cand`.
+Each form is judged independently at 100 metres, using the recorded first-answer distance.
+The CSV reports a missing answer as infinity.
+
+```sh
+python3 scripts/ranking/register_properties.py --japan "$ROWS" "$ROWS"
+python3 scripts/ranking/register_properties.py --japan --source cand "$PRIOR_ROWS" "$ROWS"
+python3 scripts/ranking/register_properties.py --scored "$REFERENCE" "$RESULTS"
+```
+
+For other scored runs, export each harness verdict as one JSON object per line.
+Use the same scorer, fixture and request arguments on both sides.
+Supply a unique `key`, the `query` and a boolean `pass`.
+Keep the fixture and response files for diagnosis.
+A loss in any form fails the comparison, even when the total rises.

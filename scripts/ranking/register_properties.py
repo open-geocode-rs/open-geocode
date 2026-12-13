@@ -5,6 +5,8 @@ A missing register, dropped row or incompatible distance bucket is an error.
 """
 
 import argparse
+import csv
+import math
 import json
 import sys
 from pathlib import Path
@@ -70,9 +72,40 @@ def acceptance(directory, source):
     return rows
 
 
-def compare_acceptance(before, after, source):
-    reference = acceptance(before, source)
-    results = acceptance(after, "cand")
+def indexed(outcomes):
+    rows = {}
+    for key, query, passed in outcomes:
+        if not key or key in rows or not query or type(passed) is not bool:
+            raise ValueError(f"invalid or duplicate result for {key}")
+        rows[key] = (query, "pass" if passed else "fail")
+    if not rows:
+        raise ValueError("no scored results")
+    return rows
+
+
+def scored(path, _source):
+    with path.open(encoding="utf-8") as f:
+        return indexed((r["key"], r["query"], r["pass"]) for r in map(json.loads, f))
+
+
+def japan(path, source):
+    engine = "old" if source == "base" else "new"
+
+    def outcomes(rows):
+        for row in rows:
+            for form in ("text", "structured"):
+                distance = float(row[f"{engine} {form} rank1_m"])
+                if math.isnan(distance) or distance < 0 or not row["id"]:
+                    raise ValueError(f"invalid result for {row['id']}")
+                yield f"{form}/{row['id']}", row["query"], distance <= 100
+
+    with path.open(encoding="utf-8", newline="") as f:
+        return indexed(outcomes(csv.DictReader(f)))
+
+
+def compare_cases(before, after, source, read):
+    reference = read(before, source)
+    results = read(after, "cand")
     losses = gains = 0
     for change in changes(reference, results):
         losses += change[-1] == "loss"
@@ -106,8 +139,14 @@ if __name__ == "__main__":
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--source", choices=["base", "cand"], default="base")
-    parser.add_argument("--acceptance", action="store_true", help="compare town and issue verdicts")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--acceptance", action="store_const", const=acceptance, dest="read",
+                       help="compare town and issue verdicts")
+    modes.add_argument("--japan", action="store_const", const=japan, dest="read",
+                       help="compare text and structured distances from scored Japan CSVs")
+    modes.add_argument("--scored", action="store_const", const=scored, dest="read",
+                       help="compare JSONL files containing key, query and boolean pass")
     opts = parser.parse_args()
-    if opts.acceptance:
-        sys.exit(compare_acceptance(opts.before, opts.after, opts.source))
+    if opts.read:
+        sys.exit(compare_cases(opts.before, opts.after, opts.source, opts.read))
     sys.exit(compare(opts.before, opts.after, opts.source))
