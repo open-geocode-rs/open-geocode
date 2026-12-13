@@ -20,6 +20,27 @@ class RegisterChecks(unittest.TestCase):
             flips = list(registers.changes(old, after))
             self.assertCountEqual([row[-1] for row in flips], ["gain", "loss"])
 
+    def test_refactors_preserve_distances_even_when_both_answers_miss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            row = {"cases": 1, "hit1": {"off": 1}, "median_distance_m": 705.2}
+            data = {
+                "cases": 1,
+                "buckets_m": {"exact": 25, "correct": 100},
+                "groups": {"r1/full/all": row},
+            }
+            (root / "planet-a-base.json").write_text(json.dumps(data))
+            for bucket, distance, changed in [
+                ("off", 705.2, False),
+                ("off", 800, True),
+                ("far", 61397.3, True),
+            ]:
+                row.update(hit1={bucket: 1}, median_distance_m=distance)
+                (root / "planet-a-cand.json").write_text(json.dumps(data, sort_keys=True))
+                with self.subTest(distance=distance), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertFalse(registers.compare(root, root, "base"))
+                    self.assertEqual(registers.compare(root, root, "base", unchanged=True), changed)
+
     def test_incompatible_rows_fail_closed(self):
         before = {"r1": ("full", "exact")}
         for after in [{}, {"r1": ("partial", "exact")}, {"r2": ("full", "exact")}]:

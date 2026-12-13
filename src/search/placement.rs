@@ -1411,16 +1411,7 @@ impl Placer<'_, '_> {
     }
 
     fn record<'h>(&self, hit: &'h TextSearchHit, session: &Request) -> Result<Record<'h>> {
-        let tuple = self
-            .pack()
-            .records()
-            .header(hit.record_id)?
-            .context
-            .map(|context| context.tuple_id);
-        let chain = match tuple {
-            Some(id) => self.chain(hit, id, session)?,
-            None => Rc::default(),
-        };
+        let chain = self.chain(hit, session)?;
         let address = &hit.record.address;
         let mut towns = [&address.locality, &address.place]
             .into_iter()
@@ -1434,16 +1425,24 @@ impl Placer<'_, '_> {
         }
         Ok(Record {
             hit,
-            tuple,
+            tuple: self
+                .pack()
+                .records()
+                .header(hit.record_id)?
+                .context
+                .map(|context| context.tuple_id),
             chain,
             tier: Layer::parse(&hit.record.layer).and_then(Tier::of),
             towns,
         })
     }
 
-    fn chain(&self, hit: &TextSearchHit, tuple: u32, session: &Request) -> Result<Rc<Chain>> {
+    fn chain(&self, hit: &TextSearchHit, session: &Request) -> Result<Rc<Chain>> {
         let pack = self.pack();
-        if let Some(chain) = session.chains.borrow().get(&tuple) {
+        let Some(reference) = pack.records().header(hit.record_id)?.context else {
+            return Ok(Rc::default());
+        };
+        if let Some(chain) = session.chains.borrow().get(&reference.tuple_id) {
             return Ok(Rc::clone(chain));
         }
         let mut chain = Chain::default();
@@ -1501,7 +1500,10 @@ impl Placer<'_, '_> {
             }
         }
         let chain = Rc::new(chain);
-        session.chains.borrow_mut().insert(tuple, Rc::clone(&chain));
+        session
+            .chains
+            .borrow_mut()
+            .insert(reference.tuple_id, Rc::clone(&chain));
         Ok(chain)
     }
 

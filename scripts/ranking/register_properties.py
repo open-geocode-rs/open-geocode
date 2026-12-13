@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 
-def verdicts(path):
+def verdicts(path, *, unchanged=False):
     with path.open() as f:
         data = json.load(f)
     if data["buckets_m"]["correct"] != 100 or data["buckets_m"]["exact"] != 25:
@@ -29,19 +29,25 @@ def verdicts(path):
             raise ValueError(f"invalid outcome count for {group} in {path}")
         if metrics["cases"] != 1 or sum(counts.values()) != 1 or key in rows:
             raise ValueError(f"expected one outcome for {group} in {path}")
-        rows[key] = (form, next(k for k, v in counts.items() if v))
+        bucket = next(k for k, v in counts.items() if v)
+        result = json.dumps(metrics, sort_keys=True, ensure_ascii=False) if unchanged else bucket
+        rows[key] = (form, result)
     if not rows or len(rows) != data["cases"]:
         raise ValueError(f"missing per-row results in {path}")
     return rows
 
 
-def changes(reference, trial):
+def changes(reference, trial, *, unchanged=False):
     if reference.keys() != trial.keys():
         raise ValueError("the two runs cover different rows")
     for key, (form, old) in reference.items():
         new_form, new = trial[key]
         if form != new_form:
             raise ValueError(f"fixture form changed for {key}")
+        if unchanged:
+            if old != new:
+                yield key, form, old, new, "changed"
+            continue
         old_hit = old in ("exact", "correct", "pass")
         new_hit = new in ("exact", "correct", "pass")
         if old_hit != new_hit:
@@ -115,23 +121,25 @@ def compare_cases(before, after, source, read):
     return bool(losses)
 
 
-def compare(before, after, source):
+def compare(before, after, source, *, unchanged=False):
     suffix = f"-{source}.json"
     files = sorted(before.glob("planet-*" + suffix))
     if not files:
         raise ValueError(f"no baseline registers in {before}")
-    losses = gains = total = 0
+    losses = gains = changed = total = 0
     for path in files:
         stem = path.name.removesuffix(suffix)
-        baseline = verdicts(path)
-        candidate = verdicts(after / f"{stem}-cand.json")
+        baseline = verdicts(path, unchanged=unchanged)
+        candidate = verdicts(after / f"{stem}-cand.json", unchanged=unchanged)
         total += len(baseline)
-        for change in changes(baseline, candidate):
+        for change in changes(baseline, candidate, unchanged=unchanged):
+            changed += 1
             losses += change[-1] == "loss"
             gains += change[-1] == "gain"
             print(stem, *change, sep="\t")
-    print(f"{len(files)} registers, {total} rows, {losses} losses, {gains} gains", file=sys.stderr)
-    return bool(losses)
+    summary = f"{changed} changed" if unchanged else f"{losses} losses, {gains} gains"
+    print(f"{len(files)} registers, {total} rows, {summary}", file=sys.stderr)
+    return bool(changed if unchanged else losses)
 
 
 if __name__ == "__main__":
@@ -140,6 +148,8 @@ if __name__ == "__main__":
     parser.add_argument("after", type=Path)
     parser.add_argument("--source", choices=["base", "cand"], default="base")
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--unchanged", action="store_true",
+                       help="fail on any change to a register row, including distance and top five")
     modes.add_argument("--acceptance", action="store_const", const=acceptance, dest="read",
                        help="compare town and issue verdicts")
     modes.add_argument("--japan", action="store_const", const=japan, dest="read",
@@ -149,4 +159,4 @@ if __name__ == "__main__":
     opts = parser.parse_args()
     if opts.read:
         sys.exit(compare_cases(opts.before, opts.after, opts.source, opts.read))
-    sys.exit(compare(opts.before, opts.after, opts.source))
+    sys.exit(compare(opts.before, opts.after, opts.source, unchanged=opts.unchanged))

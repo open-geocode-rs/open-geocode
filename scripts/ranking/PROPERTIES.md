@@ -45,6 +45,14 @@ Recheck changed rows one at a time and record the actual first result.
 An unresolved loss means this gate is still red.
 Do not replace the reference with a worse run.
 
+For a refactor, also compare every per-row metric, including top-five outcomes and the distance of a miss.
+The default 100 m comparison cannot distinguish a nearby miss from an answer many kilometres away.
+The following command reports both metric objects and exits unsuccessfully on any difference.
+
+```sh
+python3 scripts/ranking/register_properties.py --unchanged --source cand "$LAST_RESULTS" "$CANDIDATE_RESULTS"
+```
+
 ## Town and issue checks
 
 Keep the paired acceptance JSON and issue JSONL files in each run's planet directory.
