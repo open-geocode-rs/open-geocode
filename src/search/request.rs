@@ -32,6 +32,8 @@ impl Default for Budget {
 }
 
 pub(super) struct Request {
+    #[cfg(test)]
+    pub(super) judge_delay: Cell<Option<std::time::Duration>>,
     budget: Budget,
     searches: Cell<usize>,
     walked: Cell<u64>,
@@ -46,6 +48,8 @@ pub(super) struct Request {
 impl Request {
     pub(super) fn new(budget: Budget) -> Self {
         Self {
+            #[cfg(test)]
+            judge_delay: Cell::default(),
             budget,
             searches: Cell::new(0),
             walked: Cell::new(0),
@@ -319,25 +323,17 @@ mod tests {
     fn the_same_query_answers_alike_idle_and_under_load() {
         let searcher = searcher();
         let options = TextSearchOptions::new("12B Elm Street", 3);
-        let idle = searcher
-            .search_at_with(
-                &options,
-                Depth::Query,
-                &Request::new(Budget::DEFAULT),
-                |_| Ok(true),
-            )
-            .expect("idle");
-        let loaded = searcher
-            .search_at_with(
-                &options,
-                Depth::Query,
-                &Request::new(Budget::DEFAULT),
-                |_| {
-                    std::thread::sleep(Duration::from_millis(400));
-                    Ok(true)
-                },
-            )
-            .expect("loaded");
+        let run = |delay| {
+            let request = Request::new(Budget::DEFAULT);
+            request.judge_delay.set(delay);
+            let hits = searcher
+                .search_at_with(&options, Depth::Query, &request)
+                .expect("search");
+            assert!(request.judge_delay.get().is_none());
+            hits
+        };
+        let idle = run(None);
+        let loaded = run(Some(Duration::from_millis(400)));
         assert_eq!(ids(&idle).first(), Some(&"osm:node:12"), "{:?}", ids(&idle));
         assert_eq!(ids(&loaded), ids(&idle));
     }

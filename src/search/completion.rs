@@ -92,7 +92,7 @@ impl ReadPlaces {
 struct Typing {
     words: String,
     last: String,
-    head: Option<StatedPlaces>,
+    head: Vec<StatedPlaces>,
 }
 
 impl TypedPlaces<'_> {
@@ -224,13 +224,7 @@ impl TypedPlaces<'_> {
         let Some(typing) = &read.typing else {
             return judge(&read.stated);
         };
-        let by_prefix = || -> Result<bool> {
-            Ok(names_begin(&judging, hit, &typing.words, &self.names)?
-                || (match &typing.head {
-                    Some(head) => lies_in(placer.judge(head, hit, &self.request)?.placement),
-                    None => false,
-                } && names_begin(&judging, hit, &typing.last, &self.names)?))
-        };
+        let by_prefix = || typing.matches(&judging, hit, &self.request, &self.names);
         if read.stated.is_some() {
             let stated = judge(&read.stated)?;
             if stated.is_outside() && by_prefix()? {
@@ -239,7 +233,7 @@ impl TypedPlaces<'_> {
             return Ok(stated);
         }
         let before = judge(&read.before)?;
-        Ok(if before < Placement::Silent && !by_prefix()? {
+        Ok(if before.is_held() && !by_prefix()? {
             Placement::Silent
         } else {
             before
@@ -260,16 +254,18 @@ fn complete_typed(
     typed: &TypedPlaces<'_>,
     houses: impl Iterator<Item = TextSearchHit>,
 ) -> Result<Option<TextSearchHit>> {
-    let mut placed = Vec::new();
+    let mut best: Option<TextSearchHit> = None;
     for mut hit in houses {
         hit.placement = typed.proof(&hit)?;
-        hit.fallback = hit.placement.is_outside();
-        placed.push(hit);
+        if best
+            .as_ref()
+            .is_none_or(|first| hit.placement < first.placement)
+        {
+            hit.fallback = hit.placement.is_outside();
+            best = Some(hit);
+        }
     }
-    Ok(placed
-        .into_iter()
-        .min_by_key(|hit| hit.placement)
-        .filter(|hit| lies_in(hit.placement) || hit.placement.is_outside()))
+    Ok(best.filter(|hit| hit.placement.is_held() || hit.fallback))
 }
 
 pub(super) fn still_typing(text: &str) -> bool {
@@ -352,7 +348,7 @@ fn read_places(
         typing: Some(Typing {
             words: piece.words.join(" "),
             last: piece.words.last().cloned().unwrap_or_default(),
-            head,
+            head: head.into_iter().collect(),
         }),
     })
 }
@@ -362,10 +358,6 @@ fn places_word(plan: &QueryPlan, word: &str) -> bool {
         .iter()
         .filter(|part| matches!(part.label, Label::Locality | Label::Region | Label::Country))
         .any(|part| part.words.iter().any(|placed| placed == word))
-}
-
-fn lies_in(placement: Placement) -> bool {
-    matches!(placement, Placement::Held | Placement::Detail)
 }
 
 #[derive(Default)]
@@ -430,17 +422,39 @@ fn names_begin(
     Ok(false)
 }
 
-struct Typed {
-    words: String,
-    last: String,
-    head: Vec<StatedPlaces>,
+impl Typing {
+    fn matches(
+        &self,
+        judging: &judging::Judging<'_>,
+        hit: &TextSearchHit,
+        request: &Request,
+        names: &AreaNames,
+    ) -> Result<bool> {
+        Ok(names_begin(judging, hit, &self.words, names)?
+            || (inside_any(judging, &self.head, hit, request)?
+                && names_begin(judging, hit, &self.last, names)?))
+    }
+}
+
+fn inside_any(
+    judging: &judging::Judging<'_>,
+    places: &[StatedPlaces],
+    hit: &TextSearchHit,
+    request: &Request,
+) -> Result<bool> {
+    let placer = judging.placer();
+    for stated in places {
+        if placer.judge(stated, hit, request)?.placement.is_held() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) struct Area<'j, 'a> {
     judging: &'j judging::Judging<'a>,
-    placer: Placer<'j, 'a>,
     readings: Vec<Vec<StatedPlaces>>,
-    typing: Option<(usize, Typed)>,
+    typing: Option<(usize, Typing)>,
     names: AreaNames,
 }
 
@@ -504,12 +518,11 @@ impl Area<'_, '_> {
                     Some((head, last)) => (read(head)?, last.to_string()),
                     None => (Vec::new(), words.clone()),
                 };
-                being_typed = Some((at, Typed { words, last, head }));
+                being_typed = Some((at, Typing { words, last, head }));
             }
         }
         Ok(Area {
             judging,
-            placer,
             readings,
             typing: being_typed,
             names: AreaNames::default(),
@@ -534,40 +547,18 @@ impl Area<'_, '_> {
         }
     }
 
-    fn lies_in_any(
-        &self,
-        read: &[StatedPlaces],
-        hit: &TextSearchHit,
-        request: &Request,
-    ) -> Result<bool> {
-        for stated in read {
-            if lies_in(self.placer.judge(stated, hit, request)?.placement) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     pub(super) fn holds(&self, hit: &TextSearchHit, request: &Request) -> Result<bool> {
         let mut judged = false;
         for (at, read) in self.readings.iter().enumerate() {
-            let inside = match &self.typing {
-                Some((typed_at, typed)) if *typed_at == at => {
-                    if names_begin(self.judging, hit, &typed.words, &self.names)?
-                        || (self.lies_in_any(&typed.head, hit, request)?
-                            && names_begin(self.judging, hit, &typed.last, &self.names)?)
-                    {
-                        true
-                    } else if read.is_empty() {
-                        return Ok(false);
-                    } else {
-                        self.lies_in_any(read, hit, request)?
-                    }
+            if let Some((_, typed)) = self.typing.as_ref().filter(|(index, _)| *index == at) {
+                if typed.matches(self.judging, hit, request, &self.names)? {
+                    judged = true;
+                    continue;
                 }
-                _ if read.is_empty() => continue,
-                _ => self.lies_in_any(read, hit, request)?,
-            };
-            if !inside {
+            } else if read.is_empty() {
+                continue;
+            }
+            if !inside_any(self.judging, read, hit, request)? {
                 return Ok(false);
             }
             judged = true;
@@ -1389,27 +1380,24 @@ impl TextSearcher {
         if typed.text.split_whitespace().nth(1).is_none() {
             return Ok(typed);
         }
-        let Readings {
-            plans,
-            scores,
-            pieces,
-            nestings,
-            text_count,
-            ..
-        } = readings(&self.queries(), &typed.text, &[], Parses::All)?;
-        typed.first = plans.first().map(|plan| Reading {
+        let mut parsed = readings(&self.queries(), &typed.text, &[], Parses::All)?;
+        typed.first = parsed.plans.first().map(|plan| Reading {
             text: plan.text(),
             plan: plan.clone(),
-            score: scores.first().copied().unwrap_or_default(),
-            pieces: pieces.first().cloned().unwrap_or_default(),
-            nesting: nestings.first().copied().unwrap_or(PlaceNesting::Unchecked),
+            score: parsed.scores.first().copied().unwrap_or_default(),
+            pieces: parsed.pieces.first().cloned().unwrap_or_default(),
+            nesting: parsed
+                .nestings
+                .first()
+                .copied()
+                .unwrap_or(PlaceNesting::Unchecked),
         });
-        let plans = plans
+        parsed.plans = parsed
+            .plans
             .into_iter()
             .map(|plan| as_typed(plan, &typed.text))
             .collect();
-        let (found, _, _) =
-            text_readings(&self.tagger, plans, scores, pieces, nestings, text_count);
+        let found = parsed.text_readings(&self.tagger);
         if let Some(first) = found.first() {
             typed.best = self.judging().placer().resolve_reading(first, countries)?;
         }
@@ -1685,13 +1673,7 @@ impl TextSearcher {
                 continue;
             }
             let verdict = placer.judge(&stated, &hit, request)?;
-            let town = match (&stated.town, verdict.town) {
-                (_, Some(Stand::Holds)) => true,
-                (Some(town), Some(Stand::Partly)) => {
-                    placer.in_postal_town(town, &stated.postcode, &hit)?
-                }
-                _ => false,
-            };
+            let town = verdict.town.is_some_and(Stand::holds);
             if town
                 && [verdict.region, verdict.country]
                     .into_iter()

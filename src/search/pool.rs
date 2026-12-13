@@ -32,9 +32,8 @@ impl Attempt {
 }
 
 pub(super) struct Offered<'o> {
-    pub(super) request: &'o Request,
     pub(super) plan: &'o QueryPlan,
-    pub(super) stated: &'o StatedPlaces,
+    pub(super) verdict: Verdict,
     pub(super) hit: &'o TextSearchHit,
 }
 
@@ -87,6 +86,18 @@ pub(super) enum Pooled {
 }
 
 impl Pool {
+    pub(super) fn admit_waiting(
+        &mut self,
+        readings: &[Reading],
+        waiting: Vec<(usize, TextSearchHit)>,
+    ) {
+        if !waiting.is_empty() && !self.found_inside(readings, readings.len()) {
+            for (reading, hit) in waiting {
+                self.push_answer(reading, hit, &readings[reading].plan);
+            }
+        }
+    }
+
     pub(super) fn weigh(&mut self, readings: &[Reading]) {
         let best = readings.first().map_or(0.0, |reading| reading.score);
         let top = self
@@ -103,6 +114,12 @@ impl Pool {
                 0.0
             };
         }
+    }
+
+    pub(super) fn push_answer(&mut self, reading: usize, hit: TextSearchHit, plan: &QueryPlan) {
+        let confirmed =
+            !plan.postcode_may_be_house_number() || hit.features.postcode != Agreement::Unknown;
+        self.push(reading, hit, Pooled::Answer { confirmed });
     }
 
     pub(super) fn push(&mut self, reading: usize, mut hit: TextSearchHit, pooled: Pooled) {

@@ -39,36 +39,6 @@ pub(super) struct JapaneseListed {
     guesses: Vec<(TextSearchHit, Pooled)>,
 }
 
-struct Offers<'p> {
-    written: Vec<number_reading::AddressVariant>,
-    pool: &'p mut Pool,
-    guesses: Vec<(TextSearchHit, Pooled)>,
-}
-
-impl Offers<'_> {
-    fn carries_written(&self, hit: &TextSearchHit) -> bool {
-        hit.record
-            .address
-            .housenumber
-            .as_deref()
-            .is_some_and(|stored| {
-                self.written
-                    .iter()
-                    .any(|reading| reading.matches_number(stored))
-            })
-    }
-
-    fn offer(&mut self, hit: TextSearchHit, pooled: Pooled) -> bool {
-        let written = self.carries_written(&hit);
-        if written {
-            self.pool.push(0, hit, pooled);
-        } else {
-            self.guesses.push((hit, pooled));
-        }
-        written
-    }
-}
-
 fn inside_house(pool: &Pool, numbered: bool) -> bool {
     pool.candidates.iter().any(|candidate| {
         !candidate.hit.placement.is_outside()
@@ -117,22 +87,30 @@ impl TextSearcher {
         };
         let judge = |hit: TextSearchHit| self.judge_japanese(stated, hit, request);
         let scope = self.reach(stated, request)?.inputs;
-        let mut inside_house = inside_house(pool, source.numbered());
-        let mut found = false;
-        let mut held = false;
+        let mut has_house = inside_house(pool, source.numbered());
+        let mut result = JapaneseListed::default();
         let mut stand_in = None;
         let readings = self.listing().readings_as_stored(query);
-        let mut offers = Offers {
-            written: readings
-                .iter()
-                .filter(|reading| !reading.partial)
-                .cloned()
-                .collect(),
-            pool,
-            guesses: Vec::new(),
+        let mut offer = |hit: TextSearchHit, pooled: Pooled| {
+            let written = hit
+                .record
+                .address
+                .housenumber
+                .as_deref()
+                .is_some_and(|stored| {
+                    readings
+                        .iter()
+                        .any(|reading| !reading.partial && reading.matches_number(stored))
+                });
+            if written {
+                result.found |= pooled == Pooled::Answer { confirmed: true };
+                pool.push(0, hit, pooled);
+            } else {
+                result.guesses.push((hit, pooled));
+            }
         };
         for reading in listing::listing_attempts(&readings) {
-            if reading.partial && (inside_house || held) {
+            if reading.partial && has_house {
                 break;
             }
             let Some(listed) = self
@@ -141,59 +119,48 @@ impl TextSearcher {
             else {
                 continue;
             };
-            held |= reading.holds_written(&listed.exact);
+            has_house |= reading.holds_written(&listed.exact);
             let mut inside = Vec::new();
             for hit in listed.exact.into_iter().filter(japanese) {
-                let hit = judge(hit)?;
+                let mut hit = judge(hit)?;
                 if hit.placement.is_outside() {
-                    let mut hit = hit;
                     hit.matched.housenumber = Some(PartMatch::Matched);
                     hit.matched.street = Some(PartMatch::Matched);
-                    offers.offer(hit, Pooled::Outside);
+                    offer(hit, Pooled::Outside);
                 } else {
                     inside.push(hit);
                 }
             }
             if let Some(hit) = reading.unique_confirmed(inside) {
-                inside_house = true;
-                found = offers.offer(hit, Pooled::Answer { confirmed: true });
+                has_house = true;
+                offer(hit, Pooled::Answer { confirmed: true });
                 break;
             }
             if stand_in.is_none() {
                 stand_in = listed.stand_in.filter(japanese);
             }
         }
-        if !held
-            && !inside_house
-            && let Some(hit) = stand_in
-        {
+        if !has_house && let Some(hit) = stand_in {
             let hit = judge(hit)?;
             let pooled = if hit.placement.is_outside() {
                 Pooled::Outside
             } else {
                 Pooled::Answer { confirmed: false }
             };
-            offers.offer(hit, pooled);
+            offer(hit, pooled);
         }
         if !number_reading::written_as_house(query) {
             let inside = |hit: &TextSearchHit| -> Result<bool> {
                 Ok(japanese(hit) && !placer.judge(stated, hit, request)?.placement.is_outside())
             };
-            if let Some(hit) = self.listing().parcel_answer(
-                query,
-                held || inside_house,
-                filters,
-                &scope,
-                request,
-                inside,
-            )? {
-                found |= offers.offer(judge(hit)?, Pooled::Answer { confirmed: true });
+            if let Some(hit) = self
+                .listing()
+                .parcel_answer(query, has_house, filters, &scope, request, inside)?
+            {
+                offer(judge(hit)?, Pooled::Answer { confirmed: true });
             }
         }
-        Ok(JapaneseListed {
-            found,
-            guesses: offers.guesses,
-        })
+        Ok(result)
     }
 
     pub(super) fn japanese_places(

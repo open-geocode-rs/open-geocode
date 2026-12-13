@@ -202,32 +202,19 @@ pub(super) fn readings(
     })
 }
 
-pub(super) fn text_readings(
+pub(super) fn append_trimmed(
     tagger: &LatticeTagger,
-    plans: Vec<QueryPlan>,
-    scores: Vec<f32>,
-    pieces: Vec<Vec<Tagged>>,
-    nestings: Vec<PlaceNesting>,
+    readings: &mut Vec<Reading>,
     text_count: usize,
-) -> (Vec<Reading>, Vec<Reading>, usize) {
-    let mut readings = plans
-        .into_iter()
-        .zip(scores)
-        .zip(pieces)
-        .zip(nestings)
-        .map(|(((plan, score), pieces), nesting)| Reading {
-            text: plan.text(),
-            plan,
-            score,
-            pieces,
-            nesting,
-        })
-        .collect::<Vec<_>>();
-    let extra = readings.split_off(text_count.min(readings.len()));
-    let parsed = readings.len();
+) {
+    let looked_up = readings.len();
+    let parsed = text_count.min(looked_up);
     for index in 0..parsed {
         if let Some(plan) = trim_plan(tagger, &readings[index].plan)
-            && !readings.iter().any(|held| held.plan == plan)
+            && !readings[..parsed]
+                .iter()
+                .chain(&readings[looked_up..])
+                .any(|held| held.plan == plan)
         {
             readings.push(Reading {
                 text: plan.text(),
@@ -238,10 +225,9 @@ pub(super) fn text_readings(
             });
         }
     }
-    (readings, extra, parsed)
 }
 
-pub(super) fn trim_plan(tagger: &LatticeTagger, plan: &QueryPlan) -> Option<QueryPlan> {
+fn trim_plan(tagger: &LatticeTagger, plan: &QueryPlan) -> Option<QueryPlan> {
     let words = plan.subject_texts();
     if words.len() < 2 || tagger.names_street(&words) {
         return None;
@@ -258,12 +244,9 @@ pub(super) fn trim_plan(tagger: &LatticeTagger, plan: &QueryPlan) -> Option<Quer
     })?;
     let mut trimmed = plan.clone();
     let subject = std::mem::take(&mut trimmed.subject);
-    let named = subject[start..end]
-        .iter()
-        .any(|word| !tagger.dictionaries().describes_street(&word.text));
     for (index, mut word) in subject.into_iter().enumerate() {
         if (start..end).contains(&index) {
-            word.required = !named || !tagger.dictionaries().describes_street(&word.text);
+            word.required = !tagger.dictionaries().describes_street(&word.text);
             trimmed.subject.push(word);
         } else {
             trimmed.optional.push(word.text);
@@ -288,6 +271,14 @@ pub(super) struct Readings {
 }
 
 impl Readings {
+    pub(super) fn text_readings(self, tagger: &LatticeTagger) -> Vec<Reading> {
+        let text_count = self.text_count;
+        let mut readings = self.into_readings();
+        readings.truncate(text_count);
+        append_trimmed(tagger, &mut readings, text_count);
+        readings
+    }
+
     pub(super) fn into_readings(self) -> Vec<Reading> {
         let Self {
             plans,
@@ -310,6 +301,32 @@ impl Readings {
             })
             .collect::<Vec<_>>()
     }
+}
+
+pub(super) fn query_fields<T>(
+    query_text: &str,
+    pieces: &[Tagged],
+    word: impl Fn(&Tagged, &str, Option<char>) -> T,
+) -> Vec<Vec<(Vec<T>, Label)>> {
+    let tokens = Tokens::new(query_text);
+    let aligned = tokens.len() == pieces.len();
+    let mut fields = Vec::<Vec<(Vec<T>, Label)>>::new();
+    for (at, piece) in pieces.iter().enumerate() {
+        if at == 0 || (aligned && tokens.breaks[at]) {
+            fields.push(Vec::new());
+        }
+        let field = fields.last_mut().expect("the first token opens a field");
+        let word = if aligned {
+            word(piece, &tokens.words[at], tokens.joiners[at])
+        } else {
+            word(piece, &piece.token, None)
+        };
+        match field.last_mut() {
+            Some((words, label)) if *label == piece.label => words.push(word),
+            _ => field.push((vec![word], piece.label)),
+        }
+    }
+    fields
 }
 
 pub(super) fn clean_query(query: &str) -> String {
@@ -528,7 +545,7 @@ pub(super) struct FormRequest<'f, 'q> {
     pub(super) context: &'f [ContextPart],
     pub(super) parses: Parses,
     pub(super) forms: Vec<FormText>,
-    pub(super) retrieval: Retrieval,
+    pub(super) structured: Option<&'f StructuredIndex>,
     pub(super) search: &'f Search<'q>,
     pub(super) request: &'f Request,
 }
@@ -547,7 +564,7 @@ impl TextSearcher {
             context,
             parses,
             mut forms,
-            retrieval,
+            structured,
             search,
             request,
         } = form;
@@ -561,18 +578,10 @@ impl TextSearcher {
         }
         let french_answered = pool.candidates.iter().any(|candidate| {
             let hit = &candidate.hit;
-            !hit.fallback
-                && !hit.placement.is_outside()
+            matched_house(hit)
                 && hit.record.layer == Layer::Address.as_str()
-                && hit.matched.housenumber == Some(PartMatch::Matched)
-                && hit.matched.street == Some(PartMatch::Matched)
-                && ![
-                    hit.matched.locality,
-                    hit.matched.postcode,
-                    hit.matched.region,
-                    hit.matched.country,
-                ]
-                .contains(&Some(PartMatch::Unmatched))
+                && ![hit.matched.postcode, hit.matched.country]
+                    .contains(&Some(PartMatch::Unmatched))
         });
         forms.retain(|form| match form.kind {
             FormKind::French => !french_answered,
@@ -661,24 +670,18 @@ impl TextSearcher {
                 )?);
                 held.push(reading);
                 let mut waiting = Vec::new();
-                let settled = match &self.structured {
-                    Some(structured) if retrieval == Retrieval::Structured => {
-                        self.structured_search().structured_stage(
-                            &StructuredContext {
-                                structured,
-                                readings: held,
-                                stated,
-                                search,
-                                request,
-                                from: index,
-                            },
-                            accept,
-                            &mut found,
-                            &mut waiting,
-                        )?
-                    }
-                    _ => false,
-                };
+                let settled = self.structured_search().structured_stage(
+                    &StructuredContext {
+                        structured,
+                        readings: held,
+                        stated,
+                        search,
+                        request,
+                        from: index,
+                    },
+                    &mut found,
+                    &mut waiting,
+                )?;
                 if !settled {
                     self.gather(
                         held,
@@ -689,11 +692,7 @@ impl TextSearcher {
                         accept,
                         &mut found,
                     )?;
-                    if !found.found_inside(held, held.len()) {
-                        for (reading, hit, confirmed) in waiting {
-                            found.push(reading, hit, Pooled::Answer { confirmed });
-                        }
-                    }
+                    found.admit_waiting(held, waiting);
                 }
                 let confirms = |hit: &TextSearchHit| {
                     form.number.as_ref().map_or_else(
@@ -836,16 +835,19 @@ impl TextSearcher {
     }
 }
 
+fn matched_house(hit: &TextSearchHit) -> bool {
+    !hit.fallback
+        && !hit.placement.is_outside()
+        && hit.matched.housenumber == Some(PartMatch::Matched)
+        && hit.matched.street == Some(PartMatch::Matched)
+        && ![hit.matched.locality, hit.matched.region].contains(&Some(PartMatch::Unmatched))
+}
+
 fn forms_run(layer: Option<&str>, pool: &Pool, readings: &[Reading]) -> bool {
     layer.is_none_or(|layer| layer == Layer::Address.as_str())
         && !pool.candidates.iter().any(|candidate| {
-            let hit = &candidate.hit;
-            !hit.fallback
-                && !hit.placement.is_outside()
-                && hit.matched.housenumber == Some(PartMatch::Matched)
-                && hit.matched.street == Some(PartMatch::Matched)
-                && ![hit.matched.locality, hit.matched.region, hit.matched.unit]
-                    .contains(&Some(PartMatch::Unmatched))
+            matched_house(&candidate.hit)
+                && candidate.hit.matched.unit != Some(PartMatch::Unmatched)
         })
         && !pool.found(readings).any(|candidate| {
             matches!(
@@ -1394,6 +1396,47 @@ mod tests {
             (None, words(&["670"]))
         );
         assert!(QueryPlan::from_tagged(&[], &[], &[], &[], |_| false).is_none());
+    }
+
+    #[test]
+    fn only_text_readings_can_suppress_a_trimmed_street() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let text = "1040/house_number w/street harrison/street street/street mail/street code/street 147/street";
+        let original = Reading {
+            plan: reading_plan(&searcher, text),
+            pieces: tagged(text),
+            text: text.to_owned(),
+            score: 1.0,
+            nesting: PlaceNesting::Nested,
+        };
+        let short = trim_plan(&searcher.tagger, &original.plan).expect("street");
+        for copies in 1..=3 {
+            let lookup = Reading {
+                plan: short.clone(),
+                score: 0.0,
+                ..original.clone()
+            };
+            for text_count in [copies, copies + 1] {
+                let mut readings = vec![original.clone(); copies];
+                readings.push(lookup.clone());
+                append_trimmed(&searcher.tagger, &mut readings, text_count);
+                assert_eq!(
+                    readings.len(),
+                    copies + 1 + usize::from(text_count == copies)
+                );
+                let last = readings.last().expect("trimmed or looked up");
+                assert_eq!(last.plan, short);
+                assert_eq!(
+                    last.score,
+                    if text_count == copies {
+                        original.score
+                    } else {
+                        lookup.score
+                    }
+                );
+                assert_eq!(last.nesting, original.nesting);
+            }
+        }
     }
 
     #[test]

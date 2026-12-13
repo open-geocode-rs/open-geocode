@@ -24,28 +24,10 @@ impl TextSearcher {
         bbox: Option<BoundingBox>,
         request: &Request,
     ) -> Result<Option<AddressGeocodeHit>> {
-        let (query, hits) = self.geocode_address_candidates(options, focus, bbox, request)?;
-        Ok(hits
-            .into_iter()
-            .next()
-            .map(|hit| AddressGeocodeHit { query, hit }))
-    }
-
-    fn geocode_address_candidates(
-        &self,
-        options: &AddressGeocodeOptions,
-        focus: Option<[f64; 2]>,
-        bbox: Option<BoundingBox>,
-        request: &Request,
-    ) -> Result<(String, Vec<TextSearchHit>)> {
         let limit = effective_limit(options.limit);
-        if limit == 0 {
-            return Ok((options.address.clone(), Vec::new()));
-        }
-
         let address = options.address.trim();
-        if address.is_empty() {
-            return Ok((options.address.clone(), Vec::new()));
+        if limit == 0 || address.is_empty() {
+            return Ok(None);
         }
 
         let context = [
@@ -56,18 +38,7 @@ impl TextSearcher {
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-        let layer = options.layer.as_deref();
-        let listed = self
-            .listing()
-            .readings_as_stored(address)
-            .iter()
-            .any(|reading| !reading.streets.is_empty());
-        let forms = form_texts(address, layer)
-            .into_iter()
-            .filter(|form| !(listed && form.kind == FormKind::Variant))
-            .collect();
-        let judging = self.judging();
-        let placer = judging.placer();
+        let filters = Filters::new(options.layer.as_deref(), &options.countries, bbox);
         let Variants {
             query,
             answers,
@@ -76,35 +47,43 @@ impl TextSearcher {
             ..
         } = self.search_variants(
             address,
-            &context,
-            &Filters::new(options.layer.as_deref(), &options.countries, bbox),
+            &filters,
             focus,
             limit.max(2),
-            Parses::AddressLine,
-            None,
-            Retrieval::TextOnly,
-            forms,
+            Retrieval::AddressLine(&context),
             request,
-            |offered| {
-                let verdict = placer.judge(offered.stated, offered.hit, offered.request)?;
-                Ok(row_keeps(offered.plan, verdict, offered.hit))
-            },
         )?;
         let mut hits = answers
             .into_iter()
             .map(|answer| answer.hit)
             .collect::<Vec<_>>();
         if hits.is_empty() && options.layer.is_none() {
-            let filters = Filters::new(None, &options.countries, bbox);
             hits = self.fallback(address, &context, &filters, focus, 2, request)?;
         }
         self.present(&mut hits, &plans, numbered)?;
         stated_country(&options.countries, &mut hits);
-        Ok((query, hits))
+        Ok(hits
+            .into_iter()
+            .next()
+            .map(|hit| AddressGeocodeHit { query, hit }))
+    }
+
+    pub(super) fn address_forms(&self, address: &str, layer: Option<&str>) -> Vec<FormText> {
+        let mut forms = form_texts(address, layer);
+        if forms.iter().any(|form| form.kind == FormKind::Variant)
+            && self
+                .listing()
+                .readings_as_stored(address)
+                .iter()
+                .any(|reading| !reading.streets.is_empty())
+        {
+            forms.retain(|form| form.kind != FormKind::Variant);
+        }
+        forms
     }
 }
 
-fn row_keeps(plan: &QueryPlan, verdict: Verdict, hit: &TextSearchHit) -> bool {
+pub(super) fn row_keeps(plan: &QueryPlan, verdict: Verdict, hit: &TextSearchHit) -> bool {
     let numbered = plan.house_number.is_some();
     let layer = hit.record.layer.as_str();
     let unnumbered_address = !numbered && layer == Layer::Address.as_str();
@@ -113,8 +92,55 @@ fn row_keeps(plan: &QueryPlan, verdict: Verdict, hit: &TextSearchHit) -> bool {
     hit.record.point.is_some()
         && !unnumbered_address
         && !street_unconfirmed
-        && matches!(
-            verdict.placement,
-            Placement::Held | Placement::Detail | Placement::Beside
-        )
+        && verdict.placement.is_held_or_beside()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_rows_keep_addresses_in_or_beside_the_town_and_need_evidence_for_streets() {
+        use Placement::{Abroad, Beside, Detail, Held, Misstated, Outside, Postcode, Silent};
+        let plan = QueryPlan {
+            house_number: HouseNumber::parse("17"),
+            ..QueryPlan::default()
+        };
+        let mut hit = TextSearchHit::of_record(1, crate::search::test_corpus::street_summary());
+        hit.record.point = Some(Point {
+            lon: 1.0,
+            lat: 2.0,
+            precision: PointPrecision::Point,
+        });
+        for placement in [
+            Held, Detail, Beside, Silent, Postcode, Misstated, Outside, Abroad,
+        ] {
+            let verdict = Verdict {
+                placement,
+                country: None,
+                region: None,
+                district: None,
+                town: None,
+                detail: None,
+                postcode: Some(Stand::Silent),
+            };
+            let held = matches!(placement, Held | Detail | Beside);
+            hit.record.layer = Layer::Address.as_str().to_string();
+            assert_eq!(row_keeps(&plan, verdict, &hit), held);
+            assert!(!row_keeps(&QueryPlan::default(), verdict, &hit));
+            hit.record.layer = Layer::Street.as_str().to_string();
+            assert!(!row_keeps(&plan, verdict, &hit));
+            assert_eq!(
+                row_keeps(
+                    &plan,
+                    Verdict {
+                        postcode: Some(Stand::Holds),
+                        ..verdict
+                    },
+                    &hit
+                ),
+                held
+            );
+        }
+    }
 }

@@ -2035,7 +2035,7 @@ pub(super) fn answer(searcher: &TextSearcher, reading: &str) -> Vec<String> {
     let plan = reading_plan(searcher, reading);
     answer_plan(searcher, &plan)
         .into_iter()
-        .filter(|hit| matches!(hit.placement, Placement::Held | Placement::Detail))
+        .filter(|hit| hit.placement.is_held())
         .map(|hit| hit.record.id)
         .collect()
 }

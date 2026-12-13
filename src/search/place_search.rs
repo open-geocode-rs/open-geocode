@@ -10,7 +10,7 @@ pub(super) struct PlaceSearch<'a> {
     pub(super) judging: judging::Judging<'a>,
 }
 
-type PointKey = (std::cmp::Reverse<Placement>, bool, u8, bool);
+type PointKey = (Reverse<Placement>, bool, u8, bool);
 
 #[derive(Clone, Copy)]
 enum PlaceOrder {
@@ -55,20 +55,14 @@ impl PlaceSearch<'_> {
                     continue;
                 }
                 let own = search_key(&hit.record.name) == typed;
-                let key = (
-                    std::cmp::Reverse(placement(&hit)?),
-                    exact(&hit)?,
-                    fame(&hit)?,
-                    own,
-                );
+                let key = (Reverse(placement(&hit)?), exact(&hit)?, fame(&hit)?, own);
                 if best.as_ref().is_none_or(|(held, _)| key > *held) {
                     best = Some((key, hit));
                 }
             }
-            let Some((_, hit)) = best else {
+            let Some(((_, exact, _, _), hit)) = best else {
                 return Ok(None);
             };
-            let exact = exact(&hit)?;
             let abroad = records
                 .prominence(hit.record_id)?
                 .is_some_and(|prominence| known_abroad(prominence.rank()));
@@ -77,11 +71,7 @@ impl PlaceSearch<'_> {
         let point = |hit: &TextSearchHit| hit.record.point.map(|point| [point.lon, point.lat]);
         let tokens = autocomplete_query_tokens(typed.as_deref().unwrap_or_default());
         let named = |hit: &TextSearchHit| -> Result<bool> {
-            Ok(if prefix {
-                name_starts_as(&hit.record.name, &tokens, false) || exact(hit)?
-            } else {
-                exact(hit)?
-            })
+            Ok((prefix && name_starts_as(&hit.record.name, &tokens, false)) || exact(hit)?)
         };
         let mut near = None;
         if let Some([lon, lat]) = focus {
@@ -188,7 +178,6 @@ impl PlaceSearch<'_> {
             }
             let mut best = (false, 0, None, 0, Reverse(usize::MAX));
             let mut finest = (Reverse(2), None, 0, Reverse(usize::MAX));
-            let asked = area_layers(*label);
             for &id in &named[at] {
                 let extent = table.extent(id)?;
                 let mut nests = true;
@@ -211,21 +200,11 @@ impl PlaceSearch<'_> {
                 let Some(row) = entry.row else {
                     continue;
                 };
-                let rank = records
-                    .place_type(row)?
-                    .as_deref()
-                    .and_then(place_rank)
-                    .unwrap_or(0);
+                let rank = self.row_rank(row)?.unwrap_or(0);
                 let tier = entry.tier;
                 best = best.max((nests, held_by, tier, rank, Reverse(extent.len())));
                 let layer = records.header(row)?.layer;
-                let fits = if asked.first() == Some(&layer) {
-                    0u8
-                } else if asked.contains(&layer) {
-                    1
-                } else {
-                    2
-                };
+                let fits = layer_fit(*label, layer);
                 finest = finest.max((Reverse(fits), tier, rank, Reverse(extent.len())));
             }
             bests.push((at, finest, best));
@@ -299,14 +278,21 @@ impl PlaceSearch<'_> {
                     found.push(id);
                 }
             }
-            let stated = if *label == Label::Country && !stated_countries.is_empty() {
-                Container::Countries(stated_countries.clone(), found)
-            } else if found.is_empty() {
-                return Ok(None);
+            let countries = if *label == Label::Country {
+                stated_countries.as_slice()
             } else {
-                Container::Places(found)
+                &[]
             };
-            containers.push((*label, stated));
+            if countries.is_empty() && found.is_empty() {
+                return Ok(None);
+            }
+            containers.push((
+                *label,
+                Container {
+                    countries,
+                    places: found,
+                },
+            ));
         }
         let (label, text) = &runs[sought];
         let countries = filters
@@ -335,12 +321,12 @@ impl PlaceSearch<'_> {
             let Some(row) = table.entry(id)?.row else {
                 return Ok(None);
             };
-            Ok(records.place_type(row)?.as_deref().and_then(place_rank))
+            self.row_rank(row)
         };
         let mut inside = Vec::new();
         let mut unknown = Vec::new();
         let mut agreeing = HashMap::<u32, Vec<bool>>::with_capacity(candidates.len());
-        let mut holders = Vec::new();
+        let mut held_below_country = HashSet::new();
         for &id in &candidates {
             let entry = table.entry(id)?;
             let extent = table.extent(id)?;
@@ -359,14 +345,8 @@ impl PlaceSearch<'_> {
             let mut below_country = false;
             let mut agrees = Vec::with_capacity(containers.len());
             for (_, stated) in &containers {
-                let (countries, held) = match stated {
-                    Container::Countries(countries, held) => (countries.as_slice(), held),
-                    Container::Places(held) => (&[][..], held),
-                };
-                let mut any = entry
-                    .country
-                    .is_some_and(|country| countries.contains(&country));
-                for &container in held {
+                let mut any = stated.matches_country(entry.country);
+                for &container in &stated.places {
                     if container != id && table.extent(container)?.intersects(&extent) {
                         any = true;
                         below_country |= ancestors.contains(&container)
@@ -377,7 +357,9 @@ impl PlaceSearch<'_> {
             }
             if agrees.iter().all(|agrees| *agrees) {
                 inside.push(id);
-                holders.push((id, below_country));
+                if below_country {
+                    held_below_country.insert(id);
+                }
             }
             agreeing.insert(id, agrees);
         }
@@ -387,13 +369,13 @@ impl PlaceSearch<'_> {
             if guessed || *label == Label::Postcode {
                 return Ok(None);
             }
-            for (_, container) in &containers {
-                if let Container::Places(ids) = container {
-                    for &id in ids {
-                        if table.entry(id)?.tier == Some(crate::record::PlaceLayer::Locality) {
-                            return Ok(None);
-                        }
-                    }
+            for &id in containers
+                .iter()
+                .filter(|(_, container)| container.countries.is_empty())
+                .flat_map(|(_, container)| &container.places)
+            {
+                if table.entry(id)?.tier == Some(PlaceLayer::Locality) {
+                    return Ok(None);
                 }
             }
         }
@@ -414,11 +396,7 @@ impl PlaceSearch<'_> {
                 .collect::<Vec<_>>();
             by_agreement(&mut chosen, &labels, &agreeing);
         } else {
-            chosen.sort_by_key(|id| {
-                !holders
-                    .iter()
-                    .any(|(held, below_country)| held == id && *below_country)
-            });
+            chosen.sort_by_key(|id| !held_below_country.contains(id));
             self.order_places(&mut unknown, *label, &written, focus, order)?;
             chosen.extend(unknown);
         }
@@ -457,17 +435,11 @@ impl PlaceSearch<'_> {
             let mut coarser = Vec::new();
             let first_country = table.entry(first)?.country;
             for (outer, stated) in &containers {
-                let held = match stated {
-                    Container::Places(held) => held,
-                    Container::Countries(countries, held) => {
-                        if first_country.is_some_and(|country| countries.contains(&country)) {
-                            continue;
-                        }
-                        held
-                    }
-                };
+                if stated.matches_country(first_country) {
+                    continue;
+                }
                 let mut nesting = Vec::new();
-                for &id in held {
+                for &id in &stated.places {
                     if id != first && table.extent(id)?.intersects(&extent) {
                         nesting.push(id);
                     }
@@ -486,12 +458,8 @@ impl PlaceSearch<'_> {
                 if let Some(&id) = nesting.first()
                     && let Some(row) = table.entry(id)?.row
                 {
-                    let rank = records
-                        .place_type(row)?
-                        .as_deref()
-                        .and_then(place_rank)
-                        .unwrap_or(0);
-                    coarser.push((std::cmp::Reverse(rank), id, *outer));
+                    let rank = self.row_rank(row)?.unwrap_or(0);
+                    coarser.push((Reverse(rank), id, *outer));
                 }
             }
             coarser.sort();
@@ -544,6 +512,11 @@ impl PlaceSearch<'_> {
         Ok(Some((hits, plan, containers.is_empty())))
     }
 
+    fn row_rank(&self, row: RowIndex) -> Result<Option<u8>> {
+        let records = self.completion.documents.pack.records();
+        Ok(records.place_type(row)?.as_deref().and_then(place_rank))
+    }
+
     fn order_places(
         &self,
         ids: &mut [u32],
@@ -556,7 +529,6 @@ impl PlaceSearch<'_> {
         let key = search_key(text);
         let table = self.completion.documents.queries.place_table;
         let records = self.completion.documents.pack.records();
-        let asked = area_layers(label);
         let mut keyed = Vec::with_capacity(ids.len());
         for &id in ids.iter() {
             let entry = table.entry(id)?;
@@ -583,18 +555,8 @@ impl PlaceSearch<'_> {
             } else {
                 2
             };
-            let fits = if asked.first() == Some(&layer) {
-                0u8
-            } else if asked.contains(&layer) {
-                1
-            } else {
-                2
-            };
-            let rank = records
-                .place_type(row)?
-                .as_deref()
-                .and_then(place_rank)
-                .unwrap_or(u8::MAX);
+            let fits = layer_fit(label, layer);
+            let rank = self.row_rank(row)?.unwrap_or(u8::MAX);
             let parent = entry
                 .parent
                 .map(|parent| table.entry(parent).map(|parent| parent.importance))
@@ -619,8 +581,8 @@ impl PlaceSearch<'_> {
                     named,
                     !matches!(order, PlaceOrder::Bare) && layer == Layer::Region,
                     fits,
-                    std::cmp::Reverse(entry.importance),
-                    std::cmp::Reverse(parent),
+                    Reverse(entry.importance),
+                    Reverse(parent),
                     rank,
                     entry.tier,
                     away,
@@ -1019,11 +981,11 @@ impl PlaceSearch<'_> {
             let known = records.prominence(hit.record_id)?;
             let fame = known.unwrap_or_default();
             let order = (
-                std::cmp::Reverse(exact),
+                Reverse(exact),
                 band,
-                std::cmp::Reverse(fame.importance / FAME_TIER),
-                std::cmp::Reverse(own),
-                std::cmp::Reverse(fame),
+                Reverse(fame.importance / FAME_TIER),
+                Reverse(own),
+                Reverse(fame),
             );
             let grouped = grouped.get(&hit.record_id).copied().unwrap_or(1);
             found.push((
@@ -1049,9 +1011,26 @@ type NamedRun = (Label, String);
 const TYPED_NAMES: usize = 64;
 const SAME_PLACE_DEPTH: usize = 8;
 
-enum Container {
-    Countries(Vec<CountryCode>, Vec<u32>),
-    Places(Vec<u32>),
+struct Container<'a> {
+    countries: &'a [CountryCode],
+    places: Vec<u32>,
+}
+
+impl Container<'_> {
+    fn matches_country(&self, country: Option<CountryCode>) -> bool {
+        country.is_some_and(|country| self.countries.contains(&country))
+    }
+}
+
+fn layer_fit(label: Label, layer: Layer) -> u8 {
+    let asked = area_layers(label);
+    if asked.first() == Some(&layer) {
+        0
+    } else if asked.contains(&layer) {
+        1
+    } else {
+        2
+    }
 }
 
 fn container_match(marked: bool, agrees: Option<&Vec<bool>>, at: usize) -> PartMatch {
@@ -1141,39 +1120,48 @@ fn stated_places(
             search_key(text).is_some_and(|key| key == tail || key.ends_with(&format!(" {tail}")))
         })
     };
-    let lookup = |text: &str| -> Result<Vec<u32>> {
-        let mut found = table.exact(text);
+    if pieces.iter().any(|piece| {
+        !matches!(
+            piece.label,
+            Label::Locality | Label::Region | Label::Postcode | Label::Country | Label::Other
+        )
+    }) {
+        return Ok(None);
+    }
+    let fields = readings::query_fields(query_text, pieces, |_, word, joiner| {
+        (joiner, word.to_owned())
+    });
+    let exact = |text: &str| Ok(!table.exact(text).is_empty());
+    let names = |text: &str| {
         if ends_typed(text) {
-            for id in table.prefix(text, None, TYPED_NAMES)? {
-                if !found.contains(&id) {
-                    found.push(id);
-                }
-            }
+            Ok(!table.prefix(text, None, 1)?.is_empty())
+        } else {
+            exact(text)
         }
-        Ok(found)
     };
-    let Some((mut runs, mut guessed, mut own_field)) = place_runs(query_text, pieces, &lookup)?
-    else {
+    let Some(mut parsed) = place_runs(&fields, names)? else {
         return Ok(None);
     };
     if tail.is_some()
-        && let Some((split, split_guessed, split_own_field)) =
-            place_runs(query_text, pieces, &|text: &str| Ok(table.exact(text)))?
-        && split.len() > runs.len()
-        && !(split_guessed
-            && runs.len() == 1
+        && let Some(split) = place_runs(&fields, exact)?
+        && split.runs.len() > parsed.runs.len()
+        && !(split.guessed
+            && parsed.runs.len() == 1
             && pieces.iter().all(|piece| piece.label == Label::Locality))
     {
-        let mut split_named = Vec::with_capacity(split.len());
-        for (_, text) in &split {
+        let mut split_named = Vec::with_capacity(split.runs.len());
+        for (_, text) in &split.runs {
             split_named.push(places_among(table, &table.exact(text))?);
         }
         if nests(table, &split_named)? {
-            runs = split;
-            guessed = split_guessed;
-            own_field = split_own_field;
+            parsed = split;
         }
     }
+    let PlaceRuns {
+        runs,
+        guessed,
+        own_field,
+    } = parsed;
     let typed = runs
         .last()
         .filter(|(_, text)| ends_typed(text))
@@ -1192,9 +1180,9 @@ fn stated_places(
     }
     if let Some(at) = typed {
         let text = &runs[at].1;
-        let contains = |id: u32| -> Result<bool> {
+        let holding_tier = |id: u32| -> Result<Option<PlaceLayer>> {
             let Some(tier) = table.entry(id)?.tier else {
-                return Ok(false);
+                return Ok(None);
             };
             let extent = table.extent(id)?;
             let mut stated = false;
@@ -1206,16 +1194,16 @@ fn stated_places(
                         && table.extent(inner)?.intersects(&extent);
                 }
                 if !held {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 stated = true;
             }
-            Ok(stated)
+            Ok(stated.then_some(tier))
         };
         let mut kept = Vec::new();
         let exact = table.exact(text);
         for &id in &exact {
-            if contains(id)? {
+            if holding_tier(id)?.is_some() {
                 kept.push(id);
             }
         }
@@ -1226,8 +1214,8 @@ fn stated_places(
         if kept.is_empty() && own_field {
             let mut begun = Vec::new();
             for id in table.prefix(text, None, TYPED_NAMES)? {
-                if contains(id)? {
-                    begun.push((table.entry(id)?.tier, id));
+                if let Some(tier) = holding_tier(id)? {
+                    begun.push((tier, id));
                 }
             }
             let nearest = begun.iter().map(|(tier, _)| *tier).max();
@@ -1237,9 +1225,9 @@ fn stated_places(
                     .filter(|(tier, _)| Some(*tier) == nearest)
                     .map(|(_, id)| id),
             );
-        }
-        if kept.is_empty() && own_field {
-            kept = places_among(table, &table.exact(text))?;
+            if kept.is_empty() {
+                kept = places_among(table, &exact)?;
+            }
         }
         if kept.is_empty() {
             return Ok(None);
@@ -1256,11 +1244,18 @@ fn stated_places(
     }))
 }
 
-type Run = (Label, Vec<(Option<char>, String)>);
+type Run = (Vec<(Option<char>, String)>, Label);
 
-fn run_text(words: &[(Option<char>, String)]) -> String {
+#[derive(Default)]
+struct PlaceRuns {
+    runs: Vec<NamedRun>,
+    guessed: bool,
+    own_field: bool,
+}
+
+fn run_text<'a>(words: impl IntoIterator<Item = &'a (Option<char>, String)>) -> String {
     let mut text = String::new();
-    for (at, (joiner, word)) in words.iter().enumerate() {
+    for (at, (joiner, word)) in words.into_iter().enumerate() {
         if at > 0 {
             text.push(joiner.unwrap_or(' '));
         }
@@ -1293,89 +1288,43 @@ fn nests(table: &places::Reader, named: &[Vec<u32>]) -> Result<bool> {
 }
 
 fn place_runs(
-    query_text: &str,
-    pieces: &[Tagged],
-    lookup: &impl Fn(&str) -> Result<Vec<u32>>,
-) -> Result<Option<(Vec<NamedRun>, bool, bool)>> {
-    let tokens = Tokens::new(query_text);
-    let aligned = tokens.len() == pieces.len();
-    let mut fields = Vec::<Vec<Run>>::new();
-    for (at, piece) in pieces.iter().enumerate() {
-        if !matches!(
-            piece.label,
-            Label::Locality | Label::Region | Label::Postcode | Label::Country | Label::Other
-        ) {
-            return Ok(None);
-        }
-        let word = if aligned {
-            tokens.words[at].clone()
-        } else {
-            piece.token.clone()
-        };
-        let joiner = aligned.then(|| tokens.joiners[at]).flatten();
-        if fields.is_empty() || (aligned && tokens.breaks[at]) {
-            fields.push(Vec::new());
-        }
-        let Some(field) = fields.last_mut() else {
-            return Ok(None);
-        };
-        match field.last_mut() {
-            Some((label, words)) if *label == piece.label => words.push((joiner, word)),
-            _ => field.push((piece.label, vec![(joiner, word)])),
-        }
-    }
-    let names = |words: &[(Option<char>, String)]| -> Result<bool> {
-        Ok(!lookup(&run_text(words))?.is_empty())
-    };
-    let mut runs = Vec::new();
-    let mut guessed = false;
-    let mut own_field = false;
-    let several = fields.len() > 1;
+    fields: &[Vec<Run>],
+    names: impl Fn(&str) -> Result<bool>,
+) -> Result<Option<PlaceRuns>> {
+    let mut parsed = PlaceRuns::default();
     for field in fields {
-        let whole = field
-            .iter()
-            .flat_map(|(_, words)| words.iter().cloned())
-            .collect::<Vec<_>>();
-        if field.len() > 1 && names(&whole)? {
-            let Some(label) = field
-                .iter()
-                .map(|(label, _)| *label)
-                .min_by_key(|label| fineness(*label))
-            else {
-                return Ok(None);
-            };
-            runs.push((label, run_text(&whole)));
-            own_field = several;
-            continue;
-        }
-        let mut split = Vec::<(Label, String)>::new();
-        for (label, words) in field {
-            if names(&words)? {
-                split.push((label, run_text(&words)));
+        if field.len() > 1 {
+            let text = run_text(field.iter().flat_map(|(words, _)| words));
+            if names(&text)? {
+                let label = field
+                    .iter()
+                    .map(|(_, label)| *label)
+                    .min_by_key(|label| fineness(*label))
+                    .expect("the field has several labels");
+                parsed.runs.push((label, text));
+                parsed.own_field = fields.len() > 1;
                 continue;
             }
+        }
+        let before = parsed.runs.len();
+        for (words, label) in field {
             let mut from = 0;
-            while from < words.len() {
-                let mut found = None;
+            'split: while from < words.len() {
                 for to in (from + 1..=words.len()).rev() {
-                    if names(&words[from..to])? {
-                        found = Some(to);
-                        break;
+                    let text = run_text(&words[from..to]);
+                    if names(&text)? {
+                        parsed.runs.push((*label, text));
+                        parsed.guessed |= from > 0;
+                        from = to;
+                        continue 'split;
                     }
                 }
-                if let Some(to) = found {
-                    split.push((label, run_text(&words[from..to])));
-                    guessed |= from > 0;
-                    from = to;
-                } else {
-                    return Ok(None);
-                }
+                return Ok(None);
             }
         }
-        own_field = several && split.len() == 1;
-        runs.extend(split);
+        parsed.own_field = fields.len() > 1 && parsed.runs.len() == before + 1;
     }
-    Ok((!runs.is_empty()).then_some((runs, guessed, own_field)))
+    Ok((!parsed.runs.is_empty()).then_some(parsed))
 }
 
 #[cfg(test)]

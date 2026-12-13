@@ -206,7 +206,7 @@ impl<'a> Queries<'a> {
                     && self.tagger.dictionaries().is_direction(&word.text))
             {
                 all_stand_in &= stands_in;
-                named.push((Occur::Should, what(&word.text)));
+                named.push(word);
                 Occur::Must
             } else {
                 Occur::Should
@@ -214,10 +214,14 @@ impl<'a> Queries<'a> {
             clauses.push((occur, query));
         }
         if all_stand_in && !named.is_empty() {
+            let names = named
+                .into_iter()
+                .map(|word| (Occur::Should, what(&word.text)))
+                .collect();
             clauses.push((
                 Occur::Must,
                 Box::new(ConstScoreQuery::new(
-                    Box::new(BooleanQuery::new(named)),
+                    Box::new(BooleanQuery::new(names)),
                     0.0,
                 )),
             ));
@@ -691,17 +695,16 @@ impl<'a> Queries<'a> {
         let searcher = self.reader.searcher();
         let mut spellings = Spellings::default();
         for plan in plans {
-            let subject_fields = if plan.house_number.is_some() {
-                vec![self.fields.street_text, self.fields.context_text]
+            let subject: &[Field] = if plan.house_number.is_some() {
+                &[self.fields.street_text, self.fields.context_text]
             } else {
-                vec![
+                &[
                     self.fields.name_text,
                     self.fields.content_text,
                     self.fields.context_text,
                 ]
             };
             let context_fields = [self.fields.context_text];
-            let subject = &subject_fields[..];
             let words = (plan.subject.iter())
                 .map(|word| (word.text.as_str(), word.corrected.as_deref(), subject))
                 .chain(
@@ -721,56 +724,48 @@ impl<'a> Queries<'a> {
                         .map(|word| (word.as_str(), None, &context_fields[..])),
                 );
             for (word, correction, fields) in words {
+                let variants = numbered_area::respellings(word);
+                let edits = allowed_edits(word);
+                let correction = correction.filter(|text| typo_distance(word, text).is_some());
                 for &field in fields {
-                    let respelt = numbered_area::respellings(word)
-                        .into_iter()
+                    let std::collections::hash_map::Entry::Vacant(slot) =
+                        spellings.words.entry((field, word.to_owned()))
+                    else {
+                        continue;
+                    };
+                    let respelt = variants
+                        .iter()
                         .filter(|text| {
                             self.doc_freq(&searcher, &Term::from_field_text(field, text))
                                 .is_ok_and(|documents| documents > 0)
                         })
+                        .cloned()
                         .collect::<Vec<_>>();
-                    if !respelt.is_empty() {
-                        spellings.words.insert(
-                            (field, word.to_string()),
-                            Spelt {
-                                corrected: None,
-                                near: respelt,
-                            },
-                        );
-                    }
-                }
-                let Some(most) = allowed_edits(word) else {
-                    continue;
-                };
-                let dfa = automaton_builder(most).build_dfa(word);
-                let first = first_chars(word);
-                let correction = correction
-                    .filter(|correction| {
-                        correction.starts_with(first)
-                            && matches!(dfa.eval(correction), Distance::Exact(_))
-                    })
-                    .map(str::to_string);
-                for &field in fields {
-                    if spellings.words.contains_key(&(field, word.to_string())) {
-                        continue;
-                    }
-                    let near = self.near_terms(
-                        &searcher,
-                        field,
-                        word,
-                        Edits::Whole(most),
-                        correction.as_deref(),
-                    )?;
-                    if near.is_empty() && correction.is_none() {
-                        continue;
-                    }
-                    spellings.words.insert(
-                        (field, word.to_string()),
+                    let spelt = if respelt.is_empty() {
+                        let Some(most) = edits else {
+                            continue;
+                        };
+                        let near = self.near_terms(
+                            &searcher,
+                            field,
+                            word,
+                            Edits::Whole(most),
+                            correction,
+                        )?;
+                        if near.is_empty() && correction.is_none() {
+                            continue;
+                        }
                         Spelt {
-                            corrected: correction.clone(),
+                            corrected: correction.map(str::to_owned),
                             near,
-                        },
-                    );
+                        }
+                    } else {
+                        Spelt {
+                            corrected: None,
+                            near: respelt,
+                        }
+                    };
+                    slot.insert(spelt);
                 }
             }
         }

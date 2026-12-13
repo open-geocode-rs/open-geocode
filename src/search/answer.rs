@@ -103,10 +103,8 @@ fn guesses_a_held_house(hit: &TextSearchHit, held: &[TextSearchHit]) -> bool {
 
 impl HouseFit {
     fn of(placement: Placement, precision: Precision, carries_house: bool) -> Self {
-        if matches!(
-            placement,
-            Placement::Held | Placement::Detail | Placement::Silent
-        ) && precision <= Precision::Neighbour
+        if (placement.is_held() || placement == Placement::Silent)
+            && precision <= Precision::Neighbour
             && carries_house
         {
             Self::Inside
@@ -320,7 +318,7 @@ impl TextSearcher {
         });
         let house_held = any_numbered
             && pool.candidates.iter().any(|candidate| {
-                matches!(candidate.hit.placement, Placement::Held | Placement::Detail)
+                candidate.hit.placement.is_held()
                     && Precision::of(&candidate.hit, true) <= Precision::Neighbour
             });
         let exact_address = numbered
@@ -623,9 +621,7 @@ impl TextSearcher {
             {
                 if represented.insert(id) {
                     let mut place = TextSearchHit::of_record(id, self.pack.record_summary(id)?);
-                    place.named_place = true;
-                    place.fallback = true;
-                    place.score = hit.score;
+                    mark_place(&mut place, hit.score);
                     place.matched = hit.matched;
                     place.matched.street = Some(PartMatch::Unmatched);
                     place.matched.locality = Some(PartMatch::Matched);
@@ -712,9 +708,7 @@ impl TextSearcher {
                 Some(found) => hits.remove(found),
                 None => TextSearchHit::of_record(row, self.pack.record_summary(row)?),
             };
-            hit.named_place = true;
-            hit.fallback = true;
-            hit.score = hits[at - 1].score;
+            mark_place(&mut hit, hits[at - 1].score);
             hits.insert(at, hit);
         }
         hits.truncate(limit);
@@ -852,6 +846,12 @@ impl<'p> StandIns<'p> {
         }
         Ok(beyond)
     }
+}
+
+fn mark_place(hit: &mut TextSearchHit, score: Score) {
+    hit.named_place = true;
+    hit.fallback = true;
+    hit.score = score;
 }
 
 fn carried_words(pack: &pack::Reader, hit: &TextSearchHit) -> Result<Vec<String>> {

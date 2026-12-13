@@ -155,7 +155,7 @@ impl TextSearcher {
     ) -> Result<Option<NameOrder>> {
         let mut parts = Vec::new();
         let mut found = Vec::<TextSearchHit>::new();
-        let fields = query_fields(query_text, pieces);
+        let fields = readings::query_fields(query_text, pieces, |piece, _, _| piece.token.clone());
         if let [first, next, rest @ ..] = fields.as_slice()
             && next.iter().any(|(_, label)| *label == Label::Locality)
             && rest
@@ -257,6 +257,24 @@ impl TextSearcher {
             filters.countries,
             filters.bbox,
         );
+        let on_street = |asked: &str, near, within: &[String]| {
+            self.place_search(request).by_name(
+                asked,
+                asked,
+                &addresses,
+                near,
+                NAMED_WINDOW,
+                within,
+                &[],
+            )
+        };
+        let address = |street: &str, record| -> Result<StatingAddress> {
+            let (_, lon, lat) = self.pack.records().point(record)?;
+            Ok(StatingAddress {
+                street: street.to_owned(),
+                point: [lon, lat],
+            })
+        };
         let street_keys = parts
             .iter()
             .filter(|part| part.may_name_a_street())
@@ -273,15 +291,7 @@ impl TextSearcher {
                 .collect::<Vec<_>>();
             let mut gathered = HashSet::new();
             for asked in &street_keys {
-                for (hit, by_name) in self.place_search(request).by_name(
-                    asked,
-                    asked,
-                    &addresses,
-                    focus,
-                    NAMED_WINDOW,
-                    &within,
-                    &[],
-                )? {
+                for (hit, by_name) in on_street(asked, focus, &within)? {
                     if self.postcodes().postcode_standing(&hit, postcode)? != Some(Standing::Own) {
                         continue;
                     }
@@ -293,26 +303,14 @@ impl TextSearcher {
                         continue;
                     }
                     for record in hit.record_id..hit.record_id + by_name.grouped {
-                        let (_, lon, lat) = self.pack.records().point(record)?;
-                        part.stating.push(StatingAddress {
-                            street: street.clone(),
-                            point: [lon, lat],
-                        });
+                        part.stating.push(address(&street, record)?);
                     }
                 }
             }
             let mut seen = HashSet::new();
             for near in postcode.areas.iter().filter_map(|area| area.points.first()) {
                 for asked in &street_keys {
-                    for (hit, by_name) in self.place_search(request).by_name(
-                        asked,
-                        asked,
-                        &addresses,
-                        Some(*near),
-                        NAMED_WINDOW,
-                        &[],
-                        &[],
-                    )? {
+                    for (hit, by_name) in on_street(asked, Some(*near), &[])? {
                         let Some(street) =
                             hit.record.address.street.as_deref().and_then(search_key)
                         else {
@@ -329,11 +327,7 @@ impl TextSearcher {
                                     .filter_map(|own| crate::text_index::compact_postcode(own))
                                     .any(|own| postcode.holds(&own))
                             {
-                                let (_, lon, lat) = self.pack.records().point(record)?;
-                                part.stating_others.push(StatingAddress {
-                                    street: street.clone(),
-                                    point: [lon, lat],
-                                });
+                                part.stating_others.push(address(&street, record)?);
                             }
                         }
                     }
@@ -422,12 +416,11 @@ impl TextSearcher {
     }
 
     fn sought(&self, order: &NameOrder, hits: &[TextSearchHit]) -> Result<usize> {
-        let records = hits.iter().chain(&order.found).collect::<Vec<_>>();
         let mut named = Vec::with_capacity(order.parts.len());
         for (at, part) in order.parts.iter().enumerate() {
             let mut by_part = part.named.clone();
             let mut seen = by_part.iter().copied().collect::<HashSet<_>>();
-            for hit in &records {
+            for hit in hits.iter().chain(&order.found) {
                 if !seen.contains(&hit.record_id)
                     && self.part_naming(part, hit.record_id, &hit.record.layer)? <= Naming::Misspelt
                 {
@@ -614,15 +607,11 @@ impl TextSearcher {
         Ok(best)
     }
 
-    fn is_code_of(&self, key: &str, record: RowIndex, layer: &str) -> bool {
-        is_code_of(&self.pack, self.tagger.dictionaries(), key, record, layer)
-    }
-
     fn naming_as(&self, key: &str, record: RowIndex, layer: &str) -> Result<Naming> {
-        if self.is_code_of(key, record, layer) {
+        let dictionaries = self.tagger.dictionaries();
+        if is_code_of(&self.pack, dictionaries, key, record, layer) {
             return Ok(Naming::Whole);
         }
-        let dictionaries = self.tagger.dictionaries();
         let part = key.split_whitespace().collect::<Vec<_>>();
         let kind = Kind::of(layer);
         let part_free = kind.map_or_else(Vec::new, |kind| type_free(key, kind, dictionaries));
@@ -638,18 +627,10 @@ impl TextSearcher {
             if name == key {
                 return Ok(Naming::Whole);
             }
-            let naming = if part_free.contains(&name)
-                || kind.is_some_and(|kind| {
-                    type_free(&name, kind, dictionaries)
-                        .iter()
-                        .any(|free| free == key)
-                }) {
+            let free = kind.map_or_else(Vec::new, |kind| type_free(&name, kind, dictionaries));
+            let naming = if part_free.contains(&name) || free.iter().any(|free| free == key) {
                 Naming::BarType
-            } else if kind == Some(Kind::Street)
-                && !part_free.is_empty()
-                && type_free(&name, Kind::Street, dictionaries)
-                    .iter()
-                    .any(|free| part_free.contains(free))
+            } else if kind == Some(Kind::Street) && free.iter().any(|free| part_free.contains(free))
             {
                 Naming::OtherType
             } else if part.iter().all(|word| {
@@ -925,10 +906,7 @@ impl TextSearcher {
                 continue;
             };
             if name.split_whitespace().all(|word| {
-                written.contains(word)
-                    || (street
-                        && dictionaries.is_street_type(word)
-                        && !dictionaries.is_direction(word))
+                written.contains(word) || (street && removable_street_type(dictionaries, word))
             }) {
                 return Ok(true);
             }
@@ -1127,27 +1105,23 @@ impl TextSearcher {
         let mut matched = QueryMatch::default();
         let holding = self.areas_holding(hit.record_id)?;
         for (at, part) in order.parts.iter().enumerate() {
-            let (how, layer) = if at == sought {
+            let (how, label) = if at == sought {
                 let how = match self.part_naming(part, hit.record_id, &hit.record.layer)? {
                     Naming::AsWritten | Naming::Whole => PartMatch::Matched,
-                    Naming::BarType => {
-                        if self.writes_a_name(&part.key, hit)? {
-                            PartMatch::Matched
-                        } else {
-                            PartMatch::Partial
-                        }
+                    Naming::BarType if self.writes_a_name(&part.key, hit)? => PartMatch::Matched,
+                    Naming::BarType | Naming::Misspelt | Naming::InPart | Naming::OtherType => {
+                        PartMatch::Partial
                     }
-                    Naming::Misspelt | Naming::InPart | Naming::OtherType => PartMatch::Partial,
                     Naming::None => PartMatch::Unmatched,
                 };
-                (how, Some(hit.record.layer.clone()))
+                (how, slot_label(&hit.record.layer))
             } else if part.postcode.is_some() {
                 let how = Standing::part(self.postcode_places(part, hit.record_id)?.standing);
-                (how, Some(Layer::Postcode.as_str().to_string()))
+                (how, Some(Label::Postcode))
             } else if let Some(&area) = holding.iter().find(|area| part.areas.contains(area)) {
                 (
                     PartMatch::Matched,
-                    Some(self.pack.record_summary(area)?.layer),
+                    slot_label(&self.pack.record_summary(area)?.layer),
                 )
             } else {
                 let how = if self.placing_by_longer(part, &holding)? {
@@ -1155,7 +1129,7 @@ impl TextSearcher {
                 } else {
                     PartMatch::Unmatched
                 };
-                let layer = [
+                let label = [
                     Layer::Postcode,
                     Layer::Locality,
                     Layer::Region,
@@ -1163,11 +1137,10 @@ impl TextSearcher {
                 ]
                 .into_iter()
                 .find(|layer| part.area_layers.contains(layer))
-                .map(|layer| layer.as_str().to_string());
-                (how, layer)
+                .and_then(|layer| slot_label(layer.as_str()));
+                (how, label)
             };
-            let slot = layer.as_deref().and_then(slot_label).unwrap_or(part.label);
-            if let Some(slot) = part_of(&mut matched, slot) {
+            if let Some(slot) = part_of(&mut matched, label.unwrap_or(part.label)) {
                 *slot = Some(slot.map_or(how, |held| held.max(how)));
             }
         }
@@ -1275,6 +1248,10 @@ impl Kind {
     }
 }
 
+fn removable_street_type(dictionaries: &Dictionaries, word: &str) -> bool {
+    dictionaries.is_street_type(word) && !dictionaries.is_direction(word)
+}
+
 fn type_free(key: &str, kind: Kind, dictionaries: &Dictionaries) -> Vec<String> {
     let mut free = match kind {
         Kind::Area => lattice::dictionary::admin_aliases(key),
@@ -1283,7 +1260,7 @@ fn type_free(key: &str, kind: Kind, dictionaries: &Dictionaries) -> Vec<String> 
             let mut free = Vec::new();
             if words.len() > 1 {
                 for (at, word) in words.iter().enumerate() {
-                    if dictionaries.is_street_type(word) && !dictionaries.is_direction(word) {
+                    if removable_street_type(dictionaries, word) {
                         free.push(
                             words
                                 .iter()
@@ -1310,27 +1287,6 @@ fn field_words(field: &[(Vec<String>, Label)]) -> Vec<String> {
         .iter()
         .flat_map(|(words, _)| words.iter().cloned())
         .collect()
-}
-
-fn query_fields(query_text: &str, pieces: &[Tagged]) -> Vec<Vec<(Vec<String>, Label)>> {
-    let tokens = Tokens::new(query_text);
-    let breaks = if tokens.words.len() == pieces.len() {
-        tokens.breaks
-    } else {
-        vec![false; pieces.len()]
-    };
-    let mut fields = Vec::<Vec<(Vec<String>, Label)>>::new();
-    for (at, piece) in pieces.iter().enumerate() {
-        if at == 0 || breaks.get(at).copied().unwrap_or(false) {
-            fields.push(Vec::new());
-        }
-        let field = fields.last_mut().expect("a field");
-        match field.last_mut() {
-            Some((words, label)) if *label == piece.label => words.push(piece.token.clone()),
-            _ => field.push((vec![piece.token.clone()], piece.label)),
-        }
-    }
-    fields
 }
 
 #[cfg(test)]

@@ -60,30 +60,7 @@ impl<'a> Judging<'a> {
             {
                 continue;
             }
-            let label = label_words(&hit.record);
-            let forms = label
-                .iter()
-                .map(|label| lattice::other_forms(label))
-                .collect::<Vec<_>>();
-            let written = |text: &String, corrected: &Option<String>| {
-                label.iter().zip(&forms).any(|(label, forms)| {
-                    label == text || corrected.as_ref() == Some(label) || forms.contains(text)
-                })
-            };
-            let edits = sought
-                .iter()
-                .filter_map(|(text, corrected)| {
-                    if written(text, corrected) {
-                        Some(0)
-                    } else {
-                        label
-                            .iter()
-                            .filter_map(|label| typo_distance(text, label))
-                            .min()
-                    }
-                })
-                .max()
-                .unwrap_or(0);
+            let (edits, dropped) = word_errors(&sought, &label_words(&hit.record));
             let features = &mut hit.features;
             features.pass = if plan.house_number.is_some() && !hit.signals.house_level {
                 attempt.pass()
@@ -91,22 +68,10 @@ impl<'a> Judging<'a> {
                 attempt.best_pass()
             };
             features.edits = edits;
-            features.postcode = if ranking.postcode.forms.is_empty() {
-                Agreement::Unstated
-            } else {
-                agreement(verdict.postcode.and_then(|stand| match stand {
-                    Stand::Holds | Stand::Partly => Some(true),
-                    Stand::Contradicts => Some(false),
-                    Stand::Silent => None,
-                }))
-            };
-            features.area = match verdict.town {
-                Some(Stand::Holds | Stand::Partly) => Agreement::Agrees,
-                Some(Stand::Contradicts) => Agreement::Contradicts,
-                Some(Stand::Silent) => Agreement::Unknown,
-                None if town_stated => Agreement::Unknown,
-                None => Agreement::Unstated,
-            };
+            features.dropped_words = dropped;
+            features.postcode =
+                place_agreement(verdict.postcode, !ranking.postcode.forms.is_empty());
+            features.area = place_agreement(verdict.town, town_stated || verdict.town.is_some());
             features.number = plan
                 .house_number
                 .as_ref()
@@ -115,12 +80,6 @@ impl<'a> Judging<'a> {
                 .unit
                 .as_ref()
                 .map(|_| unit_rank(&hit.record, ranking) == 0);
-            features.dropped_words = count(sought.iter().filter(|(text, corrected)| {
-                !written(text, corrected)
-                    && !label
-                        .iter()
-                        .any(|label| typo_distance(text, label).is_some())
-            }));
             if verdict.placement.is_outside() {
                 outside.push(hit);
             } else if verdict.postcode == Some(Stand::Contradicts)
@@ -242,40 +201,24 @@ impl<'a> Judging<'a> {
     }
 
     pub(super) fn street_contradicts(&self, stated: &Descriptors, hit: &TextSearchHit) -> bool {
-        if stated.names.is_empty() || (stated.directions.is_empty() && stated.types.is_empty()) {
-            return false;
-        }
-        let street = street_or_place(&hit.record);
-        let Some(street) = street.and_then(street_search_text) else {
-            return false;
-        };
-        let own = self.descriptors(street.split_whitespace());
-        let named = stated.names.iter().all(|word| {
-            own.names.contains(word)
-                || lattice::other_forms(word)
-                    .iter()
-                    .any(|form| own.names.contains(form))
-        });
-        if !named {
-            return false;
-        }
-        let differs = |stated: &HashSet<String>, own: &HashSet<String>| {
-            !stated.is_empty() && stated.is_disjoint(own)
-        };
-        (differs(&stated.directions, &own.directions) && stated.directions.is_disjoint(&own.types))
-            || (!own.types.is_empty()
-                && differs(&stated.types, &own.types)
-                && stated.types.is_disjoint(&own.directions))
+        stated.qualified()
+            && self
+                .street_descriptors(hit)
+                .is_some_and(|own| stated.contradicts(&own))
+    }
+
+    fn street_descriptors(&self, hit: &TextSearchHit) -> Option<Descriptors> {
+        let street = street_or_place(&hit.record).and_then(street_search_text)?;
+        Some(self.descriptors(street.split_whitespace()))
     }
 
     pub(super) fn street_fit(&self, stated: &Descriptors, hit: &TextSearchHit) -> StreetFit {
-        if self.street_contradicts(stated, hit) {
-            return StreetFit::Contradicts;
-        }
-        let Some(street) = street_or_place(&hit.record).and_then(street_search_text) else {
+        let Some(own) = self.street_descriptors(hit) else {
             return StreetFit::Exact;
         };
-        let own = self.descriptors(street.split_whitespace());
+        if stated.qualified() && stated.contradicts(&own) {
+            return StreetFit::Contradicts;
+        }
         let written = |word: &String| {
             stated.directions.contains(word)
                 || stated.types.contains(word)
@@ -565,6 +508,67 @@ pub(super) struct Descriptors {
     pub(super) written: Vec<String>,
 }
 
+impl Descriptors {
+    fn qualified(&self) -> bool {
+        !self.names.is_empty() && (!self.directions.is_empty() || !self.types.is_empty())
+    }
+
+    fn contradicts(&self, own: &Self) -> bool {
+        let named = self.names.iter().all(|word| {
+            own.names.contains(word)
+                || lattice::other_forms(word)
+                    .iter()
+                    .any(|form| own.names.contains(form))
+        });
+        if !named {
+            return false;
+        }
+        let differs = |stated: &HashSet<String>, own: &HashSet<String>| {
+            !stated.is_empty() && stated.is_disjoint(own)
+        };
+        (differs(&self.directions, &own.directions) && self.directions.is_disjoint(&own.types))
+            || (!own.types.is_empty()
+                && differs(&self.types, &own.types)
+                && self.types.is_disjoint(&own.directions))
+    }
+}
+
+fn place_agreement(stand: Option<Stand>, stated: bool) -> Agreement {
+    if !stated {
+        return Agreement::Unstated;
+    }
+    match stand {
+        Some(Stand::Holds | Stand::Partly) => Agreement::Agrees,
+        Some(Stand::Contradicts) => Agreement::Contradicts,
+        Some(Stand::Silent) | None => Agreement::Unknown,
+    }
+}
+
+fn word_errors(sought: &[(&String, &Option<String>)], label: &[String]) -> (u8, u8) {
+    let forms = label
+        .iter()
+        .map(|word| lattice::other_forms(word))
+        .collect::<Vec<_>>();
+    let mut edits = 0;
+    let mut dropped = 0u8;
+    for &(text, corrected) in sought {
+        if label.iter().zip(&forms).any(|(word, forms)| {
+            word == text || corrected.as_ref() == Some(word) || forms.contains(text)
+        }) {
+            continue;
+        }
+        match label
+            .iter()
+            .filter_map(|word| typo_distance(text, word))
+            .min()
+        {
+            Some(distance) => edits = edits.max(distance),
+            None => dropped = dropped.saturating_add(1),
+        }
+    }
+    (edits, dropped)
+}
+
 pub(super) struct Judged {
     pub(super) hits: Vec<TextSearchHit>,
     pub(super) contradicted: Vec<TextSearchHit>,
@@ -605,6 +609,35 @@ mod tests {
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
     use std::sync::LazyLock;
+
+    #[test]
+    fn only_words_without_a_match_or_near_spelling_count_as_dropped() {
+        let label = ["brookfield".to_string(), "road".to_string()];
+        let cases = [
+            ("brookfield".to_string(), None, 0, 0),
+            ("brookfeld".to_string(), None, 1, 0),
+            (
+                "brookfild".to_string(),
+                Some("brookfield".to_string()),
+                0,
+                0,
+            ),
+            ("waterway".to_string(), None, 0, 1),
+            ("34".to_string(), None, 0, 1),
+        ];
+        for left in &cases {
+            for right in &cases {
+                let sought = [(&left.0, &left.1), (&right.0, &right.1)];
+                assert_eq!(
+                    word_errors(&sought, &label),
+                    (left.2.max(right.2), left.3 + right.3),
+                    "{sought:?}"
+                );
+            }
+        }
+        let missing = vec![(&cases[3].0, &cases[3].1); 300];
+        assert_eq!(word_errors(&missing, &label), (0, u8::MAX));
+    }
 
     #[test]
     fn a_number_and_street_type_do_not_identify_a_house_when_the_unit_is_unmatched() {

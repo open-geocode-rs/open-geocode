@@ -90,29 +90,25 @@ impl<'a> super::documents::Documents<'a> {
                 rank.plain_documents(weight.as_ref(), &keys, window, HELD_SCORES, request)?;
             return rank.rank_documents(top_docs, limit, accept);
         }
-        if let Some(ranges) = self.near_ranges(ranking) {
-            let mut near = top::Ranked::new(&keys, &searcher, window);
+        let mut collect = |ranges: Option<&near::Ranges>| -> Result<_> {
+            let mut ranked = top::Ranked::new(&keys, &searcher, window);
             let outside = top::walk(
                 &searcher,
                 weight.as_ref(),
-                Some(&ranges),
+                ranges,
                 request,
-                |address, score| near.offer(address, score),
+                |address, score| ranked.offer(address, score),
             )?;
-            let hits = rank.rank_documents(near.into_sorted(), limit, accept)?;
+            let hits = rank.rank_documents(ranked.into_sorted(), limit, accept)?;
+            Ok((hits, outside))
+        };
+        if let Some(ranges) = self.near_ranges(ranking) {
+            let (hits, outside) = collect(Some(&ranges))?;
             if !hits.is_empty() || !outside {
                 return Ok(hits);
             }
         }
-        let mut every = top::Ranked::new(&keys, &searcher, window);
-        top::walk(
-            &searcher,
-            weight.as_ref(),
-            None,
-            request,
-            |address, score| every.offer(address, score),
-        )?;
-        rank.rank_documents(every.into_sorted(), limit, accept)
+        collect(None).map(|(hits, _)| hits)
     }
 
     fn near_ranges(&self, ranking: &Ranking) -> Option<near::Ranges> {
@@ -307,13 +303,7 @@ impl RankWindow<'_> {
                 cutoff = Some(key);
             }
         }
-        let sure = sure_abbreviations(
-            hits.iter().map(|(_, _, hit)| hit),
-            &abbreviations,
-            self.ranking,
-        );
-        let mut sure = sure.into_iter();
-        hits.retain(|_| sure.next().unwrap_or(true));
+        retain_sure_abbreviations(&mut hits, &abbreviations, self.ranking);
         let demoted = self.demoted(hits.iter().map(|(_, _, hit)| hit))?;
         let mut hits = hits.into_iter().zip(demoted).collect::<Vec<_>>();
         hits.sort_by(
@@ -359,6 +349,12 @@ impl RankWindow<'_> {
         &self,
         hits: impl Iterator<Item = &'a TextSearchHit> + Clone,
     ) -> Result<Vec<bool>> {
+        if !hits
+            .clone()
+            .any(|hit| hit.record.layer == Layer::Poi.as_str())
+        {
+            return Ok(vec![false; hits.count()]);
+        }
         let anchors = hits
             .clone()
             .filter(|hit| {
@@ -857,10 +853,10 @@ impl RankKeys<'_> {
             fame_first: self.ranking.fame_first,
             typed_words: self.ranking.typed_words,
             whole_last: match &self.ranking.whole_last {
-                Some(term) => segment
+                Some(term) if self.ranking.near_first => segment
                     .inverted_index(term.field())?
                     .read_postings(term, IndexRecordOption::Basic)?,
-                None => None,
+                _ => None,
             },
             house_number: columns.house_number.clone(),
             interpolation_start: columns.interpolation_start.clone(),
@@ -1030,11 +1026,14 @@ struct Prior {
     disputed: bool,
 }
 
-fn sure_abbreviations<'h>(
-    hits: impl Iterator<Item = &'h TextSearchHit>,
+fn retain_sure_abbreviations(
+    hits: &mut Vec<(RankKey, TieBreak, TextSearchHit)>,
     abbreviations: &[Option<String>],
     ranking: &Ranking,
-) -> Vec<bool> {
+) {
+    if !abbreviations.iter().any(Option::is_some) {
+        return;
+    }
     let street = |hit: &TextSearchHit| {
         let key = |value: &Option<String>| value.as_deref().and_then(search_key);
         (
@@ -1042,10 +1041,9 @@ fn sure_abbreviations<'h>(
             key(&hit.record.address.locality),
         )
     };
-    let hits = hits.collect::<Vec<_>>();
     let mut full = HashSet::new();
     let mut named = HashMap::<_, Vec<Vec<&str>>>::new();
-    for (hit, abbreviated) in hits.iter().zip(abbreviations) {
+    for ((_, _, hit), abbreviated) in hits.iter().zip(abbreviations) {
         match abbreviated {
             Some(term) => {
                 let runs = number_runs(term);
@@ -1067,16 +1065,13 @@ fn sure_abbreviations<'h>(
             None => {}
         }
     }
-    hits.iter()
-        .zip(abbreviations)
-        .map(|(hit, abbreviated)| {
-            abbreviated.is_none() || {
-                let street = street(hit);
-                !full.contains(&street)
-                    && named.get(&street).is_some_and(|numbers| numbers.len() == 1)
-            }
-        })
-        .collect()
+    let mut abbreviated = abbreviations.iter();
+    hits.retain(|(_, _, hit)| {
+        abbreviated.next().is_none_or(Option::is_none) || {
+            let street = street(hit);
+            !full.contains(&street) && named.get(&street).is_some_and(|numbers| numbers.len() == 1)
+        }
+    });
 }
 
 #[cfg(test)]

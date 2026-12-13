@@ -51,13 +51,18 @@ pub(super) struct Stated {
 }
 
 impl Stated {
-    fn by_name(&self) -> Option<Self> {
-        (!self.ids.is_empty() && !self.known_forms.is_empty()).then(|| Self {
+    fn best_stand(&self, judge: impl Fn(&Self) -> Result<Stand>) -> Result<Stand> {
+        let stand = judge(self)?;
+        if stand == Stand::Holds || self.ids.is_empty() || self.known_forms.is_empty() {
+            return Ok(stand);
+        }
+        let named = Self {
             names: self.known_forms.clone(),
             ids: Vec::new(),
             known_forms: Vec::new(),
             ..self.clone()
-        })
+        };
+        Ok(stand.min(judge(&named)?))
     }
 
     fn holds_id(&self, id: RowIndex) -> bool {
@@ -282,7 +287,7 @@ pub(super) enum Stand {
 }
 
 impl Stand {
-    fn holds(self) -> bool {
+    pub(super) fn holds(self) -> bool {
         matches!(self, Self::Holds | Self::Partly)
     }
 
@@ -309,6 +314,14 @@ pub(crate) enum Placement {
 }
 
 impl Placement {
+    pub(super) fn is_held(self) -> bool {
+        matches!(self, Self::Held | Self::Detail)
+    }
+
+    pub(super) fn is_held_or_beside(self) -> bool {
+        self.is_held() || self == Self::Beside
+    }
+
     pub(super) fn is_outside(self) -> bool {
         matches!(self, Self::Misstated | Self::Outside | Self::Abroad)
     }
@@ -1267,40 +1280,13 @@ impl Placer<'_, '_> {
         hit: &TextSearchHit,
         session: &Request,
     ) -> Result<Verdict> {
+        #[cfg(test)]
+        if let Some(delay) = session.judge_delay.take() {
+            std::thread::sleep(delay);
+        }
         let record = self.record(hit, session)?;
         let country_of = record.hit.features.country.or(record.chain.country);
         let country = country_stand(&stated.countries, stated.requested, country_of);
-        let region = match stated.region.as_ref() {
-            Some(region) => {
-                let stand = self.region_stand(region, &record)?;
-                let as_town = match &stated.region_town {
-                    Some(town) if stand != Stand::Holds => {
-                        self.town_stand(town, &stated.postcode, &record, session)? == Stand::Holds
-                    }
-                    _ => false,
-                };
-                Some(if as_town { Stand::Holds } else { stand })
-            }
-            None => None,
-        };
-        let district = match stated.district.as_ref() {
-            Some(_) if record.finer(Tier::District) => Some(Stand::Silent),
-            Some(district) if self.holds_any(&district.ids, &record, None)? => Some(Stand::Holds),
-            Some(_) if record.chain.districts.is_empty() => Some(Stand::Silent),
-            Some(_) => Some(Stand::Contradicts),
-            None => None,
-        };
-        let town = stated
-            .town
-            .as_ref()
-            .map(|town| self.town_stand(town, &stated.postcode, &record, session))
-            .transpose()?;
-        let detail = match &stated.detail {
-            Some(detail) => {
-                Some(self.detail_stand(detail, stated.town.as_ref(), &record, session)?)
-            }
-            None => None,
-        };
         let postcode = if stated.postcode.forms.is_empty() {
             None
         } else {
@@ -1317,12 +1303,42 @@ impl Placer<'_, '_> {
                 },
             )
         };
+        let town_stand = |town: &Stated| {
+            town.best_stand(|form| self.town_stand(form, postcode, &record, session))
+        };
+        let region = match stated.region.as_ref() {
+            Some(region) => {
+                let stand = self.region_stand(region, &record)?;
+                let as_town = match &stated.region_town {
+                    Some(town) if stand != Stand::Holds => town_stand(town)? == Stand::Holds,
+                    _ => false,
+                };
+                Some(if as_town { Stand::Holds } else { stand })
+            }
+            None => None,
+        };
+        let district = match stated.district.as_ref() {
+            Some(_) if record.finer(Tier::District) => Some(Stand::Silent),
+            Some(district) if self.holds_any(&district.ids, &record, None)? => Some(Stand::Holds),
+            Some(_) if record.chain.districts.is_empty() => Some(Stand::Silent),
+            Some(_) => Some(Stand::Contradicts),
+            None => None,
+        };
+        let town = stated.town.as_ref().map(town_stand).transpose()?;
+        let detail = stated
+            .detail
+            .as_ref()
+            .map(|detail| {
+                detail.best_stand(|form| {
+                    self.detail_stand(form, stated.town.as_ref(), &record, session)
+                })
+            })
+            .transpose()?;
         let contradicts = |stand: Option<Stand>| stand == Some(Stand::Contradicts);
         let finest = detail.or(town).or(region).or(country);
-        let ordering = if stated.town.is_some() { town } else { region };
-        let outside = [region, district, town, detail]
-            .into_iter()
-            .any(contradicts);
+        let ordering = town.or(region);
+        let areas = [region, district, town, detail];
+        let outside = areas.into_iter().any(contradicts);
         let beside = town == Some(Stand::Contradicts)
             && [region, district, detail, postcode]
                 .into_iter()
@@ -1345,11 +1361,7 @@ impl Placer<'_, '_> {
             Placement::Misstated
         } else if outside {
             Placement::Outside
-        } else if contradicts(postcode)
-            && ![region, district, town, detail]
-                .into_iter()
-                .any(|stand| stand.is_some_and(Stand::holds))
-        {
+        } else if contradicts(postcode) && !areas.into_iter().flatten().any(Stand::holds) {
             Placement::Postcode
         } else if finest.is_none_or(Stand::holds) {
             Placement::Held
@@ -1358,7 +1370,7 @@ impl Placer<'_, '_> {
         } else {
             Placement::Silent
         };
-        let verdict = Verdict {
+        Ok(Verdict {
             placement,
             country,
             region,
@@ -1366,8 +1378,7 @@ impl Placer<'_, '_> {
             town,
             detail,
             postcode,
-        };
-        Ok(verdict)
+        })
     }
 
     pub(super) fn names_stated_towns(
@@ -1400,7 +1411,16 @@ impl Placer<'_, '_> {
     }
 
     fn record<'h>(&self, hit: &'h TextSearchHit, session: &Request) -> Result<Record<'h>> {
-        let chain = self.chain(hit, session)?;
+        let tuple = self
+            .pack()
+            .records()
+            .header(hit.record_id)?
+            .context
+            .map(|context| context.tuple_id);
+        let chain = match tuple {
+            Some(id) => self.chain(hit, id, session)?,
+            None => Rc::default(),
+        };
         let address = &hit.record.address;
         let mut towns = [&address.locality, &address.place]
             .into_iter()
@@ -1414,24 +1434,16 @@ impl Placer<'_, '_> {
         }
         Ok(Record {
             hit,
-            tuple: self
-                .pack()
-                .records()
-                .header(hit.record_id)?
-                .context
-                .map(|context| context.tuple_id),
+            tuple,
             chain,
             tier: Layer::parse(&hit.record.layer).and_then(Tier::of),
             towns,
         })
     }
 
-    fn chain(&self, hit: &TextSearchHit, session: &Request) -> Result<Rc<Chain>> {
+    fn chain(&self, hit: &TextSearchHit, tuple: u32, session: &Request) -> Result<Rc<Chain>> {
         let pack = self.pack();
-        let Some(reference) = pack.records().header(hit.record_id)?.context else {
-            return Ok(Rc::default());
-        };
-        if let Some(chain) = session.chains.borrow().get(&reference.tuple_id) {
+        if let Some(chain) = session.chains.borrow().get(&tuple) {
             return Ok(Rc::clone(chain));
         }
         let mut chain = Chain::default();
@@ -1489,10 +1501,7 @@ impl Placer<'_, '_> {
             }
         }
         let chain = Rc::new(chain);
-        session
-            .chains
-            .borrow_mut()
-            .insert(reference.tuple_id, Rc::clone(&chain));
+        session.chains.borrow_mut().insert(tuple, Rc::clone(&chain));
         Ok(chain)
     }
 
@@ -1540,23 +1549,7 @@ impl Placer<'_, '_> {
     fn town_stand(
         &self,
         town: &Stated,
-        postcode: &QueryPostcode,
-        record: &Record<'_>,
-        session: &Request,
-    ) -> Result<Stand> {
-        let stand = self.form_stand(town, postcode, record, session)?;
-        match town.by_name() {
-            Some(named) if stand != Stand::Holds => {
-                Ok(stand.min(self.form_stand(&named, postcode, record, session)?))
-            }
-            _ => Ok(stand),
-        }
-    }
-
-    fn form_stand(
-        &self,
-        town: &Stated,
-        postcode: &QueryPostcode,
+        postcode: Option<Stand>,
         record: &Record<'_>,
         session: &Request,
     ) -> Result<Stand> {
@@ -1575,16 +1568,13 @@ impl Placer<'_, '_> {
         if holds {
             return Ok(Stand::Holds);
         }
-        if self.in_postal_town(town, postcode, record.hit)?
+        if town.postal
+            && postcode.is_some_and(Stand::holds)
             && (record.hit.record.layer != Layer::Street.as_str()
                 || record.chain.districts.is_empty()
                 || self.home_areas(town, session)?.is_empty()
                 || self.in_home_area(town, record, session)?
-                || self
-                    .judging
-                    .postcodes
-                    .postcode_standing(record.hit, postcode)?
-                    == Some(Standing::Own))
+                || postcode == Some(Stand::Holds))
         {
             return Ok(Stand::Partly);
         }
@@ -1604,21 +1594,6 @@ impl Placer<'_, '_> {
         } else {
             Stand::Contradicts
         })
-    }
-
-    pub(super) fn in_postal_town(
-        &self,
-        town: &Stated,
-        postcode: &QueryPostcode,
-        hit: &TextSearchHit,
-    ) -> Result<bool> {
-        if !town.postal {
-            return Ok(false);
-        }
-        Ok(matches!(
-            self.judging.postcodes.postcode_standing(hit, postcode)?,
-            Some(Standing::Own | Standing::Taken)
-        ))
     }
 
     fn holds_any(&self, ids: &[Area], record: &Record<'_>, town: Option<&Stated>) -> Result<bool> {
@@ -1731,22 +1706,6 @@ impl Placer<'_, '_> {
     }
 
     fn detail_stand(
-        &self,
-        detail: &Stated,
-        town: Option<&Stated>,
-        record: &Record<'_>,
-        session: &Request,
-    ) -> Result<Stand> {
-        let stand = self.detail_form_stand(detail, town, record, session)?;
-        match detail.by_name() {
-            Some(named) if stand != Stand::Holds => {
-                Ok(stand.min(self.detail_form_stand(&named, town, record, session)?))
-            }
-            _ => Ok(stand),
-        }
-    }
-
-    fn detail_form_stand(
         &self,
         detail: &Stated,
         town: Option<&Stated>,
@@ -1905,6 +1864,29 @@ pub(super) mod tests {
         located, place, postcode_record, reading_plan, street_at, tagged, write_located,
     };
     use crate::test_support::TempDir;
+
+    #[test]
+    fn positive_evidence_and_contradiction_are_distinct() {
+        use Placement::*;
+        for (placement, inside, allowed_nearby, outside) in [
+            (Held, true, true, false),
+            (Detail, true, true, false),
+            (Silent, false, false, false),
+            (Beside, false, true, false),
+            (Postcode, false, false, false),
+            (Misstated, false, false, true),
+            (Outside, false, false, true),
+            (Abroad, false, false, true),
+        ] {
+            assert_eq!(placement.is_held(), inside, "{placement:?}");
+            assert_eq!(
+                placement.is_held_or_beside(),
+                allowed_nearby,
+                "{placement:?}"
+            );
+            assert_eq!(placement.is_outside(), outside, "{placement:?}");
+        }
+    }
 
     pub(in crate::search) static PLACEMENT: LazyLock<TempDir> =
         LazyLock::new(|| corpus("search-placement", write_placement));
@@ -4600,14 +4582,13 @@ pub(super) mod tests {
             .structured_search()
             .structured_stage(
                 &StructuredContext {
-                    structured,
+                    structured: Some(structured),
                     readings: &readings,
                     stated: &stated,
                     search: &search,
                     request: &request,
                     from: 0,
                 },
-                &mut |_| Ok(true),
                 &mut pool,
                 &mut Vec::new(),
             )

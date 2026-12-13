@@ -548,7 +548,7 @@ impl TextSearcher {
         } else {
             options
         };
-        let mut hits = self.search_at_with(options, depth, request, |_| Ok(true))?;
+        let mut hits = self.search_at_with(options, depth, request)?;
         hits.truncate(asked);
         Ok(hits)
     }
@@ -606,7 +606,6 @@ impl TextSearcher {
         options: &TextSearchOptions,
         depth: Depth,
         request: &Request,
-        accept: impl FnMut(&Offered<'_>) -> Result<bool>,
     ) -> Result<Vec<TextSearchHit>> {
         let limit = effective_limit(options.limit);
         if limit == 0 {
@@ -644,31 +643,13 @@ impl TextSearcher {
             options.focus,
             limit,
         )?;
-        let forms = if depth == Depth::Query {
-            let listed = self
-                .listing()
-                .readings_as_stored(query_text)
-                .iter()
-                .any(|reading| !reading.streets.is_empty());
-            form_texts(query_text, options.layer.as_deref())
-                .into_iter()
-                .filter(|form| !(listed && form.kind == FormKind::Variant))
-                .collect()
-        } else {
-            Vec::new()
-        };
         let variants = self.search_variants(
             query_text,
-            &[],
             &filters,
             options.focus,
             limit.saturating_add(1),
-            Parses::All,
-            None,
-            Retrieval::Structured,
-            forms,
+            Retrieval::Query(depth),
             request,
-            accept,
         )?;
         let mut hits = self.order(
             variants.answers,
@@ -732,16 +713,11 @@ impl TextSearcher {
         let mut hits = self
             .search_variants(
                 query_text,
-                &[],
                 &filters,
                 options.focus,
                 limit + 1,
-                Parses::All,
-                Some(&mut pooled),
-                Retrieval::TextOnly,
-                Vec::new(),
+                Retrieval::Pool(&mut pooled),
                 &request,
-                |_| Ok(true),
             )?
             .answers
             .into_iter()
@@ -1373,14 +1349,6 @@ struct Listed {
     stand_in: Option<TextSearchHit>,
 }
 
-fn agreement(agrees: Option<bool>) -> Agreement {
-    match agrees {
-        Some(true) => Agreement::Agrees,
-        Some(false) => Agreement::Contradicts,
-        None => Agreement::Unknown,
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Typed {
     Whole,
@@ -1455,19 +1423,12 @@ const SPOT_M: f64 = 200.0;
 const STREET_CELLS: usize = 64;
 
 struct StructuredContext<'a, 'b> {
-    structured: &'a StructuredIndex,
+    structured: Option<&'a StructuredIndex>,
     readings: &'a [Reading],
     stated: &'a [StatedPlaces],
     search: &'a Search<'b>,
     request: &'a Request,
     from: usize,
-}
-
-struct StructuredFound {
-    hit: TextSearchHit,
-    point: [f64; 2],
-    support: usize,
-    form: u8,
 }
 
 struct Keyed {
@@ -1511,8 +1472,6 @@ fn extent_middle([west, south, east, north]: [i32; 4]) -> [i32; 2] {
 const FORM_EXACT: u8 = 8;
 const FORM_RANGE_START: u8 = 7;
 const FORM_RANGE: u8 = 6;
-const FORM_INTERPOLATION: u8 = 5;
-const FORM_NEIGHBOUR: u8 = 4;
 const FORM_STREET: u8 = 3;
 
 fn street_at(record: &mut Summary, [lon, lat]: [f64; 2]) {
@@ -4031,7 +3990,7 @@ impl TextSearcher {
 mod readings;
 use readings::{
     FormKind, FormRequest, FormText, Parses, Reading, Readings, clean_query, form_texts, readings,
-    spelt, text_readings, trim_plan,
+    spelt,
 };
 
 mod text_search;
