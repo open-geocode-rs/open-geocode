@@ -653,9 +653,24 @@ pub(super) fn focus_band(distance_m: f64) -> u8 {
 }
 
 pub(super) fn focus_band_of(focus: Option<[f64; 2]>, point: Option<Point>) -> u8 {
-    focus.zip(point).map_or(0, |([lon, lat], point)| {
-        focus_band(haversine_m(lon, lat, point.lon, point.lat))
-    })
+    match (focus, point) {
+        (None, _) => 0,
+        (Some(_), None) => FOCUS_BANDS_M.len() as u8,
+        (Some([lon, lat]), Some(point)) => focus_band(haversine_m(lon, lat, point.lon, point.lat)),
+    }
+}
+
+impl TextSearchHit {
+    pub(super) fn ties_on_place(&self, other: &Self) -> bool {
+        self.record.layer == other.record.layer
+            && self.record.name == other.record.name
+            && self.placement == other.placement
+            && self.matched == other.matched
+            && self.fallback == other.fallback
+            && self.features.pass == other.features.pass
+            && self.features.dropped_words == other.features.dropped_words
+            && self.features.edits == other.features.edits
+    }
 }
 
 pub(super) struct SegmentFocus {
@@ -1326,6 +1341,15 @@ mod tests {
             .expect("search");
         assert_eq!(hits[0].record.id, "osm:node:17");
         assert_labels_once(&hits);
+    }
+
+    #[test]
+    fn focus_gives_no_proximity_credit_to_a_missing_point() {
+        assert_eq!(focus_band_of(None, None), 0);
+        assert_eq!(
+            focus_band_of(Some([0.0, 0.0]), None),
+            FOCUS_BANDS_M.len() as u8
+        );
     }
 
     #[test]

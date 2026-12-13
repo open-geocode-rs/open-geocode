@@ -18,6 +18,10 @@ python3 scripts/ranking/search_properties.py http://127.0.0.1:19812 > properties
 
 Each line contains the endpoint, the submitted parameters, a list of failures and the first label or error.
 The check exits unsuccessfully for any failure, including an empty response or timeout.
+Every result from `/geocode`, `/places` and `/autocomplete` must have a finite numeric score from 0 through 1.
+A later result can have a higher score than an earlier one.
+When only the requested limit changes, the same record ID with the same `match` evidence must keep its score, including the first result.
+The check tracks records across positions and compares by ID alone when the response omits `match`.
 Use `--group region`, `--group block` or another group from `--help` to isolate failures.
 Run a full pass after a targeted fix.
 Keep the server budget and Pack identifier with the results.

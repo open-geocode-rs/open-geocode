@@ -2216,18 +2216,31 @@ mod tests {
 
     fn rows(dir: &Path) -> PathBuf {
         let path = dir.join("rows.geojson");
-        let rows = (0..5)
-            .map(|at| {
-                serde_json::json!({
-                    "type": "Feature",
-                    "properties": {"number": (at + 1).to_string(), "street": "Hope Street",
-                                   "city": "Bristol", "postcode": "02809"},
-                    "geometry": {"type": "Point", "coordinates": [1.41 + f64::from(at) * 0.01, 41.5001]},
-                })
-                .to_string()
+        let rows = [
+            ("1", "Hope Street", "02809", 1.41, 41.5001),
+            ("2", "Hope Street", "02809", 1.42, 41.5001),
+            ("3", "Hope Street", "02809", 1.43, 41.5001),
+            ("4", "Hope Street", "02809", 1.44, 41.5001),
+            ("5", "Hope Street", "02809", 1.45, 41.5001),
+            ("1", "Cedar Street", "02900", 1.600, 41.8001),
+            ("2", "Cedar Street", "02901", 1.602, 41.8001),
+            ("3", "Cedar Street", "02902", 1.604, 41.8001),
+            ("1", "Cedar Street", "02885", 1.401, 41.4001),
+            ("2", "Cedar Street", "02885", 1.402, 41.4001),
+            ("3", "Cedar Street", "02886", 1.404, 41.4001),
+        ]
+        .into_iter()
+        .map(|(number, street, postcode, lon, lat)| {
+            serde_json::json!({
+                "type": "Feature",
+                "properties": {"number": number, "street": street,
+                               "city": "Bristol", "postcode": postcode},
+                "geometry": {"type": "Point", "coordinates": [lon, lat]},
             })
-            .collect::<Vec<_>>()
-            .join("\n");
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
         std::fs::write(&path, rows).expect("rows");
         path
     }
@@ -2260,7 +2273,7 @@ mod tests {
                 outlines: Vec::new(),
                 meta: None,
             }],
-            rows: 5,
+            rows: 11,
             variants: 3,
             seed: 1,
             radius_m: 100.0,

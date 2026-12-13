@@ -7,7 +7,6 @@ use super::*;
 
 pub(super) struct Autocomplete<'a> {
     pub(super) documents: documents::Documents<'a>,
-    pub(super) confidence: Option<&'a confidence::Model>,
     pub(super) prefix_lists: Option<&'a prefix_lists::PrefixLists>,
     pub(super) request: &'a Request,
 }
@@ -16,6 +15,7 @@ pub struct TypedPlaces<'s> {
     searcher: &'s TextSearcher,
     first: Option<Reading>,
     text: String,
+    submitted: String,
     countries: Vec<String>,
     found: Vec<Reading>,
     best: StatedPlaces,
@@ -108,19 +108,42 @@ impl TypedPlaces<'_> {
             hit.fallback |= hit.placement.is_outside();
         }
         hits.sort_by_key(|hit| hit.placement);
-        answer::never_rising(hits);
+
         Ok(())
     }
 
     pub fn score(&self, hits: &mut [TextSearchHit]) -> Result<()> {
-        if let Some(first) = &self.first {
-            let mut weights = answer::Weights::typing(self.searcher);
-            for hit in hits.iter_mut() {
-                hit.score = weights.relevance(&first.plan, hit)?;
+        self.finish(hits, None)
+    }
+
+    pub(crate) fn finish(&self, hits: &mut [TextSearchHit], focus: Option<[f64; 2]>) -> Result<()> {
+        if let Some(plan) = self
+            .found
+            .first()
+            .map(|reading| &reading.plan)
+            .filter(|plan| plan.house_number.is_some())
+        {
+            let judging = self.searcher.judging();
+            let ranking = plan_ranking(
+                plan,
+                &QueryWords::new(&self.submitted),
+                None,
+                plan.postcode(),
+            );
+            for hit in hits.iter_mut().filter(|hit| {
+                hit.matched.is_empty()
+                    && matches!(
+                        Layer::parse(&hit.record.layer),
+                        Some(Layer::Address | Layer::Interpolation | Layer::Street)
+                    )
+            }) {
+                let verdict = judging.placer().judge(&self.best, hit, &self.request)?;
+                hit.features.matched = judging.matched(plan, &ranking, &self.best, verdict, hit);
             }
         }
-        answer::never_rising(hits);
-        Ok(())
+        rate(self.searcher.confidence.as_ref(), hits, focus);
+        self.searcher
+            .score_results(&self.submitted, &[], still_typing(&self.submitted), hits)
     }
 
     fn places(&self) -> Result<bool> {
@@ -1134,7 +1157,7 @@ impl Autocomplete<'_> {
             hit.features.number = Some(states_number(&hit.record, &ranking));
             hit.highlights = highlighter.ranges(&hit.record.label);
         }
-        rate(self.confidence, &mut hits, Numbered::Yes);
+        capture_margin(&mut hits, Numbered::Yes);
         hits.truncate(limit);
         Ok(hits)
     }
@@ -1352,7 +1375,7 @@ impl Autocomplete<'_> {
             Some(_) => Numbered::Yes,
             None => Numbered::No,
         };
-        rate(self.confidence, &mut hits, numbered);
+        capture_margin(&mut hits, numbered);
         hits.truncate(limit);
         let highlighter = highlight::Highlighter::new(completion, number, words, typing);
         for hit in &mut hits {
@@ -1368,6 +1391,7 @@ impl TextSearcher {
         let mut typed = TypedPlaces {
             searcher: self,
             first: None,
+            submitted: query.to_owned(),
             text,
             countries: countries.to_vec(),
             found: Vec::new(),
@@ -1429,6 +1453,16 @@ impl TextSearcher {
     }
 
     pub fn autocomplete(
+        &self,
+        options: &TextAutocompleteOptions,
+        typed: &TypedPlaces<'_>,
+    ) -> Result<Vec<TextSearchHit>> {
+        let mut hits = self.autocomplete_candidates(options, typed)?;
+        typed.finish(&mut hits, options.focus)?;
+        Ok(hits)
+    }
+
+    pub(crate) fn autocomplete_candidates(
         &self,
         options: &TextAutocompleteOptions,
         typed: &TypedPlaces<'_>,
@@ -1511,7 +1545,7 @@ impl TextSearcher {
         }
         if let Some(normalized) = autocomplete_country_alias(options) {
             let typed = self.typed_places(&normalized.query, &normalized.countries)?;
-            return self.autocomplete(&normalized, &typed);
+            return self.autocomplete_candidates(&normalized, &typed);
         }
         let completed = self.complete_address(options, typed)?;
         Ok(if completed.is_empty() { far } else { completed })
@@ -1786,7 +1820,7 @@ impl TextSearcher {
             });
             if !hits.is_empty() {
                 hits.truncate(1);
-                rate(self.confidence.as_ref(), &mut hits, Numbered::Yes);
+                capture_margin(&mut hits, Numbered::Yes);
                 for hit in &mut hits {
                     hit.highlights = typed_highlights(&query, &hit.record.label);
                 }

@@ -356,6 +356,13 @@ pub(crate) fn rank(
 
     let mut ranked = merge_items(pack, ranked)?;
     let band_of = |entry: &Ranked| distance_of(&entry.hit).map(super::focus_band);
+    if options.focus.is_some() {
+        for tied in ranked.chunk_by_mut(|a, b| a.hit.ties_on_place(&b.hit)) {
+            tied.sort_by_cached_key(|entry| {
+                band_of(entry).unwrap_or(u8::MAX).min(BIAS_BANDS as u8)
+            });
+        }
+    }
     let nearest_famed = ranked
         .iter()
         .filter(|entry| entry.fame.is_some() && entry.begins && entry.tier > Tier::Out)

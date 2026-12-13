@@ -499,6 +499,10 @@ impl TextSearcher {
         self.ranker = ranker;
     }
 
+    pub(crate) fn take_ranker(&mut self) -> Option<Ranker> {
+        self.ranker.take()
+    }
+
     pub fn describes_street(&self, word: &str) -> bool {
         self.tagger.dictionaries().describes_street(word)
     }
@@ -528,7 +532,12 @@ impl TextSearcher {
         options: &TextSearchOptions,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
-        self.search_at(options, Depth::Query, request)
+        let mut hits = self.search_at(options, Depth::Query, request)?;
+        self.score_text(&options.query, &mut hits)?;
+        if !self.places {
+            stated_country(&options.countries, &mut hits);
+        }
+        Ok(hits)
     }
 
     fn search_at(
@@ -549,6 +558,7 @@ impl TextSearcher {
             options
         };
         let mut hits = self.search_at_with(options, depth, request)?;
+        rate(self.confidence.as_ref(), &mut hits, options.focus);
         hits.truncate(asked);
         Ok(hits)
     }
@@ -565,6 +575,15 @@ impl TextSearcher {
             return Ok(None);
         };
         self.stated_after(&mut places, &[plan], limit)?;
+        self.score_results(
+            &options.query,
+            &[],
+            typing && completion::still_typing(&options.query),
+            &mut places,
+        )?;
+        if !self.places {
+            stated_country(&options.countries, &mut places);
+        }
         Ok(Some((places, bare)))
     }
 
@@ -595,9 +614,6 @@ impl TextSearcher {
             return Ok(None);
         };
         self.present(&mut places, std::slice::from_ref(&plan), Numbered::No)?;
-        if !self.places {
-            stated_country(&options.countries, &mut places);
-        }
         Ok(Some((places, bare, plan)))
     }
 
@@ -684,15 +700,11 @@ impl TextSearcher {
         }
         one_per_item(&self.pack, &mut hits, limit)?;
         self.present(&mut hits, &variants.plans, variants.numbered)?;
-        if !self.places {
-            stated_country(&options.countries, &mut hits);
-        }
         if !lead.is_empty() {
             hits.retain(|hit| !lead.iter().any(|held| held.record_id == hit.record_id));
             lead.extend(hits);
             lead.truncate(limit);
             hits = lead;
-            answer::never_rising(&mut hits);
         }
         self.stated_after(&mut hits, &variants.plans, limit)?;
         Ok(hits)
@@ -3242,6 +3254,28 @@ mod tests {
     }
 
     #[test]
+    fn autocomplete_confidence_uses_the_judged_house_and_street_even_on_prefixes() {
+        let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+        let mut seen = 0;
+        for query in ["342 Prince Albert St", "342 Albert Street", "342 Albert St"] {
+            let options = TextAutocompleteOptions::new(query, 5);
+            let suggestions = searcher.autocomplete_text(&options).expect("autocomplete");
+            for hit in suggestions {
+                if hit.record.address.housenumber.as_deref() == Some("342") {
+                    seen += 1;
+                    assert_eq!(
+                        hit.features.matched.housenumber,
+                        Some(PartMatch::Matched),
+                        "{query}"
+                    );
+                    assert!(hit.features.matched.street.is_some(), "{query}");
+                }
+            }
+        }
+        assert!(seen > 0);
+    }
+
+    #[test]
     fn a_bounding_box_keeps_only_the_records_inside_it() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
         let bbox = BoundingBox {
@@ -3819,29 +3853,68 @@ fn street_keys_of_context(tagger: &LatticeTagger, words: &[String]) -> Vec<Strin
     street_keys_of(words, &|word| tagger.dictionaries().describes_street(word))
 }
 
-fn rate(confidence: Option<&confidence::Model>, hits: &mut [TextSearchHit], numbered: Numbered) {
+pub(crate) fn confidence_eligible(hit: &TextSearchHit) -> bool {
+    hit.features.numbered
+        && !hit.fallback
+        && !hit.placement.is_outside()
+        && !places_contradicted(hit.linkage())
+}
+
+fn capture_margin(hits: &mut [TextSearchHit], numbered: Numbered) {
     for index in 0..hits.len() {
         let next = hits.get(index + 1).map(|next| next.score);
         let hit = &mut hits[index];
-        hit.features.lower_rank = index > 0;
+        hit.features.numbered = numbered == Numbered::Yes;
         hit.features.margin = match next {
             None => 1.0,
             Some(_) if hit.score <= 0.0 => 0.0,
             Some(next) => ((hit.score - next) / hit.score).clamp(0.0, 1.0),
         };
+    }
+}
+
+fn rate(
+    confidence: Option<&confidence::Model>,
+    hits: &mut [TextSearchHit],
+    focus: Option<[f64; 2]>,
+) {
+    if !hits.iter().any(|hit| hit.features.numbered) {
+        return;
+    }
+    let houses = hits
+        .iter()
+        .map(|hit| crate::feature_properties::House::from_hit(&hit.record))
+        .collect::<Vec<_>>();
+    for index in 0..hits.len() {
+        let (before, tail) = hits.split_at_mut(index);
+        let (hit, after) = tail.split_first_mut().expect("index is in the result list");
+
+        if !hit.features.numbered {
+            continue;
+        }
+        let competitor = before
+            .iter()
+            .enumerate()
+            .chain(after.iter().enumerate().map(|(i, h)| (index + 1 + i, h)))
+            .find(|(at, other)| {
+                hit.record_id != other.record_id
+                    && !houses[index]
+                        .as_ref()
+                        .zip(houses[*at].as_ref())
+                        .is_some_and(|(a, b)| a.is_same(b))
+            })
+            .map(|(_, other)| other);
+        confidence::observe(hit, focus, competitor);
+        hit.features.lower_rank = index > 0;
         hit.features.accuracy = hit
             .record
             .point
             .map(|point| Accuracy::of(point.precision, &hit.record.source));
-        hit.confidence = confidence
-            .as_ref()
-            .and_then(|model| match (hit.fallback, numbered) {
-                (true, Numbered::Yes) => Some(0.0),
-                (false, Numbered::Yes) if !places_contradicted(hit.matched) => {
-                    Some(model.rate(&hit.features))
-                }
-                _ => None,
-            });
+        hit.confidence = confidence.as_ref().and_then(|model| match hit.fallback {
+            true => Some(0.0),
+            false if confidence_eligible(hit) => Some(model.rate(&hit.features)),
+            _ => None,
+        });
     }
 }
 
@@ -3907,7 +3980,6 @@ impl TextSearcher {
     fn completion<'a>(&'a self, request: &'a Request) -> completion::Autocomplete<'a> {
         completion::Autocomplete {
             documents: self.documents(),
-            confidence: self.confidence.as_ref(),
             prefix_lists: self.prefix_lists.as_deref(),
             request,
         }
@@ -3997,6 +4069,7 @@ mod text_search;
 use text_search::Retrieval;
 
 mod answer;
+mod relevance;
 use answer::StreetFit;
 
 mod pool;

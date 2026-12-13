@@ -128,6 +128,7 @@ def run(server, group):
         if group and check.split()[0] not in group:
             continue
         first = None
+        scores = {}
         for limit in ([5] if check.startswith("available ") else [10, 1, 3, 5, 9]):
             query = dict(params, limit=limit)
             reasons = []
@@ -141,9 +142,13 @@ def run(server, group):
                     first = key
                 if key != first:
                     reasons.append("first answer changed")
-                scores = [row.get("score") for row in rows]
-                if endpoint == "geocode" and any(a is not None and b is not None and a < b for a, b in zip(scores, scores[1:])):
-                    reasons.append("rising score")
+                for row in rows:
+                    score = row.get("score")
+                    identity = row["id"], json.dumps(row.get("match"), sort_keys=True)
+                    if type(score) not in (int, float) or not 0 <= score <= 1:
+                        reasons.append(f"invalid score for {row['id']}")
+                    elif scores.setdefault(identity, score) != score:
+                        reasons.append(f"score changed for {row['id']}")
                 if check == "marked US-PA" and len({row["label"] for row in rows}) != len(rows):
                     reasons.append("duplicate label")
                 if len(rows) > limit:

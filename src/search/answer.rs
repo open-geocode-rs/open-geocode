@@ -1,7 +1,5 @@
 use super::*;
 
-pub(super) const MIN_SCORE: Score = 0.001;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Sought {
     Asked,
@@ -558,6 +556,13 @@ impl TextSearcher {
                     ranked.key.retrieved,
                 )
             });
+            if options.focus.is_some() {
+                for tied in ranked.chunk_by_mut(|a, b| {
+                    a.key.sought == b.key.sought && a.hit.ties_on_place(&b.hit)
+                }) {
+                    tied.sort_by_key(|entry| entry.key.focus);
+                }
+            }
         } else {
             ranked.sort_by_key(|ranked| ranked.key);
         }
@@ -621,7 +626,7 @@ impl TextSearcher {
             {
                 if represented.insert(id) {
                     let mut place = TextSearchHit::of_record(id, self.pack.record_summary(id)?);
-                    mark_place(&mut place, hit.score);
+                    mark_place(&mut place);
                     place.matched = hit.matched;
                     place.matched.street = Some(PartMatch::Unmatched);
                     place.matched.locality = Some(PartMatch::Matched);
@@ -708,11 +713,11 @@ impl TextSearcher {
                 Some(found) => hits.remove(found),
                 None => TextSearchHit::of_record(row, self.pack.record_summary(row)?),
             };
-            mark_place(&mut hit, hits[at - 1].score);
+            mark_place(&mut hit);
             hits.insert(at, hit);
         }
         hits.truncate(limit);
-        never_rising(hits);
+
         Ok(())
     }
 
@@ -777,15 +782,7 @@ impl TextSearcher {
                 !hit.placement.is_outside() || hit.matched.region != Some(PartMatch::Unmatched)
             });
         }
-        rate(self.confidence.as_ref(), hits, numbered);
-        let mut weights = Weights::new(self);
-        for hit in hits.iter_mut() {
-            hit.score = match reading_of(plans, hit) {
-                Some(plan) => weights.relevance(plan, hit)?,
-                None => 1.0,
-            };
-        }
-        never_rising(hits);
+        capture_margin(hits, numbered);
         Ok(())
     }
 }
@@ -848,10 +845,9 @@ impl<'p> StandIns<'p> {
     }
 }
 
-fn mark_place(hit: &mut TextSearchHit, score: Score) {
+fn mark_place(hit: &mut TextSearchHit) {
     hit.named_place = true;
     hit.fallback = true;
-    hit.score = score;
 }
 
 fn carried_words(pack: &pack::Reader, hit: &TextSearchHit) -> Result<Vec<String>> {
@@ -928,7 +924,7 @@ fn reading_of<'p>(plans: &'p [QueryPlan], hit: &TextSearchHit) -> Option<&'p Que
         .or_else(|| plans.first())
 }
 
-fn own_codes(pack: &pack::Reader, record: RowIndex) -> Vec<String> {
+pub(super) fn own_codes(pack: &pack::Reader, record: RowIndex) -> Vec<String> {
     let mut codes = Vec::new();
     for code in [pack.subdivision_code(record), pack.plate_code(record)]
         .into_iter()
@@ -947,130 +943,77 @@ fn own_codes(pack: &pack::Reader, record: RowIndex) -> Vec<String> {
     codes
 }
 
-pub(super) fn never_rising(hits: &mut [TextSearchHit]) {
-    let mut above: Score = 1.0;
-    for hit in hits {
-        hit.score = hit.score.min(above).max(MIN_SCORE);
-        above = hit.score;
-    }
-}
-
-pub(super) struct Weights<'s> {
-    searcher: &'s TextSearcher,
-    documents: f32,
-    held: HashMap<(bool, String), f32>,
-    typing: bool,
-}
-
-impl<'s> Weights<'s> {
-    pub(super) fn new(searcher: &'s TextSearcher) -> Self {
-        Self {
-            documents: searcher.reader.searcher().num_docs() as f32,
-            searcher,
-            held: HashMap::new(),
-            typing: false,
-        }
-    }
-
-    pub(super) fn typing(searcher: &'s TextSearcher) -> Self {
-        Self {
-            typing: true,
-            ..Self::new(searcher)
-        }
-    }
-
-    fn weight(&mut self, place: bool, word: &str) -> Result<f32> {
-        if let Some(weight) = self.held.get(&(place, word.to_string())) {
-            return Ok(*weight);
-        }
-        let fields = &self.searcher.fields;
-        let field = if place {
-            fields.context_text
-        } else {
-            fields.content_text
-        };
-        let frequency = self.searcher.queries().doc_freq(
-            &self.searcher.reader.searcher(),
-            &Term::from_field_text(field, word),
-        )? as f32;
-        let weight = (1.0 + (self.documents - frequency + 0.5) / (frequency + 0.5))
-            .ln()
-            .max(0.0);
-        self.held.insert((place, word.to_string()), weight);
-        Ok(weight)
-    }
-
-    pub(super) fn relevance(&mut self, plan: &QueryPlan, hit: &TextSearchHit) -> Result<Score> {
-        let label = label_words(&hit.record);
-        let forms = label
-            .iter()
-            .map(|label| lattice::other_forms(label))
-            .collect::<Vec<_>>();
-        let typing = self.typing;
-        let carried = |text: &str| {
-            label.iter().zip(&forms).any(|(label, forms)| {
-                label == text
-                    || forms.iter().any(|form| form == text)
-                    || (typing && label.starts_with(text))
-            })
-        };
-        let credit = |part: Option<PartMatch>| match part {
-            Some(PartMatch::Matched) => 1.0,
-            Some(PartMatch::Partial) => CORRECTED_BOOST,
-            Some(PartMatch::Unmatched) | None => 0.0,
-        };
-        let (mut counted, mut total) = (0.0, 0.0);
-        for word in &plan.subject {
-            let weight = self.weight(false, &word.text)?;
-            total += weight;
-            counted += weight
-                * if carried(&word.text) || word.corrected.as_deref().is_some_and(carried) {
-                    1.0
-                } else if label
-                    .iter()
-                    .any(|label| typo_distance(&word.text, label).is_some())
-                {
-                    CORRECTED_BOOST
-                } else {
-                    0.0
-                };
-        }
-        if let Some(number) = &plan.house_number {
-            let weight = self.weight(false, &number.text)?;
-            total += weight;
-            counted += weight * credit(hit.matched.housenumber);
-        }
-        for word in &plan.unit_words {
-            let weight = self.weight(false, word)?;
-            total += weight;
-            counted += weight * credit(hit.matched.unit);
-        }
-        for part in &plan.context {
-            let stand = match part.label {
-                Label::Locality => hit.matched.locality,
-                Label::Region => hit.matched.region,
-                Label::Postcode => hit.matched.postcode,
-                Label::Country => hit.matched.country,
-                Label::HouseNumber | Label::Unit | Label::Street | Label::Other => None,
-            };
-            for word in &part.words {
-                let weight = self.weight(true, word)?;
-                total += weight;
-                counted += weight
-                    * match stand {
-                        Some(PartMatch::Matched | PartMatch::Partial) => 1.0,
-                        Some(PartMatch::Unmatched) => 0.0,
-                        None => f32::from(u8::from(carried(word))),
-                    };
-            }
-        }
-        Ok(if total > 0.0 { counted / total } else { 1.0 })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_breaks_ties_between_branches_without_overriding_stated_places() {
+        use crate::search::test_corpus::{corpus, poi};
+
+        let mut ids = Vec::new();
+        let points = [[2.0, 48.0], [2.03, 48.0], [2.06, 48.0]];
+        let dir = corpus("branches-by-focus", |writer| {
+            for (id, point) in (1..).zip(points) {
+                let branch = poi(id, "Linden Coffee", "amenity:cafe", point);
+                ids.push(writer.add(&branch.into(), None).expect("branch"));
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher").places();
+        let hits = ids
+            .iter()
+            .map(|&id| {
+                TextSearchHit::of_record(id, searcher.pack.record_summary(id).expect("record"))
+            })
+            .collect::<Vec<_>>();
+        for order in [hits.clone(), hits.into_iter().rev().collect()] {
+            for focus in [None, Some([40.0, 48.0])]
+                .into_iter()
+                .chain(points.map(Some))
+            {
+                let options = TextSearchOptions {
+                    focus,
+                    ..TextSearchOptions::new("Linden Coffee", 1)
+                };
+                let expected = points
+                    .iter()
+                    .position(|p| Some(*p) == focus)
+                    .map_or(order[0].record_id, |i| ids[i]);
+                let places = |hits| {
+                    searcher
+                        .order(
+                            Vec::new(),
+                            hits,
+                            None,
+                            &[],
+                            &options,
+                            Depth::Query,
+                            false,
+                            &Request::new(Budget::DEFAULT),
+                        )
+                        .expect("places")
+                };
+                assert_eq!(places(order.clone())[0].record_id, expected);
+                let suggestions = reach::rank(
+                    &searcher,
+                    &options,
+                    order.clone(),
+                    Vec::new(),
+                    &Caller::default(),
+                    1,
+                )
+                .expect("suggestions");
+                assert_eq!(suggestions[0].record_id, expected);
+                let mut stated = order.clone();
+                for hit in &mut stated {
+                    if hit.record_id != ids[1] {
+                        hit.placement = Placement::Outside;
+                    }
+                }
+                assert_eq!(places(stated)[0].record_id, ids[1]);
+            }
+        }
+    }
 
     #[test]
     fn ordering_only_places_does_not_reread_each_name_to_find_finer_answers() {

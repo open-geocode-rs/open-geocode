@@ -106,7 +106,7 @@ impl<'a> Judging<'a> {
         })
     }
 
-    fn matched(
+    pub(super) fn matched(
         &self,
         plan: &QueryPlan,
         ranking: &Ranking,
@@ -156,8 +156,7 @@ impl<'a> Judging<'a> {
                     .is_some_and(|region| region.label == Label::Region && !region.adopted))
             .then(|| part(Label::Region, verdict.region)),
             postcode: (!ranking.postcode.forms.is_empty()).then(|| Stand::part(verdict.postcode)),
-            country: (states(Label::Country) || stated.requested)
-                .then(|| part(Label::Country, verdict.country)),
+            country: states(Label::Country).then(|| part(Label::Country, verdict.country)),
         };
         if let Some(subject) = plan.subject_part.0
             && let Some(slot) = part_of(&mut matched, subject)

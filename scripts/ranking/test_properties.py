@@ -68,24 +68,58 @@ class RegisterChecks(unittest.TestCase):
 
 
 class LiveChecks(unittest.TestCase):
-    def run_case(self, check, rows):
+    def run_case(self, check, rows, endpoint="geocode"):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            with patch.object(live, "cases", return_value=[("geocode", {}, check)]):
+            with patch.object(live, "cases", return_value=[(endpoint, {}, check)]):
                 with patch.object(live, "fetch", side_effect=rows):
                     errors = live.run("unused", None)
         return errors, [json.loads(line)[2] for line in out.getvalue().splitlines()]
 
-    def test_each_limit_protects_identity_mark_precision_and_order(self):
+    def test_each_limit_protects_identity_mark_and_precision(self):
         first = dict(id="1", label="A", score=0.8, accuracy="rooftop")
         for change in [dict(id="2"), dict(fallback=True), dict(accuracy="centroid")]:
             errors, reasons = self.run_case("stable A", [[first]] * 4 + [[first | change]])
             self.assertEqual(errors, 1)
             self.assertIn("first answer changed", reasons[-1])
-        second = dict(id="2", label="B", score=0.9)
-        errors, reasons = self.run_case("stable A", [[first]] * 4 + [[first, second]])
-        self.assertEqual(errors, 1)
-        self.assertIn("rising score", reasons[-1])
+
+    def test_scores_can_rise_and_change_with_match_evidence(self):
+        first = dict(id="1", label="A", score=0)
+        second = dict(id="2", label="B", score=1)
+        changed = second | {"score": 0.5, "match": {"street": "partial"}}
+        for endpoint in ["geocode", "autocomplete", "places"]:
+            pages = [[first, second], [first], [first, changed], [first, second], [first]]
+            with self.subTest(endpoint=endpoint):
+                errors, _ = self.run_case("stable A", pages, endpoint)
+                self.assertEqual(errors, 0)
+
+    def test_scores_follow_each_result_across_limits_and_positions(self):
+        first = dict(id="1", label="A", score=0.2)
+        second = dict(id="2", label="B", score=0.7, match={"street": "matched", "region": "partial"})
+        third = dict(id="3", label="C", score=0.5)
+        for endpoint in ["geocode", "autocomplete"]:
+            for hit in [first, second]:
+                changed = hit | {"score": 0.6}
+                if hit is second:
+                    changed["match"] = dict(reversed(list(second["match"].items())))
+                last = [changed] if hit is first else [first, third, changed]
+                pages = [[first], [first], [first, second, third], [first], last]
+                with self.subTest(endpoint=endpoint, hit=hit):
+                    errors, reasons = self.run_case("stable A", pages, endpoint)
+                    self.assertEqual(errors, 1)
+                    self.assertIn(f"score changed for {hit['id']}", reasons[-1])
+
+    def test_every_score_is_a_finite_number_in_the_unit_interval(self):
+        first = dict(id="1", label="A", score=0.8)
+        for endpoint in ["geocode", "autocomplete"]:
+            for value in [None, True, "0.5", float("nan"), float("inf"), -0.01, 1.01]:
+                invalid = dict(id="2", label="B")
+                if value is not None:
+                    invalid["score"] = value
+                with self.subTest(endpoint=endpoint, value=value):
+                    errors, reasons = self.run_case("stable A", [[first]] * 4 + [[first, invalid]], endpoint)
+                    self.assertEqual(errors, 1)
+                    self.assertIn("invalid score for 2", reasons[-1])
 
     def test_empty_and_timed_out_answers_are_failures(self):
         errors, _ = self.run_case("stable A", [[], TimeoutError(), [], [], []])
@@ -93,7 +127,7 @@ class LiveChecks(unittest.TestCase):
 
     def test_marked_house_keeps_its_name_and_town(self):
         house = dict(id="1", name="100 Main Street", label="100 Main Street, Columbus",
-                     fallback=True, context={"region": {"code": "US-PA"},
+                     fallback=True, score=0.4, context={"region": {"code": "US-PA"},
                                              "locality": {"name": "Columbus"}})
         self.assertTrue(live.holds("marked US-PA", house))
         self.assertFalse(live.holds("marked US-PA", house | {"name": "200 Main Street"}))

@@ -12,9 +12,12 @@ use crate::{
     pack,
     rank::{self, Ranker},
     record::{AddressRecord, Layer},
-    search::{TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher},
+    search::{
+        TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher,
+        confidence_eligible,
+    },
     text_index::street_search_text,
-    util::geo::haversine_m,
+    util::geo::{haversine_m, quantize},
     util::{fold::search_key, geo::point_lon_lat},
 };
 
@@ -47,6 +50,9 @@ pub struct Report {
     pub queries: usize,
     pub examples: usize,
     pub correct: usize,
+    pub held_out_rows: usize,
+    pub held_out_examples: usize,
+    pub held_out_correct: usize,
     pub brier: f64,
     pub countries: BTreeMap<String, CountryReport>,
     pub ranker: RankerReport,
@@ -72,10 +78,51 @@ pub struct CountryReport {
 const HELD_OUT_EVERY: usize = 5;
 const POOL_LIMIT: usize = 10;
 
+fn holdout(rows: &[AddressRecord], seed: u64) -> Result<Vec<bool>> {
+    let mut locations = BTreeMap::<_, Vec<usize>>::new();
+    for (index, row) in rows.iter().enumerate() {
+        let [lon, lat] = point_lon_lat(&row.geometry)
+            .ok_or_else(|| Error::BadOptions("calibration requires address points".into()))?;
+        locations
+            .entry([quantize(lon)?, quantize(lat)?])
+            .or_default()
+            .push(index);
+    }
+    if locations.len() < 2 {
+        return Err(Error::BadOptions(
+            "calibration requires at least two distinct locations".into(),
+        ));
+    }
+    let mut groups: Vec<_> = locations.into_values().collect();
+    SplitMix64(seed).shuffle(&mut groups);
+    let mut held = vec![false; rows.len()];
+    for index in groups.into_iter().step_by(HELD_OUT_EVERY).flatten() {
+        held[index] = true;
+    }
+    Ok(held)
+}
+
+fn split<T>(held: &[bool], rows: impl IntoIterator<Item = Vec<T>>) -> (Vec<T>, Vec<T>) {
+    let (mut fit, mut test) = (Vec::new(), Vec::new());
+    for (&reserved, row) in held.iter().zip(rows) {
+        if reserved {
+            test.extend(row);
+        } else {
+            fit.extend(row);
+        }
+    }
+    (fit, test)
+}
+
 pub fn run(options: &Options) -> Result<Report> {
     if options.files.is_empty() || options.rows == 0 {
         return Err(Error::BadOptions(
             "calibration needs held-out address rows: give --addresses and a --rows above 0".into(),
+        ));
+    }
+    if options.variants == 0 {
+        return Err(Error::BadOptions(
+            "calibration needs at least one query variant".into(),
         ));
     }
     let pack = Arc::new(pack::Reader::open(&options.pack)?);
@@ -88,6 +135,7 @@ pub fn run(options: &Options) -> Result<Report> {
     for file in &options.files {
         rows.extend(draw_rows(file, options.rows, options.seed)?);
     }
+    let reserved = holdout(&rows, options.seed)?;
     let written = rows
         .iter()
         .enumerate()
@@ -123,27 +171,14 @@ pub fn run(options: &Options) -> Result<Report> {
                 })
                 .collect::<Result<Vec<_>>>()
         })
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten();
-    let (fit, held): (Vec<_>, Vec<_>) = pools
-        .enumerate()
-        .partition(|(index, _)| index % HELD_OUT_EVERY != 0);
-    let fit = fit
-        .into_iter()
-        .map(|(_, (query, _))| query)
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
+    let (fit, held) = split(&reserved, pools);
+    let fit = fit.into_iter().map(|(query, _)| query).collect::<Vec<_>>();
     let ranker = Ranker::fit(&fit);
-    let share = |count: usize| {
-        if held.is_empty() {
-            0.0
-        } else {
-            count as f64 / held.len() as f64
-        }
-    };
+    let share = |count: usize| count as f64 / held.len() as f64;
     let first_ranked = held
         .iter()
-        .filter(|(_, (query, _))| {
+        .filter(|(query, _)| {
             query
                 .hits
                 .iter()
@@ -155,24 +190,6 @@ pub fn run(options: &Options) -> Result<Report> {
                 .is_some_and(|(_, right)| *right)
         })
         .count();
-    let ranker_report = RankerReport {
-        model: ranker.save(&pack)?,
-        fitted: fit
-            .iter()
-            .filter(|query| {
-                query.hits.iter().any(|(_, right)| *right)
-                    && query.hits.iter().any(|(_, right)| !*right)
-            })
-            .count(),
-        held_out: held.len(),
-        first_by_evidence: share(held.iter().filter(|(_, (_, first))| *first).count()),
-        first_ranked: share(first_ranked),
-        in_pool: share(
-            held.iter()
-                .filter(|(_, (query, _))| query.hits.iter().any(|(_, right)| *right))
-                .count(),
-        ),
-    };
     searcher.set_ranker(Some(ranker));
 
     let per_row = rows
@@ -183,16 +200,41 @@ pub fn run(options: &Options) -> Result<Report> {
         })
         .collect::<Result<Vec<_>>>()?;
     let queries = per_row.iter().map(|(queries, _)| queries).sum();
-    let examples = per_row
-        .into_iter()
-        .flat_map(|(_, examples)| examples)
-        .collect::<Vec<_>>();
+    let (examples, validation) = split(&reserved, per_row.into_iter().map(|(_, answers)| answers));
+    for (name, sample) in [("fitting", &examples), ("validation", &validation)] {
+        if !sample.iter().any(|e| e.correct) || !sample.iter().any(|e| !e.correct) {
+            return Err(Error::BadOptions(format!(
+                "calibration needs both correct and incorrect eligible answers for {name}, supply more address points"
+            ).into()));
+        }
+    }
+    let ranker_report = RankerReport {
+        model: searcher
+            .take_ranker()
+            .expect("the fitted ranker was installed")
+            .save(&pack)?,
+        fitted: fit
+            .iter()
+            .filter(|query| {
+                query.hits.iter().any(|(_, right)| *right)
+                    && query.hits.iter().any(|(_, right)| !*right)
+            })
+            .count(),
+        held_out: held.len(),
+        first_by_evidence: share(held.iter().filter(|(_, first)| *first).count()),
+        first_ranked: share(first_ranked),
+        in_pool: share(
+            held.iter()
+                .filter(|(query, _)| query.hits.iter().any(|(_, right)| *right))
+                .count(),
+        ),
+    };
     let model = Model::fit(&examples);
     let path = model.save(&pack)?;
 
     let mut countries = BTreeMap::<String, CountryReport>::new();
     let mut squared = 0.0;
-    for example in &examples {
+    for example in &validation {
         let rated = f64::from(model.rate(&example.features));
         let outcome = f64::from(u8::from(example.correct));
         squared += (rated - outcome).powi(2);
@@ -212,13 +254,16 @@ pub fn run(options: &Options) -> Result<Report> {
         model: path,
         rows: rows.len(),
         queries,
-        correct: examples.iter().filter(|example| example.correct).count(),
-        brier: if examples.is_empty() {
-            0.0
-        } else {
-            squared / examples.len() as f64
-        },
-        examples: examples.len(),
+        correct: examples
+            .iter()
+            .chain(&validation)
+            .filter(|example| example.correct)
+            .count(),
+        held_out_rows: reserved.iter().filter(|&&held| held).count(),
+        held_out_examples: validation.len(),
+        held_out_correct: validation.iter().filter(|example| example.correct).count(),
+        brier: squared / validation.len() as f64,
+        examples: examples.len() + validation.len(),
         countries,
         ranker: ranker_report,
     })
@@ -286,7 +331,11 @@ fn row_examples(
 ) -> Result<(usize, Vec<Example>)> {
     let mut examples = Vec::new();
     let mut take = |hits: Vec<TextSearchHit>| {
-        for hit in hits.into_iter().take(ANSWERS_PER_QUERY) {
+        for hit in hits
+            .into_iter()
+            .take(ANSWERS_PER_QUERY)
+            .filter(confidence_eligible)
+        {
             examples.push(Example {
                 correct: is_row(&hit, row, options.radius_m),
                 features: hit.features,
@@ -480,12 +529,39 @@ mod tests {
     }
 
     #[test]
+    fn variants_of_repeated_locations_share_the_same_holdout() {
+        let mut rows = Vec::new();
+        for i in 0..10 {
+            let mut point = row();
+            point.geometry = point_geometry(-79.0 + f64::from(i), 43.0);
+            rows.push(point.clone());
+            point.address.street = Some("King St W".into());
+            rows.push(point);
+        }
+        for seed in 0..10 {
+            let reserved = holdout(&rows, seed).expect("locations");
+            let (fit, held) = split(&reserved, (0..rows.len()).map(|i| vec![i / 2; 3]));
+            assert_eq!(held.len(), 2 * 2 * 3);
+            assert_eq!(held.len() + fit.len(), rows.len() * 3);
+            assert!(held.iter().all(|location| !fit.contains(location)));
+        }
+    }
+
+    #[test]
     fn fits_a_model_the_pack_then_rates_answers_with() {
         let dir = crate::test_support::TempDir::new("calibration");
         let mut writer =
             crate::pack::fixture::PackFixture::create(dir.join("pack")).expect("writer");
         let mut lines = vec!["LON,LAT,NUMBER,STREET,CITY,POSTCODE".to_string()];
-        for (index, street) in ["King Street West", "Queen Street East"].iter().enumerate() {
+        for (index, street) in [
+            "King Street West",
+            "Queen Street East",
+            "King Street East",
+            "Queen Street West",
+        ]
+        .iter()
+        .enumerate()
+        {
             for number in 1..=20 {
                 let lon = -79.0 + index as f64 * 0.01 + f64::from(number) * 0.0001;
                 let mut record = row();
@@ -497,7 +573,7 @@ mod tests {
                     i64::from(number) + 100 * index as i64,
                 );
                 writer.add(&record.into(), None).expect("address");
-                if number % 2 == 0 {
+                if index < 2 && number % 2 == 0 {
                     lines.push(format!("{lon},43.0,{number},{street},Toronto,M5V 1A1"));
                 }
             }
@@ -506,7 +582,7 @@ mod tests {
         let csv = dir.join("held-out.csv");
         std::fs::write(&csv, lines.join("\n") + "\n").expect("csv");
 
-        let report = run(&Options {
+        let options = Options {
             pack: dir.join("pack"),
             files: vec![AddressFile {
                 dataset: "held-out".into(),
@@ -521,9 +597,20 @@ mod tests {
             variants: 2,
             seed: 1,
             radius_m: 100.0,
-        })
-        .expect("calibrate");
+        };
+        let report = run(&options).expect("calibrate");
         assert_eq!(report.rows, 15);
+        assert_eq!(report.held_out_rows, 3);
+        assert_eq!(
+            report.ranker.held_out,
+            options.variants * report.held_out_rows
+        );
+        assert!(report.held_out_examples < report.examples);
+        assert!(report.held_out_correct > 0 && report.held_out_correct < report.held_out_examples);
+        assert_eq!(
+            report.countries.values().map(|c| c.examples).sum::<usize>(),
+            report.held_out_examples
+        );
         assert_eq!(report.queries, 15 * 3);
         assert!(report.examples > 0);
         assert!(report.correct > 0, "{report:?}");
@@ -539,6 +626,24 @@ mod tests {
             hit.confidence
                 .is_some_and(|confidence| (0.0..=1.0).contains(&confidence))
         }));
+        let saved =
+            [&report.ranker.model, &report.model].map(|path| std::fs::read(path).expect("model"));
+        let misplaced = lines.join("\n").replace(",43.0,", ",44.0,");
+        std::fs::write(&options.files[0].path, misplaced).expect("wrong coordinates");
+        assert!(matches!(run(&options), Err(Error::BadOptions(_))));
+        let repeated = std::iter::once(&lines[0])
+            .chain(std::iter::repeat_n(&lines[1], options.rows))
+            .cloned()
+            .collect::<Vec<_>>();
+        std::fs::write(&options.files[0].path, repeated.join("\n")).expect("repeated location");
+        assert!(matches!(run(&options), Err(Error::BadOptions(_))));
+        std::fs::write(&options.files[0].path, format!("{}\n", lines[0])).expect("empty csv");
+        assert!(matches!(run(&options), Err(Error::BadOptions(_))));
+        assert_eq!(
+            saved,
+            [&report.ranker.model, &report.model]
+                .map(|path| std::fs::read(path).expect("unchanged model"))
+        );
     }
 
     #[test]

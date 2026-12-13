@@ -8,12 +8,12 @@ use serde::{Deserialize, Serialize};
 use crate::{
     country::CountryCode,
     error::Result,
-    feature_properties::Accuracy,
+    feature_properties::{Accuracy, PartMatch, QueryMatch},
     pack,
-    search::{Pass, sidecar},
+    search::{Pass, TextSearchHit, focus_band_of, sidecar},
 };
 
-pub const MODEL_VERSION: u32 = 1;
+pub const MODEL_VERSION: u32 = 2;
 
 const SIDECAR_EXTENSION: &str = "confidence.json";
 
@@ -26,7 +26,8 @@ const CONVERGED_STEP: f64 = 1e-10;
 
 const MAX_DROPPED_WORDS: u8 = 4;
 
-pub const FEATURES: usize = 23;
+const LEGACY_FEATURES: usize = 23;
+pub const FEATURES: usize = LEGACY_FEATURES + 18;
 
 pub const FEATURE_NAMES: [&str; FEATURES] = [
     "bias",
@@ -52,6 +53,24 @@ pub const FEATURE_NAMES: [&str; FEATURES] = [
     "dropped_words",
     "margin",
     "lower_rank",
+    "number_partial",
+    "street_matched",
+    "street_partial",
+    "street_unmatched",
+    "unit_partial",
+    "postcode_partial",
+    "locality_matched",
+    "locality_partial",
+    "region_matched",
+    "region_partial",
+    "country_matched",
+    "country_partial",
+    "reading",
+    "parse_gap",
+    "has_focus",
+    "focus_band",
+    "has_competitor",
+    "same_match",
 ];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,6 +97,29 @@ pub struct Features {
     pub dropped_words: u8,
     pub margin: f32,
     pub lower_rank: bool,
+    pub numbered: bool,
+    pub matched: QueryMatch,
+    pub reading: u8,
+    pub parse_gap: f32,
+    pub focus_band: Option<u8>,
+    pub competitor_matches: Option<bool>,
+}
+
+pub(super) fn observe(
+    hit: &mut TextSearchHit,
+    focus: Option<[f64; 2]>,
+    competitor: Option<&TextSearchHit>,
+) {
+    let matched = hit.linkage();
+    let features = &mut hit.features;
+    features.matched = matched;
+    features.reading = hit.signals.reading;
+    features.parse_gap = hit.signals.parse_gap;
+    features.focus_band = focus
+        .zip(hit.record.point)
+        .map(|_| focus_band_of(focus, hit.record.point));
+    features.competitor_matches =
+        competitor.map(|other| !matched.is_empty() && other.linkage() == matched);
 }
 
 impl Features {
@@ -119,6 +161,24 @@ impl Features {
             f64::from(self.dropped_words.min(MAX_DROPPED_WORDS)),
             f64::from(self.margin.clamp(0.0, 1.0)),
             flag(self.lower_rank),
+            flag(self.matched.housenumber == Some(PartMatch::Partial)),
+            flag(self.matched.street == Some(PartMatch::Matched)),
+            flag(self.matched.street == Some(PartMatch::Partial)),
+            flag(self.matched.street == Some(PartMatch::Unmatched)),
+            flag(self.matched.unit == Some(PartMatch::Partial)),
+            flag(self.matched.postcode == Some(PartMatch::Partial)),
+            flag(self.matched.locality == Some(PartMatch::Matched)),
+            flag(self.matched.locality == Some(PartMatch::Partial)),
+            flag(self.matched.region == Some(PartMatch::Matched)),
+            flag(self.matched.region == Some(PartMatch::Partial)),
+            flag(self.matched.country == Some(PartMatch::Matched)),
+            flag(self.matched.country == Some(PartMatch::Partial)),
+            f64::from(self.reading),
+            f64::from(self.parse_gap),
+            flag(self.focus_band.is_some()),
+            f64::from(self.focus_band.unwrap_or_default()),
+            flag(self.competitor_matches.is_some()),
+            flag(self.competitor_matches == Some(true)),
         ]
     }
 }
@@ -195,17 +255,24 @@ impl Model {
         };
         let stored: Stored = serde_json::from_slice(&text)?;
         let refit = |why: &str| sidecar::refit(&path, why);
-        if stored.version != MODEL_VERSION {
-            return Err(refit("is of another format version"));
-        }
-        if stored.features != FEATURE_NAMES {
+        let width = match stored.version {
+            1 => LEGACY_FEATURES,
+            MODEL_VERSION => FEATURES,
+            _ => return Err(refit("is of another format version")),
+        };
+        if stored.features != FEATURE_NAMES[..width] {
             return Err(refit("rates other features"));
         }
         if stored.pack != sidecar::fingerprint(pack) {
             return Err(refit("was fit to another Pack"));
         }
         let weights = |values: Vec<f64>| -> Result<Weights> {
-            Weights::try_from(values).map_err(|_| refit("holds the wrong number of weights"))
+            if values.len() != width {
+                return Err(refit("holds the wrong number of weights"));
+            }
+            let mut weights = [0.0; FEATURES];
+            weights[..width].copy_from_slice(&values);
+            Ok(weights)
         };
         let pooled = weights(stored.pooled)?;
         let countries = stored
@@ -426,5 +493,129 @@ mod tests {
             model.countries().collect::<Vec<_>>(),
             [ca.unwrap(), nz.unwrap()]
         );
+    }
+
+    #[test]
+    fn a_legacy_sidecar_keeps_its_pooled_and_country_probabilities_after_migration() {
+        use crate::search::test_corpus::{address_record, corpus};
+        let dir = corpus("confidence-migration", |writer| {
+            writer
+                .add(
+                    &address_record("osm:node:1", "10", "Oak Road", None, None).into(),
+                    None,
+                )
+                .expect("write");
+        });
+        let pack = pack::Reader::open(&dir).expect("pack");
+        let path = Model::path(pack.path());
+        let names = [
+            "bias",
+            "pass_street",
+            "pass_lenient",
+            "one_edit",
+            "two_edits",
+            "prefix",
+            "accuracy_interpolated",
+            "accuracy_street",
+            "accuracy_coarse",
+            "postcode_agrees",
+            "postcode_contradicts",
+            "postcode_unknown",
+            "area_agrees",
+            "area_contradicts",
+            "area_unknown",
+            "number_matched",
+            "number_missed",
+            "unit_matched",
+            "unit_missed",
+            "disputed",
+            "dropped_words",
+            "margin",
+            "lower_rank",
+        ];
+        let mut pooled = vec![0.0; names.len()];
+        pooled[21] = 2.0;
+        let mut local = pooled.clone();
+        local[22] = -3.0;
+        let mut legacy = Stored {
+            version: 1,
+            pack: sidecar::fingerprint(&pack),
+            features: names.map(String::from).to_vec(),
+            pooled,
+            countries: BTreeMap::from([("CA".to_string(), local)]),
+        };
+        let write = |stored: &Stored| {
+            std::fs::write(&path, serde_json::to_vec(stored).expect("encode")).expect("write");
+        };
+        write(&legacy);
+        let model = Model::load(&pack).expect("load").expect("v1");
+        for (country, logit) in [(None, 1.0), (CountryCode::parse("CA"), -2.0)] {
+            let features = Features {
+                country,
+                margin: 0.5,
+                lower_rank: true,
+                reading: 3,
+                parse_gap: -1.5,
+                focus_band: Some(5),
+                competitor_matches: Some(true),
+                ..Features::default()
+            };
+            assert_eq!(model.rate(&features), sigmoid(logit) as f32);
+        }
+        model.save(&pack).expect("save");
+        let saved: Stored =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("stored");
+        assert_eq!(saved.version, 2);
+        assert_eq!(Model::load(&pack).expect("reload"), Some(model));
+        legacy.features.swap(1, 2);
+        write(&legacy);
+        assert!(Model::load(&pack).is_err());
+        legacy.features.swap(1, 2);
+        legacy.pooled.push(0.0);
+        write(&legacy);
+        assert!(Model::load(&pack).is_err());
+    }
+
+    #[test]
+    fn observed_parts_parser_focus_and_competition_stay_distinct() {
+        let pack = pack::Reader::open(&*crate::search::test_corpus::RANKING).expect("pack");
+        let mut hit = TextSearchHit::of_record(0, pack.record_summary(0).expect("address"));
+        let mut other = TextSearchHit::of_record(1, pack.record_summary(1).expect("other"));
+        let point = hit.record.point.expect("point");
+        let value = |hit: &TextSearchHit, name: &str| {
+            let index = FEATURE_NAMES
+                .iter()
+                .position(|field| *field == name)
+                .expect("feature");
+            hit.features.inputs()[index]
+        };
+        observe(&mut hit, None, None);
+        assert_eq!(value(&hit, "has_focus"), 0.0);
+        assert_eq!(value(&hit, "has_competitor"), 0.0);
+        observe(&mut hit, None, Some(&other));
+        assert_eq!(value(&hit, "same_match"), 0.0);
+        hit.matched.street = Some(PartMatch::Matched);
+        hit.matched.region = Some(PartMatch::Partial);
+        hit.signals.reading = 2;
+        hit.signals.parse_gap = -1.25;
+        other.matched = hit.matched;
+        observe(&mut hit, Some([point.lon, point.lat]), Some(&other));
+        for name in [
+            "street_matched",
+            "region_partial",
+            "has_focus",
+            "has_competitor",
+            "same_match",
+        ] {
+            assert_eq!(value(&hit, name), 1.0, "{name}");
+        }
+        assert_eq!(value(&hit, "region_matched"), 0.0);
+        assert_eq!(value(&hit, "reading"), 2.0);
+        assert_eq!(value(&hit, "parse_gap"), -1.25);
+        assert_eq!(value(&hit, "focus_band"), 0.0);
+        other.matched.street = Some(PartMatch::Partial);
+        observe(&mut hit, Some([point.lon + 1.0, point.lat]), Some(&other));
+        assert_eq!(value(&hit, "same_match"), 0.0);
+        assert!(value(&hit, "focus_band") > 0.0);
     }
 }

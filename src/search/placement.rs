@@ -1,6 +1,42 @@
 use super::*;
 use crate::pack::places;
 
+pub(super) fn code_role(pack: &pack::Reader, entry: &places::Entry, token: &str) -> Option<Label> {
+    let row = entry.row?;
+    let (label, code) = match entry.tier? {
+        PlaceLayer::Country => (Label::Country, entry.country.as_ref()?.as_str()),
+        PlaceLayer::Region | PlaceLayer::SubRegion => (
+            Label::Region,
+            pack.subdivision_code(row)?.split_once('-')?.1,
+        ),
+        _ => return None,
+    };
+    code.eq_ignore_ascii_case(token).then_some(label)
+}
+
+pub(super) fn share_atom(groups: &[&[places::Extent<'_>]]) -> bool {
+    if let [left, right] = groups {
+        return left
+            .iter()
+            .any(|one| right.iter().any(|other| one.intersects(other)));
+    }
+    let Some((at, smallest)) = groups
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, group)| group.iter().map(places::Extent::len).sum::<usize>())
+    else {
+        return false;
+    };
+    smallest.iter().any(|extent| {
+        extent.iter().any(|tuple| {
+            groups
+                .iter()
+                .enumerate()
+                .all(|(other, group)| other == at || group.iter().any(|area| area.contains(tuple)))
+        })
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Tier {
     Country,
@@ -1220,56 +1256,51 @@ impl Placer<'_, '_> {
         if places.nesting == PlaceNesting::Apart {
             return Ok(());
         }
-        let mut apart = false;
-        let held = [
-            &places.region,
-            &places.district,
-            &places.town,
-            &places.detail,
-        ]
-        .map(|stated| {
-            stated
-                .as_ref()
-                .map(|stated| stated.ids.clone())
-                .unwrap_or_default()
-        });
-        let slots = [
+        let mut slots = [
             &mut places.region,
             &mut places.district,
             &mut places.town,
             &mut places.detail,
-        ];
-        for (index, slot) in slots.into_iter().enumerate() {
-            let Some(stated) = slot else {
-                continue;
-            };
-            let others = held
-                .iter()
-                .enumerate()
-                .filter(|(other, ids)| *other != index && !ids.is_empty())
-                .map(|(_, ids)| ids)
-                .collect::<Vec<_>>();
-            let mut nesting = Vec::new();
-            for area in &stated.ids {
-                let mut nests = true;
-                for others in &others {
-                    if !self.nest(std::slice::from_ref(area), others)? {
-                        nests = false;
-                        break;
-                    }
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|slot| !slot.ids.is_empty())
+        .collect::<Vec<_>>();
+        if slots.len() < 2 {
+            return Ok(());
+        }
+        let mut extents = Vec::with_capacity(slots.len());
+        let mut incomplete = false;
+        for slot in &slots {
+            let mut group = Vec::with_capacity(slot.ids.len());
+            for area in &slot.ids {
+                if let Some(extent) = self.extent_of(area)?.filter(|extent| !extent.is_empty()) {
+                    group.push(extent);
+                } else {
+                    incomplete = true;
                 }
-                if nests {
+            }
+            extents.push(group);
+        }
+        if incomplete {
+            places.nesting = PlaceNesting::Unchecked;
+            return Ok(());
+        }
+        let mut parts = extents.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        for (index, slot) in slots.iter_mut().enumerate() {
+            let mut nesting = Vec::new();
+            for (at, area) in slot.ids.iter().enumerate() {
+                parts[index] = &extents[index][at..=at];
+                if share_atom(&parts) {
                     nesting.push(*area);
                 }
             }
             if nesting.is_empty() {
-                apart |= !stated.ids.is_empty() && !others.is_empty();
-            } else {
-                stated.ids = nesting;
+                places.nesting = PlaceNesting::Apart;
+                return Ok(());
             }
-        }
-        if apart {
-            places.nesting = PlaceNesting::Apart;
+            slot.ids = nesting;
+            parts[index] = &extents[index];
         }
         Ok(())
     }
@@ -3652,6 +3683,106 @@ pub(super) mod tests {
         );
     }
 
+    #[test]
+    fn a_shared_code_follows_the_town_and_keeps_both_interpretations_for_namesakes() -> Result<()> {
+        use crate::record::PlaceLayer::Country;
+        let dir = corpus("code-and-town", |writer| {
+            let (here, there) = ([-86.16, 39.77], [72.88, 19.08]);
+            let [us, india] = countries(
+                writer,
+                [
+                    ("US", "United States", 8301, here),
+                    ("IN", "India", 8302, there),
+                ],
+            );
+            let state = boundary(
+                writer,
+                Region,
+                "Indiana",
+                8303,
+                here,
+                chain(&[(Country, us)]),
+            );
+            writer.set_subdivision_codes(HashMap::from([(state, "US-IN".to_owned())]));
+            for (id, name) in [(8304, "Indianapolis"), (8305, "Riverton")] {
+                boundary(
+                    writer,
+                    Locality,
+                    name,
+                    id,
+                    here,
+                    chain(&[(Country, us), (Region, state)]),
+                );
+            }
+            for (id, name) in [(8306, "Mumbai"), (8307, "Riverton")] {
+                boundary(
+                    writer,
+                    Locality,
+                    name,
+                    id,
+                    there,
+                    chain(&[(Country, india)]),
+                );
+            }
+        });
+        let searcher = TextSearcher::open(&dir)?;
+        for (query, expected) in [
+            ("Indianapolis IN", Label::Region),
+            ("Mumbai IN", Label::Country),
+        ] {
+            let read = readings(&searcher.queries(), query, &[], Parses::All)?;
+            assert_eq!(read.pieces[0][1].label, expected, "{query}");
+            assert_eq!(read.nestings[0], PlaceNesting::Nested, "{query}");
+        }
+        let read = readings(&searcher.queries(), "Riverton IN", &[], Parses::All)?;
+        for role in [Label::Country, Label::Region] {
+            assert!(
+                read.pieces[..read.text_count]
+                    .iter()
+                    .zip(&read.nestings)
+                    .any(|(parts, nesting)| {
+                        parts[0].label == Label::Locality
+                            && parts[1].label == role
+                            && *nesting == PlaceNesting::Nested
+                    }),
+                "{role:?} {:?}",
+                read.pieces
+            );
+        }
+        for typing in [true, false] {
+            let read = readings(&searcher.queries(), "Riverton IN", &[], Parses::All)?;
+            let (hits, _, _) = searcher
+                .place_search(&Request::new(Budget::DEFAULT))
+                .coarse_read("Riverton IN", read, &Filters::default(), None, 5, typing)?
+                .expect("both namesakes");
+            for (id, country, region) in [
+                ("osm:relation:8305", None, Some(PartMatch::Matched)),
+                ("osm:relation:8307", Some(PartMatch::Matched), None),
+            ] {
+                let hit = hits.iter().find(|hit| hit.record.id == id).expect("town");
+                assert_eq!(
+                    (hit.matched.country, hit.matched.region),
+                    (country, region),
+                    "{id}, typing={typing}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_place_extent_does_not_prove_two_places_apart() -> Result<()> {
+        let searcher = placement_text();
+        let mut places =
+            stated_by("10/house_number main/street street/street springfield/locality pe/region");
+        let town = places.town.as_mut().expect("town");
+        town.ids.truncate(1);
+        town.ids[0].id = ask_placement("10 Main Street, Springfield, PE")[0].record_id;
+        searcher.judging().placer().keep_nesting(&mut places)?;
+        assert_eq!(places.nesting, PlaceNesting::Unchecked);
+        Ok(())
+    }
+
     static SHARED_CODE: LazyLock<TempDir> =
         LazyLock::new(|| corpus("search-shared-code", write_shared_code));
 
@@ -3991,7 +4122,35 @@ pub(super) mod tests {
     ];
 
     #[test]
-    fn every_answer_scores_above_zero_and_never_above_the_one_before() {
+    fn relevance_depends_on_the_request_and_result_alone() {
+        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
+        let town = ask(&searcher, "Mountain View CA")
+            .into_iter()
+            .find(|h| h.record.id == "osm:relation:8105")
+            .expect("town");
+        let region = ask(&searcher, "California").remove(0);
+        assert_eq!(town.record.id, "osm:relation:8105");
+        assert_eq!(region.record.id, "osm:relation:8103");
+        let scores = |query: &str, mut hits: Vec<TextSearchHit>| {
+            let typed = searcher.typed_places(query, &[]).expect("read");
+            typed.score(&mut hits).expect("score");
+            hits.iter().map(|hit| hit.score).collect::<Vec<_>>()
+        };
+        let pair = scores("Mountain View CA", vec![region.clone(), town.clone()]);
+        assert!(pair[0] > 0.0 && pair[0] < pair[1], "{pair:?}");
+        assert_eq!(pair[1], 1.0);
+        assert_eq!(
+            scores("Mountain View CA", vec![town.clone(), region.clone()]),
+            [pair[1], pair[0]]
+        );
+        assert_eq!(scores("zzzzzz", vec![town.clone()]), [0.0]);
+        assert!(scores("Mountain View CA zzzzzz", vec![town])[0] < pair[1]);
+        assert_eq!(scores("Calif", vec![region.clone()]), [1.0]);
+        assert_eq!(scores("Calif ", vec![region]), [0.0]);
+    }
+
+    #[test]
+    fn every_answer_reports_a_finite_fraction() {
         let searcher = placement_text();
         for query in PLACEMENT_QUERIES {
             let scores = ask(&searcher, query)
@@ -4000,8 +4159,7 @@ pub(super) mod tests {
                 .collect::<Vec<_>>();
             assert!(!scores.is_empty(), "{query}");
             assert!(
-                scores.iter().all(|score| *score >= answer::MIN_SCORE)
-                    && scores.windows(2).all(|pair| pair[1] <= pair[0]),
+                scores.iter().all(|score| (0.0..=1.0).contains(score)),
                 "{query}: {scores:?}"
             );
         }

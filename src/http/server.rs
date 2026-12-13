@@ -446,8 +446,7 @@ fn malformed_parameters(_: QueryRejection) -> Problem {
 /// Search places
 ///
 /// Finds places (POIs) by name, such as a museum, a station or a shop, and
-/// the words of where they are, in `q`. Results are sorted by `score`,
-/// highest first. Addresses, streets and areas are `/geocode`'s.
+/// the words of where they are, in `q`. Results are listed best first. Addresses, streets and areas are `/geocode`'s.
 ///
 /// Or finds places and areas by their stable ids in `ids`, such as
 /// `osm:node:1383955044` from a shared link, a saved place or a map tile.
@@ -498,7 +497,7 @@ fn malformed_parameters(_: QueryRejection) -> Problem {
          example = "fr,de"),
     ),
     responses(
-        (status = 200, description = "Matching places, highest `score` first.",
+        (status = 200, description = "Matching places, best first.",
          body = ForwardCollection),
         (status = 400, description = "Neither `q` nor `ids` is given, or both \
                                       are, `q` is empty or too long, `limit` is \
@@ -750,6 +749,7 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             };
             typed_places.place(&mut hits)?;
             hits.truncate(limit);
+            state.places.score_text(&options.query, &mut hits)?;
             for hit in &mut hits {
                 hit.highlights = Default::default();
             }
@@ -1000,19 +1000,19 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
                         layer: None,
                         ..options.clone()
                     };
-                    let hits = state.places.autocomplete(&options, &typed)?;
+                    let hits = state.places.autocomplete_candidates(&options, &typed)?;
                     prefer_poi_names(state, &options, limit, hits)?.0
                 }
                 Some(Layer::Postcode) => {
                     let hits = state.searcher.postcode_reading(&options)?;
                     if hits.is_empty() {
-                        state.searcher.autocomplete(&options, &typed)?
+                        state.searcher.autocomplete_candidates(&options, &typed)?
                     } else {
                         hits
                     }
                 }
                 Some(_) => {
-                    let hits = state.searcher.autocomplete(&options, &typed)?;
+                    let hits = state.searcher.autocomplete_candidates(&options, &typed)?;
                     crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
                 }
                 None => {
@@ -1089,10 +1089,10 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             };
             typed.place(&mut hits)?;
             let mut hits = places_before_their_access_points(hits);
-            typed.score(&mut hits)?;
             state
                 .searcher
                 .follow_stated(&options.query, &mut hits, limit)?;
+            typed.finish(&mut hits, options.focus)?;
             let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
             let held = found.features.len();
             api::fold_same_places(&mut found.features);
@@ -1515,8 +1515,8 @@ fn place_named(
 /// never places: those are `/places`'.
 ///
 /// With `q`, returns the matches best first, as many as `limit`. Matches
-/// inside every place the query states come before any outside, and
-/// `score` never rises down the list.
+/// inside every place the query states come before any outside.
+/// Preserve the returned order even when a later result matches more words.
 ///
 /// With the fields, returns the best match or no result. `address` is
 /// matched on its own, then checked against `locality`, `region` and

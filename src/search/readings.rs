@@ -104,6 +104,83 @@ fn text_reading_count(from_text: &[bool]) -> usize {
         .max(usize::from(!from_text.is_empty()))
 }
 
+fn code_readings(
+    queries: &queries::Queries<'_>,
+    first: &lattice::ParsedQuery,
+) -> Result<Vec<lattice::ParsedQuery>> {
+    let pieces = &first.pieces;
+    let Some(at) = pieces
+        .iter()
+        .rposition(|part| part.label != Label::Postcode)
+    else {
+        return Ok(Vec::new());
+    };
+    let code = &pieces[at];
+    if !matches!(
+        code.label,
+        Label::Region | Label::Country | Label::Locality | Label::Other
+    ) || code.token.len() != 2
+        || !code
+            .token
+            .bytes()
+            .all(|letter| letter.is_ascii_alphabetic())
+    {
+        return Ok(Vec::new());
+    }
+    let start = pieces[..at]
+        .iter()
+        .rposition(|part| !matches!(part.label, Label::Locality | Label::Other))
+        .map_or(0, |last| last + 1);
+    let town = &pieces[start..at];
+    if town.is_empty() || start > 0 && town.iter().any(|part| part.label != Label::Locality) {
+        return Ok(Vec::new());
+    }
+    let table = queries.place_table;
+    let name = town
+        .iter()
+        .map(|part| part.token.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let towns = table.exact(&name);
+    if towns.is_empty() || !table.exact(&format!("{name} {}", code.token)).is_empty() {
+        return Ok(Vec::new());
+    }
+    let (mut region, mut country) = (None, None);
+    for id in table.exact(&code.token) {
+        let entry = table.entry(id)?;
+        let Some(role) = placement::code_role(queries.pack, &entry, &code.token) else {
+            continue;
+        };
+        let extent = table.extent(id)?;
+        let best = if role == Label::Country {
+            &mut country
+        } else {
+            &mut region
+        };
+        for &town in &towns {
+            let named = table.entry(town)?;
+            if named.tier == Some(PlaceLayer::Locality) && table.extent(town)?.intersects(&extent) {
+                *best = (*best).max(Some(named.importance));
+            }
+        }
+    }
+    let mut roles = [(Label::Region, region), (Label::Country, country)];
+    roles.sort_by_key(|(role, fame)| (std::cmp::Reverse(*fame), *role != code.label));
+    let mut readings = Vec::new();
+    for (role, fame) in roles {
+        if fame.is_some() {
+            let mut read = first.clone();
+            for part in &mut read.pieces[start..at] {
+                part.label = Label::Locality;
+            }
+            read.pieces[at].label = role;
+            read.nesting = PlaceNesting::Nested;
+            readings.push(read);
+        }
+    }
+    Ok(readings)
+}
+
 pub(super) fn readings(
     queries: &queries::Queries<'_>,
     query_text: &str,
@@ -144,7 +221,13 @@ pub(super) fn readings(
     };
     let mut from_text = Vec::<bool>::new();
     let breaks = Tokens::new(parsing_text).breaks;
-    for (index, parsed) in parsed.into_iter().enumerate() {
+    let codes = parsed
+        .first()
+        .map(|first| code_readings(queries, first))
+        .transpose()?
+        .unwrap_or_default();
+    let alternatives = codes.into_iter().map(|parsed| (0, parsed));
+    for (index, parsed) in alternatives.chain(parsed.into_iter().enumerate()) {
         let written = written_country(queries.tagger, &parsed.pieces);
         let read = country_not_town(parsed.pieces, written, parsed.country);
         let mut plan =

@@ -315,12 +315,12 @@ pub struct Common {
 pub struct ForwardProperties {
     #[serde(flatten)]
     pub common: Common,
-    /// How much of the query the result matches, from 0 to 1. It is the
-    /// share of the query's words the result carries, each weighted by how
-    /// rare it is. Results are ordered by where they lie and how well they
-    /// match before this share, so `score` never rises down the list.
-    /// Comparable only within one response. Use `fallback` and `confidence`
-    /// to judge a single result.
+    /// Share of judged address fields confirmed in full, from 0 to 1.
+    /// Partial and unmatched fields remain visible in `match`. For names
+    /// without address fields, the share of requested terms supported by
+    /// the result and its enclosing places. Preserve the returned order,
+    /// which also accounts for geography, precision and optional focus.
+    /// Use `confidence` for probability when a fitted model is available.
     pub score: f32,
     /// Probability, from 0 to 1, that this is the address the query asks
     /// for. Of results at 0.8, about 8 in 10 are correct. Present only when

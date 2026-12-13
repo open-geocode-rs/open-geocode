@@ -268,7 +268,7 @@ impl PlaceSearch<'_> {
         };
         let plan = reading.plan;
         let mut containers = Vec::with_capacity(runs.len() - 1);
-        for (at, (label, _)) in runs.iter().enumerate() {
+        for (at, (label, text)) in runs.iter().enumerate() {
             if at == sought {
                 continue;
             }
@@ -290,6 +290,8 @@ impl PlaceSearch<'_> {
                 *label,
                 Container {
                     countries,
+                    code: (matches!(label, Label::Region | Label::Country) && text.len() == 2)
+                        .then_some(text),
                     places: found,
                 },
             ));
@@ -325,7 +327,7 @@ impl PlaceSearch<'_> {
         };
         let mut inside = Vec::new();
         let mut unknown = Vec::new();
-        let mut agreeing = HashMap::<u32, Vec<bool>>::with_capacity(candidates.len());
+        let mut agreeing = HashMap::<u32, Vec<Option<Label>>>::with_capacity(candidates.len());
         let mut held_below_country = HashSet::new();
         for &id in &candidates {
             let entry = table.entry(id)?;
@@ -344,18 +346,35 @@ impl PlaceSearch<'_> {
             }
             let mut below_country = false;
             let mut agrees = Vec::with_capacity(containers.len());
-            for (_, stated) in &containers {
-                let mut any = stated.matches_country(entry.country);
+            for &(label, ref stated) in &containers {
+                let mut matched = stated
+                    .matches_country(entry.country)
+                    .then_some(Label::Country);
                 for &container in &stated.places {
                     if container != id && table.extent(container)?.intersects(&extent) {
-                        any = true;
+                        let actual = if let Some(code) = stated.code {
+                            placement::code_role(queries.pack, &table.entry(container)?, code)
+                        } else {
+                            None
+                        };
+                        matched = actual.or(matched).or(Some(label));
                         below_country |= ancestors.contains(&container)
                             && rank_of(container)? > place_rank("country");
                     }
                 }
-                agrees.push(any);
+                agrees.push(matched);
             }
-            if agrees.iter().all(|agrees| *agrees) {
+            if agrees.iter().all(Option::is_some)
+                && (containers.len() < 2
+                    || held_together(
+                        table,
+                        id,
+                        containers
+                            .iter()
+                            .filter(|(_, stated)| !stated.matches_country(entry.country))
+                            .map(|(_, stated)| &stated.places),
+                    )?)
+            {
                 inside.push(id);
                 if below_country {
                     held_below_country.insert(id);
@@ -497,7 +516,8 @@ impl PlaceSearch<'_> {
             }
             let agrees = agreeing.get(&id);
             for (at, (label, _)) in containers.iter().enumerate() {
-                if let Some(slot) = part_of(&mut hit.matched, *label)
+                let role = agrees.and_then(|entries| entries[at]).unwrap_or(*label);
+                if let Some(slot) = part_of(&mut hit.matched, role)
                     && slot.is_none()
                 {
                     *slot = Some(container_match(marked, agrees, at));
@@ -1013,6 +1033,7 @@ const SAME_PLACE_DEPTH: usize = 8;
 
 struct Container<'a> {
     countries: &'a [CountryCode],
+    code: Option<&'a str>,
     places: Vec<u32>,
 }
 
@@ -1033,22 +1054,22 @@ fn layer_fit(label: Label, layer: Layer) -> u8 {
     }
 }
 
-fn container_match(marked: bool, agrees: Option<&Vec<bool>>, at: usize) -> PartMatch {
-    if !marked || agrees.is_some_and(|agrees| agrees.get(at) == Some(&true)) {
+fn container_match(marked: bool, agrees: Option<&Vec<Option<Label>>>, at: usize) -> PartMatch {
+    if !marked || agrees.is_some_and(|agrees| agrees[at].is_some()) {
         PartMatch::Matched
     } else {
         PartMatch::Unmatched
     }
 }
 
-fn by_agreement(ids: &mut [u32], labels: &[Label], agreeing: &HashMap<u32, Vec<bool>>) {
+fn by_agreement(ids: &mut [u32], labels: &[Label], agreeing: &HashMap<u32, Vec<Option<Label>>>) {
     let mut finer_first = (0..labels.len()).collect::<Vec<_>>();
     finer_first.sort_by_key(|&at| fineness(labels[at]));
     ids.sort_by_cached_key(|id| {
         let agrees = agreeing.get(id);
         finer_first
             .iter()
-            .map(|&at| agrees.is_none_or(|agrees| agrees.get(at) != Some(&true)))
+            .map(|&at| agrees.is_none_or(|agrees| agrees[at].is_none()))
             .collect::<Vec<_>>()
     });
 }
@@ -1264,22 +1285,33 @@ fn run_text<'a>(words: impl IntoIterator<Item = &'a (Option<char>, String)>) -> 
     text
 }
 
+fn held_together<'a>(
+    table: &places::Reader,
+    id: u32,
+    others: impl Iterator<Item = &'a Vec<u32>>,
+) -> Result<bool> {
+    let mut groups = vec![vec![table.extent(id)?]];
+    for ids in others {
+        let mut group = Vec::new();
+        for &other in ids {
+            if other != id {
+                group.push(table.extent(other)?);
+            }
+        }
+        if group.is_empty() {
+            return Ok(false);
+        }
+        groups.push(group);
+    }
+    Ok(placement::share_atom(
+        &groups.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+    ))
+}
+
 fn nests(table: &places::Reader, named: &[Vec<u32>]) -> Result<bool> {
     for (at, ids) in named.iter().enumerate() {
         for &id in ids {
-            let extent = table.extent(id)?;
-            let mut held = true;
-            for (other, outer) in named.iter().enumerate() {
-                if other == at {
-                    continue;
-                }
-                let mut meets = false;
-                for &container in outer {
-                    meets |= container != id && table.extent(container)?.intersects(&extent);
-                }
-                held &= meets;
-            }
-            if held {
+            if held_together(table, id, named[..at].iter().chain(&named[at + 1..]))? {
                 return Ok(true);
             }
         }
@@ -1333,12 +1365,51 @@ mod tests {
     use crate::search::test_corpus::*;
 
     #[test]
+    fn splitting_a_name_requires_a_common_atom_across_all_of_its_parts() -> Result<()> {
+        let dir = crate::test_support::TempDir::new("joint-place");
+        let path = dir.join("places");
+        let mut builder = places::Builder::default();
+        let mut add = |atoms| {
+            builder.add(
+                places::Entry {
+                    row: None,
+                    point: [0; 2],
+                    bbox: [0; 4],
+                    parent: None,
+                    kind: places::Kind::Outline,
+                    tier: None,
+                    secondary: None,
+                    country: None,
+                    importance: 0,
+                    prominence: 0,
+                    reach: 0,
+                },
+                atoms,
+            )
+        };
+        let left = add(vec![1, 2]);
+        let middle = add(vec![2, 3]);
+        let right = add(vec![1, 3]);
+        let namesake = add(vec![2]);
+        builder.write(&path, 5)?;
+        let table = places::Reader::open(&path, 5)?;
+        let mut groups = [vec![left], vec![middle], vec![right]];
+        for _ in 0..groups.len() {
+            groups.rotate_left(1);
+            assert!(!nests(&table, &groups)?);
+        }
+        groups[2].push(namesake);
+        assert!(nests(&table, &groups)?);
+        Ok(())
+    }
+
+    #[test]
     fn with_nothing_inside_every_stated_place_the_namesake_in_the_stated_region_leads() {
         let labels = [Label::Other, Label::Region];
         let agreeing = HashMap::from([
-            (1, vec![false, false]),
-            (2, vec![false, true]),
-            (3, vec![false, false]),
+            (1, vec![None, None]),
+            (2, vec![None, Some(Label::Region)]),
+            (3, vec![None, None]),
         ]);
         let mut ids = [1, 2, 3];
         by_agreement(&mut ids, &labels, &agreeing);

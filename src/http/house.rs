@@ -1,10 +1,7 @@
 use crate::{
-    api::{Accuracy, Address, Common, ForwardFeature, ReverseFeature},
-    builder::osm::DISPUTED_HOUSE_RADIUS_M,
+    api::{Common, ForwardFeature, ReverseFeature},
+    feature_properties::House,
     record::{Building, Layer},
-    text_index::compact_postcode,
-    util::fold::search_key,
-    util::geo::haversine_m,
 };
 
 pub(crate) trait Answer {
@@ -78,15 +75,6 @@ pub(crate) fn ask_again(
     (kept < asked && held >= ask && more > ask).then_some(more)
 }
 
-pub(crate) struct House {
-    key: (String, String, Option<String>),
-    point: [f64; 2],
-    postcode: Option<String>,
-    locality: Option<String>,
-    accuracy: Accuracy,
-    stated: usize,
-}
-
 impl House {
     fn of(common: &Common, point: [f64; 2]) -> Option<Self> {
         if common.layer != Layer::Address {
@@ -94,53 +82,13 @@ impl House {
         }
         Self::new(&common.address, common.accuracy, point)
     }
-
-    fn new(address: &Address, accuracy: Accuracy, point: [f64; 2]) -> Option<Self> {
-        let street = search_key(address.street.as_deref()?)?;
-        let number = search_key(address.housenumber.as_deref()?)?;
-        let unit = address.unit.as_deref().and_then(search_key);
-        let stated = [
-            &address.locality,
-            &address.region,
-            &address.postcode,
-            &address.country,
-        ]
-        .iter()
-        .filter(|part| part.is_some())
-        .count();
-        Some(Self {
-            key: (street, number, unit),
-            point,
-            postcode: address.postcode.as_deref().and_then(compact_postcode),
-            locality: address.locality.as_deref().and_then(search_key),
-            accuracy,
-            stated,
-        })
-    }
-
-    fn is_same(&self, other: &Self) -> bool {
-        fn differ(left: Option<&String>, right: Option<&String>) -> bool {
-            left.zip(right).is_some_and(|(left, right)| left != right)
-        }
-        let apart = match (&self.postcode, &other.postcode) {
-            (Some(left), Some(right)) => left != right,
-            _ => differ(self.locality.as_ref(), other.locality.as_ref()),
-        };
-        self.key == other.key
-            && !apart
-            && haversine_m(self.point[0], self.point[1], other.point[0], other.point[1])
-                <= DISPUTED_HOUSE_RADIUS_M
-    }
-
-    fn outranks(&self, held: &Self) -> bool {
-        (self.accuracy, std::cmp::Reverse(self.stated))
-            < (held.accuracy, std::cmp::Reverse(held.stated))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::{Accuracy, Address};
+    use crate::builder::osm::DISPUTED_HOUSE_RADIUS_M;
 
     struct Copy {
         id: &'static str,
