@@ -21,6 +21,10 @@ def verdicts(path):
         if not key.startswith("r") or coverage != "all":
             continue
         counts = metrics["hit1"]
+        if counts.keys() - {"exact", "correct", "near", "off", "far", "none"}:
+            raise ValueError(f"unknown distance bucket for {group} in {path}")
+        if any(type(count) is not int or count not in (0, 1) for count in counts.values()):
+            raise ValueError(f"invalid outcome count for {group} in {path}")
         if metrics["cases"] != 1 or sum(counts.values()) != 1 or key in rows:
             raise ValueError(f"expected one outcome for {group} in {path}")
         rows[key] = (form, next(k for k, v in counts.items() if v))
@@ -36,10 +40,46 @@ def changes(reference, trial):
         new_form, new = trial[key]
         if form != new_form:
             raise ValueError(f"fixture form changed for {key}")
-        old_hit = old in ("exact", "correct")
-        new_hit = new in ("exact", "correct")
+        old_hit = old in ("exact", "correct", "pass")
+        new_hit = new in ("exact", "correct", "pass")
         if old_hit != new_hit:
             yield key, form, old, new, "loss" if old_hit else "gain"
+
+
+def acceptance(directory, source):
+    rows = {}
+
+    def record(key, form, verdict):
+        if key in rows:
+            raise ValueError(f"duplicate case {key} in {directory}")
+        rows[key] = (form, verdict)
+
+    with (directory / f"accept-{source}.json").open() as f:
+        for row in json.load(f):
+            key = json.dumps([row[k] for k in ("id", "endpoint", "params", "kind")], ensure_ascii=False)
+            record(key, json.dumps(row["rule"], sort_keys=True), row[source].split()[0])
+    if not rows:
+        raise ValueError("empty town results")
+    towns = len(rows)
+    with (directory / f"ki-{source}.jsonl").open() as f:
+        for row in map(json.loads, f):
+            if not row.get("meta"):
+                record(json.dumps(row["key"], ensure_ascii=False), "issue", row["verdict"])
+    if len(rows) == towns:
+        raise ValueError("empty issue results")
+    return rows
+
+
+def compare_acceptance(before, after, source):
+    reference = acceptance(before, source)
+    results = acceptance(after, "cand")
+    losses = gains = 0
+    for change in changes(reference, results):
+        losses += change[-1] == "loss"
+        gains += change[-1] == "gain"
+        print(*change, sep="\t")
+    print(f"{len(reference)} cases, {losses} losses, {gains} gains", file=sys.stderr)
+    return bool(losses)
 
 
 def compare(before, after, source):
@@ -66,5 +106,8 @@ if __name__ == "__main__":
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--source", choices=["base", "cand"], default="base")
+    parser.add_argument("--acceptance", action="store_true", help="compare town and issue verdicts")
     opts = parser.parse_args()
+    if opts.acceptance:
+        sys.exit(compare_acceptance(opts.before, opts.after, opts.source))
     sys.exit(compare(opts.before, opts.after, opts.source))

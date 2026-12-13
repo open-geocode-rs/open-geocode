@@ -180,6 +180,14 @@ pub(super) struct AnswerKey {
     pub(super) record_id: RowIndex,
 }
 
+fn house_in_another_region(hit: &TextSearchHit) -> bool {
+    hit.record.layer == Layer::Address.as_str()
+        && hit.matched.housenumber == Some(PartMatch::Matched)
+        && hit.matched.street == Some(PartMatch::Matched)
+        && hit.matched.locality == Some(PartMatch::Matched)
+        && hit.matched.region == Some(PartMatch::Unmatched)
+}
+
 impl AnswerKey {
     fn of(hit: &TextSearchHit, numbered: bool, street: StreetFit, focus: Option<[f64; 2]>) -> Self {
         let placement = match hit.placement {
@@ -187,12 +195,7 @@ impl AnswerKey {
                 Placement::Held
             }
             Placement::Misstated | Placement::Outside
-                if numbered
-                    && hit.record.layer == Layer::Address.as_str()
-                    && hit.matched.housenumber == Some(PartMatch::Matched)
-                    && hit.matched.street == Some(PartMatch::Matched)
-                    && hit.matched.locality == Some(PartMatch::Matched)
-                    && hit.matched.region == Some(PartMatch::Unmatched) =>
+                if numbered && house_in_another_region(hit) =>
             {
                 Placement::Held
             }
@@ -582,6 +585,59 @@ impl TextSearcher {
         self.stated_after(hits, &plans, limit)
     }
 
+    fn namesake_towns_after_house(
+        &self,
+        hits: &mut Vec<TextSearchHit>,
+        town: &placement::Stated,
+        added: &[RowIndex],
+    ) -> Result<()> {
+        let alternative = |hit: &TextSearchHit| {
+            hit.fallback
+                && hit.record.layer == Layer::Street.as_str()
+                && hit.matched.street == Some(PartMatch::Matched)
+                && hit.matched.region == Some(PartMatch::Unmatched)
+        };
+        if !hits.iter().any(alternative) {
+            return Ok(());
+        }
+        let locality = |hit: &TextSearchHit| {
+            self.pack
+                .boundary_context(hit.record_id)
+                .map(|context| context.and_then(|c| c.admin_context.locality_record_id()))
+        };
+        let mut represented = added.iter().copied().collect::<HashSet<_>>();
+        for hit in hits.iter() {
+            if hit.record.layer == Layer::Locality.as_str() {
+                represented.insert(hit.record_id);
+            } else if hit.record.layer == Layer::Address.as_str()
+                && let Some(id) = locality(hit)?
+            {
+                represented.insert(id);
+            }
+        }
+        for hit in hits.split_off(1) {
+            if alternative(&hit)
+                && let Some(id) = locality(&hit)?
+                && (hit.matched.locality == Some(PartMatch::Matched)
+                    || town.ids.iter().any(|area| area.id == id))
+            {
+                if represented.insert(id) {
+                    let mut place = TextSearchHit::of_record(id, self.pack.record_summary(id)?);
+                    place.named_place = true;
+                    place.fallback = true;
+                    place.score = hit.score;
+                    place.matched = hit.matched;
+                    place.matched.street = Some(PartMatch::Unmatched);
+                    place.matched.locality = Some(PartMatch::Matched);
+                    hits.push(place);
+                }
+            } else {
+                hits.push(hit);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn stated_after(
         &self,
         hits: &mut Vec<TextSearchHit>,
@@ -642,6 +698,11 @@ impl TextSearcher {
             {
                 added.push(row);
             }
+        }
+        if house_in_another_region(top)
+            && let Some(town) = &stated.town
+        {
+            self.namesake_towns_after_house(hits, town, &added)?;
         }
         if added.is_empty() {
             return Ok(());
@@ -1080,6 +1141,93 @@ mod tests {
             focus: 0,
             retrieved: 0,
             record_id,
+        }
+    }
+
+    #[test]
+    fn street_alternatives_stand_for_each_namesake_town_not_already_answered_by_a_house() {
+        use crate::record::PlaceLayer::{Locality, Region};
+        use crate::search::test_corpus::{
+            address_record, boundary, chain, corpus, reading_plan, street_at, write_located,
+        };
+        let mut rows = Vec::new();
+        let dir = corpus("street-town-alternatives", |writer| {
+            for (i, state) in ["Indiana", "Ohio", "Kentucky", "Alabama"]
+                .iter()
+                .enumerate()
+            {
+                let id = i64::try_from(i).expect("index") * 10 + 1;
+                let point = [-85.0, 35.0 + f64::from(u32::try_from(i).expect("index"))];
+                let region = boundary(writer, Region, state, id, point, None);
+                let town = boundary(
+                    writer,
+                    Locality,
+                    "Fairview",
+                    id + 1,
+                    point,
+                    chain(&[(Region, region)]),
+                );
+                let context = || chain(&[(Region, region), (Locality, town)]);
+                let house = write_located(
+                    writer,
+                    address_record(
+                        &format!("osm:node:{id}"),
+                        "17",
+                        "Orchard Road",
+                        Some("Fairview"),
+                        None,
+                    ),
+                    point,
+                    context(),
+                );
+                let mut way = street_at(&format!("osm:way:{id}"), "Orchard Road", point);
+                way.locality = Some("Fairview".into());
+                let street = writer.add(&way.into(), context()).expect("street");
+                rows.push((town, house, street, region));
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let plan = reading_plan(
+            &searcher,
+            "17/house_number orchard/street road/street fairview/locality indiana/region",
+        );
+        let hit = |id| {
+            let mut hit =
+                TextSearchHit::of_record(id, searcher.pack.record_summary(id).expect("record"));
+            hit.fallback = true;
+            hit.placement = Placement::Outside;
+            hit.matched.housenumber = Some(if hit.record.layer == Layer::Address.as_str() {
+                PartMatch::Matched
+            } else {
+                PartMatch::Unmatched
+            });
+            hit.matched.street = Some(PartMatch::Matched);
+            hit.matched.locality = Some(PartMatch::Matched);
+            hit.matched.region = Some(PartMatch::Unmatched);
+            hit
+        };
+        for a in 1..=3 {
+            let b = a % 3 + 1;
+            let c = b % 3 + 1;
+            let hits = vec![
+                hit(rows[a].1),
+                hit(rows[b].1),
+                hit(rows[a].2),
+                hit(rows[b].2),
+                hit(rows[c].2),
+            ];
+            let expected = [rows[a].1, rows[0].0, rows[0].3, rows[b].1, rows[c].0];
+            for limit in 1..=7 {
+                let mut answers = hits.clone();
+                searcher
+                    .stated_after(&mut answers, std::slice::from_ref(&plan), limit)
+                    .expect("alternatives");
+                assert_eq!(
+                    answers.iter().map(|h| h.record_id).collect::<Vec<_>>(),
+                    &expected[..limit.min(expected.len())]
+                );
+                assert!(answers.iter().all(|answer| answer.fallback));
+            }
         }
     }
 

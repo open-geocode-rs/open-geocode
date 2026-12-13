@@ -41,7 +41,7 @@ def cases():
     for endpoint in ["geocode", "autocomplete"]:
         for query, check in [
             ("12 king st w Toronto", "range"),
-            ("20 Queen Street West, Toronto", "roof"),
+            ("20 Queen Street West, Toronto", "queen"),
             ("Plaza Cataluña 1 Barcelona", "barcelona"),
             ("Pl. Catalunya 1 Barcelona", "barcelona"),
             ("mountain view ca", "town"),
@@ -52,8 +52,9 @@ def cases():
             ("20 bd st martin paris", "paris"),
         ]:
             yield endpoint, {"q": query}, check
+    yield "geocode", {"q": "Lambton Quay Auckland"}, "auckland"
     yield "geocode", {"q": "Roosevelt Blvd N"}, "street"
-    yield "places", {"q": "Esso"}, "poi"
+    yield "places", {"q": "Esso"}, "esso"
     yield "autocomplete", {"q": "Union Station, Los Angeles"}, "poi"
     yield "autocomplete", {"q": "Québec, Canada"}, "quebec"
     yield "geocode", {"q": "190 Route du Château 40330"}, "chateau"
@@ -63,7 +64,7 @@ def cases():
         if postcode:
             fields["postcode"] = postcode
         yield "geocode", fields, "litchfield"
-    for address, check in [("12 King St W", "range"), ("20 Queen Street West", "roof")]:
+    for address, check in [("12 King St W", "range"), ("20 Queen Street West", "queen")]:
         yield "geocode", dict(address=address, locality="Toronto", region="ON"), check
 
 
@@ -76,7 +77,11 @@ def holds(check, hit):
     locality = (context.get("locality") or {}).get("name")
     layer = hit.get("layer")
     if check.startswith("marked "):
-        return fallback and region == check.removeprefix("marked ")
+        if not fallback or region != check.removeprefix("marked "):
+            return False
+        if region == "US-PA":
+            return name == "100 Main Street" and locality in ("Columbus", "Columbus Township")
+        return label.startswith("2915 North Chester Avenue, Indianapolis")
     if check.startswith("stable "):
         return check.removeprefix("stable ") in label
     if check.startswith("available "):
@@ -91,12 +96,15 @@ def holds(check, hit):
         return check.removeprefix("block ") in label and layer == "address"
     return {
         "range": hit.get("accuracy") == "interpolated" and hit["id"].startswith("osm:way:401090049:") and not fallback,
-        "roof": hit.get("accuracy") == "rooftop" and not fallback,
+        "queen": label.startswith("20 Queen Street West") and region == "CA-ON" and hit.get("accuracy") == "rooftop" and not fallback,
+        "roof": label.startswith("6101 S ELSIE CT") and hit.get("accuracy") == "rooftop" and not fallback,
         "barcelona": locality == "Barcelona" and "CATALUNYA" in name.upper() and not fallback,
         "town": layer == "locality" and name == "Mountain View" and region == "US-CA",
         "massachusetts": region == "US-MA" and label.startswith("123 "),
+        "auckland": hit["id"] == "osm:node:292806332" and layer == "locality" and fallback,
         "street": "roosevelt" in label.casefold(),
-        "poi": layer == "poi",
+        "esso": layer == "poi" and name.casefold() == "esso",
+        "poi": layer == "poi" and "union station" in label.casefold(),
         "paris": locality == "Paris" and label.startswith("20 "),
         "quebec": layer == "locality" and name == "Québec",
         "chateau": label.startswith("190 Route du Château"),
@@ -133,6 +141,8 @@ def run(server, group):
                 scores = [row.get("score") for row in rows]
                 if endpoint == "geocode" and any(a is not None and b is not None and a < b for a, b in zip(scores, scores[1:])):
                     reasons.append("rising score")
+                if check == "marked US-PA" and len({row["label"] for row in rows}) != len(rows):
+                    reasons.append("duplicate label")
                 if len(rows) > limit:
                     reasons.append("too many answers")
                 if not holds(check, hit):

@@ -6,6 +6,26 @@ Change or delete an entry in the same pull request that changes its code.
 
 ## Search invariants
 
+### A longer town name and a different street type leave both parts uncertain
+
+Where. `src/search/names.rs`.
+
+A longer place name can explain a shortened town when the street itself agrees.
+A different street type removes that corroboration.
+For a recognized street and locality with no placed match, the requested locality leads as a marked alternative.
+Pairing Lambton Drive with Bishop Auckland displaced Auckland for a query about Lambton Quay.
+Synthetic towns check both street types, the longer town and the short town with and without punctuation.
+
+### A fallback house can leave several towns with the same name
+
+Where. `stated_after` in `src/search/answer.rs`.
+
+When the house, street and town agree but the region differs, the house stays first and marked.
+Street alternatives in other namesake towns can have identical labels even though the towns are different.
+A matching street without the requested house represents its locality once, unless a better answer already represents it.
+Comparing rendered labels would discard distinct towns and retaining the streets would repeat the same suggestion.
+The permutation test changes which town has the house and which has just the street, then checks every small page size.
+
 ### A small page is a prefix of the default address search
 
 Where. `TextSearcher::search_at` in `src/search/mod.rs`.

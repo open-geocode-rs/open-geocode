@@ -691,7 +691,8 @@ impl TextSearcher {
         record: RowIndex,
     ) -> Result<(Placing, Standing, PlacedBy)> {
         let holding = self.areas_holding(record)?;
-        let own = coarseness(self.pack.records().header(record)?.layer.as_str());
+        let layer = self.pack.records().header(record)?.layer;
+        let own = coarseness(layer.as_str());
         let mut placing = Placing::Placed;
         let mut postcode = None;
         let mut placed_by = PlacedBy::Whole;
@@ -739,7 +740,9 @@ impl TextSearcher {
                 });
                 continue;
             }
-            let longer = self.placing_by_longer(part, &holding)?;
+            let longer = self.placing_by_longer(part, &holding)?
+                && self.part_naming(&order.parts[sought], record, layer.as_str())?
+                    != Naming::OtherType;
             placing = placing.max(if longer {
                 Placing::ByLonger
             } else {
@@ -1081,6 +1084,16 @@ impl TextSearcher {
             }
             keyed.sort_by_key(|(keys, at, _)| (*keys, *at));
         }
+        if order.parts.len() == 2
+            && order.parts[sought].label == Label::Street
+            && order.parts[1 - sought].label == Label::Locality
+            && keyed
+                .first()
+                .is_some_and(|(keys, _, _)| keys.placing == Placing::Not)
+        {
+            let town = &order.parts[1 - sought];
+            keyed.sort_by_key(|(_, _, hit)| !town.areas.contains(&hit.record_id));
+        }
         let mut unnamed = vec![false; hits.len()];
         for (keys, _, hit) in keyed {
             unnamed.push(keys.unnamed || keys.placing == Placing::Not);
@@ -1408,6 +1421,7 @@ mod tests {
             }),
             (20, [1.1, 46.1, 1.9, 46.9], admin("8", "Lindale")),
             (21, [7.1, 46.1, 7.9, 46.9], admin("10", "Lindale")),
+            (22, [5.1, 44.1, 5.9, 44.9], admin("8", "West Exeter")),
         ] {
             square(id, bounds, &tags, &mut nodes, &mut ways, &mut relations);
         }
@@ -1445,6 +1459,10 @@ mod tests {
         street(123, "Oak Road", 1.7, 41.703);
         street(124, "Cedar Street", 1.4, 41.4);
         street(125, "Birch Road", 1.7, 41.75);
+        street(126, "Elmgrove Drive", 5.4, 44.5);
+        street(127, "Elmgrove Road", 1.4, 41.5);
+        street(128, "Harbour Lane", 5.4, 44.6);
+        street(129, "Harbour Street", 1.4, 41.6);
         let mut primary = |id: i64, name: &'static str, lon: f64, lat: f64| {
             let first = next_node;
             nodes.push(node(first, lat, lon, &[]));
@@ -1740,6 +1758,30 @@ mod tests {
         let bare = first(searcher(), "Merkholtz");
         assert!(bare.is_some());
         assert_eq!(first(searcher(), "Merkholtz, RI"), bare);
+    }
+
+    #[test]
+    fn a_partial_town_and_another_street_type_do_not_displace_the_stated_town() {
+        for (wanted, other, id) in [
+            ("Elmgrove Road", "Elmgrove Drive", "osm:way:126"),
+            ("Harbour Street", "Harbour Lane", "osm:way:128"),
+        ] {
+            for gap in [", ", " "] {
+                let q = format!("{wanted}{gap}Exeter");
+                for limit in [1, 3, 5, 10] {
+                    let hits = searcher()
+                        .search(&TextSearchOptions::new(&q, limit))
+                        .expect("search");
+                    assert_eq!(
+                        hits[0].record.id, "osm:relation:11",
+                        "{q} {limit} {:?}",
+                        hits[0].record.label
+                    );
+                    assert!(hits[0].fallback, "{q} {limit}");
+                }
+                answers(&format!("{other}{gap}West Exeter"), id);
+            }
+        }
     }
 
     #[test]

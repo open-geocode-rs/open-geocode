@@ -44,3 +44,27 @@ A missing register, changed row set, changed form or incompatible radius also fa
 Recheck changed rows one at a time and record the actual first result.
 An unresolved loss means this gate is still red.
 Do not replace the reference with a worse run.
+
+## Town and issue checks
+
+Keep the paired acceptance JSON and issue JSONL files in each run's planet directory.
+Run both comparisons after the live suites finish.
+
+```sh
+python3 scripts/ranking/register_properties.py --acceptance "$MAIN_PLANET" "$CANDIDATE_PLANET"
+python3 scripts/ranking/register_properties.py --acceptance --source cand "$LAST_PLANET" "$CANDIDATE_PLANET"
+```
+
+A case that passed and now fails, times out or gets skipped blocks the comparison.
+The query, endpoint and rule distinguish town cases sharing an ID.
+A comparison only protects cases that passed in the reference.
+Inspect existing misses and errors separately.
+CI exercises the checkers with synthetic inputs using `python3 -I -m unittest discover -s scripts/ranking`.
+The live data stays outside CI.
+
+## Region swaps
+
+Run `python3 scripts/ranking/sweep_properties.py --exclude-country KR "$SWAP_CASES" "$PLANET/sweep-cand.jsonl"` with the source cases from `region-swap/main.jsonl`.
+Every swapped query needs a nonempty reply with the requested region or an explicit fallback.
+The checker rejects incomplete and duplicate result sets.
+The country exclusion matches the frozen planet harness.

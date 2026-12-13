@@ -30,6 +30,9 @@ jobs:
       - name: Test the catalog tool
         run: python3 -I -m unittest discover -s catalog
 
+      - name: Test search regression checks
+        run: python3 -I -m unittest discover -s scripts/ranking
+
       - name: Check comments
         run: |
           python3 -m venv "$RUNNER_TEMP/tree-sitter"
