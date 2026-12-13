@@ -12,6 +12,13 @@ pub(super) struct PlaceSearch<'a> {
 
 type PointKey = (std::cmp::Reverse<Placement>, bool, u8, bool);
 
+#[derive(Clone, Copy)]
+enum PlaceOrder {
+    Bare,
+    Qualified,
+    TypedInCountry,
+}
+
 impl PlaceSearch<'_> {
     pub(super) fn place_point(
         &self,
@@ -392,7 +399,14 @@ impl PlaceSearch<'_> {
         }
         let mut chosen = if fallback { candidates } else { inside };
         let bare = containers.is_empty();
-        self.order_places(&mut chosen, *label, &written, focus, bare)?;
+        let order = if bare {
+            PlaceOrder::Bare
+        } else if typing && !fallback && matches!(containers.as_slice(), [(Label::Country, _)]) {
+            PlaceOrder::TypedInCountry
+        } else {
+            PlaceOrder::Qualified
+        };
+        self.order_places(&mut chosen, *label, &written, focus, order)?;
         if fallback {
             let labels = containers
                 .iter()
@@ -405,7 +419,7 @@ impl PlaceSearch<'_> {
                     .iter()
                     .any(|(held, below_country)| held == id && *below_country)
             });
-            self.order_places(&mut unknown, *label, &written, focus, bare)?;
+            self.order_places(&mut unknown, *label, &written, focus, order)?;
             chosen.extend(unknown);
         }
         let mut kept = Vec::<u32>::with_capacity(limit);
@@ -445,7 +459,7 @@ impl PlaceSearch<'_> {
                     *outer,
                     &as_written(query_text, text),
                     focus,
-                    false,
+                    PlaceOrder::Qualified,
                 )?;
                 if let Some(&id) = nesting.first()
                     && let Some(row) = table.entry(id)?.row
@@ -514,7 +528,7 @@ impl PlaceSearch<'_> {
         label: Label,
         text: &str,
         focus: Option<[f64; 2]>,
-        bare: bool,
+        order: PlaceOrder,
     ) -> Result<()> {
         let written = text.to_lowercase();
         let key = search_key(text);
@@ -572,16 +586,16 @@ impl PlaceSearch<'_> {
                     f64::from(entry.point[1]) / 1e7,
                 ) as u64
             });
-            let known = if bare {
-                (named == 2, std::cmp::Reverse(entry.importance))
-            } else {
-                (false, std::cmp::Reverse(0))
+            let known = match order {
+                PlaceOrder::Bare => (named == 2, Reverse(entry.importance)),
+                PlaceOrder::Qualified => (false, Reverse(0)),
+                PlaceOrder::TypedInCountry => (layer != Layer::Locality, Reverse(entry.importance)),
             };
             keyed.push((
                 Some((
                     known,
                     named,
-                    !bare && layer == Layer::Region,
+                    !matches!(order, PlaceOrder::Bare) && layer == Layer::Region,
                     fits,
                     std::cmp::Reverse(entry.importance),
                     std::cmp::Reverse(parent),
@@ -1069,6 +1083,31 @@ fn places_among(table: &places::Reader, ids: &[u32]) -> Result<Vec<u32>> {
     Ok(kept)
 }
 
+fn only_wider_region_holds(table: &places::Reader, named: &[u32], held: &[u32]) -> Result<bool> {
+    use crate::record::PlaceLayer;
+
+    let mut regions = Vec::new();
+    for &id in held {
+        match table.entry(id)?.tier {
+            Some(PlaceLayer::Locality) => return Ok(false),
+            Some(PlaceLayer::Region) => regions.push(table.extent(id)?),
+            _ => {}
+        }
+    }
+    if regions.is_empty() {
+        return Ok(false);
+    }
+    for &id in named {
+        if table.entry(id)?.tier == Some(PlaceLayer::Locality) {
+            let town = table.extent(id)?;
+            if regions.iter().any(|region| region.intersects(&town)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn stated_places(
     table: &places::Reader,
     query_text: &str,
@@ -1099,6 +1138,9 @@ fn stated_places(
         && let Some((split, split_guessed, split_own_field)) =
             place_runs(query_text, pieces, &|text: &str| Ok(table.exact(text)))?
         && split.len() > runs.len()
+        && !(split_guessed
+            && runs.len() == 1
+            && pieces.iter().all(|piece| piece.label == Label::Locality))
     {
         let mut split_named = Vec::with_capacity(split.len());
         for (_, text) in &split {
@@ -1149,10 +1191,15 @@ fn stated_places(
             Ok(stated)
         };
         let mut kept = Vec::new();
-        for id in table.exact(text) {
+        let exact = table.exact(text);
+        for &id in &exact {
             if contains(id)? {
                 kept.push(id);
             }
+        }
+        if !own_field && kept.len() < exact.len() && only_wider_region_holds(table, &exact, &kept)?
+        {
+            return Ok(None);
         }
         if kept.is_empty() && own_field {
             let mut begun = Vec::new();
@@ -1379,6 +1426,10 @@ mod tests {
         add(7, PlaceLayer::Neighbourhood, 0, &[2], &["c"]);
         add(8, PlaceLayer::Locality, 0, &[6], &["m"]);
         let ostwold = add(9, PlaceLayer::Region, 90, &[7], &["ostwold"]);
+        let rivermere = add(10, PlaceLayer::Region, 140, &[8, 9], &["rivermere"]);
+        add(11, PlaceLayer::Locality, 180, &[8], &["rivermere"]);
+        add(12, PlaceLayer::Neighbourhood, 10, &[9], &["windmill"]);
+        add(13, PlaceLayer::Neighbourhood, 10, &[8], &["millbank"]);
         let path = dir.join("pack.places");
         builder.write(&path, 1).expect("write");
         let table = places::Reader::open(&path, 1).expect("open");
@@ -1402,6 +1453,21 @@ mod tests {
                 })
         };
 
+        assert_eq!(
+            typed_as("Windmill Rivermere", &[Label::Locality, Label::Locality]),
+            None,
+            "a name held only by the wider region can still name a landmark in the city"
+        );
+        assert_eq!(
+            typed_as("Millbank Rivermere", &[Label::Locality, Label::Locality]),
+            Some(table.exact("rivermere")),
+            "the named neighbourhood lies in the city itself"
+        );
+        assert_eq!(
+            typed_as("Windmill, Rivermere", &[Label::Locality, Label::Region]),
+            Some(vec![rivermere]),
+            "a separate field can name the wider region"
+        );
         assert_eq!(
             typed_as("Halvern, C", &[Label::Region, Label::Country]),
             Some(vec![corvania]),
@@ -1715,6 +1781,92 @@ mod tests {
                 true,
             )
             .expect("a typed town that holds no stated place reads without failing");
+    }
+
+    #[test]
+    fn a_typed_country_keeps_the_best_known_city_across_spellings() {
+        use crate::record::{Prominence, SourceProvenance};
+        let dir = corpus("typed-city-country", |writer| {
+            let [home] = countries(writer, [("ES", "Spain", 1, [-3.0, 40.0])]);
+            for (id, layer, name, importance) in [
+                (2, PlaceLayer::Region, "Ardela", 123),
+                (3, PlaceLayer::Locality, "Ardela", 0),
+                (4, PlaceLayer::Locality, "Ardéla", 112),
+            ] {
+                let mut record = place_record(
+                    name,
+                    "city",
+                    [-3.0, 40.0],
+                    SourceProvenance::osm(ObjectType::Node, id),
+                );
+                record.prominence = Prominence {
+                    importance,
+                    linked: true,
+                    languages: 10,
+                };
+                let mut context = chain(&[(PlaceLayer::Country, home)]).expect("country");
+                context.enclosing = vec![home];
+                writer
+                    .add(&Record::Place(layer, record), Some(context))
+                    .expect("place");
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        for reading in [
+            "ardela/locality spain/country",
+            "ardela/region spain/country",
+        ] {
+            let read = Readings {
+                plans: vec![reading_plan(&searcher, reading)],
+                scores: vec![0.0],
+                pieces: vec![tagged(reading)],
+                nestings: vec![PlaceNesting::Nested],
+                explanation: None,
+                text_count: 1,
+            };
+            let (hits, _, _) = searcher
+                .place_search(&Request::new(Budget::DEFAULT))
+                .coarse_read("ardela spain", read, &Filters::default(), None, 5, true)
+                .expect("coarse")
+                .expect("named city");
+            assert_eq!(hits[0].record.id, "osm:node:4");
+        }
+    }
+
+    #[test]
+    fn a_multiword_town_prefix_keeps_its_last_letter_in_the_name() {
+        let dir = corpus("typed-town-prefix", |writer| {
+            let region = boundary(writer, PlaceLayer::Region, "H", 1, [1.0, 1.0], None);
+            let mut context = chain(&[(PlaceLayer::Region, region)]).expect("region");
+            context.enclosing = vec![region];
+            boundary(
+                writer,
+                PlaceLayer::Locality,
+                "Delta",
+                2,
+                [1.0, 1.0],
+                Some(context),
+            );
+            boundary(
+                writer,
+                PlaceLayer::Locality,
+                "Delta Heights",
+                3,
+                [2.0, 2.0],
+                None,
+            );
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        assert!(
+            stated_places(
+                searcher.queries().place_table,
+                "delta h",
+                &tagged("delta/locality h/locality"),
+                Some("h")
+            )
+            .expect("places")
+            .is_none()
+        );
     }
 
     #[test]

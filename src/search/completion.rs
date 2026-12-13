@@ -159,6 +159,11 @@ impl TypedPlaces<'_> {
         let Some(text) = search_key(&self.text) else {
             return Ok(false);
         };
+        if hit.record.layer == Layer::Postcode.as_str()
+            && compact_postcode(&hit.record.name) == compact_postcode(&text)
+        {
+            return Ok(true);
+        }
         let words = text.split_whitespace().collect::<Vec<_>>();
         if words.len() < 2 {
             return Ok(false);
@@ -2010,6 +2015,37 @@ mod tests {
 
         let found = suggest_text(&searcher, &places, &options).expect("suggest");
         assert_eq!(found[0].record.id, "osm:node:1");
+    }
+
+    #[test]
+    fn a_postcode_written_apart_keeps_the_compact_record_ahead_of_a_street_prefix() {
+        let at = [4.9, 52.37];
+        let dir = corpus("autocomplete-spaced-postcode", |writer| {
+            writer
+                .add(&postcode_record("4321AB", Some("NL"), at), None)
+                .expect("postcode");
+            let address = address_record("osm:node:8", "4321", "Abbey Road", None, None);
+            writer.add(&address.into(), None).expect("house");
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let query = "4321 AB";
+        let typed = searcher.typed_places(query, &[]).expect("typed places");
+        for focus in [None, Some(at)] {
+            let options = TextAutocompleteOptions {
+                focus,
+                ..TextAutocompleteOptions::new(query, 5)
+            };
+            let mut hits = searcher.postcode_reading(&options).expect("postcode");
+            assert!(typed.named_by_every_word(&hits[0]).expect("name"));
+            hits.extend(
+                searcher
+                    .autocomplete(&options, &typed)
+                    .expect("suggestions"),
+            );
+            typed.place(&mut hits).expect("place");
+            assert_eq!(hits[0].record.name, "4321AB");
+            assert!(!hits[0].fallback);
+        }
     }
 
     #[test]

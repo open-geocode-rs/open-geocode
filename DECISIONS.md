@@ -752,6 +752,20 @@ Joining those pieces into a single name lost the written province in “Paardenm
 A resolved region code ends a typed address even when a street word also starts with the code.
 When a numbered address resolves its places, completion can use its house or estimate within the same request budget.
 The search for a substitute place has a minimum candidate window so a small response limit cannot hide the town behind the country.
+
+### Typed places use the whole name before a guessed split
+
+Where. `stated_places` and `order_places` in `src/search/place_search.rs` and `named_by_every_word` in `src/search/completion.rs`.
+
+A final letter can begin the second word of a town.
+When the whole locality is a known prefix, a guessed split cannot make that letter the containing region.
+For a typed name followed by its country, the best known locality comes before a region of the same name.
+This applies whether the country came from its code or its place record.
+A difference in accents can otherwise put a small settlement above the city whose name the user typed.
+A region and one of its cities can share a name.
+If only the region contains the earlier place, completion can still offer landmarks in the city.
+A separate field can still name the region.
+Spaces in a postcode leave its identity unchanged, so an exact postcode stays ahead of a house followed by a street prefix.
 A type glued onto a name counts as a type ("plein" of "wilderinksplein") and is left out of the key, so "Hauptstr", "Hauptstraße" and "Haupt Straße" key as one.
 But two streets differing only by the glued type stay two, and the one of the type written answers.
 Names of fewer than three letters take no glued type ("16th").
