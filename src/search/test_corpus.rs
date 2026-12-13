@@ -455,6 +455,13 @@ pub(super) fn postcode_record(
 }
 
 fn write_postcodes(writer: &mut PackFixture) {
+    for (id, street) in [
+        ("osm:node:38551", "Boulevard Saint Martin"),
+        ("osm:node:38552", "Boulevard Sainte Marie"),
+    ] {
+        let record = address_record(id, "24", street, Some("Belleville"), None);
+        write_located(writer, record, [2.34, 48.85], None);
+    }
     writer
         .add(
             &address_record("osm:node:1", "10", "Gerrard Street", None, Some("M5V 1A1")).into(),

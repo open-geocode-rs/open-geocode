@@ -287,28 +287,6 @@ impl StructuredIndex {
         list.docs.get(&self.lists, index)
     }
 
-    pub(crate) fn list_range(
-        &self,
-        list: &StreetList,
-        first: u32,
-        last: u32,
-        cell_of: &impl Fn(DocId) -> u32,
-    ) -> (usize, usize) {
-        let bound = |wanted: u32| {
-            let (mut low, mut high) = (0, list.len());
-            while low < high {
-                let middle = (low + high) / 2;
-                if cell_of(self.list_doc(list, middle)) < wanted {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            low
-        };
-        (bound(first), bound(last.saturating_add(1)))
-    }
-
     pub(crate) fn places(&self, name: &str, countries: &[String]) -> Vec<Place> {
         let mut found = Vec::new();
         scan(&self.places, name, &mut |_, country, value| {
@@ -361,6 +339,39 @@ impl StructuredIndex {
         self.cell_streets
             .streets_in(cells, |country| country_wanted(countries, country))
     }
+}
+
+pub(super) fn cell_ranges(
+    len: usize,
+    cell_of: impl Fn(usize) -> u32,
+) -> impl FnMut(u32, u32) -> (usize, usize) {
+    let mut previous = 0;
+    let mut low = 0;
+    let mut next = None;
+    let mut bound = move |wanted: u32| {
+        if wanted < previous {
+            low = 0;
+            next = None;
+        }
+        previous = wanted;
+        if next.is_some_and(|cell| cell >= wanted) {
+            return low;
+        }
+        next = None;
+        let mut high = len;
+        while low < high {
+            let middle = (low + high) / 2;
+            let cell = cell_of(middle);
+            if cell < wanted {
+                low = middle + 1;
+            } else {
+                high = middle;
+                next = Some(cell);
+            }
+        }
+        low
+    };
+    move |first, last| (bound(first), bound(last.saturating_add(1)))
 }
 
 fn scan(map: &Map<Bytes>, word: &str, visit: &mut Visit<'_>) {
@@ -962,6 +973,32 @@ fn direction_spellings(street: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cell_ranges_skip_empty_runs_and_keep_all_ties_across_overlapping_boxes() {
+        let cells = [2, 2, 4, 500, 501, 501, 501, 800];
+        let reads = std::cell::Cell::new(0);
+        let mut range = cell_ranges(cells.len(), |at| {
+            reads.set(reads.get() + 1);
+            cells[at]
+        });
+        for (first, last) in
+            (0..=900)
+                .map(|n| (n, n))
+                .chain([(3, 501), (0, 4), (2, 2), (800, 900), (501, 501)])
+        {
+            assert_eq!(
+                range(first, last),
+                (
+                    cells.partition_point(|&cell| cell < first),
+                    cells.partition_point(|&cell| cell <= last)
+                )
+            );
+        }
+        assert!(reads.get() < 100, "{} reads over sparse cells", reads.get());
+        let mut empty = cell_ranges(0, |_| unreachable!());
+        assert_eq!(empty(5, 7), (0, 0));
+    }
 
     #[test]
     fn structured_keys_keep_byte_order_and_value_ties_through_scratch() {

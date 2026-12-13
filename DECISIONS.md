@@ -4,6 +4,64 @@ Why parts of og are built the way they are, and what was tried before.
 Each entry names the code it governs, says what og does, lists what was rejected and why, and keeps the evidence that decided it.
 Change or delete an entry in the same pull request that changes its code.
 
+## Search invariants
+
+### A small page is a prefix of the default address search
+
+Where. `TextSearcher::search_at` in `src/search/mod.rs`.
+
+A caller asking for fewer than ten answers receives the requested prefix after the ordinary search has ranked, marked and deduplicated the candidates.
+Taking one extra candidate before applying the minimum window gave ten candidates at limits one through nine but eleven at limit ten.
+That difference selected Nantes instead of Toulouse on the same street and changed the street in Belém.
+Changing only the HTTP route would leave the library and its other callers ranking different sets.
+The same-name postcode fixture checks the returned prefix and the planet properties compare the first record, fallback mark and accuracy at several limits.
+
+### Street words and unit fields need independent evidence
+
+Where. `readings.rs`, `plan.rs`, `judging.rs`, `names.rs` and `structured_search.rs` under `src/search`.
+
+A street type followed by an abbreviated title can introduce a street name if the dictionary holds the full name.
+Expanding every occurrence of St as street lost the stated town in a Paris address.
+An attached direction after a street type stays with the street, while a field break preserves a separate place.
+A numbered street with a consistent town reading takes precedence over a reading that consumes the whole numbered street as a unit.
+Discarding all readings with an unusual unit split would sometimes leave no interpretation.
+A unit or street type alone also cannot supply a place name in front of a town and region.
+In the Litchfield query the house number and Drive matched an unrelated address after the parser treated the street name as an unmatched unit.
+The house needs street evidence beyond that type when its unit is unmatched.
+Where the only context is postal, the structured index can supply the location from its existing postcode keys.
+Searching the street alone had lost the correct number among same-named streets.
+
+### A named place keeps its geographic meaning
+
+Where. `placement.rs` and `place_search.rs` under `src/search`.
+
+Splitting a written multiword region must preserve the already resolved region.
+A region is evidence of its own identity even if it has no parent at the same level.
+On place search a bare name with no recorded prominence can also name a business exactly.
+Bypassing the area lookup for all bare names lost the ranked region and the two Columbus towns in the router tests.
+Those tests and the shared-name business property exercise both sides of the decision.
+
+### A listed block belongs to the address
+
+Where. `number_reading.rs` and `text_search.rs` under `src/search`.
+
+When a numbered block matches a stored street, the address reading can recover the number and distinguish the block from the locality that precedes it.
+Treating the block as another town removed the Kawasaki address from the search area.
+Listing the parent before the written small area selected its neighbour even when a closer house was available in the requested subdivision.
+The small-area property checks several nearby numbers with and without a prefecture.
+
+### Repeated candidates share lookup work within a query
+
+Where. `names.rs`, `answer.rs`, `placement.rs` and `rank_window.rs` under `src/search`, and `src/pack/places.rs`.
+
+A name part retains the area layers and name decisions for the duration of one query.
+A row can stand for a street and for an estimate, so the cache key includes the layer.
+Caching by row alone changed the estimate's name fit.
+Place lookup reads the row key during binary search, and identity can establish membership without testing every extent.
+House number matching considers ordinary and abbreviated matches ahead of units in a single traversal.
+Repeating parent and name reads for every candidate made common names costly.
+The cost tests grow the set of namesakes and check that repeated placements do not need repeated reads.
+
 ## Parsing queries
 
 ### A bare pair of whole numbers is not a position

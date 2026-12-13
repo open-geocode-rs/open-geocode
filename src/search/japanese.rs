@@ -531,6 +531,18 @@ mod tests {
                 (PlaceLayer::Locality, town),
             ]);
             if guessed {
+                for (id, street, number) in [(19860, "西野", "85"), (19861, "西野字田井", "82")]
+                {
+                    let mut record = address_record(
+                        &format!("osm:node:{id}"),
+                        number,
+                        street,
+                        Some("雲水市"),
+                        None,
+                    );
+                    record.address.region = Some("鹿児島県".to_owned());
+                    write_located(writer, record, at, inside.clone());
+                }
                 let mut guess =
                     address_record("osm:node:19845", "10", "笹原三丁目", Some("雲水市"), None);
                 guess.address.region = Some("鹿児島県".to_owned());
@@ -587,6 +599,36 @@ mod tests {
             hits.first().map(|h| h.record.id.as_str()),
             Some("osm:node:19852")
         );
+    }
+
+    #[test]
+    fn a_neighbour_on_the_named_small_area_precedes_one_on_the_parent() {
+        let searcher = TextSearcher::open(&*GUESSED).expect("searcher");
+        for prefix in ["雲水市", "鹿児島県雲水市"] {
+            for number in [80, 81, 83, 84] {
+                let query = format!("{prefix}西野字田井{number}");
+                let hits = top_ids_limited(&searcher, &query, 1);
+                assert_eq!(hits, ["osm:node:19861"], "{query}");
+            }
+        }
+    }
+
+    #[test]
+    fn written_block_and_house_survive_numeral_and_prefecture_variants() {
+        let searcher = TextSearcher::open(&*GUESSED).expect("searcher");
+        for prefecture in ["", "鹿児島県"] {
+            for block in ["三丁目", "3丁目"] {
+                for suffix in ["10番", "10番地"] {
+                    let query = format!("{prefecture}雲水市笹原{block}{suffix}");
+                    let hits = top_ids_limited(&searcher, &query, 5);
+                    assert_eq!(
+                        hits.first().map(String::as_str),
+                        Some("osm:node:19845"),
+                        "{query} {hits:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

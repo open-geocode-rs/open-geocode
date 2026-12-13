@@ -82,6 +82,17 @@ impl TextSearcher {
         let text_count = parsed_query.text_count;
         let explanation = parsed_query.explanation.take();
         let mut readings = parsed_query.into_readings();
+        if !self.places
+            && number_reading::has_block_marker(query_text)
+            && let Some(first) = readings.first_mut()
+            && let Some(line) = self
+                .listing()
+                .readings_as_stored(query_text)
+                .into_iter()
+                .find(|line| !line.partial && !line.streets.is_empty())
+        {
+            line.recover_block(&mut first.plan);
+        }
         let Some(first_plan) = readings.first().map(|reading| &reading.plan) else {
             return Err(Error::UnparsableQuery {
                 query: query_text.to_string(),

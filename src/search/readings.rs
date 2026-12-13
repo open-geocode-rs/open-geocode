@@ -24,6 +24,86 @@ pub(super) fn spelt(
     Ok(spelt)
 }
 
+fn written_street_name(tagger: &LatticeTagger, text: &str) -> Option<String> {
+    let mut words = text.split_whitespace();
+    let number = words.next().filter(|word| is_numeric_token(word))?;
+    let kind = words.next()?;
+    let title = words.next()?.trim_end_matches('.');
+    let (_, full) = PLACE_SHORT_FORMS
+        .iter()
+        .find(|(short, _)| title.eq_ignore_ascii_case(short))?;
+    let rest = words.collect::<Vec<_>>();
+    let name = search_key(rest.first()?)?;
+    let kind = search_key(kind)?;
+    let dictionary = tagger.dictionaries();
+    let street = std::iter::once(kind.clone())
+        .chain(lattice::other_forms(&kind))
+        .find(|word| {
+            (is_street_type(word) || dictionary.is_street_type(word))
+                && dictionary.contains(NameField::Street, &format!("{word} {full} {name}"))
+        })?;
+    Some(format!("{number} {street} {full} {}", rest.join(" ")))
+}
+
+fn prefer_separate_units(pieces: &[Vec<Tagged>], breaks: &[bool], kept: &mut [bool]) {
+    let street = breaks
+        .iter()
+        .position(|split| *split)
+        .filter(|&end| end >= 2)
+        .and_then(|end| {
+            pieces.iter().zip(kept.iter()).find_map(|(reading, keep)| {
+                (*keep
+                    && reading.get(end)?.label == Label::Locality
+                    && reading[0].label == Label::HouseNumber
+                    && reading[1..end]
+                        .iter()
+                        .all(|word| word.label == Label::Street))
+                .then(|| (end, &reading[end..]))
+            })
+        });
+    let separate = |pieces: &[Tagged]| {
+        if let Some((end, town)) = street
+            && pieces.get(end..) == Some(town)
+            && matches!(pieces[0].label, Label::HouseNumber | Label::Unit)
+            && is_numeric_token(&pieces[0].token)
+            && pieces[1..end].iter().all(|word| {
+                word.label == Label::Unit
+                    && word.token.chars().all(char::is_alphabetic)
+                    && word.token.chars().count() > 1
+                    && !designates_unit(&word.token)
+            })
+        {
+            return false;
+        }
+        !pieces.windows(2).enumerate().any(|(at, pair)| {
+            breaks.get(at + 1).copied().unwrap_or(false)
+                && pair[0].label == Label::Unit
+                && pair[1].label == Label::Unit
+                && pair[1].token.chars().all(char::is_alphabetic)
+                && pair[1].token.chars().count() > 1
+                && (!designates_unit(&pair[0].token)
+                    || (at > 0 && pieces[at - 1].label == Label::Unit))
+        })
+    };
+    if pieces
+        .iter()
+        .zip(kept.iter())
+        .any(|(reading, keep)| *keep && separate(reading))
+    {
+        for (reading, keep) in pieces.iter().zip(kept) {
+            *keep &= separate(reading);
+        }
+    }
+}
+
+fn text_reading_count(from_text: &[bool]) -> usize {
+    from_text
+        .iter()
+        .take_while(|from| **from)
+        .count()
+        .max(usize::from(!from_text.is_empty()))
+}
+
 pub(super) fn readings(
     queries: &queries::Queries<'_>,
     query_text: &str,
@@ -49,6 +129,10 @@ pub(super) fn readings(
         Some((format!("{before}{following}"), key))
     });
     let parsing_text = compound_unit.as_ref().map_or(query_text, |(text, _)| text);
+    let expanded = (!queries.places)
+        .then(|| written_street_name(queries.tagger, parsing_text))
+        .flatten();
+    let parsing_text = expanded.as_deref().unwrap_or(parsing_text);
     let (parsed, explanation) = if parses == Parses::AddressLine {
         queries
             .tagger
@@ -86,15 +170,20 @@ pub(super) fn readings(
             from_text.push(index < lattice::N_BEST);
         }
     }
-    if parses == Parses::AddressLine
+    let numbered = parses == Parses::AddressLine
         && plans
             .first()
-            .is_some_and(|plan| plan.house_number.is_some())
-    {
-        let kept = plans
+            .is_some_and(|plan| plan.house_number.is_some());
+    let units =
+        plans.len() > 1 && breaks.contains(&true) && plans.iter().any(|plan| plan.unit.is_some());
+    if numbered || units {
+        let mut kept = plans
             .iter()
-            .map(|plan| plan.house_number.is_some())
+            .map(|plan| !numbered || plan.house_number.is_some())
             .collect::<Vec<_>>();
+        if units {
+            prefer_separate_units(&pieces, &breaks, &mut kept);
+        }
         let keep = |index: usize| kept[index];
         plans = filter_by(plans, keep);
         scores = filter_by(scores, keep);
@@ -102,7 +191,7 @@ pub(super) fn readings(
         nestings = filter_by(nestings, keep);
         from_text = filter_by(from_text, keep);
     }
-    let text_count = from_text.iter().take_while(|from| **from).count();
+    let text_count = text_reading_count(&from_text);
     Ok(Readings {
         plans,
         scores,
@@ -995,6 +1084,90 @@ mod tests {
 
     fn tagged_plan(text: &str) -> Option<QueryPlan> {
         QueryPlan::from_tagged(&tagged(text), &[], &[], &[], |_| false)
+    }
+
+    #[test]
+    fn a_numbered_street_field_keeps_the_next_field_as_the_town() {
+        for road in ["birch", "maple lane", "orchard pl"] {
+            for first in ["house_number", "unit"] {
+                let field = |label: &str| {
+                    road.split_whitespace()
+                        .map(|word| format!("{word}/{label}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let town = "oakville/locality on/region";
+                let unit = tagged(&format!("53/{first} {} {town}", field("unit")));
+                let street = tagged(&format!("53/house_number {} {town}", field("street")));
+                let mut breaks = vec![false; unit.len()];
+                breaks[1 + road.split_whitespace().count()] = true;
+                let pieces = [unit, street];
+                let mut kept = [true, true];
+                prefer_separate_units(&pieces, &breaks, &mut kept);
+                assert_eq!(kept, [false, true], "{first} {road}");
+                let mut alone = [true, false];
+                prefer_separate_units(&pieces, &breaks, &mut alone);
+                assert_eq!(alone, [true, false]);
+                let mut joined = [true, true];
+                prefer_separate_units(&pieces, &[], &mut joined);
+                assert_eq!(joined, [true, true]);
+            }
+        }
+        for unit in ["apt", "suite", "b", "3a"] {
+            let readings = [
+                tagged(&format!("5/house_number {unit}/unit newton/locality")),
+                tagged(&format!("5/house_number {unit}/street newton/locality")),
+            ];
+            let mut kept = [true, true];
+            prefer_separate_units(&readings, &[false, false, true], &mut kept);
+            assert_eq!(kept, [true, true], "{unit}");
+        }
+    }
+
+    #[test]
+    fn a_surviving_town_and_region_reading_is_available_to_text_search() {
+        let town = tagged("5/house_number elm/street exeter/locality ri/region");
+        let alternatives = [
+            tagged("5/house_number elm/street exeter/unit ri/unit"),
+            tagged("5/postcode elm/street exeter/unit ri/unit"),
+            tagged("5/unit elm/street exeter/unit ri/unit"),
+        ];
+        let breaks = [false, false, true, true];
+        for rejected in 0..=alternatives.len() {
+            let mut pieces = alternatives[..rejected].to_vec();
+            pieces.push(town.clone());
+            let mut kept = vec![true; pieces.len()];
+            prefer_separate_units(&pieces, &breaks, &mut kept);
+            let from_text = (0..pieces.len())
+                .map(|index| index < lattice::N_BEST)
+                .collect();
+            let retained = filter_by(from_text, |at| kept[at]);
+            assert_eq!(text_reading_count(&retained), 1, "{rejected} discarded");
+        }
+        assert_eq!(text_reading_count(&[]), 0);
+        assert_eq!(text_reading_count(&[true, true, false]), 2);
+    }
+
+    #[test]
+    fn a_completed_unit_does_not_swallow_another_named_field() {
+        for first in ["unit/unit b/unit", "apt/unit 34/unit", "greenwood/unit"] {
+            for second in ["boston", "manitoba", "ny"] {
+                let reading = format!("main/street {first} {second}/unit");
+                let words = tagged(&reading);
+                let mut breaks = vec![false; words.len()];
+                let valid = tagged(&format!("main/street {first} {second}/region"));
+                let pieces = [words, valid];
+                let mut kept = [true, true];
+                prefer_separate_units(&pieces, &breaks, &mut kept);
+                assert_eq!(kept, [true, true]);
+                breaks[pieces[0].len() - 1] = true;
+                prefer_separate_units(&pieces, &breaks, &mut kept);
+                assert_eq!(kept, [false, true], "{reading}");
+                let mut only = [true, false];
+                prefer_separate_units(&pieces, &breaks, &mut only);
+                assert_eq!(only, [true, false]);
+            }
+        }
     }
 
     #[test]

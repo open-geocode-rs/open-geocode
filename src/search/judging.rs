@@ -52,6 +52,14 @@ impl<'a> Judging<'a> {
             if !self.postcodes.queries.places {
                 hit.matched = self.matched(plan, ranking, stated, verdict, &hit);
             }
+            if plan.house_number.is_some()
+                && descriptors.names.is_empty()
+                && hit.matched.unit == Some(PartMatch::Unmatched)
+                && hit.matched.street.is_some()
+                && self.street_fit(&descriptors, &hit) == StreetFit::Unwritten
+            {
+                continue;
+            }
             let label = label_words(&hit.record);
             let forms = label
                 .iter()
@@ -597,6 +605,52 @@ mod tests {
     use crate::search::test_corpus::*;
     use crate::test_support::TempDir;
     use std::sync::LazyLock;
+
+    #[test]
+    fn a_number_and_street_type_do_not_identify_a_house_when_the_unit_is_unmatched() {
+        let streets = [
+            ("oakwood", "drive"),
+            ("willow", "road"),
+            ("hawthorn", "lane"),
+            ("elm", "avenue"),
+            ("circle", "drive"),
+        ];
+        let dir = corpus("search-unit-street", |writer| {
+            for (i, (name, kind)) in streets.iter().enumerate() {
+                let number = (i + 1).to_string();
+                let id = format!("osm:node:{number}");
+                let mut record =
+                    address_record(&id, &number, &format!("{name} {kind}"), None, None);
+                if i % 2 == 1 {
+                    record.address.unit = Some("garden".to_string());
+                }
+                write_located(writer, record, [-79.0, 43.0], None);
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        for (i, (name, kind)) in streets.iter().enumerate() {
+            let number = i + 1;
+            let id = format!("osm:node:{number}");
+            for unit in ["skyview", "copperfield", "garden"] {
+                let query = format!("{number}/house_number {unit}/unit");
+                for named in [true, false] {
+                    let street = if named {
+                        format!("{name}/street {kind}/street")
+                    } else {
+                        format!("{kind}/street")
+                    };
+                    let reading = format!("{query} {street}");
+                    let hits = answer_plan(&searcher, &reading_plan(&searcher, &reading));
+                    assert_eq!(
+                        hit_ids(&hits).contains(&id.as_str()),
+                        named || (i % 2 == 1 && unit == "garden"),
+                        "{reading} {:?}",
+                        hits.first().map(|hit| &hit.matched)
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_stated_country_contradicts_only_a_record_known_to_lie_elsewhere() {

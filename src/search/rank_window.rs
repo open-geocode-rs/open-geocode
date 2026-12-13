@@ -442,47 +442,48 @@ impl RankWindow<'_> {
             return Ok(vec![(first, None, false)]);
         }
         let mut matched = Vec::new();
+        let mut units = Vec::new();
+        let sought = |term: &String| {
+            self.ranking.number_texts.contains(term)
+                || self
+                    .ranking
+                    .flat_text
+                    .as_ref()
+                    .is_some_and(|flat| term == flat)
+        };
         self.estimator.pack.records().address_numbers(
             first,
             count,
             |record_id, stated, unit| {
-                let sought = |term: &String| {
-                    self.ranking.number_texts.contains(term)
-                        || self
+                let mut abbreviated = None;
+                let mut under = false;
+                for term in address_number_terms(stated) {
+                    if sought(&term) {
+                        matched.push((record_id, None, false));
+                        return Ok(());
+                    }
+                    if abbreviated.is_none() && self.ranking.abbreviated_numbers.contains(&term) {
+                        abbreviated = Some(term);
+                    } else if matched.is_empty() && !under {
+                        under = self
                             .ranking
-                            .flat_text
-                            .as_ref()
-                            .is_some_and(|flat| term == flat)
-                };
-                if address_number_terms(stated).any(|term| sought(&term))
-                    || flat_number_term(stated, unit).is_some_and(|term| sought(&term))
-                {
+                            .number_texts
+                            .iter()
+                            .any(|text| unit_of_number(&term, text));
+                    }
+                }
+                if flat_number_term(stated, unit).is_some_and(|term| sought(&term)) {
                     matched.push((record_id, None, false));
-                } else if let Some(term) = address_number_terms(stated)
-                    .find(|term| self.ranking.abbreviated_numbers.contains(term))
-                {
-                    matched.push((record_id, Some(term), false));
+                } else if abbreviated.is_some() {
+                    matched.push((record_id, abbreviated, false));
+                } else if under {
+                    units.push((record_id, None, true));
                 }
                 Ok(())
             },
         )?;
         if matched.is_empty() {
-            self.estimator.pack.records().address_numbers(
-                first,
-                count,
-                |record_id, stated, _| {
-                    let under = address_number_terms(stated).any(|term| {
-                        self.ranking
-                            .number_texts
-                            .iter()
-                            .any(|text| unit_of_number(&term, text))
-                    });
-                    if under {
-                        matched.push((record_id, None, true));
-                    }
-                    Ok(())
-                },
-            )?;
+            return Ok(units);
         }
         Ok(matched)
     }
@@ -1409,6 +1410,53 @@ mod tests {
             &Ranking::default(),
         );
         assert!(first < known);
+    }
+
+    #[test]
+    fn an_address_group_is_read_once_whether_the_requested_number_matches_or_not() {
+        let dir = corpus("grouped-number-reads", |writer| {
+            for (n, number) in ["12 A", "12 B", "16", "12", "14;18"].iter().enumerate() {
+                let record = address_record(
+                    &format!("osm:node:{}", n + 1),
+                    number,
+                    "Birch Road",
+                    None,
+                    None,
+                );
+                writer.add(&record.into(), None).expect("address");
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let reader = searcher.reader.searcher();
+        let documents = searcher.documents();
+        let find = |count, number: &str, abbreviation: Option<&str>| {
+            let ranking = Ranking {
+                number_texts: vec![number.to_owned()],
+                abbreviated_numbers: abbreviation.into_iter().map(str::to_owned).collect(),
+                ..Ranking::default()
+            };
+            let before = crate::pack::record_store::reads();
+            let rows = documents
+                .rank_window(&reader, &ranking)
+                .hit_records(0, count)
+                .expect("grouped addresses");
+            (rows, crate::pack::record_store::reads() - before)
+        };
+        let (units, reads) = find(2, "12", None);
+        assert_eq!(units, [(0, None, true), (1, None, true)]);
+        assert_eq!(
+            find(3, "12", Some("16")).0,
+            [(2, Some("16".to_string()), false)]
+        );
+        assert_eq!(find(4, "12", None).0, [(3, None, false)]);
+        let (direct, direct_reads) = find(5, "18", None);
+        assert_eq!(direct, [(4, None, false)]);
+        assert!(reads <= direct_reads);
+        for size in 1..=5 {
+            let (none, misses) = find(size, "17", None);
+            assert!(none.is_empty());
+            assert!(misses <= direct_reads);
+        }
     }
 
     #[test]

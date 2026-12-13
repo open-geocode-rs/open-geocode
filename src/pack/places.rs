@@ -106,6 +106,10 @@ impl Entry {
         out.resize(start + ENTRY_BYTES, 0);
     }
 
+    fn row(bytes: &[u8]) -> RowIndex {
+        u64::from_le_bytes(bytes[..8].try_into().expect("8"))
+    }
+
     fn get(bytes: &[u8]) -> Result<(Self, (u32, u32))> {
         let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4"));
         let i32_at = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().expect("4"));
@@ -116,7 +120,7 @@ impl Entry {
             bits => tier_of(bits - 1)?,
         };
         let parent = u32_at(32);
-        let row = u64::from_le_bytes(bytes[0..8].try_into().expect("8"));
+        let row = Self::row(bytes);
         Ok((
             Self {
                 row: (row != NAMED_ROW).then_some(row),
@@ -731,6 +735,10 @@ impl Reader {
     }
 
     fn raw(&self, id: usize) -> Result<(Entry, (u32, u32))> {
+        Entry::get(self.entry_bytes(id)?)
+    }
+
+    fn entry_bytes(&self, id: usize) -> Result<&[u8]> {
         if id >= self.entries {
             return Err(Error::IdOutOfRange {
                 what: "place",
@@ -738,7 +746,7 @@ impl Reader {
             });
         }
         let at = HEADER_BYTES + id * ENTRY_BYTES;
-        Entry::get(&self.bytes[at..at + ENTRY_BYTES])
+        Ok(&self.bytes[at..at + ENTRY_BYTES])
     }
 
     pub fn len(&self) -> usize {
@@ -836,7 +844,7 @@ impl Reader {
         let (mut low, mut high) = (0usize, self.entries);
         while low < high {
             let mid = low + (high - low) / 2;
-            let held = self.raw(mid)?.0.row.unwrap_or(NAMED_ROW);
+            let held = Entry::row(self.entry_bytes(mid)?);
             match held.cmp(&row) {
                 std::cmp::Ordering::Less => low = mid + 1,
                 std::cmp::Ordering::Greater => high = mid,
@@ -964,6 +972,22 @@ mod tests {
         let path = dir.join("pack.places");
         builder.write(&path, fingerprint).expect("write");
         path
+    }
+
+    #[test]
+    fn sparse_place_rows_round_trip_through_the_row_index() {
+        let dir = TempDir::new("sparse-places");
+        let path = dir.join("pack.places");
+        let mut builder = Builder::default();
+        for index in 0..128 {
+            builder.add(town(index * 19 + 1, PlaceLayer::Locality, None), vec![]);
+        }
+        builder.write(&path, 42).expect("write");
+        let table = Reader::open(&path, 42).expect("open");
+        for row in 0..=128 * 19 {
+            let expected = (row % 19 == 1).then_some((row / 19) as u32);
+            assert_eq!(table.by_row(row).expect("lookup"), expected);
+        }
     }
 
     #[test]

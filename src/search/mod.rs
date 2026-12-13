@@ -537,7 +537,20 @@ impl TextSearcher {
         depth: Depth,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
-        self.search_at_with(options, depth, request, |_| Ok(true))
+        let asked = effective_limit(options.limit);
+        let window;
+        let options = if asked < CHOOSER_HITS {
+            window = TextSearchOptions {
+                limit: CHOOSER_HITS,
+                ..options.clone()
+            };
+            &window
+        } else {
+            options
+        };
+        let mut hits = self.search_at_with(options, depth, request, |_| Ok(true))?;
+        hits.truncate(asked);
+        Ok(hits)
     }
 
     pub(crate) fn place_only(
@@ -649,7 +662,7 @@ impl TextSearcher {
             &[],
             &filters,
             options.focus,
-            (limit + 1).max(CHOOSER_HITS),
+            limit.saturating_add(1),
             Parses::All,
             None,
             Retrieval::Structured,
@@ -3313,6 +3326,49 @@ mod tests {
             );
         }
         assert_eq!(clean_query("6Broadway"), "6 Broadway");
+    }
+
+    #[test]
+    fn a_saint_in_a_street_name_keeps_the_house_across_spellings() {
+        let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
+        for (title, name, id) in [
+            ("St", "Martin", "osm:node:38551"),
+            ("Ste", "Marie", "osm:node:38552"),
+        ] {
+            for kind in ["Boulevard", "Bd"] {
+                let address = format!("24 {kind} {title} {name}");
+                let query = format!("{address} Belleville");
+                let hits = top_ids_limited(&searcher, &query, 1);
+                assert_eq!(hits, [id], "{query}");
+                let fielded = searcher
+                    .geocode_address(&AddressGeocodeOptions {
+                        locality: Some("Belleville".to_owned()),
+                        ..address_options(&address, 1)
+                    })
+                    .expect("fielded");
+                assert_eq!(
+                    fielded.map(|h| h.hit.record.id),
+                    Some(id.to_owned()),
+                    "{query}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn requested_page_size_preserves_ranked_addresses() {
+        let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
+        for (street, code) in [("King Street", "N7N 1A1"), ("Church Street", "3902")] {
+            for end in ["", code] {
+                let query = format!("10 {street} {end}");
+                let all = top_ids_limited(&searcher, &query, 50);
+                assert!(!all.is_empty(), "{query}");
+                for size in [1, 2, 3, 5, 9, 10, 11, 12, 13, 20, 49] {
+                    let page = top_ids_limited(&searcher, &query, size);
+                    assert_eq!(page, &all[..size.min(all.len())], "{query} at {size}");
+                }
+            }
+        }
     }
 
     #[test]

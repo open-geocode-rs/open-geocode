@@ -186,6 +186,16 @@ impl AnswerKey {
             Placement::Held | Placement::Detail | Placement::Silent | Placement::Beside => {
                 Placement::Held
             }
+            Placement::Misstated | Placement::Outside
+                if numbered
+                    && hit.record.layer == Layer::Address.as_str()
+                    && hit.matched.housenumber == Some(PartMatch::Matched)
+                    && hit.matched.street == Some(PartMatch::Matched)
+                    && hit.matched.locality == Some(PartMatch::Matched)
+                    && hit.matched.region == Some(PartMatch::Unmatched) =>
+            {
+                Placement::Held
+            }
             Placement::Postcode if !numbered => Placement::Held,
             placement => placement,
         };
@@ -483,41 +493,58 @@ impl TextSearcher {
                     }),
             );
         }
-        let judging = self.judging();
-        let placer = judging.placer();
-        let stand_ins = StandIns::new(plans.iter());
-        let mut carried = Vec::with_capacity(ranked.len());
-        for ranked in &ranked {
-            carried.push(carried_words(&self.pack, &ranked.hit)?);
-        }
-        for at in 0..ranked.len() {
-            let hit = &ranked[at].hit;
-            if !Precision::of(hit, true).is_coarse() {
-                continue;
-            }
-            let mut named = carried[at].clone();
-            for area in self.areas_holding(hit.record_id)? {
-                for name in self.pack.records().names(area)? {
-                    named.extend(
-                        search_key(&name)
-                            .iter()
-                            .flat_map(|name| name.split_whitespace().map(str::to_string)),
-                    );
+        let mut finer = Vec::new();
+        if ranked
+            .iter()
+            .any(|ranked| Precision::of(&ranked.hit, true).is_coarse())
+        {
+            for candidate in &ranked {
+                if !Precision::of(&candidate.hit, true).is_coarse()
+                    && !candidate.hit.placement.is_outside()
+                {
+                    finer.push(carried_words(&self.pack, &candidate.hit)?);
                 }
             }
-            let beyond =
-                stand_ins.beyond(&placer, &[usize::from(hit.signals.reading)], hit, |word| {
-                    named.contains(word)
-                })?;
-            let finer_inside = !beyond.is_empty()
-                && ranked.iter().zip(&carried).any(|(other, words)| {
-                    !Precision::of(&other.hit, true).is_coarse()
-                        && !other.hit.placement.is_outside()
-                        && beyond.iter().all(|word| words.contains(word))
-                });
-            if finer_inside {
-                ranked[at].key.stand_in = true;
-                ranked[at].key.sought = Sought::StandIn;
+        }
+        if !finer.is_empty() {
+            let judging = self.judging();
+            let placer = judging.placer();
+            let stand_ins = StandIns::new(plans.iter());
+            let mut area_words = HashMap::new();
+            for candidate in &mut ranked {
+                let hit = &candidate.hit;
+                if !Precision::of(hit, true).is_coarse() {
+                    continue;
+                }
+                let carried = carried_words(&self.pack, hit)?;
+                let holding = self.areas_holding(hit.record_id)?;
+                for &area in &holding {
+                    if let std::collections::hash_map::Entry::Vacant(slot) = area_words.entry(area)
+                    {
+                        slot.insert(
+                            name_words(&self.pack, area)?
+                                .into_iter()
+                                .collect::<HashSet<_>>(),
+                        );
+                    }
+                }
+                let beyond = stand_ins.beyond(
+                    &placer,
+                    &[usize::from(hit.signals.reading)],
+                    hit,
+                    |word| {
+                        carried.contains(word)
+                            || holding.iter().any(|area| area_words[area].contains(word))
+                    },
+                )?;
+                if !beyond.is_empty()
+                    && finer
+                        .iter()
+                        .any(|words| beyond.iter().all(|word| words.contains(word)))
+                {
+                    candidate.key.stand_in = true;
+                    candidate.key.sought = Sought::StandIn;
+                }
             }
         }
         if self.places {
@@ -768,7 +795,13 @@ impl<'p> StandIns<'p> {
 
 fn carried_words(pack: &pack::Reader, hit: &TextSearchHit) -> Result<Vec<String>> {
     let mut words = label_words(&hit.record);
-    for name in pack.records().names(hit.record_id)? {
+    words.extend(name_words(pack, hit.record_id)?);
+    Ok(words)
+}
+
+fn name_words(pack: &pack::Reader, record: RowIndex) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    for name in pack.records().names(record)? {
         words.extend(
             search_key(&name)
                 .iter()
@@ -978,6 +1011,53 @@ impl<'s> Weights<'s> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ordering_only_places_does_not_reread_each_name_to_find_finer_answers() {
+        use crate::record::{ObjectType, PlaceLayer};
+        use crate::search::test_corpus::{corpus, place};
+        let dir = corpus("coarse-place-order", |writer| {
+            for id in 1..=64 {
+                place(
+                    writer,
+                    PlaceLayer::Locality,
+                    "Woodside",
+                    ObjectType::Node,
+                    id,
+                    [id as f64, 40.0],
+                    None,
+                );
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let plan = test_corpus::reading_plan(&searcher, "woodside/locality");
+        for size in [8, 64] {
+            let hits = (0..size)
+                .map(|id| {
+                    TextSearchHit::of_record(id, searcher.pack.record_summary(id).expect("record"))
+                })
+                .collect();
+            let request = Request::new(Budget::DEFAULT);
+            let found = searcher
+                .order(
+                    Vec::new(),
+                    hits,
+                    None,
+                    std::slice::from_ref(&plan),
+                    &TextSearchOptions::new("Woodside", 5),
+                    Depth::Query,
+                    false,
+                    &request,
+                )
+                .expect("order");
+            assert_eq!(found.len(), size as usize);
+            assert!(
+                request.read() < size,
+                "read {} blocks to order {size} towns",
+                request.read()
+            );
+        }
+    }
+
     fn house_key(street: StreetFit, dropped: u8, record_id: RowIndex) -> AnswerKey {
         AnswerKey {
             sought: Sought::Asked,
@@ -1000,6 +1080,44 @@ mod tests {
             focus: 0,
             retrieved: 0,
             record_id,
+        }
+    }
+
+    #[test]
+    fn the_right_house_and_town_with_a_wrong_region_beat_a_partial_street_elsewhere() {
+        use PartMatch::{Matched, Partial, Unmatched};
+        let key = |placement, number, street, town, region| {
+            let mut record = crate::search::test_corpus::street_summary();
+            record.layer = Layer::Address.as_str().to_string();
+            let mut hit = TextSearchHit::of_record(1, record);
+            hit.placement = placement;
+            hit.matched.housenumber = Some(number);
+            hit.matched.street = Some(street);
+            hit.matched.locality = Some(town);
+            hit.matched.region = Some(region);
+            let mut key = AnswerKey::of(&hit, true, StreetFit::Exact, None);
+            if town == Matched {
+                key.town = TownFit::Own;
+            }
+            key
+        };
+        let inside = key(Placement::Held, Matched, Matched, Matched, Matched);
+        let nearby = key(Placement::Beside, Matched, Partial, Unmatched, Matched);
+        for placement in [Placement::Misstated, Placement::Outside] {
+            for number in [Matched, Partial] {
+                for street in [Matched, Partial] {
+                    for town in [Matched, Unmatched] {
+                        let house = key(placement, number, street, town, Unmatched);
+                        assert!(inside < house);
+                        assert_eq!(
+                            house < nearby,
+                            [number, street, town] == [Matched; 3],
+                            "{house:?}"
+                        );
+                        assert_eq!(house.inside, placement);
+                    }
+                }
+            }
         }
     }
 

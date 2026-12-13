@@ -158,7 +158,17 @@ impl QueryPlan {
                         correction.map(|word| vec![word]),
                     ));
                 }
-                Some((label, words, corrected)) if *label == tagged.label => {
+                Some((label, words, corrected))
+                    if *label == tagged.label
+                        || (*label == Label::Street
+                            && matches!(tagged.label, Label::Locality | Label::Country)
+                            && index + 1 == tokens.len()
+                            && !breaks.get(index).copied().unwrap_or(false)
+                            && direction_word(&tagged.token).is_some()
+                            && expand_street_words(words)
+                                .last()
+                                .is_some_and(|word| is_street_type(word))) =>
+                {
                     if breaks.get(index).copied().unwrap_or(false) {
                         split.insert(at);
                     }

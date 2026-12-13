@@ -21,6 +21,10 @@ fn markers() -> impl Iterator<Item = (&'static str, &'static str)> {
     })
 }
 
+pub(super) fn has_block_marker(text: &str) -> bool {
+    markers().any(|(role, marker)| role == "both" && text.contains(marker))
+}
+
 fn marker_pattern(role: &str) -> String {
     markers()
         .filter(|(position, _)| *position == role || *position == "both")
@@ -118,6 +122,49 @@ impl AddressVariant {
 
     pub(super) fn holds_written(&self, hits: &[TextSearchHit]) -> bool {
         !self.partial && (self.ambiguous || hits.iter().any(|hit| self.confirms(hit)))
+    }
+
+    pub(super) fn recover_block(&self, plan: &mut super::QueryPlan) {
+        let Some(area) = compact(&self.prefix) else {
+            return;
+        };
+        let Some((town, block)) = self
+            .streets
+            .iter()
+            .filter_map(|street| {
+                let block = compact(street)?;
+                let town = area.strip_suffix(&block)?.to_owned();
+                Some((town, block))
+            })
+            .max_by_key(|(_, block)| block.len())
+        else {
+            return;
+        };
+        let Some(number) = super::HouseNumber::parse(&self.number.replace(' ', "_")) else {
+            return;
+        };
+        if plan.house_number.is_none() {
+            plan.house_number = Some(number);
+        }
+        if town.is_empty() || numbered_area::respellings(&block).is_empty() {
+            return;
+        }
+        plan.context.retain_mut(|part| {
+            if part.label != super::Label::Locality {
+                return true;
+            }
+            for at in 0..part.words.len() {
+                let Some(end) = compact(&part.words[at..].concat()) else {
+                    continue;
+                };
+                if !end.is_empty() && block.starts_with(&end) && !town.ends_with(&end) {
+                    part.words.truncate(at);
+                    part.corrected = None;
+                    break;
+                }
+            }
+            !part.words.is_empty()
+        });
     }
 
     pub(super) fn area_text(&self) -> &str {
@@ -502,6 +549,8 @@ pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
     let before = query[..number.start()].trim_end();
     let unit = signed_unit(&query[number.end()..]);
     let mut names = Vec::new();
+    names.push(before.to_owned());
+    names.push(FIELD_NAME.replace_all(before, "").into_owned());
     if let Some(field) = FIELD_NAME
         .find_iter(before)
         .filter(|field| field.as_str() == "字")
@@ -511,8 +560,6 @@ pub(super) fn address_variants(query: &str) -> Vec<AddressVariant> {
         names.push(area.to_owned());
         names.push(FIELD_NAME.replace_all(area, "").into_owned());
     }
-    names.push(before.to_owned());
-    names.push(FIELD_NAME.replace_all(before, "").into_owned());
     names.dedup();
     let mut readings = Vec::<(String, &[String])>::new();
     for name in &names {

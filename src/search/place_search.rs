@@ -422,6 +422,28 @@ impl PlaceSearch<'_> {
             self.order_places(&mut unknown, *label, &written, focus, order)?;
             chosen.extend(unknown);
         }
+        if queries.places
+            && bare
+            && !postcode
+            && filters.layer.is_none()
+            && let Some(&first) = chosen.first()
+            && table.entry(first)?.importance == 0
+            && let Some(name) = search_key(query_text)
+            && self
+                .by_name(
+                    &name,
+                    query_text,
+                    filters,
+                    focus,
+                    NAMED_PLACES_WINDOW,
+                    &[],
+                    &[],
+                )?
+                .iter()
+                .any(|(hit, by_name)| by_name.exact && hit.record.layer == Layer::Poi.as_str())
+        {
+            return Ok(None);
+        }
         let mut kept = Vec::<u32>::with_capacity(limit);
         for id in chosen {
             if !self.same_place_as(&kept, id)? {
@@ -1867,6 +1889,75 @@ mod tests {
             .expect("places")
             .is_none()
         );
+    }
+
+    #[test]
+    fn an_unseparated_direction_after_a_street_type_is_not_a_place() {
+        for street_type in ["blvd", "st", "avenue", "road"] {
+            for direction in ["n", "s", "e", "w", "ne", "sw", "nw", "se"] {
+                for label in ["locality", "country"] {
+                    let pieces = tagged(&format!(
+                        "birch/street {street_type}/street {direction}/{label}"
+                    ));
+                    let separated = |boundary| {
+                        QueryPlan::from_tagged(
+                            &pieces,
+                            &[],
+                            &[false, false, boundary],
+                            &[],
+                            is_street_type,
+                        )
+                        .expect("plan")
+                    };
+                    let joined = separated(false);
+                    assert!(joined.context.is_empty(), "{pieces:?}");
+                    assert_eq!(
+                        joined.subject_texts().last().map(String::as_str),
+                        direction_word(direction)
+                    );
+                    let split = separated(true);
+                    assert_eq!(split.context[0].words, [direction], "{pieces:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bare_name_in_place_search_admits_a_better_known_poi_at_every_limit() {
+        use crate::record::{Prominence, SourceProvenance};
+        let dir = corpus("bare-place-and-poi", |writer| {
+            for (id, name) in [(101, "Veldar"), (103, "Pernix")] {
+                let town = place_record(
+                    name,
+                    "village",
+                    [1.0, 1.0],
+                    SourceProvenance::osm(ObjectType::Node, id),
+                );
+                writer
+                    .add(&Record::Place(PlaceLayer::Locality, town), None)
+                    .expect("place");
+                let mut store = poi(id + 1, name, "amenity:fuel", [2.0, 2.0]);
+                store.prominence = Prominence {
+                    importance: 150,
+                    linked: true,
+                    languages: 14,
+                };
+                writer.add(&store.into(), None).expect("poi");
+            }
+        });
+        let s = TextSearcher::open(&dir).expect("searcher");
+        for name in ["Veldar", "Pernix"] {
+            for limit in [1, 3, 5, 10] {
+                let opts = TextSearchOptions::new(name, limit);
+                let places = s.places();
+                let hits = places.search(&opts).expect("places");
+                assert_eq!(hits[0].record.layer, "poi", "{name} {limit}");
+                assert_eq!(
+                    s.search(&opts).expect("address")[0].record.layer,
+                    "locality"
+                );
+            }
+        }
     }
 
     #[test]

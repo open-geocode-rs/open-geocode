@@ -198,7 +198,18 @@ impl StatedPlaces {
             Some((best.clone(), over))
         };
         let mut took_over = false;
-        if let Some((mut region, over)) = take(&self.region, &best.region) {
+        if let Some(region) = &best.region
+            && region.label == Label::Region
+            && region
+                .names
+                .iter()
+                .any(|name| name.len() > 1 && name.iter().all(|word| written.contains(word)))
+            && !self.keeps_regions_of(best)
+        {
+            self.region.clone_from(&best.region);
+            self.region_town.clone_from(&best.region_town);
+            took_over = true;
+        } else if let Some((mut region, over)) = take(&self.region, &best.region) {
             region.adopted = !over;
             took_over |= over;
             self.region = Some(region);
@@ -1009,6 +1020,7 @@ impl Placer<'_, '_> {
     ) -> Result<Vec<Area>> {
         let table = self.table();
         let mut ids = Vec::new();
+        let mut seen = HashSet::new();
         for key in forms(words, corrected)
             .iter()
             .filter_map(|form| dictionary_key(form))
@@ -1022,7 +1034,7 @@ impl Placer<'_, '_> {
                     }
                 };
                 if let (true, Some(row)) = (fits, entry.row)
-                    && !ids.contains(&row)
+                    && seen.insert(row)
                 {
                     ids.push(row);
                 }
@@ -1228,7 +1240,10 @@ impl Placer<'_, '_> {
             for area in &stated.ids {
                 let mut nests = true;
                 for others in &others {
-                    nests &= self.nest(std::slice::from_ref(area), others)?;
+                    if !self.nest(std::slice::from_ref(area), others)? {
+                        nests = false;
+                        break;
+                    }
                 }
                 if nests {
                     nesting.push(*area);
@@ -1515,7 +1530,7 @@ impl Placer<'_, '_> {
         };
         Ok(if record.is(region) || held || in_group() || by_address() {
             Stand::Holds
-        } else if record.chain.regions.is_empty() {
+        } else if record.chain.regions.is_empty() && record.tier != Some(Tier::Region) {
             Stand::Silent
         } else {
             Stand::Contradicts
@@ -1607,13 +1622,13 @@ impl Placer<'_, '_> {
     }
 
     fn holds_any(&self, ids: &[Area], record: &Record<'_>, town: Option<&Stated>) -> Result<bool> {
+        if ids.iter().any(|area| area.id == record.hit.record_id) {
+            return Ok(true);
+        }
         let Some(tuple) = record.tuple else {
-            return Ok(ids.iter().any(|area| area.id == record.hit.record_id));
+            return Ok(false);
         };
         for area in ids {
-            if area.id == record.hit.record_id {
-                return Ok(true);
-            }
             let crowded = area.tier == Tier::District
                 && !record.chain.towns.is_empty()
                 && town.is_some_and(|town| town.crowded.contains(&area.id));
@@ -1626,6 +1641,8 @@ impl Placer<'_, '_> {
 
     pub(super) fn holds_tuple(table: &places::Reader, areas: &[Area], tuple: u32) -> Result<bool> {
         for area in areas {
+            #[cfg(test)]
+            tests::EXTENTS_CHECKED.with(|count| count.set(count.get() + 1));
             if let Some(id) = table.by_row(area.id)?
                 && table.extent(id)?.contains(tuple)
             {
@@ -2475,6 +2492,73 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_region_record_confirms_its_own_region_and_contradicts_other_regions_without_a_parent() {
+        let searcher = placement_text();
+        let judging = searcher.judging();
+        let placer = judging.placer();
+        let request = Request::new(Budget::DEFAULT);
+        let regions = ["ohio", "arizona", "indiana"];
+        for name in regions {
+            let hits = ask(&searcher, name);
+            let hit = hits
+                .iter()
+                .find(|hit| hit.record.layer == Layer::Region.as_str())
+                .expect("region");
+            for expected in regions {
+                let plan = reading_plan(&searcher, &format!("main/street {expected}/region"));
+                let stated = placer.resolve(&plan, &[]).expect("resolve");
+                let verdict = placer.judge(&stated, hit, &request).expect("judge");
+                let expected_stand = if name == expected {
+                    Stand::Holds
+                } else {
+                    Stand::Contradicts
+                };
+                assert_eq!(verdict.region, Some(expected_stand), "{name} in {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_a_resolved_region_across_context_parts_preserves_its_identity() {
+        let regions = [("north", "carolina"), ("new", "york"), ("west", "virginia")];
+        let dir = corpus("search-region-split", |writer| {
+            for (i, (left, right)) in regions.iter().enumerate() {
+                let id = i64::try_from(i).expect("index") * 2 + 1;
+                boundary(
+                    writer,
+                    Region,
+                    &format!("{left} {right}"),
+                    id,
+                    [-83.0, 40.0],
+                    None,
+                );
+                boundary(writer, Region, right, id + 1, [-73.0, 45.0], None);
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let judging = searcher.judging();
+        let placer = judging.placer();
+        for (left, right) in regions {
+            let original = reading_plan(
+                &searcher,
+                &format!("main/street columbus/locality {left}/region {right}/region"),
+            );
+            let best = placer.resolve(&original, &[]).expect("resolve");
+            assert!(best.region.is_some(), "{left} {right}");
+            for label in ["region", "country", "locality"] {
+                let split = reading_plan(
+                    &searcher,
+                    &format!("main/street columbus/locality {left}/locality {right}/{label}"),
+                );
+                let lower = placer
+                    .resolve(&split, &[])
+                    .expect("resolve")
+                    .with_best(&split, &best, &original);
+                assert!(lower.keeps_regions_of(&best), "{left} {right} {label}");
+            }
+        }
+    }
+    #[test]
     fn a_house_in_the_stated_region_leaves_out_its_namesake() {
         let hits = ask(&placement_text(), "3 Dorpsstraat, Oosterhout, Gelderland");
         assert_eq!(first(&hits).0, "osm:node:19010");
@@ -2499,6 +2583,41 @@ pub(super) mod tests {
             "{:?}",
             hit_ids(&hits)
         );
+    }
+
+    thread_local! {
+        pub(super) static EXTENTS_CHECKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn a_place_holds_itself_without_probing_its_namesakes() {
+        let searcher = placement_text();
+        let judging = searcher.judging();
+        let placer = judging.placer();
+        let request = Request::new(Budget::DEFAULT);
+        let hit = ask(&searcher, "Columbus, Indiana").remove(0);
+        let record = placer.record(&hit, &request).expect("record");
+        assert!(record.tuple.is_some());
+        let mut ids = (0..128)
+            .map(|id| Area {
+                id,
+                tier: Tier::Town,
+                point: false,
+            })
+            .collect::<Vec<_>>();
+        ids.retain(|area| area.id != hit.record_id);
+        let own = Area {
+            id: hit.record_id,
+            tier: Tier::Town,
+            point: false,
+        };
+        for at in [0, 4, 32, 64] {
+            ids.insert(at, own);
+            EXTENTS_CHECKED.with(|count| count.set(0));
+            assert!(placer.holds_any(&ids, &record, None).expect("holds"));
+            assert_eq!(EXTENTS_CHECKED.with(Cell::get), 0);
+            ids.remove(at);
+        }
     }
 
     #[test]

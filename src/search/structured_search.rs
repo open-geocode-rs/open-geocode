@@ -120,7 +120,18 @@ impl StructuredSearch<'_> {
         for street in self.query_street_keys(plan) {
             lists.extend(structured.street_lists(&street, &countries));
         }
-        let places = gazetteer_places(structured, stated, &countries);
+        let mut places = gazetteer_places(structured, stated, &countries);
+        if places.is_empty() && plan.context.iter().all(ContextPart::is_postcode) {
+            let postal = stated
+                .postcode
+                .forms
+                .iter()
+                .flat_map(|form| structured.places(form, &countries))
+                .collect::<Vec<_>>();
+            if !postal.is_empty() {
+                places.push(postal);
+            }
+        }
         let placed = places.len().max(1);
         let by_place = lists.is_empty();
         if by_place {
@@ -718,20 +729,15 @@ impl StructuredSearch<'_> {
             })
             .flat_map(structured::ring)
             .collect::<Vec<_>>();
+        let mut range = structured::cell_ranges(list.len(), |at| {
+            self.documents.doc_cell(structured.list_doc(list, at))
+        });
         if cells.is_empty() {
             let extent = |places: &Vec<&Place>| {
                 places
                     .iter()
-                    .flat_map(|place| {
-                        structured::box_rows(place.extent).map(|(row, west, east)| {
-                            structured.list_range(
-                                list,
-                                (row << 16) | west,
-                                (row << 16) | east,
-                                &|doc| self.documents.doc_cell(doc),
-                            )
-                        })
-                    })
+                    .flat_map(|place| structured::box_rows(place.extent))
+                    .map(|(row, west, east)| range((row << 16) | west, (row << 16) | east))
                     .collect::<Vec<_>>()
             };
             let smallest = here
@@ -750,10 +756,7 @@ impl StructuredSearch<'_> {
                 ranges.push((0, list.len()));
             } else {
                 for cell in cells {
-                    ranges.push(
-                        structured
-                            .list_range(list, cell, cell, &|doc| self.documents.doc_cell(doc)),
-                    );
+                    ranges.push(range(cell, cell));
                 }
             }
         }
@@ -972,6 +975,41 @@ fn unique_hits(found: Vec<StructuredFound>) -> Vec<TextSearchHit> {
 mod tests {
     use super::*;
     use crate::search::test_corpus::*;
+
+    #[test]
+    fn a_postcode_alone_can_locate_a_numbered_street_in_the_structured_index() {
+        let dir = corpus("postal-street", |writer| {
+            for (n, code, lon) in [
+                (101, "41001", -81.),
+                (102, "41002", -80.),
+                (103, "41003", -79.),
+            ] {
+                writer
+                    .add(&postcode_record(code, None, [lon, 40.]), None)
+                    .expect("postcode");
+                for (offset, road) in [(0, "Birch Lane"), (10, "Cedar Road")] {
+                    let id = format!("osm:node:{}", n + offset);
+                    write_located(
+                        writer,
+                        address_record(&id, "17", road, None, Some(code)),
+                        [lon, 40.],
+                        None,
+                    );
+                }
+            }
+        });
+        let s = TextSearcher::open(&dir).expect("open");
+        for (n, code) in [(101, "41001"), (102, "41002"), (103, "41003")] {
+            for (offset, road) in [(0, "Birch Lane"), (10, "Cedar Road")] {
+                let q = format!("17 {road} {code}");
+                let id = format!("osm:node:{}", n + offset);
+                assert_eq!(structured_answer(&s, &q), (vec![id.clone()], true), "{q}");
+                for limit in [1, 5, 10] {
+                    assert_eq!(top_ids_limited(&s, &q, limit)[0], id, "{q}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_structured_stage_answers_as_the_text_search_does() {
