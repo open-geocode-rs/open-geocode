@@ -30,7 +30,7 @@ const REQUEST_ID_HEADER: &str = "X-Request-Id";
         description = "Forward, autocomplete and reverse geocoding of addresses, \
                        served from a Pack built from OpenStreetMap and OpenAddresses.\n\n\
                        Every response is a GeoJSON FeatureCollection. Forward results \
-                       carry a `score`, and a `confidence` when the Pack is calibrated. \
+                       carry a `confidence` when the Pack is calibrated. \
                        Reverse results carry a `distance_m`.\n\n\
                        Errors are RFC 9457 problem documents (`application/problem+json`). \
                        Branch on `error_code`. `title` and `detail` are prose and may change.",

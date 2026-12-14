@@ -2421,6 +2421,29 @@ Rejected.
 
 ## HTTP API
 
+### A forward answer carries no score
+
+Where. `ForwardProperties` in `src/response.rs` and `flat_columns` beside it.
+
+A forward answer says how good it is by its place in the list and by four fields.
+The order of the list is the ranking.
+`accuracy` says how precise the point is, `match` says how each stated address part fared, and `fallback` marks an answer that is not what was asked.
+`confidence` is the one number, a probability fit per Pack, and it is absent until the Pack is calibrated.
+Search orders answers by keys compared in turn and never summed, so no single number holds that order.
+Any score would be worked out after ranking, from evidence the other fields already show.
+The text score stays inside search, where it collects the rank window and gives the margin the confidence model reads.
+
+Rejected.
+
+- **Keep the raw text score.** It is unbounded and comparable only within one response, and an answer from the structured stage carried 0.0 above text answers that scored higher.
+- **The share of the query's words the answer carries, each weighted by how rare it is, never rising down the list.** The order comes from where an answer lies before its words, so each share was clamped to the one above it and no longer described its own answer.
+- **The share of stated address parts confirmed in full.** A partial postcode earns nothing, so a correct answer reads as a poor one, and the number repeats what `match` says part by part.
+
+Evidence.
+
+On a Netherlands Pack, 1,964 of 2,000 first answers carried 0.0 under the raw text score.
+Under the share of confirmed parts, first answers at 1.0 fell from 1,911 to 121 of the same 2,000 while 1,998 stayed correct, and 130 of 920 lists rose.
+
 ### /places is a batch item and not a /jobs endpoint
 
 Where. `PLACES` in `src/http/server.rs`.

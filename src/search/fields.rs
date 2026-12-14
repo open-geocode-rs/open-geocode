@@ -63,7 +63,6 @@ impl TextSearcher {
         self.present(&mut hits, &plans, numbered)?;
         rate(self.confidence.as_ref(), &mut hits, focus);
         hits.truncate(1);
-        self.score_results(address, &context, false, &mut hits)?;
         stated_country(&options.countries, &mut hits);
         Ok(hits
             .into_iter()

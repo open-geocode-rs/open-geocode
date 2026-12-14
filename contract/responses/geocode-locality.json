@@ -23,7 +23,6 @@
           "locality": "matched"
         },
         "name": "Toronto",
-        "score": 1.0,
         "source": {
           "dataset": "osm"
         },

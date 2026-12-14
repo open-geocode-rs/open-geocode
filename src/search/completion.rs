@@ -112,10 +112,6 @@ impl TypedPlaces<'_> {
         Ok(())
     }
 
-    pub fn score(&self, hits: &mut [TextSearchHit]) -> Result<()> {
-        self.finish(hits, None)
-    }
-
     pub(crate) fn finish(&self, hits: &mut [TextSearchHit], focus: Option<[f64; 2]>) -> Result<()> {
         if let Some(plan) = self
             .found
@@ -142,8 +138,7 @@ impl TypedPlaces<'_> {
             }
         }
         rate(self.searcher.confidence.as_ref(), hits, focus);
-        self.searcher
-            .score_results(&self.submitted, &[], still_typing(&self.submitted), hits)
+        Ok(())
     }
 
     fn places(&self) -> Result<bool> {

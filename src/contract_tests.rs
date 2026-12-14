@@ -276,7 +276,7 @@ async fn responses_match_the_committed_examples() {
             "country": {"id": "osm:relation:1", "name": "Canada", "code": "CA"},
         })
     );
-    assert!(properties["score"].is_number());
+    assert!(properties.get("score").is_none());
     let confidence = properties["confidence"].as_f64().expect("a confidence");
     assert!((0.0..=1.0).contains(&confidence), "{confidence}");
     assert!(properties.get("distance_m").is_none());

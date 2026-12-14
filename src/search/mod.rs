@@ -533,7 +533,6 @@ impl TextSearcher {
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let mut hits = self.search_at(options, Depth::Query, request)?;
-        self.score_text(&options.query, &mut hits)?;
         if !self.places {
             stated_country(&options.countries, &mut hits);
         }
@@ -575,12 +574,6 @@ impl TextSearcher {
             return Ok(None);
         };
         self.stated_after(&mut places, &[plan], limit)?;
-        self.score_results(
-            &options.query,
-            &[],
-            typing && completion::still_typing(&options.query),
-            &mut places,
-        )?;
         if !self.places {
             stated_country(&options.countries, &mut places);
         }
@@ -3853,6 +3846,16 @@ fn street_keys_of_context(tagger: &LatticeTagger, words: &[String]) -> Vec<Strin
     street_keys_of(words, &|word| tagger.dictionaries().describes_street(word))
 }
 
+impl TextSearchHit {
+    fn linkage(&self) -> QueryMatch {
+        if self.matched.is_empty() {
+            self.features.matched
+        } else {
+            self.matched
+        }
+    }
+}
+
 pub(crate) fn confidence_eligible(hit: &TextSearchHit) -> bool {
     hit.features.numbered
         && !hit.fallback
@@ -4069,7 +4072,6 @@ mod text_search;
 use text_search::Retrieval;
 
 mod answer;
-mod relevance;
 use answer::StreetFit;
 
 mod pool;

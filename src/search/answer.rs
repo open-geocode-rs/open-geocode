@@ -924,7 +924,7 @@ fn reading_of<'p>(plans: &'p [QueryPlan], hit: &TextSearchHit) -> Option<&'p Que
         .or_else(|| plans.first())
 }
 
-pub(super) fn own_codes(pack: &pack::Reader, record: RowIndex) -> Vec<String> {
+fn own_codes(pack: &pack::Reader, record: RowIndex) -> Vec<String> {
     let mut codes = Vec::new();
     for code in [pack.subdivision_code(record), pack.plate_code(record)]
         .into_iter()

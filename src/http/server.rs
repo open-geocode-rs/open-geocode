@@ -446,7 +446,9 @@ fn malformed_parameters(_: QueryRejection) -> Problem {
 /// Search places
 ///
 /// Finds places (POIs) by name, such as a museum, a station or a shop, and
-/// the words of where they are, in `q`. Results are listed best first. Addresses, streets and areas are `/geocode`'s.
+/// the words of where they are, in `q`. Results are listed best first. A
+/// query that names a town, a region or a country answers that area first.
+/// Addresses and streets are `/geocode`'s.
 ///
 /// Or finds places and areas by their stable ids in `ids`, such as
 /// `osm:node:1383955044` from a shared link, a saved place or a map tile.
@@ -749,7 +751,6 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
             };
             typed_places.place(&mut hits)?;
             hits.truncate(limit);
-            state.places.score_text(&options.query, &mut hits)?;
             for hit in &mut hits {
                 hit.highlights = Default::default();
             }

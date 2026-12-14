@@ -28,7 +28,7 @@ pub(crate) struct Hit {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Measure {
-    Score(f32),
+    Accuracy(api::Accuracy),
     Distance(Option<f64>),
 }
 
@@ -178,7 +178,7 @@ fn forward_answer(started: Instant, collection: api::ForwardCollection) -> Answe
             hit(
                 &feature.properties.common,
                 &feature.geometry,
-                Measure::Score(feature.properties.score),
+                Measure::Accuracy(feature.properties.common.accuracy),
             )
         })
         .collect();

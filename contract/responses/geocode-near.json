@@ -41,7 +41,6 @@
         },
         "name": "King Street",
         "road_class": "residential",
-        "score": 1.0,
         "source": {
           "dataset": "osm"
         },
@@ -97,7 +96,6 @@
           "street": "matched"
         },
         "name": "10 King Street",
-        "score": 1.0,
         "source": {
           "dataset": "osm"
         },

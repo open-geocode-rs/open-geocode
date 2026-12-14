@@ -1,6 +1,5 @@
 geocode_status
 geocode_query
-geocode_score
 geocode_confidence
 geocode_id
 geocode_layer

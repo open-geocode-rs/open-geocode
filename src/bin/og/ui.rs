@@ -1574,16 +1574,16 @@ fn batch_table(app: &App, area: Rect) -> Vec<Line<'static>> {
     }
     let inner = area.width as usize;
     let address_width = 26.min(inner / 3);
-    let match_width = inner.saturating_sub(3 + 4 + address_width + 2 + 2 + 2 + 6 + 1);
+    let match_width = inner.saturating_sub(3 + 4 + address_width + 2 + 2 + 2 + ACCURACY_WIDTH + 1);
     let capacity = (area.height as usize).saturating_sub(1).max(1);
     let start = (app.hit_cursor + 1).saturating_sub(capacity);
     let mut lines = vec![Line::from(span(
         format!(
-            "   {:>3}  {}  {}  {:>6}",
+            "   {:>3}  {}  {}  {:>ACCURACY_WIDTH$}",
             "#",
             pad("Address", address_width),
             pad("Match", match_width + 2),
-            "Score"
+            "Accuracy"
         ),
         FAINT,
     ))];
@@ -1611,7 +1611,7 @@ fn batch_table(app: &App, area: Rect) -> Vec<Line<'static>> {
 
 fn measure(measure: Measure) -> String {
     match measure {
-        Measure::Score(score) => format!("{score:>6.1}"),
+        Measure::Accuracy(accuracy) => format!("{:>ACCURACY_WIDTH$}", accuracy.as_str()),
         Measure::Distance(Some(metres)) if metres >= 1_000.0 => {
             format!("{:>4.1}km", metres / 1_000.0)
         }
@@ -1790,7 +1790,8 @@ fn visible_columns(widths: &[usize], selected: usize, avail: usize) -> std::ops:
 const MATCH_WIDTH: usize = 20;
 const LAT_WIDTH: usize = 9;
 const LON_WIDTH: usize = 10;
-const LAST_WIDTH: usize = 8;
+const LAST_WIDTH: usize = ACCURACY_WIDTH;
+const ACCURACY_WIDTH: usize = "interpolated".len();
 
 fn query_width(inner: usize) -> usize {
     inner
@@ -1945,7 +1946,7 @@ fn batch_setup(frame: &mut Frame, area: Rect, app: &App) {
     ];
     lines.extend(rows.into_iter().map(Line::from));
     lines.push(Line::raw(""));
-    lines.push(result_header(inner, "First rows geocoded", "score"));
+    lines.push(result_header(inner, "First rows geocoded", "accuracy"));
     let preview = session.previews.get(&session.used);
     for (index, row) in sample.iter().enumerate() {
         let Some(hit) = preview.map(|hits| hits.get(index).cloned().flatten()) else {

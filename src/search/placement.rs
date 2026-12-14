@@ -4100,76 +4100,11 @@ pub(super) mod tests {
         assert!(found.iter().all(|(_, fallback)| !fallback), "{found:?}");
     }
 
-    const PLACEMENT_QUERIES: [&str; 18] = [
-        "1 Pariser Platz, Berlin, Berlin",
-        "10 Eden Road, Mount Eden, Auckland",
-        "10 Main Street, Exeter, New England",
-        "10 Main Street, Springfield, PE",
-        "10 Stanley Road, Bootle",
-        "100 Main Street, Columbus Iowa",
-        "100 Main Street, Columbus, IN",
-        "100 Main Street, Columbus, Indiana",
-        "2915 North Chester Avenue, Indianapolis, Arizona",
-        "3 Dorpsstraat, Oosterhout, Gelderland",
-        "47 Douglas Avenue, St John, New Brunswick",
-        "5 Franconia Road, Alexandria, Virginia",
-        "5 Washington Street, Columbus, Indiana",
-        "7 Beulah Street, Alexandria, Virginia 22310",
-        "Churchtown, Cork",
-        "Hope Street, Exeter",
-        "Via Tintoretto 2, Camaiore, Lombardia",
-        "Plaza Cataluña 1, Barcelona",
-    ];
-
     #[test]
-    fn relevance_depends_on_the_request_and_result_alone() {
-        let searcher = TextSearcher::open(&*SHARED_CODE).expect("searcher");
-        let town = ask(&searcher, "Mountain View CA")
-            .into_iter()
-            .find(|h| h.record.id == "osm:relation:8105")
-            .expect("town");
-        let region = ask(&searcher, "California").remove(0);
-        assert_eq!(town.record.id, "osm:relation:8105");
-        assert_eq!(region.record.id, "osm:relation:8103");
-        let scores = |query: &str, mut hits: Vec<TextSearchHit>| {
-            let typed = searcher.typed_places(query, &[]).expect("read");
-            typed.score(&mut hits).expect("score");
-            hits.iter().map(|hit| hit.score).collect::<Vec<_>>()
-        };
-        let pair = scores("Mountain View CA", vec![region.clone(), town.clone()]);
-        assert!(pair[0] > 0.0 && pair[0] < pair[1], "{pair:?}");
-        assert_eq!(pair[1], 1.0);
-        assert_eq!(
-            scores("Mountain View CA", vec![town.clone(), region.clone()]),
-            [pair[1], pair[0]]
-        );
-        assert_eq!(scores("zzzzzz", vec![town.clone()]), [0.0]);
-        assert!(scores("Mountain View CA zzzzzz", vec![town])[0] < pair[1]);
-        assert_eq!(scores("Calif", vec![region.clone()]), [1.0]);
-        assert_eq!(scores("Calif ", vec![region]), [0.0]);
-    }
-
-    #[test]
-    fn every_answer_reports_a_finite_fraction() {
-        let searcher = placement_text();
-        for query in PLACEMENT_QUERIES {
-            let scores = ask(&searcher, query)
-                .iter()
-                .map(|hit| hit.score)
-                .collect::<Vec<_>>();
-            assert!(!scores.is_empty(), "{query}");
-            assert!(
-                scores.iter().all(|score| (0.0..=1.0).contains(score)),
-                "{query}: {scores:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn an_answer_matching_every_word_scores_one() {
+    fn an_answer_matching_every_word_comes_first() {
         let hits = ask(&placement_text(), "3 Dorpsstraat, Oosterhout, Gelderland");
         let hit = hits.first().expect("an answer");
-        assert_eq!((hit.record.id.as_str(), hit.score), ("osm:node:19010", 1.0));
+        assert_eq!(hit.record.id, "osm:node:19010");
     }
 
     #[test]
