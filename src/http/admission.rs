@@ -365,26 +365,13 @@ mod tests {
     }
 
     async fn probe(lookups: &Lookups) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let answered = tokio::time::timeout(
-                Duration::from_secs(2),
-                lookups.run(Class::Interactive, || Ok(7)),
-            )
-            .await
-            .expect("the probe is answered in time");
-            match answered {
-                Ok(answer) => {
-                    assert_eq!(answer, 7);
-                    return;
-                }
-                Err(problem) => {
-                    assert_eq!(problem.error_code(), ErrorCode::Busy);
-                    assert!(Instant::now() < deadline, "the probe is never answered");
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            }
-        }
+        let answered = tokio::time::timeout(
+            Duration::from_secs(2),
+            lookups.run(Class::Standard, || Ok(7)),
+        )
+        .await
+        .expect("the probe is answered in time");
+        assert_eq!(answered.ok(), Some(7));
     }
 
     #[tokio::test(flavor = "multi_thread")]
