@@ -42,7 +42,7 @@ use crate::{
     reverse::{GeocodeOptions, PackReverseGeocoder},
     search::{
         AddressGeocodeOptions, BIAS_RADIUS_M, BoundingBox, DEFAULT_SEARCH_LIMIT,
-        TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher,
+        TextAutocompleteOptions, TextSearchHit, TextSearchOptions, TextSearcher, TypedPlaces,
         autocomplete_tokens, category_typo, effective_autocomplete_limit, effective_limit,
         name_starts_as, suggest, typed_highlights,
     },
@@ -446,8 +446,9 @@ fn malformed_parameters(_: QueryRejection) -> Problem {
 /// Search places
 ///
 /// Finds places (POIs) by name, such as a museum, a station or a shop, and
-/// the words of where they are, in `q`. Results are sorted by `score`,
-/// highest first. Addresses, streets and areas are `/geocode`'s.
+/// the words of where they are, in `q`. Results are listed best first. A
+/// query that names a town, a region or a country answers that area first.
+/// Addresses and streets are `/geocode`'s.
 ///
 /// Or finds places and areas by their stable ids in `ids`, such as
 /// `osm:node:1383955044` from a shared link, a saved place or a map tile.
@@ -498,7 +499,7 @@ fn malformed_parameters(_: QueryRejection) -> Problem {
          example = "fr,de"),
     ),
     responses(
-        (status = 200, description = "Matching places, highest `score` first.",
+        (status = 200, description = "Matching places, best first.",
          body = ForwardCollection),
         (status = 400, description = "Neither `q` nor `ids` is given, or both \
                                       are, `q` is empty or too long, `limit` is \
@@ -668,7 +669,23 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                 .map_or(key.as_str(), |(subject, _)| subject);
             let food = categories::presets_for_word("food");
             let words = subject.split_whitespace().collect::<Vec<_>>();
-            for hit in state.places.search(&options)? {
+            let typed_places = state
+                .searcher
+                .typed_places(&options.query, &options.countries)?;
+            let limit = crate::search::effective_limit(options.limit);
+            if let Some((mut hits, bare)) = state.places.place_only(&options, false)?
+                && (!bare || hits.len() >= limit)
+            {
+                hits.truncate(limit);
+                let focus = options.focus;
+                let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
+                api::distinct_place_labels(&mut collection);
+                api::measure_from(&mut collection, focus);
+                return Ok(collection);
+            }
+            let mut found = state.places.search(&options)?;
+            typed_places.place(&mut found)?;
+            for hit in found {
                 let asks_for_food = hit.record.category.as_deref().is_some_and(|category| {
                     categories::holds(&food, category)
                         && (hit.record.cuisine.iter().any(|cuisine| {
@@ -721,14 +738,25 @@ fn places_answer(state: &AppState, request: PlacesRequest) -> Result<ForwardColl
                         &caller,
                     ))
                 };
-                nearest_of_category(state, &as_typed, limit, named, true, said_here)?.0
+                nearest_of_category(
+                    state,
+                    &as_typed,
+                    limit,
+                    named,
+                    true,
+                    said_here,
+                    &typed_places,
+                )?
+                .0
             };
+            typed_places.place(&mut hits)?;
             hits.truncate(limit);
             for hit in &mut hits {
                 hit.highlights = Default::default();
             }
             let focus = options.focus;
             let mut collection = api::forward_collection(&state.pack, options.query, hits)?;
+            api::distinct_place_labels(&mut collection);
             api::measure_from(&mut collection, focus);
             return Ok(collection);
         }
@@ -953,117 +981,133 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         }
         _ => Arc::default(),
     };
-    let mut collection = loop {
-        let limit = effective_autocomplete_limit(options.limit);
-        let hits = match layer {
-            Some(Layer::Poi) => {
-                let options = TextAutocompleteOptions {
-                    layer: None,
-                    ..options.clone()
-                };
-                let hits = state.places.autocomplete(&options)?;
-                prefer_poi_names(state, &options, limit, hits)?.0
-            }
-            Some(Layer::Postcode) => {
-                let hits = state.searcher.postcode_reading(&options)?;
-                if hits.is_empty() {
-                    state.searcher.autocomplete(&options)?
-                } else {
-                    hits
+    let placed = match layer {
+        None => state.searcher.place_only(&options, true)?,
+        Some(_) => None,
+    };
+    let typed = state
+        .searcher
+        .typed_places(&options.query, &options.countries)?;
+    let mut collection = if let Some((hits, false)) = placed {
+        let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+        found.features.truncate(asked);
+        found
+    } else {
+        loop {
+            let limit = effective_autocomplete_limit(options.limit);
+            let mut hits = match layer {
+                Some(Layer::Poi) => {
+                    let options = TextAutocompleteOptions {
+                        layer: None,
+                        ..options.clone()
+                    };
+                    let hits = state.places.autocomplete_candidates(&options, &typed)?;
+                    prefer_poi_names(state, &options, limit, hits)?.0
                 }
-            }
-            Some(_) => {
-                let hits = state.searcher.autocomplete(&options)?;
-                crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
-            }
-            None => {
-                let mut placed = state.searcher.postcode_reading(&options)?;
-                let postcode = !placed.is_empty();
-                if !postcode {
-                    placed = state.searcher.place_in_area(&options)?;
+                Some(Layer::Postcode) => {
+                    let hits = state.searcher.postcode_reading(&options)?;
+                    if hits.is_empty() {
+                        state.searcher.autocomplete_candidates(&options, &typed)?
+                    } else {
+                        hits
+                    }
                 }
-                let mut named = suggest(&state.searcher, &state.places, &options)?;
-                if named.is_empty() {
-                    named = state.searcher.short_named(&options)?;
-                    named.extend(state.places.short_named(&options)?);
+                Some(_) => {
+                    let hits = state.searcher.autocomplete_candidates(&options, &typed)?;
+                    crate::search::rank_places(&state.searcher, &options, hits, &caller, false)?
                 }
-                let addressed = named
-                    .first()
-                    .is_some_and(|hit| hit.features.number == Some(true));
-                let ranked = if addressed {
-                    named
-                } else {
-                    let said_here =
-                        || Ok(kind_said_here(state, &options.query, &languages, &caller));
-                    let (mut named, kind) = nearest_of_category(
-                        state,
-                        &options,
-                        limit,
-                        named,
-                        placed.is_empty(),
-                        said_here,
-                    )?;
-                    let kind = if said_here()? { kind } else { 0 };
-                    let rest = named.split_off(kind);
-                    let ranked = crate::search::rank_places(
-                        &state.searcher,
-                        &options,
-                        rest,
-                        &caller,
-                        !placed.is_empty(),
-                    )?;
-                    for hit in ranked {
-                        if !named.iter().any(|kept| kept.record_id == hit.record_id) {
-                            named.push(hit);
+                None => {
+                    let mut placed = state.searcher.postcode_reading(&options)?;
+                    let postcode = !placed.is_empty();
+                    if !postcode {
+                        placed = state.searcher.place_in_area(&options)?;
+                    }
+                    let mut named = suggest(&state.searcher, &state.places, &options, &typed)?;
+                    if named.is_empty() {
+                        named = state.searcher.short_named(&options)?;
+                        named.extend(state.places.short_named(&options)?);
+                    }
+                    let addressed = named
+                        .first()
+                        .is_some_and(|hit| hit.features.number == Some(true));
+                    let ranked = if addressed {
+                        named
+                    } else {
+                        let said_here =
+                            || Ok(kind_said_here(state, &options.query, &languages, &caller));
+                        let (mut named, kind) = nearest_of_category(
+                            state,
+                            &options,
+                            limit,
+                            named,
+                            placed.is_empty(),
+                            said_here,
+                            &typed,
+                        )?;
+                        let kind = if said_here()? { kind } else { 0 };
+                        let rest = named.split_off(kind);
+                        let ranked = crate::search::rank_places(
+                            &state.searcher,
+                            &options,
+                            rest,
+                            &caller,
+                            !placed.is_empty(),
+                        )?;
+                        for hit in ranked {
+                            if !named.iter().any(|kept| kept.record_id == hit.record_id) {
+                                named.push(hit);
+                            }
+                        }
+                        named
+                    };
+                    let fame = |hit: &TextSearchHit| -> Result<u8> {
+                        Ok(state
+                            .pack
+                            .records()
+                            .prominence(hit.record_id)?
+                            .map_or(0, |prominence| prominence.importance))
+                    };
+                    let mut placed_fame = 0u8;
+                    for hit in &placed {
+                        placed_fame = placed_fame.max(fame(hit)?);
+                    }
+                    let mut hits = Vec::new();
+                    let mut rest = ranked.into_iter().peekable();
+                    while let Some(hit) = rest.peek() {
+                        let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
+                        if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
+                            break;
+                        }
+                        hits.extend(rest.next());
+                    }
+                    for hit in placed.into_iter().chain(rest) {
+                        if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
+                            hits.push(hit);
                         }
                     }
-                    named
-                };
-                let fame = |hit: &TextSearchHit| -> Result<u8> {
-                    Ok(state
-                        .pack
-                        .records()
-                        .prominence(hit.record_id)?
-                        .map_or(0, |prominence| prominence.importance))
-                };
-                let mut placed_fame = 0u8;
-                for hit in &placed {
-                    placed_fame = placed_fame.max(fame(hit)?);
+                    hits
                 }
-                let mut hits = Vec::new();
-                let mut rest = ranked.into_iter().peekable();
-                while let Some(hit) = rest.peek() {
-                    let above = u16::from(placed_fame) + u16::from(crate::search::FAME_GROUP);
-                    if placed.is_empty() || postcode || u16::from(fame(hit)?) < above {
-                        break;
-                    }
-                    hits.extend(rest.next());
-                }
-                for hit in placed.into_iter().chain(rest) {
-                    if !hits.iter().any(|kept| kept.record_id == hit.record_id) {
-                        hits.push(hit);
-                    }
-                }
-                in_typed_town(&options.query, options.focus, &mut hits);
-                hits
-            }
-        };
-        let hits = places_before_their_access_points(hits);
-        let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
-        let held = found.features.len();
-        api::fold_same_places(&mut found.features);
-        house::one_per_house(&mut found.features);
-        let Some(more) = house::ask_again(
-            asked,
-            limit,
-            held,
-            found.features.len(),
-            crate::search::MAX_AUTOCOMPLETE_LIMIT,
-        ) else {
-            found.features.truncate(asked);
-            break found;
-        };
-        options.limit = more;
+            };
+            typed.place(&mut hits)?;
+            let mut hits = places_before_their_access_points(hits);
+            state.searcher.follow_stated(&options, &mut hits, limit)?;
+            typed.finish(&mut hits)?;
+            let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
+            let held = found.features.len();
+            api::fold_same_places(&mut found.features);
+            house::one_per_house(&mut found.features);
+            let Some(more) = house::ask_again(
+                asked,
+                limit,
+                held,
+                found.features.len(),
+                crate::search::MAX_AUTOCOMPLETE_LIMIT,
+            ) else {
+                found.features.truncate(asked);
+                break found;
+            };
+            options.limit = more;
+        }
     };
     api::measure_from(&mut collection, focus);
     api::localize_forward(&state.pack, &mut collection, &languages);
@@ -1124,67 +1168,6 @@ fn places_before_their_access_points(mut hits: Vec<TextSearchHit>) -> Vec<TextSe
         .into_iter()
         .filter_map(|at| slots[at].take())
         .collect()
-}
-
-const NEAR_TOWN_M: u64 = 100_000;
-
-fn in_typed_town(query: &str, focus: Option<[f64; 2]>, hits: &mut [TextSearchHit]) {
-    let tokens = crate::search::autocomplete_tokens(query);
-    let Some(number) = tokens
-        .iter()
-        .position(|token| token.bytes().any(|byte| byte.is_ascii_digit()))
-    else {
-        return;
-    };
-    let town = &tokens[number + 1..];
-    if number == 0
-        || town.is_empty()
-        || town
-            .iter()
-            .any(|token| token.bytes().any(|byte| byte.is_ascii_digit()))
-    {
-        return;
-    }
-    let street = tokens[..number].join(" ");
-    let key = |hit: &TextSearchHit| {
-        let address = matches!(hit.record.layer.as_str(), "address" | "interpolation");
-        let street_only = hit.record.layer == "street";
-        let (own, place) = hit
-            .record
-            .label
-            .split_once(", ")
-            .unwrap_or((hit.record.label.as_str(), ""));
-        let address_town = [
-            hit.record.address.locality.as_deref(),
-            hit.record.address.place.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
-        let place = search_key(&format!("{place} {address_town}")).unwrap_or_default();
-        let place = place.split_whitespace().collect::<Vec<_>>();
-        let own = search_key(own).unwrap_or_default();
-        let own = own
-            .split_whitespace()
-            .filter(|word| !word.bytes().any(|byte| byte.is_ascii_digit()))
-            .collect::<Vec<_>>();
-        let starts = |words: &[&str]| {
-            town.iter()
-                .all(|typed| words.iter().any(|word| word.starts_with(typed.as_str())))
-        };
-        let near = focus.zip(hit.record.point).map(|([lon, lat], point)| {
-            crate::util::geo::haversine_m(lon, lat, point.lon, point.lat) as u64
-        });
-        (
-            street_only,
-            !((address || street_only) && starts(&place)),
-            near.is_some_and(|metres| metres > NEAR_TOWN_M),
-            !(address && own.join(" ") == street),
-            !(address && starts(&own)),
-        )
-    };
-    hits.sort_by_key(|hit| key(hit));
 }
 
 fn caller_at(state: &AppState, lon: f64, lat: f64) -> Result<crate::search::Caller> {
@@ -1311,6 +1294,7 @@ fn nearest_of_category(
     named: Vec<TextSearchHit>,
     typos: bool,
     said_here: impl FnOnce() -> Result<bool>,
+    typed_places: &TypedPlaces<'_>,
 ) -> Result<(Vec<TextSearchHit>, usize)> {
     let (named, exact_poi) = prefer_poi_names(state, options, limit, named)?;
     let exact = categories::of_request(&options.query);
@@ -1358,7 +1342,7 @@ fn nearest_of_category(
     }
     let focus = match &request.place {
         None => options.focus,
-        Some(words) => place_named(state, options, words, through_typo)?,
+        Some(words) => place_named(state, options, words, through_typo, typed_places)?,
     };
     let (Some(focus), categories) = (focus, request.categories) else {
         return Ok((named, 0));
@@ -1506,15 +1490,20 @@ fn place_named(
     options: &TextAutocompleteOptions,
     words: &str,
     towns_only: bool,
+    typed: &TypedPlaces<'_>,
 ) -> Result<Option<[f64; 2]>> {
-    let towns = state.searcher.place_point(words, options.focus, false)?;
+    let towns = state
+        .searcher
+        .place_point(words, options.focus, false, typed)?;
     if let Some(point) = towns.near.or(towns.known_abroad) {
         return Ok(Some(point));
     }
     if towns_only {
         return Ok(None);
     }
-    let pois = state.places.place_point(words, options.focus, true)?;
+    let pois = state
+        .places
+        .place_point(words, options.focus, true, typed)?;
     Ok(pois.near.or(towns.known).or(pois.known))
 }
 
@@ -1524,8 +1513,9 @@ fn place_named(
 /// separate fields. Answers are addresses, streets, postcodes and areas,
 /// never places: those are `/places`'.
 ///
-/// With `q`, returns the matches best first, highest `score` first, as many
-/// as `limit`.
+/// With `q`, returns the matches best first, as many as `limit`. Matches
+/// inside every place the query states come before any outside.
+/// Preserve the returned order even when a later result matches more words.
 ///
 /// With the fields, returns the best match or no result. `address` is
 /// matched on its own, then checked against `locality`, `region` and
@@ -1821,6 +1811,7 @@ fn geocode_answer(state: &AppState, request: GeocodeRequest) -> Result<ForwardCo
         }
     };
     let mut collection = api::forward_collection(&state.pack, query, hits)?;
+    api::distinct_place_labels(&mut collection);
     api::measure_from(&mut collection, focus);
     Ok(collection)
 }
@@ -3021,6 +3012,866 @@ pub(crate) mod router_tests {
                 "Londonderry, NH, United States",
                 "London, WV, United States",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_place_asked_by_name_is_that_place_on_every_route() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, PoiRecord, Prominence, Record};
+
+        let dir = TempDir::new("coarse-places");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: "city".to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Node, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let us = writer
+            .add(
+                &place(PlaceLayer::Country, "United States", 1, [-98.0, 39.0], 0),
+                None,
+            )
+            .expect("country");
+        let mut subdivisions = std::collections::HashMap::new();
+        let mut region = |writer: &mut PackFixture, name, id, code: &str, at| {
+            let record = writer
+                .add(
+                    &place(PlaceLayer::Region, name, id, at, 0),
+                    within(&[(PlaceLayer::Country, us)]),
+                )
+                .expect("region");
+            subdivisions.insert(record, code.to_string());
+            record
+        };
+        let ohio = region(&mut writer, "Ohio", 2, "US-OH", [-82.8, 40.3]);
+        let indiana = region(&mut writer, "Indiana", 3, "US-IN", [-86.3, 39.9]);
+        for (id, at, importance, state) in [
+            (21, [-82.99, 39.96], 150, ohio),
+            (22, [-85.92, 39.20], 90, indiana),
+        ] {
+            writer
+                .add(
+                    &place(PlaceLayer::Locality, "Columbus", id, at, importance),
+                    within(&[(PlaceLayer::Country, us), (PlaceLayer::Region, state)]),
+                )
+                .expect("locality");
+        }
+        let japan = writer
+            .add(
+                &place(PlaceLayer::Country, "日本", 40, [138.0, 36.0], 0),
+                None,
+            )
+            .expect("country");
+        let kochi = writer
+            .add(
+                &place(PlaceLayer::Region, "高知県", 41, [133.5, 33.5], 0),
+                within(&[(PlaceLayer::Country, japan)]),
+            )
+            .expect("region");
+        subdivisions.insert(kochi, "JP-39".to_string());
+        writer
+            .add(
+                &place(PlaceLayer::Locality, "佐川町", 42, [133.29, 33.50], 0),
+                within(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, kochi)]),
+            )
+            .expect("locality");
+        writer
+            .add(
+                &PoiRecord {
+                    prominence: Prominence {
+                        importance: 250,
+                        ..Default::default()
+                    },
+                    ..poi(30, "Columbus", "tourism:attraction", [-82.98, 39.95])
+                }
+                .into(),
+                within(&[(PlaceLayer::Country, us), (PlaceLayer::Region, ohio)]),
+            )
+            .expect("POI");
+        writer.set_country_codes(std::collections::HashMap::from([
+            (us, CountryCode::parse("US").expect("code")),
+            (japan, CountryCode::parse("JP").expect("code")),
+        ]));
+        writer.set_subdivision_codes(subdivisions);
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = |uri: &'static str| {
+            let router = router.clone();
+            async move {
+                let found = send(&router, request("GET", uri)).await.json();
+                found["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .map(|feature| {
+                        let properties = &feature["properties"];
+                        (
+                            properties["id"].as_str().unwrap_or_default().to_string(),
+                            properties["label"].as_str().unwrap_or_default().to_string(),
+                            properties["fallback"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let ids = |found: &[(String, String, bool)]| {
+            found
+                .iter()
+                .map(|(id, _, _)| id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let named = ask("/geocode?q=Columbus").await;
+        assert_eq!(ids(&named), ["osm:node:21", "osm:node:22"]);
+        assert_eq!(
+            named
+                .iter()
+                .map(|(_, label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["Columbus, OH, United States", "Columbus, IN, United States"]
+        );
+        for uri in [
+            "/geocode?q=Columbus%2C%20Indiana",
+            "/autocomplete?q=Columbus%2C%20Indiana",
+            "/places?q=Columbus%2C%20Indiana",
+        ] {
+            let found = ask(uri).await;
+            assert_eq!(
+                found.first().map(|(id, _, _)| id.as_str()),
+                Some("osm:node:22"),
+                "{uri}"
+            );
+            assert!(found.iter().all(|(_, _, marked)| !marked), "{uri}");
+            assert!(
+                !ids(&found).contains(&"osm:node:21".to_string()),
+                "{uri}: {found:?}"
+            );
+        }
+        assert_eq!(
+            ids(&ask("/geocode?q=Columbus%2C%20Indiana").await),
+            ["osm:node:22", "osm:node:3"],
+            "the place asked, then the place it lies in"
+        );
+        assert_eq!(
+            ids(
+                &ask("/geocode?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA%E4%B9%99")
+                    .await
+            ),
+            ["osm:node:42", "osm:node:41"],
+            "a town written after its region, then the region"
+        );
+        for uri in [
+            "/geocode?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA",
+            "/autocomplete?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA",
+            "/places?q=%E9%AB%98%E7%9F%A5%E7%9C%8C%E4%BD%90%E5%B7%9D%E7%94%BA",
+        ] {
+            assert_eq!(
+                ids(&ask(uri).await).first().map(String::as_str),
+                Some("osm:node:42"),
+                "{uri}: the town comes before the region it lies in"
+            );
+        }
+        let places = ask("/places?q=Columbus").await;
+        assert_eq!(ids(&places)[..2], ["osm:node:21", "osm:node:22"]);
+        let compat = send(
+            &router,
+            request(
+                "GET",
+                "/compat/mapbox/search/geocode/v6/forward?q=Columbus%2C%20Indiana&access_token=pk.x",
+            ),
+        )
+        .await
+        .json();
+        assert_eq!(
+            compat["features"][0]["properties"]["context"]["region"]["name"], "Indiana",
+            "{compat}"
+        );
+        assert!(
+            compat["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .all(|feature| feature["properties"]["context"]["region"]["name"] != "Ohio"),
+            "{compat}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_house_found_inside_the_finest_stated_place_comes_before_its_stand_in() {
+        use crate::country::CountryCode;
+        use crate::record::{ObjectType, PlaceLayer};
+        use crate::search::test_corpus::{address_record, chain, place, write_located};
+
+        let dir = TempDir::new("stand-in-after-inside");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let town_at = [140.31, 38.42];
+        let japan = place(
+            &mut writer,
+            PlaceLayer::Country,
+            "日本",
+            ObjectType::Relation,
+            60,
+            [138.0, 36.0],
+            None,
+        );
+        let region = place(
+            &mut writer,
+            PlaceLayer::Region,
+            "霞ヶ原県",
+            ObjectType::Relation,
+            61,
+            [140.2, 38.3],
+            chain(&[(PlaceLayer::Country, japan)]),
+        );
+        let town = place(
+            &mut writer,
+            PlaceLayer::Locality,
+            "雲錦市",
+            ObjectType::Relation,
+            62,
+            town_at,
+            chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, region)]),
+        );
+        let area = place(
+            &mut writer,
+            PlaceLayer::Neighbourhood,
+            "丙",
+            ObjectType::Relation,
+            63,
+            [140.32, 38.43],
+            chain(&[
+                (PlaceLayer::Country, japan),
+                (PlaceLayer::Region, region),
+                (PlaceLayer::Locality, town),
+            ]),
+        );
+        for (id, number, street, lon, lat, inside) in [
+            ("osm:node:6101", "1-1", "桜台東", 140.305, 38.415, None),
+            ("osm:node:6102", "2-5", "桜台東", 140.306, 38.416, None),
+            ("osm:node:6103", "120", "丙", 140.321, 38.431, Some(area)),
+            ("osm:node:6104", "121", "丙", 140.322, 38.432, Some(area)),
+        ] {
+            let mut house = address_record(id, number, street, Some("雲錦市"), None);
+            house.address.region = Some("霞ヶ原県".to_owned());
+            let mut tiers = vec![
+                (PlaceLayer::Country, japan),
+                (PlaceLayer::Region, region),
+                (PlaceLayer::Locality, town),
+            ];
+            tiers.extend(inside.map(|area| (PlaceLayer::Neighbourhood, area)));
+            write_located(&mut writer, house, [lon, lat], chain(&tiers));
+        }
+        writer.set_country_codes(std::collections::HashMap::from([(
+            japan,
+            CountryCode::parse("JP").expect("code"),
+        )]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = |uri: String| {
+            let router = router.clone();
+            async move {
+                let found = send(&router, request("GET", &uri)).await.json();
+                found["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .map(|feature| {
+                        let properties = &feature["properties"];
+                        (
+                            properties["id"].as_str().unwrap_or_default().to_string(),
+                            properties["fallback"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let block = "%E9%9C%9E%E3%83%B6%E5%8E%9F%E7%9C%8C%E9%9B%B2%E9%8C%A6%E5%B8%82%E6%A1%9C%E5%8F%B0%E6%9D%B1";
+        let neighbourhood =
+            "%E9%9C%9E%E3%83%B6%E5%8E%9F%E7%9C%8C%E9%9B%B2%E9%8C%A6%E5%B8%82%E4%B8%99";
+        let found = ask(format!("/geocode?q={block}")).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:node:6101".to_string(), false)),
+            "a house on the written block comes first and unmarked: {found:?}"
+        );
+        assert!(
+            found.contains(&("osm:relation:62".to_string(), true)),
+            "the town follows as a marked stand-in: {found:?}"
+        );
+        let found = ask(format!("/geocode?q={neighbourhood}")).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:relation:63".to_string(), false)),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|(id, _)| id == "osm:node:6103"),
+            "the houses inside the written area follow it: {found:?}"
+        );
+        for route in ["autocomplete", "places"] {
+            let found = ask(format!("/{route}?q={neighbourhood}")).await;
+            assert_eq!(
+                found.first(),
+                Some(&("osm:relation:63".to_string(), false)),
+                "{route}: {found:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_town_with_its_region_code_comes_before_namesakes_nesting_finer() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
+        use crate::search::test_corpus::{address_record, write_located};
+
+        let dir = TempDir::new("town-with-code");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: "town".to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Relation, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let country = writer
+            .add(
+                &place(PlaceLayer::Country, "Varnland", 90, [20.0, 50.0], 200),
+                None,
+            )
+            .expect("country");
+        let wesmark = writer
+            .add(
+                &place(PlaceLayer::Region, "Wesmark", 91, [19.0, 50.0], 150),
+                within(&[(PlaceLayer::Country, country)]),
+            )
+            .expect("region");
+        let ostra = writer
+            .add(
+                &place(PlaceLayer::Region, "Ostra", 92, [21.0, 50.0], 120),
+                within(&[(PlaceLayer::Country, country)]),
+            )
+            .expect("region");
+        let town = writer
+            .add(
+                &place(PlaceLayer::Locality, "Quellby", 93, [19.1, 50.1], 60),
+                within(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, wesmark),
+                ]),
+            )
+            .expect("town");
+        let namesake = writer
+            .add(
+                &place(PlaceLayer::Locality, "Quellby", 94, [21.1, 50.1], 5),
+                within(&[(PlaceLayer::Country, country), (PlaceLayer::Region, ostra)]),
+            )
+            .expect("namesake");
+        writer
+            .add(
+                &place(PlaceLayer::Neighbourhood, "Wm", 95, [21.11, 50.11], 1),
+                within(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, ostra),
+                    (PlaceLayer::Locality, namesake),
+                ]),
+            )
+            .expect("hamlet");
+        for at in 0..6 {
+            let id = format!("osm:node:{}", 9600 + at);
+            write_located(
+                &mut writer,
+                address_record(
+                    &id,
+                    &(at + 1).to_string(),
+                    "Mill Lane",
+                    Some("Quellby"),
+                    None,
+                ),
+                [19.1 + f64::from(at) * 0.01, 50.1],
+                within(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, wesmark),
+                    (PlaceLayer::Locality, town),
+                ]),
+            );
+        }
+        writer.set_country_codes(std::collections::HashMap::from([(
+            country,
+            CountryCode::parse("US").expect("code"),
+        )]));
+        writer.set_subdivision_codes(std::collections::HashMap::from([
+            (wesmark, "US-WM".to_string()),
+            (ostra, "US-OS".to_string()),
+        ]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = send(
+                &router,
+                request("GET", &format!("/{route}?q=Quellby%2C%20WM%20")),
+            )
+            .await
+            .json();
+            let ids = found["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .map(|feature| feature["properties"]["id"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids.first(),
+                Some(&"osm:relation:93"),
+                "{route}: the town inside the region the code names comes first: {ids:?}"
+            );
+            assert_eq!(
+                ids.get(1),
+                Some(&"osm:relation:91"),
+                "{route}: the region follows the town: {ids:?}"
+            );
+            assert_eq!(
+                found["features"][1]["properties"]["fallback"].as_bool(),
+                None,
+                "{route}: the region holding the town is not marked: {found}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_town_held_by_the_region_a_code_names_comes_before_one_held_by_the_country() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
+
+        let dir = TempDir::new("code-region-or-country");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            let place_type = match layer {
+                PlaceLayer::Country => "country",
+                PlaceLayer::Region => "state",
+                _ => "town",
+            };
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: place_type.to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Relation, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let varnland = writer
+            .add(
+                &place(PlaceLayer::Country, "Varnland", 80, [20.0, 50.0], 200),
+                None,
+            )
+            .expect("country");
+        let brenmoor = writer
+            .add(
+                &place(PlaceLayer::Country, "Brenmoor", 81, [30.0, 40.0], 200),
+                None,
+            )
+            .expect("country");
+        let ostra = writer
+            .add(
+                &place(PlaceLayer::Region, "Ostra", 82, [30.0, 40.1], 120),
+                within(&[(PlaceLayer::Country, brenmoor)]),
+            )
+            .expect("region");
+        writer
+            .add(
+                &place(PlaceLayer::Locality, "Quellby", 83, [20.1, 50.1], 60),
+                within(&[(PlaceLayer::Country, varnland)]),
+            )
+            .expect("town");
+        writer
+            .add(
+                &place(PlaceLayer::Locality, "Quellby", 84, [30.1, 40.2], 30),
+                within(&[(PlaceLayer::Country, brenmoor), (PlaceLayer::Region, ostra)]),
+            )
+            .expect("town");
+        writer
+            .add(
+                &place(
+                    PlaceLayer::Locality,
+                    "Quellby Seaside",
+                    85,
+                    [20.5, 50.5],
+                    40,
+                ),
+                within(&[(PlaceLayer::Country, varnland)]),
+            )
+            .expect("town");
+        writer.set_country_codes(std::collections::HashMap::from([
+            (varnland, CountryCode::parse("SE").expect("code")),
+            (brenmoor, CountryCode::parse("NO").expect("code")),
+        ]));
+        writer.set_subdivision_codes(std::collections::HashMap::from([(
+            ostra,
+            "NO-SE".to_string(),
+        )]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = send(&router, request("GET", &format!("/{route}?q=Quellby%20SE")))
+                .await
+                .json();
+            let ids = found["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .map(|feature| feature["properties"]["id"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids.first(),
+                Some(&"osm:relation:84"),
+                "{route}: the town inside the region the code names comes first: {ids:?}"
+            );
+            assert_eq!(
+                ids.get(1),
+                Some(&"osm:relation:82"),
+                "{route}: the region follows the town: {ids:?}"
+            );
+            assert_eq!(
+                found["features"][1]["properties"]["fallback"].as_bool(),
+                None,
+                "{route}: the region holding the town is not marked: {found}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bare_name_answers_its_best_known_place_whatever_its_tier() {
+        use crate::country::CountryCode;
+        use crate::record::{PlaceLayer, PlaceRecord, Prominence, Record};
+
+        let dir = TempDir::new("bare-best-known");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let place = |layer, name: &str, id, [lon, lat]: [f64; 2], importance| {
+            Record::Place(
+                layer,
+                PlaceRecord {
+                    alt_names: Vec::new(),
+                    name: name.to_string(),
+                    place_type: "town".to_string(),
+                    geometry: point_geometry(lon, lat),
+                    source: SourceProvenance::osm(ObjectType::Relation, id),
+                    prominence: Prominence {
+                        importance,
+                        linked: importance > 0,
+                        languages: 0,
+                    },
+                    wikidata: None,
+                },
+            )
+        };
+        let country = writer
+            .add(
+                &place(PlaceLayer::Country, "Varnland", 80, [20.0, 50.0], 200),
+                None,
+            )
+            .expect("country");
+        let region = |writer: &mut PackFixture, name, id, at, importance| {
+            writer
+                .add(
+                    &place(PlaceLayer::Region, name, id, at, importance),
+                    within(&[(PlaceLayer::Country, country)]),
+                )
+                .expect("region")
+        };
+        region(&mut writer, "Calvoria", 81, [21.0, 50.0], 180);
+        let other = region(&mut writer, "Dunmere", 82, [19.0, 50.0], 120);
+        writer
+            .add(
+                &place(PlaceLayer::Locality, "Calvoria", 83, [19.1, 50.1], 10),
+                within(&[(PlaceLayer::Country, country), (PlaceLayer::Region, other)]),
+            )
+            .expect("locality");
+        writer.set_country_codes(std::collections::HashMap::from([(
+            country,
+            CountryCode::parse("VA").expect("code"),
+        )]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = send(&router, request("GET", &format!("/{route}?q=Calvoria")))
+                .await
+                .json();
+            let ids = found["features"]
+                .as_array()
+                .expect("features")
+                .iter()
+                .map(|feature| feature["properties"]["id"].as_str().unwrap_or_default())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ids.first(),
+                Some(&"osm:relation:81"),
+                "{route}: the best-known place of the name comes first: {ids:?}"
+            );
+            assert!(ids.contains(&"osm:relation:83"), "{route}: {ids:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stated_place_that_contradicts_the_answer_follows_it_marked() {
+        use crate::country::CountryCode;
+        use crate::record::{ObjectType, PlaceLayer};
+        use crate::search::test_corpus::{address_record, chain, place, write_located};
+
+        let dir = TempDir::new("contradicted-stated-place");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let country = place(
+            &mut writer,
+            PlaceLayer::Country,
+            "Varnland",
+            ObjectType::Relation,
+            70,
+            [20.0, 50.0],
+            None,
+        );
+        let ostra = place(
+            &mut writer,
+            PlaceLayer::Region,
+            "Ostra",
+            ObjectType::Relation,
+            71,
+            [21.0, 50.0],
+            chain(&[(PlaceLayer::Country, country)]),
+        );
+        let wesmark = place(
+            &mut writer,
+            PlaceLayer::Region,
+            "Wesmark",
+            ObjectType::Relation,
+            72,
+            [19.0, 50.0],
+            chain(&[(PlaceLayer::Country, country)]),
+        );
+        let town = place(
+            &mut writer,
+            PlaceLayer::Locality,
+            "Brenmoor",
+            ObjectType::Relation,
+            73,
+            [21.1, 50.1],
+            chain(&[(PlaceLayer::Country, country), (PlaceLayer::Region, ostra)]),
+        );
+        let other = place(
+            &mut writer,
+            PlaceLayer::Locality,
+            "Quellby",
+            ObjectType::Relation,
+            74,
+            [19.1, 50.1],
+            chain(&[
+                (PlaceLayer::Country, country),
+                (PlaceLayer::Region, wesmark),
+            ]),
+        );
+        for (id, number, at, region, locality, name) in [
+            (
+                "osm:node:7501",
+                "12",
+                [21.101, 50.101],
+                ostra,
+                town,
+                "Brenmoor",
+            ),
+            (
+                "osm:node:7502",
+                "14",
+                [21.102, 50.102],
+                ostra,
+                town,
+                "Brenmoor",
+            ),
+            (
+                "osm:node:7503",
+                "3",
+                [19.101, 50.101],
+                wesmark,
+                other,
+                "Quellby",
+            ),
+        ] {
+            let house = address_record(id, number, "Alder Road", Some(name), None);
+            write_located(
+                &mut writer,
+                house,
+                at,
+                chain(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, region),
+                    (PlaceLayer::Locality, locality),
+                ]),
+            );
+        }
+        for at in 0..12 {
+            let id = format!("osm:node:{}", 7510 + at);
+            let number = (20 + 2 * at).to_string();
+            let street = format!(
+                "Alder Road {}",
+                ["North", "South"][usize::from(at % 2 == 0)]
+            );
+            write_located(
+                &mut writer,
+                address_record(&id, &number, &street, Some("Brenmoor"), None),
+                [21.103 + f64::from(at) * 0.001, 50.103],
+                chain(&[
+                    (PlaceLayer::Country, country),
+                    (PlaceLayer::Region, ostra),
+                    (PlaceLayer::Locality, town),
+                ]),
+            );
+        }
+        writer.set_country_codes(std::collections::HashMap::from([(
+            country,
+            CountryCode::parse("VA").expect("code"),
+        )]));
+        writer.finish().expect("finish");
+        let router = build_router(state_for(&pack, true), None, None);
+        let ask = |uri: String| {
+            let router = router.clone();
+            async move {
+                let found = send(&router, request("GET", &uri)).await.json();
+                found["features"]
+                    .as_array()
+                    .expect("features")
+                    .iter()
+                    .map(|feature| {
+                        let properties = &feature["properties"];
+                        (
+                            properties["id"].as_str().unwrap_or_default().to_string(),
+                            properties["fallback"].as_bool().unwrap_or(false),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let town = ("osm:relation:73".to_string(), true);
+        let stated = ("osm:relation:72".to_string(), true);
+        for (query, routes) in [
+            (
+                "Brenmoor%2C%20Wesmark",
+                &["geocode", "autocomplete", "places"][..],
+            ),
+            ("Varnland%2C%20Brenmoor%2C%20Wesmark", &["geocode"][..]),
+            (
+                "Brenmoor%2C%20Wesmark%2C%20Varnland",
+                &["geocode", "autocomplete", "places"][..],
+            ),
+        ] {
+            for route in routes {
+                let found = ask(format!("/{route}?q={query}")).await;
+                assert_eq!(
+                    found.first(),
+                    Some(&town),
+                    "{route} {query}: the finest stated place first, marked: {found:?}"
+                );
+                assert_eq!(
+                    found.get(1),
+                    Some(&stated),
+                    "{route} {query}: the contradicted stated place follows at once: {found:?}"
+                );
+                assert_eq!(
+                    found.iter().filter(|answer| **answer == stated).count(),
+                    1,
+                    "{route} {query}: the contradicted stated place follows once: {found:?}"
+                );
+            }
+        }
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = ask(format!("/{route}?q=Brenmoor%2C%20Wesmark&bbox=21,50,22,51")).await;
+            assert_eq!(
+                found.first(),
+                Some(&town),
+                "{route}: the stated town inside the box leads: {found:?}"
+            );
+            assert_eq!(
+                found.iter().filter(|answer| **answer == stated).count(),
+                0,
+                "{route}: the stated region outside the box is not added: {found:?}"
+            );
+        }
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = ask(format!("/{route}?q=Brenmoor%2C%20Ostra")).await;
+            assert_eq!(
+                found.first(),
+                Some(&("osm:relation:73".to_string(), false)),
+                "{route}: {found:?}"
+            );
+            assert!(
+                found.iter().all(|(_, marked)| !marked),
+                "{route}: {found:?}"
+            );
+        }
+        for route in ["geocode", "autocomplete"] {
+            let found = ask(format!(
+                "/{route}?q=12%20Alder%20Road%2C%20Brenmoor%2C%20Wesmark%20"
+            ))
+            .await;
+            assert_eq!(
+                found.first(),
+                Some(&("osm:node:7501".to_string(), true)),
+                "{route}: the house in the stated town comes first, marked: {found:?}"
+            );
+            assert_eq!(
+                found.get(1),
+                Some(&stated),
+                "{route}: the contradicted stated region follows the house at once: {found:?}"
+            );
+            assert_eq!(
+                found.iter().filter(|answer| **answer == stated).count(),
+                1,
+                "{route}: the contradicted stated region follows once: {found:?}"
+            );
+        }
+        let found = ask("/geocode?q=12%20Alder%20Road%2C%20Brenmoor%2C%20Ostra".to_string()).await;
+        assert_eq!(
+            found.first(),
+            Some(&("osm:node:7501".to_string(), false)),
+            "{found:?}"
+        );
+        assert!(
+            !found.iter().any(|(id, _)| id == "osm:relation:71"),
+            "a stated region that holds the house adds nothing: {found:?}"
         );
     }
 
@@ -4395,6 +5246,23 @@ pub(crate) mod router_tests {
                 None,
             )
             .expect("prefecture");
+        writer
+            .add(
+                &Record::Place(
+                    PlaceLayer::SubRegion,
+                    PlaceRecord {
+                        alt_names: Vec::new(),
+                        name: "京都府".to_owned(),
+                        place_type: "admin_level:4".to_owned(),
+                        geometry: point_geometry(135.76, 35.02),
+                        source: SourceProvenance::osm(ObjectType::Relation, 2),
+                        prominence: Default::default(),
+                        wikidata: None,
+                    },
+                ),
+                None,
+            )
+            .expect("stated prefecture");
         for (row, number, lon) in [
             (1, "31-57", 135.61),
             (2, "31-57", 135.63),

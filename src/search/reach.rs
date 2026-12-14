@@ -427,6 +427,12 @@ pub(crate) fn rank(
         let entry = out.remove(at);
         out.insert(WEAK_ROW, entry);
     }
+    super::rank_window::nearer_first(
+        &mut out,
+        options.focus,
+        |entry| &entry.hit,
+        |entry| (entry.begins, entry.other_only, entry.whole, entry.own_whole),
+    );
     let mut out = out.into_iter().map(|entry| entry.hit).collect::<Vec<_>>();
     out.truncate(limit);
     Ok(out)

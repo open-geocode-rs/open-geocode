@@ -315,20 +315,20 @@ pub struct Common {
 pub struct ForwardProperties {
     #[serde(flatten)]
     pub common: Common,
-    /// Text relevance. Higher is better. Comparable only within one
-    /// response: use `confidence` to judge a single result.
-    pub score: f32,
     /// Probability, from 0 to 1, that this is the address the query asks
     /// for. Of results at 0.8, about 8 in 10 are correct. Present only when
-    /// the Pack is calibrated and the query states a house number, the
-    /// queries calibration measures. `0` on a `fallback` result.
+    /// the Pack is calibrated. A `fallback` result always carries `0`. Any
+    /// other result carries a value only when the query states a house
+    /// number, the queries calibration measures.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 0, maximum = 1)]
     pub confidence: Option<f32>,
     /// `true` when no match was found and the result is the most precise
     /// place the query names instead: the street of a house number missing
     /// from the data, its postcode, a town or other area, its region or its
-    /// country. `layer` says which. Absent otherwise.
+    /// country. `layer` says which. Also `true` on a match that lies outside
+    /// a town, region or country the query states; `match` says which part.
+    /// Absent otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schema(value_type = Option<bool>)]
     pub fallback: bool,
@@ -1227,6 +1227,31 @@ pub(crate) fn place_labels(collection: &mut ForwardCollection) {
     }
 }
 
+pub(crate) fn distinct_place_labels(collection: &mut ForwardCollection) {
+    for county in [false, true] {
+        let labels = collection
+            .features
+            .iter()
+            .map(|feature| feature.properties.common.label.clone())
+            .collect::<Vec<_>>();
+        for (at, feature) in collection.features.iter_mut().enumerate() {
+            let common = &mut feature.properties.common;
+            let clashes = labels
+                .iter()
+                .enumerate()
+                .any(|(other, label)| other != at && *label == common.label);
+            if !clashes {
+                continue;
+            }
+            let mut plain = common.clone();
+            plain.label.clone_from(&plain.name);
+            if let Some(label) = place_label(&plain, county) {
+                common.label = label;
+            }
+        }
+    }
+}
+
 fn place_label(common: &Common, county: bool) -> Option<String> {
     use crate::address_template::{StateForm, state_form};
 
@@ -1331,7 +1356,6 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
     }
     let properties = ForwardProperties {
         common,
-        score: hit.score,
         confidence: hit.confidence,
         fallback: hit.fallback,
         distance_m: None,
@@ -1681,13 +1705,12 @@ fn name_stated_parts(contexts: &mut Contexts, common: &mut Common) -> Result<Vec
 /// use open_geocode::api::flat_columns;
 ///
 /// let columns = flat_columns(None);
-/// assert_eq!(columns[0].0, "score");
+/// assert_eq!(columns[0].0, "confidence");
 /// assert!(columns.iter().all(|(_, value)| value.is_empty()));
 /// ```
 pub fn flat_columns(feature: Option<&ForwardFeature>) -> Vec<(&'static str, String)> {
     flat(
         feature.map(|feature| (&feature.properties.common, feature.geometry.coordinates)),
-        feature.map(|feature| feature.properties.score.to_string()),
         feature.and_then(|feature| feature.properties.confidence.map(|value| value.to_string())),
     )
 }
@@ -1696,13 +1719,11 @@ pub fn reverse_flat_columns(feature: Option<&ReverseFeature>) -> Vec<(&'static s
     flat(
         feature.map(|feature| (&feature.properties.common, feature.geometry.coordinates)),
         None,
-        None,
     )
 }
 
 fn flat(
     feature: Option<(&Common, [f64; 2])>,
-    score: Option<String>,
     confidence: Option<String>,
 ) -> Vec<(&'static str, String)> {
     let common = feature.map(|(common, _)| common);
@@ -1720,7 +1741,6 @@ fn flat(
             .unwrap_or_default()
     };
     vec![
-        ("score", score.unwrap_or_default()),
         ("confidence", confidence.unwrap_or_default()),
         ("id", field(&|p| Some(p.id.clone()))),
         ("layer", field(&|p| Some(p.layer.as_str().to_string()))),

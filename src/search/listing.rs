@@ -1,8 +1,19 @@
 use super::*;
+use tantivy::query::EnableScoring;
+
+pub(super) fn listing_attempts(
+    readings: &[number_reading::AddressVariant],
+) -> impl Iterator<Item = &number_reading::AddressVariant> {
+    let mut seen = HashSet::new();
+    readings
+        .iter()
+        .filter(move |reading| seen.insert((&reading.streets, reading.number())))
+        .take(MAX_RETRIES)
+}
 
 pub(super) struct Listing<'a> {
     pub(super) queries: queries::Queries<'a>,
-    pub(super) columns: &'a HashMap<SegmentId, SegmentColumns>,
+    pub(super) columns: &'a Arc<HashMap<SegmentId, SegmentColumns>>,
 }
 
 impl Listing<'_> {
@@ -11,8 +22,10 @@ impl Listing<'_> {
         reading: &number_reading::AddressVariant,
         parcels: bool,
         filters: &Filters<'_>,
+        scope: &bounded::Scope,
+        request: &Request,
     ) -> Result<Option<Listed>> {
-        if reading.streets.is_empty() {
+        if reading.streets.is_empty() || request.spent() || !request.allows_search() {
             return Ok(None);
         }
         let (street_field, number_field) = if parcels {
@@ -71,13 +84,21 @@ impl Listing<'_> {
             );
             clauses
         };
-        let list = |query: BooleanQuery| {
-            let collector = TopDocs::with_limit(STREET_DOCUMENTS);
-            if parcels {
-                searcher.search(&query, &collector)
+        let statistics = self.queries.house_statistics(&searcher);
+        let list = |query: BooleanQuery| -> Result<Vec<(Score, DocAddress)>> {
+            let query = scope.wrap(Box::new(query), Arc::clone(self.columns));
+            let scoring = if parcels {
+                EnableScoring::enabled_from_searcher(&searcher)
             } else {
-                self.queries.house_search(&searcher, &query, &collector)
-            }
+                EnableScoring::enabled_from_statistics_provider(&statistics, &searcher)
+            };
+            let weight = query.weight(scoring)?;
+            let mut found = top::Top::new(STREET_DOCUMENTS);
+            top::walk(&searcher, weight.as_ref(), None, request, |doc, score| {
+                found.offer(score, doc);
+                Ok(())
+            })?;
+            Ok(found.into_sorted())
         };
         let mut numbered = on_street();
         numbered.push((Occur::Must, exact_term(number_field, reading.number())));
@@ -211,6 +232,9 @@ impl Listing<'_> {
         query: &str,
         numbered: bool,
         filters: &Filters<'_>,
+        scope: &bounded::Scope,
+        request: &Request,
+        inside: impl Fn(&TextSearchHit) -> Result<bool>,
     ) -> Result<Option<TextSearchHit>> {
         let Some(field) = self.queries.fields.parcel_street else {
             return Ok(None);
@@ -218,24 +242,18 @@ impl Listing<'_> {
         if !self.queries.pack.records().holds_parcels() {
             return Ok(None);
         }
-        let prefecture = number_reading::stated_prefecture(query);
         let readings = self.readings_stored_in(query, field);
         let mut stand_in = None;
-        let mut listings = HashSet::<(Vec<String>, String)>::new();
-        for reading in readings.iter().take(MAX_RETRIES) {
+        for reading in listing_attempts(&readings) {
             if reading.partial && stand_in.is_some() {
                 break;
             }
-            let listing = (reading.streets.clone(), reading.number().to_owned());
-            if !listings.insert(listing) {
-                continue;
-            }
-            let Some(listed) = self.list_street(reading, true, filters)? else {
+            let Some(listed) = self.list_street(reading, true, filters, scope, request)? else {
                 continue;
             };
             let mut scoped = Vec::new();
             for mut hit in listed.exact {
-                if reading.on_written_street(&hit) && self.parcel_in_prefecture(&hit, prefecture)? {
+                if reading.on_written_street(&hit) && inside(&hit)? {
                     hit.matched.housenumber = Some(PartMatch::Matched);
                     hit.matched.street = Some(PartMatch::Matched);
                     hit.matched.locality = Some(PartMatch::Matched);
@@ -249,39 +267,12 @@ impl Listing<'_> {
             if stand_in.is_none()
                 && let Some(hit) = listed.stand_in
                 && hit.matched.housenumber != Some(PartMatch::Matched)
-                && self.parcel_in_prefecture(&hit, prefecture)?
+                && inside(&hit)?
             {
                 stand_in = Some(hit);
             }
         }
         Ok(stand_in.filter(|_| !numbered))
-    }
-
-    pub(super) fn parcel_in_prefecture(
-        &self,
-        hit: &TextSearchHit,
-        stated: Option<&str>,
-    ) -> Result<bool> {
-        let Some(stated) = stated else {
-            return Ok(true);
-        };
-        if let Some(region) = hit.record.address.region.as_deref()
-            && number_reading::is_prefecture(region)
-        {
-            return Ok(stated == region.trim());
-        }
-        let Some(context) = self.queries.pack.boundary_context(hit.record_id)? else {
-            return Ok(true);
-        };
-        for tier in [PlaceLayer::SubRegion, PlaceLayer::Region] {
-            if let Some(region) = context.admin_context.get(tier) {
-                let names = self.queries.pack.records().names(region)?;
-                if names.iter().any(|name| number_reading::is_prefecture(name)) {
-                    return Ok(names.iter().any(|name| name.trim() == stated));
-                }
-            }
-        }
-        Ok(true)
     }
 
     pub(super) fn listed_hit(
@@ -333,6 +324,35 @@ mod tests {
     use std::sync::LazyLock;
 
     #[test]
+    fn equivalent_small_area_spellings_do_not_spend_the_parent_lot_attempt() {
+        for prefix in ["雲水市", "鹿児島県雲水市"] {
+            for (parent, area) in [("下原", "東市場"), ("西野", "田井")] {
+                for lot in ["123", "456"] {
+                    let query = format!("{prefix}{parent}字{area}{lot}番1");
+                    let readings = number_reading::address_variants(&query)
+                        .into_iter()
+                        .flat_map(|r| r.into_stored(|s| u64::from(s == parent || s == area)))
+                        .collect::<Vec<_>>();
+                    let attempts = listing_attempts(&readings)
+                        .map(|r| (r.streets[0].as_str(), r.number()))
+                        .collect::<Vec<_>>();
+                    let number = format!("{lot} 1");
+                    assert_eq!(
+                        attempts,
+                        [
+                            (area, number.as_str()),
+                            (parent, number.as_str()),
+                            (area, lot),
+                            (parent, lot)
+                        ],
+                        "{query}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn number_reading_needs_a_single_corroborated_address() {
         let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
         let query = TextSearchOptions {
@@ -353,7 +373,9 @@ mod tests {
         };
         assert_eq!(
             searcher.search(&ambiguous).unwrap(),
-            searcher.search_at(&ambiguous, Depth::Query).unwrap()
+            searcher
+                .search_at(&ambiguous, Depth::Query, &Request::new(Budget::DEFAULT))
+                .unwrap()
         );
         assert_eq!(
             geocode(&searcher, "Quay Street 1番12号", Some("Queensport"), None),
@@ -486,11 +508,8 @@ mod tests {
             first("高槻市大字原1142").as_deref(),
             Some("registry:parcels:row:3")
         );
-        let raw = searcher
-            .search_at(
-                &TextSearchOptions::new("高槻市大蔵司二丁目169-132", 5),
-                Depth::Query,
-            )
+        let (raw, _) = searcher
+            .search_pool(&TextSearchOptions::new("高槻市大蔵司二丁目169-132", 5))
             .expect("raw");
         assert!(
             raw.iter()

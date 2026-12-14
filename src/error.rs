@@ -94,6 +94,9 @@ pub enum Error {
     #[error("{0}")]
     BadFixtureRow(String),
 
+    #[error("{0}")]
+    GoldenReadingsMisread(String),
+
     /// The cancel flag was set, so the run wrote nothing.
     #[error("the run was cancelled")]
     Cancelled,

@@ -15,7 +15,7 @@ use crate::{
     text_index::PostcodeAreas,
 };
 
-pub(super) fn corpus(name: &str, write: impl FnOnce(&mut PackFixture)) -> TempDir {
+pub(crate) fn corpus(name: &str, write: impl FnOnce(&mut PackFixture)) -> TempDir {
     let dir = TempDir::new(name);
     let mut writer = PackFixture::create(&dir).expect("writer");
     write(&mut writer);
@@ -31,11 +31,21 @@ fn write_ranking(writer: &mut PackFixture) {
     prince.geometry = point_geometry(-75.6, 45.4);
     let mut way = address_record("osm:node:9", "342", "Albert Street", None, None);
     way.source.object_type = ObjectType::Way;
+    let apart = |mut record: AddressRecord, lon: f64| {
+        record.geometry = point_geometry(lon, 44.0);
+        record
+    };
     for record in [
         prince,
-        way,
-        address_record("osm:node:7", "342", "Albert Street", None, None),
-        address_record("osm:node:5", "342", "Albert Street", None, None),
+        apart(way, -75.0),
+        apart(
+            address_record("osm:node:7", "342", "Albert Street", None, None),
+            -75.1,
+        ),
+        apart(
+            address_record("osm:node:5", "342", "Albert Street", None, None),
+            -75.2,
+        ),
     ] {
         writer.add(&record.into(), None).expect("write");
     }
@@ -43,8 +53,11 @@ fn write_ranking(writer: &mut PackFixture) {
     let mut disputed = address_record("osm:node:15", "77", "Dunmore Avenue", None, None);
     disputed.disputed = true;
     for record in [
-        disputed,
-        address_record("osm:node:17", "77", "Dunmore Avenue", None, None),
+        apart(disputed, -75.3),
+        apart(
+            address_record("osm:node:17", "77", "Dunmore Avenue", None, None),
+            -75.4,
+        ),
     ] {
         writer.add(&record.into(), None).expect("write");
     }
@@ -107,7 +120,7 @@ fn write_ranking(writer: &mut PackFixture) {
             None,
         );
     }
-    let far = address_record("osm:node:39", "2", "Birch Road", None, None);
+    let far = address_record("osm:node:39", "2", "Birch Road", Some("Farholm"), None);
     write_located(writer, far, [10.0, 50.0], None);
 }
 
@@ -442,6 +455,13 @@ pub(super) fn postcode_record(
 }
 
 fn write_postcodes(writer: &mut PackFixture) {
+    for (id, street) in [
+        ("osm:node:38551", "Boulevard Saint Martin"),
+        ("osm:node:38552", "Boulevard Sainte Marie"),
+    ] {
+        let record = address_record(id, "24", street, Some("Belleville"), None);
+        write_located(writer, record, [2.34, 48.85], None);
+    }
     writer
         .add(
             &address_record("osm:node:1", "10", "Gerrard Street", None, Some("M5V 1A1")).into(),
@@ -1230,8 +1250,15 @@ fn write_autocomplete(writer: &mut PackFixture) {
         write_located(writer, record, [-84.4001, lat], None);
     }
 
+    for (id, street) in [
+        ("osm:node:14051", "Queen Street Crescent"),
+        ("osm:node:14052", "Queen Street East"),
+    ] {
+        let wrong = address_record(id, "12", street, Some("Toronto"), None);
+        write_located(writer, wrong, [-79.05, 43.05], None);
+    }
     let mut queen = interpolation("Queen Street West", "even", [2, 98], 14020);
-    queen.address.locality = Some("Toronto Centre".to_string());
+    queen.address.locality = Some("Toronto".to_string());
     writer.add(&queen.into(), None).expect("interpolation");
     writer
         .add(
@@ -1248,6 +1275,20 @@ fn write_autocomplete(writer: &mut PackFixture) {
     );
     distant.geometry = point_geometry(-75.7, 45.4);
     writer.add(&distant.into(), None).expect("distant address");
+}
+
+pub(super) fn assert_labels_once(hits: &[TextSearchHit]) {
+    for (at, hit) in hits.iter().enumerate() {
+        assert!(
+            hit.record.layer != Layer::Address.as_str()
+                || !hits[..at]
+                    .iter()
+                    .any(|held| held.record.layer == hit.record.layer
+                        && held.record.label == hit.record.label),
+            "{} is listed twice",
+            hit.record.label
+        );
+    }
 }
 
 pub(super) fn top_ids(searcher: &TextSearcher, query: &str) -> Vec<String> {
@@ -1312,22 +1353,28 @@ pub(super) fn answer_plan(searcher: &TextSearcher, plan: &QueryPlan) -> Vec<Text
             continue;
         }
         let search = Search {
-            placed: &HashSet::new(),
             query_words: &QueryWords::new(&plan.text()),
             filters: Filters::default(),
             focus: None,
             limit: 5,
         };
+        let stated = searcher
+            .judging()
+            .placer()
+            .resolve(plan, &[])
+            .expect("stated places");
         let Judged {
             hits,
             contradicted: kept,
+            ..
         } = searcher
             .search_plan(
                 plan,
+                &stated,
                 attempt,
                 &search,
-                &Session::new(SEARCH_BUDGET),
-                &mut |_, _, _, _| Ok(true),
+                &Request::new(Budget::DEFAULT),
+                &mut |_| Ok(true),
             )
             .expect("search");
         for hit in kept {
@@ -1395,7 +1442,7 @@ pub(super) fn hit_ids(hits: &[TextSearchHit]) -> Vec<&str> {
     hits.iter().map(|hit| hit.record.id.as_str()).collect()
 }
 
-pub(super) fn address_record(
+pub(crate) fn address_record(
     id: &str,
     number: &str,
     street: &str,
@@ -1456,7 +1503,7 @@ pub(super) fn street_record(id: &str, label: &str) -> StreetRecord {
     }
 }
 
-pub(super) fn write_located(
+pub(crate) fn write_located(
     writer: &mut PackFixture,
     record: AddressRecord,
     at: [f64; 2],
@@ -1545,7 +1592,7 @@ pub(super) fn interpolation(
     clippy::unnecessary_wraps,
     reason = "a test fills an optional context with it"
 )]
-pub(super) fn chain(
+pub(crate) fn chain(
     tiers: &[(crate::record::PlaceLayer, RowIndex)],
 ) -> Option<crate::pack::RecordContext> {
     Some(crate::pack::RecordContext {
@@ -1572,7 +1619,7 @@ pub(super) fn tagged(text: &str) -> Vec<Tagged> {
         .collect()
 }
 
-pub(super) fn place(
+pub(crate) fn place(
     writer: &mut PackFixture,
     layer: crate::record::PlaceLayer,
     name: &str,
@@ -1988,6 +2035,7 @@ pub(super) fn answer(searcher: &TextSearcher, reading: &str) -> Vec<String> {
     let plan = reading_plan(searcher, reading);
     answer_plan(searcher, &plan)
         .into_iter()
+        .filter(|hit| hit.placement.is_held())
         .map(|hit| hit.record.id)
         .collect()
 }
@@ -2039,6 +2087,11 @@ pub(super) fn write_countries(
         at,
         chain(&[(Country, canada)]),
     );
+    writer.set_subdivision_codes(HashMap::from([
+        (carolina, "US-NC".to_string()),
+        (texas, "US-TX".to_string()),
+        (ontario, "CA-ON".to_string()),
+    ]));
     let in_region = |country, region| chain(&[(Country, country), (Region, region)]);
     let highlands_nc = boundary(
         writer,

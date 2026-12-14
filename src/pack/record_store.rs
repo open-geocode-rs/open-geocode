@@ -9,6 +9,14 @@ use std::{
 };
 
 use crate::error::{Error, Result};
+
+thread_local! {
+    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn reads() -> u64 {
+    READS.get()
+}
 use crate::geo::{dequantize, quantize};
 use crate::licences::OVERTURE_PREFIX;
 use geojson::{Geometry, GeometryValue};
@@ -1909,6 +1917,16 @@ impl Reader {
         }
     }
 
+    pub fn address_locality(&self, id: RowIndex) -> Result<Option<String>> {
+        let Entry {
+            header, mut fields, ..
+        } = self.entry(id, false)?;
+        if header.layer != Layer::Address {
+            return Ok(None);
+        }
+        Ok(self.address_fields(&mut fields)?.0.locality)
+    }
+
     pub fn names(&self, id: RowIndex) -> Result<Vec<String>> {
         let Entry {
             header, mut fields, ..
@@ -1975,6 +1993,7 @@ impl Reader {
     }
 
     fn block(&self, block: u64) -> Result<Block<'_>> {
+        READS.set(READS.get().wrapping_add(1));
         let offset = |entry: u64| {
             entry
                 .checked_mul(8)

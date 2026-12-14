@@ -383,6 +383,15 @@ enum PackCommand {
         pack: PathBuf,
     },
 
+    /// Build the place table of a Pack ahead of time and write it beside
+    /// the Pack, as the Pack file name with `.places` added. A server that
+    /// finds it missing or out of date builds it when it opens the Pack.
+    Places {
+        /// Pack directory or Pack file.
+        #[arg(long)]
+        pack: PathBuf,
+    },
+
     /// Search a Pack text index and hydrate matching records.
     Search {
         /// Pack directory or Pack file.
@@ -474,7 +483,8 @@ enum GeocodeCommand {
     /// written as messy queries, searched, and its answers judged right or
     /// wrong. The model is written beside the Pack file, replacing any
     /// before it. From then on every answer to a query that states a house
-    /// number carries a `confidence`; answers to other queries carry none.
+    /// number carries a `confidence`; answers to other queries carry none,
+    /// except a `fallback`, which always carries 0.
     Calibrate {
         /// Pack directory or Pack file.
         #[arg(long)]
@@ -755,6 +765,20 @@ async fn main() -> Result<()> {
                 "sections": reader.container().sections().len(),
                 "bytes": reader.container().file_size(),
                 "verified": true,
+            }))
+        }
+        Commands::Pack(PackCommand::Places { pack }) => {
+            let started = std::time::Instant::now();
+            let reader = Reader::open(pack)?;
+            let builder = open_geocode::pack::places::build(&reader)?;
+            let entries = builder.len();
+            let path = open_geocode::pack::places::sidecar_path(reader.path());
+            builder.write(&path, reader.container().fingerprint())?;
+            write_json(&serde_json::json!({
+                "path": path.display().to_string(),
+                "entries": entries,
+                "bytes": std::fs::metadata(&path)?.len(),
+                "seconds": started.elapsed().as_secs_f64(),
             }))
         }
         Commands::Pack(PackCommand::Search {
@@ -1135,7 +1159,12 @@ fn parse_query(pack: &Path, query: &str) -> Result<()> {
             .map(|tagged| format!("{}/{}", tagged.token, tagged.label.name()))
             .collect::<Vec<_>>()
             .join(" ");
-        println!("{}. {:8.3} {country}  {labelled}", rank + 1, parse.score);
+        let nesting = format!("{:?}", parse.nesting).to_lowercase();
+        println!(
+            "{}. {:8.3} {country}  {labelled}  {nesting}",
+            rank + 1,
+            parse.score
+        );
     }
     Ok(())
 }

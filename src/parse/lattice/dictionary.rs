@@ -418,6 +418,7 @@ impl Dictionaries {
             .map(|(key, hit)| (String::from_utf8_lossy(&key).into_owned(), hit))
     }
 
+    #[cfg(test)]
     pub fn areas(&self, key: &str) -> Vec<u32> {
         listed(&self.areas, &self.area_ids, key)
     }
@@ -475,6 +476,7 @@ impl Dictionaries {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn nest(&self, left: &[u32], right: &[u32]) -> bool {
         left.iter().any(|left| {
             right
@@ -614,7 +616,6 @@ fn nesting_section(mut pairs: Vec<u64>) -> Result<Vec<u8>> {
 struct Nesting {
     bytes: Bytes,
     count: usize,
-    data_start: usize,
 }
 
 impl Nesting {
@@ -622,7 +623,6 @@ impl Nesting {
         Self {
             bytes: Bytes::empty(),
             count: 0,
-            data_start: 0,
         }
     }
 
@@ -635,11 +635,7 @@ impl Nesting {
             .and_then(|directory| directory.checked_add(NESTING_HEADER))
             .filter(|start| *start <= bytes.len())
             .ok_or_else(inconsistent)?;
-        let nesting = Self {
-            bytes,
-            count,
-            data_start,
-        };
+        let nesting = Self { bytes, count };
         let data_bits = (nesting.bytes.len() - data_start)
             .checked_mul(8)
             .ok_or_else(inconsistent)?;
@@ -665,6 +661,7 @@ impl Nesting {
         Some((first, width, offset))
     }
 
+    #[cfg(test)]
     fn contains(&self, wanted: u64) -> bool {
         let blocks = self.count.div_ceil(NESTING_BLOCK);
         let (mut low, mut high) = (0, blocks);
@@ -680,7 +677,10 @@ impl Nesting {
         else {
             return false;
         };
-        let Some(data) = self.bytes.get(self.data_start + offset..) else {
+        let Some(data) = self
+            .bytes
+            .get(NESTING_HEADER + blocks * NESTING_ENTRY + offset..)
+        else {
             return false;
         };
         let block_start = (low - 1) * NESTING_BLOCK;

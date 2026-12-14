@@ -99,26 +99,29 @@ One search in the stated localities finds strict and street answers together; a 
 _Avoid_: mode, attempt
 
 **Structured stage**:
-The search a query gets first: its readings find the street in the street index inside the places the gazetteer gives, place the number on it, and answer only when the verifier passes the best and two fitted models say it is likelier right than the text search's answer.
-Otherwise the text search runs as it always has; when the structured stage answers fewer than asked for, the text search gives the rest.
+The search a numbered reading gets first.
+It finds the street in the street index inside the places Resolve gives, places the number on it and judges each spot as a text answer is judged.
+When one spot settles, the query ends there; otherwise the text search runs as it always has.
 _Avoid_: fast tier, fast lane
 
-**Verifier**:
-The rules a structured-stage answer must pass that the text search ranks by: not a POI, no contradicted postcode, inside the stated localities the Pack knows, the stated unit, no contradicted street type or direction, a street answer only from the street's own record and only for a query that states more than a lone name.
-_Avoid_: checks, guard
+**Settle**:
+A reading settles when exactly one of its structured spots is an address held by every stated place that resolves, with the house number exactly, its street by its own key, the unit as stated, and nothing unresolved, typed wrong, dropped or contradicted.
+A settled reading ends the query.
+_Avoid_: verifier, gate
 
 **Pool**:
 Every answer the searches of one query found, each with the reading that found it and the evidence it rests on, from which the answers are chosen or ranked.
 _Avoid_: candidates (alone), results
 
 **Budget**:
-How long one query may search, and how many searches it may run, before it answers with the best its pool holds.
+The work one request may do, counted in documents walked and searches run, before it answers with the best its pool holds.
+It never counts time, so an answer does not depend on how loaded the machine is.
 Readings run best first, so what the budget cuts off is what is least likely to answer.
 _Avoid_: timeout, deadline
 
 **Agreement**:
 How a record relates to a stated area or postcode: it agrees, it contradicts, or nothing says either way.
-A contradicting locality, region or country removes the record; in search, a contradicting postcode ranks it last.
+A contradicting town, detail, region or country orders the record after the others and marks it as a fallback; in search, a contradicting postcode ranks it last.
 A street whose type or direction contradicts the one the query writes is another street of that name, and ranks after the ones that agree.
 _Avoid_: match, mismatch, verdict
 
@@ -147,7 +150,8 @@ _Avoid_: fallback
 
 **Fallback**:
 The finest area a query names that the Pack holds (its postcode, a place it names, its region or its country), given when nothing it asks for is found, and marked so.
-It agrees with every area the query states, so it never lies where the query did not say.
+An area given this way agrees with every area the query states, so it never lies where the query did not say.
+A match outside a stated place is a fallback too, marked so and ordered after the answers inside the stated places.
 _Avoid_: stand-in, approximate match, coarse answer
 
 **Confidence**:

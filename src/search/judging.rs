@@ -2,185 +2,12 @@ use super::*;
 
 pub(super) struct Judging<'a> {
     pub(super) postcodes: postcodes::Postcodes<'a>,
+    pub(super) named_places: RefCell<HashMap<String, bool>>,
 }
 
-impl Judging<'_> {
-    pub(super) fn stated_places(&self, context: &[ContextPart]) -> StatedPlaces {
-        let dictionaries = self.postcodes.queries.tagger.dictionaries();
-        let covered = |country: &CountryCode| dictionaries.country_weight(*country) > 0.0;
-        let mut places = StatedPlaces::default();
-        for part in context {
-            let Some(key) = dictionary_key(&part.words.join(" ")) else {
-                continue;
-            };
-            let country_of = |field| {
-                dictionaries
-                    .get(field, &key)
-                    .and_then(|entry| entry.country)
-                    .filter(covered)
-            };
-            match part.label {
-                Label::Country => {
-                    if let Some(country) = country_of(NameField::Country) {
-                        places.country_words.extend(part.words.iter().cloned());
-                        if !places.countries.contains(&country) {
-                            places.countries.push(country);
-                        }
-                    }
-                }
-                Label::Region => {
-                    let country = country_of(NameField::Region).filter(|country| {
-                        dictionaries
-                            .get(NameField::Country, &key)
-                            .and_then(|entry| entry.country)
-                            .is_none_or(|named| named == *country)
-                    });
-                    places.regions.push(StatedRegion {
-                        words: part.words.clone(),
-                        country,
-                        regions: dictionaries
-                            .regions(&key)
-                            .into_iter()
-                            .map(RowIndex::from)
-                            .collect(),
-                    });
-                }
-                _ => {}
-            }
-        }
-        places
-    }
-
-    pub(super) fn region_agreement(
-        &self,
-        hit: &TextSearchHit,
-        places: &StatedPlaces,
-        session: &Session,
-    ) -> Result<Option<bool>> {
-        let (country, region) = self.place_agreement(hit, places, session)?;
-        Ok(match (country, region) {
-            (Some(false), _) | (_, Some(false)) => Some(false),
-            (None, None) => None,
-            _ => Some(true),
-        })
-    }
-
-    pub(super) fn place_agreement(
-        &self,
-        hit: &TextSearchHit,
-        places: &StatedPlaces,
-        session: &Session,
-    ) -> Result<(Option<bool>, Option<bool>)> {
-        let country = hit.features.country;
-        let in_country = country
-            .filter(|_| !places.countries.is_empty())
-            .map(|country| places.countries.contains(&country));
-        if in_country == Some(false) {
-            return Ok((in_country, None));
-        }
-        let mut in_region = None;
-        for region in &places.regions {
-            if let (Some(stated), Some(country)) = (region.country, country)
-                && stated != country
-            {
-                return Ok((in_country, Some(false)));
-            }
-            if region.regions.is_empty() {
-                continue;
-            }
-            let chain = self.regions_of(hit.record_id, session)?;
-            let stated_by_address = hit
-                .record
-                .address
-                .region
-                .as_deref()
-                .and_then(search_key)
-                .is_some_and(|stated| {
-                    let words = stated.split_whitespace().collect::<HashSet<_>>();
-                    region
-                        .words
-                        .iter()
-                        .all(|word| words.contains(word.as_str()))
-                });
-            if stated_by_address || chain.iter().any(|id| region.regions.contains(id)) {
-                in_region = Some(true);
-            } else if !chain.is_empty() {
-                return Ok((in_country, Some(false)));
-            }
-        }
-        Ok((in_country, in_region))
-    }
-
-    pub(super) fn localities_stated(
-        &self,
-        plan: &QueryPlan,
-        postcode: Option<&str>,
-    ) -> Result<(HashSet<String>, Vec<Option<StatedArea>>)> {
-        let localities = plan
-            .context
-            .iter()
-            .filter(|part| part.label == Label::Locality)
-            .collect::<Vec<_>>();
-        let known = self
-            .postcodes
-            .queries
-            .known_area_words(localities.iter().flat_map(|part| &part.words))?;
-        let stated = localities
-            .iter()
-            .map(|part| self.postcodes.queries.stated_area(part, &known, postcode))
-            .collect::<Result<_>>()?;
-        Ok((known, stated))
-    }
-
-    pub(super) fn plan_checks(
-        &self,
-        plan: &QueryPlan,
-        placed: &HashSet<String>,
-        stated: Vec<StatedArea>,
-    ) -> Result<Checks> {
-        let places = self.stated_places(&plan.context);
-        let countries = places
-            .countries
-            .iter()
-            .map(|country| country.as_str().to_string())
-            .collect::<Vec<_>>();
-        let relabelled = plan
-            .context
-            .iter()
-            .filter(|part| !matches!(part.label, Label::Locality | Label::Postcode))
-            .flat_map(|part| &part.words)
-            .filter(|word| placed.contains(*word) && !places.country_words.contains(word))
-            .cloned();
-        let unplaced = if plan.subject.is_empty() {
-            HashSet::new()
-        } else {
-            self.postcodes
-                .queries
-                .known_area_words(plan.unplaced.iter().map(|word| &word.text))?
-        };
-        let mut loose = unplaced.into_iter().chain(relabelled).collect::<Vec<_>>();
-        loose.sort();
-        loose.dedup();
-        Ok(Checks {
-            places,
-            stated,
-            loose,
-            countries,
-        })
-    }
-
-    pub(super) fn kept(
-        &self,
-        checks: &Checks,
-        filters: &Filters<'_>,
-        hit: &TextSearchHit,
-        postcode: &QueryPostcode,
-        session: &Session,
-    ) -> Result<bool> {
-        Ok(filters.admit(hit)
-            && self.region_agreement(hit, &checks.places, session)? != Some(false)
-            && self.area_agreement(hit, &checks.stated, postcode, session)? != Some(false)
-            && self.in_loose_areas(hit, &checks.loose, session)?)
+impl<'a> Judging<'a> {
+    pub(super) fn placer(&self) -> Placer<'_, 'a> {
+        Placer { judging: self }
     }
 
     #[expect(
@@ -192,10 +19,9 @@ impl Judging<'_> {
         plan: &QueryPlan,
         attempt: Attempt,
         ranking: &Ranking,
-        localities_stated: &[Option<StatedArea>],
-        places: &StatedPlaces,
+        stated: &StatedPlaces,
         candidates: Vec<TextSearchHit>,
-        session: &Session,
+        request: &Request,
         limit: usize,
     ) -> Result<Judged> {
         let sought = plan
@@ -209,53 +35,32 @@ impl Judging<'_> {
             )
             .collect::<Vec<_>>();
         let descriptors = self.descriptors(plan.subject.iter().map(|word| word.text.as_str()));
-        let stated = if self.postcodes.queries.places {
-            None
-        } else {
-            Some(self.stated_parts(plan)?)
-        };
-        let (mut hits, mut contradicted) = (Vec::new(), Vec::new());
+        let placer = self.placer();
+        let town_stated = plan
+            .context
+            .iter()
+            .any(|part| part.label == Label::Locality)
+            && stated
+                .region
+                .as_ref()
+                .is_none_or(|region| region.label != Label::Locality || stated.town.is_some());
+        let (mut hits, mut contradicted, mut outside) = (Vec::new(), Vec::new(), Vec::new());
+        let mut settling = Vec::new();
         for mut hit in candidates {
-            let postcode = self.postcodes.postcode_standing(&hit, &ranking.postcode)?;
-            let locality = if localities_stated.is_empty() {
-                None
-            } else if localities_stated.iter().any(Option::is_none) {
-                Some(None)
-            } else {
-                let known = localities_stated
-                    .iter()
-                    .flatten()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                Some(self.area_standing(&hit, &known, &ranking.postcode, session)?)
-            };
-            let area = match locality {
-                None => Agreement::Unstated,
-                Some(standing) => agreement(standing.map(Standing::agrees)),
-            };
-            if let Some(stated) = &stated {
-                let stands = Stands { locality, postcode };
-                hit.matched = self.matched(stated, ranking, places, &hit, stands, session)?;
+            let verdict = placer.judge(stated, &hit, request)?;
+            hit.placement = verdict.placement;
+            if !self.postcodes.queries.places {
+                hit.matched = self.matched(plan, ranking, stated, verdict, &hit);
             }
-            let label = label_words(&hit.record);
-            let postcode = postcode.map(Standing::agrees);
-            let edits = sought
-                .iter()
-                .filter_map(|(text, corrected)| {
-                    let as_written = label
-                        .iter()
-                        .any(|label| label == *text || corrected.as_ref() == Some(label));
-                    if as_written {
-                        Some(0)
-                    } else {
-                        label
-                            .iter()
-                            .filter_map(|label| typo_distance(text, label))
-                            .min()
-                    }
-                })
-                .max()
-                .unwrap_or(0);
+            if plan.house_number.is_some()
+                && descriptors.names.is_empty()
+                && hit.matched.unit == Some(PartMatch::Unmatched)
+                && hit.matched.street.is_some()
+                && self.street_fit(&descriptors, &hit) == StreetFit::Unwritten
+            {
+                continue;
+            }
+            let (edits, dropped) = word_errors(&sought, &label_words(&hit.record));
             let features = &mut hit.features;
             features.pass = if plan.house_number.is_some() && !hit.signals.house_level {
                 attempt.pass()
@@ -263,12 +68,10 @@ impl Judging<'_> {
                 attempt.best_pass()
             };
             features.edits = edits;
-            features.postcode = if ranking.postcode.forms.is_empty() {
-                Agreement::Unstated
-            } else {
-                agreement(postcode)
-            };
-            features.area = area;
+            features.dropped_words = dropped;
+            features.postcode =
+                place_agreement(verdict.postcode, !ranking.postcode.forms.is_empty());
+            features.area = place_agreement(verdict.town, town_stated || verdict.town.is_some());
             features.number = plan
                 .house_number
                 .as_ref()
@@ -277,79 +80,63 @@ impl Judging<'_> {
                 .unit
                 .as_ref()
                 .map(|_| unit_rank(&hit.record, ranking) == 0);
-            features.dropped_words = count(sought.iter().filter(|(text, corrected)| {
-                !label.iter().any(|label| {
-                    label == *text
-                        || corrected.as_ref() == Some(label)
-                        || typo_distance(text, label).is_some()
-                })
-            }));
-            if postcode == Some(false) || self.street_contradicts(&descriptors, &hit) {
+            if verdict.placement.is_outside() {
+                outside.push(hit);
+            } else if verdict.postcode == Some(Stand::Contradicts)
+                || self.street_contradicts(&descriptors, &hit)
+            {
                 contradicted.push(hit);
             } else {
+                if settles(plan, stated, verdict, &hit)
+                    && self.street_fit(&descriptors, &hit) == StreetFit::Exact
+                {
+                    settling.push(hits.len());
+                }
                 hits.push(hit);
             }
         }
         hits.truncate(limit);
         contradicted.truncate(limit);
-        Ok(Judged { hits, contradicted })
-    }
-
-    pub(super) fn stated_parts<'p>(&self, plan: &'p QueryPlan) -> Result<StatedParts<'p>> {
-        let parts = plan
-            .context
-            .iter()
-            .filter(|part| part.label == Label::Region)
-            .collect::<Vec<_>>();
-        let known = self
-            .postcodes
-            .queries
-            .known_area_words(parts.iter().flat_map(|part| &part.words))?;
-        let mut regions = Vec::new();
-        for part in parts {
-            regions.extend(self.postcodes.queries.stated_area(part, &known, None)?);
-        }
-        Ok(StatedParts { plan, regions })
+        outside.truncate(limit);
+        Ok(Judged {
+            hits,
+            contradicted,
+            outside,
+            settling,
+        })
     }
 
     pub(super) fn matched(
         &self,
-        stated: &StatedParts<'_>,
+        plan: &QueryPlan,
         ranking: &Ranking,
-        places: &StatedPlaces,
+        stated: &StatedPlaces,
+        verdict: Verdict,
         hit: &TextSearchHit,
-        stands: Stands,
-        session: &Session,
-    ) -> Result<QueryMatch> {
-        let Stands { locality, postcode } = stands;
-        let plan = stated.plan;
+    ) -> QueryMatch {
         let states = |label: Label| plan.context.iter().any(|part| part.label == label);
-        let (states_region, states_country) = (states(Label::Region), states(Label::Country));
-        let part = |label: Label, standing: Option<Standing>| {
+        let part = |label: Label, stand: Option<Stand>| {
             let respelt = plan
                 .context
                 .iter()
                 .any(|part| part.label == label && (part.respelt || part.split));
-            match Standing::part(standing) {
+            match Stand::part(stand) {
                 PartMatch::Matched if respelt => PartMatch::Partial,
                 part => part,
             }
         };
-        let (in_country, in_region) = if states_region || states_country {
-            self.place_agreement(hit, places, session)?
-        } else {
-            (None, None)
+        let locality = match (&stated.town, &stated.region) {
+            (Some(_), _) => verdict.town,
+            (None, Some(region)) if region.label == Label::Locality => verdict.region,
+            (None, _) => None,
         };
-        let own = |agrees: bool| {
-            if agrees {
-                Standing::Own
-            } else {
-                Standing::Contradicts
+        let locality = match part(Label::Locality, locality) {
+            PartMatch::Matched
+                if stated.detail.is_some() && verdict.detail != Some(Stand::Holds) =>
+            {
+                PartMatch::Partial
             }
-        };
-        let in_region = match in_region {
-            Some(agrees) => Some(own(agrees)),
-            None => self.area_standing(hit, &stated.regions, &ranking.postcode, session)?,
+            locality => locality,
         };
         let mut matched = QueryMatch {
             housenumber: plan
@@ -361,10 +148,15 @@ impl Judging<'_> {
                 .unit
                 .as_ref()
                 .and_then(|_| unit_match(&hit.record, ranking)),
-            locality: locality.map(|standing| part(Label::Locality, standing)),
-            region: states_region.then(|| part(Label::Region, in_region)),
-            postcode: (!ranking.postcode.forms.is_empty()).then(|| Standing::part(postcode)),
-            country: states_country.then(|| part(Label::Country, in_country.map(own))),
+            locality: states(Label::Locality).then_some(locality),
+            region: (states(Label::Region)
+                || stated
+                    .region
+                    .as_ref()
+                    .is_some_and(|region| region.label == Label::Region && !region.adopted))
+            .then(|| part(Label::Region, verdict.region)),
+            postcode: (!ranking.postcode.forms.is_empty()).then(|| Stand::part(verdict.postcode)),
+            country: states(Label::Country).then(|| part(Label::Country, verdict.country)),
         };
         if let Some(subject) = plan.subject_part.0
             && let Some(slot) = part_of(&mut matched, subject)
@@ -377,7 +169,7 @@ impl Judging<'_> {
         {
             *slot = Some(slot.map_or(how, |held| held.max(how)));
         }
-        Ok(matched)
+        matched
     }
 
     pub(super) fn descriptors<'w>(&self, words: impl Iterator<Item = &'w str>) -> Descriptors {
@@ -392,6 +184,7 @@ impl Judging<'_> {
                 .filter(|(stem, _)| stem.chars().filter(|c| c.is_alphabetic()).count() >= 3)
             {
                 descriptors.names.push(stem.to_string());
+                descriptors.written.push(glued.to_string());
                 descriptors.types.insert(glued.to_string());
                 descriptors.types.extend(lattice::other_forms(glued));
                 continue;
@@ -401,203 +194,55 @@ impl Judging<'_> {
             };
             kind.insert(word.to_string());
             kind.extend(lattice::other_forms(word));
+            descriptors.written.push(word.to_string());
         }
         descriptors
     }
 
     pub(super) fn street_contradicts(&self, stated: &Descriptors, hit: &TextSearchHit) -> bool {
-        if stated.names.is_empty() || (stated.directions.is_empty() && stated.types.is_empty()) {
-            return false;
-        }
-        let street = street_or_place(&hit.record);
-        let Some(street) = street.and_then(street_search_text) else {
-            return false;
+        stated.qualified()
+            && self
+                .street_descriptors(hit)
+                .is_some_and(|own| stated.contradicts(&own))
+    }
+
+    fn street_descriptors(&self, hit: &TextSearchHit) -> Option<Descriptors> {
+        let street = street_or_place(&hit.record).and_then(street_search_text)?;
+        Some(self.descriptors(street.split_whitespace()))
+    }
+
+    pub(super) fn street_fit(&self, stated: &Descriptors, hit: &TextSearchHit) -> StreetFit {
+        let Some(own) = self.street_descriptors(hit) else {
+            return StreetFit::Exact;
         };
-        let own = self.descriptors(street.split_whitespace());
-        let named = stated.names.iter().all(|word| {
-            own.names.contains(word)
+        if stated.qualified() && stated.contradicts(&own) {
+            return StreetFit::Contradicts;
+        }
+        let written = |word: &String| {
+            stated.directions.contains(word)
+                || stated.types.contains(word)
                 || lattice::other_forms(word)
                     .iter()
-                    .any(|form| own.names.contains(form))
-        });
-        if !named {
-            return false;
-        }
-        let differs = |stated: &HashSet<String>, own: &HashSet<String>| {
-            !stated.is_empty() && !own.is_empty() && stated.is_disjoint(own)
+                    .any(|form| stated.directions.contains(form) || stated.types.contains(form))
         };
-        differs(&stated.directions, &own.directions) || differs(&stated.types, &own.types)
-    }
-
-    pub(super) fn area_agreement(
-        &self,
-        hit: &TextSearchHit,
-        stated: &[StatedArea],
-        postcode: &QueryPostcode,
-        session: &Session,
-    ) -> Result<Option<bool>> {
-        Ok(self
-            .area_standing(hit, stated, postcode, session)?
-            .map(Standing::agrees))
-    }
-
-    pub(super) fn area_standing(
-        &self,
-        hit: &TextSearchHit,
-        stated: &[StatedArea],
-        postcode: &QueryPostcode,
-        session: &Session,
-    ) -> Result<Option<Standing>> {
-        if stated.is_empty() {
-            return Ok(None);
+        if !own.written.iter().all(written) || own.names.len() > stated.names.len() {
+            StreetFit::Unwritten
+        } else {
+            StreetFit::Exact
         }
-        let areas = self.areas_of(hit.record_id, session)?;
-        let mut settlements = None;
-        let mut standing = None;
-        for area in stated {
-            let mut names = if area.label == Label::Region {
-                areas.regions.clone()
-            } else {
-                areas.localities.clone()
-            };
-            if area.label == Label::Locality && !area.names.whole {
-                names.extend(areas.regions.iter().cloned());
-            }
-            if names.is_empty() {
-                continue;
-            }
-            let names_one = |words: &Vec<String>, names: &[String]| {
-                names.iter().any(|name| {
-                    let name = name.split_whitespace().collect::<HashSet<_>>();
-                    words.iter().all(|word| name.contains(word.as_str()))
-                })
-            };
-            let agrees_with = |names: &[String]| {
-                if area.names.any {
-                    area.names.names.iter().any(|words| names_one(words, names))
-                } else {
-                    area.names.names.iter().all(|words| names_one(words, names))
-                }
-            };
-            let whole = area.names.names.iter().any(|words| {
-                let words = words.iter().map(String::as_str).collect::<HashSet<_>>();
-                names
-                    .iter()
-                    .any(|name| name.split_whitespace().collect::<HashSet<_>>() == words)
-            });
-            let named = agrees_with(&names);
-            let mut agrees = named;
-            if !agrees && area.label == Label::Locality {
-                agrees =
-                    area.postal && self.postcodes.postcode_agreement(hit, postcode)? == Some(true);
-                if !agrees {
-                    if settlements.is_none() {
-                        settlements = Some(self.near_settlements(hit, session)?);
-                    }
-                    agrees = settlements.as_deref().is_some_and(agrees_with);
-                }
-            }
-            if !agrees {
-                return Ok(Some(Standing::Contradicts));
-            }
-            standing = Some(match (named && whole, standing) {
-                (true, None | Some(Standing::Own)) => Standing::Own,
-                _ => Standing::Taken,
-            });
-        }
-        Ok(standing)
-    }
-
-    pub(super) fn near_settlements(
-        &self,
-        hit: &TextSearchHit,
-        session: &Session,
-    ) -> Result<Rc<[String]>> {
-        let Some(point) = hit.record.point else {
-            return Ok(Rc::default());
-        };
-        memo(&session.settlements, hit.record_id, || {
-            self.read_near_settlements(point, session)
-        })
-    }
-
-    pub(super) fn read_near_settlements(
-        &self,
-        point: Point,
-        session: &Session,
-    ) -> Result<Rc<[String]>> {
-        let records = self.postcodes.queries.pack.records();
-        let near = self.postcodes.spatial.nearest_context_points(
-            point.lon,
-            point.lat,
-            NEAR_SETTLEMENT_RADIUS_M,
-            NEAR_SETTLEMENTS,
-            |layer, record_id| {
-                Ok(matches!(layer, Layer::Locality | Layer::Neighbourhood)
-                    && records.header(record_id)?.object()?.0 == ObjectType::Node)
-            },
-        )?;
-        let mut names = Vec::new();
-        for candidate in near {
-            let own = records
-                .names(candidate.record_id)?
-                .iter()
-                .filter_map(|name| normalized_for_match(Some(name)))
-                .collect::<Vec<_>>();
-            let bounded = self
-                .areas_of(candidate.record_id, session)?
-                .localities
-                .iter()
-                .any(|area| own.contains(area));
-            if !bounded {
-                names.extend(own);
-            }
-        }
-        Ok(Rc::from(names))
-    }
-
-    pub(super) fn in_loose_areas(
-        &self,
-        hit: &TextSearchHit,
-        words: &[String],
-        session: &Session,
-    ) -> Result<bool> {
-        let own = label_words(&hit.record)
-            .into_iter()
-            .chain(
-                search_key(&hit.record.name)
-                    .iter()
-                    .flat_map(|name| name.split_whitespace().map(str::to_string)),
-            )
-            .collect::<HashSet<_>>();
-        let elsewhere = words
-            .iter()
-            .filter(|word| !own.contains(*word))
-            .collect::<Vec<_>>();
-        if elsewhere.is_empty() {
-            return Ok(true);
-        }
-        let areas = self.areas_of(hit.record_id, session)?;
-        let names = areas
-            .localities
-            .iter()
-            .chain(&areas.regions)
-            .flat_map(|name| name.split_whitespace())
-            .collect::<HashSet<_>>();
-        Ok(names.is_empty() || elsewhere.iter().all(|word| names.contains(word.as_str())))
     }
 
     pub(super) fn areas_of(
         &self,
         record_id: RowIndex,
-        session: &Session,
+        request: &Request,
     ) -> Result<Rc<RecordAreas>> {
-        memo(&session.areas, record_id, || {
+        memo(&request.areas, record_id, || {
             Ok(Rc::new(self.read_areas(record_id)?))
         })
     }
 
-    pub(super) fn parts(&self, hit: &TextSearchHit, session: &Session) -> Result<Parts> {
+    pub(super) fn parts(&self, hit: &TextSearchHit, request: &Request) -> Result<Parts> {
         let words = |text: Option<&str>| -> HashSet<String> {
             text.and_then(search_key)
                 .iter()
@@ -607,7 +252,7 @@ impl Judging<'_> {
         };
         let record = &hit.record;
         let address = &record.address;
-        let areas = self.areas_of(hit.record_id, session)?;
+        let areas = self.areas_of(hit.record_id, request)?;
         let area_words = |names: &[String]| -> HashSet<String> {
             names
                 .iter()
@@ -620,7 +265,7 @@ impl Judging<'_> {
             street: words(address.street.as_deref().or(address.place.as_deref())),
             locality: area_words(&areas.localities),
             region: area_words(&areas.regions),
-            regions: self.regions_of(hit.record_id, session)?,
+            regions: self.regions_of(hit.record_id, request)?,
             postcode: words(address.postcode.as_deref()),
         };
         let own = words(Some(&record.name));
@@ -639,9 +284,9 @@ impl Judging<'_> {
     pub(super) fn regions_of(
         &self,
         record_id: RowIndex,
-        session: &Session,
+        request: &Request,
     ) -> Result<Rc<[RowIndex]>> {
-        memo(&session.regions, record_id, || {
+        memo(&request.regions, record_id, || {
             Ok(Rc::from(
                 self.postcodes
                     .queries
@@ -747,12 +392,6 @@ impl Judging<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Stands {
-    pub(super) locality: Option<Option<Standing>>,
-    pub(super) postcode: Option<Standing>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Standing {
     Own,
@@ -761,10 +400,6 @@ pub(super) enum Standing {
 }
 
 impl Standing {
-    pub(super) fn agrees(self) -> bool {
-        self != Self::Contradicts
-    }
-
     pub(super) fn part(standing: Option<Self>) -> PartMatch {
         match standing {
             Some(Self::Own) => PartMatch::Matched,
@@ -840,17 +475,9 @@ impl Parts {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct StatedArea {
-    pub(super) label: Label,
-    pub(super) names: StatedNames,
-    pub(super) postal: bool,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub(super) struct StatedNames {
     pub(super) names: Vec<Vec<String>>,
     pub(super) any: bool,
-    pub(super) whole: bool,
 }
 
 impl StatedNames {
@@ -858,7 +485,6 @@ impl StatedNames {
         Self {
             names: vec![words],
             any: false,
-            whole: true,
         }
     }
 
@@ -873,35 +499,107 @@ impl StatedNames {
     }
 }
 
-pub(super) struct StatedParts<'p> {
-    plan: &'p QueryPlan,
-    regions: Vec<StatedArea>,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct StatedPlaces {
-    pub(super) countries: Vec<CountryCode>,
-    pub(super) country_words: Vec<String>,
-    pub(super) regions: Vec<StatedRegion>,
-}
-
-#[derive(Debug)]
-pub(super) struct StatedRegion {
-    pub(super) words: Vec<String>,
-    pub(super) country: Option<CountryCode>,
-    pub(super) regions: Vec<RowIndex>,
-}
-
 #[derive(Debug, Default)]
 pub(super) struct Descriptors {
     pub(super) directions: HashSet<String>,
     pub(super) types: HashSet<String>,
     pub(super) names: Vec<String>,
+    pub(super) written: Vec<String>,
+}
+
+impl Descriptors {
+    fn qualified(&self) -> bool {
+        !self.names.is_empty() && (!self.directions.is_empty() || !self.types.is_empty())
+    }
+
+    fn contradicts(&self, own: &Self) -> bool {
+        let named = self.names.iter().all(|word| {
+            own.names.contains(word)
+                || lattice::other_forms(word)
+                    .iter()
+                    .any(|form| own.names.contains(form))
+        });
+        if !named {
+            return false;
+        }
+        let differs = |stated: &HashSet<String>, own: &HashSet<String>| {
+            !stated.is_empty() && stated.is_disjoint(own)
+        };
+        (differs(&self.directions, &own.directions) && self.directions.is_disjoint(&own.types))
+            || (!own.types.is_empty()
+                && differs(&self.types, &own.types)
+                && self.types.is_disjoint(&own.directions))
+    }
+}
+
+fn place_agreement(stand: Option<Stand>, stated: bool) -> Agreement {
+    if !stated {
+        return Agreement::Unstated;
+    }
+    match stand {
+        Some(Stand::Holds | Stand::Partly) => Agreement::Agrees,
+        Some(Stand::Contradicts) => Agreement::Contradicts,
+        Some(Stand::Silent) | None => Agreement::Unknown,
+    }
+}
+
+fn word_errors(sought: &[(&String, &Option<String>)], label: &[String]) -> (u8, u8) {
+    let forms = label
+        .iter()
+        .map(|word| lattice::other_forms(word))
+        .collect::<Vec<_>>();
+    let mut edits = 0;
+    let mut dropped = 0u8;
+    for &(text, corrected) in sought {
+        if label.iter().zip(&forms).any(|(word, forms)| {
+            word == text || corrected.as_ref() == Some(word) || forms.contains(text)
+        }) {
+            continue;
+        }
+        match label
+            .iter()
+            .filter_map(|word| typo_distance(text, word))
+            .min()
+        {
+            Some(distance) => edits = edits.max(distance),
+            None => dropped = dropped.saturating_add(1),
+        }
+    }
+    (edits, dropped)
 }
 
 pub(super) struct Judged {
     pub(super) hits: Vec<TextSearchHit>,
     pub(super) contradicted: Vec<TextSearchHit>,
+    pub(super) outside: Vec<TextSearchHit>,
+    pub(super) settling: Vec<usize>,
+}
+
+fn settles(plan: &QueryPlan, stated: &StatedPlaces, verdict: Verdict, hit: &TextSearchHit) -> bool {
+    let holds = |stand: Option<Stand>| stand.is_none_or(|stand| stand == Stand::Holds);
+    plan.house_number.is_some()
+        && plan.optional.is_empty()
+        && hit.placement == Placement::Held
+        && hit.record.layer == Layer::Address.as_str()
+        && [
+            verdict.country,
+            verdict.region,
+            verdict.district,
+            verdict.town,
+            verdict.detail,
+        ]
+        .into_iter()
+        .all(holds)
+        && verdict.postcode != Some(Stand::Contradicts)
+        && stated.resolves_every_piece(plan)
+        && hit.matched.housenumber == Some(PartMatch::Matched)
+        && hit.matched.street == Some(PartMatch::Matched)
+        && hit.features.edits == 0
+        && hit.features.dropped_words == 0
+        && match plan.unit {
+            Some(_) => hit.features.unit == Some(true),
+            None => hit.record.address.unit.is_none(),
+        }
 }
 
 #[cfg(test)]
@@ -912,36 +610,129 @@ mod tests {
     use std::sync::LazyLock;
 
     #[test]
-    fn an_unjudged_country_only_rejects_a_verified_conflict() {
+    fn only_words_without_a_match_or_near_spelling_count_as_dropped() {
+        let label = ["brookfield".to_string(), "road".to_string()];
+        let cases = [
+            ("brookfield".to_string(), None, 0, 0),
+            ("brookfeld".to_string(), None, 1, 0),
+            (
+                "brookfild".to_string(),
+                Some("brookfield".to_string()),
+                0,
+                0,
+            ),
+            ("waterway".to_string(), None, 0, 1),
+            ("34".to_string(), None, 0, 1),
+        ];
+        for left in &cases {
+            for right in &cases {
+                let sought = [(&left.0, &left.1), (&right.0, &right.1)];
+                assert_eq!(
+                    word_errors(&sought, &label),
+                    (left.2.max(right.2), left.3 + right.3),
+                    "{sought:?}"
+                );
+            }
+        }
+        let missing = vec![(&cases[3].0, &cases[3].1); 300];
+        assert_eq!(word_errors(&missing, &label), (0, u8::MAX));
+    }
+
+    #[test]
+    fn a_number_and_street_type_do_not_identify_a_house_when_the_unit_is_unmatched() {
+        let streets = [
+            ("oakwood", "drive"),
+            ("willow", "road"),
+            ("hawthorn", "lane"),
+            ("elm", "avenue"),
+            ("circle", "drive"),
+        ];
+        let dir = corpus("search-unit-street", |writer| {
+            for (i, (name, kind)) in streets.iter().enumerate() {
+                let number = (i + 1).to_string();
+                let id = format!("osm:node:{number}");
+                let mut record =
+                    address_record(&id, &number, &format!("{name} {kind}"), None, None);
+                if i % 2 == 1 {
+                    record.address.unit = Some("garden".to_string());
+                }
+                write_located(writer, record, [-79.0, 43.0], None);
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        for (i, (name, kind)) in streets.iter().enumerate() {
+            let number = i + 1;
+            let id = format!("osm:node:{number}");
+            for unit in ["skyview", "copperfield", "garden"] {
+                let query = format!("{number}/house_number {unit}/unit");
+                for named in [true, false] {
+                    let street = if named {
+                        format!("{name}/street {kind}/street")
+                    } else {
+                        format!("{kind}/street")
+                    };
+                    let reading = format!("{query} {street}");
+                    let hits = answer_plan(&searcher, &reading_plan(&searcher, &reading));
+                    assert_eq!(
+                        hit_ids(&hits).contains(&id.as_str()),
+                        named || (i % 2 == 1 && unit == "garden"),
+                        "{reading} {:?}",
+                        hits.first().map(|hit| &hit.matched)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stated_country_contradicts_only_a_record_known_to_lie_elsewhere() {
         let expected = CountryCode::parse("LU").expect("country code");
         let other = CountryCode::parse("BE").expect("country code");
-        let unmatched = Some(PartMatch::Unmatched);
+        let contradicts = |stated: &[CountryCode], record| {
+            placement::country_stand(stated, false, record) == Some(Stand::Contradicts)
+        };
 
-        assert!(!contradicts_country(unmatched, &[expected], Some(expected)));
-        assert!(!contradicts_country(unmatched, &[expected], None));
-        assert!(!contradicts_country(unmatched, &[], Some(other)));
-        assert!(contradicts_country(unmatched, &[expected], Some(other)));
+        assert!(!contradicts(&[expected], Some(expected)));
+        assert!(!contradicts(&[expected], None));
+        assert!(!contradicts(&[], Some(other)));
+        assert!(contradicts(&[expected], Some(other)));
     }
 
     static STATED: LazyLock<TempDir> = LazyLock::new(|| {
         corpus("search-stated", |writer| {
-            let kochi = boundary(writer, PlaceLayer::Region, "高知県", 1, [133.3, 33.6], None);
+            let [japan] = countries(writer, [("JP", "日本", 6, [139.69, 35.68])]);
+            let in_japan = chain(&[(PlaceLayer::Country, japan)]);
+            let kochi = boundary(
+                writer,
+                PlaceLayer::Region,
+                "高知県",
+                1,
+                [133.3, 33.6],
+                in_japan.clone(),
+            );
             let sakawa = boundary(
                 writer,
                 PlaceLayer::Locality,
                 "佐川町",
                 2,
                 [133.29, 33.5],
-                chain(&[(PlaceLayer::Region, kochi)]),
+                chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, kochi)]),
             );
-            let ibaraki = boundary(writer, PlaceLayer::Region, "茨城県", 3, [140.3, 36.3], None);
+            let ibaraki = boundary(
+                writer,
+                PlaceLayer::Region,
+                "茨城県",
+                3,
+                [140.3, 36.3],
+                in_japan,
+            );
             let chikusei = boundary(
                 writer,
                 PlaceLayer::Locality,
                 "筑西市",
                 4,
                 [139.98, 36.3],
-                chain(&[(PlaceLayer::Region, ibaraki)]),
+                chain(&[(PlaceLayer::Country, japan), (PlaceLayer::Region, ibaraki)]),
             );
             place(
                 writer,
@@ -968,6 +759,7 @@ mod tests {
                 elsewhere,
                 [139.98, 36.31],
                 chain(&[
+                    (PlaceLayer::Country, japan),
                     (PlaceLayer::Region, ibaraki),
                     (PlaceLayer::Locality, chikusei),
                 ]),
@@ -1017,7 +809,7 @@ mod tests {
         );
         assert_eq!(
             top_ids(&searcher, "99 Queen St, Toronto"),
-            vec!["osm:way:3050"]
+            vec!["osm:node:3005", "osm:way:3050"]
         );
         assert_eq!(
             geocode(&searcher, "99 Queen Street", Some("Toronto"), None).as_deref(),
@@ -1047,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn a_word_of_a_town_name_is_a_partial_match_and_the_whole_name_its_own() {
+    fn a_word_of_a_town_name_is_no_match_and_the_whole_name_its_own() {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
         let locality = |query: &str| {
             searcher
@@ -1062,12 +854,12 @@ mod tests {
         );
         assert_eq!(
             locality("60 Crompton Avenue, Warwick"),
-            Some(PartMatch::Partial)
+            Some(PartMatch::Unmatched)
         );
     }
 
     #[test]
-    fn a_county_names_the_town_only_of_a_record_no_town_holds() {
+    fn a_county_written_as_the_town_holds_a_house_in_a_town_of_that_county() {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
 
         assert_eq!(
@@ -1076,8 +868,8 @@ mod tests {
         );
         assert_eq!(
             geocode(&searcher, "1 Social Street", Some("Providence"), None).as_deref(),
-            Some("osm:relation:6001"),
-            "Woonsocket is in Providence County, not in Providence"
+            Some("osm:node:6003"),
+            "Woonsocket lies in Providence County"
         );
         assert_eq!(
             geocode(&searcher, "7 Farm Lane", Some("Providence"), None).as_deref(),
@@ -1148,15 +940,15 @@ mod tests {
         );
         american.sort();
         assert_eq!(american, ["osm:node:8010", "osm:node:8011"]);
-        assert_eq!(
-            answer(&searcher, &format!("{street} ca/country")),
-            ["osm:node:8012"]
+        assert!(
+            answer(&searcher, &format!("{street} ca/country")).is_empty(),
+            "Addington Highlands is not Highlands"
         );
         assert_eq!(
             answer(&searcher, &format!("{street} atlantis/country")).len(),
-            3
+            2
         );
-        assert_eq!(answer(&searcher, &format!("{street} zz/region")).len(), 3);
+        assert_eq!(answer(&searcher, &format!("{street} zz/region")).len(), 2);
 
         let matched = |context: &str| {
             let plan = reading_plan(&searcher, &format!("{street} {context}"));
@@ -1170,7 +962,6 @@ mod tests {
             matched("united/country states/country"),
             (None, Some(agrees))
         );
-        assert_eq!(matched("ca/country"), (None, Some(agrees)));
         assert_eq!(
             matched("nc/region us/country"),
             (Some(agrees), Some(agrees))
@@ -1183,7 +974,14 @@ mod tests {
             ContextPart::of(Label::Region, Some("NC")).expect("part"),
         ];
         let fallback = searcher
-            .fallback("999 Nowhere Lane", &context, &Filters::default(), None, 5)
+            .fallback(
+                "999 Nowhere Lane",
+                &context,
+                &Filters::default(),
+                None,
+                5,
+                &Request::new(Budget::DEFAULT),
+            )
             .expect("fallback");
         assert_eq!(hit_ids(&fallback), ["osm:relation:8006"]);
         assert!(fallback.iter().all(|hit| hit.fallback));
@@ -1200,10 +998,40 @@ mod tests {
         let nowhere = [ContextPart::of(Label::Locality, Some("Atlantis")).expect("part")];
         assert!(
             searcher
-                .fallback("999 Nowhere Lane", &nowhere, &Filters::default(), None, 5)
+                .fallback(
+                    "999 Nowhere Lane",
+                    &nowhere,
+                    &Filters::default(),
+                    None,
+                    5,
+                    &Request::new(Budget::DEFAULT),
+                )
                 .expect("fallback")
                 .is_empty(),
             "a town the Pack does not know is no answer"
+        );
+    }
+
+    #[test]
+    fn a_street_type_abbreviation_can_also_be_a_direction_in_another_language() {
+        let dir = corpus("shared-abbreviation", |writer| {
+            write_located(
+                writer,
+                address_record("osm:node:980", "15", "Rue des Pins", None, None),
+                [5.0, 48.0],
+                None,
+            );
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let hits = searcher
+            .search(&TextSearchOptions::new("15 Rue des Pins", 5))
+            .expect("search");
+        let judging = searcher.judging();
+        let stated = judging.descriptors(["r", "des", "pins"].into_iter());
+        assert!(!judging.street_contradicts(&stated, &hits[0]), "{stated:?}");
+        assert_eq!(
+            answer(&searcher, "15/house_number r/street des/street pins/street")[0],
+            "osm:node:980"
         );
     }
 
@@ -1283,6 +1111,7 @@ mod tests {
                 &Filters::default(),
                 None,
                 5,
+                &Request::new(Budget::DEFAULT),
             )
             .expect("fallback");
         assert_eq!(hit_ids(&fallback), ["osm:relation:11006"]);
@@ -1401,7 +1230,7 @@ mod tests {
             (
                 "40 Bayview Avenue",
                 "osm:way:12001",
-                false,
+                true,
                 stated(&[(number, Unmatched), (street, Matched)]),
             ),
             (
@@ -1480,6 +1309,52 @@ mod tests {
                 "osm:node:12010",
                 with(&[(locality, Matched), (postcode, Matched)])
             )
+        );
+    }
+
+    static QUALIFIED: LazyLock<TempDir> = LazyLock::new(|| {
+        corpus("search-qualified-street", |writer| {
+            let [country] = countries(writer, [("LU", "Lorvania", 7101, [6.1, 49.6])]);
+            let town = boundary(
+                writer,
+                PlaceLayer::Locality,
+                "Brindelau",
+                7102,
+                [6.12, 49.62],
+                chain(&[(PlaceLayer::Country, country)]),
+            );
+            writer.set_context_names(
+                [(town, vec!["Brindelau".to_string()])]
+                    .into_iter()
+                    .collect(),
+            );
+            let inside = chain(&[(PlaceLayer::Country, country), (PlaceLayer::Locality, town)]);
+            for (id, street, at) in [
+                ("osm:node:7110", "Oberer Kalmweg", [6.121, 49.621]),
+                ("osm:node:7111", "Kalmweg", [6.124, 49.623]),
+            ] {
+                let record = address_record(id, "7", street, Some("Brindelau"), Some("7344"));
+                write_located(writer, record, at, inside.clone());
+            }
+        })
+    });
+
+    #[test]
+    fn a_street_with_an_unwritten_qualifier_comes_after_the_written_street() {
+        let searcher = TextSearcher::open(&*QUALIFIED).expect("searcher");
+        for query in [
+            "Kalmweg 7, Brindelau",
+            "Kalmweg 7, 7344 Brindelau, Lorvania",
+        ] {
+            assert_eq!(top_ids(&searcher, query)[0], "osm:node:7111", "{query}");
+        }
+        assert_eq!(
+            geocode(&searcher, "Kalmweg 7", Some("Brindelau"), None).as_deref(),
+            Some("osm:node:7111")
+        );
+        assert_eq!(
+            top_ids(&searcher, "Oberer Kalmweg 7, Brindelau")[0],
+            "osm:node:7110"
         );
     }
 }

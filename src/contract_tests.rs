@@ -276,7 +276,7 @@ async fn responses_match_the_committed_examples() {
             "country": {"id": "osm:relation:1", "name": "Canada", "code": "CA"},
         })
     );
-    assert!(properties["score"].is_number());
+    assert!(properties.get("score").is_none());
     let confidence = properties["confidence"].as_f64().expect("a confidence");
     assert!((0.0..=1.0).contains(&confidence), "{confidence}");
     assert!(properties.get("distance_m").is_none());
@@ -915,12 +915,14 @@ fn write_pack(dir: &Path) {
         .expect("interpolation");
     writer.finish().expect("finish");
     let pack = crate::pack::Reader::open(dir).expect("pack");
-    Model::new(CONTRACT_WEIGHTS, Default::default())
+    let mut weights = [0.0; FEATURES];
+    weights[..CONTRACT_WEIGHTS.len()].copy_from_slice(&CONTRACT_WEIGHTS);
+    Model::new(weights, Default::default())
         .save(&pack)
         .expect("confidence model");
 }
 
-const CONTRACT_WEIGHTS: [f64; FEATURES] = [
+const CONTRACT_WEIGHTS: [f64; 23] = [
     1.5, -1.0, -1.5, -0.8, -1.5, -1.0, -0.7, -2.0, -1.5, 0.8, -2.5, -0.2, 0.5, -2.0, -0.3, 1.0,
     -1.5, 0.3, -0.3, -1.0, -0.6, 1.2, -1.5,
 ];

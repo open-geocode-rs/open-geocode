@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     io,
     ops::Range,
-    sync::Arc,
 };
 
 use tantivy::{
@@ -17,7 +16,7 @@ use tantivy::{
 
 use super::{
     BIAS_BANDS, ExtentColumns, NEAR_MARGIN_DEGREES, POSTCODE_NEARNESS_BANDS_M, QueryPostcode,
-    Ranking, SegmentColumns, TextSearchHit, bias_bounds,
+    Ranking, Request, SegmentColumns, TextSearchHit, bias_bounds,
     estimate::{Estimator, NEIGHBOUR_STREET_RADIUS_M},
     known_abroad, near, number_runs, quantized_bounds, street_or_place, top, typo_distance,
     unit_of_number, unit_rank,
@@ -27,7 +26,7 @@ use crate::{
     confidence::Features,
     error::{Error, Result},
     geo::{dequantize, quantize},
-    pack::{self, Point, PointPrecision, RowIndex, Summary},
+    pack::{Point, PointPrecision, RowIndex, Summary},
     parse::lattice,
     rank::Signals,
     record::{Layer, ObjectType, Prominence, place_rank},
@@ -71,6 +70,7 @@ impl<'a> super::documents::Documents<'a> {
         query: &dyn Query,
         ranking: &Ranking,
         limit: usize,
+        request: &Request,
         accept: &mut impl FnMut(&TextSearchHit) -> Result<bool>,
     ) -> Result<Vec<TextSearchHit>> {
         let searcher = self.queries.reader.searcher();
@@ -86,27 +86,29 @@ impl<'a> super::documents::Documents<'a> {
         ))?;
         let keys = rank.keys();
         if !(ranking.near_first || ranking.fame_first) {
-            let top_docs = rank.plain_documents(weight.as_ref(), &keys, window, HELD_SCORES)?;
+            let top_docs =
+                rank.plain_documents(weight.as_ref(), &keys, window, HELD_SCORES, request)?;
             return rank.rank_documents(top_docs, limit, accept);
         }
-        if let Some(ranges) = self.near_ranges(ranking) {
-            let mut near = top::Ranked::new(&keys, &searcher, window);
+        let mut collect = |ranges: Option<&near::Ranges>| -> Result<_> {
+            let mut ranked = top::Ranked::new(&keys, &searcher, window);
             let outside = top::walk(
                 &searcher,
                 weight.as_ref(),
-                Some(&ranges),
-                |address, score| near.offer(address, score),
+                ranges,
+                request,
+                |address, score| ranked.offer(address, score),
             )?;
-            let hits = rank.rank_documents(near.into_sorted(), limit, accept)?;
+            let hits = rank.rank_documents(ranked.into_sorted(), limit, accept)?;
+            Ok((hits, outside))
+        };
+        if let Some(ranges) = self.near_ranges(ranking) {
+            let (hits, outside) = collect(Some(&ranges))?;
             if !hits.is_empty() || !outside {
                 return Ok(hits);
             }
         }
-        let mut every = top::Ranked::new(&keys, &searcher, window);
-        top::walk(&searcher, weight.as_ref(), None, |address, score| {
-            every.offer(address, score)
-        })?;
-        rank.rank_documents(every.into_sorted(), limit, accept)
+        collect(None).map(|(hits, _)| hits)
     }
 
     fn near_ranges(&self, ranking: &Ranking) -> Option<near::Ranges> {
@@ -131,6 +133,7 @@ impl RankWindow<'_> {
         keys: &RankKeys<'_>,
         window: usize,
         held_scores: usize,
+        request: &Request,
     ) -> Result<Vec<(RankKey, DocAddress)>> {
         let tie = |scored: &[(Score, DocAddress)], window: usize| {
             scored.len() >= window && window > 1 && scored[window - 1].0 == scored[window - 2].0
@@ -139,7 +142,7 @@ impl RankWindow<'_> {
         let mut ranked = top::Ranked::new(keys, self.searcher, window);
         let mut held = Vec::new();
         let mut streaming = false;
-        top::walk(self.searcher, weight, None, |address, score| {
+        top::walk(self.searcher, weight, None, request, |address, score| {
             scored.offer(score, address);
             if streaming {
                 return ranked.offer(address, score);
@@ -162,7 +165,9 @@ impl RankWindow<'_> {
             top_docs.truncate(window);
             return Ok(top_docs);
         }
-        for (score, address) in held {
+        let scored = held.len().min(request.room());
+        request.walk(scored);
+        for (score, address) in held.into_iter().take(scored) {
             ranked.offer(address, score)?;
         }
         Ok(ranked.into_sorted())
@@ -172,7 +177,6 @@ impl RankWindow<'_> {
         RankKeys {
             ranking: self.ranking,
             columns: self.estimator.columns,
-            pack: self.estimator.pack,
         }
     }
 
@@ -299,13 +303,7 @@ impl RankWindow<'_> {
                 cutoff = Some(key);
             }
         }
-        let sure = sure_abbreviations(
-            hits.iter().map(|(_, _, hit)| hit),
-            &abbreviations,
-            self.ranking,
-        );
-        let mut sure = sure.into_iter();
-        hits.retain(|_| sure.next().unwrap_or(true));
+        retain_sure_abbreviations(&mut hits, &abbreviations, self.ranking);
         let demoted = self.demoted(hits.iter().map(|(_, _, hit)| hit))?;
         let mut hits = hits.into_iter().zip(demoted).collect::<Vec<_>>();
         hits.sort_by(
@@ -351,6 +349,12 @@ impl RankWindow<'_> {
         &self,
         hits: impl Iterator<Item = &'a TextSearchHit> + Clone,
     ) -> Result<Vec<bool>> {
+        if !hits
+            .clone()
+            .any(|hit| hit.record.layer == Layer::Poi.as_str())
+        {
+            return Ok(vec![false; hits.count()]);
+        }
         let anchors = hits
             .clone()
             .filter(|hit| {
@@ -434,47 +438,48 @@ impl RankWindow<'_> {
             return Ok(vec![(first, None, false)]);
         }
         let mut matched = Vec::new();
+        let mut units = Vec::new();
+        let sought = |term: &String| {
+            self.ranking.number_texts.contains(term)
+                || self
+                    .ranking
+                    .flat_text
+                    .as_ref()
+                    .is_some_and(|flat| term == flat)
+        };
         self.estimator.pack.records().address_numbers(
             first,
             count,
             |record_id, stated, unit| {
-                let sought = |term: &String| {
-                    self.ranking.number_texts.contains(term)
-                        || self
+                let mut abbreviated = None;
+                let mut under = false;
+                for term in address_number_terms(stated) {
+                    if sought(&term) {
+                        matched.push((record_id, None, false));
+                        return Ok(());
+                    }
+                    if abbreviated.is_none() && self.ranking.abbreviated_numbers.contains(&term) {
+                        abbreviated = Some(term);
+                    } else if matched.is_empty() && !under {
+                        under = self
                             .ranking
-                            .flat_text
-                            .as_ref()
-                            .is_some_and(|flat| term == flat)
-                };
-                if address_number_terms(stated).any(|term| sought(&term))
-                    || flat_number_term(stated, unit).is_some_and(|term| sought(&term))
-                {
+                            .number_texts
+                            .iter()
+                            .any(|text| unit_of_number(&term, text));
+                    }
+                }
+                if flat_number_term(stated, unit).is_some_and(|term| sought(&term)) {
                     matched.push((record_id, None, false));
-                } else if let Some(term) = address_number_terms(stated)
-                    .find(|term| self.ranking.abbreviated_numbers.contains(term))
-                {
-                    matched.push((record_id, Some(term), false));
+                } else if abbreviated.is_some() {
+                    matched.push((record_id, abbreviated, false));
+                } else if under {
+                    units.push((record_id, None, true));
                 }
                 Ok(())
             },
         )?;
         if matched.is_empty() {
-            self.estimator.pack.records().address_numbers(
-                first,
-                count,
-                |record_id, stated, _| {
-                    let under = address_number_terms(stated).any(|term| {
-                        self.ranking
-                            .number_texts
-                            .iter()
-                            .any(|text| unit_of_number(&term, text))
-                    });
-                    if under {
-                        matched.push((record_id, None, true));
-                    }
-                    Ok(())
-                },
-            )?;
+            return Ok(units);
         }
         Ok(matched)
     }
@@ -648,9 +653,66 @@ pub(super) fn focus_band(distance_m: f64) -> u8 {
 }
 
 pub(super) fn focus_band_of(focus: Option<[f64; 2]>, point: Option<Point>) -> u8 {
-    focus.zip(point).map_or(0, |([lon, lat], point)| {
-        focus_band(haversine_m(lon, lat, point.lon, point.lat))
-    })
+    match (focus, point) {
+        (None, _) => 0,
+        (Some(_), None) => FOCUS_BANDS_M.len() as u8,
+        (Some([lon, lat]), Some(point)) => focus_band(haversine_m(lon, lat, point.lon, point.lat)),
+    }
+}
+
+impl TextSearchHit {
+    pub(super) fn ties_on_place(&self, other: &Self) -> bool {
+        self.record.layer == other.record.layer
+            && self.record.name == other.record.name
+            && self.placement == other.placement
+            && self.matched == other.matched
+            && self.fallback == other.fallback
+            && self.features.pass == other.features.pass
+            && self.features.dropped_words == other.features.dropped_words
+            && self.features.edits == other.features.edits
+    }
+}
+
+pub(super) fn nearer_first<T, E: PartialEq>(
+    answers: &mut Vec<T>,
+    focus: Option<[f64; 2]>,
+    hit: impl Fn(&T) -> &TextSearchHit,
+    evidence: impl Fn(&T) -> E,
+) {
+    if focus.is_none() {
+        return;
+    }
+    let bands = answers
+        .iter()
+        .map(|answer| focus_band_of(focus, hit(answer).record.point).min(BIAS_BANDS as u8))
+        .collect::<Vec<_>>();
+    if bands.windows(2).all(|pair| pair[0] == pair[1]) {
+        return;
+    }
+    let stated = answers.iter().map(&evidence).collect::<Vec<_>>();
+    let mut from = (0..answers.len()).collect::<Vec<_>>();
+    let mut seated = vec![false; answers.len()];
+    for first in 0..answers.len() {
+        if seated[first] {
+            continue;
+        }
+        let seats = (first..answers.len())
+            .filter(|&at| {
+                at == first
+                    || !seated[at]
+                        && stated[at] == stated[first]
+                        && hit(&answers[at]).ties_on_place(hit(&answers[first]))
+            })
+            .collect::<Vec<_>>();
+        let mut nearest = seats.clone();
+        nearest.sort_by_key(|&at| bands[at]);
+        for (&seat, member) in seats.iter().zip(nearest) {
+            seated[seat] = true;
+            from[seat] = member;
+        }
+    }
+    let mut taken = answers.drain(..).map(Some).collect::<Vec<_>>();
+    answers.extend(from.into_iter().filter_map(|at| taken[at].take()));
 }
 
 pub(super) struct SegmentFocus {
@@ -680,7 +742,6 @@ impl SegmentFocus {
 pub(super) struct RankKeys<'a> {
     pub(super) ranking: &'a Ranking,
     columns: &'a HashMap<SegmentId, SegmentColumns>,
-    pack: &'a Arc<pack::Reader>,
 }
 
 pub(super) struct SegmentRankKeys {
@@ -765,18 +826,14 @@ impl PostcodeColumn {
 }
 
 struct PostcodeNearness {
-    record_id: Column<u64>,
-    pack: Arc<pack::Reader>,
+    extent: ExtentColumns,
     postcode: QueryPostcode,
 }
 
 impl PostcodeNearness {
     fn band(&self, doc: DocId) -> Option<u8> {
-        let distance = self
-            .record_id
-            .first(doc)
-            .and_then(|record_id| self.pack.records().point(record_id).ok())
-            .and_then(|(_, lon, lat)| self.postcode.distance_m(lon, lat))?;
+        let [lon, lat] = super::extent_middle(self.extent.extent(doc)?).map(dequantize);
+        let distance = self.postcode.distance_m(lon, lat)?;
         POSTCODE_NEARNESS_BANDS_M
             .iter()
             .position(|band| distance <= *band)
@@ -842,8 +899,7 @@ impl RankKeys<'_> {
                 own: column(&columns.rank_postcode)?,
                 area: column(&columns.area_postcode)?,
                 nearness: (!named.areas.is_empty()).then(|| PostcodeNearness {
-                    record_id: columns.record_id.clone(),
-                    pack: Arc::clone(self.pack),
+                    extent: columns.extent.clone(),
                     postcode: named.clone(),
                 }),
             })
@@ -854,10 +910,10 @@ impl RankKeys<'_> {
             fame_first: self.ranking.fame_first,
             typed_words: self.ranking.typed_words,
             whole_last: match &self.ranking.whole_last {
-                Some(term) => segment
+                Some(term) if self.ranking.near_first => segment
                     .inverted_index(term.field())?
                     .read_postings(term, IndexRecordOption::Basic)?,
-                None => None,
+                _ => None,
             },
             house_number: columns.house_number.clone(),
             interpolation_start: columns.interpolation_start.clone(),
@@ -1027,11 +1083,14 @@ struct Prior {
     disputed: bool,
 }
 
-fn sure_abbreviations<'h>(
-    hits: impl Iterator<Item = &'h TextSearchHit>,
+fn retain_sure_abbreviations(
+    hits: &mut Vec<(RankKey, TieBreak, TextSearchHit)>,
     abbreviations: &[Option<String>],
     ranking: &Ranking,
-) -> Vec<bool> {
+) {
+    if !abbreviations.iter().any(Option::is_some) {
+        return;
+    }
     let street = |hit: &TextSearchHit| {
         let key = |value: &Option<String>| value.as_deref().and_then(search_key);
         (
@@ -1039,10 +1098,9 @@ fn sure_abbreviations<'h>(
             key(&hit.record.address.locality),
         )
     };
-    let hits = hits.collect::<Vec<_>>();
     let mut full = HashSet::new();
     let mut named = HashMap::<_, Vec<Vec<&str>>>::new();
-    for (hit, abbreviated) in hits.iter().zip(abbreviations) {
+    for ((_, _, hit), abbreviated) in hits.iter().zip(abbreviations) {
         match abbreviated {
             Some(term) => {
                 let runs = number_runs(term);
@@ -1064,22 +1122,19 @@ fn sure_abbreviations<'h>(
             None => {}
         }
     }
-    hits.iter()
-        .zip(abbreviations)
-        .map(|(hit, abbreviated)| {
-            abbreviated.is_none() || {
-                let street = street(hit);
-                !full.contains(&street)
-                    && named.get(&street).is_some_and(|numbers| numbers.len() == 1)
-            }
-        })
-        .collect()
+    let mut abbreviated = abbreviations.iter();
+    hits.retain(|(_, _, hit)| {
+        abbreviated.next().is_none_or(Option::is_none) || {
+            let street = street(hit);
+            !full.contains(&street) && named.get(&street).is_some_and(|numbers| numbers.len() == 1)
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::{AddressGeocodeOptions, TextSearcher, test_corpus::*};
+    use crate::search::{AddressGeocodeOptions, Budget, TextSearcher, test_corpus::*};
     use crate::test_support::TempDir;
     use std::sync::LazyLock;
     use tantivy::collector::TopDocs;
@@ -1138,12 +1193,22 @@ mod tests {
         let rank = documents.rank_window(&held, ranking);
         let keys = rank.keys();
         if !(ranking.near_first || ranking.fame_first) {
-            return rank.plain_documents(weight.as_ref(), &keys, window, held_scores);
+            return rank.plain_documents(
+                weight.as_ref(),
+                &keys,
+                window,
+                held_scores,
+                &Request::new(Budget::UNLIMITED),
+            );
         }
         let mut ranked = top::Ranked::new(&keys, &held, window);
-        top::walk(&held, weight.as_ref(), None, |address, score| {
-            ranked.offer(address, score)
-        })?;
+        top::walk(
+            &held,
+            weight.as_ref(),
+            None,
+            &Request::new(Budget::UNLIMITED),
+            |address, score| ranked.offer(address, score),
+        )?;
         Ok(ranked.into_sorted())
     }
 
@@ -1208,7 +1273,7 @@ mod tests {
         let searcher = TextSearcher::open(&*PLACES).expect("searcher");
         let expired = crate::stop::Stop::new(
             std::time::Duration::ZERO,
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         );
         let found = crate::stop::within(expired, || {
             ranked_now(
@@ -1266,10 +1331,16 @@ mod tests {
             let mut offered = Vec::new();
             let hits = searcher
                 .documents()
-                .ranked_hits(&query(word), &near(focus), 5, &mut |hit| {
-                    offered.push(hit.record.id.clone());
-                    Ok(wanted.is_none_or(|wanted| hit.record.id == wanted))
-                })
+                .ranked_hits(
+                    &query(word),
+                    &near(focus),
+                    5,
+                    &Request::new(Budget::UNLIMITED),
+                    &mut |hit| {
+                        offered.push(hit.record.id.clone());
+                        Ok(wanted.is_none_or(|wanted| hit.record.id == wanted))
+                    },
+                )
                 .expect("ranked");
             let ids = hits
                 .into_iter()
@@ -1291,18 +1362,35 @@ mod tests {
     #[test]
     fn equal_scores_prefer_the_closest_label_then_points_then_lower_ids() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
-        assert_eq!(
-            top_ids_limited(&searcher, "342 Albert Street", 3),
-            ["osm:node:5", "osm:node:7", "osm:way:9"]
-        );
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "342 Albert Street",
+                3,
+            ))
+            .expect("search");
+        assert_eq!(hit_ids(&hits), ["osm:node:5", "osm:node:1"]);
+        assert_labels_once(&hits);
     }
 
     #[test]
     fn equal_hits_prefer_an_address_no_source_disputes() {
         let searcher = TextSearcher::open(&*RANKING).expect("searcher");
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "77 Dunmore Avenue",
+                5,
+            ))
+            .expect("search");
+        assert_eq!(hit_ids(&hits), ["osm:node:17"]);
+        assert_labels_once(&hits);
+    }
+
+    #[test]
+    fn focus_gives_no_proximity_credit_to_a_missing_point() {
+        assert_eq!(focus_band_of(None, None), 0);
         assert_eq!(
-            top_ids(&searcher, "77 Dunmore Avenue"),
-            vec!["osm:node:17", "osm:node:15"]
+            focus_band_of(Some([0.0, 0.0]), None),
+            FOCUS_BANDS_M.len() as u8
         );
     }
 
@@ -1386,6 +1474,74 @@ mod tests {
     }
 
     #[test]
+    fn an_address_group_is_read_once_whether_the_requested_number_matches_or_not() {
+        let dir = corpus("grouped-number-reads", |writer| {
+            for (n, number) in ["12 A", "12 B", "16", "12", "14;18"].iter().enumerate() {
+                let record = address_record(
+                    &format!("osm:node:{}", n + 1),
+                    number,
+                    "Birch Road",
+                    None,
+                    None,
+                );
+                writer.add(&record.into(), None).expect("address");
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let reader = searcher.reader.searcher();
+        let documents = searcher.documents();
+        let find = |count, number: &str, abbreviation: Option<&str>| {
+            let ranking = Ranking {
+                number_texts: vec![number.to_owned()],
+                abbreviated_numbers: abbreviation.into_iter().map(str::to_owned).collect(),
+                ..Ranking::default()
+            };
+            let before = crate::pack::record_store::reads();
+            let rows = documents
+                .rank_window(&reader, &ranking)
+                .hit_records(0, count)
+                .expect("grouped addresses");
+            (rows, crate::pack::record_store::reads() - before)
+        };
+        let (units, reads) = find(2, "12", None);
+        assert_eq!(units, [(0, None, true), (1, None, true)]);
+        assert_eq!(
+            find(3, "12", Some("16")).0,
+            [(2, Some("16".to_string()), false)]
+        );
+        assert_eq!(find(4, "12", None).0, [(3, None, false)]);
+        let (direct, direct_reads) = find(5, "18", None);
+        assert_eq!(direct, [(4, None, false)]);
+        assert!(reads <= direct_reads);
+        for size in 1..=5 {
+            let (none, misses) = find(size, "17", None);
+            assert!(none.is_empty());
+            assert!(misses <= direct_reads);
+        }
+    }
+
+    #[test]
+    fn ranking_by_postcode_distance_leaves_record_reads_for_the_winning_window() {
+        let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
+        let ranking = Ranking {
+            postcode: crate::search::QueryPostcode {
+                forms: vec!["3902".to_owned()],
+                exact: "3902".to_owned(),
+                areas: vec![crate::search::PostcodeArea::new(
+                    vec![[145.0, -38.0]],
+                    1000.0,
+                )],
+                explicit: true,
+            },
+            ..Ranking::default()
+        };
+        let before = crate::pack::record_store::reads();
+        let hits = ranked_now(&searcher, &tantivy::query::AllQuery, &ranking, 2, 1).expect("rank");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(crate::pack::record_store::reads(), before);
+    }
+
+    #[test]
     fn geocode_ranks_hits_by_distance_from_the_named_postcode() {
         let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
 
@@ -1403,18 +1559,27 @@ mod tests {
     fn a_postcode_ranks_records_by_how_much_of_it_they_share() {
         let searcher = TextSearcher::open(&*POSTCODES).expect("searcher");
 
-        assert_eq!(
-            top_ids(&searcher, "5 Main Street, A1A 9Z9"),
-            vec!["osm:node:702", "osm:node:703", "osm:node:701"]
-        );
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "5 Main Street, A1A 9Z9",
+                5,
+            ))
+            .expect("search");
+        assert_eq!(hit_ids(&hits), ["osm:node:702", "osm:node:701"]);
+        assert_labels_once(&hits);
         assert_eq!(
             top_ids(&searcher, "5 Main Street, Toronto ON B2B 2B2")[0],
             "osm:node:701",
             "the postcode starts at its first word with a digit"
         );
-        let mut ids = top_ids(&searcher, "5 Main Street, Z9Z 9Z9");
-        ids.sort();
-        assert_eq!(ids, vec!["osm:node:701", "osm:node:702", "osm:node:703"]);
+        let hits = searcher
+            .search(&crate::search::TextSearchOptions::new(
+                "5 Main Street, Z9Z 9Z9",
+                5,
+            ))
+            .expect("search");
+        assert_eq!(hit_ids(&hits), ["osm:node:702", "osm:node:701"]);
+        assert_labels_once(&hits);
     }
 
     #[test]
@@ -1423,8 +1588,8 @@ mod tests {
 
         assert_eq!(
             top_ids(&searcher, "23 Victoria St, S5C 2A1"),
-            vec!["osm:way:920:interp:1-99", "osm:node:901"],
-            "an estimate in the postcode before a stated number elsewhere"
+            vec!["osm:node:901", "osm:way:920:interp:1-99"],
+            "the stated number before an estimate whose postcode only shares a prefix"
         );
         assert_eq!(
             top_ids(&searcher, "23 Victoria St, S8V 2A1"),

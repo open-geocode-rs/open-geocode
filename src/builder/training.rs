@@ -41,8 +41,10 @@ use crate::{
     },
 };
 
+mod readings;
 mod typed;
 
+pub(crate) use readings::Readings;
 pub(crate) use typed::Corpus as TypedQueriesCorpus;
 pub use typed::{
     Credit, SECTION as TYPED_QUERIES_SECTION, SECTION_VERSION as TYPED_QUERIES_VERSION,
@@ -108,6 +110,10 @@ pub struct Report {
     pub pack_prefaulted: bool,
     #[serde(default)]
     pub typed_queries: TypedQueries,
+    #[serde(default)]
+    pub hard_rows: usize,
+    #[serde(default)]
+    pub golden_queries: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -301,6 +307,7 @@ pub fn train(
         pack,
         sample,
         &typed_queries,
+        &Readings::checked_in()?,
         scratch,
         memory,
         sort_budget_bytes,
@@ -311,6 +318,7 @@ pub(crate) fn train_with(
     pack: &Path,
     sample: Sampler,
     typed_queries: &TypedQueriesCorpus,
+    readings: &Readings,
     scratch: &Arc<Scratch>,
     memory: &Arc<Budget>,
     sort_budget_bytes: usize,
@@ -326,7 +334,7 @@ pub(crate) fn train_with(
     let dictionaries = pack.container();
     report.pack_prefaulted =
         dictionaries.prefault_sections("parse/", Resources::probe().available_memory_bytes) > 0;
-    let tagger = LatticeTagger::new(Dictionaries::open(dictionaries)?, Weights::zero());
+    let mut tagger = LatticeTagger::new(Dictionaries::open(dictionaries)?, Weights::zero());
     let mut random = SplitMix64(SEED);
 
     let mut shuffled =
@@ -396,6 +404,16 @@ pub(crate) fn train_with(
         drawn_rows += 1;
         Ok(())
     })?;
+    let hard_start = drawn_rows;
+    report.hard_rows = readings.hard_rows(&tagger, &countries.codes, drawn_rows, |row| {
+        shuffled.push(Shuffled {
+            key: random.next(),
+            seq: drawn_rows,
+            row,
+        })?;
+        drawn_rows += 1;
+        Ok(())
+    })?;
 
     let shards = TRAIN_SHARDS;
     report.shards = shards;
@@ -406,11 +424,13 @@ pub(crate) fn train_with(
     let mut train_rows = 0;
     for item in shuffled.finish()? {
         let Shuffled { row, seq, .. } = item?;
-        report.rendered_rows += 1;
+        report.rendered_rows += usize::from(seq < hard_start);
         report.house_number_rows += usize::from(row.gold.contains(&Label::HouseNumber));
         report.block_address_rows += usize::from(row.block_address);
         let sampled = random.chance(HELD_OUT_SHARE);
-        let reserve = if seq >= typed_start {
+        let reserve = if seq >= hard_start {
+            false
+        } else if seq >= typed_start {
             let mut key = xxhash_rust::xxh3::Xxh3::new();
             for word in &row.tokens.words {
                 key.update(word.as_bytes());
@@ -510,9 +530,11 @@ pub(crate) fn train_with(
     let weights = Weights::mean(results.iter().map(|(weights, _)| weights));
     report.accuracy = evaluate_file(&tagger, &weights, &held_out)?;
     report.countries = weights.countries().map(|code| code.to_string()).collect();
+    tagger.set_weights(weights);
+    report.golden_queries = readings.check_golden(&tagger, &countries.codes)?;
     report.trained = true;
     report.seconds = started.elapsed().as_secs_f64();
-    Ok((Some(weights), report))
+    Ok((Some(tagger.into_weights()), report))
 }
 
 fn shuffled_order(len: usize, random: &mut SplitMix64) -> Vec<u32> {

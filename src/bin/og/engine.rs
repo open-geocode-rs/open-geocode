@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use open_geocode::{
     api::{self, ForwardCollection, ReverseCollection},
     pack::Reader,
-    parse::lattice::LatticeTagger,
     reverse::{GeocodeOptions, PackReverseGeocoder},
     search::{AddressGeocodeOptions, DEFAULT_SEARCH_LIMIT, TextSearchOptions, TextSearcher},
 };
@@ -15,7 +14,6 @@ pub(crate) struct Engine {
     searcher: TextSearcher,
     places: TextSearcher,
     reverse: PackReverseGeocoder,
-    tagger: LatticeTagger,
 }
 
 #[derive(Clone)]
@@ -30,7 +28,7 @@ pub(crate) struct Hit {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Measure {
-    Score(f32),
+    Accuracy(api::Accuracy),
     Distance(Option<f64>),
 }
 
@@ -79,13 +77,11 @@ impl Engine {
         );
         let searcher = TextSearcher::from_pack(Arc::clone(&pack))?;
         let reverse = PackReverseGeocoder::from_pack(Arc::clone(&pack))?;
-        let tagger = LatticeTagger::from_container(pack.container())?;
         Ok(Self {
             pack,
             places: searcher.places(),
             searcher,
             reverse,
-            tagger,
         })
     }
 
@@ -157,7 +153,7 @@ impl Engine {
 
     pub(crate) fn read(&self, query: &str) -> Reading {
         let mut parts: Vec<(String, &'static str)> = Vec::new();
-        if let Some(best) = self.tagger.parse(query).into_iter().next() {
+        if let Some(best) = self.searcher.tagger().parse(query).into_iter().next() {
             for tagged in best.pieces {
                 let label = tagged.label.name();
                 match parts.last_mut() {
@@ -182,7 +178,7 @@ fn forward_answer(started: Instant, collection: api::ForwardCollection) -> Answe
             hit(
                 &feature.properties.common,
                 &feature.geometry,
-                Measure::Score(feature.properties.score),
+                Measure::Accuracy(feature.properties.common.accuracy),
             )
         })
         .collect();

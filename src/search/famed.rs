@@ -754,31 +754,6 @@ impl TextSearcher {
         Ok(countries.any(|wanted| wanted.eq_ignore_ascii_case(country.as_str())))
     }
 
-    fn placed_in(&self, record: RowIndex, place: &[String]) -> Result<bool> {
-        let Some(context) = self.pack.boundary_context(record)? else {
-            return Ok(false);
-        };
-        let mut words = Vec::new();
-        for entry in context.admin_context.entries() {
-            let name = self.pack.record_summary(entry.record_id)?.name;
-            for name in
-                std::iter::once(name.as_str()).chain(self.pack.language_names(entry.record_id))
-            {
-                words.extend(search_key(name).into_iter().flat_map(|key| {
-                    key.split_whitespace()
-                        .map(str::to_string)
-                        .collect::<Vec<_>>()
-                }));
-            }
-        }
-        let last = place.len().saturating_sub(1);
-        Ok(place.iter().enumerate().all(|(at, typed)| {
-            words
-                .iter()
-                .any(|word| super::types_word(typed, word, at == last))
-        }))
-    }
-
     fn famed_named(
         &self,
         famed: &Famed,
@@ -875,6 +850,7 @@ impl TextSearcher {
         famed: &Famed,
         options: &TextAutocompleteOptions,
         more: bool,
+        request: &super::Request,
     ) -> Result<Vec<TextSearchHit>> {
         let Some(text) = search_key(options.query.trim()) else {
             return Ok(Vec::new());
@@ -915,9 +891,19 @@ impl TextSearcher {
                 floor: 0,
             };
             self.famed_named(famed, options, pass, &mut found, (any, any_hit))?;
+            let judging = self.judging();
             for at in (1..tokens.len()).rev() {
                 let (name, place) = tokens.split_at(at);
-                let placed = |hit: &TextSearchHit, _: &Names| self.placed_in(hit.record_id, place);
+                let area = super::completion::Area::of(
+                    &judging,
+                    &[&place.join(" ")],
+                    &options.countries,
+                    super::completion::still_typing(&options.query),
+                )?;
+                if !area.resolves(0) {
+                    continue;
+                }
+                let placed = |hit: &TextSearchHit, _: &Names| area.holds(hit, request);
                 self.famed_in_a_row(famed, options, name, &mut found, (any, &placed))?;
             }
         }

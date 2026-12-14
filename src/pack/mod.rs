@@ -27,6 +27,7 @@ use crate::{
     records,
     text_index::PostcodeAreas,
 };
+use record_store::ContextRef;
 
 pub use crate::{
     record::context::{AdminContextTuple, RecordContext},
@@ -41,6 +42,7 @@ pub mod enclosing;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod ids;
+pub mod places;
 mod publication;
 pub mod record_store;
 pub mod spatial_index;
@@ -1812,6 +1814,26 @@ impl Reader {
         }
     }
 
+    pub fn tuple_enclosing(&self, tuple: u32) -> Result<Vec<RowIndex>> {
+        self.enclosing
+            .as_ref()
+            .map_or(Ok(Vec::new()), |enclosing| enclosing.areas(tuple))
+    }
+
+    pub fn tuple_chain(&self, tuple: u32) -> Result<AdminContextTuple> {
+        Ok(self
+            .context
+            .resolve(ContextRef {
+                tuple_id: tuple,
+                ambiguous: false,
+            })?
+            .admin_context)
+    }
+
+    pub fn area_bbox(&self, record_id: RowIndex) -> Option<[i32; 4]> {
+        self.extents.get(record_id).map(Extent::sides)
+    }
+
     pub fn area_tags(&self, area: RowIndex) -> Result<Option<AreaTags>> {
         self.enclosing
             .as_ref()
@@ -1967,8 +1989,16 @@ fn written_in(name: &str, code: &str) -> bool {
 
 impl crate::parse::lattice::LatticeTagger {
     pub fn open(pack: &Path) -> Result<Self> {
-        let path = resolve_pack_path(pack)?;
-        Self::from_container(&Container::open(&path)?)
+        let pack = Reader::open(pack)?;
+        let tagger = Self::from_container(pack.container())?;
+        let table = places::Reader::open(
+            &places::sidecar_path(pack.path()),
+            pack.container().fingerprint(),
+        );
+        Ok(match table {
+            Ok(table) => tagger.with_places(std::sync::Arc::new(table)),
+            Err(_) => tagger,
+        })
     }
 }
 

@@ -4,6 +4,95 @@ Why parts of og are built the way they are, and what was tried before.
 Each entry names the code it governs, says what og does, lists what was rejected and why, and keeps the evidence that decided it.
 Change or delete an entry in the same pull request that changes its code.
 
+## Search invariants
+
+### Equivalent spelling variants share a listing attempt
+
+Where. `listing_attempts` in `src/search/listing.rs`.
+
+A small area can be written with or without its field marker.
+Both readings may ask for exactly the same stored streets and number.
+Counting the spelling variants before skipping duplicates could exhaust the four attempts before the parent lot was tried.
+For Sōja the query without a prefecture fell back to the city centre while a fielded request found number 923.
+Addresses and parcels now count distinct street and number lookups in the original order, preserving the same work limit.
+
+### A longer town name and a different street type leave both parts uncertain
+
+Where. `src/search/names.rs`.
+
+A longer place name can explain a shortened town when the street itself agrees.
+A different street type removes that corroboration.
+For a recognized street and locality with no placed match, the requested locality leads as a marked alternative.
+Pairing Lambton Drive with Bishop Auckland displaced Auckland for a query about Lambton Quay.
+Synthetic towns check both street types, the longer town and the short town with and without punctuation.
+
+### A fallback house can leave several towns with the same name
+
+Where. `stated_after` in `src/search/answer.rs`.
+
+When the house, street and town agree but the region differs, the house stays first and marked.
+Street alternatives in other namesake towns can have identical labels even though the towns are different.
+A matching street without the requested house represents its locality once, unless a better answer already represents it.
+Comparing rendered labels would discard distinct towns and retaining the streets would repeat the same suggestion.
+The permutation test changes which town has the house and which has just the street, then checks every small page size.
+A stated place or namesake town added this way obeys the bounding box, the layer and the countries of the request, as every other answer does.
+
+### A small page is a prefix of the default address search
+
+Where. `TextSearcher::search_at` in `src/search/mod.rs`.
+
+A caller asking for fewer than ten answers receives the requested prefix after the ordinary search has ranked, marked and deduplicated the candidates.
+Taking one extra candidate before applying the minimum window gave ten candidates at limits one through nine but eleven at limit ten.
+That difference selected Nantes instead of Toulouse on the same street and changed the street in Belém.
+Changing only the HTTP route would leave the library and its other callers ranking different sets.
+The same-name postcode fixture checks the returned prefix and the planet properties compare the first record, fallback mark and accuracy at several limits.
+
+### Street words and unit fields need independent evidence
+
+Where. `readings.rs`, `plan.rs`, `judging.rs`, `names.rs` and `structured_search.rs` under `src/search`.
+
+A street type followed by an abbreviated title can introduce a street name if the dictionary holds the full name.
+Expanding every occurrence of St as street lost the stated town in a Paris address.
+An attached direction after a street type stays with the street, while a field break preserves a separate place.
+A numbered street with a consistent town reading takes precedence over a reading that consumes the whole numbered street as a unit.
+Discarding all readings with an unusual unit split would sometimes leave no interpretation.
+A unit or street type alone also cannot supply a place name in front of a town and region.
+In the Litchfield query the house number and Drive matched an unrelated address after the parser treated the street name as an unmatched unit.
+The house needs street evidence beyond that type when its unit is unmatched.
+Where the only context is postal, the structured index can supply the location from its existing postcode keys.
+Searching the street alone had lost the correct number among same-named streets.
+
+### A named place keeps its geographic meaning
+
+Where. `placement.rs` and `place_search.rs` under `src/search`.
+
+Splitting a written multiword region must preserve the already resolved region.
+A region is evidence of its own identity even if it has no parent at the same level.
+On place search a bare name with no recorded prominence can also name a business exactly.
+Bypassing the area lookup for all bare names lost the ranked region and the two Columbus towns in the router tests.
+Those tests and the shared-name business property exercise both sides of the decision.
+
+### A listed block belongs to the address
+
+Where. `number_reading.rs` and `text_search.rs` under `src/search`.
+
+When a numbered block matches a stored street, the address reading can recover the number and distinguish the block from the locality that precedes it.
+Treating the block as another town removed the Kawasaki address from the search area.
+Listing the parent before the written small area selected its neighbour even when a closer house was available in the requested subdivision.
+The small-area property checks several nearby numbers with and without a prefecture.
+
+### Repeated candidates share lookup work within a query
+
+Where. `names.rs`, `answer.rs`, `placement.rs` and `rank_window.rs` under `src/search`, and `src/pack/places.rs`.
+
+A name part retains the area layers and name decisions for the duration of one query.
+A row can stand for a street and for an estimate, so the cache key includes the layer.
+Caching by row alone changed the estimate's name fit.
+Place lookup reads the row key during binary search, and identity can establish membership without testing every extent.
+House number matching considers ordinary and abbreviated matches ahead of units in a single traversal.
+Repeating parent and name reads for every candidate made common names costly.
+The cost tests grow the set of namesakes and check that repeated placements do not need repeated reads.
+
 ## Parsing queries
 
 ### A bare pair of whole numbers is not a position
@@ -193,6 +282,35 @@ Monaco with OpenAddresses, A1 +0.0, A2 +0.0, A3 +3.8, A4 +6.5.
 The Monaco cut without OpenAddresses trained with 301 rendered rows and 25,668 typed rows. Its scores against the planet Pack changed by −6.4, +0.0, −0.8 and −1.9. With the same cut and F8 weights the changes were −9.5, −9.9, −3.3 and −7.2.
 Estonia, Latvia and Luxembourg in one Pack without OpenAddresses, A1 +1.5, A2 +0.8, A3 +1.4, A4 +2.0 over the three and Lithuania.
 
+### Golden queries gate every trained parser and hard queries fix its misreadings
+
+Where. `Readings`, `HARD_SHARE_PER_MILLE` and `applies` in `src/builder/training/readings.rs`, `train_with` in `src/builder/training.rs`, `src/parse/lattice/data/golden_readings.tsv` and `src/parse/lattice/data/hard_readings.tsv`.
+
+The weights are learned again from each Pack's own records, so a reading fixed in one Pack can flip in the next.
+Two checked-in files keep a fixed reading fixed, and both give each query its country, the label of each word and the issue or commit it came from.
+After training, the build reads every golden query with the new weights, and if one best reading has other labels or another country the build fails and names it.
+Every build trains on the hard queries beside the rendered and typed rows, and never holds one out, so a reading the parser got wrong is learned again at every training.
+The hard queries a Pack holds share one per mille of its other training rows between them, and each is trained at least once.
+A share keeps their weight the same against the rest of a training at any Pack size, where a fixed count of copies would swamp a small Pack and vanish in the planet one.
+One per mille is about 11,000 rows on the planet Pack's 11 million, over a thousand copies of each of the 7 hard queries, and 2 rows on a test Pack of 2,000, so it is felt in a large training and barely moves a small one.
+The share is not yet measured, since no Pack has been built with it, and is to be confirmed at the next real Pack training.
+A parser bug is fixed by adding its query to the hard queries, and the golden queries guard it once a training reads it right.
+A line counts in a Pack that holds its country, if it states one, and names every street, locality, region and country it labels, because a Pack without those names cannot read the query right.
+Hard rows do not count toward the 1,000 rows a Pack needs before it trains.
+
+Rejected.
+
+- **A fixed number of copies of each hard query.** The same count weighs differently in every Pack, so 32 copies of 7 queries are a tenth of a 2,000-row test Pack and lost among the planet Pack's 11 million rows.
+- **Edit a trained weight by hand.** The next training overwrites it, and nothing shows the edit is still needed.
+- **A postcode shape feature for each country.** The parser already has one, the `postcode_country` feature from `postcodes.tsv`, and "6049 EA" matches only NL there.
+- **Check every golden line in every Pack.** A Pack of one state or city cannot read a query naming places it lacks, so its build would fail for no fault of the weights.
+
+Evidence.
+
+On the planet Pack `planet-37044d9f`, all 15 golden queries read right and all 7 hard queries read wrong.
+"Hoofdstraat 37, 6049 EA Herten" reads as DE with "ea" as a word of nothing, and with ", Netherlands" it reads as NL.
+"Peterborough ON" reads right on the US and Canada Pack `us-ca-d58fece3` and wrong on the planet Pack, so the same code learns different readings from different records.
+
 ### Street type abbreviations expand but St before a number or at the start is left as Saint
 
 Where. `expand_address_abbreviations` in `src/util/street_words.rs`.
@@ -251,6 +369,26 @@ Evidence.
 The set needs 2.9 MB of cache before a lazy DFA is built.
 Without it the PikeVM is about 70 times slower.
 
+### The parser reports nesting and never drops a reading for it
+
+Where. `LatticeTagger::place_nesting`, `LatticeTagger::is_well_formed` and `LatticeTagger::band` in `src/parse/lattice.rs`.
+
+A reading whose places do not nest is kept as written and marked apart, and search judges each answer against its places.
+Only readings with two regions, two postcodes or two countries, or a house number with no numeral, are dropped.
+When a reading of the n-best is not well formed or is apart, the parser decodes a wider set of readings and keeps every well-formed one.
+The readings then come in two bands, each in score order, and the list is cut to the n-best after banding.
+The second band holds the apart readings whose towns are not verified, where a town segment has no id or two town segments do not nest.
+So the written reading of a wrong-state query keeps its place by score, and a reading that splits a street into towns never displaces one whose places nest ("21 Otter Cove, Georgina, Ontario").
+A place written twice with one id nests with itself, so a city-state written as town and region is one place.
+No score changes.
+
+Evidence.
+
+On 160 wrong-state queries the old replacement left the written reading out of the n-best 65 times, and the top reading was exact on 85.
+With the bands the written reading is missing on 3 and the top reading is exact on 147, with no town read as street (34 before).
+Controls stay at 147 of 160 exact, messy addresses at 285 of 300, and full addresses rise from 278 to 280.
+Without the bands, keeping apart readings in plain score order lowered the controls to 145 and lost register rows such as "9309 171st St East, Puyallup", where "east" and "puyallup" were read as two towns.
+
 ### A query ending in a country is also read without it
 
 Where. `LatticeTagger::parse_explained` and `LatticeTagger::trailing_country` in `src/parse/lattice.rs`.
@@ -281,20 +419,49 @@ Rejected.
 - **Score the unit as ordinary query words.** A flat's number is rarer than the house's, so its own score would rank a street with many flats above the street the query names.
   "Unit 2, 1 Balfour Street" was answered on a Balfour Road with a 2/1.
 
+### A Japanese address line and a free text address share the block listing
+
+Where. `search_variants` in `src/search/text_search.rs` and `japanese_listing` in `src/search/japanese.rs`.
+
+The listing applies the resolved city before collecting a limited window of addresses.
+A listing from all cities can fill that window with a common block name in other towns.
+A guessed number waits for the remaining readings to look for the written number.
+A numbered neighbourhood can be stored with numerals different from the ones typed.
+A place lookup checks the same numeral forms as the street listing and keeps the whole neighbourhood after a municipality boundary even when its name contains another place marker.
+In the 540 address replay on the planet Pack, 244 fielded answers lay within 100 metres of the supplied point, up from 194 on the original build.
+
 ### A geocoded row refuses what search merely ranks down
 
-Where. `TextSearcher::geocode_address` and `TextSearcher::address_with_unconfirmed_neighbourhood` in `src/search/mod.rs`.
+Where. `TextSearcher::geocode_address` in `src/search/fields.rs`.
 
 Geocoding a structured row is stricter than search.
 A hit outside the row's stated postcode is no answer, where in search it only ranks down.
 A street standing in for a missing number must have a given postcode confirmed by postcode data, not merely uncontradicted.
 A stated area must be confirmed and a name the Pack has never heard of neither confirms nor rejects.
+A row is judged by the same placement verdict as a query.
+It keeps only answers inside every stated place, or inside the stated town but outside its detail, and the stated places standing in when nothing else is kept.
+A district written where the town goes holds a house in any town of that district, for a row as for a query, since register rows often write the county or municipal district in the town field.
 A parse with no house number ("997" read as a unit) is not given as an exact house, because search would answer it with the street group's first address, a house the query never named.
 A weaker parse that reads the number as a unit or a word is refused for the same reason.
 
 Rejected.
 
 - **Accept the street stand-in as search does.** The query fell through to parses that matched another street, "10 Eruera Street" to "10 Kevin Street".
+
+### Another form of the written address is a reading, never a second search
+
+Where. `form_texts` and `TextSearcher::read_forms` in `src/search/readings.rs`.
+
+Other forms of the written address are read as more readings of the same request and searched in the same pool.
+They are a French number suffix joined to its number ("6 quater" as "6quater"), a number written in another form, the stored forms of a row's number, an ordinal before a street type written as its number with the type in full and abbreviated, and the streets of the town that an abbreviated street begins.
+They run only when no answer in the pool already reads the number and the street with no stated place unmatched, and no namesake outside the stated places was found, since a wrong-state query would otherwise run them on every namesake.
+A form's answer joins the pool only when it confirms the written address, and a number form that two different addresses confirm adds nothing.
+When the query has no focus and an answer missed its postcode, the stated postcode's own point is the focus of the forms.
+A neighbourhood written with its town is judged by the placement verdict and needs no form.
+
+Rejected.
+
+- **Run the whole search again for each form.** Each run had its own budget, so a numeric street form cost 240 to 840 ms and the neighbourhood retry ran on 73 of 160 wrong-state queries.
 
 ### A street standing in for a number is placed on its line, not its centroid
 
@@ -362,6 +529,30 @@ Evidence.
 The sidecar is named pack.confidence.json for pack.ogp, and the ranker is a sidecar in the same way.
 The Pack match is checked by Container::fingerprint.
 
+### Places are found through one place table beside the Pack
+
+Where. `src/pack/places.rs`; Resolve and Judge in `src/search/placement.rs`.
+
+Every named place of a Pack is one entry of a place table, kept as a sidecar file named pack.ogp.places beside the Pack.
+An entry holds the place's extent, the sorted list of context tuples it covers.
+Resolve finds the places a query names through the table, and two places nest when their extents share a tuple.
+Judge counts a record inside a stated place when its tuple lies in the place's extent.
+The table is tied to its Pack by fingerprint, and a server builds it when it is missing or stale, so there is one code path.
+The parse query command reads a table that matches its Pack and never builds one, so it runs on a read-only folder, and without a table it reports nesting as unchecked.
+A town name written on at least a fifth of the addresses of a tuple gives a Named entry holding that tuple.
+The fifth is low enough for the mailing name of an unincorporated area, written beside the county's own names, and high enough that a stray locality names nothing.
+
+Rejected.
+
+- **Build the table only by the pack places command.** A server would then need a second path for a Pack without one.
+- **A Named entry for any name written in a tuple.** One stray address would put a town where it is not.
+- **A Named share of one half.** A tuple whose addresses split between a mailing name and the incorporated town would name neither.
+
+Evidence.
+
+US-CA builds in 24 s and is 109 MB with 28,697 Named entries, and the planet builds in 117 s and is 920 MB with 247,954.
+Of the 29,000 addresses with postcode 84123, 17 write Salt Lake City, so no Named entry puts that postcode in Salt Lake City.
+
 ### House numbers and short words are never typos
 
 Where. `allowed_edits` in `src/search/mod.rs` and `MIN_TYPO_CHARS` in `src/util/text.rs`.
@@ -375,22 +566,31 @@ Rejected.
 - **Typo tolerance on numbers.** In a dense run of numbers every edit names another real address, so "12 Main St" is one edit from "13 Main St".
   One edit also turns most words of two or three letters into many others.
 
-### Named-place filtering relaxes by level and a region never holds a candidate
+### Every answer is judged once against the stated places by area ids
 
-Where. `levels`, `named_places` and `written_country` in `src/search/named.rs`.
+Where. `Placer::judge` in `src/search/placement.rs`.
 
-Candidates are held to the strictest level any meets, strictest first.
-Postcode and town together, then when both are named the postcode alone and the town alone, since either may be written as the post office names it, then the country alone.
-A region only chooses the country because a region's words also name small places ("Württemberg").
-The country is the one the query writes even if the reading takes its words as something else, so "Saint-Dizier 52100 FR" still names France.
-Countries score one for the stated country and one per named place they hold, so a postcode shared by two countries ("02130" of France and Boston) is read in the country the rest agree on, and a stated country that postcode and town both disagree with ("Duisburg 47051 France") gives way.
-A placeholder postcode ("00000" in Hong Kong) names nothing.
-When no candidate lies even in the named country the query is answered by the finest area it names, never by a hit in another country.
+Each reading's stated town, its detail, a district written with the town, the region, the postcode and the countries are resolved once to area ids, keeping the ids that nest with each other.
+Every candidate of the text search is judged against them from its admin chain, read once per context tuple, and each stated level holds, partly holds, is silent, or contradicts.
+A candidate found by a lower reading is also judged by the best reading's places that its own reading does not resolve to a place.
+A lower reading that writes those words as a place that does not resolve ("arizona" read as a country the Pack lacks) takes the best reading's piece with the best reading's nesting, and that piece writes its part of the match.
+A detail adopted this way holds, partly holds or is silent, and never contradicts, since the lower reading may read its words as the street ("4634 boulevard St-Martin Ouest, Laval").
+A town partly holds a record in a longer town whose name holds its words ("Warwick" in West Warwick), a record in its postcode when it is that postcode's postal town, and a record near its point when it has no boundary.
+A town is silent for a record that lies in no town, no district and names no locality, and such a record is kept unmarked.
+A town known only by name has no boundary, so its home areas stand in for one.
+They are the district, or else the region, of each area record in the Pack that carries the name, read once per request.
+A record outside every home area contradicts the town.
+A record inside one contradicts only when its chain holds a town mapped as a polygon (Locality to SubNeighbourhood tier) that does not carry the name, and is silent otherwise ("506 Meherrin Run, Yorktown" in Bethel Manor, a point settlement in York County).
+When no area record of the name has a chain, nothing is proven and every record without the name is silent.
+Addresses that carry the name do not bound it, since such names are often used inside a town of another name ("CPG" on addresses in Prince George, "Lorton" in Kingstowne).
+A detail is a finer place written with its town ("Mount Eden, Auckland").
+A record in the town and in no other finer place is kept unmarked, with the locality partial.
+The verdict is the only judge of placement on the text search, and the answer carries it as its placement.
 
 Rejected.
 
-- **Hold candidates to the region the query names.** Region words also name small places such as Württemberg.
-- **Require postcode and town together always.** Either may be written the way the post office names it.
+- **Judge by name sets.** Word subsets let a neighbouring town pass, and "IN" was read as India.
+- **Filter by level.** A region then held nothing, and 573 of 840 planet swapped queries were answered outside the stated region.
 
 ### Neighbour search radii fit lots and divided roads
 
@@ -417,6 +617,8 @@ The country filter narrows and does not rank, so a hit keeps the score it had un
 Country and other filters are exact terms and ranges wrapped in a constant-score query at zero.
 They narrow what is answered and never rank it.
 The index and its collection statistics stay whole, so scores stay comparable across the countries in one Pack.
+Only the request's `countries` parameter reaches `Filters.countries`.
+A country written in the query is a stated place judged by the verdict, and no longer narrows the search.
 
 Rejected.
 
@@ -442,6 +644,42 @@ Evidence.
 COUNTRY_PRIOR is 10.0 and POOLED_RIDGE is 1.0.
 A Hessian diagonal of strength plus 1e-9 keeps the system solvable when nothing holds a weight.
 
+### The confidence model reads how each stated part matched, and refuses a version 1 fit
+
+Where. `FEATURE_NAMES`, `Features::inputs`, `observe` and `Model::load` in `src/search/confidence.rs`; `rate` in `src/search/mod.rs`; `holdout` and `Report` in `src/calibration.rs`.
+
+The confidence model has 39 inputs and its sidecar is format version 2.
+Beside the 23 inputs of version 1 it reads how the house number, street, unit, postcode, town, region and country the query states each matched the answer.
+It also reads which reading of the query found the answer, how far that reading's parser score lies below the first reading's, and whether the nearest different answer matched the same parts.
+Two answers can agree on the pass and the margin and still differ in whether the stated town held, which is what a caller most needs rated.
+The reading index is capped at MAX_READING and the parser gap is held between MIN_PARSE_GAP and 0, as the dropped word count and the margin are bounded.
+The parser score is an unnormalised path score, so an unbounded gap on a long query could pass anything calibration saw and drive the rating to 0 or 1.
+A gap that is not a number rates as the lowest gap, because a reading with no usable score cannot be called close to the first one.
+Calibration holds out every fifth location, not every fifth row.
+Every row at one quantized point, and every query written from those rows, falls on the same side of the split, and the ranker and the confidence model share the split.
+The report keeps the two sets apart.
+`fitted` and `held_out` each count their own rows, queries, examples and correct answers, and the Brier score and the country figures carry `held_out` in their names because they cover that set only.
+A version 1 sidecar is refused with the error that asks for a new fit.
+Calibration opens the Pack without reading either sidecar, so the fit that error asks for can replace a refused file, and the old files stay until the new ones are saved.
+Its weights were fitted to the margins, passes and eligibility of the ranker before the rework, and the Pack fingerprint cannot tell that the ranker changed under an unchanged Pack.
+No Pack carries a sidecar yet, so the refusal costs nothing.
+Focus is not an input, because calibration asks no focused query.
+
+Rejected.
+
+- **Load a version 1 model with the new weights at zero.** It would serve probabilities fitted to another ranker's margins as if they were calibrated, and it keeps a second read path for files that do not exist.
+- **Keep `has_focus` and `focus_band` as inputs.** With no focused query in calibration both columns are all zero, so the ridge holds their weights at exactly 0 and the inputs are dead when serving.
+- **Hold out every fifth row.** Two rows at one point, or two spellings of one address, would sit on both sides of the split and the held-out figures would flatter the model.
+- **Feed the reading index and the parser gap in raw.** One ridge strength would act on inputs of very different scale, and a value past the fitted range would extrapolate to a rating of 0 or 1.
+- **Report one `examples`, `correct`, `brier` and `countries`.** The counts covered both sets while the Brier score and the countries covered the held-out set, so dividing one by another mixed two populations.
+
+Evidence.
+
+FEATURES is 39, MODEL_VERSION is 2, MAX_READING is 8, MIN_PARSE_GAP is -8.0 and HELD_OUT_EVERY is 5.
+The three best readings of five hand-written queries on the US and Canada Pack lay at most 4.9 apart in parser score.
+The two bounds are a judgement from that small sample, and no model has been fitted with them yet.
+The tests are `a_sidecar_of_another_version_names_or_width_is_refused_with_the_refit_error`, `a_focus_does_not_change_the_rating_of_the_same_answer`, `a_reading_or_parse_gap_past_its_bound_rates_as_the_bound` and `variants_of_repeated_locations_share_the_same_holdout`.
+
 ### Places used in more than 4096 cells keep only an extent
 
 Where. `PLACE_CELLS` and `direction_spellings` in `src/search/structured.rs`.
@@ -456,14 +694,20 @@ Rejected.
 
 ### Ranker and confidence model apply only to numbered queries
 
-Where. `Numbered`, `TextSearcher::rate` and `TextSearcher::search` in `src/search/mod.rs`.
+Where. `Numbered`, `rate` and `TextSearcher::search` in `src/search/mod.rs`.
 
 The calibrated ranker and the confidence model are fitted to queries that state a house number, so they order and rate only those.
 A query for a town or a street keeps the order its own words give, and a fallback is never rated by the model.
+On a calibrated Pack every fallback carries confidence 0, whether or not the query states a house number, because a fallback is by its own mark not what the query asked for.
 
 Rejected.
 
 - **Apply the ranker to every query.** It was fitted only on numbered addresses, so its order and ratings would be unfounded elsewhere.
+- **Leave a fallback unrated when the query states no house number.** The schema promises 0 on a fallback, and a caller that filters on confidence would pass the one answer marked as a stand-in.
+
+Evidence.
+
+The test is `a_fallback_rates_zero_whether_or_not_the_query_states_a_house_number`.
 
 ### Road names join by words, with a 1,000 m link and a 3 letter glued type
 
@@ -485,18 +729,29 @@ Evidence.
 Examples are Roosevelt Boulevard against E ROOSEVELT BLVD, Pražská třída against Pražská tř., and hauptstr read as haupt str.
 The link distance is ROAD_LINK_M = 1_000.0.
 
-### Search budget cuts the least likely readings first
+### One budget per request, counted in work
 
-Where. `SEARCH_BUDGET`, `MAX_SEARCHES` and `Session` in `src/search/mod.rs`.
+Where. `Request` and `Budget` in `src/search/request.rs`, and `walk` in `src/search/top.rs`.
 
-A query searches for at most 300 ms and then answers with the best it found.
-Readings run best first, so the budget cuts off the least likely to answer, and the tail of slow queries ends there.
-The first search always runs so every query is searched.
-Tests use an hour and are bounded only by MAX_SEARCHES, because a clock would make answers depend on machine load.
+Each API call makes one `Request` and passes it to every stage and nested call, so they share one count of walked documents and one memo.
+A request walks at most `MAX_WALKED` (350,000) documents, about what 300 ms walked on the measured hardware.
+A walk adds what it read to the request every 4,096 documents and stops once the budget is spent, answering from the documents it read, so no request walks more than `MAX_WALKED` plus 4,096.
+The search stops starting new walks after 65,536 record block reads on its worker.
+The meter counts block accesses, including cache hits, so it measures work independently of disk latency.
+The last batch and the records needed to present the results can take the count past the threshold.
+The neighbour search uses the same walk and the same area limits as the request.
+The postcode distance used to select a candidate window comes from the middle of the indexed extent.
+Judge still uses the record itself for the final placement.
+Reading the point from every record in a large result set spent the read budget before reaching the house in "190 Route du Château 40330".
+The distance test checks that selecting the window reads no record blocks.
+A pipeline run (the search, the stand-in search and each retry of the same request) runs at most `MAX_SEARCHES` (16) searches, best reading first, so the count cuts the readings least likely to answer.
+The first search of a run always runs, and once the documents are spent it walks nothing.
+The wall clock only times the whole lookup out with a 503, so an answer never depends on how loaded the machine is.
 
 Rejected.
 
-- **A clock in tests.** Tests run unoptimised on a loaded machine, so their answers would depend on it.
+- **A 300 ms budget per call.** A loaded machine cut readings an idle one searched, so answers changed with load (7 known-issues verdicts and 12 of 7,983 register tops), and nested calls each started a fresh budget.
+- **One search count shared by the retries.** The main search spends its 16 searches on a query that only a retry reading answers, so the row retry of a number written with its block was lost; it is shared once the retries become readings.
 
 ### Search keys use the Latin-ASCII table, and exact keys keep accents
 
@@ -518,35 +773,134 @@ Evidence.
 
 lodz, strasse, orsted, Taupō versus Taupo, Châteauneuf with a replacement character.
 
-### Stated places and names are read by whole names and nesting
+### Stated places are the parser's place pieces, resolved to area ids
 
-Where. `TextSearcher::stated_names` and `TextSearcher::postal_town` in `src/search/queries.rs`, and `TextSearcher::area_agreement`, `TextSearcher::near_settlements` and `TextSearcher::areas_of` in `src/search/judging.rs`.
+Where. `Placer::resolve` in `src/search/placement.rs`, and `TextSearcher::place_runs` and `TextSearcher::postal_town` in `src/search/queries.rs`.
 
-A locality part is read as the names in it, longest first.
-Names that lie one in another ("Mount Eden Auckland") must all agree.
-Names that cannot hold one address (Serfaus, Fiss and Ladis are neighbours) mean the query names its area more than once, so one agreeing will do.
-Only the whole name of an area a hit lies in is its own, so "Warwick" is not West Warwick.
-A locality agrees through a postal town, found from the Pack's own addresses so no table of postal towns is needed ("Alexandria, VA 22310" is a postal town over part of Fairfax County).
-It also agrees through a settlement mapped only as a point among the few nearest, for towns with no boundary.
-A point inside a boundary of its own name names nothing past it.
-A district such as Providence County names a town only for a record no town-tier area holds, since its name is often one of its towns (Woonsocket).
+A Locality piece is looked up among areas and a Region piece among regions, by its written key, the parser's correction, its expanded key and its joined initials, and it holds the ids all these forms find.
+Each id's tier comes from its record's layer.
+A form of a Locality piece that finds no id but is the whole name of some place in the Pack is judged by name as a town known only by name ("St John" is also "Saint John").
+A record holds such a piece when any form holds it and contradicts it only when every form does, and a form with ids is never judged by name, so a namesake does not hold by carrying the name.
+A form that names no place is no form, so a street type read into the town ("2nd St Neola") adds nothing.
+A Locality piece that is no area as a whole is read as the names in it, longest first.
+Pieces that share an id or nest keep the ids that nest.
+When the parser reports that a reading's places do not nest, or no id of a piece nests with another piece, every piece keeps all its ids.
+An outer and an inner town become the town and its detail.
+Neighbours named in one part ("Serfaus Fiss Ladis") count as one town that any of them holds when each has ids, none names only regions, and no two nest.
+A Locality piece or name that names only regions is the region, and when it repeats the written region its locality part is written from the region ("1 Pariser Platz, Berlin, Berlin").
+A two-letter word after a stated town, with nothing but a postcode or a country after it, is the stated region when the parser labelled it other or locality and a region whose subdivision code ends in it lies in a country where the town has an id ("100 Main Street, Columbus, IN").
+A two-letter word the parser labelled country is read the same way when its own country is not covered by the Pack, or when the town has ids and none lies in that country ("springfield ma" is Massachusetts, while "123 Main St, Toronto, CA" stays Canada).
+For that word the town may be the whole subject of a reading that has no house number and no other town ("springfield, ma").
+A two-letter word names a country only by its own country code, never through another name of a country.
+The parser's labels stay as they are, so a code it labelled street keeps that label, and a two-letter word that is the only place word keeps the parser's reading ("Main St, LA").
+A town also holds an address that names it while no area of its chain carries the name, the mailing town.
+A postal town is found from the Pack's own addresses, so no table of postal towns is needed ("Alexandria, VA 22310" is a postal town over part of Fairfax County).
+A town with no boundary partly holds the records whose few nearest settlements mapped only as a point include it.
+A district that is the finest stated place holds every record whose chain holds it ("22 Bruce Street West, Huron" in Goderich).
+A district that holds a town of the same name holds only a record that lies in no town (Providence County, Woonsocket).
+A Region piece written with no town is also looked up among areas, and a record that one of those towns holds by the town rules holds the piece ("1364 East Bonnie Brae St, Ontario" in Ontario, California).
+A district written with a town ("Cranston, Providence") holds by chain membership.
+A name without an id is judged by whole name when the index knows it as an area word, and only ranks otherwise.
 
 Rejected.
 
+- **Read place words again from the raw text.** Fifteen resolvers disagreed with each other and with the parser.
 - **Treat any name word as the area.** Dayton's node would then be a sign that Clayton is Dayton, and the name of a county that holds many towns would stand for one of them.
 
 Evidence.
 
 Bootle is a town with no boundary of its own, and its streets lie only in Sefton's.
 Seaforth in Huron East and Grey Lynn in Auckland have no boundary but an address can state them.
+The parser labels a region code after a town as a region in 71 of 80 own-state queries and 38 of 80 wrong-state ones, and as other or locality in most of the rest.
+"47 Douglas Avenue, St John, NB" found only St. John and St. John's under the written key, so the house in Saint John was judged outside until the expanded form counted.
+Of 215 register pieces that gain a form by expansion, 9 forms name a place, all of them saint towns.
 
-### Street type and direction mismatches rank down, never out
+### An answer outside a stated place is a marked fallback
 
-Where. `TextSearcher::street_contradicts` and `TextSearcher::descriptors` in `src/search/judging.rs`, `TextSearcher::street_keys` in `src/search/mod.rs` and `SubjectWord` in `src/search/plan.rs`.
+Where. `Placer::keep_outside` in `src/search/placement.rs`, called from `search_variants` in `src/search/text_search.rs`.
 
-A street with every word of the stated name but a different type or direction ranks after the streets that agree ("South US Highway 281" for "North US Highway 281", "16th Avenue North" for "16th St N").
-It is never rejected, because a query may write a type wrong.
-A street that says nothing of a kind contradicts nothing, and nor does one of another name, since a POI's name word may be a direction somewhere ("Tim" is east in Indonesian).
+An answer that a stated town, detail, region or country contradicts is marked `fallback`, with the contradicted part `unmatched`, and comes after every found answer inside the stated places.
+For a query with a house number it is kept only when no found answer lies inside and a town is stated, and then in two cases.
+Every stated town and detail is the record's own by its whole name, which keeps the namesake town in another region and the stated town under a wrong region or country.
+Or the stated town is the only stated place that contradicts the record and the record shares a home area with the town, which keeps the house in a mailing or neighbouring town of the same county ("6101 South Elsie Ct, Salt Lake City" in Taylorsville).
+A found answer is an inside answer that carries the house number of the query's first numbered reading on a street that has every written street word.
+For a query without a house number every such answer is kept, after the inside ones.
+A spot the structured stage finds outside the stated places is never its answer, and joins these candidates instead.
+When every answer lies outside the stated places or there is none, and no layer is asked, `with_fallback` in `src/search/fallback.rs` runs the fallback search and puts its answers after the outside answers that match the house and the street and before the rest.
+Text and separate fields both call it, so one rule decides when the fallback search runs and how its answers are merged.
+A row given as separate fields keeps no outside answer (`row_keeps` in `src/search/fields.rs`), so for a row the fallback answers stand alone.
+
+Evidence.
+
+534 of 573 confident wrong-region answers on the planet sweep were the real address in its true region, so dropping the namesake loses the house, and presenting it as sure misleads.
+
+### When stated places do not nest, the town orders and the other place marks
+
+Where. `Placer::judge` and `Placer::keep_outside` in `src/search/placement.rs`.
+
+When a reading's places do not nest ("2915 North Chester Avenue, Indianapolis, Arizona"), an answer the stated town holds while another stated place contradicts it is placed misstated.
+It is marked `fallback` with the other place `unmatched`, it is kept whenever it is found, and it comes after the answers inside every stated place.
+It never settles the query, so the later readings still run and any inside answer they find comes first.
+The town orders, since it names the address more precisely and the house can lie in only one of the two places.
+Between two towns, the first written orders.
+
+Evidence.
+
+534 of 573 confident wrong-region answers on the planet sweep were the real address in its true region.
+
+### A written country is judged like a written region
+
+Where. `Placer::judge` in `src/search/placement.rs`.
+
+A country written in the query no longer narrows the search.
+A record in another country is placed abroad, marked `fallback` and ordered after the others.
+The request's `countries` parameter stays the only hard country filter.
+
+Why.
+
+One rule serves every stated level, and a country word the parser reads wrongly can no longer empty the search.
+
+### A direction distinguishes streets of the same name
+
+Where. `street_contradicts` in `src/search/judging.rs`, `found_inside` in `src/search/pool.rs` and `rank_pool` in `src/search/answer.rs`.
+
+When the name agrees, a missing or conflicting direction and a conflicting street type count against the answer.
+A street without a recorded type may still match.
+A house beside the stated town stays in the pool while the search looks inside the town.
+Stopping there hid the range on King Street West in Toronto behind a rooftop on another street.
+The range answers "12 king st w Toronto" even though King Street Crescent and King Street East both have a number 12.
+A numbered answer that matches the street and the stated region leaves out alternatives that contradict that region.
+When only the house in another region fits, it can still lead as a marked fallback.
+A letter can abbreviate both a street type and a direction in different languages.
+The forms for “R” include “Rue”, so a written “R” agrees with a record that spells out “Rue”.
+In a query with a house number and postcode alone beside the street, a missing postcode on the exact house is weaker evidence than an explicit conflicting postcode.
+The latter can keep a different street in the requested postcode ahead.
+The former leaves the exact street first.
+
+### A place boundary survives adjacent region labels
+
+Where. `QueryPlan::from_tagged` in `src/search/plan.rs` and `TypedPlaces::addressed` in `src/search/completion.rs`.
+
+A municipality and its province can share a name.
+When a separator divides two consecutive region runs, the earlier piece is a locality candidate and the later piece remains a region.
+Joining those pieces into a single name lost the written province in “Paardenmarkt 61, Antwerpen, Namur”.
+A resolved region code ends a typed address even when a street word also starts with the code.
+When a numbered address resolves its places, completion can use its house or estimate within the same request budget.
+The search for a substitute place has a minimum candidate window so a small response limit cannot hide the town behind the country.
+
+### Typed places use the whole name before a guessed split
+
+Where. `stated_places` and `order_places` in `src/search/place_search.rs` and `named_by_every_word` in `src/search/completion.rs`.
+
+A final letter can begin the second word of a town.
+When the whole locality is a known prefix, a guessed split cannot make that letter the containing region.
+For a typed name followed by its country, the best known locality comes before a region of the same name.
+This applies whether the country came from its code or its place record.
+A difference in accents can otherwise put a small settlement above the city whose name the user typed.
+A region and one of its cities can share a name.
+If only the region contains the earlier place, completion can still offer landmarks in the city.
+A separate field can still name the region.
+Spaces in a postcode leave its identity unchanged, so an exact postcode stays ahead of a house followed by a street prefix.
 A type glued onto a name counts as a type ("plein" of "wilderinksplein") and is left out of the key, so "Hauptstr", "Hauptstraße" and "Haupt Straße" key as one.
 But two streets differing only by the glued type stay two, and the one of the type written answers.
 Names of fewer than three letters take no glued type ("16th").
@@ -558,21 +912,26 @@ Rejected.
 - **Reject streets whose type or direction differs.** A query may write a street's type wrong, so a hard rejection would lose the right street.
 - **Rewrite abbreviations in the indexed text.** Abbreviation lists are ambiguous across languages ("pl" is "place" and "platz"), so the query asks for each form instead.
 
-### Structured stage answers only when hand-off models agree
+### A structured answer that settles ends the query
 
-Where. `TextSearcher::structured_stage`, `TextSearcher::verified` and `TextSearcher::in_stated_towns` in `src/search/structured_search.rs`, and `STRUCTURED_W`, `STRUCTURED_DELTA` and `STRUCTURED_MIN_FORM` in `src/search/mod.rs`.
+Where. `TextSearcher::structured_stage` in `src/search/structured_search.rs`, `settles` in `src/search/judging.rs` and `TextSearcher::search_variants` in `src/search/text_search.rs`.
 
-The structured index answers an address or street before any text search only when two fitted models say it is likelier within 100 m than the text search's answer by STRUCTURED_DELTA.
-STRUCTURED_W, STRUCTURED_DELTA and STRUCTURED_MIN_FORM were chosen together so the stage answers as often as it can while its answers are as often within 100 m and 600 m as the text search's and seldom in a town the query does not name.
-Coarser types (a street, a postcode, a town, a region alone) are left to the text search.
-A business is left to the text search, which weighs it by name.
-A stated postcode the hit agrees with outweighs a town it does not, since a query may name a postal or neighbouring town, but the town still costs score.
-A street the stated town lacks costs the parser's score and is not a veto, and outside the towns the query states an answer is never given.
-A street so common that more than STRUCTURED_CANDIDATES documents match needs the text search's ranking.
+The structured index looks up each numbered reading's street inside the places Resolve gives for its town, detail and region, one gazetteer entry for each.
+Every spot it finds is judged as a text answer is.
+A spot settles when it is an address held by every stated place that resolves, none of them only partly, no place piece is unresolved, and it has the house number exactly, a street matched by its own key, no typo, no dropped or optional word, no contradicted postcode, and the unit the query states or none when it states none.
+A reading settles only when exactly one of its spots settles, counting spots the answer list would merge into one item as one, since two such spots leave open which one is meant.
+A spot that a reading ranked before places outside the stated places does not settle through a later reading, since the reading more likely meant already judged it.
+Nothing found later can rank above a settled spot, so the search stops at any `limit`, and the list may hold fewer than `limit` answers.
+Other records the lookup finds at the settled spot itself, such as the building and its flats, follow it, each judged as the spot is.
+A spot placed outside the stated places joins the pool as an outside candidate.
+Until answers are ordered by one key, a spot that does not settle is not pooled.
+Each such spot is judged under the first reading that found it, and the spots placed inside answer only when the text search finds nothing inside.
+A query that states no place is left to the text search, since a countrywide read of a street's houses is the text search's work.
 
 Rejected.
 
-- **Always let the structured stage answer.** Its answers would sometimes be farther than 100 m or in a town the query did not name.
+- **Two fitted models deciding between the stages.** They ignored the stated region and let a town-only match answer.
+- **Answering only when the stage filled `limit`.** Most own-state queries then ran both stages.
 
 ### Typed fragments favour what is near the caller
 
@@ -590,7 +949,7 @@ Rejected.
 
 ### A typed name finds the town or famous place before a nearby namesake
 
-Where. `rank` and `reach_tier` in `src/search/reach.rs`, `TextSearcher::placed_in` and the famed scan in `src/search/famed.rs`, and `kind_said_here` in `src/http/server.rs`.
+Where. `rank` and `reach_tier` in `src/search/reach.rs`, the famed scan in `src/search/famed.rs` with `Area` in `src/search/completion.rs`, and `kind_said_here` in `src/http/server.rs`.
 
 Autocomplete has broken this ranking on every rewrite, so the rules are kept here.
 A match near the caller leads only within its fame tier, so a famous city or region still comes before an unknown shop or restaurant by the caller.
@@ -598,9 +957,14 @@ A match near the caller leads only within its fame tier, so a famous city or reg
 When several famous places share the typed name, the one within the caller's reach wins, so "Springfield" from New York is Springfield, New Jersey, and from Chicago is Springfield, Illinois.
 A place barely known yields to a famous namesake even when it is near, so "Cambridge" from Boston is the city of Cambridge.
 The famed scan reads past the best known names, up to a fixed count, to find a namesake within reach, so a known village next to the caller is not hidden by towns as known farther away.
-A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it.
+A famous place typed with its town, such as "Prado Madrid", is found by reading the last words as the town that holds it, judged by the placement verdict.
 A category word leads with nearby places of that kind only where it is a word in English, the request language or a language spoken where the caller is, so "Tori" from Milan is Torino and "Mont" from Toronto is Montréal, while "Tori" near Helsinki gives market squares.
 A house with the typed number comes before a unit under it, so "Bahnhofstrasse 1" is house 1, not unit 1.1.
+An address whose town is written before the last comma is completed while the words after it are still being typed, searched without those words and placed by every reading of the typed text, so "100 W 10th Ave, Anchorage, A" is the Anchorage house.
+That house is given only when the placement holds it, and given marked when it lies outside, while a house the placement leaves silent is not given.
+While the town itself is still being typed, a single address is picked only when the written words already name a place in full, so "1 Borgata Way, Atla" lists suggestions.
+Every reading takes part when typed text orders a list, so a reading of the whole text as a name holds the place itself ("fort worth").
+The proof that gives a single address unmarked comes only from readings whose place pieces hold the last word that any reading reads as a place, so a reading that drops the words being typed has no say there ("50 Queen Street West, Fairview, Massachusetts" gives no address when no Massachusetts is known).
 
 Rejected.
 
@@ -662,12 +1026,17 @@ Rejected.
 
 ### Caller focus ranks in widening bands within 50 km
 
-Where. `FOCUS_BANDS_M`, `BIAS_BANDS`, `RankKey` and `TieBreak` in `src/search/rank_window.rs`.
+Where. `FOCUS_BANDS_M`, `BIAS_BANDS`, `RankKey`, `TieBreak` and `nearer_first` in `src/search/rank_window.rs`.
 
 Nearness is a band that widens with distance, because a town 30 km away is about as near as one 40 km away while 1 km and 10 km are not.
 Bands within 50 km, the reach of a map view's bias, rank before text score, so "starbucks ballard" in Seattle is not the one on Ballard Road in Oklahoma, and "tacoma" from Seattle is the city, not Tacoma Screw down the road.
 Beyond 50 km a better match wins, so "paris" from Seattle is France.
 In the tie-break focus comes after every query word, so a caller's location never outranks a better match.
+When the caller gives a focus and two answers carry the same evidence for the query, the nearer one comes first, ahead of fame ("Springfield" asked from Massachusetts answers the Springfield there, although the one in Illinois is better known).
+Two answers carry the same evidence when they have the same layer, name, placement, matched parts, fallback mark, pass, dropped words and edits (`ties_on_place`) and the same route evidence, which is `sought` on `/places`, the answer key without its list positions on `/geocode`, and how the typed text names the place on `/autocomplete`.
+Nearness is the focus band, capped at the 50 km band, so two namesakes that are both far keep their order.
+Evidence always beats focus, so "Springfield, Illinois" asked from Massachusetts still answers Illinois, and with no focus the better known place stays first.
+`nearer_first` in `src/search/rank_window.rs` applies this to the whole set of equal-evidence answers on every route, and each set keeps the seats it holds in the list, so the order never depends on which answer sits between two namesakes.
 Fame comes before place size (Salzburg the city before the state, Paris in France before Paris in Benin).
 A size prior only decides ties on the words and areas a query states.
 A POI's prominence comes after nearness, else the window would hold the best known of a chain's thousand equal names and the ones near the caller would never make it.
@@ -678,7 +1047,7 @@ Rejected.
 
 ### Evidence is compared in order, never summed
 
-Where. `Evidence`, `TextSearcher::search_variants` and `TextSearcher::search_plan` in `src/search/mod.rs`.
+Where. `Evidence` in `src/search/pool.rs`, and `TextSearcher::search_variants` and `TextSearcher::search_plan` in `src/search/text_search.rs`.
 
 A hit rests on evidence compared in a fixed order.
 First fewer typos, then a stricter pass, then a confirmed postcode, then the parser's score.
@@ -782,6 +1151,7 @@ Documents are collected by text score alone so the index can skip those that can
 A house number, range and postcode are scored in the query so what the key ranks first scores first.
 When the window ends inside a run of equal scores, the run is collected whole up to TIE_WINDOW so the rest of the key can choose, such as "Richmond" the town among a hundred Richmond Roads.
 A run past the tie window, or a near-first search, keys every match, paid by such runs alone.
+A walk that spends the request's document budget stops and answers from the documents it read, and the tie run keys only as many documents as the budget has left.
 
 Rejected.
 
@@ -2103,6 +2473,29 @@ Rejected.
 
 ## HTTP API
 
+### A forward answer carries no score
+
+Where. `ForwardProperties` in `src/response.rs` and `flat_columns` beside it.
+
+A forward answer says how good it is by its place in the list and by four fields.
+The order of the list is the ranking.
+`accuracy` says how precise the point is, `match` says how each stated address part fared, and `fallback` marks an answer that is not what was asked.
+`confidence` is the one number, a probability fit per Pack, and it is absent until the Pack is calibrated.
+Search orders answers by keys compared in turn and never summed, so no single number holds that order.
+Any score would be worked out after ranking, from evidence the other fields already show.
+The text score stays inside search, where it collects the rank window and gives the margin the confidence model reads.
+
+Rejected.
+
+- **Keep the raw text score.** It is unbounded and comparable only within one response, and an answer from the structured stage carried 0.0 above text answers that scored higher.
+- **The share of the query's words the answer carries, each weighted by how rare it is, never rising down the list.** The order comes from where an answer lies before its words, so each share was clamped to the one above it and no longer described its own answer.
+- **The share of stated address parts confirmed in full.** A partial postcode earns nothing, so a correct answer reads as a poor one, and the number repeats what `match` says part by part.
+
+Evidence.
+
+On a Netherlands Pack, 1,964 of 2,000 first answers carried 0.0 under the raw text score.
+Under the share of confirmed parts, first answers at 1.0 fell from 1,911 to 121 of the same 2,000 while 1,998 stayed correct, and 130 of 920 lists rose.
+
 ### /places is a batch item and not a /jobs endpoint
 
 Where. `PLACES` in `src/http/server.rs`.
@@ -2920,12 +3313,12 @@ Rejected.
 Where. `run` in `src/calibration.rs`.
 
 Calibration queries are built from address rows the Pack was not built from.
-The searcher gets a one hour budget so there is effectively no clock, which keeps what calibration learns independent of how loaded the machine was.
+The searcher gets an unlimited work budget, so every reading is searched and walked whole.
 
 Rejected.
 
 - **Fit the confidence model on rows the Pack was built from.** Such a row is found as itself, so a model fit to it rates every answer too high.
-- **Use the normal search time budget during calibration.** Results would depend on how loaded the machine was.
+- **Use the normal request budget during calibration.** The model would learn from answers the budget cut short.
 
 ### Reverse areas come from the query point
 

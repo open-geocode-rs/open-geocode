@@ -11,8 +11,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use fst::{Automaton, IntoStreamer, Map, MapBuilder, Streamer};
-use levenshtein_automata::{DFA, Distance, SINK_STATE};
+use fst::{IntoStreamer, Map, MapBuilder, Streamer};
 use memmap2::Mmap;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -31,7 +30,6 @@ use crate::{
     extsort::{ExternalSorter, Scratch, Sorted, Spill},
     memory::{Budget, Reservation},
     pack,
-    parse::lattice::automaton_builder,
     search::TextSearcher,
     util::codec::{get_bytes, get_u32, put_bytes, put_u64},
 };
@@ -109,21 +107,24 @@ pub(crate) fn cell_box(cell: u32) -> [i32; 4] {
 }
 
 pub(crate) fn ring(cell: u32) -> Vec<u32> {
+    let mut cells = neighbours(cell).collect::<Vec<_>>();
+    cells.sort_unstable();
+    cells.dedup();
+    cells
+}
+
+fn neighbours(cell: u32) -> impl Iterator<Item = u32> {
     let (row, column) = (cell >> 16, cell & 0xFFFF);
     let count = u64::from(columns(row));
-    let mut ring = Vec::with_capacity(12);
-    for near in row.saturating_sub(1)..=(row + 1).min(ROWS - 1) {
+    (row.saturating_sub(1)..=(row + 1).min(ROWS - 1)).flat_map(move |near| {
         let near_count = u64::from(columns(near));
         let first = u64::from(column) * near_count / count;
         let last = ((u64::from(column) + 1) * near_count).div_ceil(count);
-        for at in first as i64 - 1..=last as i64 {
+        (first as i64 - 1..=last as i64).map(move |at| {
             let wrapped = at.rem_euclid(near_count as i64) as u32;
-            ring.push((near << 16) | wrapped);
-        }
-    }
-    ring.sort_unstable();
-    ring.dedup();
-    ring
+            (near << 16) | wrapped
+        })
+    })
 }
 
 pub(crate) fn box_cells(extent: [i32; 4], limit: usize) -> Option<Vec<u32>> {
@@ -205,7 +206,6 @@ impl StreetList {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Place {
-    pub(crate) name: String,
     pub(crate) country: String,
     pub(crate) extent: [i32; 4],
     cells: Option<List>,
@@ -268,11 +268,8 @@ impl StructuredIndex {
         scan(
             &self.streets,
             street,
-            false,
+            countries,
             &mut |named, country, value| {
-                if !country_wanted(countries, country) {
-                    return;
-                }
                 let (Ok(offset), Ok(len)) = (
                     usize::try_from(value >> LENGTH_BITS),
                     usize::try_from(value & ((1 << LENGTH_BITS) - 1)),
@@ -295,34 +292,9 @@ impl StructuredIndex {
         list.docs.get(&self.lists, index)
     }
 
-    pub(crate) fn list_range(
-        &self,
-        list: &StreetList,
-        first: u32,
-        last: u32,
-        cell_of: &impl Fn(DocId) -> u32,
-    ) -> (usize, usize) {
-        let bound = |wanted: u32| {
-            let (mut low, mut high) = (0, list.len());
-            while low < high {
-                let middle = (low + high) / 2;
-                if cell_of(self.list_doc(list, middle)) < wanted {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            low
-        };
-        (bound(first), bound(last.saturating_add(1)))
-    }
-
-    pub(crate) fn places(&self, name: &str, countries: &[String], fuzzy: bool) -> Vec<Place> {
+    pub(crate) fn places(&self, name: &str, countries: &[String]) -> Vec<Place> {
         let mut found = Vec::new();
-        scan(&self.places, name, fuzzy, &mut |named, country, value| {
-            if !country_wanted(countries, country) {
-                return;
-            }
+        scan(&self.places, name, countries, &mut |_, country, value| {
             let Some(entry) = self
                 .place_table
                 .get(&self.place_records, &self.place_cells, value)
@@ -330,7 +302,6 @@ impl StructuredIndex {
                 return;
             };
             found.push(Place {
-                name: String::from_utf8_lossy(named).into_owned(),
                 country: String::from_utf8_lossy(country).into_owned(),
                 extent: entry.extent,
                 cells: entry.cells,
@@ -339,11 +310,12 @@ impl StructuredIndex {
         found
     }
 
-    pub(crate) fn place_cells(&self, place: &Place) -> Vec<u32> {
-        let Some(cells) = place.cells else {
-            return Vec::new();
-        };
-        cells.values(&self.place_cells).collect()
+    pub(super) fn place_ring(&self, place: &Place) -> impl Iterator<Item = u32> + '_ {
+        place
+            .cells
+            .into_iter()
+            .flat_map(|cells| cells.values(&self.place_cells))
+            .flat_map(neighbours)
     }
 
     pub(crate) fn place_holds(&self, place: &Place, cell: u32, lon: i32, lat: i32) -> bool {
@@ -352,7 +324,7 @@ impl StructuredIndex {
             return (west..=east).contains(&lon) && (south..=north).contains(&lat);
         };
         let at = |index: usize| cells.get(&self.place_cells, index);
-        ring(cell).into_iter().any(|near| {
+        neighbours(cell).any(|near| {
             let (mut low, mut high) = (0, cells.len());
             while low < high {
                 let middle = (low + high) / 2;
@@ -372,79 +344,50 @@ impl StructuredIndex {
     }
 }
 
-fn scan(map: &Map<Bytes>, word: &str, fuzzy: bool, visit: &mut Visit<'_>) {
-    let mut split = |key: &[u8], value: u64| {
-        if let Some(at) = key.iter().rposition(|byte| *byte == SEPARATOR) {
-            visit(&key[..at], &key[at + 1..], value);
+pub(super) fn cell_ranges(
+    len: usize,
+    cell_of: impl Fn(usize) -> u32,
+) -> impl FnMut(u32, u32) -> (usize, usize) {
+    let mut previous = 0;
+    let mut low = 0;
+    let mut next = None;
+    let mut bound = move |wanted: u32| {
+        if wanted < previous {
+            low = 0;
+            next = None;
         }
+        previous = wanted;
+        if next.is_some_and(|cell| cell >= wanted) {
+            return low;
+        }
+        next = None;
+        let mut high = len;
+        while low < high {
+            let middle = (low + high) / 2;
+            let cell = cell_of(middle);
+            if cell < wanted {
+                low = middle + 1;
+            } else {
+                high = middle;
+                next = Some(cell);
+            }
+        }
+        low
     };
-    if fuzzy {
-        let Some(first) = word.chars().next() else {
-            return;
-        };
-        let dfa = automaton_builder(1).build_dfa(word);
-        let mut buffer = [0; 4];
-        let lower = first.encode_utf8(&mut buffer).as_bytes().to_vec();
-        let mut upper = lower.clone();
-        upper.push(0xFF);
-        let mut stream = map
-            .search(KeyAutomaton { dfa: &dfa })
-            .ge(&lower)
-            .lt(&upper)
-            .into_stream();
-        while let Some((key, value)) = stream.next() {
-            split(key, value);
-        }
-        return;
-    }
+    move |first, last| (bound(first), bound(last.saturating_add(1)))
+}
+
+fn scan(map: &Map<Bytes>, word: &str, countries: &[String], visit: &mut Visit<'_>) {
     let mut lower = word.as_bytes().to_vec();
     lower.push(SEPARATOR);
     let mut upper = lower.clone();
     *upper.last_mut().expect("separator pushed") = SEPARATOR + 1;
     let mut stream = map.range().ge(&lower).lt(&upper).into_stream();
     while let Some((key, value)) = stream.next() {
-        split(key, value);
-    }
-}
-
-struct KeyAutomaton<'a> {
-    dfa: &'a DFA,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum KeyState {
-    Word(u32),
-    Country,
-    Dead,
-}
-
-impl Automaton for KeyAutomaton<'_> {
-    type State = KeyState;
-
-    fn start(&self) -> KeyState {
-        KeyState::Word(self.dfa.initial_state())
-    }
-
-    fn is_match(&self, state: &KeyState) -> bool {
-        matches!(state, KeyState::Country)
-    }
-
-    fn can_match(&self, state: &KeyState) -> bool {
-        !matches!(state, KeyState::Dead)
-    }
-
-    fn accept(&self, state: &KeyState, byte: u8) -> KeyState {
-        match *state {
-            KeyState::Word(at) if byte == SEPARATOR => match self.dfa.distance(at) {
-                Distance::Exact(_) => KeyState::Country,
-                Distance::AtLeast(_) => KeyState::Dead,
-            },
-            KeyState::Word(at) => match self.dfa.transition(at, byte) {
-                SINK_STATE => KeyState::Dead,
-                next => KeyState::Word(next),
-            },
-            KeyState::Country => KeyState::Country,
-            KeyState::Dead => KeyState::Dead,
+        if let Some(at) = key.iter().rposition(|byte| *byte == SEPARATOR)
+            && country_wanted(countries, &key[at + 1..])
+        {
+            visit(&key[..at], &key[at + 1..], value);
         }
     }
 }
@@ -1034,6 +977,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cell_ranges_skip_empty_runs_and_keep_all_ties_across_overlapping_boxes() {
+        let cells = [2, 2, 4, 500, 501, 501, 501, 800];
+        let reads = std::cell::Cell::new(0);
+        let mut range = cell_ranges(cells.len(), |at| {
+            reads.set(reads.get() + 1);
+            cells[at]
+        });
+        for (first, last) in
+            (0..=900)
+                .map(|n| (n, n))
+                .chain([(3, 501), (0, 4), (2, 2), (800, 900), (501, 501)])
+        {
+            assert_eq!(
+                range(first, last),
+                (
+                    cells.partition_point(|&cell| cell < first),
+                    cells.partition_point(|&cell| cell <= last)
+                )
+            );
+        }
+        assert!(reads.get() < 100, "{} reads over sparse cells", reads.get());
+        let mut empty = cell_ranges(0, |_| unreachable!());
+        assert_eq!(empty(5, 7), (0, 0));
+    }
+
+    #[test]
     fn structured_keys_keep_byte_order_and_value_ties_through_scratch() {
         let mut expected: Vec<(&[u8], u32)> = vec![
             (b"Zstra\xc3\x9fe\x1fde", 7),
@@ -1089,6 +1058,23 @@ mod tests {
             ] {
                 let near = cell(lon.saturating_add(step_lon), lat.saturating_add(step_lat));
                 assert!(ring.contains(&near), "{near} of {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_wraps_at_both_edges_even_where_the_grid_narrows() {
+        for row in [0, 1, ROWS / 4, ROWS / 2, ROWS - 2, ROWS - 1] {
+            let first = row << 16;
+            let last = first | (columns(row) - 1);
+            for (at, across) in [(first, last), (last, first)] {
+                let near = neighbours(at).collect::<Vec<_>>();
+                assert!(near.contains(&across));
+                assert!(near.iter().all(|&other| {
+                    let row = other >> 16;
+                    row < ROWS && (other & 0xFFFF) < columns(row)
+                }));
+                assert_eq!(near.iter().collect::<HashSet<_>>().len(), near.len());
             }
         }
     }

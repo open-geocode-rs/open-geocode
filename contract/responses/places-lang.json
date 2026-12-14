@@ -24,7 +24,6 @@
         "label": "Genève",
         "layer": "locality",
         "name": "Genève",
-        "score": 0.0,
         "source": {
           "dataset": "osm"
         },

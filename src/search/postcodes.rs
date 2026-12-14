@@ -200,14 +200,6 @@ impl Postcodes<'_> {
         Ok(true)
     }
 
-    pub(super) fn postcode_agreement(
-        &self,
-        hit: &TextSearchHit,
-        postcode: &QueryPostcode,
-    ) -> Result<Option<bool>> {
-        Ok(self.postcode_standing(hit, postcode)?.map(Standing::agrees))
-    }
-
     pub(super) fn postcode_standing(
         &self,
         hit: &TextSearchHit,
@@ -672,6 +664,37 @@ mod tests {
 
         assert_eq!(hit_ids(&hits), ["derived:osm:postcode:V6B"]);
         assert_eq!(hits[0].record.layer, "postcode");
+    }
+
+    #[test]
+    fn a_postcode_cannot_turn_another_street_into_the_written_house() {
+        let dir = corpus("street-postcode", |writer| {
+            writer.set_postcode_areas(crate::text_index::PostcodeAreas::new([
+                ("41001".to_string(), [-81.0, 40.0]),
+                ("41002".to_string(), [-80.0, 40.0]),
+            ]));
+            for (id, street, postcode, lon) in [
+                ("osm:node:901", "Rose Lane", "41002", -80.0),
+                ("osm:node:902", "Rose Road", "41001", -81.0),
+            ] {
+                write_located(
+                    writer,
+                    address_record(id, "5", street, None, Some(postcode)),
+                    [lon, 40.0],
+                    None,
+                );
+                writer
+                    .add(&postcode_record(postcode, None, [lon, 40.0]), None)
+                    .expect("postcode");
+            }
+        });
+        let searcher = TextSearcher::open(&dir).expect("searcher");
+        let hits = top_ids(&searcher.without_structured(), "5 Rose Lane 41001");
+        assert_eq!(
+            hits.first().map(String::as_str),
+            Some("osm:node:901"),
+            "{hits:?}"
+        );
     }
 
     #[test]

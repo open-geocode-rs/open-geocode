@@ -13,6 +13,7 @@ pub(super) struct Queries<'a> {
     pub(super) near_words: &'a Memo<NearWords, Arc<[String]>>,
     pub(super) area_words: &'a Memo<RowIndex, Arc<[String]>>,
     pub(super) token_totals: &'a HashMap<Field, u64>,
+    pub(super) place_table: &'a crate::pack::places::Reader,
 }
 
 impl<'a> Queries<'a> {
@@ -126,14 +127,13 @@ impl<'a> Queries<'a> {
         Ok(Box::new(BooleanQuery::new(optional_union(clauses))))
     }
 
-    pub(super) fn bounded(&self, query: Box<dyn Query>, bbox: BoundingBox) -> Bounded {
-        let bounds = quantized_bounds(bbox);
-        Bounded::new(
-            query,
-            bounds,
-            Arc::clone(self.columns),
-            self.blocks.overlapping(bounds),
-        )
+    pub(super) fn bounded(&self, query: Box<dyn Query>, boxes: &[BoundingBox]) -> Bounded {
+        let bounds = boxes
+            .iter()
+            .map(|&bbox| quantized_bounds(bbox))
+            .collect::<Vec<_>>();
+        let ranges = self.blocks.overlapping_any(&bounds);
+        Bounded::new(query, bounds, Arc::clone(self.columns), ranges)
     }
 
     pub(super) fn area_words(&self, record_id: RowIndex) -> Result<Arc<[String]>> {
@@ -200,9 +200,13 @@ impl<'a> Queries<'a> {
             } else {
                 what(&word.text)
             };
-            let occur = if word.required {
+            let occur = if word.required
+                || (pass == Pass::Lenient
+                    && plan.house_number.is_some()
+                    && self.tagger.dictionaries().is_direction(&word.text))
+            {
                 all_stand_in &= stands_in;
-                named.push((Occur::Should, what(&word.text)));
+                named.push(word);
                 Occur::Must
             } else {
                 Occur::Should
@@ -210,10 +214,14 @@ impl<'a> Queries<'a> {
             clauses.push((occur, query));
         }
         if all_stand_in && !named.is_empty() {
+            let names = named
+                .into_iter()
+                .map(|word| (Occur::Should, what(&word.text)))
+                .collect();
             clauses.push((
                 Occur::Must,
                 Box::new(ConstScoreQuery::new(
-                    Box::new(BooleanQuery::new(named)),
+                    Box::new(BooleanQuery::new(names)),
                     0.0,
                 )),
             ));
@@ -259,7 +267,19 @@ impl<'a> Queries<'a> {
                 None
             };
             let clause = match stated {
-                Some(stated) => (Occur::Must, self.locality_part_query(&stated)),
+                Some(stated) => (
+                    Occur::Must,
+                    match &areas.postal {
+                        Some(postcode) => Box::new(BooleanQuery::new(vec![
+                            (Occur::Should, self.locality_part_query(&stated)),
+                            (
+                                Occur::Should,
+                                exact_term(self.fields.postcode_exact, postcode),
+                            ),
+                        ])),
+                        None => self.locality_part_query(&stated),
+                    },
+                ),
                 None => (
                     Occur::Should,
                     self.context_part_query(part, spellings, areas),
@@ -342,24 +362,17 @@ impl<'a> Queries<'a> {
         ))
     }
 
-    pub(super) fn stated_names(
-        &self,
-        part: &ContextPart,
-        known: &HashSet<String>,
-    ) -> Option<StatedNames> {
-        let words = &part.words;
+    pub(super) fn place_runs(&self, words: &[String], known: &HashSet<String>) -> Vec<Vec<String>> {
         let dictionaries = self.tagger.dictionaries();
-        let key = |words: &[String]| dictionary_key(&words.join(" "));
-        let names_place = |key: &str| {
-            dictionaries.contains(NameField::Locality, key)
-                || dictionaries.contains(NameField::Region, key)
-        };
-        let known_words = |words: &[String]| words.iter().all(|word| known.contains(word));
         let is_name = |words: &[String]| {
-            known_words(words) && key(words).is_some_and(|key| names_place(&key))
+            words.iter().all(|word| known.contains(word))
+                && dictionary_key(&words.join(" ")).is_some_and(|key| {
+                    dictionaries.contains(NameField::Locality, &key)
+                        || dictionaries.contains(NameField::Region, &key)
+                })
         };
         if is_name(words) {
-            return Some(StatedNames::whole(words.clone()));
+            return vec![words.to_vec()];
         }
         let mut names = Vec::<Vec<String>>::new();
         let mut start = 0;
@@ -378,56 +391,58 @@ impl<'a> Queries<'a> {
                 None => start += 1,
             }
         }
-        if names.is_empty() {
-            return StatedNames::known_words(part, known);
-        }
-        let ids = names
-            .iter()
-            .map(|name| {
-                key(name)
-                    .map(|key| dictionaries.areas(&key))
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>();
-        let any = ids.iter().enumerate().any(|(index, left)| {
-            ids[index + 1..].iter().any(|right| {
-                !left.is_empty() && !right.is_empty() && !dictionaries.nest(left, right)
-            })
-        });
-        Some(StatedNames {
-            names,
-            any,
-            whole: false,
-        })
+        names
     }
 
-    pub(super) fn stated_area(
+    pub(super) fn area_rows(&self, text: &str) -> Result<Vec<RowIndex>> {
+        let mut rows = Vec::new();
+        for id in self.place_table.exact(text) {
+            let entry = self.place_table.entry(id)?;
+            if entry.kind != crate::pack::places::Kind::Postal
+                && let Some(row) = entry.row
+            {
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    pub(super) fn stated_names(
         &self,
         part: &ContextPart,
         known: &HashSet<String>,
-        postcode: Option<&str>,
-    ) -> Result<Option<StatedArea>> {
-        let names = match part.label {
-            Label::Locality => self.stated_names(part, known),
-            _ => StatedNames::known_words(part, known),
-        };
-        let Some(names) = names else {
-            return Ok(None);
-        };
-        let postal = match (part.label, postcode) {
-            (Label::Locality, Some(postcode)) => self.postal_town(&names, postcode)?,
-            _ => false,
-        };
-        Ok(Some(StatedArea {
-            label: part.label,
-            names,
-            postal,
-        }))
+    ) -> Option<StatedNames> {
+        let names = self.place_runs(&part.words, known);
+        match names.as_slice() {
+            [] => return StatedNames::known_words(part, known),
+            [whole] if *whole == part.words => return Some(StatedNames::whole(whole.clone())),
+            _ => {}
+        }
+        let table = self.place_table;
+        let ids = names
+            .iter()
+            .map(|name| table.exact(&name.join(" ")))
+            .collect::<Vec<_>>();
+        let any = ids.iter().enumerate().any(|(index, left)| {
+            ids[index + 1..].iter().any(|right| {
+                !left.is_empty()
+                    && !right.is_empty()
+                    && !left.iter().any(|&a| {
+                        table.extent(a).is_ok_and(|extent| {
+                            right.iter().any(|&b| {
+                                a == b
+                                    || table.extent(b).is_ok_and(|other| extent.intersects(&other))
+                            })
+                        })
+                    })
+            })
+        });
+        Some(StatedNames { names, any })
     }
 
-    pub(super) fn postal_town(&self, names: &StatedNames, postcode: &str) -> Result<bool> {
+    pub(super) fn postal_town(&self, names: &[Vec<String>], postcode: &str) -> Result<bool> {
         let searcher = self.reader.searcher();
-        for name in &names.names {
+        for name in names {
             let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![
                 (
                     Occur::Must,
@@ -451,6 +466,48 @@ impl<'a> Queries<'a> {
             }
         }
         Ok(false)
+    }
+
+    pub(super) fn places_named(&self, key: &str) -> Result<Vec<RowIndex>> {
+        let mut clauses = key
+            .split_whitespace()
+            .map(|word| {
+                (
+                    Occur::Must,
+                    Box::new(TermQuery::new(
+                        Term::from_field_text(self.fields.name_text, word),
+                        IndexRecordOption::Basic,
+                    )) as Box<dyn Query>,
+                )
+            })
+            .collect::<Vec<_>>();
+        if clauses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let layers = [Layer::Locality, Layer::Neighbourhood, Layer::Place]
+            .map(|layer| (Occur::Should, self.layer_query(layer.as_str())));
+        clauses.push((Occur::Must, Box::new(BooleanQuery::new(layers.into()))));
+        let searcher = self.reader.searcher();
+        let docs = searcher.search(
+            &BooleanQuery::new(clauses),
+            &TopDocs::with_limit(MAX_PLACES_NAMED),
+        )?;
+        let records = self.pack.records();
+        let mut places = Vec::new();
+        for (_, doc) in docs {
+            let (first, count) = document_records(self.columns, &searcher, doc)?;
+            for offset in 0..count {
+                let record_id = first + offset;
+                if records
+                    .names(record_id)?
+                    .iter()
+                    .any(|name| search_key(name).as_deref() == Some(key))
+                {
+                    places.push(record_id);
+                }
+            }
+        }
+        Ok(places)
     }
 
     pub(super) fn known_area_words<'w>(
@@ -638,17 +695,16 @@ impl<'a> Queries<'a> {
         let searcher = self.reader.searcher();
         let mut spellings = Spellings::default();
         for plan in plans {
-            let subject_fields = if plan.house_number.is_some() {
-                vec![self.fields.street_text, self.fields.context_text]
+            let subject: &[Field] = if plan.house_number.is_some() {
+                &[self.fields.street_text, self.fields.context_text]
             } else {
-                vec![
+                &[
                     self.fields.name_text,
                     self.fields.content_text,
                     self.fields.context_text,
                 ]
             };
             let context_fields = [self.fields.context_text];
-            let subject = &subject_fields[..];
             let words = (plan.subject.iter())
                 .map(|word| (word.text.as_str(), word.corrected.as_deref(), subject))
                 .chain(
@@ -668,56 +724,48 @@ impl<'a> Queries<'a> {
                         .map(|word| (word.as_str(), None, &context_fields[..])),
                 );
             for (word, correction, fields) in words {
+                let variants = numbered_area::respellings(word);
+                let edits = allowed_edits(word);
+                let correction = correction.filter(|text| typo_distance(word, text).is_some());
                 for &field in fields {
-                    let respelt = numbered_area::respellings(word)
-                        .into_iter()
+                    let std::collections::hash_map::Entry::Vacant(slot) =
+                        spellings.words.entry((field, word.to_owned()))
+                    else {
+                        continue;
+                    };
+                    let respelt = variants
+                        .iter()
                         .filter(|text| {
                             self.doc_freq(&searcher, &Term::from_field_text(field, text))
                                 .is_ok_and(|documents| documents > 0)
                         })
+                        .cloned()
                         .collect::<Vec<_>>();
-                    if !respelt.is_empty() {
-                        spellings.words.insert(
-                            (field, word.to_string()),
-                            Spelt {
-                                corrected: None,
-                                near: respelt,
-                            },
-                        );
-                    }
-                }
-                let Some(most) = allowed_edits(word) else {
-                    continue;
-                };
-                let dfa = automaton_builder(most).build_dfa(word);
-                let first = first_chars(word);
-                let correction = correction
-                    .filter(|correction| {
-                        correction.starts_with(first)
-                            && matches!(dfa.eval(correction), Distance::Exact(_))
-                    })
-                    .map(str::to_string);
-                for &field in fields {
-                    if spellings.words.contains_key(&(field, word.to_string())) {
-                        continue;
-                    }
-                    let near = self.near_terms(
-                        &searcher,
-                        field,
-                        word,
-                        Edits::Whole(most),
-                        correction.as_deref(),
-                    )?;
-                    if near.is_empty() && correction.is_none() {
-                        continue;
-                    }
-                    spellings.words.insert(
-                        (field, word.to_string()),
+                    let spelt = if respelt.is_empty() {
+                        let Some(most) = edits else {
+                            continue;
+                        };
+                        let near = self.near_terms(
+                            &searcher,
+                            field,
+                            word,
+                            Edits::Whole(most),
+                            correction,
+                        )?;
+                        if near.is_empty() && correction.is_none() {
+                            continue;
+                        }
                         Spelt {
-                            corrected: correction.clone(),
+                            corrected: correction.map(str::to_owned),
                             near,
-                        },
-                    );
+                        }
+                    } else {
+                        Spelt {
+                            corrected: None,
+                            near: respelt,
+                        }
+                    };
+                    slot.insert(spelt);
                 }
             }
         }
@@ -1139,7 +1187,7 @@ impl<'a> Queries<'a> {
         clauses.push(self.parcel_clause());
         let query: Box<dyn Query> = Box::new(BooleanQuery::new(clauses));
         Ok(Some(match filters.bbox {
-            Some(bbox) => Box::new(self.bounded(query, bbox)),
+            Some(bbox) => Box::new(self.bounded(query, &[bbox])),
             None => query,
         }))
     }
@@ -1255,13 +1303,17 @@ mod tests {
     ];
 
     #[test]
-    fn a_bounded_query_skips_blocks_and_keeps_every_overlapping_match() {
+    fn a_bounded_query_skips_blocks_and_keeps_every_match_overlapping_any_box() {
         let (searcher, text, columns, blocks) = extent_index();
+        let sets = EXTENT_BOXES
+            .iter()
+            .map(|&bounds| vec![bounds])
+            .chain(EXTENT_BOXES.windows(2).map(<[_]>::to_vec))
+            .collect::<Vec<_>>();
         for word in ["a", "b"] {
             let inner = union::tests::term(text, word);
             let every = union::tests::scored(&searcher, inner.as_ref());
-            for bounds in EXTENT_BOXES {
-                let [low_lon, low_lat, high_lon, high_lat] = bounds;
+            for boxes in &sets {
                 let expected = every
                     .iter()
                     .filter(|(address, _)| {
@@ -1269,34 +1321,36 @@ mod tests {
                             [&searcher.segment_reader(address.segment_ord).segment_id()]
                             .extent;
                         let doc = address.doc_id;
-                        held.min_lon
-                            .first(doc)
-                            .is_some_and(|value| value <= high_lon)
-                            && held
-                                .max_lon
+                        boxes.iter().any(|&[low_lon, low_lat, high_lon, high_lat]| {
+                            held.min_lon
                                 .first(doc)
-                                .is_some_and(|value| value >= low_lon)
-                            && held
-                                .min_lat
-                                .first(doc)
-                                .is_some_and(|value| value <= high_lat)
-                            && held
-                                .max_lat
-                                .first(doc)
-                                .is_some_and(|value| value >= low_lat)
+                                .is_some_and(|value| value <= high_lon)
+                                && held
+                                    .max_lon
+                                    .first(doc)
+                                    .is_some_and(|value| value >= low_lon)
+                                && held
+                                    .min_lat
+                                    .first(doc)
+                                    .is_some_and(|value| value <= high_lat)
+                                && held
+                                    .max_lat
+                                    .first(doc)
+                                    .is_some_and(|value| value >= low_lat)
+                        })
                     })
                     .copied()
                     .collect::<Vec<_>>();
                 let bounded = Bounded::new(
                     inner.box_clone(),
-                    bounds,
+                    boxes.clone(),
                     Arc::clone(&columns),
-                    blocks.overlapping(bounds),
+                    blocks.overlapping_any(boxes),
                 );
                 assert_eq!(
                     union::tests::scored(&searcher, &bounded),
                     expected,
-                    "{word} {bounds:?}"
+                    "{word} {boxes:?}"
                 );
             }
         }

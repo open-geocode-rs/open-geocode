@@ -10,7 +10,13 @@ pub mod postcode;
 pub(crate) mod training;
 pub mod weights;
 
-use std::{collections::HashMap, fmt, rc::Rc, sync::OnceLock};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
 
 use crate::error::Result;
 use levenshtein_automata::{DFA, LevenshteinAutomatonBuilder};
@@ -28,6 +34,8 @@ use crate::util::street_words::expand_address_abbreviations;
 use crate::util::street_words::expand_final_direction;
 use crate::{
     container::Container,
+    pack::places,
+    record::PlaceLayer,
     util::fold::{Piece, search_key, search_pieces},
 };
 
@@ -440,6 +448,14 @@ impl Gap {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlaceNesting {
+    #[default]
+    Unchecked,
+    Nested,
+    Apart,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedQuery {
     pub tokens: Vec<Tagged>,
@@ -447,6 +463,8 @@ pub struct ParsedQuery {
     pub corrections: Vec<Option<String>>,
     pub country: Option<CountryCode>,
     pub score: f32,
+    pub nesting: PlaceNesting,
+    pub towns_apart: bool,
 }
 
 impl ParsedQuery {
@@ -490,6 +508,7 @@ impl LabelSet {
 
 pub struct LatticeTagger {
     dictionaries: Dictionaries,
+    places: Option<Arc<places::Reader>>,
     postcodes: &'static Table,
     weights: Weights,
 }
@@ -552,6 +571,7 @@ impl fmt::Debug for LatticeTagger {
         formatter
             .debug_struct("LatticeTagger")
             .field("dictionaries", &self.dictionaries)
+            .field("places", &self.places)
             .finish_non_exhaustive()
     }
 }
@@ -566,9 +586,15 @@ impl LatticeTagger {
     pub fn new(dictionaries: Dictionaries, weights: Weights) -> Self {
         Self {
             dictionaries,
+            places: None,
             postcodes: Table::global(),
             weights,
         }
+    }
+
+    pub fn with_places(mut self, places: Arc<places::Reader>) -> Self {
+        self.places = Some(places);
+        self
     }
 
     pub fn cut(&self, tokens: &Tokens) -> Tokens {
@@ -593,6 +619,10 @@ impl LatticeTagger {
 
     pub fn set_weights(&mut self, weights: Weights) {
         self.weights = weights;
+    }
+
+    pub(crate) fn into_weights(self) -> Weights {
+        self.weights
     }
 
     pub fn names_street(&self, words: &[String]) -> bool {
@@ -675,7 +705,7 @@ impl LatticeTagger {
                 None => parsed.push(reading),
             }
         }
-        parsed.sort_by(|left, right| right.score.total_cmp(&left.score));
+        Self::band(&mut parsed);
         parsed.truncate(n);
         if let Some(best) = parsed.first() {
             explanation.best = best.score;
@@ -703,30 +733,6 @@ impl LatticeTagger {
                     .all(|set| set.is_empty() || set.contains(label))
         };
         decode::best_allowed(lattice, &self.weights, &allows).map(|path| path.score)
-    }
-
-    pub fn place_probabilities(&self, explanation: &Explanation) -> Vec<f32> {
-        let lattice = &explanation.lattice;
-        let marginals = forward_backward::label_marginals(lattice, &self.weights);
-        let words = lattice
-            .units
-            .token_of
-            .iter()
-            .max()
-            .map_or(0, |last| last + 1);
-        let mut sums = vec![(0.0f64, 0usize); words];
-        for (unit, marginal) in marginals.iter().enumerate() {
-            let place = [Label::Locality, Label::Region, Label::Postcode]
-                .iter()
-                .map(|label| marginal[*label as usize])
-                .sum::<f64>();
-            let token = lattice.units.token_of[unit];
-            sums[token].0 += place;
-            sums[token].1 += 1;
-        }
-        sums.into_iter()
-            .map(|(sum, count)| (sum / count.max(1) as f64).clamp(0.0, 1.0) as f32)
-            .collect()
     }
 
     fn trailing_country(&self, tokens: &Tokens) -> Option<usize> {
@@ -763,11 +769,14 @@ impl LatticeTagger {
         }
         let flat = |span: &decode::Span, label: Label| signed_allows(lattice, signed, span, label);
         let allows: Option<decode::Allows<'_>> = signed.contains(&true).then_some(&flat);
+        let nesting = self.nesting(lattice);
         let mut paths = decode::best(lattice, &self.weights, n, allows);
-        if !paths.iter().all(|path| self.is_one_address(lattice, path)) {
+        if !paths.iter().all(|path| {
+            Self::is_well_formed(lattice, path) && nesting.of(path).nesting != PlaceNesting::Apart
+        }) {
             let addresses = decode::best(lattice, &self.weights, n.max(CONSTRAINED_PATHS), allows)
                 .into_iter()
-                .filter(|path| self.is_one_address(lattice, path))
+                .filter(|path| Self::is_well_formed(lattice, path))
                 .collect::<Vec<_>>();
             if !addresses.is_empty() {
                 paths = addresses;
@@ -782,11 +791,11 @@ impl LatticeTagger {
             .map_or((&tokens.words, &lattice.units), |(cut, units)| {
                 (&cut.words, units)
             });
-        paths
+        let mut parsed = paths
             .into_iter()
-            .take(n)
             .map(|path| {
                 let labels = path.labels(lattice);
+                let verdict = nesting.of(&path);
                 let (pieces, corrections) = lattice
                     .units
                     .corrected_pieces(&path.segments(lattice), &lattice.corrections);
@@ -803,12 +812,17 @@ impl LatticeTagger {
                     corrections,
                     country: path.country,
                     score: path.score,
+                    nesting: verdict.nesting,
+                    towns_apart: verdict.towns_apart,
                 }
             })
-            .collect()
+            .collect::<Vec<_>>();
+        Self::band(&mut parsed);
+        parsed.truncate(n);
+        parsed
     }
 
-    fn is_one_address(&self, lattice: &Lattice, path: &decode::Path) -> bool {
+    fn is_well_formed(lattice: &Lattice, path: &decode::Path) -> bool {
         let labels = path.labels(lattice);
         for label in [Label::Country, Label::Region, Label::Postcode] {
             let fields = labels
@@ -829,28 +843,39 @@ impl LatticeTagger {
                     .chars()
                     .any(is_numeral)
         });
-        if numberless_house {
-            return false;
+        !numberless_house
+    }
+
+    fn nesting<'a>(&'a self, lattice: &'a Lattice) -> Nesting<'a> {
+        Nesting {
+            table: self.places.as_deref(),
+            lattice,
+            ids: RefCell::default(),
+            pairs: RefCell::default(),
         }
-        let places = path
-            .segments
-            .iter()
-            .filter(|segment| {
-                matches!(
-                    segment.label,
-                    Label::Locality | Label::Region | Label::Country
-                )
+    }
+
+    fn place_ids(&self, key: &str) -> Vec<u32> {
+        let Some(table) = &self.places else {
+            return Vec::new();
+        };
+        table
+            .named(key)
+            .into_iter()
+            .filter(|&id| {
+                table.entry(id).is_ok_and(|entry| {
+                    matches!(entry.kind, places::Kind::Outline | places::Kind::Dot)
+                })
             })
-            .filter_map(|segment| {
-                let span = &lattice.spans[segment.span];
-                lattice.place(span.start, span.end)
-            })
-            .collect::<Vec<_>>();
-        places.iter().enumerate().all(|(index, left)| {
-            places[index + 1..]
-                .iter()
-                .all(|right| self.dictionaries.nest(left, right))
-        })
+            .collect()
+    }
+
+    fn band(readings: &mut [ParsedQuery]) {
+        readings.sort_by(|left, right| {
+            left.towns_apart
+                .cmp(&right.towns_apart)
+                .then(right.score.total_cmp(&left.score))
+        });
     }
 
     fn lattice(&self, tokens: &Tokens, suppression: &Suppression) -> Lattice {
@@ -978,7 +1003,7 @@ impl LatticeTagger {
                 if area {
                     let ids = [&key.key, &key.expanded]
                         .into_iter()
-                        .map(|key| self.dictionaries.areas(key))
+                        .map(|key| self.place_ids(key))
                         .find(|ids| !ids.is_empty());
                     if let Some(ids) = ids {
                         places.push((start, end, ids));
@@ -1164,6 +1189,124 @@ impl Tagger for LatticeTagger {
 pub(crate) struct Chain {
     pub pieces: usize,
     pub region: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Verdict {
+    nesting: PlaceNesting,
+    towns_apart: bool,
+}
+
+type Place = (usize, Label);
+
+struct Nesting<'a> {
+    table: Option<&'a places::Reader>,
+    lattice: &'a Lattice,
+    ids: RefCell<HashMap<Place, Rc<[u32]>>>,
+    pairs: RefCell<HashMap<(Place, Place), bool>>,
+}
+
+impl Nesting<'_> {
+    fn of(&self, path: &decode::Path) -> Verdict {
+        let places = path
+            .segments
+            .iter()
+            .filter(|segment| {
+                matches!(
+                    segment.label,
+                    Label::Locality | Label::Region | Label::Country
+                )
+            })
+            .map(|segment| (segment.span, segment.label))
+            .collect::<Vec<_>>();
+        let placed = places
+            .iter()
+            .copied()
+            .filter(|&place| !self.ids(place).is_empty())
+            .collect::<Vec<_>>();
+        if placed.len() < 2 {
+            return Verdict {
+                nesting: PlaceNesting::Unchecked,
+                towns_apart: false,
+            };
+        }
+        if self.all_nest(&placed) {
+            return Verdict {
+                nesting: PlaceNesting::Nested,
+                towns_apart: false,
+            };
+        }
+        let towns = places
+            .iter()
+            .copied()
+            .filter(|(_, label)| *label == Label::Locality)
+            .collect::<Vec<_>>();
+        let towns_verified =
+            towns.iter().all(|&town| !self.ids(town).is_empty()) && self.all_nest(&towns);
+        Verdict {
+            nesting: PlaceNesting::Apart,
+            towns_apart: !towns_verified,
+        }
+    }
+
+    fn ids(&self, place: Place) -> Rc<[u32]> {
+        if let Some(ids) = self.ids.borrow().get(&place) {
+            return Rc::clone(ids);
+        }
+        let (span, label) = place;
+        let span = &self.lattice.spans[span];
+        let ids: Rc<[u32]> = match (self.table, self.lattice.place(span.start, span.end)) {
+            (Some(table), Some(ids)) => ids
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    table
+                        .entry(id)
+                        .is_ok_and(|entry| names_a_place_of(label, entry.tier))
+                })
+                .collect(),
+            _ => Rc::from([]),
+        };
+        self.ids.borrow_mut().insert(place, Rc::clone(&ids));
+        ids
+    }
+
+    fn all_nest(&self, places: &[Place]) -> bool {
+        places.iter().enumerate().all(|(index, &left)| {
+            places[index + 1..]
+                .iter()
+                .all(|&right| self.nest(left, right))
+        })
+    }
+
+    fn nest(&self, left: Place, right: Place) -> bool {
+        if let Some(&nests) = self.pairs.borrow().get(&(left, right)) {
+            return nests;
+        }
+        let (lefts, rights) = (self.ids(left), self.ids(right));
+        let nests = lefts.iter().any(|id| rights.contains(id))
+            || self.table.is_some_and(|table| {
+                lefts.iter().any(|&left| {
+                    table.extent(left).is_ok_and(|left| {
+                        rights.iter().any(|&right| {
+                            table
+                                .extent(right)
+                                .is_ok_and(|right| right.intersects(&left))
+                        })
+                    })
+                })
+            });
+        self.pairs.borrow_mut().insert((left, right), nests);
+        nests
+    }
+}
+
+fn names_a_place_of(label: Label, tier: Option<PlaceLayer>) -> bool {
+    match label {
+        Label::Country => tier == Some(PlaceLayer::Country),
+        Label::Region => matches!(tier, Some(PlaceLayer::Region | PlaceLayer::SubRegion)),
+        _ => true,
+    }
 }
 
 struct Chains {

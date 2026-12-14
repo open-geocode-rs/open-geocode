@@ -367,7 +367,7 @@ mod tests {
     async fn probe(lookups: &Lookups) {
         let answered = tokio::time::timeout(
             Duration::from_secs(2),
-            lookups.run(Class::Interactive, || Ok(7)),
+            lookups.run(Class::Standard, || Ok(7)),
         )
         .await
         .expect("the probe is answered in time");

@@ -91,6 +91,19 @@ fn write_pack(dir: &Path) {
         .collect(),
     );
     writer.set_subdivision_codes([(region, "CA-ON".to_string())].into_iter().collect());
+    writer.set_context_names(
+        [
+            (country, "Canada"),
+            (region, "Ontario"),
+            (district, "Toronto Division"),
+            (locality, "Toronto"),
+            (sublocality, "Old Toronto"),
+            (neighbourhood, "Financial District"),
+        ]
+        .into_iter()
+        .map(|(id, name)| (id, vec![name.to_string()]))
+        .collect(),
+    );
     let context = Some(RecordContext {
         admin_context: AdminContextTuple::from_tiers([
             (PlaceLayer::Country, country),

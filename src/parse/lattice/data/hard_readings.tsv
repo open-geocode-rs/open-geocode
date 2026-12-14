@@ -1,0 +1,10 @@
+# Hard queries: queries a trained parser read wrong, with their right reading.
+# Every build trains on each line whose country and names its Pack holds, as a fixed share of its training rows, so the fix survives the next training.
+# country	query	labels, one a word	source
+NL	Hoofdstraat 37, 6049 EA Herten	street house_number postcode postcode locality	#92, 6049 EA has the Dutch postcode shape
+CA	Peterborough ON	locality region	7927f30e
+US	Exeter, RI	locality region	8e84ce1d
+US	100 Main Street, Columbus, IN	house_number street street locality region	#141
+US	1600 amphitheatre pkwy mountain view ca	house_number street street locality locality region	#243
+FR	FR	country	d3cb12ee
+	District Ave #300	street street unit	DECISIONS.md, a written number sign makes the number a flat or suite

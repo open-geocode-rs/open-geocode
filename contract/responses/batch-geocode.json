@@ -55,7 +55,6 @@
                 "street": "matched"
               },
               "name": "10 King Street",
-              "score": 5.158265,
               "source": {
                 "dataset": "osm"
               },

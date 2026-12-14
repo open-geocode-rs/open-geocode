@@ -540,7 +540,7 @@ async fn geocode_types_keep_the_kinds_asked() {
             "houseNumberType": "PA",
             "address": queen_address(),
             "position": {"lat": 43.0, "lng": -79.002},
-            "scoring": {"queryScore": 0.75, "fieldScore": {"streets": [1.0], "city": 0.5}},
+            "scoring": {"queryScore": 0.5, "fieldScore": {"streets": [1.0]}},
         }]})
     );
 

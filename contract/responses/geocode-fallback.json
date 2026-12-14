@@ -27,7 +27,6 @@
           "street": "unmatched"
         },
         "name": "Toronto",
-        "score": 13.642908,
         "source": {
           "dataset": "osm"
         },
