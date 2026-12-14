@@ -1268,6 +1268,56 @@ mod tests {
         }
 
         #[test]
+        fn a_tagger_opens_without_a_table_and_never_writes_one() {
+            use crate::parse::lattice::{LatticeTagger, PlaceNesting};
+            let dir = corpus("places-tagger", |writer| {
+                let indiana = place(
+                    writer,
+                    Region,
+                    "Indiana",
+                    ObjectType::Relation,
+                    1,
+                    [-86.1, 39.8],
+                    None,
+                );
+                let town = place(
+                    writer,
+                    Locality,
+                    "Columbus",
+                    ObjectType::Relation,
+                    2,
+                    [-85.92, 39.2],
+                    enclosed(&[(Region, indiana)], &[indiana]),
+                );
+                let mut house =
+                    address_record("osm:node:10", "100", "Main Street", Some("Columbus"), None);
+                house.address.region = Some("Indiana".to_string());
+                write_located(
+                    writer,
+                    house,
+                    [-85.92, 39.2],
+                    enclosed(&[(Region, indiana), (Locality, town)], &[town, indiana]),
+                );
+            });
+            let pack = pack::Reader::open(&dir).expect("pack");
+            let path = sidecar_path(pack.path());
+            std::fs::remove_file(&path).expect("the table the build left behind");
+            let nesting = || {
+                let tagger = LatticeTagger::open(&dir).expect("tagger");
+                tagger.parse("100 main street, columbus, indiana")[0].nesting
+            };
+
+            assert_eq!(nesting(), PlaceNesting::Unchecked);
+            assert!(!path.exists(), "no table is written beside the Pack");
+
+            build(&pack)
+                .expect("build")
+                .write(&path, pack.container().fingerprint())
+                .expect("write");
+            assert_eq!(nesting(), PlaceNesting::Nested);
+        }
+
+        #[test]
         fn a_town_name_written_on_most_addresses_of_a_tuple_names_that_tuple() {
             let mut rows = HashMap::new();
             let dir = corpus("places-named", |writer| {

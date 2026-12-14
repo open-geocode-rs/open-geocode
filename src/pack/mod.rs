@@ -1990,8 +1990,15 @@ fn written_in(name: &str, code: &str) -> bool {
 impl crate::parse::lattice::LatticeTagger {
     pub fn open(pack: &Path) -> Result<Self> {
         let pack = Reader::open(pack)?;
-        Ok(Self::from_container(pack.container())?
-            .with_places(std::sync::Arc::new(places::load(&pack)?)))
+        let tagger = Self::from_container(pack.container())?;
+        let table = places::Reader::open(
+            &places::sidecar_path(pack.path()),
+            pack.container().fingerprint(),
+        );
+        Ok(match table {
+            Ok(table) => tagger.with_places(std::sync::Arc::new(table)),
+            Err(_) => tagger,
+        })
     }
 }
 

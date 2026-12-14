@@ -537,6 +537,7 @@ An entry holds the place's extent, the sorted list of context tuples it covers.
 Resolve finds the places a query names through the table, and two places nest when their extents share a tuple.
 Judge counts a record inside a stated place when its tuple lies in the place's extent.
 The table is tied to its Pack by fingerprint, and a server builds it when it is missing or stale, so there is one code path.
+The parse query command reads a table that matches its Pack and never builds one, so it runs on a read-only folder, and without a table it reports nesting as unchecked.
 A town name written on at least a fifth of the addresses of a tuple gives a Named entry holding that tuple.
 The fifth is low enough for the mailing name of an unincorporated area, written beside the county's own names, and high enough that a stray locality names nothing.
 
