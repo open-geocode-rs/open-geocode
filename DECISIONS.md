@@ -35,6 +35,7 @@ Street alternatives in other namesake towns can have identical labels even thoug
 A matching street without the requested house represents its locality once, unless a better answer already represents it.
 Comparing rendered labels would discard distinct towns and retaining the streets would repeat the same suggestion.
 The permutation test changes which town has the house and which has just the street, then checks every small page size.
+A stated place or namesake town added this way obeys the bounding box, the layer and the countries of the request, as every other answer does.
 
 ### A small page is a prefix of the default address search
 

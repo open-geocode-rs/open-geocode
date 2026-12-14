@@ -588,7 +588,7 @@ impl TextSearcher {
 
     pub(crate) fn follow_stated(
         &self,
-        query: &str,
+        options: &TextSearchOptions,
         hits: &mut Vec<TextSearchHit>,
         limit: usize,
     ) -> Result<()> {
@@ -597,12 +597,12 @@ impl TextSearcher {
         }
         let plans = readings(
             &self.queries(),
-            &clean_query(query.trim()),
+            &clean_query(options.query.trim()),
             &[],
             Parses::All,
         )?
         .plans;
-        self.stated_after(hits, &plans, limit)
+        self.stated_after(hits, &plans, options, limit)
     }
 
     fn namesake_towns_after_house(
@@ -610,6 +610,7 @@ impl TextSearcher {
         hits: &mut Vec<TextSearchHit>,
         town: &placement::Stated,
         added: &[RowIndex],
+        options: &TextSearchOptions,
     ) -> Result<()> {
         let alternative = |hit: &TextSearchHit| {
             hit.fallback
@@ -647,7 +648,9 @@ impl TextSearcher {
                     place.matched = hit.matched;
                     place.matched.street = Some(PartMatch::Unmatched);
                     place.matched.locality = Some(PartMatch::Matched);
-                    hits.push(place);
+                    if self.in_scope(options, &place)? {
+                        hits.push(place);
+                    }
                 }
             } else {
                 hits.push(hit);
@@ -660,6 +663,7 @@ impl TextSearcher {
         &self,
         hits: &mut Vec<TextSearchHit>,
         plans: &[QueryPlan],
+        options: &TextSearchOptions,
         limit: usize,
     ) -> Result<()> {
         let Some(top) = hits.first().filter(|hit| hit.fallback) else {
@@ -720,18 +724,25 @@ impl TextSearcher {
         if house_in_another_region(top)
             && let Some(town) = &stated.town
         {
-            self.namesake_towns_after_house(hits, town, &added)?;
+            self.namesake_towns_after_house(hits, town, &added, options)?;
         }
         if added.is_empty() {
             return Ok(());
         }
-        for (at, row) in (1..).zip(added) {
-            let mut hit = match hits.iter().position(|hit| hit.record_id == row) {
-                Some(found) => hits.remove(found),
-                None => TextSearchHit::of_record(row, self.pack.record_summary(row)?),
+        let mut at = 1;
+        for row in added {
+            let mut hit = if let Some(found) = hits.iter().position(|hit| hit.record_id == row) {
+                hits.remove(found)
+            } else {
+                let hit = TextSearchHit::of_record(row, self.pack.record_summary(row)?);
+                if !self.in_scope(options, &hit)? {
+                    continue;
+                }
+                hit
             };
             mark_place(&mut hit);
             hits.insert(at, hit);
+            at += 1;
         }
         hits.truncate(limit);
 
@@ -1396,7 +1407,12 @@ mod tests {
             for limit in 1..=7 {
                 let mut answers = hits.clone();
                 searcher
-                    .stated_after(&mut answers, std::slice::from_ref(&plan), limit)
+                    .stated_after(
+                        &mut answers,
+                        std::slice::from_ref(&plan),
+                        &TextSearchOptions::new("", limit),
+                        limit,
+                    )
                     .expect("alternatives");
                 assert_eq!(
                     answers.iter().map(|h| h.record_id).collect::<Vec<_>>(),
@@ -1405,6 +1421,41 @@ mod tests {
                 assert!(answers.iter().all(|answer| answer.fallback));
             }
         }
+        let hits = vec![
+            hit(rows[1].1),
+            hit(rows[2].1),
+            hit(rows[1].2),
+            hit(rows[2].2),
+            hit(rows[3].2),
+        ];
+        let scoped = |options: TextSearchOptions| {
+            let mut answers = hits.clone();
+            searcher
+                .stated_after(&mut answers, std::slice::from_ref(&plan), &options, 7)
+                .expect("alternatives");
+            answers.iter().map(|h| h.record_id).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            scoped(TextSearchOptions {
+                bbox: Some(BoundingBox {
+                    min_lon: -86.0,
+                    min_lat: 35.5,
+                    max_lon: -84.0,
+                    max_lat: 37.5,
+                }),
+                ..TextSearchOptions::new("", 7)
+            }),
+            [rows[1].1, rows[2].1],
+            "the stated town and region and the third namesake town lie outside the box"
+        );
+        assert_eq!(
+            scoped(TextSearchOptions {
+                layer: Some("locality".into()),
+                ..TextSearchOptions::new("", 7)
+            }),
+            [rows[1].1, rows[0].0, rows[2].1, rows[3].0],
+            "the stated region is not of the layer asked for"
+        );
     }
 
     #[test]

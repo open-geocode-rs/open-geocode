@@ -585,7 +585,7 @@ impl TextSearcher {
         else {
             return Ok(None);
         };
-        self.stated_after(&mut places, &[plan], limit)?;
+        self.stated_after(&mut places, &[plan], options, limit)?;
         if !self.places {
             stated_country(&options.countries, &mut places);
         }
@@ -653,7 +653,7 @@ impl TextSearcher {
                 )
             });
             if !(bare || below_town) || places.len() >= limit {
-                self.stated_after(&mut places, &[plan], limit)?;
+                self.stated_after(&mut places, &[plan], options, limit)?;
                 return Ok(places);
             }
             lead = places;
@@ -702,7 +702,7 @@ impl TextSearcher {
             lead.truncate(limit);
             hits = lead;
         }
-        self.stated_after(&mut hits, &variants.plans, limit)?;
+        self.stated_after(&mut hits, &variants.plans, options, limit)?;
         Ok(hits)
     }
 

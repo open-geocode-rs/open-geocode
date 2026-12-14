@@ -1090,9 +1090,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             };
             typed.place(&mut hits)?;
             let mut hits = places_before_their_access_points(hits);
-            state
-                .searcher
-                .follow_stated(&options.query, &mut hits, limit)?;
+            state.searcher.follow_stated(&options, &mut hits, limit)?;
             typed.finish(&mut hits)?;
             let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
             let held = found.features.len();
@@ -3818,6 +3816,19 @@ pub(crate) mod router_tests {
                     "{route} {query}: the contradicted stated place follows once: {found:?}"
                 );
             }
+        }
+        for route in ["geocode", "autocomplete", "places"] {
+            let found = ask(format!("/{route}?q=Brenmoor%2C%20Wesmark&bbox=21,50,22,51")).await;
+            assert_eq!(
+                found.first(),
+                Some(&town),
+                "{route}: the stated town inside the box leads: {found:?}"
+            );
+            assert_eq!(
+                found.iter().filter(|answer| **answer == stated).count(),
+                0,
+                "{route}: the stated region outside the box is not added: {found:?}"
+            );
         }
         for route in ["geocode", "autocomplete", "places"] {
             let found = ask(format!("/{route}?q=Brenmoor%2C%20Ostra")).await;
