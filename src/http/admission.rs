@@ -364,8 +364,6 @@ mod tests {
         })
     }
 
-    /// The pool still answers. A probe its queue cap refuses is sent again,
-    /// since a slow machine can take longer than a short cap to free a worker.
     async fn probe(lookups: &Lookups) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
