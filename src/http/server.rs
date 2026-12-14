@@ -1093,7 +1093,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             state
                 .searcher
                 .follow_stated(&options.query, &mut hits, limit)?;
-            typed.finish(&mut hits, options.focus)?;
+            typed.finish(&mut hits)?;
             let mut found = api::forward_collection(&state.pack, options.query.clone(), hits)?;
             let held = found.features.len();
             api::fold_same_places(&mut found.features);

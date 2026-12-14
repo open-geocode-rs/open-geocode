@@ -642,6 +642,41 @@ Evidence.
 COUNTRY_PRIOR is 10.0 and POOLED_RIDGE is 1.0.
 A Hessian diagonal of strength plus 1e-9 keeps the system solvable when nothing holds a weight.
 
+### The confidence model reads how each stated part matched, and refuses a version 1 fit
+
+Where. `FEATURE_NAMES`, `Features::inputs`, `observe` and `Model::load` in `src/search/confidence.rs`; `rate` in `src/search/mod.rs`; `holdout` and `Report` in `src/calibration.rs`.
+
+The confidence model has 39 inputs and its sidecar is format version 2.
+Beside the 23 inputs of version 1 it reads how the house number, street, unit, postcode, town, region and country the query states each matched the answer.
+It also reads which reading of the query found the answer, how far that reading's parser score lies below the first reading's, and whether the nearest different answer matched the same parts.
+Two answers can agree on the pass and the margin and still differ in whether the stated town held, which is what a caller most needs rated.
+The reading index is capped at MAX_READING and the parser gap is held between MIN_PARSE_GAP and 0, as the dropped word count and the margin are bounded.
+The parser score is an unnormalised path score, so an unbounded gap on a long query could pass anything calibration saw and drive the rating to 0 or 1.
+A gap that is not a number rates as the lowest gap, because a reading with no usable score cannot be called close to the first one.
+Calibration holds out every fifth location, not every fifth row.
+Every row at one quantized point, and every query written from those rows, falls on the same side of the split, and the ranker and the confidence model share the split.
+The report keeps the two sets apart.
+`fitted` and `held_out` each count their own rows, queries, examples and correct answers, and the Brier score and the country figures carry `held_out` in their names because they cover that set only.
+A version 1 sidecar is refused with the error that asks for a new fit.
+Its weights were fitted to the margins, passes and eligibility of the ranker before the rework, and the Pack fingerprint cannot tell that the ranker changed under an unchanged Pack.
+No Pack carries a sidecar yet, so the refusal costs nothing.
+Focus is not an input, because calibration asks no focused query.
+
+Rejected.
+
+- **Load a version 1 model with the new weights at zero.** It would serve probabilities fitted to another ranker's margins as if they were calibrated, and it keeps a second read path for files that do not exist.
+- **Keep `has_focus` and `focus_band` as inputs.** With no focused query in calibration both columns are all zero, so the ridge holds their weights at exactly 0 and the inputs are dead when serving.
+- **Hold out every fifth row.** Two rows at one point, or two spellings of one address, would sit on both sides of the split and the held-out figures would flatter the model.
+- **Feed the reading index and the parser gap in raw.** One ridge strength would act on inputs of very different scale, and a value past the fitted range would extrapolate to a rating of 0 or 1.
+- **Report one `examples`, `correct`, `brier` and `countries`.** The counts covered both sets while the Brier score and the countries covered the held-out set, so dividing one by another mixed two populations.
+
+Evidence.
+
+FEATURES is 39, MODEL_VERSION is 2, MAX_READING is 8, MIN_PARSE_GAP is -8.0 and HELD_OUT_EVERY is 5.
+The three best readings of five hand-written queries on the US and Canada Pack lay at most 4.9 apart in parser score.
+The two bounds are a judgement from that small sample, and no model has been fitted with them yet.
+The tests are `a_sidecar_of_another_version_names_or_width_is_refused_with_the_refit_error`, `a_focus_does_not_change_the_rating_of_the_same_answer`, `a_reading_or_parse_gap_past_its_bound_rates_as_the_bound` and `variants_of_repeated_locations_share_the_same_holdout`.
+
 ### Places used in more than 4096 cells keep only an extent
 
 Where. `PLACE_CELLS` and `direction_spellings` in `src/search/structured.rs`.
@@ -656,14 +691,20 @@ Rejected.
 
 ### Ranker and confidence model apply only to numbered queries
 
-Where. `Numbered`, `TextSearcher::rate` and `TextSearcher::search` in `src/search/mod.rs`.
+Where. `Numbered`, `rate` and `TextSearcher::search` in `src/search/mod.rs`.
 
 The calibrated ranker and the confidence model are fitted to queries that state a house number, so they order and rate only those.
 A query for a town or a street keeps the order its own words give, and a fallback is never rated by the model.
+On a calibrated Pack every fallback carries confidence 0, whether or not the query states a house number, because a fallback is by its own mark not what the query asked for.
 
 Rejected.
 
 - **Apply the ranker to every query.** It was fitted only on numbered addresses, so its order and ratings would be unfounded elsewhere.
+- **Leave a fallback unrated when the query states no house number.** The schema promises 0 on a fallback, and a caller that filters on confidence would pass the one answer marked as a stand-in.
+
+Evidence.
+
+The test is `a_fallback_rates_zero_whether_or_not_the_query_states_a_house_number`.
 
 ### Road names join by words, with a 1,000 m link and a 3 letter glued type
 

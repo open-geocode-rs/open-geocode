@@ -112,7 +112,7 @@ impl TypedPlaces<'_> {
         Ok(())
     }
 
-    pub(crate) fn finish(&self, hits: &mut [TextSearchHit], focus: Option<[f64; 2]>) -> Result<()> {
+    pub(crate) fn finish(&self, hits: &mut [TextSearchHit]) -> Result<()> {
         if let Some(plan) = self
             .found
             .first()
@@ -137,7 +137,7 @@ impl TypedPlaces<'_> {
                 hit.features.matched = judging.matched(plan, &ranking, &self.best, verdict, hit);
             }
         }
-        rate(self.searcher.confidence.as_ref(), hits, focus);
+        rate(self.searcher.confidence.as_ref(), hits);
         Ok(())
     }
 
@@ -1453,7 +1453,7 @@ impl TextSearcher {
         typed: &TypedPlaces<'_>,
     ) -> Result<Vec<TextSearchHit>> {
         let mut hits = self.autocomplete_candidates(options, typed)?;
-        typed.finish(&mut hits, options.focus)?;
+        typed.finish(&mut hits)?;
         Ok(hits)
     }
 

@@ -313,7 +313,7 @@ Usage: open-geocode geocode <COMMAND>
 Commands:
   batch      Geocode CSV rows into lat/lon columns using a Pack text index
   bench      Score forward geocoding against authoritative coordinates, in frozen distance buckets plus geohash agreement
-  calibrate  Fit the Pack's answer confidence to held-out address points: each is written as messy queries, searched, and its answers judged right or wrong. The model is written beside the Pack file, replacing any before it. From then on every answer to a query that states a house number carries a `confidence`; answers to other queries carry none
+  calibrate  Fit the Pack's answer confidence to held-out address points: each is written as messy queries, searched, and its answers judged right or wrong. The model is written beside the Pack file, replacing any before it. From then on every answer to a query that states a house number carries a `confidence`; answers to other queries carry none, except a `fallback`, which always carries 0
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -414,7 +414,7 @@ Options:
           Print help
 
 $ open-geocode geocode calibrate --help
-Fit the Pack's answer confidence to held-out address points: each is written as messy queries, searched, and its answers judged right or wrong. The model is written beside the Pack file, replacing any before it. From then on every answer to a query that states a house number carries a `confidence`; answers to other queries carry none
+Fit the Pack's answer confidence to held-out address points: each is written as messy queries, searched, and its answers judged right or wrong. The model is written beside the Pack file, replacing any before it. From then on every answer to a query that states a house number carries a `confidence`; answers to other queries carry none, except a `fallback`, which always carries 0
 
 Usage: open-geocode geocode calibrate [OPTIONS] --pack <PACK> --addresses <[DATASET=]PATH>
 

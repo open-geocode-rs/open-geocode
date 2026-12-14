@@ -317,8 +317,9 @@ pub struct ForwardProperties {
     pub common: Common,
     /// Probability, from 0 to 1, that this is the address the query asks
     /// for. Of results at 0.8, about 8 in 10 are correct. Present only when
-    /// the Pack is calibrated and the query states a house number, the
-    /// queries calibration measures. `0` on a `fallback` result.
+    /// the Pack is calibrated. A `fallback` result always carries `0`. Any
+    /// other result carries a value only when the query states a house
+    /// number, the queries calibration measures.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(minimum = 0, maximum = 1)]
     pub confidence: Option<f32>,

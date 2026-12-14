@@ -46,16 +46,19 @@ pub struct Options {
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
     pub model: PathBuf,
+    pub fitted: SampleReport,
+    pub held_out: SampleReport,
+    pub held_out_brier: f64,
+    pub held_out_countries: BTreeMap<String, CountryReport>,
+    pub ranker: RankerReport,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SampleReport {
     pub rows: usize,
     pub queries: usize,
     pub examples: usize,
     pub correct: usize,
-    pub held_out_rows: usize,
-    pub held_out_examples: usize,
-    pub held_out_correct: usize,
-    pub brier: f64,
-    pub countries: BTreeMap<String, CountryReport>,
-    pub ranker: RankerReport,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -199,7 +202,10 @@ pub fn run(options: &Options) -> Result<Report> {
             row_examples(&searcher, row, queries, prefix.as_deref(), options)
         })
         .collect::<Result<Vec<_>>>()?;
-    let queries = per_row.iter().map(|(queries, _)| queries).sum();
+    let asked = per_row
+        .iter()
+        .map(|(queries, _)| *queries)
+        .collect::<Vec<_>>();
     let (examples, validation) = split(&reserved, per_row.into_iter().map(|(_, answers)| answers));
     for (name, sample) in [("fitting", &examples), ("validation", &validation)] {
         if !sample.iter().any(|e| e.correct) || !sample.iter().any(|e| !e.correct) {
@@ -250,21 +256,25 @@ pub fn run(options: &Options) -> Result<Report> {
     for report in countries.values_mut() {
         report.mean_confidence /= report.examples as f64;
     }
+    let sample = |held_out: bool, answers: &[Example]| {
+        let asked = reserved
+            .iter()
+            .zip(&asked)
+            .filter(|&(&held, _)| held == held_out)
+            .map(|(_, asked)| asked);
+        SampleReport {
+            rows: asked.clone().count(),
+            queries: asked.sum(),
+            examples: answers.len(),
+            correct: answers.iter().filter(|example| example.correct).count(),
+        }
+    };
     Ok(Report {
         model: path,
-        rows: rows.len(),
-        queries,
-        correct: examples
-            .iter()
-            .chain(&validation)
-            .filter(|example| example.correct)
-            .count(),
-        held_out_rows: reserved.iter().filter(|&&held| held).count(),
-        held_out_examples: validation.len(),
-        held_out_correct: validation.iter().filter(|example| example.correct).count(),
-        brier: squared / validation.len() as f64,
-        examples: examples.len() + validation.len(),
-        countries,
+        fitted: sample(false, &examples),
+        held_out: sample(true, &validation),
+        held_out_brier: squared / validation.len() as f64,
+        held_out_countries: countries,
         ranker: ranker_report,
     })
 }
@@ -599,23 +609,51 @@ mod tests {
             radius_m: 100.0,
         };
         let report = run(&options).expect("calibrate");
-        assert_eq!(report.rows, 15);
-        assert_eq!(report.held_out_rows, 3);
+        let json = serde_json::to_value(&report).expect("json");
+        let keys = |value: &serde_json::Value| {
+            let mut keys = value
+                .as_object()
+                .expect("object")
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>();
+            keys.sort();
+            keys
+        };
         assert_eq!(
-            report.ranker.held_out,
-            options.variants * report.held_out_rows
+            keys(&json),
+            [
+                "fitted",
+                "held_out",
+                "held_out_brier",
+                "held_out_countries",
+                "model",
+                "ranker"
+            ]
         );
-        assert!(report.held_out_examples < report.examples);
-        assert!(report.held_out_correct > 0 && report.held_out_correct < report.held_out_examples);
+        for sample in ["fitted", "held_out"] {
+            assert_eq!(
+                keys(&json[sample]),
+                ["correct", "examples", "queries", "rows"],
+                "{sample}"
+            );
+        }
+        let (fitted, held_out) = (&report.fitted, &report.held_out);
+        assert_eq!((fitted.rows, held_out.rows), (12, 3));
+        assert_eq!(report.ranker.held_out, options.variants * held_out.rows);
+        assert_eq!((fitted.queries, held_out.queries), (12 * 3, 3 * 3));
+        assert!(fitted.examples > 0);
+        assert!(held_out.correct > 0 && held_out.correct < held_out.examples);
+        assert!(fitted.correct > 0 && fitted.correct < fitted.examples);
+        let countries = report.held_out_countries.values();
         assert_eq!(
-            report.countries.values().map(|c| c.examples).sum::<usize>(),
-            report.held_out_examples
+            countries.fold((0, 0), |(examples, correct), country| {
+                (examples + country.examples, correct + country.correct)
+            }),
+            (held_out.examples, held_out.correct)
         );
-        assert_eq!(report.queries, 15 * 3);
-        assert!(report.examples > 0);
-        assert!(report.correct > 0, "{report:?}");
         assert!(report.model.is_file());
-        assert!((0.0..=0.25).contains(&report.brier), "{report:?}");
+        assert!((0.0..=0.25).contains(&report.held_out_brier), "{report:?}");
 
         let searcher = TextSearcher::open(dir.join("pack")).expect("searcher");
         assert!(searcher.confidence_model().is_some());

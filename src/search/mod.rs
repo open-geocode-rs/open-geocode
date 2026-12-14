@@ -557,7 +557,7 @@ impl TextSearcher {
             options
         };
         let mut hits = self.search_at_with(options, depth, request)?;
-        rate(self.confidence.as_ref(), &mut hits, options.focus);
+        rate(self.confidence.as_ref(), &mut hits);
         hits.truncate(asked);
         Ok(hits)
     }
@@ -3876,11 +3876,10 @@ fn capture_margin(hits: &mut [TextSearchHit], numbered: Numbered) {
     }
 }
 
-fn rate(
-    confidence: Option<&confidence::Model>,
-    hits: &mut [TextSearchHit],
-    focus: Option<[f64; 2]>,
-) {
+fn rate(confidence: Option<&confidence::Model>, hits: &mut [TextSearchHit]) {
+    for hit in hits.iter_mut().filter(|hit| hit.fallback) {
+        hit.confidence = confidence.map(|_| 0.0);
+    }
     if !hits.iter().any(|hit| hit.features.numbered) {
         return;
     }
@@ -3907,17 +3906,17 @@ fn rate(
                         .is_some_and(|(a, b)| a.is_same(b))
             })
             .map(|(_, other)| other);
-        confidence::observe(hit, focus, competitor);
+        confidence::observe(hit, competitor);
         hit.features.lower_rank = index > 0;
         hit.features.accuracy = hit
             .record
             .point
             .map(|point| Accuracy::of(point.precision, &hit.record.source));
-        hit.confidence = confidence.as_ref().and_then(|model| match hit.fallback {
-            true => Some(0.0),
-            false if confidence_eligible(hit) => Some(model.rate(&hit.features)),
-            _ => None,
-        });
+        if !hit.fallback {
+            hit.confidence = confidence
+                .filter(|_| confidence_eligible(hit))
+                .map(|model| model.rate(&hit.features));
+        }
     }
 }
 

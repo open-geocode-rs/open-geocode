@@ -61,7 +61,7 @@ impl TextSearcher {
             hits = self.fallback(address, &context, &filters, focus, 2, request)?;
         }
         self.present(&mut hits, &plans, numbered)?;
-        rate(self.confidence.as_ref(), &mut hits, focus);
+        rate(self.confidence.as_ref(), &mut hits);
         hits.truncate(1);
         stated_country(&options.countries, &mut hits);
         Ok(hits

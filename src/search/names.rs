@@ -2316,8 +2316,13 @@ mod tests {
             let (plain_ids, rated_ids) = (ids(&ask(plain, query)), ids(&rated));
             if plain_ids != rated_ids {
                 Some(format!("{query:?} {plain_ids:?} != {rated_ids:?}"))
-            } else if rated.iter().any(|hit| hit.confidence.is_some()) {
-                Some(format!("{query:?} carries a confidence"))
+            } else if rated
+                .iter()
+                .any(|hit| hit.confidence != hit.fallback.then_some(0.0))
+            {
+                Some(format!(
+                    "{query:?} carries a confidence beyond the 0 of a fallback"
+                ))
             } else {
                 None
             }

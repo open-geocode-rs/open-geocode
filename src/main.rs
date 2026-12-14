@@ -483,7 +483,8 @@ enum GeocodeCommand {
     /// written as messy queries, searched, and its answers judged right or
     /// wrong. The model is written beside the Pack file, replacing any
     /// before it. From then on every answer to a query that states a house
-    /// number carries a `confidence`; answers to other queries carry none.
+    /// number carries a `confidence`; answers to other queries carry none,
+    /// except a `fallback`, which always carries 0.
     Calibrate {
         /// Pack directory or Pack file.
         #[arg(long)]
