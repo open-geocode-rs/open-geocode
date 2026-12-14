@@ -394,6 +394,19 @@ impl TextSearcher {
     }
 
     pub fn from_pack(pack: Arc<pack::Reader>) -> Result<Self> {
+        Self::with_models(pack, |pack| {
+            Ok((confidence::Model::load(pack)?, Ranker::load(pack)?))
+        })
+    }
+
+    pub(crate) fn unfitted(pack: Arc<pack::Reader>) -> Result<Self> {
+        Self::with_models(pack, |_| Ok((None, None)))
+    }
+
+    fn with_models(
+        pack: Arc<pack::Reader>,
+        models: impl FnOnce(&pack::Reader) -> Result<(Option<confidence::Model>, Option<Ranker>)>,
+    ) -> Result<Self> {
         let index = open_text_index(pack.container())?;
         let schema = index.schema();
         let fields = Fields::from_schema(&schema)?;
@@ -432,8 +445,7 @@ impl TextSearcher {
             );
             columns.insert(segment.segment_id(), held);
         }
-        let confidence = confidence::Model::load(&pack)?;
-        let ranker = Ranker::load(&pack)?;
+        let (confidence, ranker) = models(&pack)?;
         let structured = StructuredIndex::open(pack.container())?.map(Arc::new);
         let prefix_lists =
             prefix_lists::PrefixLists::open(pack.container(), pack.records().record_count())?

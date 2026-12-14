@@ -130,8 +130,7 @@ pub fn run(options: &Options) -> Result<Report> {
     }
     let pack = Arc::new(pack::Reader::open(&options.pack)?);
     let mut searcher =
-        TextSearcher::from_pack(Arc::clone(&pack))?.with_budget(crate::search::Budget::UNLIMITED);
-    searcher.set_ranker(None);
+        TextSearcher::unfitted(Arc::clone(&pack))?.with_budget(crate::search::Budget::UNLIMITED);
     let mut rng = SplitMix64(options.seed);
     let names = business_names(&pack, &mut rng)?;
     let mut rows = Vec::new();
@@ -557,9 +556,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fits_a_model_the_pack_then_rates_answers_with() {
-        let dir = crate::test_support::TempDir::new("calibration");
+    fn held_out_rows(name: &str) -> (crate::test_support::TempDir, Options, Vec<String>) {
+        let dir = crate::test_support::TempDir::new(name);
         let mut writer =
             crate::pack::fixture::PackFixture::create(dir.join("pack")).expect("writer");
         let mut lines = vec!["LON,LAT,NUMBER,STREET,CITY,POSTCODE".to_string()];
@@ -608,6 +606,12 @@ mod tests {
             seed: 1,
             radius_m: 100.0,
         };
+        (dir, options, lines)
+    }
+
+    #[test]
+    fn fits_a_model_the_pack_then_rates_answers_with() {
+        let (dir, options, lines) = held_out_rows("calibration");
         let report = run(&options).expect("calibrate");
         let json = serde_json::to_value(&report).expect("json");
         let keys = |value: &serde_json::Value| {
@@ -682,6 +686,35 @@ mod tests {
             [&report.ranker.model, &report.model]
                 .map(|path| std::fs::read(path).expect("unchanged model"))
         );
+    }
+
+    #[test]
+    fn a_refused_model_is_replaced_by_a_new_fit() {
+        let (dir, options, _) = held_out_rows("calibration-refused");
+        let pack = pack::Reader::open(&options.pack).expect("pack");
+        let path = Model::path(pack.path());
+        let version_1 = serde_json::json!({
+            "version": 1,
+            "pack": format!("{:016x}", pack.container().fingerprint()),
+            "features": [],
+            "pooled": [],
+            "countries": {},
+        });
+        std::fs::write(&path, version_1.to_string()).expect("version 1 model");
+        assert_eq!(
+            TextSearcher::open(dir.join("pack"))
+                .expect_err("refused")
+                .to_string(),
+            format!(
+                "Pack is inconsistent: {} is of another format version; run `geocode calibrate` on the Pack again",
+                path.display()
+            )
+        );
+
+        let report = run(&options).expect("calibrate");
+        assert_eq!(report.model, path);
+        let searcher = TextSearcher::open(dir.join("pack")).expect("searcher");
+        assert!(searcher.confidence_model().is_some());
     }
 
     #[test]

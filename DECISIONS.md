@@ -659,6 +659,7 @@ Every row at one quantized point, and every query written from those rows, falls
 The report keeps the two sets apart.
 `fitted` and `held_out` each count their own rows, queries, examples and correct answers, and the Brier score and the country figures carry `held_out` in their names because they cover that set only.
 A version 1 sidecar is refused with the error that asks for a new fit.
+Calibration opens the Pack without reading either sidecar, so the fit that error asks for can replace a refused file, and the old files stay until the new ones are saved.
 Its weights were fitted to the margins, passes and eligibility of the ranker before the rework, and the Pack fingerprint cannot tell that the ranker changed under an unchanged Pack.
 No Pack carries a sidecar yet, so the refusal costs nothing.
 Focus is not an input, because calibration asks no focused query.
