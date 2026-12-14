@@ -1286,21 +1286,38 @@ impl Placer<'_, '_> {
             places.nesting = PlaceNesting::Unchecked;
             return Ok(());
         }
-        let mut parts = extents.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        for (index, slot) in slots.iter_mut().enumerate() {
-            let mut nesting = Vec::new();
-            for (at, area) in slot.ids.iter().enumerate() {
-                parts[index] = &extents[index][at..=at];
-                if share_atom(&parts) {
-                    nesting.push(*area);
-                }
+        let groups = extents.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let sits = |index: usize, at: usize, jointly: bool| {
+            let one = &extents[index][at..=at];
+            if jointly {
+                let mut parts = groups.clone();
+                parts[index] = one;
+                share_atom(&parts)
+            } else {
+                groups
+                    .iter()
+                    .enumerate()
+                    .all(|(other, group)| other == index || share_atom(&[one, group]))
             }
-            if nesting.is_empty() {
-                places.nesting = PlaceNesting::Apart;
-                return Ok(());
+        };
+        let keep = |jointly: bool| {
+            (0..groups.len())
+                .map(|index| {
+                    (0..groups[index].len())
+                        .filter(|&at| sits(index, at, jointly))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut kept = keep(true);
+        if kept.iter().any(Vec::is_empty) {
+            places.nesting = PlaceNesting::Apart;
+            kept = keep(false);
+        }
+        for (slot, kept) in slots.iter_mut().zip(kept) {
+            if !kept.is_empty() {
+                slot.ids = kept.into_iter().map(|at| slot.ids[at]).collect();
             }
-            slot.ids = nesting;
-            parts[index] = &extents[index];
         }
         Ok(())
     }
@@ -3780,6 +3797,98 @@ pub(super) mod tests {
         town.ids[0].id = ask_placement("10 Main Street, Springfield, PE")[0].record_id;
         searcher.judging().placer().keep_nesting(&mut places)?;
         assert_eq!(places.nesting, PlaceNesting::Unchecked);
+        Ok(())
+    }
+
+    #[test]
+    fn places_stated_apart_still_drop_the_namesakes_that_hold_none_of_the_others() -> Result<()> {
+        use crate::record::PlaceLayer::{Country, SubRegion};
+        let mut wexmoor = Vec::new();
+        let dir = corpus("apart-namesake", |writer| {
+            let (here, there) = ([-86.16, 39.77], [72.88, 19.08]);
+            let [home, abroad] = countries(
+                writer,
+                [
+                    ("US", "United States", 8401, here),
+                    ("IN", "India", 8402, there),
+                ],
+            );
+            let region = boundary(
+                writer,
+                Region,
+                "Wexmoor",
+                8403,
+                here,
+                chain(&[(Country, home)]),
+            );
+            let namesake = boundary(
+                writer,
+                Region,
+                "Wexmoor",
+                8404,
+                there,
+                chain(&[(Country, abroad)]),
+            );
+            let county = boundary(
+                writer,
+                SubRegion,
+                "Dale County",
+                8405,
+                here,
+                chain(&[(Country, home), (Region, region)]),
+            );
+            boundary(
+                writer,
+                Locality,
+                "Tarn",
+                8406,
+                here,
+                chain(&[(Country, home), (Region, region)]),
+            );
+            boundary(
+                writer,
+                Locality,
+                "Holt",
+                8407,
+                here,
+                chain(&[(Country, home), (Region, region), (SubRegion, county)]),
+            );
+            wexmoor.extend([region, namesake]);
+        });
+        let searcher = TextSearcher::open(&dir)?.without_structured();
+        let placer = searcher.judging();
+        let placer = placer.placer();
+        let resolve = |text: &str| {
+            placer.resolve_reading(
+                &Reading {
+                    plan: reading_plan(&searcher, text),
+                    pieces: tagged(text),
+                    text: text.to_string(),
+                    score: 0.0,
+                    nesting: PlaceNesting::Unchecked,
+                },
+                &[],
+            )
+        };
+        let mut places =
+            resolve("10/house_number main/street street/street holt/locality wexmoor/region")?;
+        assert_eq!(places.nesting, PlaceNesting::Unchecked);
+        places.detail =
+            resolve("10/house_number main/street street/street tarn/locality wexmoor/region")?.town;
+        let region = places.region.as_mut().expect("region");
+        region.ids.truncate(1);
+        region.ids.push(Area {
+            id: wexmoor[1],
+            ..region.ids[0]
+        });
+        assert!(places.town.is_some() && places.detail.is_some());
+        placer.keep_nesting(&mut places)?;
+        assert_eq!(places.nesting, PlaceNesting::Apart);
+        let region = places.region.expect("region");
+        assert_eq!(
+            region.ids.iter().map(|area| area.id).collect::<Vec<_>>(),
+            wexmoor[..1]
+        );
         Ok(())
     }
 
