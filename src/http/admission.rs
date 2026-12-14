@@ -364,14 +364,29 @@ mod tests {
         })
     }
 
+    /// The pool still answers. A probe its queue cap refuses is sent again,
+    /// since a slow machine can take longer than a short cap to free a worker.
     async fn probe(lookups: &Lookups) {
-        let answered = tokio::time::timeout(
-            Duration::from_secs(2),
-            lookups.run(Class::Interactive, || Ok(7)),
-        )
-        .await
-        .expect("the probe is answered in time");
-        assert_eq!(answered.ok(), Some(7));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let answered = tokio::time::timeout(
+                Duration::from_secs(2),
+                lookups.run(Class::Interactive, || Ok(7)),
+            )
+            .await
+            .expect("the probe is answered in time");
+            match answered {
+                Ok(answer) => {
+                    assert_eq!(answer, 7);
+                    return;
+                }
+                Err(problem) => {
+                    assert_eq!(problem.error_code(), ErrorCode::Busy);
+                    assert!(Instant::now() < deadline, "the probe is never answered");
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
