@@ -142,6 +142,9 @@ jobs:
         # macOS Apple silicon, macOS Intel, Windows x64.
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Most test time is Pack builds running unoptimized code.
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
 
     steps:
       - name: Checkout
@@ -153,30 +156,35 @@ jobs:
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      - name: Name the runner image
+        id: image
+        shell: bash
+        run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      # The osmium binary is cached per runner image, so a run whose cache
+      # holds a binary that reports the pinned versions installs nothing.
+      # On Windows the bin folder also holds the vcpkg DLLs osmium loads.
+      - name: Cache pinned osmium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/osmium/bin
+          key: osmium-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.name }}-boost-1.92.0-${{ hashFiles('scripts/install_test_osmium.py') }}
+
       - name: Install pinned osmium for producer tests (Linux)
         if: runner.os == 'Linux'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libboost-program-options-dev libbz2-dev libexpat1-dev liblz4-dev nlohmann-json3-dev zlib1g-dev
+          if ! "$RUNNER_TEMP/osmium/bin/osmium" --version > /dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libboost-program-options-dev libbz2-dev libexpat1-dev liblz4-dev nlohmann-json3-dev zlib1g-dev
+          fi
           python3 scripts/install_test_osmium.py "$RUNNER_TEMP/osmium"
-
-      - name: Name the runner image (macOS)
-        if: runner.os == 'macOS'
-        id: image
-        run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
 
       # Homebrew has no Boost bottle for Intel macOS, and building all of
       # Boost from source took over an hour. osmium needs only
-      # Boost.ProgramOptions, so that one library is built, linked
-      # statically, and the osmium binary is cached per runner image.
-      - name: Cache pinned osmium (macOS)
-        if: runner.os == 'macOS'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/osmium/bin
-          key: osmium-${{ runner.arch }}-${{ steps.image.outputs.name }}-boost-1.92.0-${{ hashFiles('scripts/install_test_osmium.py') }}
+      # Boost.ProgramOptions, so that one library is built and linked
+      # statically.
 
       - name: Install pinned osmium for producer tests (macOS)
         if: runner.os == 'macOS'
@@ -207,8 +215,16 @@ jobs:
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install boost-program-options:x64-windows bzip2:x64-windows expat:x64-windows lz4:x64-windows nlohmann-json:x64-windows zlib:x64-windows
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $osmium = "$env:RUNNER_TEMP/osmium/bin/osmium.exe"
+          $cached = $false
+          if (Test-Path $osmium) {
+            & $osmium --version *> $null
+            $cached = $LASTEXITCODE -eq 0
+          }
+          if (-not $cached) {
+            & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install boost-program-options:x64-windows bzip2:x64-windows expat:x64-windows lz4:x64-windows nlohmann-json:x64-windows zlib:x64-windows
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           python scripts/install_test_osmium.py "$env:RUNNER_TEMP/osmium" "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" "-DVCPKG_TARGET_TRIPLET=x64-windows"
 
       - name: Run tests
