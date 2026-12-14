@@ -1089,6 +1089,48 @@ mod tests {
     }
 
     #[test]
+    fn a_two_letter_code_after_a_town_is_the_region_in_every_way_it_is_written() {
+        let searcher = TextSearcher::open(&*placement::tests::PLACEMENT).expect("searcher");
+        let ask = |query: &str| {
+            searcher
+                .search(&TextSearchOptions::new(query, 5))
+                .expect("search")
+                .into_iter()
+                .map(|hit| (hit.record.id, hit.fallback, hit.matched.region))
+                .collect::<Vec<_>>()
+        };
+        let held = |id: &str| (id.to_string(), false, Some(PartMatch::Matched));
+        for query in ["Columbus, IN", "Columbus IN", "columbus in"] {
+            assert_eq!(ask(query)[0], held("osm:relation:19021"), "{query}");
+        }
+        for query in [
+            "5 Washington Street, Columbus, IN",
+            "5 Washington Street Columbus IN",
+            "5 washington street columbus in",
+            "5 Washington Street, Columbus, IN 47201",
+        ] {
+            assert_eq!(ask(query), [held("osm:node:19032")], "{query}");
+        }
+        for query in [
+            "100 Main Street, Columbus, IN",
+            "100 Main Street Columbus IN",
+            "100 main street columbus in",
+            "100 Main Street, Columbus, IN 47201",
+        ] {
+            let found = ask(query);
+            assert!(
+                found.iter().all(|(_, fallback, _)| *fallback)
+                    && found.contains(&(
+                        "osm:relation:19021".to_string(),
+                        true,
+                        Some(PartMatch::Matched)
+                    )),
+                "{query} {found:?}"
+            );
+        }
+    }
+
+    #[test]
     fn each_retry_kind_answers_through_a_form_reading_in_one_pass() {
         let forms = TextSearcher::open(&*FORMS).expect("searcher");
         let numbers = TextSearcher::open(&*NUMBERS).expect("searcher");

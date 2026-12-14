@@ -673,6 +673,48 @@ impl TextSearchHit {
     }
 }
 
+pub(super) fn nearer_first<T, E: PartialEq>(
+    answers: &mut Vec<T>,
+    focus: Option<[f64; 2]>,
+    hit: impl Fn(&T) -> &TextSearchHit,
+    evidence: impl Fn(&T) -> E,
+) {
+    if focus.is_none() {
+        return;
+    }
+    let bands = answers
+        .iter()
+        .map(|answer| focus_band_of(focus, hit(answer).record.point).min(BIAS_BANDS as u8))
+        .collect::<Vec<_>>();
+    if bands.windows(2).all(|pair| pair[0] == pair[1]) {
+        return;
+    }
+    let stated = answers.iter().map(&evidence).collect::<Vec<_>>();
+    let mut from = (0..answers.len()).collect::<Vec<_>>();
+    let mut seated = vec![false; answers.len()];
+    for first in 0..answers.len() {
+        if seated[first] {
+            continue;
+        }
+        let seats = (first..answers.len())
+            .filter(|&at| {
+                at == first
+                    || !seated[at]
+                        && stated[at] == stated[first]
+                        && hit(&answers[at]).ties_on_place(hit(&answers[first]))
+            })
+            .collect::<Vec<_>>();
+        let mut nearest = seats.clone();
+        nearest.sort_by_key(|&at| bands[at]);
+        for (&seat, member) in seats.iter().zip(nearest) {
+            seated[seat] = true;
+            from[seat] = member;
+        }
+    }
+    let mut taken = answers.drain(..).map(Some).collect::<Vec<_>>();
+    answers.extend(from.into_iter().filter_map(|at| taken[at].take()));
+}
+
 pub(super) struct SegmentFocus {
     focus: [f64; 2],
     extent: ExtentColumns,
@@ -1326,7 +1368,7 @@ mod tests {
                 3,
             ))
             .expect("search");
-        assert_eq!(hits[0].record.id, "osm:node:5");
+        assert_eq!(hit_ids(&hits), ["osm:node:5", "osm:node:1"]);
         assert_labels_once(&hits);
     }
 
@@ -1339,7 +1381,7 @@ mod tests {
                 5,
             ))
             .expect("search");
-        assert_eq!(hits[0].record.id, "osm:node:17");
+        assert_eq!(hit_ids(&hits), ["osm:node:17"]);
         assert_labels_once(&hits);
     }
 
@@ -1523,7 +1565,7 @@ mod tests {
                 5,
             ))
             .expect("search");
-        assert_eq!(hits[0].record.id, "osm:node:702");
+        assert_eq!(hit_ids(&hits), ["osm:node:702", "osm:node:701"]);
         assert_labels_once(&hits);
         assert_eq!(
             top_ids(&searcher, "5 Main Street, Toronto ON B2B 2B2")[0],
@@ -1536,11 +1578,7 @@ mod tests {
                 5,
             ))
             .expect("search");
-        assert!(hits.iter().any(|hit| hit.record.id == "osm:node:701"));
-        assert!(
-            hits.iter()
-                .any(|hit| ["osm:node:702", "osm:node:703"].contains(&hit.record.id.as_str()))
-        );
+        assert_eq!(hit_ids(&hits), ["osm:node:702", "osm:node:701"]);
         assert_labels_once(&hits);
     }
 

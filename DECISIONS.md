@@ -1020,12 +1020,17 @@ Rejected.
 
 ### Caller focus ranks in widening bands within 50 km
 
-Where. `FOCUS_BANDS_M`, `BIAS_BANDS`, `RankKey` and `TieBreak` in `src/search/rank_window.rs`.
+Where. `FOCUS_BANDS_M`, `BIAS_BANDS`, `RankKey`, `TieBreak` and `nearer_first` in `src/search/rank_window.rs`.
 
 Nearness is a band that widens with distance, because a town 30 km away is about as near as one 40 km away while 1 km and 10 km are not.
 Bands within 50 km, the reach of a map view's bias, rank before text score, so "starbucks ballard" in Seattle is not the one on Ballard Road in Oklahoma, and "tacoma" from Seattle is the city, not Tacoma Screw down the road.
 Beyond 50 km a better match wins, so "paris" from Seattle is France.
 In the tie-break focus comes after every query word, so a caller's location never outranks a better match.
+When the caller gives a focus and two answers carry the same evidence for the query, the nearer one comes first, ahead of fame ("Springfield" asked from Massachusetts answers the Springfield there, although the one in Illinois is better known).
+Two answers carry the same evidence when they have the same layer, name, placement, matched parts, fallback mark, pass, dropped words and edits (`ties_on_place`) and the same route evidence, which is `sought` on `/places`, the answer key without its list positions on `/geocode`, and how the typed text names the place on `/autocomplete`.
+Nearness is the focus band, capped at the 50 km band, so two namesakes that are both far keep their order.
+Evidence always beats focus, so "Springfield, Illinois" asked from Massachusetts still answers Illinois, and with no focus the better known place stays first.
+`nearer_first` in `src/search/rank_window.rs` applies this to the whole set of equal-evidence answers on every route, and each set keeps the seats it holds in the list, so the order never depends on which answer sits between two namesakes.
 Fame comes before place size (Salzburg the city before the state, Paris in France before Paris in Benin).
 A size prior only decides ties on the words and areas a query states.
 A POI's prominence comes after nearness, else the window would hold the best known of a chain's thousand equal names and the ones near the caller would never make it.

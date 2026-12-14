@@ -3451,7 +3451,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unconfirmed_neighbourhood_cannot_replace_the_stated_municipality() {
+    fn a_house_in_the_stated_town_is_kept_when_no_outline_holds_the_unconfirmed_detail() {
         let searcher = TextSearcher::open(&*AREAS).expect("searcher");
         let ask = |query: &str| {
             let options = TextSearchOptions::new(query, 1);

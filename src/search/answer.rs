@@ -230,6 +230,18 @@ impl AnswerKey {
     }
 }
 
+impl AnswerKey {
+    fn evidence(self) -> Self {
+        Self {
+            names: 0,
+            focus: 0,
+            retrieved: 0,
+            record_id: 0,
+            ..self
+        }
+    }
+}
+
 pub(super) struct Ranked {
     pub(super) key: AnswerKey,
     pub(super) hit: TextSearchHit,
@@ -556,15 +568,20 @@ impl TextSearcher {
                     ranked.key.retrieved,
                 )
             });
-            if options.focus.is_some() {
-                for tied in ranked.chunk_by_mut(|a, b| {
-                    a.key.sought == b.key.sought && a.hit.ties_on_place(&b.hit)
-                }) {
-                    tied.sort_by_key(|entry| entry.key.focus);
-                }
-            }
+            rank_window::nearer_first(
+                &mut ranked,
+                options.focus,
+                |ranked| &ranked.hit,
+                |ranked| ranked.key.sought,
+            );
         } else {
             ranked.sort_by_key(|ranked| ranked.key);
+            rank_window::nearer_first(
+                &mut ranked,
+                options.focus,
+                |ranked| &ranked.hit,
+                |ranked| ranked.key.evidence(),
+            );
         }
         Ok(ranked.into_iter().map(|ranked| ranked.hit).collect())
     }
@@ -1012,6 +1029,222 @@ mod tests {
                 }
                 assert_eq!(places(stated)[0].record_id, ids[1]);
             }
+        }
+    }
+
+    #[test]
+    fn a_focus_puts_the_nearer_namesake_first_and_never_overrides_a_stated_region() {
+        use crate::record::{
+            ObjectType, PlaceLayer, PlaceRecord, PoiRecord, Prominence, Record, SourceProvenance,
+        };
+        use crate::search::test_corpus::{boundary, chain, corpus, place_record, poi};
+
+        let in_massachusetts = [-72.55, 42.12];
+        let dir = corpus("springfields-by-focus", |writer| {
+            let illinois = boundary(
+                writer,
+                PlaceLayer::Region,
+                "Illinois",
+                1,
+                [-89.2, 40.0],
+                None,
+            );
+            let massachusetts = boundary(
+                writer,
+                PlaceLayer::Region,
+                "Massachusetts",
+                2,
+                [-71.8, 42.3],
+                None,
+            );
+            let missouri = boundary(
+                writer,
+                PlaceLayer::Region,
+                "Missouri",
+                3,
+                [-92.5, 38.4],
+                None,
+            );
+            let mut town = |layer, id, at, importance, region| {
+                let record = Record::Place(
+                    layer,
+                    PlaceRecord {
+                        prominence: Prominence {
+                            importance,
+                            linked: true,
+                            languages: 10,
+                        },
+                        wikidata: Some(u32::try_from(id).expect("id")),
+                        ..place_record(
+                            "Springfield",
+                            "city",
+                            at,
+                            SourceProvenance::osm(ObjectType::Node, id),
+                        )
+                    },
+                );
+                writer
+                    .add(&record, chain(&[(PlaceLayer::Region, region)]))
+                    .expect("town");
+            };
+            town(PlaceLayer::Locality, 11, [-89.65, 39.8], 140, illinois);
+            town(PlaceLayer::District, 12, [-93.29, 37.21], 130, missouri);
+            town(PlaceLayer::Locality, 13, [-93.3, 37.2], 120, missouri);
+            town(PlaceLayer::Locality, 14, [-72.59, 42.1], 100, massachusetts);
+            for (id, at, importance, region) in [
+                (21, [-89.64, 39.81], 140, illinois),
+                (22, [-93.31, 37.22], 120, missouri),
+                (24, [-72.58, 42.11], 100, massachusetts),
+            ] {
+                let hall = PoiRecord {
+                    prominence: Prominence {
+                        importance,
+                        linked: true,
+                        languages: 10,
+                    },
+                    wikidata: Some(u32::try_from(id).expect("id")),
+                    ..poi(id, "Linden Hall", "tourism:museum", at)
+                };
+                writer
+                    .add(&hall.into(), chain(&[(PlaceLayer::Region, region)]))
+                    .expect("hall");
+            }
+        });
+        let geocode = TextSearcher::open(&dir).expect("searcher");
+        let places = geocode.places();
+        let first = |route: &str, query: &str, focus: Option<[f64; 2]>| {
+            let hits = match route {
+                "geocode" | "places" => {
+                    let searcher = if route == "places" { &places } else { &geocode };
+                    searcher
+                        .search(&TextSearchOptions {
+                            focus,
+                            ..TextSearchOptions::new(query, 5)
+                        })
+                        .expect("search")
+                }
+                _ => suggest_text(
+                    &geocode,
+                    &places,
+                    &TextAutocompleteOptions {
+                        focus,
+                        ..TextAutocompleteOptions::new(query, 5)
+                    },
+                )
+                .expect("suggest"),
+            };
+            hits.first().map(|hit| hit.record.id.clone())
+        };
+        let id = |id: i64| Some(format!("osm:node:{id}"));
+        for (route, name, famous, near) in [
+            ("geocode", "Springfield", 11, 14),
+            ("autocomplete", "Springfield", 11, 14),
+            ("places", "Linden Hall", 21, 24),
+            ("autocomplete", "Linden Hall", 21, 24),
+        ] {
+            assert_eq!(
+                first(route, name, None),
+                id(famous),
+                "{route} with no focus answers the best known {name}"
+            );
+            assert_eq!(
+                first(route, name, Some(in_massachusetts)),
+                id(near),
+                "{route} from Massachusetts answers the {name} there"
+            );
+            if route != "autocomplete" {
+                assert_eq!(
+                    first(route, &format!("{name}, Illinois"), Some(in_massachusetts)),
+                    id(famous),
+                    "{route} from Massachusetts keeps the stated Illinois"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_nearer_namesake_leads_whatever_answer_sits_between_the_two() {
+        use crate::search::test_corpus::{corpus, poi};
+
+        let near = [2.0, 48.0];
+        let mut ids = Vec::new();
+        let dir = corpus("namesakes-apart", |writer| {
+            for (id, name, point) in [
+                (1, "Linden Coffee", [9.0, 48.0]),
+                (2, "Linden Coffee Roasters", [9.5, 48.0]),
+                (3, "Linden Coffee", near),
+                (4, "Linden Coffee House", [10.0, 48.0]),
+            ] {
+                let branch = poi(id, name, "amenity:cafe", point);
+                ids.push(writer.add(&branch.into(), None).expect("branch"));
+            }
+        });
+        let geocode = TextSearcher::open(&dir).expect("searcher");
+        let places = geocode.places();
+        let hit = |at: usize| {
+            TextSearchHit::of_record(
+                ids[at],
+                geocode.pack.record_summary(ids[at]).expect("record"),
+            )
+        };
+        let options = TextSearchOptions {
+            focus: Some(near),
+            ..TextSearchOptions::new("Linden Coffee", 4)
+        };
+        for retrieved in [[0, 2, 1, 3], [0, 1, 2, 3], [0, 1, 3, 2], [1, 0, 3, 2]] {
+            let hits = retrieved.map(hit).to_vec();
+            let between = |found: Vec<TextSearchHit>| {
+                let at = |id| found.iter().position(|hit| hit.record_id == id);
+                assert!(
+                    at(ids[2]) < at(ids[0]),
+                    "retrieved as {retrieved:?} the nearer namesake follows the farther"
+                );
+                found
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, hit)| hit.record_id == ids[1] || hit.record_id == ids[3])
+                    .map(|(at, hit)| (at, hit.record_id))
+                    .collect::<Vec<_>>()
+            };
+            let kept = retrieved
+                .iter()
+                .enumerate()
+                .filter(|(_, at)| **at == 1 || **at == 3)
+                .map(|(seat, at)| (seat, ids[*at]))
+                .collect::<Vec<_>>();
+            let ordered = |searcher: &TextSearcher| {
+                searcher
+                    .order(
+                        Vec::new(),
+                        hits.clone(),
+                        None,
+                        &[],
+                        &options,
+                        Depth::Query,
+                        false,
+                        &Request::new(Budget::DEFAULT),
+                    )
+                    .expect("order")
+            };
+            assert_eq!(
+                between(ordered(&places)),
+                kept,
+                "a place with other evidence keeps its seat"
+            );
+            between(ordered(&geocode));
+            let suggestions = reach::rank(
+                &geocode,
+                &TextAutocompleteOptions {
+                    focus: Some(near),
+                    ..TextAutocompleteOptions::new("Linden Coffee", 4)
+                },
+                hits,
+                Vec::new(),
+                &Caller::default(),
+                4,
+            )
+            .expect("suggestions");
+            between(suggestions);
         }
     }
 
