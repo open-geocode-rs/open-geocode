@@ -673,24 +673,15 @@ impl TextSearcher {
                 .any(|plan| plan.house_number.is_some()),
             request,
         )?;
-        if hits.iter().all(|hit| hit.placement.is_outside()) && filters.layer.is_none() {
-            let written =
-                self.fallback(query_text, &[], &filters, options.focus, limit + 1, request)?;
-            let taken = written
-                .iter()
-                .map(|hit| hit.record_id)
-                .collect::<HashSet<_>>();
-            let (mut found, rest): (Vec<_>, Vec<_>) = hits
-                .into_iter()
-                .filter(|hit| !taken.contains(&hit.record_id))
-                .partition(|hit| {
-                    hit.matched.housenumber == Some(PartMatch::Matched)
-                        && hit.matched.street == Some(PartMatch::Matched)
-                });
-            found.extend(written);
-            found.extend(rest);
-            hits = found;
-        }
+        hits = self.with_fallback(
+            hits,
+            query_text,
+            &[],
+            &filters,
+            options.focus,
+            limit + 1,
+            request,
+        )?;
         one_per_item(&self.pack, &mut hits, limit)?;
         self.present(&mut hits, &variants.plans, variants.numbered)?;
         if !lead.is_empty() {

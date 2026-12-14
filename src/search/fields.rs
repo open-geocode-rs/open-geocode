@@ -57,9 +57,7 @@ impl TextSearcher {
             .into_iter()
             .map(|answer| answer.hit)
             .collect::<Vec<_>>();
-        if hits.is_empty() && options.layer.is_none() {
-            hits = self.fallback(address, &context, &filters, focus, 2, request)?;
-        }
+        hits = self.with_fallback(hits, address, &context, &filters, focus, 2, request)?;
         self.present(&mut hits, &plans, numbered)?;
         rate(self.confidence.as_ref(), &mut hits);
         hits.truncate(1);

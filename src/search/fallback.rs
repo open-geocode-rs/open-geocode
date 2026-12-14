@@ -1,6 +1,40 @@
 use super::*;
 
 impl TextSearcher {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are separate parts of one query"
+    )]
+    pub(super) fn with_fallback(
+        &self,
+        hits: Vec<TextSearchHit>,
+        query_text: &str,
+        context: &[ContextPart],
+        filters: &Filters<'_>,
+        focus: Option<[f64; 2]>,
+        limit: usize,
+        request: &Request,
+    ) -> Result<Vec<TextSearchHit>> {
+        if filters.layer.is_some() || !hits.iter().all(|hit| hit.placement.is_outside()) {
+            return Ok(hits);
+        }
+        let written = self.fallback(query_text, context, filters, focus, limit, request)?;
+        let taken = written
+            .iter()
+            .map(|hit| hit.record_id)
+            .collect::<HashSet<_>>();
+        let (mut found, rest): (Vec<_>, Vec<_>) = hits
+            .into_iter()
+            .filter(|hit| !taken.contains(&hit.record_id))
+            .partition(|hit| {
+                hit.matched.housenumber == Some(PartMatch::Matched)
+                    && hit.matched.street == Some(PartMatch::Matched)
+            });
+        found.extend(written);
+        found.extend(rest);
+        Ok(found)
+    }
+
     pub(super) fn fallback(
         &self,
         query_text: &str,

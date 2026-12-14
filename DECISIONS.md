@@ -823,6 +823,9 @@ Or the stated town is the only stated place that contradicts the record and the 
 A found answer is an inside answer that carries the house number of the query's first numbered reading on a street that has every written street word.
 For a query without a house number every such answer is kept, after the inside ones.
 A spot the structured stage finds outside the stated places is never its answer, and joins these candidates instead.
+When every answer lies outside the stated places or there is none, and no layer is asked, `with_fallback` in `src/search/fallback.rs` runs the fallback search and puts its answers after the outside answers that match the house and the street and before the rest.
+Text and separate fields both call it, so one rule decides when the fallback search runs and how its answers are merged.
+A row given as separate fields keeps no outside answer (`row_keeps` in `src/search/fields.rs`), so for a row the fallback answers stand alone.
 
 Evidence.
 
