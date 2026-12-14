@@ -143,8 +143,11 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      # Most test time is Pack builds running unoptimized code.
+      # Most test time is Pack builds running unoptimized code. Full debug
+      # info made the optimized build take 27 minutes on macOS Intel, and
+      # line tables keep file and line numbers in panic backtraces.
       CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
     steps:
       - name: Checkout
