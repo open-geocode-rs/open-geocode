@@ -16,8 +16,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Check changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      bench_only: ${{ steps.paths.outputs.bench_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null &&
+             git diff --quiet --no-renames "$BASE" HEAD -- . ':(exclude)bench/**'; then
+            echo "bench_only=true" >> "$GITHUB_OUTPUT"
+          fi
+
   lint:
     name: Lint
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
     steps:
@@ -25,12 +45,15 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check region catalog
+        if: &engine needs.changes.outputs.bench_only != 'true'
         run: python3 -I catalog/catalog.py check
 
       - name: Test the catalog tool
+        if: *engine
         run: python3 -I -m unittest discover -s catalog
 
       - name: Test search regression checks
+        if: *engine
         run: python3 -I -m unittest discover -s scripts/ranking
 
       - name: Check comments
@@ -56,14 +79,18 @@ jobs:
           workspaces: |
             . -> target
             bench -> target
+            ${{ hashFiles('bench/rideshare/Cargo.toml') && 'bench/rideshare -> target' || '' }}
 
       - name: Check formatting
+        if: *engine
         run: cargo fmt --check
 
       - name: Check lints
+        if: *engine
         run: cargo clippy --all-targets
 
       - name: Check lints with the og interface
+        if: *engine
         run: cargo clippy --all-targets --all-features
 
       - name: Check bench formatting
@@ -75,14 +102,27 @@ jobs:
       - name: Test bench
         run: cargo test --locked --manifest-path bench/Cargo.toml
 
+      - name: Check the rideshare benchmark
+        if: hashFiles('bench/rideshare/Cargo.toml') != ''
+        working-directory: bench/rideshare
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          bash -n run.sh
+          python3 -I -m unittest discover
+
       - name: Build the library documentation
+        if: *engine
         run: cargo doc --locked --lib --all-features --no-deps
 
       - name: Verify the crates.io package
+        if: *engine
         run: cargo package --locked --all-features -p open-geocode
 
       # crates.io refuses an upload over 10 MiB, and only the release finds out.
       - name: Check the crates.io package size
+        if: *engine
         run: |
           limit=10485760
           version=$(cargo metadata --locked --no-deps --format-version 1 |
@@ -95,6 +135,8 @@ jobs:
           fi
 
   deny:
+    needs: changes
+    if: &run_engine ${{ !cancelled() && needs.changes.outputs.bench_only != 'true' }}
     name: Dependencies
     runs-on: ubuntu-latest
 
@@ -109,6 +151,8 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
 
   licenses:
+    needs: changes
+    if: *run_engine
     name: Third-party licenses
     runs-on: ubuntu-latest
 
@@ -136,17 +180,12 @@ jobs:
       - name: Generate THIRD-PARTY-LICENSES
         run: cargo about generate --all-features --locked --fail -o THIRD-PARTY-LICENSES about.hbs
 
-  test:
-    name: Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # One runner per shipped target's platform: Linux x64, Linux arm64,
-        # macOS Apple silicon, macOS Intel, Windows x64.
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
-    runs-on: ${{ matrix.os }}
-
-    steps:
+  test-linux:
+    name: Test (ubuntu-latest)
+    needs: changes
+    if: *run_engine
+    runs-on: ubuntu-latest
+    steps: &engine_tests
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -218,11 +257,40 @@ jobs:
         # Concurrent Pack builds can exhaust the HTTP deadline on Windows debug runners.
         run: cargo test --all-features ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
 
+  test-linux-arm:
+    name: Test (ubuntu-24.04-arm)
+    needs: changes
+    if: *run_engine
+    runs-on: ubuntu-24.04-arm
+    steps: *engine_tests
+
+  test-macos:
+    name: Test (macos-latest)
+    needs: changes
+    if: *run_engine
+    runs-on: macos-latest
+    steps: *engine_tests
+
+  test-macos-intel:
+    name: Test (macos-15-intel)
+    needs: changes
+    if: *run_engine
+    runs-on: macos-15-intel
+    steps: *engine_tests
+
+  test-windows:
+    name: Test (windows-latest)
+    needs: changes
+    if: *run_engine
+    runs-on: windows-latest
+    steps: *engine_tests
+
   binary-size:
+    needs: changes
     name: Binary size
     # Pull requests only. In the merge queue and on main the job is skipped,
     # and a skipped job satisfies a required check.
-    if: github.event_name == 'pull_request'
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.bench_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       # Growth over this fraction of main's size fails unless a maintainer

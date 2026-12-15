@@ -3,6 +3,8 @@ name: autofix.ci
 
 on:
   pull_request:
+    paths-ignore:
+      - bench/**
 
 permissions:
   contents: read
