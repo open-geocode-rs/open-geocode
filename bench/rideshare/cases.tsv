@@ -1,0 +1,621 @@
+intent_id	metro	kind	rider_lon	rider_lat	target_lon	target_lat	typed_text	lookup_text
+new-york-01	New York	transit	-73.977994	40.672117	-73.7813919	40.642179	jfk terminal 4	JFK Terminal 4
+new-york-02	New York	transit	-73.976287	40.668922	-73.8730015	40.7745259	laguardia	LaGuardia Airport
+new-york-03	New York	transit	-74.007995	40.710184	-74.1749119	40.6912072	newark airport	Newark Liberty International Airport
+new-york-04	New York	transit	-74.011128	40.710128	-73.9928111	40.7502382	penn station	Penn Station
+new-york-05	New York	transit	-73.973321	40.788977	-73.9772783	40.7526503	grand central	Grand Central Terminal
+new-york-06	New York	transit	-73.919583	40.765916	-73.9915298	40.7569548	port authority bus terminal	Port Authority Bus Terminal
+new-york-07	New York	place	-74.007483	40.704526	-73.9934917	40.750529	madison square garden	Madison Square Garden
+new-york-08	New York	place	-73.98459	40.756302	-73.9752637	40.6825619	barclays center	Barclays Center
+new-york-09	New York	place	-73.920606	40.767111	-73.9264529	40.8296007	yankee stadium	Yankee Stadium
+new-york-10	New York	place	-73.925404	40.764509	-73.9529207	40.7895856	mount sinai hospital	Mount Sinai Hospital
+new-york-11	New York	place	-73.981367	40.672197	-74.0209983	40.6467439	nyu langone	NYU Langone
+new-york-12	New York	place	-73.976474	40.788433	-73.9744938	40.7644603	the plaza hotel	The Plaza Hotel
+new-york-13	New York	place	-73.922354	40.761932	-73.9778136	40.7616338	moma	Museum of Modern Art
+new-york-14	New York	place	-73.922758	40.762739	-73.9625665	40.8079625	columbia university	Columbia University
+new-york-15	New York	place	-73.974012	40.672781	-74.0048973	40.7420513	chelsea market	Chelsea Market
+new-york-16	New York	place	-73.777693	40.641214	-73.987353	40.7223431	katz's deli	Katz's Delicatessen
+new-york-17	New York	place	-73.926858	40.766337	-73.9897021	40.7287612	mcsorley's	McSorley's Old Ale House
+new-york-18	New York	chain	-73.779672	40.639336	-73.7805661	40.6438614	starbucks	Starbucks
+new-york-19	New York	chain	-73.981287	40.672413	-73.9887632	40.6748856	whole foods	Whole Foods Market
+new-york-20	New York	chain	-73.977743	40.784804	-73.9765216	40.7808407	shake shack	Shake Shack
+new-york-21	New York	addr	-73.923927	40.765423	-73.9859864	40.7488461	350 5th ave	350 5th Avenue, New York
+new-york-22	New York	addr	-73.976206	40.668157	-74.0130135	40.7132465	1 world trade center	1 World Trade Center, New York
+new-york-23	New York	addr	-73.975311	40.788807	-74.010865	40.7071407	11 wall st	11 Wall Street, New York
+new-york-24	New York	addr	-73.919822	40.763477	-73.9918867	40.7035986	55 water st	55 Water Street, New York
+new-york-25	New York	addr	-73.989632	40.757604	-73.9627907	40.763339	245 e 63rd st	245 East 63rd Street, New York
+new-york-26	New York	addr	-73.971321	40.786279	-73.9755803	40.7813637	200 central park w	200 Central Park West, New York
+new-york-27	New York	addr	-73.980407	40.670224	-73.9839832	40.6643794	412 7th ave brooklyn	412 7th Avenue, Brooklyn
+new-york-28	New York	addr	-74.00857	40.709526	-73.957132	40.7186245	160 bedford ave	160 Bedford Avenue, Brooklyn
+new-york-29	New York	addr	-73.973798	40.669202	-73.9165073	40.7624517	30-15 steinway st	30-15 Steinway Street, Queens
+new-york-30	New York	addr	-73.983081	40.756485	-73.9634137	40.7793968	1000 5th ave	1000 5th Avenue, New York
+new-york-31	New York	addr	-73.92435	40.762352	-73.97415	40.762322	725 5th ave	725 5th Avenue, New York
+los-angeles-01	Los Angeles	transit	-118.141358	34.149253	-118.4099031	33.9430998	lax terminal b	Tom Bradley International Terminal
+los-angeles-02	Los Angeles	transit	-118.247462	34.05058	-118.4103902	33.9416977	lax	Los Angeles International Airport
+los-angeles-03	Los Angeles	transit	-118.271617	34.084454	-118.3584904	34.200396	burbank airport	Hollywood Burbank Airport
+los-angeles-04	Los Angeles	transit	-118.143708	34.148546	-118.152027	33.8175412	long beach airport	Long Beach Airport
+los-angeles-05	Los Angeles	transit	-118.332033	34.091984	-118.2342859	34.0558624	union station la	Union Station Los Angeles
+los-angeles-06	Los Angeles	transit	-118.268425	34.085973	-118.258743	34.0486587	7th st metro center	7th Street/Metro Center
+los-angeles-07	Los Angeles	place	-118.240714	34.054316	-118.2670807	34.0430832	crypto.com arena	Crypto.com Arena
+los-angeles-08	Los Angeles	place	-118.245157	34.054508	-118.3390055	33.9534016	sofi stadium	SoFi Stadium
+los-angeles-09	Los Angeles	place	-118.243101	34.051558	-118.2400507	34.0736933	dodger stadium	Dodger Stadium
+los-angeles-10	Los Angeles	place	-118.266212	34.086088	-118.3392261	34.1121125	hollywood bowl	Hollywood Bowl
+los-angeles-11	Los Angeles	place	-118.267887	34.087129	-118.3809678	34.0750477	cedars sinai	Cedars-Sinai Medical Center
+los-angeles-12	Los Angeles	place	-118.147739	34.146228	-118.4468499	34.0709191	ucla	University of California, Los Angeles
+los-angeles-13	Los Angeles	place	-118.243423	34.048961	-118.3583483	34.0726018	the grove	The Grove
+los-angeles-14	Los Angeles	place	-118.271189	34.084397	-118.4757856	34.0876353	getty center	Getty Center
+los-angeles-15	Los Angeles	place	-118.270825	34.09027	-118.300348	34.1182539	griffith observatory	Griffith Observatory
+los-angeles-16	Los Angeles	place	-118.246865	34.051474	-118.4126928	34.0660959	beverly hilton	The Beverly Hilton
+los-angeles-17	Los Angeles	place	-118.332142	34.092923	-118.236941	34.0596738	philippe the original	Philippe The Original
+los-angeles-18	Los Angeles	chain	-118.26905	34.083702	-118.3417123	34.0982279	in n out	In-N-Out Burger
+los-angeles-19	Los Angeles	chain	-118.492179	34.022913	-118.4916864	34.0242483	starbucks	Starbucks
+los-angeles-20	Los Angeles	chain	-118.142357	34.145947	-118.1345024	34.146417	target	Target
+los-angeles-21	Los Angeles	addr	-118.141553	34.149645	-118.339251	34.1017097	6801 hollywood blvd	6801 Hollywood Boulevard, Los Angeles
+los-angeles-22	Los Angeles	addr	-118.331767	34.091152	-118.2670807	34.0430832	1111 s figueroa st	1111 South Figueroa Street, Los Angeles
+los-angeles-23	Los Angeles	addr	-118.244827	34.051239	-118.4145978	34.0581106	2000 avenue of the stars	2000 Avenue of the Stars, Los Angeles
+los-angeles-24	Los Angeles	addr	-118.141484	34.148995	-118.4482538	34.0561358	11000 wilshire blvd	11000 Wilshire Boulevard, Los Angeles
+los-angeles-25	Los Angeles	addr	-118.272723	34.08453	-118.3512056	34.1364701	100 universal city plaza	100 Universal City Plaza, Universal City
+los-angeles-26	Los Angeles	addr	-118.330897	34.094446	-118.3766628	34.0937194	8500 sunset blvd	8500 Sunset Boulevard, West Hollywood
+los-angeles-27	Los Angeles	addr	-118.145504	34.150899	-118.48261621666667	34.000811320833336	2700 main st santa monica	2700 Main Street, Santa Monica
+los-angeles-28	Los Angeles	addr	-118.271216	34.087112	-118.2914952	34.0988478	1530 n vermont ave	1530 North Vermont Avenue, Los Angeles
+los-angeles-29	Los Angeles	addr	-118.142456	34.145725	-118.28623	34.14867	5333 zoo dr	5333 Zoo Drive, Los Angeles
+los-angeles-30	Los Angeles	addr	-118.240559	34.049946	-118.4003735	34.0668881	9500 wilshire blvd	9500 Wilshire Boulevard, Beverly Hills
+los-angeles-31	Los Angeles	addr	-118.487328	34.019988	-118.233072	34.0360149	1855 industrial st	1855 Industrial Street, Los Angeles
+chicago-01	Chicago	transit	-87.675733	41.908545	-87.9062591	41.9779965	ohare terminal 1	O'Hare Terminal 1
+chicago-02	Chicago	transit	-87.643472	41.920295	-87.9097631	41.9800342	ohare	O'Hare International Airport
+chicago-03	Chicago	transit	-87.632751	41.876551	-87.7517251	41.7855665	midway	Chicago Midway International Airport
+chicago-04	Chicago	transit	-87.905274	41.976412	-87.6404074	41.8786657	union station chicago	Chicago Union Station
+chicago-05	Chicago	transit	-87.648269	41.920706	-87.6405272	41.8837873	ogilvie	Ogilvie Transportation Center
+chicago-06	Chicago	transit	-87.630621	41.893028	-87.6431755	41.8748636	greyhound chicago	Greyhound Chicago
+chicago-07	Chicago	place	-87.65056	41.919268	-87.6555586	41.9481668	wrigley field	Wrigley Field
+chicago-08	Chicago	place	-87.594371	41.795495	-87.6176234	41.862304	soldier field	Soldier Field
+chicago-09	Chicago	place	-87.632386	41.893329	-87.6741836	41.8806796	united center	United Center
+chicago-10	Chicago	place	-87.588092	41.793961	-87.6215463	41.8945893	northwestern memorial	Northwestern Memorial Hospital
+chicago-11	Chicago	place	-87.589688	41.795658	-87.5931498	41.7887309	university of chicago	University of Chicago
+chicago-12	Chicago	place	-87.650398	41.921525	-87.6044164	41.8917156	navy pier	Navy Pier
+chicago-13	Chicago	place	-87.627016	41.876783	-87.6230709	41.8795594	art institute	Art Institute of Chicago
+chicago-14	Chicago	place	-87.648224	41.923375	-87.6229284	41.8980081	water tower place	Water Tower Place
+chicago-15	Chicago	place	-87.67656	41.911443	-87.6234191	41.9004208	the drake	The Drake Hotel
+chicago-16	Chicago	place	-87.625561	41.877953	-87.6273394	41.8715532	lou malnatis	Lou Malnati's Pizzeria
+chicago-17	Chicago	place	-87.675684	41.905832	-87.6598913	41.9691831	green mill	Green Mill
+chicago-18	Chicago	chain	-87.628955	41.876775	-87.6401806	41.8703173	portillos	Portillo's
+chicago-19	Chicago	chain	-87.586217	41.795	-87.5876046	41.7998148	starbucks	Starbucks
+chicago-20	Chicago	chain	-87.682208	41.908408	-87.6783757	41.8955216	marianos	Mariano's
+chicago-21	Chicago	addr	-87.645004	41.921391	-87.6356594	41.8782183	233 s wacker dr	233 South Wacker Drive, Chicago
+chicago-22	Chicago	addr	-87.908459	41.971256	-87.6236895	41.8986955	875 n michigan ave	875 North Michigan Avenue, Chicago
+chicago-23	Chicago	addr	-87.631456	41.891786	-87.6565959	41.9477305	1060 w addison st	1060 West Addison Street, Chicago
+chicago-24	Chicago	addr	-87.630498	41.875574	-87.6479965	41.9214407	2145 n halsted st	2145 North Halsted Street, Chicago
+chicago-25	Chicago	addr	-87.676796	41.908983	-87.617001	41.8662139	1400 s lake shore dr	1400 South Lake Shore Drive, Chicago
+chicago-26	Chicago	addr	-87.629377	41.874561	-87.626616	41.8888011	401 n wabash ave	401 North Wabash Avenue, Chicago
+chicago-27	Chicago	addr	-87.645633	41.921865	-87.6781945	41.9106788	1600 n milwaukee ave	1600 North Milwaukee Avenue, Chicago
+chicago-28	Chicago	addr	-87.906676	41.974904	-87.6003796	41.7923217	5801 s ellis ave	5801 South Ellis Avenue, Chicago
+chicago-29	Chicago	addr	-87.62713	41.879378	-87.6544463	41.9396821	3150 n sheffield ave	3150 North Sheffield Avenue, Chicago
+chicago-30	Chicago	addr	-87.646207	41.920537	-87.6252293	41.8926601	600 n michigan ave	600 North Michigan Avenue, Chicago
+chicago-31	Chicago	addr	-87.64994	41.924219	-87.6276505	41.8864841	1 e wacker dr	1 East Wacker Drive, Chicago
+toronto-01	Toronto	transit	-79.386824	43.655439	-79.613438	43.6830012	pearson terminal 1	Toronto Pearson Terminal 1
+toronto-02	Toronto	transit	-79.338359	43.660522	-79.6286578	43.678097	pearson airport	Toronto Pearson International Airport
+toronto-03	Toronto	transit	-79.420454	43.638138	-79.398124	43.6278895	billy bishop airport	Billy Bishop Toronto City Airport
+toronto-04	Toronto	transit	-79.333664	43.662479	-79.3805107	43.644736	union station toronto	Union Station Toronto
+toronto-05	Toronto	transit	-79.33683	43.664655	-79.3777066	43.6439075	union station bus terminal	Union Station Bus Terminal
+toronto-06	Toronto	transit	-79.335382	43.666253	-79.5355588	43.6375653	kipling station	Kipling station
+toronto-07	Toronto	place	-79.418305	43.635699	-79.379168	43.6434626	scotiabank arena	Scotiabank Arena
+toronto-08	Toronto	place	-79.385017	43.652866	-79.3891818	43.6416108	rogers centre	Rogers Centre
+toronto-09	Toronto	place	-79.409972	43.762131	-79.3870872	43.6425896	cn tower	CN Tower
+toronto-10	Toronto	place	-79.232968	43.774458	-79.3881523	43.6586482	toronto general hospital	Toronto General Hospital
+toronto-11	Toronto	place	-79.3327	43.665325	-79.3875788	43.6572771	sickkids	The Hospital for Sick Children
+toronto-12	Toronto	place	-79.62409	43.6787	-79.3967059	43.6635248	university of toronto	University of Toronto
+toronto-13	Toronto	place	-79.384726	43.65175	-79.3807663	43.6541661	eaton centre	CF Toronto Eaton Centre
+toronto-14	Toronto	place	-79.236058	43.776417	-79.4522564	43.7255724	yorkdale	Yorkdale Shopping Centre
+toronto-15	Toronto	place	-79.229762	43.779166	-79.3719837	43.6497076	st lawrence market	St. Lawrence Market
+toronto-16	Toronto	place	-79.334121	43.663368	-79.3814988	43.64591	fairmont royal york	Fairmont Royal York
+toronto-17	Toronto	chain	-79.623827	43.674848	-79.6163454	43.6795426	tim hortons	Tim Hortons
+toronto-18	Toronto	chain	-79.423114	43.637847	-79.4231967	43.6399895	starbucks	Starbucks
+toronto-19	Toronto	chain	-79.340598	43.661563	-79.3403801	43.6611728	shoppers drug mart	Shoppers Drug Mart
+toronto-20	Toronto	chain	-79.337125	43.659241	-79.3283311	43.6610035	loblaws	Loblaws
+toronto-21	Toronto	addr	-79.415312	43.638389	-79.3870872	43.6425896	290 bremner blvd	290 Bremner Boulevard, Toronto
+toronto-22	Toronto	addr	-79.421234	43.635128	-79.3899493	43.642343	1 blue jays way	1 Blue Jays Way, Toronto
+toronto-23	Toronto	addr	-79.336769	43.664634	-79.3832344	43.65313	100 queen st w	100 Queen Street West, Toronto
+toronto-24	Toronto	addr	-79.407337	43.763493	-79.3813689	43.6543357	220 yonge st	220 Yonge Street, Toronto
+toronto-25	Toronto	addr	-79.414291	43.76002	-79.35966	43.65064	55 mill st	55 Mill Street, Toronto
+toronto-26	Toronto	addr	-79.335791	43.662675	-79.3779752	43.6438779	40 bay st	40 Bay Street, Toronto
+toronto-27	Toronto	addr	-79.335847	43.659617	-79.4486995	43.7252644	3401 dufferin st	3401 Dufferin Street, Toronto
+toronto-28	Toronto	addr	-79.42333	43.637144	-79.3851201	43.6596883	777 bay st	777 Bay Street, Toronto
+toronto-29	Toronto	addr	-79.332833	43.664458	-79.3807317	43.6565291	10 dundas st e	10 Dundas Street East, Toronto
+toronto-30	Toronto	addr	-79.411306	43.764835	-79.3836012	43.6558531	595 bay st	595 Bay Street, Toronto
+toronto-31	Toronto	addr	-79.233684	43.778463	-79.4144428	43.6416667	1000 king st w	1000 King Street West, Toronto
+houston-01	Houston	transit	-95.389097	29.74222	-95.3380209	29.9859846	iah terminal c	George Bush Intercontinental Airport Terminal C
+houston-02	Houston	transit	-95.825538	29.786381	-95.3326617	29.9832346	iah	George Bush Intercontinental Airport
+houston-03	Houston	transit	-95.82643	29.784052	-95.2771706	29.6458916	hobby airport	William P. Hobby Airport
+houston-04	Houston	transit	-95.822655	29.788296			amtrak houston	Houston Amtrak station
+houston-05	Houston	transit	-95.826362	29.785603			greyhound houston	Greyhound Houston
+houston-06	Houston	transit	-95.824606	29.788777	-95.3658244	29.7558446	main street square	Main Street Square
+houston-07	Houston	place	-95.366365	29.759194	-95.4295243	29.6771645	nrg stadium	NRG Stadium
+houston-08	Houston	place	-95.398641	29.796983	-95.3552533	29.7572152	minute maid park	Minute Maid Park
+houston-09	Houston	place	-95.372094	29.759337	-95.3621509	29.7507744	toyota center	Toyota Center
+houston-10	Houston	place	-95.825936	29.788922	-95.399501	29.7106744	houston methodist	Houston Methodist Hospital
+houston-11	Houston	place	-95.390797	29.74421	-95.3975642	29.7077434	md anderson	MD Anderson Cancer Center
+houston-12	Houston	place	-95.391835	29.745592	-95.402715	29.7171983	rice university	Rice University
+houston-13	Houston	place	-95.822599	29.782702	-95.343789	29.7213728	university of houston	University of Houston
+houston-14	Houston	place	-95.39049	29.743066	-95.464094	29.7385835	the galleria	The Galleria
+houston-15	Houston	place	-95.391076	29.746544	-95.389494	29.7250662	museum of fine arts houston	Museum of Fine Arts, Houston
+houston-16	Houston	place	-95.460888	29.738782	-95.5342466	29.7826679	hotel zaza	Hotel ZaZa
+houston-17	Houston	place	-95.334378	29.987387	-95.3425755	29.7569057	ninfas on navigation	The Original Ninfa's on Navigation
+houston-18	Houston	chain	-95.393434	29.745605	-95.410921	29.7328717	whataburger	Whataburger
+houston-19	Houston	chain	-95.826643	29.786501	-95.8326023	29.7763712	starbucks	Starbucks
+houston-20	Houston	chain	-95.337377	29.989898	-95.2512501	30.0683971	heb	H-E-B
+houston-21	Houston	addr	-95.337929	29.99007	-95.3578636	29.7521387	1001 avenida de las americas	1001 Avenida De Las Americas, Houston
+houston-22	Houston	addr	-95.824213	29.788734	-95.4638957	29.7390624	5085 westheimer rd	5085 Westheimer Road, Houston
+houston-23	Houston	addr	-95.391255	29.746549	-95.3987573	29.7201347	6100 main st	6100 Main Street, Houston
+houston-24	Houston	addr	-95.399765	29.800361	-95.3989267	29.7113586	6565 fannin st	6565 Fannin Street, Houston
+houston-25	Houston	addr	-95.387222	29.74415	-95.4191951	29.7414668	2800 kirby dr	2800 Kirby Drive, Houston
+houston-26	Houston	addr	-95.401661	29.797901	-95.3661779	29.7590743	811 louisiana st	811 Louisiana Street, Houston
+houston-27	Houston	addr	-95.462528	29.73965	-95.343789	29.7213728	4800 calhoun rd	4800 Calhoun Road, Houston
+houston-28	Houston	addr	-95.824557	29.786001	-95.3977825	29.7698544	3700 washington ave	3700 Washington Avenue, Houston
+houston-29	Houston	addr	-95.367292	29.761624	-95.3658647	29.7545291	1201 fannin st	1201 Fannin Street, Houston
+houston-30	Houston	addr	-95.367473	29.758242	-95.3860092	29.7217309	1515 hermann dr	1515 Hermann Drive, Houston
+houston-31	Houston	addr	-95.824175	29.786422	-95.4096986	29.7527445	2017 w gray st	2017 West Gray Street, Houston
+phoenix-01	Phoenix	transit	-112.077127	33.446972	-111.9975915	33.4360571	sky harbor terminal 4	Phoenix Sky Harbor Terminal 4
+phoenix-02	Phoenix	transit	-112.076382	33.449852	-112.0068903	33.4327721	sky harbor	Phoenix Sky Harbor International Airport
+phoenix-03	Phoenix	transit	-111.93627	33.425369	-111.68421	33.3210738	mesa gateway airport	Phoenix-Mesa Gateway Airport
+phoenix-04	Phoenix	transit	-111.827289	33.414609	-112.0355865	33.4359824	greyhound phoenix	Greyhound Phoenix
+phoenix-05	Phoenix	transit	-112.013987	33.437198			44th st sky train	44th Street PHX Sky Train
+phoenix-06	Phoenix	transit	-112.011425	33.436988	-112.0745683	33.4519966	central station phoenix	Central Station
+phoenix-07	Phoenix	place	-111.925377	33.496688	-112.0667715	33.4453814	chase field	Chase Field
+phoenix-08	Phoenix	place	-111.928532	33.496425			footprint center	Footprint Center
+phoenix-09	Phoenix	place	-112.188831	33.540711	-112.2617109	33.5270946	state farm stadium	State Farm Stadium
+phoenix-10	Phoenix	place	-112.074429	33.450532	-112.0585854	33.4646624	banner university medical center phoenix	Banner University Medical Center Phoenix
+phoenix-11	Phoenix	place	-111.924103	33.491517	-111.9547905	33.6580707	mayo clinic hospital	Mayo Clinic Hospital
+phoenix-12	Phoenix	place	-112.075979	33.450266	-111.9331658	33.4215924	arizona state university	Arizona State University
+phoenix-13	Phoenix	place	-111.937203	33.426291	-111.9298555	33.5037881	scottsdale fashion square	Scottsdale Fashion Square
+phoenix-14	Phoenix	place	-111.830595	33.416989	-111.944295	33.4611461	desert botanical garden	Desert Botanical Garden
+phoenix-15	Phoenix	place	-112.183072	33.539019	-111.9506451	33.50626	the phoenician	The Phoenician
+phoenix-16	Phoenix	place	-111.941905	33.428315	-112.0375653	33.5073593	pizzeria bianco	Pizzeria Bianco
+phoenix-17	Phoenix	chain	-112.072712	33.451805	-112.0646841	33.5008233	dutch bros	Dutch Bros Coffee
+phoenix-18	Phoenix	chain	-112.074951	33.447507	-112.044777	33.4195022	in n out	In-N-Out Burger
+phoenix-19	Phoenix	chain	-112.009954	33.43494	-112.0090802	33.4344072	starbucks	Starbucks
+phoenix-20	Phoenix	chain	-111.939904	33.42797	-111.9413622	33.3938601	frys	Fry's
+phoenix-21	Phoenix	addr	-111.927024	33.497261	-112.0679106	33.4461581	401 e jefferson st	401 East Jefferson Street, Phoenix
+phoenix-22	Phoenix	addr	-112.007397	33.434835	-112.0719212	33.4464086	201 e jefferson st	201 East Jefferson Street, Phoenix
+phoenix-23	Phoenix	addr	-111.941113	33.42235	-112.2628275	33.5287175	1 cardinals dr	1 Cardinals Drive, Glendale
+phoenix-24	Phoenix	addr	-111.943252	33.424714	-111.9315673	33.5033055	7014 e camelback rd	7014 East Camelback Road, Scottsdale
+phoenix-25	Phoenix	addr	-111.929287	33.493824	-111.9506451	33.50626	6000 e camelback rd	6000 East Camelback Road, Phoenix
+phoenix-26	Phoenix	addr	-111.937777	33.424519	-111.9450006	33.4620569	1201 n galvin pkwy	1201 North Galvin Parkway, Phoenix
+phoenix-27	Phoenix	addr	-111.925937	33.491366	-112.0741787	33.4916045	3800 n central ave	3800 North Central Avenue, Phoenix
+phoenix-28	Phoenix	addr	-111.830929	33.41379	-112.0357487	33.4872561	2121 e camelback rd	2121 East Camelback Road, Phoenix
+phoenix-29	Phoenix	addr	-112.012949	33.433797	-111.9568462	33.6587207	5777 e mayo blvd	5777 East Mayo Boulevard, Phoenix
+phoenix-30	Phoenix	addr	-111.927356	33.493846	-112.0741915	33.4601297	1100 n central ave	1100 North Central Avenue, Phoenix
+phoenix-31	Phoenix	addr	-112.187584	33.53919	-111.9259669	33.4227232	725 s rural rd	725 South Rural Road, Tempe
+philadelphia-01	Philadelphia	transit	-75.161964	39.952663	-75.246433	39.8759814	phl terminal a	Philadelphia International Airport Terminal A
+philadelphia-02	Philadelphia	transit	-75.222384	40.024316	-75.2444328	39.871864	philly airport	Philadelphia International Airport
+philadelphia-03	Philadelphia	transit	-75.164507	39.954923	-75.18347	39.9550324	30th street station	30th Street Station
+philadelphia-04	Philadelphia	transit	-75.192732	39.955677	-75.1580261	39.9527752	jefferson station	Jefferson Station
+philadelphia-05	Philadelphia	transit	-75.197	39.952662	-75.1673687	39.9542026	suburban station	Suburban Station
+philadelphia-06	Philadelphia	transit	-75.167177	39.95521	-75.1385726	39.9590969	greyhound philadelphia	Greyhound Philadelphia
+philadelphia-07	Philadelphia	place	-75.13328	39.968092	-75.1675234	39.9008004	lincoln financial field	Lincoln Financial Field
+philadelphia-08	Philadelphia	place	-75.225403	40.028884	-75.1664911	39.9059503	citizens bank park	Citizens Bank Park
+philadelphia-09	Philadelphia	place	-75.133374	39.97044	-75.1719195	39.9011659	wells fargo center	Wells Fargo Center
+philadelphia-10	Philadelphia	place	-75.136794	39.96648	-75.1942761	39.9498885	hospital of the university of pennsylvania	Hospital of the University of Pennsylvania
+philadelphia-11	Philadelphia	place	-75.228724	40.025858	-75.1580149	39.9493479	jefferson hospital	Thomas Jefferson University Hospital
+philadelphia-12	Philadelphia	place	-75.228182	40.027711	-75.1956104	39.9520363	upenn	University of Pennsylvania
+philadelphia-13	Philadelphia	place	-75.191937	39.949179	-75.1564519	39.9810306	temple university	Temple University
+philadelphia-14	Philadelphia	place	-75.223988	40.023012	-75.1590477	39.9531484	reading terminal market	Reading Terminal Market
+philadelphia-15	Philadelphia	place	-75.132435	39.968627	-75.1810571	39.9656755	philadelphia museum of art	Philadelphia Museum of Art
+philadelphia-16	Philadelphia	place	-75.225759	40.024362	-75.3903338	40.0881773	king of prussia mall	King of Prussia Mall
+philadelphia-17	Philadelphia	place	-75.223606	40.028974	-75.1592531	39.9331929	pats king of steaks	Pat's King of Steaks
+philadelphia-18	Philadelphia	chain	-75.133532	39.967083	-75.1188334	39.9773025	wawa	Wawa
+philadelphia-19	Philadelphia	chain	-75.137551	39.96726	-75.1209511	39.9748488	starbucks	Starbucks
+philadelphia-20	Philadelphia	chain	-75.131762	39.969313	-75.1342829	39.9712293	la colombe	La Colombe
+philadelphia-21	Philadelphia	addr	-75.19434	39.952883	-75.1675234	39.9008004	1 lincoln financial field way	1 Lincoln Financial Field Way, Philadelphia
+philadelphia-22	Philadelphia	addr	-75.166174	39.953229	-75.1661521	39.9521717	1500 market st	1500 Market Street, Philadelphia
+philadelphia-23	Philadelphia	addr	-75.174322	39.924274	-75.1800486	39.9644472	2600 benjamin franklin pkwy	2600 Benjamin Franklin Parkway, Philadelphia
+philadelphia-24	Philadelphia	addr	-75.226315	40.025794	-75.1609557	39.9517183	1234 market st	1234 Market Street, Philadelphia
+philadelphia-25	Philadelphia	addr	-75.132163	39.969629	-75.1931972	39.9496063	3400 spruce st	3400 Spruce Street, Philadelphia
+philadelphia-26	Philadelphia	addr	-75.22401	40.026096	-75.387076	40.0888788	160 n gulph rd	160 North Gulph Road, King of Prussia
+philadelphia-27	Philadelphia	addr	-75.164794	39.956032	-75.159476	39.953048	51 n 12th st	51 North 12th Street, Philadelphia
+philadelphia-28	Philadelphia	addr	-75.193509	39.949372	-75.133561	39.9742347	1600 frankford ave	1600 Frankford Avenue, Philadelphia
+philadelphia-29	Philadelphia	addr	-75.170319	39.927056	-75.1592531	39.9331929	1237 e passyunk ave	1237 East Passyunk Avenue, Philadelphia
+philadelphia-30	Philadelphia	addr	-75.171332	39.923393	-75.22188181904762	40.02497253095238	4300 main st	4300 Main Street, Philadelphia
+philadelphia-31	Philadelphia	addr	-75.224646	40.028051	-75.1718786	39.9620597	2000 hamilton st	2000 Hamilton Street, Philadelphia
+san-antonio-01	San Antonio	transit	-98.46291	29.485883	-98.4691258	29.5336531	sat airport	San Antonio International Airport
+san-antonio-02	San Antonio	transit	-98.469345	29.484117	-98.4718679	29.5262776	sat terminal a	San Antonio International Airport Terminal A
+san-antonio-03	San Antonio	transit	-98.473672	29.532811	-98.4780456	29.4193459	amtrak san antonio	San Antonio Amtrak station
+san-antonio-04	San Antonio	transit	-98.464942	29.485108	-98.4909136	29.4289379	greyhound san antonio	Greyhound San Antonio
+san-antonio-05	San Antonio	transit	-98.492367	29.40841	-98.5044433	29.4274207	centro plaza	Centro Plaza
+san-antonio-06	San Antonio	transit	-98.491607	29.408928	-98.4730365	29.3372709	stinson airport	Stinson Municipal Airport
+san-antonio-07	San Antonio	place	-98.495289	29.421444	-98.4858082	29.4257531	the alamo	The Alamo
+san-antonio-08	San Antonio	place	-98.579417	29.510685	-98.4375053	29.4269828	frost bank center	Frost Bank Center
+san-antonio-09	San Antonio	place	-98.480691	29.639206	-98.4789017	29.4168836	alamodome	Alamodome
+san-antonio-10	San Antonio	place	-98.494459	29.427463	-98.4828954	29.4379328	river walk	San Antonio River Walk
+san-antonio-11	San Antonio	place	-98.495002	29.41211	-98.6199213	29.5830928	utsa	University of Texas at San Antonio
+san-antonio-12	San Antonio	place	-98.576426	29.506625	-98.5785447	29.5082232	university hospital	University Hospital
+san-antonio-13	San Antonio	place	-98.492412	29.411093	-98.4797301	29.4436402	the pearl	Pearl
+san-antonio-14	San Antonio	place	-98.580563	29.508677	-98.6143798	29.5932401	la cantera	The Shops at La Cantera
+san-antonio-15	San Antonio	place	-98.463744	29.481423	-98.6088604	29.5998757	six flags fiesta texas	Six Flags Fiesta Texas
+san-antonio-16	San Antonio	place	-98.465979	29.486121	-98.4864157	29.4246271	menger hotel	Menger Hotel
+san-antonio-17	San Antonio	place	-98.492824	29.410779	-98.4999391	29.4249685	mi tierra	Mi Tierra Cafe y Panaderia
+san-antonio-18	San Antonio	chain	-98.494309	29.408005	-98.488942	29.4238835	whataburger	Whataburger
+san-antonio-19	San Antonio	chain	-98.484882	29.638193	-98.4575231	29.6412185	heb	H-E-B
+san-antonio-20	San Antonio	chain	-98.574681	29.506272	-98.5654864	29.5274372	bill millers	Bill Miller Bar-B-Q
+san-antonio-21	San Antonio	addr	-98.490688	29.425437	-98.4861148	29.425699	300 alamo plaza	300 Alamo Plaza, San Antonio
+san-antonio-22	San Antonio	addr	-98.498468	29.407725	-98.4789017	29.4168836	100 montana st	100 Montana Street, San Antonio
+san-antonio-23	San Antonio	addr	-98.576707	29.511196	-98.4798274	29.4424759	303 pearl pkwy	303 Pearl Parkway, San Antonio
+san-antonio-24	San Antonio	addr	-98.484844	29.636793	-98.6108245	29.5923665	15900 la cantera pkwy	15900 La Cantera Parkway, San Antonio
+san-antonio-25	San Antonio	addr	-98.486133	29.638779	-98.5785447	29.5082232	4502 medical dr	4502 Medical Drive, San Antonio
+san-antonio-26	San Antonio	addr	-98.495839	29.407471	-98.4869984	29.4237123	849 e commerce st	849 East Commerce Street, San Antonio
+san-antonio-27	San Antonio	addr	-98.496166	29.426297	-98.4864157	29.4246271	204 alamo plaza	204 Alamo Plaza, San Antonio
+san-antonio-28	San Antonio	addr	-98.496297	29.411549	-98.4974478	29.5178957	7400 san pedro ave	7400 San Pedro Avenue, San Antonio
+san-antonio-29	San Antonio	addr	-98.494945	29.427434	-98.4912661	29.4137986	1007 s alamo st	1007 South Alamo Street, San Antonio
+san-antonio-30	San Antonio	addr	-98.48599	29.641053	-98.4622535	29.4735465	5100 broadway	5100 Broadway, San Antonio
+san-antonio-31	San Antonio	addr	-98.575498	29.508719	-98.4900264	29.4281134	711 navarro st	711 Navarro Street, San Antonio
+san-diego-01	San Diego	transit	-117.130353	32.751531	-117.2010598	32.7324052	san diego airport terminal 2	San Diego International Airport Terminal 2
+san-diego-02	San Diego	transit	-117.26915	32.835768	-117.1909056	32.7332282	san diego airport	San Diego International Airport
+san-diego-03	San Diego	transit	-117.19643	32.734694	-117.169815	32.7169625	santa fe depot	Santa Fe Depot
+san-diego-04	San Diego	transit	-117.127624	32.747795	-117.199501	32.7542948	old town transit center	Old Town Transit Center
+san-diego-05	San Diego	transit	-117.237046	32.798052	-117.1524677	32.7054612	greyhound san diego	Greyhound San Diego
+san-diego-06	San Diego	transit	-117.085908	32.639149	-117.2716254	32.99316	solana beach station	Solana Beach station
+san-diego-07	San Diego	place	-117.13013	32.75107	-117.1569813	32.7073488	petco park	Petco Park
+san-diego-08	San Diego	place	-117.163234	32.715163	-117.1224491	32.7841894	snapdragon stadium	Snapdragon Stadium
+san-diego-09	San Diego	place	-117.16316	32.714771	-117.2361496	32.8783582	ucsd	University of California San Diego
+san-diego-10	San Diego	place	-117.237033	32.798543	-117.0732874	32.7761972	sdsu	San Diego State University
+san-diego-11	San Diego	place	-117.269814	32.833044	-117.2252864	32.8843627	scripps memorial hospital la jolla	Scripps Memorial Hospital La Jolla
+san-diego-12	San Diego	place	-117.12638	32.748344	-117.1465248	32.7318778	balboa park	Balboa Park
+san-diego-13	San Diego	place	-117.087599	32.641564	-117.1509817	32.7358569	san diego zoo	San Diego Zoo
+san-diego-14	San Diego	place	-117.127978	32.744846	-117.1691304	32.7654875	fashion valley	Fashion Valley
+san-diego-15	San Diego	place	-117.16235	32.717139	-117.1786142	32.6802135	hotel del coronado	Hotel del Coronado
+san-diego-16	San Diego	place	-117.189648	32.734831	-117.1685637	32.7119112	seaport village	Seaport Village
+san-diego-17	San Diego	place	-117.160081	32.713286	-117.2282156	32.7674218	the waterfront	The Waterfront Bar & Grill
+san-diego-18	San Diego	chain	-117.192071	32.733184	-117.2053657	32.7519521	in n out	In-N-Out Burger
+san-diego-19	San Diego	chain	-117.191234	32.731956	-117.2040214	32.7331263	starbucks	Starbucks
+san-diego-20	San Diego	chain	-117.131921	32.749104	-117.0983628	32.7921004	rubios	Rubio's
+san-diego-21	San Diego	addr	-117.083773	32.637267	-117.1569813	32.7073488	100 park blvd	100 Park Boulevard, San Diego
+san-diego-22	San Diego	addr	-117.270702	32.831623	-117.1453112	32.7317247	2920 zoo dr	2920 Zoo Drive, San Diego
+san-diego-23	San Diego	addr	-117.239809	32.797477	-117.1662838	32.7677711	7007 friars rd	7007 Friars Road, San Diego
+san-diego-24	San Diego	addr	-117.235933	32.79616	-117.1777906	32.6808994	1500 orange ave coronado	1500 Orange Avenue, Coronado
+san-diego-25	San Diego	addr	-117.273689	32.83131	-117.16994081491721	32.71152591278833	849 w harbor dr	849 West Harbor Drive, San Diego
+san-diego-26	San Diego	addr	-117.239684	32.797158	-117.2415552	32.8710048	9500 gilman dr	9500 Gilman Drive, La Jolla
+san-diego-27	San Diego	addr	-117.159745	32.717362	-117.0736735	32.7729919	5500 campanile dr	5500 Campanile Drive, San Diego
+san-diego-28	San Diego	addr	-117.083847	32.642125	-117.2119212	32.8694384	4545 la jolla village dr	4545 La Jolla Village Drive, San Diego
+san-diego-29	San Diego	addr	-117.271787	32.835488	-117.1467082	32.7479725	3812 park blvd	3812 Park Boulevard, San Diego
+san-diego-30	San Diego	addr	-117.133929	32.748305	-117.25522806071429	32.79678154285715	4500 mission blvd	4500 Mission Boulevard, San Diego
+san-diego-31	San Diego	addr	-117.161364	32.714763	-117.1686072	32.7106582	1 market pl	1 Market Place, San Diego
+dallas-01	Dallas	transit	-96.699008	33.020673	-97.0447384	32.8981194	dfw terminal d	DFW Airport Terminal D
+dallas-02	Dallas	transit	-96.829542	32.748633	-97.0458465	32.8962523	dfw airport	Dallas Fort Worth International Airport
+dallas-03	Dallas	transit	-96.826299	32.746232	-96.8473099	32.8452279	love field	Dallas Love Field
+dallas-04	Dallas	transit	-96.798137	32.799712	-96.8075375	32.7761299	union station dallas	Union Station Dallas
+dallas-05	Dallas	transit	-97.334948	32.755416	-97.3265607	32.7526373	fort worth central station	Fort Worth Central Station
+dallas-06	Dallas	transit	-96.795843	32.775388	-96.8798784	32.8532376	greyhound dallas	Greyhound Dallas
+dallas-07	Dallas	place	-96.700767	33.021844	-97.0928368	32.7478422	att stadium	AT&T Stadium
+dallas-08	Dallas	place	-96.795085	32.774488	-96.8102794	32.790485	american airlines center	American Airlines Center
+dallas-09	Dallas	place	-97.334673	32.755413	-97.0841992	32.7474647	globe life field	Globe Life Field
+dallas-10	Dallas	place	-97.042755	32.899063	-96.7786302	32.7898179	baylor university medical center	Baylor University Medical Center
+dallas-11	Dallas	place	-96.694736	33.019058	-96.8437086	32.8138101	ut southwestern	UT Southwestern Medical Center
+dallas-12	Dallas	place	-97.330024	32.753928	-96.7824731	32.841641	smu	Southern Methodist University
+dallas-13	Dallas	place	-96.702512	33.018226	-96.7736477	32.8684875	northpark center	NorthPark Center
+dallas-14	Dallas	place	-96.795032	32.778998	-96.8194922	32.9302676	galleria dallas	Galleria Dallas
+dallas-15	Dallas	place	-96.8008	32.796075	-96.808945	32.7753584	reunion tower	Reunion Tower
+dallas-16	Dallas	place	-96.803539	32.799131	-96.8002038	32.7799377	the adolphus	The Adolphus
+dallas-17	Dallas	place	-96.698507	33.022636	-96.8002326	32.7872938	dallas museum of art	Dallas Museum of Art
+dallas-18	Dallas	chain	-97.32794	32.757912	-97.2897166	32.7766698	whataburger	Whataburger
+dallas-19	Dallas	chain	-97.327034	32.754051	-97.4000582	32.6736362	torchys tacos	Torchy's Tacos
+dallas-20	Dallas	chain	-97.327199	32.754163	-97.3320584	32.7547648	starbucks	Starbucks
+dallas-21	Dallas	addr	-96.830987	32.746539	-97.0928368	32.7478422	1 att way arlington	1 AT&T Way, Arlington
+dallas-22	Dallas	addr	-96.797925	32.799173	-96.8102924	32.7897497	2500 victory ave	2500 Victory Avenue, Dallas
+dallas-23	Dallas	addr	-97.333772	32.757008	-97.0841992	32.7474647	734 stadium dr	734 Stadium Drive, Arlington
+dallas-24	Dallas	addr	-96.796629	32.776718	-96.7736313	32.8668766	8687 n central expy	8687 North Central Expressway, Dallas
+dallas-25	Dallas	addr	-96.79495	32.778277	-96.8196327	32.9297743	13350 dallas pkwy	13350 Dallas Parkway, Dallas
+dallas-26	Dallas	addr	-96.700624	33.019453	-96.8002038	32.7799377	1321 commerce st	1321 Commerce Street, Dallas
+dallas-27	Dallas	addr	-97.326736	32.755218	-96.8093826	32.7756622	300 reunion blvd e	300 Reunion Boulevard East, Dallas
+dallas-28	Dallas	addr	-96.825439	32.748405	-96.7800903	32.790245	3500 gaston ave	3500 Gaston Avenue, Dallas
+dallas-29	Dallas	addr	-96.825606	32.749379	-96.8403932	32.8119316	5323 harry hines blvd	5323 Harry Hines Boulevard, Dallas
+dallas-30	Dallas	addr	-96.827337	32.74743	-96.8016556	32.7963908	2600 mckinney ave	2600 McKinney Avenue, Dallas
+dallas-31	Dallas	addr	-96.804323	32.796861	-96.8288142	32.7492869	400 w davis st	400 West Davis Street, Dallas
+san-jose-01	San Jose	transit	-122.037506	37.368816	-121.92498	37.3653321	sjc terminal b	San Jose Mineta International Airport Terminal B
+san-jose-02	San Jose	transit	-122.039345	37.370466	-121.928781	37.362902	san jose airport	San Jose Mineta International Airport
+san-jose-03	San Jose	transit	-122.038266	37.365764	-122.3831443	37.6212173	sfo	San Francisco International Airport
+san-jose-04	San Jose	transit	-122.036693	37.369895	-121.902496	37.3299203	diridon station	San Jose Diridon Station
+san-jose-05	San Jose	transit	-121.892799	37.304984	-122.077198	37.3951093	mountain view caltrain	Mountain View station
+san-jose-06	San Jose	transit	-122.040297	37.36736	-121.936229	37.3531034	santa clara caltrain	Santa Clara station
+san-jose-07	San Jose	place	-121.888691	37.336668	-121.901274	37.3327977	sap center	SAP Center
+san-jose-08	San Jose	place	-121.890551	37.337574	-121.9697674	37.4030744	levis stadium	Levi's Stadium
+san-jose-09	San Jose	place	-122.037989	37.36873	-121.947826	37.321318	santana row	Santana Row
+san-jose-10	San Jose	place	-121.891888	37.307597	-121.9453585	37.3254536	valley fair	Westfield Valley Fair
+san-jose-11	San Jose	place	-121.952754	37.355082	-121.8812334	37.3351656	san jose state	San Jose State University
+san-jose-12	San Jose	place	-122.082361	37.38719	-121.9365319	37.3486123	santa clara university	Santa Clara University
+san-jose-13	San Jose	place	-122.08536	37.383505	-121.8493571	37.3621194	regional medical center	Regional Medical Center of San Jose
+san-jose-14	San Jose	place	-121.897398	37.307223	-122.1746129	37.4351796	stanford hospital	Stanford Hospital
+san-jose-15	San Jose	place	-121.882828	37.340282	-122.0772913	37.4142905	computer history museum	Computer History Museum
+san-jose-16	San Jose	place	-122.037135	37.371011	-121.8901972	37.3314465	the tech interactive	The Tech Interactive
+san-jose-17	San Jose	chain	-121.882607	37.338243	-121.88499	37.3336349	philz coffee	Philz Coffee
+san-jose-18	San Jose	chain	-122.087409	37.388061	-122.0740373	37.3804074	in n out	In-N-Out Burger
+san-jose-19	San Jose	chain	-122.032184	37.369121	-122.0356296	37.3685871	starbucks	Starbucks
+san-jose-20	San Jose	chain	-121.893213	37.309621	-121.8906989	37.3059439	safeway	Safeway
+san-jose-21	San Jose	addr	-121.955659	37.357317	-121.9008662	37.3327774	525 w santa clara st	525 West Santa Clara Street, San Jose
+san-jose-22	San Jose	addr	-121.89255	37.311197	-121.9697674	37.4030744	4900 marie p debartolo way	4900 Marie P DeBartolo Way, Santa Clara
+san-jose-23	San Jose	addr	-122.03759	37.368657	-121.9481553	37.3200265	377 santana row	377 Santana Row, San Jose
+san-jose-24	San Jose	addr	-121.883963	37.335247	-121.9436156	37.3256234	2855 stevens creek blvd	2855 Stevens Creek Boulevard, Santa Clara
+san-jose-25	San Jose	addr	-121.953198	37.352409	-121.8823536	37.3367107	1 washington sq	1 Washington Square, San Jose
+san-jose-26	San Jose	addr	-122.038879	37.368044	-121.9345047	37.3471003	500 el camino real	500 El Camino Real, Santa Clara
+san-jose-27	San Jose	addr	-121.889494	37.338338	-122.0069962	37.3362065	1 apple park way	1 Apple Park Way, Cupertino
+san-jose-28	San Jose	addr	-122.086005	37.388787	-122.084614	37.4217636	1600 amphitheatre pkwy	1600 Amphitheatre Parkway, Mountain View
+san-jose-29	San Jose	addr	-121.889143	37.307654	-121.8902036	37.331652	201 s market st	201 South Market Street, San Jose
+san-jose-30	San Jose	addr	-122.032012	37.367784	-122.07661	37.41534	1401 n shoreline blvd	1401 North Shoreline Boulevard, Mountain View
+san-jose-31	San Jose	addr	-121.894027	37.309641	-122.0302234	37.3316892	1 infinite loop	1 Infinite Loop, Cupertino
+austin-01	Austin	transit	-97.700453	30.297812	-97.6656065	30.193934	aus airport	Austin-Bergstrom International Airport
+austin-02	Austin	transit	-97.751867	30.249406	-97.6683734	30.2021465	barbara jordan terminal	Barbara Jordan Terminal
+austin-03	Austin	transit	-97.74664	30.249613			amtrak austin	Austin Amtrak station
+austin-04	Austin	transit	-97.749989	30.251009	-97.7384266	30.2647403	downtown station	Downtown Station
+austin-05	Austin	transit	-97.737652	30.303592			greyhound austin	Greyhound Austin
+austin-06	Austin	transit	-97.750899	30.249073	-97.7164036	30.3927967	kramer station	Kramer Station
+austin-07	Austin	place	-97.746424	30.246251	-97.7306393	30.2809736	moody center	Moody Center
+austin-08	Austin	place	-97.70451	30.300225			q2 stadium	Q2 Stadium
+austin-09	Austin	place	-97.749412	30.249005	-97.635652	30.1378398	circuit of the americas	Circuit of the Americas
+austin-10	Austin	place	-97.736985	30.304664	-97.7343933	30.2839189	ut austin	University of Texas at Austin
+austin-11	Austin	place	-97.750695	30.249396	-97.7340973	30.2763189	dell seton medical center	Dell Seton Medical Center
+austin-12	Austin	place	-97.741072	30.265047	-97.7237293	30.4030394	the domain	The Domain
+austin-13	Austin	place	-97.706188	30.299374	-97.7706336	30.2637837	barton springs pool	Barton Springs Pool
+austin-14	Austin	place	-97.723219	30.404942	-97.740337	30.2747013	texas capitol	Texas State Capitol
+austin-15	Austin	place	-97.730978	30.305533	-97.7312718	30.2701673	franklin barbecue	Franklin Barbecue
+austin-16	Austin	place	-97.749388	30.247422	-97.7417149	30.2681154	the driskill	The Driskill
+austin-17	Austin	place	-97.668127	30.199538	-97.78521	30.24089	the broken spoke	Broken Spoke
+austin-18	Austin	chain	-97.723866	30.402245	-97.7562813	30.3707176	torchys	Torchy's Tacos
+austin-19	Austin	chain	-97.740077	30.268146	-97.7506837	30.2580558	whataburger	Whataburger
+austin-20	Austin	chain	-97.74385	30.269815	-97.7504707	30.2607708	heb	H-E-B
+austin-21	Austin	addr	-97.749484	30.248152	-97.7306393	30.2809736	2001 robert dedman dr	2001 Robert Dedman Drive, Austin
+austin-22	Austin	addr	-97.737349	30.303244	-97.719911	30.3841231	10414 mckalla pl	10414 McKalla Place, Austin
+austin-23	Austin	addr	-97.731661	30.307577	-97.644044	30.135635	9201 circuit of the americas blvd	9201 Circuit of the Americas Boulevard, Austin
+austin-24	Austin	addr	-97.733334	30.303935	-97.7251418	30.4004367	11410 century oaks ter	11410 Century Oaks Terrace, Austin
+austin-25	Austin	addr	-97.726708	30.405094	-97.74051160259741	30.273387835064934	1100 congress ave	1100 Congress Avenue, Austin
+austin-26	Austin	addr	-97.722317	30.403601	-97.7312776	30.2700978	900 e 11th st	900 East 11th Street, Austin
+austin-27	Austin	addr	-97.732483	30.304364	-97.7419191	30.268011	604 brazos st	604 Brazos Street, Austin
+austin-28	Austin	addr	-97.726016	30.405343	-97.769234	30.265894	2201 barton springs rd	2201 Barton Springs Road, Austin
+austin-29	Austin	addr	-97.752735	30.248533	-97.734375	30.276433	1500 red river st	1500 Red River Street, Austin
+austin-30	Austin	addr	-97.734755	30.305369	-97.7506472	30.2479128	1600 s congress ave	1600 South Congress Avenue, Austin
+austin-31	Austin	addr	-97.731831	30.305336	-97.7248904	30.3071695	4500 duval st	4500 Duval Street, Austin
+montreal-01	Montreal	transit	-73.568634	45.50302	-73.7452169	45.4674311	trudeau airport	Aéroport international Montréal-Trudeau
+montreal-02	Montreal	transit	-73.567386	45.4995	-73.7452169	45.4674311	yul	Montréal-Trudeau International Airport
+montreal-03	Montreal	transit	-73.600383	45.528577	-73.5671623	45.500285	gare centrale	Gare Centrale
+montreal-04	Montreal	transit	-73.571087	45.460655	-73.5697666	45.4941078	gare lucien l'allier	Gare Lucien-L'Allier
+montreal-05	Montreal	transit	-73.582515	45.524469	-73.5610756	45.5151125	berri uqam	Berri-UQAM
+montreal-06	Montreal	transit	-73.564826	45.455677	-73.5637102	45.5167385	gare d'autocars	Gare d'autocars de Montréal
+montreal-07	Montreal	place	-73.582195	45.522953	-73.5692786	45.4960583	centre bell	Centre Bell
+montreal-08	Montreal	place	-73.584541	45.522615	-73.5516402	45.5578031	stade olympique	Stade olympique
+montreal-09	Montreal	place	-73.570224	45.455419	-73.5568975	45.5113819	chum	Centre hospitalier de l'Université de Montréal
+montreal-10	Montreal	place	-73.585356	45.545127	-73.6281824	45.4979966	hopital general juif	Hôpital général juif
+montreal-11	Montreal	place	-73.597277	45.523512	-73.5733193	45.5044744	mcgill university	McGill University
+montreal-12	Montreal	place	-73.565621	45.455592	-73.6198098	45.5227123	universite de montreal	Université de Montréal
+montreal-13	Montreal	place	-73.578174	45.519645	-73.5644327	45.5074565	complexe desjardins	Complexe Desjardins
+montreal-14	Montreal	place	-73.571479	45.458591	-73.5709494	45.5027084	centre eaton	Centre Eaton
+montreal-15	Montreal	place	-73.601273	45.523617	-73.6150609	45.5359127	marche jean talon	Marché Jean-Talon
+montreal-16	Montreal	place	-73.59612	45.526341	-73.5682444	45.50017	fairmont reine elizabeth	Fairmont Le Reine Elizabeth
+montreal-17	Montreal	place	-73.588108	45.542238	-73.5776499	45.5163277	schwartz's	Schwartz's
+montreal-18	Montreal	chain	-73.570456	45.50019	-73.5723732	45.4999382	tim hortons	Tim Hortons
+montreal-19	Montreal	chain	-73.570674	45.457871	-73.5884463	45.4865763	starbucks	Starbucks
+montreal-20	Montreal	chain	-73.56834	45.500738	-73.5719874	45.5007486	jean coutu	Jean Coutu
+montreal-21	Montreal	addr	-73.743811	45.471669	-73.5692604	45.4960852	1909 av des canadiens-de-montreal	1909 Avenue des Canadiens-de-Montréal, Montréal
+montreal-22	Montreal	addr	-73.58221	45.520909	-73.5511125	45.5558974	4545 av pierre-de-coubertin	4545 Avenue Pierre-De Coubertin, Montréal
+montreal-23	Montreal	addr	-73.597634	45.525357	-73.55686405	45.5111256	1001 rue sanguinet	1001 Rue Sanguinet, Montréal
+montreal-24	Montreal	addr	-73.567598	45.50206	-73.6282572	45.4987327	3755 ch de la cote-sainte-catherine	3755 Chemin de la Côte-Sainte-Catherine, Montréal
+montreal-25	Montreal	addr	-73.737104	45.472386	-73.5739249	45.5049716	845 rue sherbrooke o	845 Rue Sherbrooke Ouest, Montréal
+montreal-26	Montreal	addr	-73.736364	45.47207	-73.5677076	45.5009451	900 boul rene-levesque o	900 Boulevard René-Lévesque Ouest, Montréal
+montreal-27	Montreal	addr	-73.742616	45.472498	-73.5775088	45.5163454	3895 boul saint-laurent	3895 Boulevard Saint-Laurent, Montréal
+montreal-28	Montreal	addr	-73.598989	45.523284	-73.6136438	45.5361872	7070 av henri-julien	7070 Avenue Henri-Julien, Montréal
+montreal-29	Montreal	addr	-73.741415	45.468911	-73.5682552	45.5015602	1 place ville marie	1 Place Ville Marie, Montréal
+montreal-30	Montreal	addr	-73.59772	45.526917	-73.5706406	45.5024818	705 rue sainte-catherine o	705 Rue Sainte-Catherine Ouest, Montréal
+montreal-31	Montreal	addr	-73.577281	45.52084	-73.57819966666666	45.52923682666667	4500 rue de brebeuf	4500 Rue de Brébeuf, Montréal
+vancouver-01	Vancouver	transit	-123.117407	49.280845	-123.1829285	49.1925791	yvr	Vancouver International Airport
+vancouver-02	Vancouver	transit	-123.161716	49.269334	-123.1829285	49.1925791	vancouver airport	Vancouver International Airport
+vancouver-03	Vancouver	transit	-123.100336	49.261972	-123.1117638	49.2857083	waterfront station	Waterfront Station
+vancouver-04	Vancouver	transit	-123.131793	49.167198	-123.0978615	49.2737487	pacific central station	Pacific Central Station
+vancouver-05	Vancouver	transit	-123.096705	49.26335	-123.0038931	49.225834	metrotown station	Metrotown Station
+vancouver-06	Vancouver	transit	-123.161375	49.2651	-123.2735903	49.3707234	horseshoe bay ferry terminal	Horseshoe Bay Ferry Terminal
+vancouver-07	Vancouver	place	-123.158633	49.270459	-123.1088404	49.2778469	rogers arena	Rogers Arena
+vancouver-08	Vancouver	place	-123.000854	49.226852	-123.1120067	49.2766985	bc place	BC Place
+vancouver-09	Vancouver	place	-123.184247	49.194523	-123.1226754	49.2616767	vgh	Vancouver General Hospital
+vancouver-10	Vancouver	place	-123.136137	49.167551	-123.1289241	49.2806209	st pauls hospital	St. Paul's Hospital
+vancouver-11	Vancouver	place	-123.18034	49.193616	-123.2342515	49.2485268	ubc	University of British Columbia
+vancouver-12	Vancouver	place	-122.998786	49.226829	-123.0011746	49.2264265	metropolis at metrotown	Metropolis at Metrotown
+vancouver-13	Vancouver	place	-123.099784	49.262857	-123.1177209	49.2834072	pacific centre	CF Pacific Centre
+vancouver-14	Vancouver	place	-123.161311	49.268352	-123.1342858	49.270713	granville island	Granville Island Public Market
+vancouver-15	Vancouver	place	-123.161649	49.265468	-123.142478	49.3021816	stanley park	Stanley Park
+vancouver-16	Vancouver	place	-123.160324	49.268212	-123.1170987	49.2882413	fairmont pacific rim	Fairmont Pacific Rim
+vancouver-17	Vancouver	chain	-122.999224	49.229504	-122.9999891	49.2274236	tim hortons	Tim Hortons
+vancouver-18	Vancouver	chain	-123.180665	49.195651	-123.1828195	49.1953738	starbucks	Starbucks
+vancouver-19	Vancouver	chain	-123.098588	49.26508	-123.1008415	49.2582354	jj bean	JJ Bean
+vancouver-20	Vancouver	chain	-123.164311	49.267038	-123.156302	49.263687	london drugs	London Drugs
+vancouver-21	Vancouver	addr	-123.003506	49.225016	-123.1096758	49.2776463	800 griffiths way	800 Griffiths Way, Vancouver
+vancouver-22	Vancouver	addr	-123.103032	49.261843	-123.1124427	49.2774443	777 pacific blvd	777 Pacific Boulevard, Vancouver
+vancouver-23	Vancouver	addr	-123.136782	49.164322	-123.1226754	49.2616767	899 w 12th ave	899 West 12th Avenue, Vancouver
+vancouver-24	Vancouver	addr	-123.002266	49.228783	-123.1289241	49.2806209	1081 burrard st	1081 Burrard Street, Vancouver
+vancouver-25	Vancouver	addr	-123.002063	49.222909	-123.0025889	49.2259997	4700 kingsway	4700 Kingsway, Burnaby
+vancouver-26	Vancouver	addr	-122.996035	49.22658	-123.1185628	49.2827292	701 w georgia st	701 West Georgia Street, Vancouver
+vancouver-27	Vancouver	addr	-123.120877	49.285123	-123.1354024	49.272707	1669 johnston st	1669 Johnston Street, Vancouver
+vancouver-28	Vancouver	addr	-122.996326	49.223779	-123.1170987	49.2882413	1038 canada pl	1038 Canada Place, Vancouver
+vancouver-29	Vancouver	addr	-123.120027	49.279849	-123.138659	49.1658633	6551 no 3 rd	6551 No. 3 Road, Richmond
+vancouver-30	Vancouver	addr	-123.163635	49.265841	-123.1563095	49.2680281	2250 w 4th ave	2250 West 4th Avenue, Vancouver
+vancouver-31	Vancouver	addr	-123.158732	49.269644	-123.1210687	49.2847682	1055 w georgia st	1055 West Georgia Street, Vancouver
+seattle-01	Seattle	transit	-122.386097	47.67117	-122.3085041	47.4496309	seatac	Seattle-Tacoma International Airport
+seattle-02	Seattle	transit	-122.20113	47.609509	-122.3085041	47.4496309	sea airport	Seattle-Tacoma International Airport
+seattle-03	Seattle	transit	-122.383658	47.665113	-122.3299103	47.5984251	king street station	King Street Station
+seattle-04	Seattle	transit	-122.383604	47.666746	-122.3361935	47.6117729	westlake station	Westlake Station
+seattle-05	Seattle	transit	-122.345596	47.649392	-122.3959665	47.5230852	colman dock	Seattle Ferry Terminal
+seattle-06	Seattle	transit	-122.316157	47.62491	-122.3265688	47.592043	greyhound seattle	Greyhound Seattle
+seattle-07	Seattle	place	-122.345042	47.65087	-122.3316437	47.5953388	lumen field	Lumen Field
+seattle-08	Seattle	place	-122.33037	47.606271	-122.3325155	47.5913642	t-mobile park	T-Mobile Park
+seattle-09	Seattle	place	-122.31156	47.448315	-122.3539888	47.6220039	climate pledge arena	Climate Pledge Arena
+seattle-10	Seattle	place	-122.38312	47.669893	-122.3239639	47.6041516	harborview	Harborview Medical Center
+seattle-11	Seattle	place	-122.30637	47.448072	-122.3183553	47.6585141	uw medical center	UW Medical Center
+seattle-12	Seattle	place	-122.315246	47.622383	-122.3001692	47.6554303	university of washington	University of Washington
+seattle-13	Seattle	place	-122.203955	47.610538	-122.3416394	47.6095403	pike place market	Pike Place Market
+seattle-14	Seattle	place	-122.352088	47.651008	-122.3493036	47.6205063	space needle	Space Needle
+seattle-15	Seattle	place	-122.310246	47.447863	-122.2038815	47.6157574	bellevue square	Bellevue Square
+seattle-16	Seattle	place	-122.19951	47.610056	-122.3528358	47.6125324	the edgewater	The Edgewater
+seattle-17	Seattle	place	-122.329574	47.605465	-122.3394654	47.615663	amazon spheres	The Spheres
+seattle-18	Seattle	chain	-122.305948	47.452164	-122.3037544	47.4458239	starbucks	Starbucks
+seattle-19	Seattle	chain	-122.327337	47.607801	-122.3211877	47.6193216	dicks drive in	Dick's Drive-In
+seattle-20	Seattle	chain	-122.20326	47.607448	-122.2053768	47.6185637	qfc	QFC
+seattle-21	Seattle	addr	-122.385177	47.666287	-122.3316437	47.5953388	800 occidental ave s	800 Occidental Avenue South, Seattle
+seattle-22	Seattle	addr	-122.350045	47.649265	-122.3339628	47.5918524	1250 1st ave s	1250 1st Avenue South, Seattle
+seattle-23	Seattle	addr	-122.306497	47.451865	-122.3547303	47.6211668	334 1st ave n	334 1st Avenue North, Seattle
+seattle-24	Seattle	addr	-122.200859	47.606686	-122.3240344	47.6051575	325 9th ave	325 9th Avenue, Seattle
+seattle-25	Seattle	addr	-122.319022	47.620826	-122.3083469	47.6492346	1959 ne pacific st	1959 Northeast Pacific Street, Seattle
+seattle-26	Seattle	addr	-122.309167	47.453203	-122.3403644	47.6082567	85 pike st	85 Pike Street, Seattle
+seattle-27	Seattle	addr	-122.336074	47.605293	-122.3493036	47.6205063	400 broad st	400 Broad Street, Seattle
+seattle-28	Seattle	addr	-122.322671	47.623847	-122.2038815	47.6157574	575 bellevue sq	575 Bellevue Square, Bellevue
+seattle-29	Seattle	addr	-122.323099	47.620823	-122.3528358	47.6125324	2411 alaskan way	2411 Alaskan Way, Seattle
+seattle-30	Seattle	addr	-122.389862	47.667874	-122.3393665	47.6158639	2111 7th ave	2111 7th Avenue, Seattle
+seattle-31	Seattle	addr	-122.315629	47.622703	-122.3845198	47.6678945	5400 ballard ave nw	5400 Ballard Avenue Northwest, Seattle
+denver-01	Denver	transit	-104.980366	39.732844	-104.6791146	39.8560178	denver airport	Denver International Airport
+denver-02	Denver	transit	-104.830465	39.731661	-104.6791146	39.8560178	dia	Denver International Airport
+denver-03	Denver	transit	-105.010592	39.762957	-104.9993533	39.757686	union station denver	Denver Union Station
+denver-04	Denver	transit	-104.981756	39.733266			denver bus center	Denver Bus Center
+denver-05	Denver	transit	-104.95506	39.7161	-104.8916194	39.7706387	central park station	Central Park Station
+denver-06	Denver	transit	-104.982218	39.732336			40th ave airport blvd station	40th Ave & Airport Blvd - Gateway Park Station
+denver-07	Denver	place	-104.82848	39.730389	-105.0075777	39.7486962	ball arena	Ball Arena
+denver-08	Denver	place	-105.006832	39.761965	-104.9929311	39.7560437	coors field	Coors Field
+denver-09	Denver	place	-104.827841	39.729384	-105.0192228	39.7439494	empower field	Empower Field at Mile High
+denver-10	Denver	place	-104.994302	39.740194	-105.2057443	39.6654145	red rocks	Red Rocks Amphitheatre
+denver-11	Denver	place	-104.828279	39.728086	-104.9913723	39.7271824	denver health	Denver Health Medical Center
+denver-12	Denver	place	-105.009355	39.762876	-104.841661	39.7425435	uchealth university of colorado hospital	University of Colorado Hospital
+denver-13	Denver	place	-105.008773	39.761462	-104.9623764	39.6766425	university of denver	University of Denver
+denver-14	Denver	place	-104.98747	39.740031	-104.9532264	39.7168452	cherry creek shopping center	Cherry Creek Shopping Center
+denver-15	Denver	place	-104.988634	39.74233	-104.9896128	39.7374187	denver art museum	Denver Art Museum
+denver-16	Denver	place	-104.953107	39.717946	-104.9877848	39.7441115	brown palace	The Brown Palace Hotel
+denver-17	Denver	place	-104.82836	39.729096	-105.0709911	39.7419832	casa bonita	Casa Bonita
+denver-18	Denver	chain	-104.832329	39.727581	-104.840951	39.7399027	starbucks	Starbucks
+denver-19	Denver	chain	-104.957092	39.71812	-104.9735305	39.731112	king soopers	King Soopers
+denver-20	Denver	chain	-104.950714	39.717077	-104.940429	39.727554	snooze	Snooze
+denver-21	Denver	addr	-105.007517	39.760398	-105.0064314	39.7494128	1000 chopper cir	1000 Chopper Circle, Denver
+denver-22	Denver	addr	-105.011903	39.758822	-104.9941369	39.7548872	2001 blake st	2001 Blake Street, Denver
+denver-23	Denver	addr	-105.012638	39.764291	-105.0192228	39.7439494	1701 bryant st	1701 Bryant Street, Denver
+denver-24	Denver	addr	-104.828559	39.72912	-105.2057443	39.6654145	18300 w alameda pkwy	18300 West Alameda Parkway, Morrison
+denver-25	Denver	addr	-104.835342	39.729413	-104.9910327	39.7285882	777 bannock st	777 Bannock Street, Denver
+denver-26	Denver	addr	-105.011051	39.761967	-104.8416914	39.7424897	12605 e 16th ave	12605 East 16th Avenue, Aurora
+denver-27	Denver	addr	-104.672419	39.85571	-104.9548226	39.7174309	3000 e 1st ave	3000 East 1st Avenue, Denver
+denver-28	Denver	addr	-104.835748	39.730843	-104.9877423	39.7439401	321 17th st	321 17th Street, Denver
+denver-29	Denver	addr	-104.986854	39.739114	-105.0708387	39.7418518	6715 w colfax ave	6715 West Colfax Avenue, Lakewood
+denver-30	Denver	addr	-104.955634	39.717733	-104.9895985	39.7377709	100 w 14th ave pkwy	100 West 14th Avenue Parkway, Denver
+denver-31	Denver	addr	-104.949756	39.718981	-105.0001898	39.7529221	1701 wynkoop st	1701 Wynkoop Street, Denver
+boston-01	Boston	transit	-71.102984	42.389816	-71.0162242	42.3666359	logan terminal c	Logan Airport Terminal C
+boston-02	Boston	transit	-71.112841	42.371412	-71.0225682	42.3662652	logan airport	Boston Logan International Airport
+boston-03	Boston	transit	-71.109647	42.373019	-71.0555591	42.3507011	south station	South Station
+boston-04	Boston	transit	-71.060725	42.360778	-71.0602396	42.3652271	north station	North Station
+boston-05	Boston	transit	-71.010271	42.368708	-71.0752433	42.3474198	back bay station	Back Bay Station
+boston-06	Boston	transit	-71.116982	42.30801	-71.055897	42.3500049	south station bus terminal	South Station Bus Terminal
+boston-07	Boston	place	-71.013497	42.364716	-71.0970325	42.3463334	fenway park	Fenway Park
+boston-08	Boston	place	-71.103909	42.387316	-71.062157	42.3663201	td garden	TD Garden
+boston-09	Boston	place	-71.057075	42.358144	-71.0686624	42.3626143	mass general	Massachusetts General Hospital
+boston-10	Boston	place	-71.106135	42.373657	-71.1060314	42.3356426	brigham and womens	Brigham and Women's Hospital
+boston-11	Boston	place	-71.115664	42.307649	-71.1055206	42.3373138	boston childrens hospital	Boston Children's Hospital
+boston-12	Boston	place	-71.057453	42.360416	-71.1221302	42.3658736	harvard	Harvard University
+boston-13	Boston	place	-71.114702	42.311402	-71.0966106	42.3582799	mit	Massachusetts Institute of Technology
+boston-14	Boston	place	-71.104929	42.373666	-71.081639	42.3471006	prudential center	Prudential Center
+boston-15	Boston	place	-71.062219	42.362427	-71.0562342	42.3600335	faneuil hall	Faneuil Hall
+boston-16	Boston	place	-71.110673	42.373267	-71.0702462	42.3620841	the liberty hotel	The Liberty Hotel
+boston-17	Boston	place	-71.112447	42.371633	-71.1223194	42.3721864	legal sea foods	Legal Sea Foods
+boston-18	Boston	chain	-71.100291	42.389224	-71.1036392	42.3883448	dunkin	Dunkin'
+boston-19	Boston	chain	-71.11198	42.37153	-71.112954	42.3739117	starbucks	Starbucks
+boston-20	Boston	chain	-71.06047	42.359993	-71.0581787	42.3583415	tatte	Tatte Bakery & Cafe
+boston-21	Boston	addr	-71.058411	42.361006	-71.0970325	42.3463334	4 jersey st	4 Jersey Street, Boston
+boston-22	Boston	addr	-71.055327	42.357809	-71.0624257	42.3657428	100 legends way	100 Legends Way, Boston
+boston-23	Boston	addr	-71.096256	42.388794	-71.0674149	42.3627265	55 fruit st	55 Fruit Street, Boston
+boston-24	Boston	addr	-71.111207	42.37059	-71.1060314	42.3356426	75 francis st	75 Francis Street, Boston
+boston-25	Boston	addr	-71.099066	42.390505	-71.0929178	42.3595749	77 massachusetts ave	77 Massachusetts Avenue, Cambridge
+boston-26	Boston	addr	-71.108224	42.375408	-71.0803785	42.34702	800 boylston st	800 Boylston Street, Boston
+boston-27	Boston	addr	-71.114122	42.30814	-71.070152	42.36202	215 charles st	215 Charles Street, Boston
+boston-28	Boston	addr	-71.056673	42.363235	-71.104914	42.3383204	300 longwood ave	300 Longwood Avenue, Boston
+boston-29	Boston	addr	-71.085662	42.350743	-71.0781642	42.3494397	700 boylston st	700 Boylston Street, Boston
+boston-30	Boston	addr	-71.096922	42.390621	-71.0931884	42.3845133	12 highland ave somerville	12 Highland Avenue, Somerville
+boston-31	Boston	addr	-71.111983	42.370725	-71.1076006	42.3061387	3500 washington st	3500 Washington Street, Boston
+washington-01	Washington	transit	-77.035667	38.907322	-77.039674	38.8513651	dca	Ronald Reagan Washington National Airport
+washington-02	Washington	transit	-77.093889	38.881412	-77.4534857	38.9522224	dulles	Washington Dulles International Airport
+washington-03	Washington	transit	-77.089205	38.881602	-76.6707546	39.1747171	bwi	Baltimore/Washington International Airport
+washington-04	Washington	transit	-77.09678	38.980851	-77.0074143	38.897766	union station dc	Union Station
+washington-05	Washington	transit	-77.088813	38.878222	-77.0286189	38.8983395	metro center	Metro Center
+washington-06	Washington	transit	-77.090443	38.883267	-77.0219097	38.8987958	gallery place	Gallery Place-Chinatown
+washington-07	Washington	place	-77.088909	38.881804	-77.0209444	38.898084	capital one arena	Capital One Arena
+washington-08	Washington	place	-77.03522	38.926026	-77.0075468	38.8728428	nationals park	Nationals Park
+washington-09	Washington	place	-77.038885	38.904512	-77.0365525	38.8976432	the white house	The White House
+washington-10	Washington	place	-77.094026	38.878796	-77.0747945	38.908922	georgetown university	Georgetown University
+washington-11	Washington	place	-77.02789	38.927379	-77.0196437	38.9221893	howard university	Howard University
+washington-12	Washington	place	-77.034255	38.904296	-77.0752303	38.9114693	medstar georgetown	MedStar Georgetown University Hospital
+washington-13	Washington	place	-77.035574	38.929091	-77.0506857	38.9012769	gw hospital	George Washington University Hospital
+washington-14	Washington	place	-77.029753	38.925218	-77.0198155	38.8881407	air and space museum	National Air and Space Museum
+washington-15	Washington	place	-77.040325	38.908854	-77.0229946	38.8759852	the wharf	The Wharf
+washington-16	Washington	place	-77.037565	38.848591	-77.0558434	38.8993379	the watergate hotel	The Watergate Hotel
+washington-17	Washington	place	-76.99404	38.889955	-77.2216145	38.9174453	tysons corner center	Tysons Corner Center
+washington-18	Washington	place	-77.031162	38.930694	-77.0287742	38.9171584	bens chili bowl	Ben's Chili Bowl
+washington-19	Washington	chain	-77.035904	38.910018	-77.0331436	38.9097949	starbucks	Starbucks
+washington-20	Washington	chain	-76.999688	38.888185	-77.0026986	38.8870475	sweetgreen	Sweetgreen
+washington-21	Washington	chain	-77.034958	38.928555	-77.032487	38.929388	cava	Cava
+washington-22	Washington	addr	-77.031941	38.925944	-77.0365525	38.8976432	1600 pennsylvania ave nw	1600 Pennsylvania Avenue Northwest, Washington
+washington-23	Washington	addr	-77.03612	38.929074	-77.0221061	38.8989172	601 f st nw	601 F Street Northwest, Washington
+washington-24	Washington	addr	-77.09793	38.979737	-77.0075468	38.8728428	1500 s capitol st se	1500 South Capitol Street Southeast, Washington
+washington-25	Washington	addr	-77.040686	38.907797	-77.0738137	38.9111765	3800 reservoir rd nw	3800 Reservoir Road Northwest, Washington
+washington-26	Washington	addr	-77.041761	38.852293	-77.0506857	38.9012769	900 23rd st nw	900 23rd Street Northwest, Washington
+washington-27	Washington	addr	-76.999067	38.890106	-77.0287742	38.9171584	1213 u st nw	1213 U Street Northwest, Washington
+washington-28	Washington	addr	-77.031756	38.928722	-77.0558434	38.8993379	2650 virginia ave nw	2650 Virginia Avenue Northwest, Washington
+washington-29	Washington	addr	-77.088622	38.880966	-77.218463	38.917688	1961 chain bridge rd	1961 Chain Bridge Road, McLean
+washington-30	Washington	addr	-77.034081	38.908547	-77.0070889	38.8977149	50 massachusetts ave ne	50 Massachusetts Avenue Northeast, Washington
+washington-31	Washington	addr	-77.091456	38.876993	-77.0335287	38.9285714	1400 irving st nw	1400 Irving Street Northwest, Washington
+miami-01	Miami	transit	-80.271732	25.720245	-80.2880153	25.7960854	mia airport	Miami International Airport
+miami-02	Miami	transit	-80.190137	25.759633	-80.1502064	26.072693	fll airport	Fort Lauderdale-Hollywood International Airport
+miami-03	Miami	transit	-80.270146	25.722478	-80.1961403	25.7799406	brightline miami	MiamiCentral
+miami-04	Miami	transit	-80.194068	25.763052	-80.25918	25.7969869	miami intermodal center	Miami Intermodal Center
+miami-05	Miami	transit	-80.271823	25.721749			port of miami	PortMiami
+miami-06	Miami	transit	-80.200319	25.802922	-80.1961058	25.7760632	government center station	Government Center
+miami-07	Miami	place	-80.191998	25.768023	-80.1879471	25.7813599	kaseya center	Kaseya Center
+miami-08	Miami	place	-80.193738	25.760168	-80.2388366	25.95792	hard rock stadium	Hard Rock Stadium
+miami-09	Miami	place	-80.130601	25.782672	-80.2195532	25.7780637	loandepot park	loanDepot park
+miami-10	Miami	place	-80.129156	25.780743	-80.2127098	25.7924947	jackson memorial	Jackson Memorial Hospital
+miami-11	Miami	place	-80.196795	25.766816	-80.2787254	25.7172502	university of miami	University of Miami
+miami-12	Miami	place	-80.189684	25.762358	-80.142752	25.9570252	aventura mall	Aventura Mall
+miami-13	Miami	place	-80.284408	25.794262	-80.1870903	25.7781821	bayside marketplace	Bayside Marketplace
+miami-14	Miami	place	-80.266916	25.719449	-80.1997047	25.8011903	wynwood walls	Wynwood Walls
+miami-15	Miami	place	-80.190578	25.763428	-80.1220601	25.8182604	fontainebleau	Fontainebleau Miami Beach
+miami-16	Miami	place	-80.131702	25.783648	-80.2527677	25.7649886	versailles	Versailles Restaurant
+miami-17	Miami	place	-80.266621	25.724239	-80.1352398	25.7684081	joes stone crab	Joe's Stone Crab
+miami-18	Miami	chain	-80.190966	25.763751	-80.1948925	25.7649223	publix	Publix
+miami-19	Miami	chain	-80.13026	25.782362	-80.1293292	25.7868447	starbucks	Starbucks
+miami-20	Miami	chain	-80.200827	25.798421	-80.1892089	25.809186	pollo tropical	Pollo Tropical
+miami-21	Miami	addr	-80.287386	25.7946	-80.1885439	25.7802159	601 biscayne blvd	601 Biscayne Boulevard, Miami
+miami-22	Miami	addr	-80.129517	25.780918	-80.2375248	25.9577095	347 don shula dr	347 Don Shula Drive, Miami Gardens
+miami-23	Miami	addr	-80.127751	25.783579	-80.2195751	25.7781663	501 marlins way	501 Marlins Way, Miami
+miami-24	Miami	addr	-80.268919	25.718294	-80.2120743	25.7911243	1611 nw 12th ave	1611 Northwest 12th Avenue, Miami
+miami-25	Miami	addr	-80.195619	25.802905	-80.1414426	25.9554264	19501 biscayne blvd	19501 Biscayne Boulevard, Aventura
+miami-26	Miami	addr	-80.198404	25.798431	-80.1850705	25.7769151	401 biscayne blvd	401 Biscayne Boulevard, Miami
+miami-27	Miami	addr	-80.201128	25.803681	-80.1952849	25.801189	2520 nw 2nd ave	2520 Northwest 2nd Avenue, Miami
+miami-28	Miami	addr	-80.194934	25.767602	-80.1213995	25.8167865	4441 collins ave	4441 Collins Avenue, Miami Beach
+miami-29	Miami	addr	-80.130012	25.784382	-80.2527677	25.7649886	3555 sw 8th st	3555 Southwest 8th Street, Miami
+miami-30	Miami	addr	-80.271736	25.721097	-80.1353611	25.7680806	11 washington ave	11 Washington Avenue, Miami Beach
+miami-31	Miami	addr	-80.196805	25.802084	-80.1410811	25.7909768	1111 lincoln rd	1111 Lincoln Road, Miami Beach
+atlanta-01	Atlanta	transit	-84.361963	33.759208	-84.4277351	33.6381124	atl airport	Hartsfield-Jackson Atlanta International Airport
+atlanta-02	Atlanta	transit	-84.381484	33.839918	-84.4443617	33.6407953	atl domestic terminal	Hartsfield-Jackson Domestic Terminal
+atlanta-03	Atlanta	transit	-84.384439	33.783233	-84.4184076	33.6403419	atl international terminal	Maynard H. Jackson Jr. International Terminal
+atlanta-04	Atlanta	transit	-84.298097	33.774795	-84.3915963	33.7538868	five points station	Five Points
+atlanta-05	Atlanta	transit	-84.296823	33.777795	-84.3926495	33.7993673	peachtree station	Atlanta Peachtree Station
+atlanta-06	Atlanta	transit	-84.377054	33.84005	-84.3961464	33.7489341	greyhound atlanta	Greyhound Atlanta
+atlanta-07	Atlanta	place	-84.300284	33.773611	-84.4008482	33.7554148	mercedes benz stadium	Mercedes-Benz Stadium
+atlanta-08	Atlanta	place	-84.297055	33.774065	-84.3963647	33.7572342	state farm arena	State Farm Arena
+atlanta-09	Atlanta	place	-84.38289	33.785021	-84.4677376	33.8906732	truist park	Truist Park
+atlanta-10	Atlanta	place	-84.430312	33.639285	-84.3221791	33.7921212	emory university hospital	Emory University Hospital
+atlanta-11	Atlanta	place	-84.379538	33.837151	-84.3820867	33.7517307	grady memorial	Grady Memorial Hospital
+atlanta-12	Atlanta	place	-84.385181	33.78188	-84.3943731	33.7717656	georgia tech	Georgia Institute of Technology
+atlanta-13	Atlanta	place	-84.292862	33.774033	-84.3625344	33.8465805	lenox square	Lenox Square
+atlanta-14	Atlanta	place	-84.368078	33.759927	-84.3656225	33.7725504	ponce city market	Ponce City Market
+atlanta-15	Atlanta	place	-84.389414	33.750831	-84.3949459	33.7632374	georgia aquarium	Georgia Aquarium
+atlanta-16	Atlanta	place	-84.377681	33.837018	-84.3843193	33.7726933	the georgian terrace	The Georgian Terrace Hotel
+atlanta-17	Atlanta	place	-84.296864	33.776405	-84.3893369	33.7716768	the varsity	The Varsity
+atlanta-18	Atlanta	chain	-84.293152	33.777121	-84.2960761	33.7730294	chick fil a	Chick-fil-A
+atlanta-19	Atlanta	chain	-84.29415	33.77547	-84.2784165	33.7745199	waffle house	Waffle House
+atlanta-20	Atlanta	chain	-84.383545	33.780531	-84.3887556	33.7804479	publix	Publix
+atlanta-21	Atlanta	addr	-84.364746	33.763712	-84.400784	33.754641	1 amb dr nw	1 AMB Drive Northwest, Atlanta
+atlanta-22	Atlanta	addr	-84.295251	33.774336	-84.3963647	33.7572342	1 state farm dr	1 State Farm Drive, Atlanta
+atlanta-23	Atlanta	addr	-84.295319	33.776019	-84.4686383	33.8898592	755 battery ave se	755 Battery Avenue Southeast, Atlanta
+atlanta-24	Atlanta	addr	-84.294774	33.774982	-84.3221791	33.7921212	1364 clifton rd ne	1364 Clifton Road Northeast, Atlanta
+atlanta-25	Atlanta	addr	-84.425535	33.642669	-84.3823481	33.7521747	80 jesse hill jr dr se	80 Jesse Hill Jr Drive Southeast, Atlanta
+atlanta-26	Atlanta	addr	-84.382102	33.787281	-84.3613533	33.8453569	3393 peachtree rd ne	3393 Peachtree Road Northeast, Atlanta
+atlanta-27	Atlanta	addr	-84.378931	33.842572	-84.3657831	33.7723146	675 ponce de leon ave ne	675 Ponce de Leon Avenue Northeast, Atlanta
+atlanta-28	Atlanta	addr	-84.36794	33.76248	-84.3949459	33.7632374	225 baker st nw	225 Baker Street Northwest, Atlanta
+atlanta-29	Atlanta	addr	-84.378516	33.837733	-84.3846918	33.772407	659 peachtree st ne	659 Peachtree Street Northeast, Atlanta
+atlanta-30	Atlanta	addr	-84.384807	33.747534	-84.3893369	33.7716768	61 north ave nw	61 North Avenue Northwest, Atlanta
+atlanta-31	Atlanta	addr	-84.380984	33.785337	-84.38605	33.7885315	1280 peachtree st ne	1280 Peachtree Street Northeast, Atlanta
