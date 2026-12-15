@@ -63,28 +63,14 @@ assert (
     hashlib.sha256(Path("queries.tsv").read_bytes()).hexdigest()
     == "4dd8722877be3aab7dff99dfbd3d22cba54c9f718a94f5287eff986c3d63d0ab"
 )
-for engine, port in (("og", 17100), ("photon", 17200), ("pelias", 17300)):
+cases = [line.split("\t") for line in Path("queries.tsv").read_text().splitlines()]
+for engine, endpoints in json.loads(Path("../endpoints.json").read_text()).items():
+    base = f"http://127.0.0.1:{endpoints['port']}"
     for op in ("reverse", "forward", "complete"):
-        with open(engine + "-" + op + ".urls", "w") as f:
-            for line in Path("queries.tsv").read_text().splitlines():
-                street, num, x, y = line.split("\t")
-                q = quote(street + " " + num, safe="")
-                p = quote(num + " " + street[: max(1, len(street) * 2 // 3)], safe="")
-                paths = {
-                    "og": {
-                        "reverse": f"reverse?lat={y}&lon={x}",
-                        "forward": f"geocode?q={q}&limit=1",
-                        "complete": f"autocomplete?q={p}&limit=5",
-                    },
-                    "photon": {
-                        "reverse": f"reverse?lat={y}&lon={x}&limit=1",
-                        "forward": f"api?q={q}&limit=1",
-                        "complete": f"api?q={p}&limit=5",
-                    },
-                    "pelias": {
-                        "reverse": f"v1/reverse?point.lat={y}&point.lon={x}&size=1",
-                        "forward": f"v1/search?text={q}&size=1",
-                        "complete": f"v1/autocomplete?text={p}&size=5",
-                    },
-                }
-                print(f"http://127.0.0.1:{port}/" + paths[engine][op], file=f)
+        with open(f"{engine}-{op}.urls", "w") as urls:
+            for street, number, lon, lat in cases:
+                text = street + " " + number
+                if op == "complete":
+                    text = number + " " + street[: max(1, len(street) * 2 // 3)]
+                path = endpoints[op].format(q=quote(text, safe=""), lon=lon, lat=lat)
+                print(base + path, file=urls)

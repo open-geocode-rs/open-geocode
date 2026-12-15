@@ -312,7 +312,7 @@ def official_fixture(args):
     meta = {
         "name": "nl-official", "version": 1, "country": "NL", "outlines": "official",
         "levels": levels, "sources": sources,
-        "rebuild": f"bench/truth/prepare_nl.py official <sources> <output> --samples {args.samples} --seed {args.seed}",
+        "rebuild": f"python3 bench/reverse/truth/prepare_nl.py official <sources> <output> --samples {args.samples} --seed {args.seed}",
     }
     write(args.output / "nl-official.json", meta, points)
 
@@ -334,7 +334,7 @@ def write_osm_fixture(args):
     }
     meta = dict(official["meta"], name="nl-osm", outlines="osm", sources=[source],
                 levels=dict.fromkeys(OSM_LEVELS, "OSM admin areas atom asset"),
-                rebuild="bench/truth/prepare_nl.py osm <nl-official.json> <output> "
+                rebuild="python3 bench/reverse/truth/prepare_nl.py osm <nl-official.json> <output> "
                         "--osm-samples <atom-samples.json> --osm-release <asset-release>")
     args.output.mkdir(parents=True, exist_ok=True)
     write(args.output / "nl-osm.json", meta, points)

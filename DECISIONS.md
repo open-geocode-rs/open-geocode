@@ -3602,7 +3602,7 @@ Geohash agreement is checked at precision 6 as an absolute grid that cannot be r
 
 ### Reverse correctness is scored by level
 
-Where. `bench/src/levels.rs` and `bench/truth/prepare_nl.py`.
+Where. `bench/reverse/src/levels.rs` and `bench/reverse/truth/prepare_nl.py`.
 
 A reverse answer can be right at one level and wrong at another. Each area is
 right when its outline contains the point. Locality means municipality where
@@ -3669,69 +3669,34 @@ Evidence.
 
 The planet's counted build fit its 1.6 billion needed nodes in a 20 GiB budget and peaked at 65 GiB of scratch and Pack, so 80 GB free must pass the check.
 
-### The speed benchmark shares its machine and leaves it as it found it
+### Speed and reverse accuracy use separate tests
 
-Where. `pin`, `set_sut`, `evict_here` and `cleanup` in `bench/src/host.rs`.
+Where. `bench/speed/measure.py`, `bench/speed/src/main.rs` and `bench/reverse/src/levels.rs`.
 
-The benchmark machine also serves production, so the harness carves it up instead of owning it.
-Cores 0 to 7 keep everything already running, cores 8 to 15 run the load generator, and cores 16 to 31 belong to the engine under test in `sut.slice`.
-The engine's memory is capped by `MemoryMax`, which counts page cache, so a box's memory figure is a limit the engine lived within, not a resident set reading.
-Every change to a slice the harness did not create is made for the running system only, and is undone on exit, on error, and on Ctrl-C, SIGTERM or SIGHUP.
-A cold start drops only the engine's own data files from the page cache, and follows no symlink out of a data directory.
+The speed client measures from scheduled arrival through the last byte.
+It compares ordered candidate IDs with the same engine at low load to detect changed work under load.
+An empty list can be stable.
+Only the reverse grader has evidence about which address or area belongs at a point.
+The former distance check could penalize an appropriate empty answer near a known address.
 
-Rejected.
+### Publish confirmed rates
 
-- **A global `drop_caches`.** It would also empty the page cache of the production services sharing the machine.
+Where. `bench/speed/measure.py` and `bench/speed/report.py`.
 
-### Benchmark distances are measured on a sphere
+A fixed response checks the client before the search.
+Each confirmation window requires p99 dispatch lag below 2 ms, p99 latency below 100 ms, at least 99.9% valid responses, at least 99% of the offered rate and at most 0.1% changed candidate lists.
+Three consecutive windows must pass at the same rate.
+A late client can underestimate the rate or bunch requests together, so repeated late confirmations stop the run.
+A passing rate at the highest probe leaves the upper limit unknown.
 
-Where. `haversine_m` and `EARTH_RADIUS_M` in `bench/src/geo.rs`.
+### Test small configurations across fresh starts
 
-Distances are great-circle distances on a sphere of the mean Earth radius.
+Where. `bench/speed/run.sh`.
 
-Rejected.
-
-- **Distances on the ellipsoid.** Against the 100 m threshold the ellipsoid moves a distance by centimetres, which decides no query.
-
-### The memory floor bisects at the geometric midpoint
-
-Where. `memory_floor` and `MEMORY_TOLERANCE` in `bench/src/search.rs`.
-
-The smallest-memory search bisects between a failing and a passing memory at their geometric midpoint, until the two are within 10 percent of each other.
-The tolerance is a ratio, so each step halves the remaining ratio.
-
-Rejected.
-
-- **The arithmetic midpoint.** It takes nine steps from 64 GiB down to 256 MiB, against six.
-
-Evidence.
-
-From 64 GiB down to 256 MiB the geometric search takes six steps, against nine for the arithmetic one.
-
-### A ceiling is reported only where the load generator and the machine cannot explain it
-
-Where. `headroom` in `bench/src/trivial.rs`; `timed`, `STEAL_LIMIT` and `MAX_RETRIES` in `bench/src/run.rs`; `rotation` in `bench/src/main.rs`.
-
-Before any ceiling, the load generator is ramped against an endpoint that does no work, served from the engine's cores, until it can no longer keep the rate.
-No ceiling above a third of that rate is reported, and a rate above it that passes ends the search as bound by the load generator.
-Every timed step is bracketed by noise samples, and a step that lost more than 1 percent of the engine cores' time to steal runs again, up to twice, with the reason kept.
-Engines take turns in a rotating order across repeats, so no engine always goes first.
-
-Rejected.
-
-- **Report the highest passing rate whatever the load generator could drive.** Past that point the load generator, not the engine, may be what limits the rate.
-
-### A rate passes with up to one refusal in a thousand
-
-Where. `ANSWERED_SHARE`, `OhaRun::judge` and `Oha::run` in `bench/src/oha.rs`.
-
-A rate passes when p99 stays under 100 ms, at least 99.9 percent of requests get a 2xx answer, and at least 99 percent of the rate is served.
-A server may refuse at once what it cannot take on instead of making everyone wait, so up to one request in a thousand counts as shed traffic, not a failed rate.
-Rate runs wait for the requests still in flight at the deadline.
-
-Rejected.
-
-- **Count requests in flight at the deadline as errors.** Every rate would fail.
+The sizing search minimizes serving vCPUs before memory.
+Each candidate must sustain 100 requests per second on forward and reverse separately across three starts.
+A single successful run can hide a startup failure or a marginal deadline.
+The result applies to the tested extract and host.
 
 ## Checks on the code
 

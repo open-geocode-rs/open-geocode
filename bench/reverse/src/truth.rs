@@ -357,7 +357,7 @@ pub(crate) mod tests {
   "sources": [{"name": "BAG", "publisher": "Kadaster", "licence": "CC0 1.0",
    "attribution": "Kadaster", "url": "https://example.invalid/bag.zip", "release": "2026-11-08",
    "files": {"bag.zip": "00"}}],
-  "rebuild": "python3 bench/truth/prepare.py"
+  "rebuild": "python3 bench/reverse/truth/prepare_nl.py"
  },
  "points": [
   {"id": "a", "lon": 4.8926, "lat": 52.3731, "group": "in_building",

@@ -303,22 +303,20 @@ struct Outcome<'a> {
 pub(crate) fn score(
     http: &ureq::Agent,
     engine: &Engine,
-    port: u16,
+    format: Format,
     fixture: &Fixture,
-    limit: usize,
     out: &Path,
 ) -> Result<FixtureScore> {
-    let format: Format = engine.spec.answers;
     let mut w = BufWriter::new(File::create(out)?);
     let mut seen = Vec::new();
     let mut failed = 0;
-    for p in fixture.points.iter().take(limit) {
-        let url = engine.reverse_url_on(port, p.lat, p.lon);
+    for p in &fixture.points {
+        let url = engine.url(p.lat, p.lon);
         let (status, body) = match get_json(http, &url) {
             Ok((status, body)) => (Some(status), body),
             Err(_) => (None, None),
         };
-        let ok = status.is_some_and(|s| (200..300).contains(&s));
+        let ok = body.is_some() && status.is_some_and(|s| (200..300).contains(&s));
         failed += usize::from(!ok);
         let answer = body
             .filter(|_| ok)
@@ -400,7 +398,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            for stream in listener.incoming() {
+            for stream in listener.incoming().take(answers.len()) {
                 let mut stream = stream.unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
@@ -428,7 +426,7 @@ mod tests {
    "locality": "gemeenten", "region": "provincies"},
   "sources": [{"name": "BAG", "publisher": "Kadaster", "licence": "CC0 1.0", "attribution": "Kadaster",
    "url": "https://example.invalid", "release": "2026-12-06", "files": {"bag.geojson": "00"}}],
-  "rebuild": "python3 -I bench/truth/nl.py"},
+  "rebuild": "python3 -I bench/reverse/truth/prepare_nl.py"},
  "points": [
   {"id": "in", "lon": 4.8926, "lat": 52.3731, "group": "in_building", "truth": {
    "house": [{"street": "Dam", "number": "1"}], "street": [{"id": "s1", "names": ["Dam"]}],
@@ -476,18 +474,52 @@ mod tests {
     }
 
     #[test]
+    fn valid_silence_and_malformed_successes_are_distinct() {
+        let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
+        let mut engine = Engine::load(Format::Og).unwrap();
+        let bodies = [
+            r#"{"features":[]}"#,
+            "invalid",
+            "{}",
+            r#"{"features":[null]}"#,
+        ];
+        let answers = fixture
+            .points
+            .iter()
+            .zip(bodies)
+            .map(|(point, body)| {
+                let url = engine.url(point.lat, point.lon);
+                let path = url.splitn(4, '/').nth(3).unwrap();
+                (format!("/{path}"), (200, body.to_owned()))
+            })
+            .collect();
+        engine.port = serve(answers);
+        let dir = TempDir::new("malformed").unwrap();
+        let score = score(
+            &ureq::Agent::new_with_defaults(),
+            &engine,
+            Format::Og,
+            &fixture,
+            &dir.path().join("rows.jsonl"),
+        )
+        .unwrap();
+        assert_eq!((score.points, score.failed), (4, 3));
+    }
+
+    #[test]
     fn a_running_engine_is_graded_level_by_level_against_the_truth() {
         let fixture: Fixture = serde_json::from_str(FIXTURE).unwrap();
         assert_ne!(fold_of(4.8926, 52.3731), fold_of(5.9, 51.9));
         let port = serve(og_answers());
-        let engine = Engine::load(&crate::bench_dir(), "og").unwrap();
+        let mut engine = Engine::load(Format::Og).unwrap();
+        engine.port = port;
         let http: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .build()
             .into();
         let dir = TempDir::new("levels").unwrap();
         let out = dir.path().join("outcomes.jsonl");
-        let score = score(&http, &engine, port, &fixture, usize::MAX, &out).unwrap();
+        let score = score(&http, &engine, Format::Og, &fixture, &out).unwrap();
 
         assert_eq!(score.label(), "pilot v3 (NL, official outlines)");
         assert_eq!((score.points, score.failed), (4, 1));

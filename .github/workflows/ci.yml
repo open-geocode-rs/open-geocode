@@ -78,8 +78,9 @@ jobs:
         with:
           workspaces: |
             . -> target
-            bench -> target
-            ${{ hashFiles('bench/rideshare/Cargo.toml') && 'bench/rideshare -> target' || '' }}
+            bench/reverse -> target
+            bench/rideshare -> target
+            bench/speed -> target
 
       - name: Check formatting
         if: *engine
@@ -93,24 +94,20 @@ jobs:
         if: *engine
         run: cargo clippy --all-targets --all-features
 
-      - name: Check bench formatting
-        run: cargo fmt --check --manifest-path bench/Cargo.toml
-
-      - name: Check bench lints
-        run: cargo clippy --locked --manifest-path bench/Cargo.toml --all-targets
-
-      - name: Test bench
-        run: cargo test --locked --manifest-path bench/Cargo.toml
-
-      - name: Check the rideshare benchmark
-        if: hashFiles('bench/rideshare/Cargo.toml') != ''
-        working-directory: bench/rideshare
+      - name: Check benchmark harnesses
         run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
-          bash -n run.sh
-          python3 -I -m unittest discover
+          for suite in reverse rideshare speed; do
+            (
+              cd "bench/$suite"
+              cargo fmt --check
+              cargo clippy --locked --all-targets -- -D warnings
+              cargo test --locked
+              if [[ -f run.sh ]]; then
+                for script in *.sh; do bash -n "$script"; done
+                python3 -I -m unittest discover
+              fi
+            )
+          done
 
       - name: Build the library documentation
         if: *engine

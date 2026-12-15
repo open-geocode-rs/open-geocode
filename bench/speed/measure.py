@@ -9,17 +9,14 @@ from pathlib import Path
 
 import numpy as np
 
+from report import judge
+
 engine, tag = sys.argv[1:3]
 cpu_sets = os.getenv("LOAD_CPUS", "2-3 4-5 6-7").split()
 root = Path(os.environ["RESULTS"]) / engine
 root.mkdir(exist_ok=True, parents=True)
 log = root / "windows.csv"
-group = Path("/sys/fs/cgroup") / (
-    {"og": "utog", "photon": "utphoton", "pelias": "utrechtbench", "control": "utog"}[
-        engine
-    ]
-    + ".slice"
-)
+group = Path(os.environ["CGROUP"]) if engine != "control" else None
 
 
 def cpu():
@@ -83,93 +80,60 @@ def window(op, q, s, phase):
         )
     index, lag, us, status, h = data[data[:, 0].argsort()].T
     sent = q * s
-    assert np.array_equal(index, np.arange(sent))
+    if not np.array_equal(index, np.arange(sent)):
+        raise ValueError("incomplete or duplicated schedule")
     http = ((status >= 200) & (status < 300)).sum()
     valid = (h != 0).sum()
     path = root / (op + ".ref")
     if phase == "base":
-        assert sent == 4096 and valid == sent, (engine, op, valid)
+        if sent != 4096 or valid != sent:
+            raise ValueError(f"{engine} {op}: {valid} valid baseline responses")
         h.tofile(path)
     changed = 0
-    if phase != "warm":
+    if phase not in ("warm", "base"):
         ref = np.fromfile(path, dtype="<u8")
+        if len(ref) != 4096:
+            raise ValueError(f"incomplete reference: {path}")
         changed = ((h != 0) & (h != ref[index % len(ref)])).sum()
     achieved = http / max(s, (index / q + us / 1e6).max())
     p50, p95, p99 = np.percentile(us, [50, 95, 99], method="inverted_cdf") / 1000
     dispatch = np.percentile(lag, 99, method="inverted_cdf") / 1000
-    reason = []
-    if dispatch >= 2:
-        reason.append("client")
-    if p99 >= 100:
-        reason.append("latency")
-    if valid < sent * 0.999:
-        reason.append("response")
-    if achieved < q * 0.99:
-        reason.append("rate")
-    if changed > sent * 0.001:
-        reason.append("changed")
-    if oom() != initial:
-        reason.append("oom")
-    verdict = "+".join(reason) or "pass"
-    cols = [
-        "engine",
-        "tag",
-        "op",
-        "phase",
-        "offered",
-        "seconds",
-        "sent",
-        "achieved",
-        "p50_ms",
-        "p95_ms",
-        "p99_ms",
-        "lag99_ms",
-        "cores",
-        "peak_mib",
-        "errors",
-        "transport",
-        "timeout",
-        "http_4xx",
-        "http_5xx",
-        "malformed",
-        "changed",
-        "verdict",
-    ]
-    line = [
-        engine,
-        tag,
-        op,
-        phase,
-        q,
-        s,
-        sent,
-        round(achieved, 3),
-        p50,
-        p95,
-        p99,
-        dispatch,
-        round(cores, 3),
-        round(mem / 2**20, 1),
-        sent - http,
-        (status == 0).sum(),
-        (status == 1).sum(),
-        ((status >= 400) & (status < 500)).sum(),
-        (status >= 500).sum(),
-        http - valid,
-        changed,
-        verdict,
-    ]
-    with log.open("a") as f:
-        w = csv.writer(f)
-        if f.tell() == 0:
-            w.writerow(cols)
-        w.writerow(line)
-    print(*line, flush=True)
-    if "oom" in reason:
+    row = {
+        "engine": engine,
+        "tag": tag,
+        "op": op,
+        "phase": phase,
+        "offered": q,
+        "seconds": s,
+        "sent": sent,
+        "achieved": round(achieved, 3),
+        "p50_ms": p50,
+        "p95_ms": p95,
+        "p99_ms": p99,
+        "lag99_ms": dispatch,
+        "cores": round(cores, 3),
+        "peak_mib": round(mem / 2**20, 1),
+        "errors": sent - http,
+        "transport": (status == 0).sum(),
+        "timeout": (status == 1).sum(),
+        "http_4xx": ((status >= 400) & (status < 500)).sum(),
+        "http_5xx": ((status >= 500) & (status < 600)).sum(),
+        "malformed": http - valid,
+        "changed": changed,
+    }
+    killed = oom() != initial
+    row["verdict"] = judge(row, killed)
+    with log.open("a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=row)
+        if not f.tell():
+            writer.writeheader()
+        writer.writerow(row)
+    print(*row.values(), flush=True)
+    if killed:
         raise MemoryError(tag)
     if p99 >= 100 or http < sent:
         time.sleep(2)
-    return verdict
+    return row["verdict"]
 
 
 def speed(op):
@@ -219,18 +183,20 @@ if engine == "control":
     for _ in range(3):
         if window("reverse", int(sys.argv[3]), 6, "headroom") != "pass":
             raise RuntimeError("load generator failed control")
-elif tag == "smoke":
+elif tag in ("smoke", "reference"):
     for op in ("forward", "reverse", "complete"):
         window(op, 512, 8, "base")
-elif tag == "wide":
+elif tag == "wide" or tag.startswith("scale"):
     for op in sys.argv[3:]:
         speed(op)
 else:
     for op in ["forward", "reverse"]:
         window(op, 100, 5, "warm")
-    good = [window(op, 100, 6, "floor") == "pass" for op in ["forward", "reverse"]]
-    if not all(good):
-        raise RuntimeError("100 req/s check failed")
+    checks = [window(op, 100, 6, "floor") for op in ("forward", "reverse")]
+    if any("client" in verdict for verdict in checks):
+        raise RuntimeError("client missed dispatch during the sizing check")
+    if checks != ["pass", "pass"]:
+        sys.exit(3)
     if tag == "small3":
         for op, q in zip(["forward", "reverse"], map(int, sys.argv[3:])):
             for _ in range(3):
