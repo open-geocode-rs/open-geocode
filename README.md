@@ -28,7 +28,7 @@
 `open-geocode` is a self-hosted address geocoding engine built entirely on open data (OpenStreetMap and OpenAddresses).
 Forward, autocomplete, reverse and batch geocoding, served from one file.
 
-Country-scale indexes build in minutes and serve 6× the forward and over 20× the reverse queries per second of Photon and Pelias, on a quarter of the memory.
+On [97,734 addresses in Utrecht](#speed), og sustained 11,500 forward, 40,000 reverse and 18,400 autocomplete requests per second in separate tests on 8 vCPUs.
 og is an alternative to commercial API quotas and to the days-long builds of Pelias and Nominatim, whether for a single region or for global geocoding.
 
 **Features**
@@ -101,28 +101,32 @@ Excluding fallbacks, og returned coordinates for 2,688 of 3,000 rows (89.6%).
 
 ### Speed
 
-The Netherlands: every address in OpenStreetMap (2026-11-01), each engine alone on the same machine.
+Each geocoder served the same 4,096 queries per operation from a warm index of 97,734 OpenStreetMap addresses in Utrecht.
+Each had 8 vCPUs and 12 GiB of RAM.
+The load generator used 6 separate vCPUs, or 24 for og reverse.
+
+| Operation | **open-geocode** | Photon | Pelias |
+| --- | ---: | ---: | ---: |
+| Forward | **11,500 req/s** | 3,750 req/s | 4,250 req/s |
+| Reverse | **40,000 req/s** | 1,850 req/s | 1,950 req/s |
+| Autocomplete | **18,400 req/s** | 3,750 req/s | 5,300 req/s |
+| Forward p99 | 20.72 ms | 17.80 ms | 96.27 ms |
+| Reverse p99 | 16.67 ms | 12.76 ms | 63.24 ms |
+| Autocomplete p99 | 27.34 ms | 10.56 ms | 58.83 ms |
+
+Each rate passed three 10-second runs without errors.
+Latency is the worst p99 at each engine's listed rate.
+The highest reverse rate tested was 40,000 req/s.
+Reverse queries used known address points.
+Some tests shared the host with the rideshare benchmark on separate CPUs.
+
+At 100 req/s, these configurations passed forward and reverse separately on three fresh starts.
 
 | | **open-geocode** | Photon | Pelias |
 | --- | ---: | ---: | ---: |
-| Disk (data + image) | **0.36 GB** | 3.94 GB | 7.00 GB |
-| Build time | **1 min 55 s** | 6 min 50 s | 10 min 18 s |
-| Ready after start | **0.36 s** | 4.8 s | 15.3 s |
-| RAM while serving ¹ | **1.1 GiB** | 23.5 GiB | 39.4 GiB |
-| Forward latency p50 / p99 | **0.72 / 4.2 ms** | 2.0 / 19.4 ms | 4.7 / 9.6 ms |
-| Reverse latency p50 / p99 | **0.20 / 0.37 ms** | 1.8 / 3.0 ms | 5.3 / 10.5 ms |
-| Max forward throughput ² | **14,087 req/s** | 2,194 req/s | 2,323 req/s |
-| Max reverse throughput ² | **≥ 65,606 req/s** ³ | 3,098 req/s | 2,406 req/s |
-| Smallest machine for 100 req/s, forward | **1 vCPU / 1 GiB** | 2 vCPU / 4 GiB | 1 vCPU / 8 GiB |
-| Smallest machine for 100 req/s, reverse | **1 vCPU / 256 MiB** ⁴ | 1 vCPU / 4 GiB | 1 vCPU / 8 GiB |
-| First answer within 100 m, forward / reverse | 98.9% / 98.8% | 99.7% / 99.9% | 99.5% / 100% |
+| Tested configuration | **1 vCPU / 160 MiB** | 2 vCPUs / 448 MiB | 1 vCPU / 3,584 MiB |
 
-¹ Peak on 16 vCPU / 64 GiB, page cache included. Photon and Pelias size their heap to the machine, as their documentation says.
-² Highest rate with p99 under 100 ms and at least 99.9% of requests answered, on 16 vCPU / 64 GiB.
-³ The most the load generator could send.
-⁴ The smallest size tried.
-
-See [how it was measured and how to run it again](bench/).
+See the [speed benchmark and raw results](bench/speed/).
 
 The [reverse benchmark](bench/README.md#reverse-correctness) grades levels separately against official Dutch data and OSM areas.
 
