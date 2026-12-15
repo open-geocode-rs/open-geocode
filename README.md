@@ -55,11 +55,11 @@ Because the file is memory-mapped, og runs on scale-to-zero platforms like Cloud
 ### Accuracy
 
 [MESSY STREETS](https://arxiv.org/abs/2609.01612) (Gaere and von Wangenheim, SIGSPATIAL 2026) is a benchmark of verbatim addresses taken from the web, each verified to exist.
-The paper ranked 12 geocoders by coordinate return rate (CRR).
+The paper ranked 12 geocoders by Candidate Return Rate (CRR).
 og ran the same [gold queries](bench/data/messy-streets/) against the December 2026 planet Pack.
 Values are percentages, shown as mean ± standard deviation across 10 sets of 100 queries per resolution.
 
-| Geocoder | CRR (%) | GH1 (%) 5,000 km | GH4 (%) 39 km | GH6 (%) 1.2 km |
+| Geocoder | CRR (%) | GH1 (%) ±2500 km | GH4 (%) ±20 km | GH6 (%) ±0.6 km |
 | --- | ---: | ---: | ---: | ---: |
 | Google Maps v3 | 100.0±0.0 | 100.0±0.0 | 98.6±0.7 | 88.3±2.0 |
 | MapQuest v1 | 100.0±0.0 | 98.5±0.5 | 97.1±0.5 | 84.0±1.5 |
@@ -75,11 +75,11 @@ Values are percentages, shown as mean ± standard deviation across 10 sets of 10
 | Photon † | 88.1±1.0 | 88.0±1.1 | 84.9±1.1 | 62.8±2.5 |
 | Nominatim † | 68.2±4.3 | 68.2±4.3 | 66.6±4.7 | 55.6±3.6 |
 
-CRR counts queries that returned coordinates, including area fallbacks.
-GH1, GH4 and GH6 count queries whose first result falls in the target geohash cell.
-Distances show cell width at the equator.
+CRR is the percentage of queries that return at least one candidate, including area fallbacks.
+GH1, GH4 and GH6 are the percentages whose first result falls in the target geohash cell.
+The distance labels follow the paper's notation.
 † marks an open-source geocoder.
-The other rows come from the paper's June 2026 tests of public endpoints.
+The other rows come from the paper's June 2026 evaluation.
 
 <details>
 <summary>How og was scored</summary>
