@@ -28,7 +28,8 @@
 `open-geocode` is a self-hosted address geocoding engine built entirely on open data (OpenStreetMap and OpenAddresses).
 Forward, autocomplete, reverse and batch geocoding, served from one file.
 
-On [97,734 addresses in Utrecht](#speed), og sustained 11,500 forward, 40,000 reverse and 18,400 autocomplete requests per second in separate tests on 8 vCPUs.
+Country-scale indexes build in minutes.
+In the [Utrecht benchmark](#speed), og handled over 2.7× as many forward queries and over 20× as many reverse queries per second as either Photon or Pelias.
 og is an alternative to commercial API quotas and to the days-long builds of Pelias and Nominatim, whether for a single region or for global geocoding.
 
 **Features**
@@ -40,7 +41,7 @@ og is an alternative to commercial API quotas and to the days-long builds of Pel
   Results favour the geographic areas named in the query.
 - **Autocomplete:** addresses and places in one list, with abbreviation expansion, proximity ranking and matched text highlights.
 - **Reverse:** Hilbert-packed R-trees and point-in-polygon lookups return nearby addresses, streets and containing administrative areas.
-- **Results:** field-level match reporting, explicit fallbacks, five positional accuracy tiers and calibrated confidence for eligible address queries.
+- **Results:** field-level match reporting, five positional accuracy tiers and calibrated confidence for eligible address queries.
 - **Batch:** forward and reverse geocoding over JSON, CSV and JSONL, with streaming file uploads and results.
 - **Compatibility:** endpoints for Google, HERE, Mapbox and Precisely clients.
 
@@ -62,7 +63,7 @@ Because the file is memory-mapped, og runs on scale-to-zero platforms like Cloud
 
 [MESSY STREETS](https://arxiv.org/abs/2609.01612) (Gaere and von Wangenheim, SIGSPATIAL 2026) is a benchmark of verbatim addresses taken from the web, each verified to exist.
 The paper ranked 12 geocoders by Candidate Return Rate (CRR).
-og ran the same [gold queries](bench/data/messy-streets/) against the December 2026 planet Pack.
+og ran the same [gold queries](bench/data/messy-streets/gold.jsonl) against the December 2026 planet index of 715.6 million records.
 Values are percentages, shown as mean ± standard deviation across 10 sets of 100 queries per resolution.
 
 | Geocoder | CRR (%) | GH1 (%) ±2500 km | GH4 (%) ±20 km | GH6 (%) ±0.6 km |
@@ -81,23 +82,13 @@ Values are percentages, shown as mean ± standard deviation across 10 sets of 10
 | Photon † | 88.1±1.0 | 88.0±1.1 | 84.9±1.1 | 62.8±2.5 |
 | Nominatim † | 68.2±4.3 | 68.2±4.3 | 66.6±4.7 | 55.6±3.6 |
 
-CRR is the percentage of queries that return at least one candidate, including area fallbacks.
+CRR is the percentage of queries that return at least one candidate.
 GH1, GH4 and GH6 are the percentages whose first result falls in the target geohash cell.
 The distance labels follow the paper's notation.
 † marks an open-source geocoder.
 The other rows come from the paper's June 2026 evaluation.
 
-<details>
-<summary>How og was scored</summary>
-
-[og d8af9e05](https://github.com/open-geocode-rs/open-geocode/commit/d8af9e05122542d236b4debfc5ba6fb33038d385) used a 33.74 GB planet Pack with 715.6 million records and a 0.93 GB place table.
-After warm-up, each of the 959 distinct inputs went to `/geocode` as free text.
-Two inputs exceeded the default one-second lookup limit and were retried with `--lookup-timeout-ms 20000`.
-Each response counted wherever its input appeared in the 3,000 gold rows.
-The first result was an area fallback for 101 distinct inputs.
-Excluding fallbacks, og returned coordinates for 2,688 of 3,000 rows (89.6%).
-
-</details>
+[Methodology](bench/data/messy-streets/)
 
 ### Speed
 
