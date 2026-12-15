@@ -55,15 +55,15 @@ Because the file is memory-mapped, og runs on scale-to-zero platforms like Cloud
 ### Accuracy
 
 [MESSY STREETS](https://arxiv.org/abs/2609.01612) (Gaere and von Wangenheim, SIGSPATIAL 2026) is a benchmark of verbatim addresses taken from the web, each verified to exist.
-The paper scored 12 geocoders on its gold tier: 10 runs of 100 rows at each resolution, 959 distinct inputs.
-og was given the same rows, as one free-text query each with default settings, as the paper queried the others.
-Ranked by CRR, as the paper ranks them:
+The paper ranked 12 geocoders by coordinate return rate (CRR).
+og ran the same [gold queries](bench/data/messy-streets/) against the December 2026 planet Pack.
+Values are percentages, shown as mean ± standard deviation across 10 sets of 100 queries per resolution.
 
-| Geocoder | CRR (%) | GH1 (%) ±2500 km | GH4 (%) ±20 km | GH6 (%) ±0.6 km |
+| Geocoder | CRR (%) | GH1 (%) 5,000 km | GH4 (%) 39 km | GH6 (%) 1.2 km |
 | --- | ---: | ---: | ---: | ---: |
 | Google Maps v3 | 100.0±0.0 | 100.0±0.0 | 98.6±0.7 | 88.3±2.0 |
 | MapQuest v1 | 100.0±0.0 | 98.5±0.5 | 97.1±0.5 | 84.0±1.5 |
-| **open-geocode** † * | **100.0** | **99.1** | **93.9** | **78.0** |
+| **open-geocode** † | **100.0±0.0** | **99.4±0.5** | **95.3±2.2** | **79.6±2.9** |
 | ArcGIS | 99.8±0.3 | 99.8±0.3 | 97.9±1.3 | 85.3±2.8 |
 | Geoapify v1 | 99.7±0.4 | 99.2±0.5 | 96.3±1.2 | 79.1±3.7 |
 | Here v7 | 99.1±0.6 | 99.0±0.5 | 97.6±0.5 | 85.1±2.0 |
@@ -75,17 +75,23 @@ Ranked by CRR, as the paper ranks them:
 | Photon † | 88.1±1.0 | 88.0±1.1 | 84.9±1.1 | 62.8±2.5 |
 | Nominatim † | 68.2±4.3 | 68.2±4.3 | 66.6±4.7 | 55.6±3.6 |
 
-CRR: share of queries with any answer.
-GH1/GH4/GH6: share whose first answer is in the target's geohash cell.
-† Open-source geocoder.
-Other rows are the paper's (public endpoints, June 2026).
+CRR counts queries that returned coordinates, including area fallbacks.
+GH1, GH4 and GH6 count queries whose first result falls in the target geohash cell.
+Distances show cell width at the equator.
+† marks an open-source geocoder.
+The other rows come from the paper's June 2026 tests of public endpoints.
 
-- \* Planet Pack from OpenStreetMap and OpenAddresses (October 2026): the whole planet in one 26.3 GB file, memory-mapped when served, 630.9M records.
-  Built in 5 h 20 min on a 24-core / 32 GB desktop with a 9 GB memory budget.
-  52 inputs are answered with a `fallback` area (postcode, town or country); full answers only, CRR is 94.4%.
-  From OpenStreetMap alone (17.9 GB, 233.7M records, built in 2 h 51 min), GH6 is 67.7%.
+<details>
+<summary>How og was scored</summary>
 
-See [the rows og was scored on](bench/data/messy-streets/).
+[og d8af9e05](https://github.com/open-geocode-rs/open-geocode/commit/d8af9e05122542d236b4debfc5ba6fb33038d385) used a 33.74 GB planet Pack with 715.6 million records and a 0.93 GB place table.
+After warm-up, each of the 959 distinct inputs went to `/geocode` as free text.
+Two inputs exceeded the default one-second lookup limit and were retried with `--lookup-timeout-ms 20000`.
+Each response counted wherever its input appeared in the 3,000 gold rows.
+The first result was an area fallback for 101 distinct inputs.
+Excluding fallbacks, og returned coordinates for 2,688 of 3,000 rows (89.6%).
+
+</details>
 
 ### Speed
 
