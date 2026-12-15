@@ -128,8 +128,6 @@ At 100 req/s, these configurations passed forward and reverse separately on thre
 
 See the [speed benchmark and raw results](bench/speed/).
 
-The [reverse benchmark](bench/README.md#reverse-correctness) grades levels separately against official Dutch data and OSM areas.
-
 ## Quick links
 
 - Get started
