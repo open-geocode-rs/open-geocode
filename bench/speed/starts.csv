@@ -1,0 +1,14 @@
+engine,tag,cpus,mib,cpuset,ready_wait_s,ready,exit,oom_kills
+photon,wide,8,12288,8-15,5,1,0,0
+pelias,wide,8,12288,8-15,12,1,0,0
+og,wide,8,12288,8-15,1,1,0,0
+og,small1,1,160,8,0,1,0,0
+photon,small1,2,448,9-10,4,1,0,0
+og,small2,1,160,8,1,1,0,0
+pelias,small1,1,3584,11,27,1,0,0
+photon,small2,2,448,9-10,5,1,0,0
+pelias,small2,1,3584,11,28,1,0,0
+og,small3,1,160,8,1,1,0,0
+photon,small3,2,448,9-10,5,1,0,0
+pelias,small3,1,3584,11,27,1,0,0
+og,wide,8,12288,8-15,1,1,0,0

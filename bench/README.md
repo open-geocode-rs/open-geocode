@@ -1,10 +1,12 @@
 # bench
 
-The speed benchmark behind the README's Speed table. It runs open-geocode,
-Photon and Pelias on the Netherlands, all built from the same OpenStreetMap
-extract (2026-11-01). They run one at a time on the same machine.
+The [Utrecht speed benchmark](speed/) measures forward, reverse and autocomplete throughput on 97,734 address nodes.
+The [rideshare benchmark](rideshare/) tests a US and Canada workload at 2,670 and 5,340 requests per second.
 
-For the US and Canada workload at 2,670 and 5,340 requests per second, see the [rideshare benchmark](rideshare/).
+## Netherlands benchmark
+
+The country-scale comparison below runs open-geocode, Photon and Pelias one at a time on the same machine.
+All three use the Netherlands OpenStreetMap extract from 2026-11-01.
 
 ## Run
 

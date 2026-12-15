@@ -1,0 +1,12 @@
+/target/
+/results/
+/__pycache__/
+/*.urls
+/dump.json
+/queries.tsv
+/es/
+/jobs/
+/og/
+/photon/
+/ogrun*/
+/photonrun*/
