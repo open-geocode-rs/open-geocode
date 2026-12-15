@@ -33,10 +33,16 @@ og is an alternative to commercial API quotas and to the days-long builds of Pel
 
 **Features**
 
-- **Parser:** semi-Markov CRF trained during the Pack build from sampled map records and bundled, labelled queries for its countries. The completed Pack embeds the parser weights.
-- **Search:** Tantivy index and FST dictionaries, with Levenshtein-automata typo tolerance and Unicode transliteration across scripts. Free-form or structured input.
-- **Reverse:** Hilbert-packed R-trees and point-in-polygon on real admin boundaries, returning the nearest address with its full locality, region and country.
-- **Results:** calibrated confidence, plus a rooftop, interpolated or street-level accuracy tier.
+- **Parser:** semi-Markov CRF trained at index build time from sampled map records and labelled queries for the countries covered.
+  The index embeds the trained weights.
+- **Search:** free-form and structured addresses, places and landmarks.
+  Tantivy, FST dictionaries and Levenshtein automata handle partial queries and typos.
+  Results favour the geographic areas named in the query.
+- **Autocomplete:** addresses and places in one list, with abbreviation expansion, proximity ranking and matched text highlights.
+- **Reverse:** Hilbert-packed R-trees and point-in-polygon lookups return nearby addresses, streets and containing administrative areas.
+- **Results:** field-level match reporting, explicit fallbacks, five positional accuracy tiers and calibrated confidence for eligible address queries.
+- **Batch:** forward and reverse geocoding over JSON, CSV and JSONL, with streaming file uploads and results.
+- **Compatibility:** endpoints for Google, HERE, Mapbox and Precisely clients.
 
 ## Why open-geocode?
 
