@@ -1,0 +1,63 @@
+admin:
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 19862 }
+static_resources:
+  listeners:
+    - name: ridegen_https
+      address:
+        socket_address: { address: 127.0.0.1, port_value: 19861 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                alpn_protocols: [h2, http/1.1]
+                tls_certificates:
+                  - certificate_chain: { filename: server.pem }
+                    private_key: { filename: server.key }
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ridegen
+                codec_type: AUTO
+                http2_protocol_options: { max_concurrent_streams: 1024 }
+                route_config:
+                  name: ridegen_routes
+                  virtual_hosts:
+                    - name: og
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route:
+                            cluster: og
+                            timeout: 5s
+                            retry_policy: { num_retries: 0 }
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: og
+      type: STATIC
+      connect_timeout: 1s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http_protocol_options: {}
+      circuit_breakers:
+        thresholds:
+          - priority: DEFAULT
+            max_connections: 8192
+            max_requests: 8192
+            max_pending_requests: 8192
+            max_retries: 0
+      load_assignment:
+        cluster_name: og
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: 127.0.0.1, port_value: 19860 }
