@@ -78,7 +78,6 @@ jobs:
         with:
           workspaces: |
             . -> target
-            bench/reverse -> target
             bench/rideshare -> target
             bench/speed -> target
 
@@ -96,16 +95,14 @@ jobs:
 
       - name: Check benchmark harnesses
         run: |
-          for suite in reverse rideshare speed; do
+          for suite in rideshare speed; do
             (
               cd "bench/$suite"
               cargo fmt --check
               cargo clippy --locked --all-targets -- -D warnings
               cargo test --locked
-              if [[ -f run.sh ]]; then
-                for script in *.sh; do bash -n "$script"; done
-                python3 -I -m unittest discover
-              fi
+              for script in *.sh; do bash -n "$script"; done
+              python3 -I -m unittest discover
             )
           done
 

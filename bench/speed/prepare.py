@@ -64,7 +64,7 @@ assert (
     == "4dd8722877be3aab7dff99dfbd3d22cba54c9f718a94f5287eff986c3d63d0ab"
 )
 cases = [line.split("\t") for line in Path("queries.tsv").read_text().splitlines()]
-for engine, endpoints in json.loads(Path("../endpoints.json").read_text()).items():
+for engine, endpoints in json.loads(Path("endpoints.json").read_text()).items():
     base = f"http://127.0.0.1:{endpoints['port']}"
     for op in ("reverse", "forward", "complete"):
         with open(f"{engine}-{op}.urls", "w") as urls:

@@ -49,8 +49,8 @@ shift 4
 session="run$$"
 if [[ $engine != pelias ]]; then slice="ut$engine.slice"; fi
 cg="/sys/fs/cgroup/$slice"
-port=$(jq -er --arg name "$engine" '.[$name].port' ../endpoints.json)
-path=$(jq -er --arg name "$engine" '.[$name].forward | sub("[{]q[}]"; "Raamstraat%2094")' ../endpoints.json)
+port=$(jq -er --arg name "$engine" '.[$name].port' endpoints.json)
+path=$(jq -er --arg name "$engine" '.[$name].forward | sub("[{]q[}]"; "Raamstraat%2094")' endpoints.json)
 url="$port$path"
 
 cleanup() {

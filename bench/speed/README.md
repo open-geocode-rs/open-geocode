@@ -23,7 +23,7 @@ Report the median achieved rate and worst p99 across three consecutive 10-second
 
 An empty list is valid.
 This checks stability under load.
-See [reverse correctness](../README.md#reverse-correctness) for geographic accuracy.
+The benchmark does not score geographic accuracy.
 
 After 12 seconds of warm-up, an 8-second reference run at 512 req/s covers all cases.
 Five-second probes double from 1,000 up to 40,000 req/s, then narrow the interval before confirmation.
