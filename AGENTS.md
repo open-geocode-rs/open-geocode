@@ -242,7 +242,11 @@ These are for authors only, and review does not check them.
 - og uses edition 2024, minimum Rust 1.88, on the stable toolchain.
 - Before you commit, run `cargo fmt`, both Clippy runs, `cargo test --all-features` and the comment lint.
 - A pull request uses the template that matches its title's type, as [`CONTRIBUTING.md`](CONTRIBUTING.md) sets out.
-- If you used AI, list every model you used and its version, where known, on one `Models used:` line at the end of the pull request.
+- If you used AI, end the pull request with one `Models used:` line listing each distinct model, including those used by subagents.
+  Copy the full model name, version and variant from the session or model selector.
+  If you cannot verify the exact model, ask the contributor before posting.
+  Never guess, shorten the name or substitute a tool or model family.
+  After posting, verify the line against the confirmed names.
 - Do not list AI agents as commit co-authors.
 - Omit generated-by signatures, agent credits and promotional links from commits and pull requests.
 - Before submitting a feature pull request, get maintainer approval in a GitHub issue.
