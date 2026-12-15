@@ -29,7 +29,7 @@
 Forward, autocomplete, reverse and batch geocoding, served from one file.
 
 Country-scale indexes build in minutes.
-In the [Utrecht benchmark](#speed), og handled over 2.7× as many forward queries and over 20× as many reverse queries per second as either Photon or Pelias.
+In the [speed benchmark](#speed), og handled over 2.7× as many forward queries and over 20× as many reverse queries per second as either Photon or Pelias.
 og is an alternative to commercial API quotas and to the days-long builds of Pelias and Nominatim, whether for a single region or for global geocoding.
 
 **Features**
