@@ -1,5 +1,7 @@
 # Contributing to og
 
+Submit fixes, performance improvements, documentation and maintenance changes directly, but get maintainer approval in a GitHub issue before submitting a new feature.
+
 Every og pull request states what it changes and how it moves accuracy, time and space against main.
 
 ## Writing a pull request
