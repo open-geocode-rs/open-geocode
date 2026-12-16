@@ -42,6 +42,11 @@ __pycache__/
 /scripts/*
 !/scripts/fixtures/
 !/scripts/install_test_osmium.py
+!/scripts/ci.py
+!/scripts/cargo-deny.sh
+!/scripts/test_ci.py
+!/scripts/binary_size.py
+!/scripts/test_binary_size.py
 !/scripts/ranking/
 !/scripts/comment_lint.py
 !/scripts/test_comment_lint.py

@@ -2,6 +2,7 @@
 
 use std::process::{Command, Output};
 
+#[cfg(test)]
 #[expect(dead_code, reason = "the CLI tests use only TempDir")]
 #[path = "../src/test_support.rs"]
 mod test_support;

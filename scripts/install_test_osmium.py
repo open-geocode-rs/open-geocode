@@ -39,7 +39,7 @@ def add_to_path(bin_dir):
 
 def main():
     if len(sys.argv) < 2:
-        sys.exit("Usage: install_test_osmium.py PREFIX [CMAKE_ARGS ...]")
+        sys.exit("Usage: install_test_osmium.py PREFIX [--check | CMAKE_ARGS ...]")
     prefix = Path(sys.argv[1]).resolve()
     bin_dir = prefix / "bin"
     binary = bin_dir / ("osmium.exe" if os.name == "nt" else "osmium")
@@ -48,6 +48,8 @@ def main():
         print(version, end="")
         add_to_path(bin_dir)
         return
+    if sys.argv[2:] == ["--check"]:
+        sys.exit("No usable pinned osmium in cache")
     prefix.mkdir(parents=True, exist_ok=True)
     source = download_source(
         prefix, "osmcode/osmium-tool", "e2afb9420e489fa5c300b7e4b25b03f235602b93"
