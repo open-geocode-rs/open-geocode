@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
 
 use geo::MultiPolygon;
 use osmpbf::{Element, PrimitiveBlock};
@@ -77,6 +80,7 @@ pub(crate) fn assemble(
     block: &PrimitiveBlock,
     locations: &Locations,
     members: &HashSet<i64>,
+    house_streets: &HashMap<i64, Arc<str>>,
 ) -> Assembled {
     let mut assembled = Assembled::default();
     for element in block.elements() {
@@ -88,11 +92,14 @@ pub(crate) fn assemble(
             refs.get_or_init(|| way.refs().collect::<Vec<_>>())
                 .as_slice()
         };
-        let tags = if may_matter(way.tags().map(|(key, _)| key)) {
+        let mut tags = if may_matter(way.tags().map(|(key, _)| key)) {
             collect_clean_tags(way.tags())
         } else {
             BTreeMap::new()
         };
+        if let Some(street) = house_streets.get(&way.id()) {
+            tags.insert("addr:street".to_string(), street.to_string());
+        }
         if !tags.is_empty() {
             for (feature, way_refs) in way_features(way.id(), &tags, refs) {
                 let (nodes, found) = resolve(
