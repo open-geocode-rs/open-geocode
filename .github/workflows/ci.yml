@@ -20,7 +20,7 @@ jobs:
     name: Check changed paths
     runs-on: ubuntu-latest
     outputs:
-      bench_only: ${{ steps.paths.outputs.bench_only }}
+      tooling_only: ${{ steps.paths.outputs.tooling_only }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,8 +30,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null &&
-             git diff --quiet --no-renames "$BASE" HEAD -- . ':(exclude)bench/**'; then
-            echo "bench_only=true" >> "$GITHUB_OUTPUT"
+             git diff --quiet --no-renames "$BASE" HEAD -- . ':(exclude)bench/**' ':(exclude)tools/xtask/**'; then
+            echo "tooling_only=true" >> "$GITHUB_OUTPUT"
           fi
 
   lint:
@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Check region catalog
-        if: &engine needs.changes.outputs.bench_only != 'true'
+        if: &engine needs.changes.outputs.tooling_only != 'true'
         run: python3 -I catalog/catalog.py check
 
       - name: Test the catalog tool
@@ -92,6 +92,14 @@ jobs:
         if: *engine
         run: cargo clippy --all-targets --all-features
 
+      - name: Check developer tooling
+        run: |
+          manifest=tools/xtask/Cargo.toml
+          cargo fmt --manifest-path "$manifest" --check
+          cargo clippy --manifest-path "$manifest" --target-dir target --locked --all-targets -- -D warnings
+          cargo test --manifest-path "$manifest" --target-dir target --locked
+          cargo xtask storage audit
+
       - name: Check benchmark harnesses
         run: |
           (
@@ -129,7 +137,7 @@ jobs:
 
   deny:
     needs: changes
-    if: &run_engine ${{ !cancelled() && needs.changes.outputs.bench_only != 'true' }}
+    if: &run_engine ${{ !cancelled() && needs.changes.outputs.tooling_only != 'true' }}
     name: Dependencies
     runs-on: ubuntu-latest
 
@@ -283,7 +291,7 @@ jobs:
     name: Binary size
     # Pull requests only. In the merge queue and on main the job is skipped,
     # and a skipped job satisfies a required check.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.bench_only != 'true' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.tooling_only != 'true' }}
     runs-on: ubuntu-latest
     env:
       # Growth over this fraction of main's size fails unless a maintainer
