@@ -19,15 +19,16 @@ concurrency:
 
 jobs:
   size:
-    # A skipped check named Binary size would mask the real result.
+    # Run the planner in the queue so GitHub resolves the required check name.
+    # Unrelated labels must never replace the actual size result.
     name: ${{ github.event.label && github.event.label.name != 'accept:space' && 'Unrelated label' || 'Binary size' }}
-    if: github.event_name != 'merge_group' && (!github.event.label || github.event.label.name == 'accept:space')
+    if: "!github.event.label || github.event.label.name == 'accept:space'"
     runs-on: ubuntu-latest
     concurrency:
       group: size-${{ github.event.pull_request.number || 'main' }}-${{ github.sha }}
       cancel-in-progress: false
     env:
-      BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
