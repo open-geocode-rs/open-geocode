@@ -2201,6 +2201,85 @@ mod tests {
     }
 
     #[test]
+    fn search_compatibility_depends_on_the_pack_schema_and_not_the_crate_version() {
+        let dir = TempDir::new("search-compatibility");
+        let root = dir.join("original");
+        let mut manifest = write_pack(
+            &root,
+            &[
+                address_record(1, "12", "Queen Street"),
+                address_record(2, "21", "King Street"),
+                address_record(3, "12", "King Street"),
+            ],
+        );
+        let original = Reader::open(&root).expect("original Pack");
+        manifest.crate_version = "0.1.0".into();
+        let mut copy = |name: &str, schema_version: u32| {
+            let path = dir.join(name);
+            let mut writer = container::Writer::create(&path).expect("copy");
+            let source = original.container();
+            for (section, info) in source.sections() {
+                if section != MANIFEST_SECTION {
+                    let bytes = source.raw_section(section).expect("read section");
+                    writer
+                        .add(section, info.version, &bytes)
+                        .expect("copy section");
+                }
+            }
+            manifest.schema_version = schema_version;
+            writer
+                .add(
+                    MANIFEST_SECTION,
+                    MANIFEST_VERSION,
+                    &serde_json::to_vec(&manifest).expect("encode manifest"),
+                )
+                .expect("copy manifest");
+            writer.finish().expect("finish copy");
+            path
+        };
+
+        let compatible = copy("compatible.ogp", PACK_SCHEMA_VERSION);
+        for (query, expected) in [
+            ("12 King Street", "osm:node:3"),
+            ("21 King Street", "osm:node:2"),
+            ("12 Queen Street", "osm:node:1"),
+        ] {
+            assert_eq!(
+                first_hit(&compatible, query).as_deref(),
+                Some(expected),
+                "{query}"
+            );
+        }
+
+        let older = MIN_PACK_SCHEMA_VERSION - 1;
+        let newer = PACK_SCHEMA_VERSION + 1;
+        for (path, version, guidance) in [
+            (
+                copy("older.ogp", older),
+                older,
+                format!(
+                    "the Pack's schema is format {older}, older than this og reads ({PACK_SCHEMA_VERSION}); download a current Pack from https://opengeocode.com/docs/guides/download-packs/ or rebuild the Pack"
+                ),
+            ),
+            (
+                copy("newer.ogp", newer),
+                newer,
+                format!(
+                    "the Pack's schema is format {newer}, newer than this og reads ({PACK_SCHEMA_VERSION}); update og from https://opengeocode.com/docs/installation/"
+                ),
+            ),
+        ] {
+            let error = Reader::open(path).expect_err("unsupported schema");
+            assert!(matches!(
+                error,
+                Error::UnsupportedFormat { ref part, found, expected: PACK_SCHEMA_VERSION }
+                    if part == "schema" && found == version
+            ));
+            assert_eq!(error.to_string(), guidance);
+        }
+    }
+
+    #[test]
     fn writes_one_file_and_reads_records_by_row_layer_and_source_id() {
         let dir = TempDir::new("pack");
         let root = dir.join("pack");

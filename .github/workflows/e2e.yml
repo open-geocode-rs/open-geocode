@@ -10,6 +10,9 @@ on:
     paths:
       - .github/workflows/e2e.yml
       - fixtures/smoke/**
+      - src/http/server.rs
+      - src/pack/mod.rs
+      - src/search/mod.rs
       - src/bin/og/net.rs
       - src/bin/og/job.rs
       - src/bin/og/regions.rs
@@ -67,11 +70,26 @@ jobs:
           done
           curl -fsS --get "http://$ADDRESS/geocode" --data-urlencode "q=$QUERY" | tee "$RUNNER_TEMP/answer.json"
           python3 -I - "$RUNNER_TEMP/answer.json" <<'EOF'
-          import json, os, sys
+          import http.client, json, os, sys, time, urllib.parse
           features = json.load(open(sys.argv[1]))["features"]
           names = [f["properties"]["name"] for f in features]
           if not names or names[0] != os.environ["QUERY"]:
               sys.exit(f"/geocode?q={os.environ['QUERY']} answered {names}")
+          connection = http.client.HTTPConnection(os.environ["ADDRESS"], timeout=10)
+          url = "/geocode?" + urllib.parse.urlencode({"q": os.environ["QUERY"]})
+          samples = []
+          for _ in range(101):
+              start = time.perf_counter_ns()
+              connection.request("GET", url)
+              response = connection.getresponse()
+              body = response.read()
+              samples.append((time.perf_counter_ns() - start) / 1_000_000)
+              if response.status != 200 or json.loads(body)["features"][0]["properties"]["name"] != names[0]:
+                  sys.exit("Unexpected response while timing the Monaco query")
+          connection.close()
+          times = sorted(samples[1:])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"Monaco, 100 warm HTTP lookups on one connection, p50 {times[49]:.2f} ms, p99 {times[98]:.2f} ms.", file=summary)
           EOF
 
       - name: Keep the server log

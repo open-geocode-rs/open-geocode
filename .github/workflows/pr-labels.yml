@@ -1,36 +1,51 @@
 name: PR labels
 
-# pull_request_target so fork pull requests can be labelled. It reads the file
-# list and the title through the API and never checks out or runs PR code.
+# Only the default branch workflow writes labels. Never check out PR code or
+# read artifacts from the triggering workflow, which can run in a fork.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited]
+  workflow_run:
+    workflows: [PR title]
+    types: [completed]
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: pr-labels-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-labels-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
 
 jobs:
-  area:
-    name: Area
+  labels:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/title.yml' &&
+      contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/labeler@v5
-        with:
-          sync-labels: true
-
-  size-and-type:
-    name: Size and type
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/github-script@v7
+      - name: Resolve the current PR and label its size and type
+        id: resolve
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const pr = context.payload.pull_request;
+            const run = context.payload.workflow_run;
+            if (!run.head_repository || !run.head_branch) return;
+
+            // Fork runs can have an empty pull_requests array.
+            const open = await github.paginate(github.rest.pulls.list, {
+              ...context.repo, state: 'open', per_page: 100,
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+            });
+            const matches = open.filter(({ head }) =>
+              head.repo?.id === run.head_repository.id &&
+              head.ref === run.head_branch && head.sha === run.head_sha
+            );
+            if (matches.length !== 1) {
+              core.info('No unique open PR for this revision.');
+              return;
+            }
+            const [pr] = matches;
+            core.setOutput('number', pr.number);
             const issue = { ...context.repo, issue_number: pr.number };
 
             // Tests and fixtures do not make a change harder to review.
@@ -56,7 +71,7 @@ jobs:
             const kind = /^(\w+)(\([^)]*\))?!?:/.exec(pr.title)?.[1];
             const types = { fix: 'type:fix', feat: 'type:feat', perf: 'type:perf', refactor: 'type:refactor' };
             const chores = ['chore', 'ci', 'docs', 'build', 'test', 'style', 'revert'];
-            const type = types[kind] ?? (chores.includes(kind) ? 'type:chore' : null);
+            const type = Object.hasOwn(types, kind) ? types[kind] : (chores.includes(kind) ? 'type:chore' : null);
 
             const current = pr.labels.map((label) => label.name);
             const wanted = [size, type].filter(Boolean);
@@ -71,3 +86,10 @@ jobs:
               await github.rest.issues.addLabels({ ...issue, labels: missing });
             }
             core.info(`${lines} lines, ${wanted.join(', ')}`);
+
+      - name: Label changed areas
+        if: steps.resolve.outputs.number != ''
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          pr-number: ${{ steps.resolve.outputs.number }}
+          sync-labels: true

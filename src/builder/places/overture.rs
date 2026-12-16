@@ -693,13 +693,13 @@ fn replay(
     };
     let reader = zstd::stream::read::Decoder::new(file)
         .map_err(Error::from)
-        .map_err(&failed)?;
+        .map_err(failed)?;
     for line in BufReader::new(reader).lines() {
         check()?;
         let row = line
             .map_err(Error::from)
             .and_then(|line| serde_json::from_str(&line).map_err(Error::from))
-            .map_err(&failed)?;
+            .map_err(failed)?;
         visit(row)?;
     }
     Ok(())

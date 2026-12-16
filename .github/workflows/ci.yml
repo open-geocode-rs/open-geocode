@@ -2,7 +2,9 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, labeled, unlabeled]
+  schedule:
+    - cron: "31 5 * * *"
+  workflow_dispatch:
   merge_group:
   push:
     branches:
@@ -12,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -20,43 +22,73 @@ jobs:
     name: Check changed paths
     runs-on: ubuntu-latest
     outputs:
-      bench_only: ${{ steps.paths.outputs.bench_only }}
+      engine: ${{ steps.paths.outputs.engine }}
+      arm: ${{ steps.paths.outputs.arm }}
+      windows: ${{ steps.paths.outputs.windows }}
+      mac: ${{ steps.paths.outputs.mac }}
+      release: ${{ steps.paths.outputs.release }}
+      deps: ${{ steps.paths.outputs.deps }}
+      bench: ${{ steps.paths.outputs.bench }}
+      catalog: ${{ steps.paths.outputs.catalog }}
+      package: ${{ steps.paths.outputs.package }}
+      workflows: ${{ steps.paths.outputs.workflows }}
+      expected: ${{ steps.paths.outputs.expected }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 2
+          persist-credentials: false
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |
-          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null &&
-             git diff --quiet --no-renames "$BASE" HEAD -- . ':(exclude)bench/**'; then
-            echo "bench_only=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: python3 -I scripts/ci.py plan
 
   lint:
     name: Lint
     needs: changes
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Check CI policy and binary size comparisons
+        run: |
+          python3 -I -m unittest discover -s scripts -p 'test_ci.py'
+          python3 -I -m unittest discover -s scripts -p 'test_binary_size.py'
+
+      - name: Validate workflows
+        if: needs.changes.outputs.workflows == 'true'
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/lint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/lint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/lint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck="" -pyflakes=""
+
+      - name: Check documentation
+        run: |
+          test -s README.md
+          python3 -I - <<'PY'
+          import os, pathlib, subprocess
+          for name in subprocess.check_output(["git", "ls-files", "-z", "*.md"]).split(b"\0"):
+              if name:
+                  pathlib.Path(os.fsdecode(name)).read_text(encoding="utf-8")
+          PY
 
       - name: Check region catalog
-        if: &engine needs.changes.outputs.bench_only != 'true'
+        if: &catalog needs.changes.outputs.catalog == 'true'
         run: python3 -I catalog/catalog.py check
 
       - name: Test the catalog tool
-        if: *engine
+        if: *catalog
         run: python3 -I -m unittest discover -s catalog
 
       - name: Test search regression checks
-        if: *engine
+        if: &engine needs.changes.outputs.engine == 'true'
         run: python3 -I -m unittest discover -s scripts/ranking
 
       - name: Check comments
+        if: *engine
         run: |
           python3 -m venv "$RUNNER_TEMP/tree-sitter"
           "$RUNNER_TEMP/tree-sitter/bin/pip" install --quiet tree-sitter==0.25.2 tree-sitter-rust==0.24.2
@@ -64,18 +96,22 @@ jobs:
           "$RUNNER_TEMP/tree-sitter/bin/python" -I scripts/comment_lint.py
 
       - name: Check errors are built by their helpers
+        if: *engine
         run: |
           "$RUNNER_TEMP/tree-sitter/bin/python" -I -m unittest discover -s scripts -p 'test_construct_lint.py'
           "$RUNNER_TEMP/tree-sitter/bin/python" -I scripts/construct_lint.py
 
       - name: Install Rust
+        if: &rust needs.changes.outputs.engine == 'true' || needs.changes.outputs.bench == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
       - name: Cache Rust builds
+        if: *rust
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             . -> target
             bench/rideshare -> target
@@ -86,13 +122,14 @@ jobs:
 
       - name: Check lints
         if: *engine
-        run: cargo clippy --all-targets
+        run: cargo clippy --locked --all-targets
 
       - name: Check lints with the og interface
         if: *engine
-        run: cargo clippy --all-targets --all-features
+        run: cargo clippy --locked --all-targets --all-features
 
       - name: Check benchmark harnesses
+        if: needs.changes.outputs.bench == 'true'
         run: |
           (
             cd bench/rideshare
@@ -110,12 +147,12 @@ jobs:
         run: cargo doc --locked --lib --all-features --no-deps
 
       - name: Verify the crates.io package
-        if: *engine
+        if: needs.changes.outputs.package == 'true'
         run: cargo package --locked --all-features -p open-geocode
 
       # crates.io refuses an upload over 10 MiB, and only the release finds out.
       - name: Check the crates.io package size
-        if: *engine
+        if: needs.changes.outputs.package == 'true'
         run: |
           limit=10485760
           version=$(cargo metadata --locked --no-deps --format-version 1 |
@@ -129,7 +166,7 @@ jobs:
 
   deny:
     needs: changes
-    if: &run_engine ${{ !cancelled() && needs.changes.outputs.bench_only != 'true' }}
+    if: &dependencies needs.changes.outputs.deps == 'true'
     name: Dependencies
     runs-on: ubuntu-latest
 
@@ -145,7 +182,7 @@ jobs:
 
   licenses:
     needs: changes
-    if: *run_engine
+    if: *dependencies
     name: Third-party licenses
     runs-on: ubuntu-latest
 
@@ -176,20 +213,47 @@ jobs:
   test-linux:
     name: Test (ubuntu-latest)
     needs: changes
-    if: *run_engine
+    if: needs.changes.outputs.engine == 'true'
     runs-on: ubuntu-latest
+    env: &test_profile
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps: &engine_tests
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: test-opt1-line-tables
+
+      - name: Name the runner image
+        id: image
+        shell: bash
+        run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pinned osmium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/osmium/bin
+          key: osmium-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.name }}-${{ hashFiles('scripts/install_test_osmium.py') }}
+
+      - name: Check cached osmium and its runtime libraries
+        id: osmium
+        shell: bash
+        run: |
+          if ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/install_test_osmium.py "$RUNNER_TEMP/osmium" --check; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install pinned osmium for producer tests (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && steps.osmium.outputs.ready != 'true'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
@@ -197,48 +261,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends libboost-program-options-dev libbz2-dev libexpat1-dev liblz4-dev nlohmann-json3-dev zlib1g-dev
           python3 scripts/install_test_osmium.py "$RUNNER_TEMP/osmium"
 
-      - name: Name the runner image (macOS)
-        if: runner.os == 'macOS'
-        id: image
-        run: echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-
-      # Homebrew has no Boost bottle for Intel macOS, and building all of
-      # Boost from source took over an hour. osmium needs only
-      # Boost.ProgramOptions, so that one library is built, linked
-      # statically, and the osmium binary is cached per runner image.
-      - name: Cache pinned osmium (macOS)
-        if: runner.os == 'macOS'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/osmium/bin
-          key: osmium-${{ runner.arch }}-${{ steps.image.outputs.name }}-boost-1.92.0-${{ hashFiles('scripts/install_test_osmium.py') }}
-
       - name: Install pinned osmium for producer tests (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.osmium.outputs.ready != 'true'
         env:
-          BOOST_VERSION: 1.92.0
-          BOOST_SHA256: ea7b982002cc9dfbe59b0b217b206f470dc75f3de0bb2973d844118934d82411
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: |
-          if ! "$RUNNER_TEMP/osmium/bin/osmium" --version > /dev/null 2>&1; then
-            brew install nlohmann-json
-            archive="$RUNNER_TEMP/boost-$BOOST_VERSION.tar.xz"
-            curl --fail --location --silent --show-error --retry 5 --output "$archive" \
-              "https://github.com/boostorg/boost/releases/download/boost-$BOOST_VERSION/boost-$BOOST_VERSION-b2-nodocs.tar.xz"
-            echo "$BOOST_SHA256  $archive" | shasum -a 256 -c -
-            tar -xf "$archive" -C "$RUNNER_TEMP"
-            (
-              cd "$RUNNER_TEMP/boost-$BOOST_VERSION"
-              ./bootstrap.sh --with-libraries=program_options
-              ./b2 -j"$(sysctl -n hw.ncpu)" link=static variant=release --prefix="$RUNNER_TEMP/boost" install
-            )
-          fi
-          python3 scripts/install_test_osmium.py "$RUNNER_TEMP/osmium" "-DCMAKE_PREFIX_PATH=$RUNNER_TEMP/boost;$(brew --prefix)"
+          brew install boost nlohmann-json
+          python3 scripts/install_test_osmium.py "$RUNNER_TEMP/osmium" "-DCMAKE_PREFIX_PATH=$(brew --prefix)" -DBoost_USE_STATIC_LIBS=ON
 
       - name: Install pinned osmium for producer tests (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.osmium.outputs.ready != 'true'
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
@@ -248,90 +282,52 @@ jobs:
 
       - name: Run tests
         # Concurrent Pack builds can exhaust the HTTP deadline on Windows debug runners.
-        run: cargo test --all-features ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
+        run: cargo test --locked --all-features ${{ runner.os == 'Windows' && '-- --test-threads=1' || '' }}
 
   test-linux-arm:
     name: Test (ubuntu-24.04-arm)
     needs: changes
-    if: *run_engine
+    if: needs.changes.outputs.arm == 'true'
     runs-on: ubuntu-24.04-arm
+    env: *test_profile
     steps: *engine_tests
 
   test-macos:
     name: Test (macos-latest)
     needs: changes
-    if: *run_engine
+    if: github.event_name == 'pull_request' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.release != 'true'
     runs-on: macos-latest
+    env: *test_profile
     steps: *engine_tests
 
-  test-macos-intel:
-    name: Test (macos-15-intel)
+  test-macos-release:
+    name: Release tests (macos-latest)
     needs: changes
-    if: *run_engine
-    runs-on: macos-15-intel
+    if: needs.changes.outputs.mac == 'true' && needs.changes.outputs.release == 'true'
+    runs-on: macos-latest
+    env: *test_profile
     steps: *engine_tests
 
   test-windows:
     name: Test (windows-latest)
     needs: changes
-    if: *run_engine
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
+    env: *test_profile
     steps: *engine_tests
 
-  binary-size:
-    needs: changes
-    name: Binary size
-    # Pull requests only. In the merge queue and on main the job is skipped,
-    # and a skipped job satisfies a required check.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.bench_only != 'true' }}
+  passed:
+    name: CI passed
+    if: always()
+    needs: [changes, lint, deny, licenses, test-linux, test-linux-arm, test-windows, test-macos-release]
     runs-on: ubuntu-latest
-    env:
-      # Growth over this fraction of main's size fails unless a maintainer
-      # adds the accept:space label.
-      MAX_GROWTH: "0.01"
-      ACCEPTED: ${{ contains(github.event.pull_request.labels.*.name, 'accept:space') }}
-
     steps:
-      - name: Checkout this pull request
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          path: pr
-
-      - name: Checkout main
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: main
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-
-      - name: Install the musl toolchain
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      # The Linux release ships the musl build, so that is the one measured.
-      - name: Build the shipped binary of both
-        run: |
-          cargo build --profile dist --bin open-geocode --target x86_64-unknown-linux-musl --manifest-path main/Cargo.toml
-          cargo build --profile dist --bin open-geocode --target x86_64-unknown-linux-musl --manifest-path pr/Cargo.toml
-
-      - name: Compare
-        run: |
-          main=$(stat -c %s main/target/x86_64-unknown-linux-musl/dist/open-geocode)
-          pr=$(stat -c %s pr/target/x86_64-unknown-linux-musl/dist/open-geocode)
-          growth=$(awk -v a="$main" -v b="$pr" 'BEGIN { printf "%.4f", (b - a) / a }')
-          echo "| | main | this PR | change |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          echo "| open-geocode | $main B | $pr B | $growth |" >> "$GITHUB_STEP_SUMMARY"
-          echo "open-geocode: main $main bytes, this PR $pr bytes, change $growth"
-          # Compared on the exact sizes; $growth is rounded, for display only.
-          if awk -v a="$main" -v b="$pr" -v m="$MAX_GROWTH" 'BEGIN { exit !((b - a) / a > m) }'; then
-            if [ "$ACCEPTED" = "true" ]; then
-              echo "Growth accepted by the accept:space label."
-            else
-              echo "::error::open-geocode grew by $growth of main's size, over $MAX_GROWTH. Cut the growth, or ask a maintainer to add the accept:space label."
-              exit 1
-            fi
-          fi
+          persist-credentials: false
+          sparse-checkout: scripts/ci.py
+          sparse-checkout-cone-mode: false
+      - name: Verify every planned job completed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -I scripts/ci.py verify

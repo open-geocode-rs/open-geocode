@@ -48,6 +48,29 @@ Numbers without their flags cannot be compared.
 
 Every change follows the rules in [`AGENTS.md`](AGENTS.md), whoever writes it.
 
+## What CI runs
+
+Use a conventional title such as `fix(search): match accented town names`.
+Editing the title reruns the title check without rebuilding the engine.
+First-time contributors still need approval before their pull request workflows run.
+
+`CI passed` checks that each job selected by [the change planner](scripts/ci.py) succeeded.
+Documentation alone skips the engine matrix.
+Catalog files embedded in Rust still run it.
+Engine pull requests test Linux x86_64, Linux ARM64 and Windows x86_64, with a separate advisory run on Apple Silicon.
+The merge queue checks the combined tree on Linux and adds ARM64 for storage, builder and shared build changes.
+Nightly runs, manual CI runs and release-please pull requests require all four platforms.
+Intel Mac users can build from source, but releases no longer include an Intel Mac archive.
+
+`Binary size` compares the Linux musl distribution with the pull request base.
+Growth above 1% needs a maintainer to add `accept:space`.
+Adding or removing that label checks the saved measurements again.
+If the comparison has expired, rerun the original measurement for the current revision.
+Other labels do not restart builds.
+
+The End to end workflow reports warm HTTP lookup times on the Monaco smoke fixture.
+Use the [benchmark suites](bench/) for performance claims.
+
 ## Atom producer tests
 
 The atom producer tests require `osmium` 1.19.0 with libosmium 2.23.0 on `PATH`.
