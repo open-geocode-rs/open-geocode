@@ -1,0 +1,2 @@
+[alias]
+xtask = "run --quiet --locked --manifest-path tools/xtask/Cargo.toml --target-dir target --"

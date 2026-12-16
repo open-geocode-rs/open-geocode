@@ -250,3 +250,27 @@ These are for authors only, and review does not check them.
 - Do not list AI agents as commit co-authors.
 - Omit generated-by signatures, agent credits and promotional links from commits and pull requests.
 - Before submitting a feature pull request, get maintainer approval in a GitHub issue.
+
+### Build storage
+
+- Check `git worktree list` before creating a worktree and reuse a suitable idle checkout when safe.
+  Never disturb another task's edits or builds.
+- For ordinary library tests run `cargo xtask test <filter>` from the root, or `cargo xtask test` for all library tests.
+  Linked worktrees share a dependency pool while each checkout gets a distinct library test executable.
+  The pool skips debug symbols and incremental compilation but keeps test assertions.
+- Use ordinary Cargo with the checkout's own default target for binaries, integration tests, feature changes, debugging, path dependencies and required pre-commit checks.
+  Those builds can still duplicate dependencies across worktrees.
+  Never point ordinary Cargo commands at another checkout or the test pool.
+  Explain any necessary custom target.
+- Reuse datasets, fixtures and indexes unless independent inputs are part of the test.
+  Keep experiments under `out/` in a task-specific directory.
+- After a build, test or temporary worktree, run `cargo xtask storage audit` before handing off.
+  Report local and shared sizes, any extra targets and cleanup candidates, including when there are none.
+  Report custom paths separately.
+- When retiring work, use `cargo xtask storage clean` to preview local package cleanup.
+  Once all pool users are idle, `cargo xtask storage retire` previews retiring OG test outputs across the pool while keeping dependencies.
+  When retiring an entire cache, use `cargo xtask storage reset local` or `cargo xtask storage reset pool` to preview all files including dependencies.
+  All four commands are previews.
+  Confirm every user of the selected directory is idle and review all listed files, including unrelated outputs.
+  Show the exact command and targets and obtain explicit approval before deleting anything.
+  Never clean another active worktree.
