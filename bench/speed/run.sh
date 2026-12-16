@@ -1,73 +1,62 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd "$(dirname "$0")"
 ulimit -n 65536
-export OPENBLAS_NUM_THREADS=1
+export HERE=$(cd "$(dirname "$0")" && pwd)
+export O="${O:?Set O to the absolute path of open-geocode}" P="${P:?Set P to the Photon directory}"
+export LOADSET=16-23
+work=${WORK:-$HERE/work}
+engines=(og photon pelias)
+
+if [[ $1 == build ]]; then
+  source_pbf=$(realpath "$2")
+  mkdir "$work"
+  cd "$work"
+  echo "f2e7a822d79f4c1073604dd5c9663283ba23258937330fd429e160ca71eadcf8  $source_pbf" | sha256sum -c -
+  echo "a89707c0045e4807b2a1180e132e68e108d998709f48b6c94b98a6e281f571a5  $P/photon-1.3.0.jar" | sha256sum -c -
+  osmium tags-filter -R "$source_pbf" n/addr:housenumber -f opl | python3 "$HERE/prepare.py"
+  osmium cat addresses.opl -o addresses.osm.pbf
+  echo "4ccc54870e799f895428776f8c9223c3bd3fec3b20483eb3a06091ad283998fb  addresses.osm.pbf" | sha256sum -c -
+  echo engine,elapsed_ms,index_bytes > imports.csv
+  import_index() {
+    local engine=$1 index=$2 started
+    shift 2
+    started=$(date +%s%3N)
+    "$@"
+    echo "$engine,$(( $(date +%s%3N) - started )),$(du -sb "$index" | cut -f1)" >> imports.csv
+  }
+  import_index og og taskset -c 8-15 "$O" pack build --input addresses.osm.pbf --pack og \
+    --covers NL --memory-budget-mb 8192 &
+  og_pid=$!
+  import_index photon photon taskset -c 16-23 "$P/jdk/bin/java" -Xmx8g -jar "$P/photon-1.3.0.jar" \
+    import -import-file dump.json -data-dir "$PWD/photon" -j 8 -languages nl,en &
+  photon_pid=$!
+  import_index pelias es bash "$HERE/engine.sh" pelias build
+  wait "$og_pid"
+  wait "$photon_pid"
+  exit
+fi
+
+cd "$work"
+echo "325f056b330bc303a2f102f52fb907099d5af78372585a92e00dc5a6f915265f  query.json" | sha256sum -c -
+python3 "$HERE/prepare.py" urls
+RESULTS=$(mktemp -d "$PWD/run.XXXXXXXX")
 export RESULTS
-
-full='0-3 4-7 16-19 20-23 24-27 28-31'
-
-control() (
-    echo 'http://127.0.0.1:17105/' > "$RESULTS/control.urls"
-    taskset -c 8-15 target/release/control &
-    pid=$!
-    trap 'kill "$pid" 2>/dev/null || true' EXIT
-    python3 measure.py control "$1" "$2"
-)
-
-check_size() {
-    local engine=$1 cpu=$2 ram=$3 code trial
-    for trial in 1 2 3; do
-        bash engine.sh "$engine" "size${cpu}x${ram}x$trial" "$cpu" "$ram" || {
-            code=$?
-            if ((code == 3)); then return 1; fi
-            exit "$code"
-        }
-    done
-}
-
-mkdir -p results
-RESULTS=$(mktemp -d results/run-XXXXXXXX)
 echo "$RESULTS"
-echo 'engine,tag,cpus,mib,cpuset,ready_wait_ms,ready,exit,oom_kills' > "$RESULTS/starts.csv"
-case ${1:-all} in
-    smoke)
-        for engine in og photon pelias; do bash engine.sh "$engine" smoke 8 12288; done
-        exit;;
-    scale)
-        export LOAD_CPUS="$full"
-        control full 42000
-        for cpu in 1 2 4 8; do bash engine.sh og "scale$cpu" "$cpu" 12288 forward reverse complete; done
-        exit;;
-    floor)
-        [[ $# == 2 && $2 =~ ^(og|photon|pelias)$ ]] || exit 2
-        export LOAD_CPUS=2-3
-        bash engine.sh "$2" reference 8 12288
-        for cpu in {1..8}; do
-            if check_size "$2" "$cpu" 12288; then break; fi
-            if ((cpu == 8)); then exit 1; fi
-        done
-        low=0 high=12288
-        while ((high-low > 32)); do
-            mid=$(( (low+high)/64*32 ))
-            if check_size "$2" "$cpu" "$mid"; then high=$mid; else low=$mid; fi
-        done
-        echo "Smallest passing size in this search: $cpu vCPU, $high MiB"
-        exit;;
-    all) ;;
-    *) echo 'Usage: ./run.sh [all|smoke|scale|floor ENGINE]' >&2; exit 2;;
+cp imports.csv "$RESULTS/"
+python3 "$HERE/measure.py" init
+
+case "$1" in
+  smoke)
+    for e in "${engines[@]}"; do bash "$HERE/engine.sh" "$e" smoke 16 65536 forward reverse complete; done ;;
+  run)
+    for e in "${engines[@]}"; do bash "$HERE/engine.sh" "$e" reverse 16 65536 reverse; done
+    for e in "${engines[@]}"; do bash "$HERE/engine.sh" "$e" search 16 65536 forward complete; done
+    pids=()
+    for e in "${engines[@]}"; do
+      python3 "$HERE/measure.py" floor "$e" &
+      pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do wait "$pid"; done
+    python3 "$HERE/report.py" "$RESULTS" ;;
+  *) echo "Usage: $0 build PBF | smoke | run" >&2; exit 2 ;;
 esac
-export LOAD_CPUS='2-3 4-5 6-7'
-control reduced 22000
-for engine in photon pelias; do bash engine.sh "$engine" wide 8 12288 reverse forward complete; done
-bash engine.sh og wide 8 12288 forward complete
-export LOAD_CPUS="$full"
-control full 42000
-bash engine.sh og wide 8 12288 reverse
-export LOAD_CPUS=2-3
-for trial in 1 2 3; do
-    bash engine.sh og "small$trial" 1 160 1050 2500
-    bash engine.sh photon "small$trial" 2 448 350 350
-    bash engine.sh pelias "small$trial" 1 3584 150 200
-done
-python3 report.py "$RESULTS"/*/windows.csv

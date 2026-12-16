@@ -1,101 +1,68 @@
-# Utrecht speed benchmark
+# Netherlands speed benchmark
 
-Compare forward, reverse and autocomplete over loopback HTTP.
-Run `python3 report.py` here to summarize the [recorded windows](windows.csv), including the three passes behind each published rate.
-The CSV retains the failed probes and client timing misses.
-[Startup records](starts.csv) give the CPU and memory limits and OOM kills.
+Run `python3 report.py` to reproduce the README table from [imports](imports.csv), [starts](starts.csv) and [timed windows](windows.csv).
+The results measure HTTP speed and resource use.
+They do not grade address accuracy.
 
-## What the numbers mean
+## Workload
 
-Each engine serves the same 4,096 cases in the same order, cycling through the list.
-Forward uses street and number, reverse uses the address point, and autocomplete uses the number and the first two thirds of the street name.
-Forward and reverse request one result and autocomplete requests five.
-Photon uses its search endpoint for autocomplete.
+The December 1, 2026 Geofabrik Netherlands extract supplied 9,606,962 nodes with a street, house number, city and postcode.
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+[prepare.py](prepare.py) samples 8,192 addresses and writes matching requests for each [endpoint](endpoints.json).
 
-The client schedules requests independently of replies.
-Latency runs from scheduled arrival through receipt of the response body.
-Achieved throughput counts HTTP 2xx responses through the last completion, including any time beyond the scheduled window.
-Report the median achieved rate and worst p99 across three consecutive 10-second passes at one offered rate.
+| Operation | Input | Requested results |
+|---|---|---:|
+| Forward | Street and house number, then city | 1 |
+| Reverse | Exact address coordinates | 1 address |
+| Autocomplete | House number and first two thirds of the street name | 5 |
 
-- p99 latency below 100 ms and p99 dispatch lag below 2 ms.
-- At least 99% of the offered rate achieved and at least 99.9% valid responses.
-- At most 0.1% of requests return a different ordered list of candidate IDs from the same engine at low load.
+[og d8af9e05](https://github.com/open-geocode-rs/open-geocode/commit/d8af9e05122542d236b4debfc5ba6fb33038d385) included Dutch administrative areas and used its default reverse radius.
+Photon 1.3.0 imported the addresses in dump format and used `/api` for both text operations.
+Pelias ran with Elasticsearch and libpostal, without administrative lookup.
+It split some house numbers into separate documents, yielding 9,607,380 documents.
 
-An empty list is valid.
-This checks stability under load.
-The benchmark does not score geographic accuracy.
+## Measurements
 
-After 12 seconds of warm-up, an 8-second reference run at 512 req/s covers all cases.
-Five-second probes double from 1,000 up to 40,000 req/s, then narrow the interval before confirmation.
-A late client gets one retry.
-Repeated timing misses during probing can lower the selected rate.
-The packaged runner stops if the client is still late during confirmation.
-A rejected window cannot establish a server limit.
-og passed the highest reverse rate tried.
-The fixed-response control checks client timing with a 1,200-byte body.
+Imports ran in parallel on separate groups of eight vCPUs, excluding input preparation.
+The recorded Pelias import time is an estimate from log timestamps.
+Index size counts directory bytes.
+Readiness averages two starts, polling every 400 ms after staging the index.
+Peak RAM includes charged page cache and was sampled during forward and autocomplete only.
 
-## Recorded run
+**Tested ceiling.** Each engine ran alone on 16 vCPUs with 64 GiB of RAM.
+On eight other vCPUs, `oha` sent uncompressed loopback requests over 64 connections for an eight-second warm-up and a five-second sample.
+The first target was about 95% of the sampled rate.
+A failure reduced the target by about 6%.
+Three consecutive ten-second windows had to pass at one target with 256 connections and latency correction.
+The table shows median achieved throughput, median p50 and worst p99 at that rate.
+Higher rates may also pass.
 
-The 32-vCPU AMD EPYC Milan VM gave each engine 8 vCPUs and 12 GiB including charged page cache, with swap disabled.
-Three client processes used six other vCPUs.
-For og reverse, six clients used the other 24 vCPUs after the smaller client allocation missed the 42,000 req/s control.
-The other wide tests shared the host with a rideshare run on separate CPUs.
-The small configurations ran concurrently on disjoint CPUs.
-The runner below runs engines sequentially to reduce interference.
+**Floor.** [measure.py](measure.py) tries selected CPU and memory pairs in order for each engine.
+Each operation must pass at 100 req/s on three fresh starts at the same size, with no swap.
+Each start uses eight seconds of warm-up and ten seconds of measurement per operation, about 1,000 timed requests.
+The engines can run concurrently on separate CPUs and share disk bandwidth.
+The table shows the smallest passing pair tested for each operation.
 
-For the small tests, each of three fresh starts warms both operations for five seconds each, then serves 100 req/s for six seconds per operation.
-The third start also tests higher rates in three 10-second windows.
-These checks establish working configurations for this extract only.
+Both tests require HTTP 200 throughput of at least 99% of target, at least 99.9% HTTP success and p99 below 100 ms.
 
-## Reproduce
+## Run
 
-Use a disposable Linux VM with CPUs 0 to 31, systemd, cgroup v2, Docker with the systemd driver and passwordless sudo for user ubuntu (UID 1000).
-Reserve ports 4400, 9200, 17100, 17200, 17300 and 17105 and the utog, utphoton and utrechtbench slices.
-Run one benchmark at a time.
-Install stable Rust, Python 3 with NumPy 1.22 or newer, osmium, curl, jq and taskset.
-NumPy calculates percentiles over the combined request timings from all client processes.
-Set O to the absolute path of the release open-geocode executable and P to a directory containing photon-1.3.0.jar and jdk/bin/java (Java 21).
-The run used og engine code matching commit 1d0d2654 and the [pinned Pelias images](images.txt).
+Use a dedicated Linux host with CPUs 0 through 29 available, memory for a 64 GiB server plus clients, systemd, cgroup v2 and Docker with the systemd driver.
+The scripts assume the `ubuntu` user with UID and GID 1000, passwordless sudo and Docker access.
+Install Python 3.10+, osmium-tool 1.19, oha 1.17.0, curl, jq and taskset.
+Use the pinned [Pelias images](images.txt) and a Photon directory containing `jdk/bin/java` and `photon-1.3.0.jar`.
+[run.sh](run.sh) checks the source, JAR, filtered extract and query hashes.
 
 ```sh
-export O=/path/to/open-geocode P=/path/to/photon
-bash engine.sh build
+export O=/absolute/path/to/open-geocode
+export P=/absolute/path/to/photon
+export WORK=/absolute/path/to/new-directory
+./run.sh build /absolute/path/to/netherlands.osm.pbf
 ./run.sh smoke
-./run.sh
+./run.sh run
 ```
 
-Build once in a fresh checkout.
-`build.csv` records import time and bytes in each index directory.
-Times exclude the shared input preparation and include Elasticsearch startup for Pelias.
-Disk counts exclude images and external services.
-`starts.csv` in a new run records milliseconds from launch setup to the first successful address probe, including private index copying.
-The archived startup measurements used whole seconds.
-Smoke checks that all nine workloads return parseable responses.
-Each invocation writes a new directory under results and leaves index copies and stopped containers on the VM.
-Run `python3 report.py results/run-XXXXXXXX/*/windows.csv` to summarize a complete run.
-
-## Additional measurements
-
-- `./run.sh scale` measures og at 1, 2, 4 and 8 serving vCPUs with 12 GiB.
-- `./run.sh floor og` checks 1 through 8 vCPUs at 12 GiB, then bisects memory in 32 MiB increments at the first passing CPU count.
-  Substitute `photon` or `pelias` for `og`.
-  A size must pass 100 req/s separately for both directions on three fresh starts.
-  A missed dispatch target or setup error stops the search.
-  A performance miss or an OOM kill rejects the size.
-  The search assumes that more resources help and can miss a smaller working size when timings vary.
-
-These modes write their own windows and startup records.
-The published table uses the recorded three-engine run.
-
-## Data
-
-[OpenStreetMap contributors](https://www.openstreetmap.org/copyright) supply the [address extract](addresses.osm.pbf) under the [Open Database License](https://opendatacommons.org/licenses/odbl/1-0/).
-The Netherlands snapshot is dated 2026-12-01 20:58 UTC.
-The clip spans 5.085 to 5.15 east and 52.07 to 52.11 north.
-It retains 97,734 Utrecht nodes with street, house number, city and postcode.
-Seed 42 selects points without another address in the same or an adjacent roughly one-metre cell.
-
-og builds with Netherlands area context.
-Photon imports the nodes as a Nominatim-format stream.
-Pelias uses the OSM importer, Elasticsearch, libpostal and API without administrative lookup, Placeholder or point-in-polygon services.
-The small warm index and repeated address queries limit how far these rates generalize.
+Build creates the work directory.
+Each run prints its results directory and keeps a private copy of the index per start.
+Allow space for those copies and the input files.
+Run `python3 report.py /path/to/run.directory` to regenerate a completed run's table.

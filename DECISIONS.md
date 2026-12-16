@@ -3647,34 +3647,15 @@ Evidence.
 
 The planet's counted build fit its 1.6 billion needed nodes in a 20 GiB budget and peaked at 65 GiB of scratch and Pack, so 80 GB free must pass the check.
 
-### Speed checks candidate stability under load
+### Measure speed separately from accuracy
 
-Where. `bench/speed/measure.py` and `bench/speed/src/main.rs`.
+Where. `bench/speed/`.
 
-The speed client measures from scheduled arrival through the last byte.
-It compares ordered candidate IDs with the same engine at low load to detect changed work under load.
-An empty list can be stable.
-A stable answer can still be geographically wrong.
-The former distance check could penalize an appropriate empty answer near a known address.
-
-### Publish confirmed rates
-
-Where. `bench/speed/measure.py` and `bench/speed/report.py`.
-
-A fixed response checks the client before the search.
-Each confirmation window requires p99 dispatch lag below 2 ms, p99 latency below 100 ms, at least 99.9% valid responses, at least 99% of the offered rate and at most 0.1% changed candidate lists.
-Three consecutive windows must pass at the same rate.
-A late client can underestimate the rate or bunch requests together, so repeated late confirmations stop the run.
-A passing rate at the highest probe leaves the upper limit unknown.
-
-### Test small configurations across fresh starts
-
-Where. `bench/speed/run.sh`.
-
-The sizing search minimizes serving vCPUs before memory.
-Each candidate must sustain 100 requests per second on forward and reverse separately across three starts.
-A single successful run can hide a startup failure or a marginal deadline.
-The result applies to the tested extract and host.
+Moving a query away from a house can change the correct answer.
+The speed benchmark uses exact address points and leaves geographic scoring to accuracy tests.
+One HTTP client, `oha`, drives all three engines from the same sample.
+Three windows at one rate test sustained throughput.
+Three fresh starts at a fixed rate test whether a smaller configuration can serve the same operation reliably.
 
 ## Checks on the code
 

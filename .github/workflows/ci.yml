@@ -79,7 +79,6 @@ jobs:
           workspaces: |
             . -> target
             bench/rideshare -> target
-            bench/speed -> target
 
       - name: Check formatting
         if: *engine
@@ -95,15 +94,15 @@ jobs:
 
       - name: Check benchmark harnesses
         run: |
+          (
+            cd bench/rideshare
+            cargo fmt --check
+            cargo clippy --locked --all-targets -- -D warnings
+            cargo test --locked
+          )
           for suite in rideshare speed; do
-            (
-              cd "bench/$suite"
-              cargo fmt --check
-              cargo clippy --locked --all-targets -- -D warnings
-              cargo test --locked
-              for script in *.sh; do bash -n "$script"; done
-              python3 -I -m unittest discover
-            )
+            for script in bench/"$suite"/*.sh; do bash -n "$script"; done
+            python3 -I -m unittest discover -s "bench/$suite"
           done
 
       - name: Build the library documentation
