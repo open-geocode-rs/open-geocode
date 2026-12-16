@@ -56,6 +56,8 @@ First-time contributors still need approval before their pull request workflows 
 
 `CI passed` checks that each job selected by [the change planner](scripts/ci.py) succeeded.
 Documentation alone skips the engine matrix.
+Changes confined to `tools/xtask/` run the repository Rust lints and tooling checks on Linux, with separate Windows tooling tests on pull requests.
+Changes to `.cargo/config.toml` trigger full validation because Cargo reads it for the entire repository.
 Catalog files embedded in Rust still run it.
 Engine pull requests test Linux x86_64, Linux ARM64 and Windows x86_64, with a separate advisory run on Apple Silicon.
 The merge queue checks the combined tree on Linux and adds ARM64 for storage, builder and shared build changes.

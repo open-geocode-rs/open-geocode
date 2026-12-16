@@ -29,6 +29,8 @@ jobs:
       release: ${{ steps.paths.outputs.release }}
       deps: ${{ steps.paths.outputs.deps }}
       bench: ${{ steps.paths.outputs.bench }}
+      tooling: ${{ steps.paths.outputs.tooling }}
+      tooling_windows: ${{ steps.paths.outputs.tooling_windows }}
       catalog: ${{ steps.paths.outputs.catalog }}
       package: ${{ steps.paths.outputs.package }}
       workflows: ${{ steps.paths.outputs.workflows }}
@@ -127,6 +129,15 @@ jobs:
       - name: Check lints with the og interface
         if: *engine
         run: cargo clippy --locked --all-targets --all-features
+
+      - name: Check developer tooling
+        if: needs.changes.outputs.tooling == 'true'
+        run: |
+          manifest=tools/xtask/Cargo.toml
+          cargo fmt --manifest-path "$manifest" --check
+          cargo clippy --manifest-path "$manifest" --target-dir target --locked --all-targets -- -D warnings
+          cargo test --manifest-path "$manifest" --target-dir target --locked
+          cargo xtask storage audit
 
       - name: Check benchmark harnesses
         if: needs.changes.outputs.bench == 'true'
@@ -308,6 +319,19 @@ jobs:
     env: *test_profile
     steps: *engine_tests
 
+  tooling-windows:
+    name: Test developer tooling (Windows)
+    needs: changes
+    if: needs.changes.outputs.tooling_windows == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --manifest-path tools/xtask/Cargo.toml --target-dir target --locked
+      - run: cargo xtask storage audit
+
   test-windows:
     name: Test (windows-latest)
     needs: changes
@@ -319,7 +343,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [changes, lint, deny, licenses, test-linux, test-linux-arm, test-windows, test-macos-release]
+    needs: [changes, lint, deny, licenses, test-linux, test-linux-arm, test-windows, test-macos-release, tooling-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

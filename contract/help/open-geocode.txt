@@ -17,6 +17,9 @@ Options:
   -h, --help
           Print help
 
+  -V, --version
+          Print version
+
 $ open-geocode pack --help
 Build, inspect and query a Pack
 

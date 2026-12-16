@@ -29,6 +29,8 @@ def affected(path):
         return set()
     if path.startswith((".github/ISSUE_TEMPLATE/", ".github/PULL_REQUEST_TEMPLATE/")):
         return set()
+    if path.startswith("tools/xtask/"):
+        return {"tooling"}
     if path.startswith("bench/"):
         return {"bench"}
     if path == "LICENSE":
@@ -75,9 +77,12 @@ def plan(paths, event, head=""):
     binary = full or "binary" in components
     engine = binary or "tests" in components
     bench = full or "bench" in components
+    tooling = full or "tooling" in components
     return {
         "engine": engine,
-        "rust": engine or bench,
+        "rust": engine or bench or tooling,
+        "tooling": tooling,
+        "tooling_windows": tooling and (pr or release),
         "arm": engine and (not queue or "storage" in components or full),
         "desktop": engine and (pr or release),
         "release": release,
@@ -94,6 +99,7 @@ def expected(flags):
     return {
         "changes": True, "lint": True, "deny": flags["deps"], "licenses": flags["deps"],
         "test-linux": flags["engine"], "test-linux-arm": flags["arm"],
+        "tooling-windows": flags["tooling_windows"],
         "test-windows": flags["desktop"], "test-macos-release": flags["release"],
     }
 

@@ -44,6 +44,14 @@ class Selection(unittest.TestCase):
             self.assertEqual(self.selected(["bench/rideshare/src/main.rs"], event),
                              {"bench", "rust"})
 
+    def test_xtask_uses_its_own_suite_without_rebuilding_the_engine(self):
+        paths = ["tools/xtask/src/pool.rs"]
+        self.assertEqual(self.selected(paths), {"rust", "tooling", "tooling_windows"})
+        self.assertEqual(self.selected(paths, "merge_group"), {"rust", "tooling"})
+        self.assertEqual(self.selected(paths + ["src/main.rs"]), {
+            "engine", "rust", "desktop", "arm", "size", "tooling", "tooling_windows",
+        })
+
     def test_mixed_changes_preserve_every_selected_check_in_either_order(self):
         paths = ["catalog/upstream/openaddresses.json", "LICENSE", "bench/rideshare/src/main.rs"]
         checks = {"engine", "rust", "arm", "desktop", "catalog", "deps", "size", "bench"}
@@ -63,11 +71,11 @@ class Selection(unittest.TestCase):
         self.assertEqual(self.selected(["src/pack/mod.rs"], "merge_group"), {"engine", "rust", "arm"})
 
     def test_unrecognized_inputs_and_missing_history_fail_safe(self):
-        for paths in ([], ["unrecognized"], ["Cargo.lock"], ["rust-toolchain.toml"],
+        for paths in ([], ["unrecognized"], ["Cargo.lock"], ["rust-toolchain.toml"], [".cargo/config.toml"],
                       ["README.md", "Cargo.toml"], [".github/workflows/ci.yml"]):
             self.assertEqual(self.selected(paths), {
                 "engine", "rust", "arm", "desktop", "size", "package", "deps",
-                "catalog", "workflows", "bench",
+                "catalog", "workflows", "bench", "tooling", "tooling_windows",
             })
 
     def test_release_checks_are_mandatory_even_for_changelog_changes(self):
