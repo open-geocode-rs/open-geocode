@@ -223,7 +223,9 @@ Not:
   A shared corpus counts toward its module, not toward the test that happens to build it first.
 - No sleeps to wait for a state.
   Wait on the signal itself, and bind servers to port 0.
-- CI runs every test on every system.
+- Nightly, manual and release-please checks run the full engine suite on every supported platform.
+  Engine pull requests run it on Linux x86_64, Linux ARM64 and Windows x86_64, with advisory coverage on Apple Silicon.
+  The merge queue runs the selected Linux checks on the combined tree.
   Floating point maths and file handling differ between systems, so no module counts as the same everywhere.
 
 ## Lints

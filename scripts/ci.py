@@ -20,68 +20,81 @@ def changed_paths(base):
     return [os.fsdecode(path) for path in diff.stdout.split(b"\0") if path]
 
 
+def affected(path):
+    """Classify one input independently of which event triggered CI."""
+    if path in {
+        "README.md", "CONTRIBUTING.md", "GLOSSARY.md", "REVIEW.md",
+        "DECISIONS.md", "AGENTS.md", "CHANGELOG.md", "Dockerfile", ".dockerignore",
+    } or (path.startswith(("bench/", "docs/", ".github/")) and path.endswith(".md")):
+        return set()
+    if path.startswith((".github/ISSUE_TEMPLATE/", ".github/PULL_REQUEST_TEMPLATE/")):
+        return set()
+    if path.startswith("bench/"):
+        return {"bench"}
+    if path == "LICENSE":
+        return {"binary", "deps"}
+    if path in {"about.toml", "about.hbs", "deny.toml", "NOTICE"}:
+        return {"deps"}
+    if path.startswith("catalog/"):
+        if path.endswith(".py") or path in {"catalog/requirements.txt", "catalog/README.md"}:
+            return {"catalog"}
+        if path.startswith("catalog/upstream/"):
+            return {"catalog", "tests"}
+        return {"catalog", "binary", "storage"}
+    if path.startswith(("tests/", "examples/", "contract/", "fixtures/")):
+        return {"tests"}
+    if path.startswith("src/"):
+        components = {"binary"}
+        if path.startswith(("src/pack/", "src/builder/", "src/extsort/")):
+            components.add("storage")
+        if path in {
+            "src/regions.rs", "src/categories.rs", "src/licences.rs",
+            "src/builder/osm/poi.rs", "src/bin/og/regions.rs",
+        }:
+            components.add("catalog")
+        return components
+    if path.startswith(".github/workflows/") and not path.endswith(
+        ("/ci.yml", "/size.yml", "/release.yml", "/crate-publish.yml")
+    ):
+        return {"workflows"}
+    return {"full"}
+
+
 def plan(paths, event, head=""):
+    """Apply event policy to the union of all changed inputs."""
+    components = set()
+    for path in paths:
+        components.update(affected(path))
+
     pr = event == "pull_request"
     queue = event == "merge_group"
     release = event in ("schedule", "workflow_dispatch") or (
         pr and head.startswith("release-please--")
     )
-    full = release or not paths
-    engine = deps = bench = catalog = workflows = size = arm = False
-    for path in paths:
-        if path in ("README.md", "CONTRIBUTING.md", "GLOSSARY.md", "REVIEW.md",
-                    "DECISIONS.md", "AGENTS.md", "CHANGELOG.md") or (
-            path.startswith(("bench/", "docs/", ".github/")) and path.endswith(".md")
-        ):
-            continue
-        if path.startswith("bench/"):
-            bench = True
-        elif path.startswith("catalog/"):
-            catalog = True
-            if not (path.endswith(".py") or path.startswith("catalog/upstream/")
-                    or path in ("catalog/requirements.txt", "catalog/README.md")):
-                engine = size = arm = True
-        elif path.startswith(("src/", "tests/", "examples/", "contract/", "fixtures/")):
-            engine = True
-            catalog |= path.startswith(("src/regions.rs", "src/categories.rs", "src/licences.rs",
-                                        "src/builder/osm/poi.rs", "src/bin/og/regions.rs"))
-            size |= path.startswith("src/")
-            arm |= path.startswith(("src/pack/", "src/builder/", "src/extsort/"))
-        elif path in ("about.toml", "about.hbs", "deny.toml", "LICENSE", "NOTICE"):
-            deps = True
-        elif path in ("Dockerfile", ".dockerignore"):
-            continue
-        elif path.startswith(".github/workflows/"):
-            workflows = True
-            if path.endswith(("/ci.yml", "/size.yml", "/release.yml", "/crate-publish.yml")):
-                full = True
-        elif path.startswith((".github/ISSUE_TEMPLATE/", ".github/PULL_REQUEST_TEMPLATE/")):
-            continue
-        else:
-            full = True
-
-    engine |= full
-    flags = {
+    full = release or not paths or "full" in components
+    binary = full or "binary" in components
+    engine = binary or "tests" in components
+    bench = full or "bench" in components
+    return {
         "engine": engine,
-        "arm": engine and (not queue or arm or full),
-        "windows": engine and (pr or release),
-        "mac": engine and (pr or release),
+        "rust": engine or bench,
+        "arm": engine and (not queue or "storage" in components or full),
+        "desktop": engine and (pr or release),
         "release": release,
-        "deps": (deps or full) and not queue,
-        "bench": bench or full,
-        "catalog": catalog or full,
+        "deps": (full or "deps" in components) and not queue,
+        "bench": bench,
+        "catalog": full or "catalog" in components,
         "package": release or (pr and full),
-        "workflows": workflows or full,
-        "size": (size or full) and event in ("pull_request", "push"),
+        "workflows": full or "workflows" in components,
+        "size": binary and event in ("pull_request", "push"),
     }
-    return flags
 
 
 def expected(flags):
     return {
         "changes": True, "lint": True, "deny": flags["deps"], "licenses": flags["deps"],
         "test-linux": flags["engine"], "test-linux-arm": flags["arm"],
-        "test-windows": flags["windows"], "test-macos-release": flags["release"],
+        "test-windows": flags["desktop"], "test-macos-release": flags["release"],
     }
 
 

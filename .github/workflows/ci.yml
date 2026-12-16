@@ -24,8 +24,8 @@ jobs:
     outputs:
       engine: ${{ steps.paths.outputs.engine }}
       arm: ${{ steps.paths.outputs.arm }}
-      windows: ${{ steps.paths.outputs.windows }}
-      mac: ${{ steps.paths.outputs.mac }}
+      desktop: ${{ steps.paths.outputs.desktop }}
+      rust: ${{ steps.paths.outputs.rust }}
       release: ${{ steps.paths.outputs.release }}
       deps: ${{ steps.paths.outputs.deps }}
       bench: ${{ steps.paths.outputs.bench }}
@@ -88,7 +88,7 @@ jobs:
         run: python3 -I -m unittest discover -s scripts/ranking
 
       - name: Check comments
-        if: *engine
+        if: &rust needs.changes.outputs.rust == 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/tree-sitter"
           "$RUNNER_TEMP/tree-sitter/bin/pip" install --quiet tree-sitter==0.25.2 tree-sitter-rust==0.24.2
@@ -96,13 +96,13 @@ jobs:
           "$RUNNER_TEMP/tree-sitter/bin/python" -I scripts/comment_lint.py
 
       - name: Check errors are built by their helpers
-        if: *engine
+        if: *rust
         run: |
           "$RUNNER_TEMP/tree-sitter/bin/python" -I -m unittest discover -s scripts -p 'test_construct_lint.py'
           "$RUNNER_TEMP/tree-sitter/bin/python" -I scripts/construct_lint.py
 
       - name: Install Rust
-        if: &rust needs.changes.outputs.engine == 'true' || needs.changes.outputs.bench == 'true'
+        if: *rust
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -231,7 +231,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: test-opt1-line-tables
+          shared-key: test-${{ runner.os }}-${{ runner.arch }}-opt1-line-tables
 
       - name: Name the runner image
         id: image
@@ -295,7 +295,7 @@ jobs:
   test-macos:
     name: Test (macos-latest)
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.mac == 'true' && needs.changes.outputs.release != 'true'
+    if: needs.changes.outputs.desktop == 'true' && needs.changes.outputs.release != 'true'
     runs-on: macos-latest
     env: *test_profile
     steps: *engine_tests
@@ -303,7 +303,7 @@ jobs:
   test-macos-release:
     name: Release tests (macos-latest)
     needs: changes
-    if: needs.changes.outputs.mac == 'true' && needs.changes.outputs.release == 'true'
+    if: needs.changes.outputs.release == 'true'
     runs-on: macos-latest
     env: *test_profile
     steps: *engine_tests
@@ -311,7 +311,7 @@ jobs:
   test-windows:
     name: Test (windows-latest)
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: windows-latest
     env: *test_profile
     steps: *engine_tests

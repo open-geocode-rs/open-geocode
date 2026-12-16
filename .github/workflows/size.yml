@@ -28,7 +28,6 @@ jobs:
       cancel-in-progress: false
     env:
       BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-      PAIR: size-pair-v1-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -40,22 +39,14 @@ jobs:
           python3 -I scripts/ci.py plan
           grep -Ex 'size=(true|false)' "$GITHUB_OUTPUT"
 
-      - name: Recover the measurement for this exact comparison
-        if: steps.plan.outputs.size == 'true' && github.event.label
-        id: pair
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/comparison
-          key: ${{ env.PAIR }}
-
       - name: Install Rust
-        if: &build steps.plan.outputs.size == 'true' && !github.event.label
+        if: &measure steps.plan.outputs.size == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
 
       - name: Identify the musl toolchain
-        if: *build
+        if: *measure
         id: tools
         shell: bash
         run: |
@@ -70,8 +61,16 @@ jobs:
           } | sha256sum | cut -d' ' -f1)
           echo "key=size-musl-dist-$fingerprint" >> "$GITHUB_OUTPUT"
 
-      - name: Look up the exact base build
+      - name: Recover the measurement for this exact comparison
         if: steps.tools.outputs.key && github.event_name == 'pull_request'
+        id: pair
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/comparison
+          key: &pair_key pair-${{ steps.tools.outputs.key }}-${{ env.BASE }}-${{ github.event.pull_request.head.sha }}
+
+      - name: Look up the exact base build
+        if: &missing_pair steps.tools.outputs.key && github.event_name == 'pull_request' && steps.pair.outputs.cache-hit != 'true'
         id: baseline
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -79,7 +78,7 @@ jobs:
           path: ${{ runner.temp }}/baseline
 
       - name: Check out the base on a cache miss
-        if: steps.tools.outputs.key && github.event_name == 'pull_request' && steps.baseline.outputs.cache-hit != 'true'
+        if: steps.baseline.outcome == 'success' && steps.baseline.outputs.cache-hit != 'true'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: base
@@ -87,7 +86,7 @@ jobs:
           persist-credentials: false
 
       - name: Measure the shipped Linux binary
-        if: *build
+        if: steps.tools.outputs.key && steps.pair.outputs.cache-hit != 'true'
         env:
           HIT: ${{ steps.baseline.outputs.cache-hit }}
         run: |
@@ -114,10 +113,10 @@ jobs:
           path: ${{ runner.temp }}/baseline
 
       - name: Save both sizes before applying the limit
-        if: steps.tools.outputs.key && github.event_name == 'pull_request'
+        if: *missing_pair
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ env.PAIR }}
+          key: *pair_key
           path: ${{ runner.temp }}/comparison
 
       - name: Check growth against the current labels
@@ -125,12 +124,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          PAIR_HIT: ${{ steps.pair.outputs.cache-hit }}
-          LABEL_EVENT: ${{ github.event.label.name == 'accept:space' }}
         run: |
-          if [[ "$LABEL_EVENT" == true && "$PAIR_HIT" != true ]]; then
-            echo "::error::No cached comparison. Re-run the original build for this revision."
-            exit 1
-          fi
           accepted=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'any(.labels[]; .name == "accept:space")')
           python3 -I scripts/binary_size.py "$RUNNER_TEMP/comparison" "$accepted"

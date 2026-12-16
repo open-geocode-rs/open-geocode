@@ -65,7 +65,7 @@ Intel Mac users can build from source, but releases no longer include an Intel M
 `Binary size` compares the Linux musl distribution with the pull request base.
 Growth above 1% needs a maintainer to add `accept:space`.
 Adding or removing that label checks the saved measurements again.
-If the comparison has expired, rerun the original measurement for the current revision.
+If the base, head or toolchain has changed, or the measurements have expired, CI rebuilds the missing measurements automatically.
 Other labels do not restart builds.
 
 The End to end workflow reports warm HTTP lookup times on the Monaco smoke fixture.
