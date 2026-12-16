@@ -28,15 +28,22 @@
 `open-geocode` is a self-hosted address geocoding engine built entirely on open data (OpenStreetMap and OpenAddresses).
 Forward, autocomplete, reverse and batch geocoding, served from one file.
 
-Country-scale indexes build in minutes and serve 6× the forward and over 20× the reverse queries per second of Photon and Pelias, on a quarter of the memory.
+Country-scale indexes build in minutes.
+In the [speed benchmark](#speed), og handled 1.38× as many forward queries, 11× as many reverse queries and 2.27× as many autocomplete queries per second as either Photon or Pelias.
 og is an alternative to commercial API quotas and to the days-long builds of Pelias and Nominatim, whether for a single region or for global geocoding.
 
 **Features**
 
-- **Parser:** semi-Markov CRF trained during the Pack build from sampled map records and bundled, labelled queries for its countries. The completed Pack embeds the parser weights.
-- **Search:** Tantivy index and FST dictionaries, with Levenshtein-automata typo tolerance and Unicode transliteration across scripts. Free-form or structured input.
-- **Reverse:** Hilbert-packed R-trees and point-in-polygon on real admin boundaries, returning the nearest address with its full locality, region and country.
-- **Results:** calibrated confidence, plus a rooftop, interpolated or street-level accuracy tier.
+- **Parser:** semi-Markov CRF trained at index build time from sampled map records and labelled queries for the countries covered.
+  The index embeds the trained weights.
+- **Search:** free-form and structured addresses, places and landmarks.
+  Tantivy, FST dictionaries and Levenshtein automata handle partial queries and typos.
+  Results favour the geographic areas named in the query.
+- **Autocomplete:** addresses and places in one list, with abbreviation expansion, proximity ranking and matched text highlights.
+- **Reverse:** Hilbert-packed R-trees and point-in-polygon lookups return nearby addresses, streets and containing administrative areas.
+- **Results:** field-level match reporting, five positional accuracy tiers and calibrated confidence for eligible address queries.
+- **Batch:** forward and reverse geocoding over JSON, CSV and JSONL, with streaming file uploads and results.
+- **Compatibility:** endpoints for Google, HERE, Mapbox and Precisely clients.
 
 ## Why open-geocode?
 
@@ -55,15 +62,15 @@ Because the file is memory-mapped, og runs on scale-to-zero platforms like Cloud
 ### Accuracy
 
 [MESSY STREETS](https://arxiv.org/abs/2609.01612) (Gaere and von Wangenheim, SIGSPATIAL 2026) is a benchmark of verbatim addresses taken from the web, each verified to exist.
-The paper scored 12 geocoders on its gold tier: 10 runs of 100 rows at each resolution, 959 distinct inputs.
-og was given the same rows, as one free-text query each with default settings, as the paper queried the others.
-Ranked by CRR, as the paper ranks them:
+The paper ranked 12 geocoders by Candidate Return Rate (CRR).
+og ran the same [gold queries](bench/data/messy-streets/gold.jsonl) against the December 2026 planet index of 715.6 million records.
+Values are percentages, shown as mean ± standard deviation across 10 sets of 100 queries per resolution.
 
 | Geocoder | CRR (%) | GH1 (%) ±2500 km | GH4 (%) ±20 km | GH6 (%) ±0.6 km |
 | --- | ---: | ---: | ---: | ---: |
 | Google Maps v3 | 100.0±0.0 | 100.0±0.0 | 98.6±0.7 | 88.3±2.0 |
 | MapQuest v1 | 100.0±0.0 | 98.5±0.5 | 97.1±0.5 | 84.0±1.5 |
-| **open-geocode** † * | **100.0** | **99.1** | **93.9** | **78.0** |
+| **open-geocode** † | **100.0±0.0** | **99.4±0.5** | **95.3±2.2** | **79.6±2.9** |
 | ArcGIS | 99.8±0.3 | 99.8±0.3 | 97.9±1.3 | 85.3±2.8 |
 | Geoapify v1 | 99.7±0.4 | 99.2±0.5 | 96.3±1.2 | 79.1±3.7 |
 | Here v7 | 99.1±0.6 | 99.0±0.5 | 97.6±0.5 | 85.1±2.0 |
@@ -75,44 +82,45 @@ Ranked by CRR, as the paper ranks them:
 | Photon † | 88.1±1.0 | 88.0±1.1 | 84.9±1.1 | 62.8±2.5 |
 | Nominatim † | 68.2±4.3 | 68.2±4.3 | 66.6±4.7 | 55.6±3.6 |
 
-CRR: share of queries with any answer.
-GH1/GH4/GH6: share whose first answer is in the target's geohash cell.
-† Open-source geocoder.
-Other rows are the paper's (public endpoints, June 2026).
+CRR is the percentage of queries that return at least one candidate.
+GH1, GH4 and GH6 are the percentages whose first result falls in the target geohash cell.
+The distance labels follow the paper's notation.
+† marks an open-source geocoder.
+The other rows come from the paper's June 2026 evaluation.
 
-- \* Planet Pack from OpenStreetMap and OpenAddresses (October 2026): the whole planet in one 26.3 GB file, memory-mapped when served, 630.9M records.
-  Built in 5 h 20 min on a 24-core / 32 GB desktop with a 9 GB memory budget.
-  52 inputs are answered with a `fallback` area (postcode, town or country); full answers only, CRR is 94.4%.
-  From OpenStreetMap alone (17.9 GB, 233.7M records, built in 2 h 51 min), GH6 is 67.7%.
-
-See [the rows og was scored on](bench/data/messy-streets/).
+[Methodology](bench/data/messy-streets/)
 
 ### Speed
 
-The Netherlands: every address in OpenStreetMap (2026-11-01), each engine alone on the same machine.
+Each geocoder indexed the same 9.6 million OpenStreetMap addresses in the Netherlands.
+Each operation used the same list of 8,192 inputs across all three engines.
 
 | | **open-geocode** | Photon | Pelias |
-| --- | ---: | ---: | ---: |
-| Disk (data + image) | **0.36 GB** | 3.94 GB | 7.00 GB |
-| Build time | **1 min 55 s** | 6 min 50 s | 10 min 18 s |
-| Ready after start | **0.36 s** | 4.8 s | 15.3 s |
-| RAM while serving ¹ | **1.1 GiB** | 23.5 GiB | 39.4 GiB |
-| Forward latency p50 / p99 | **0.72 / 4.2 ms** | 2.0 / 19.4 ms | 4.7 / 9.6 ms |
-| Reverse latency p50 / p99 | **0.20 / 0.37 ms** | 1.8 / 3.0 ms | 5.3 / 10.5 ms |
-| Max forward throughput ² | **14,087 req/s** | 2,194 req/s | 2,323 req/s |
-| Max reverse throughput ² | **≥ 65,606 req/s** ³ | 3,098 req/s | 2,406 req/s |
-| Smallest machine for 100 req/s, forward | **1 vCPU / 1 GiB** | 2 vCPU / 4 GiB | 1 vCPU / 8 GiB |
-| Smallest machine for 100 req/s, reverse | **1 vCPU / 256 MiB** ⁴ | 1 vCPU / 4 GiB | 1 vCPU / 8 GiB |
-| First answer within 100 m, forward / reverse | 98.9% / 98.8% | 99.7% / 99.9% | 99.5% / 100% |
+|---|---:|---:|---:|
+| **Build and startup** | | | |
+| Index size | **0.275 GB** | 1.899 GB | 1.689 GB |
+| Import time (8 vCPUs) | **1 min 17 s** | 3 min 05 s | 7 min 39 s |
+| Ready after start | **0.45 s** | 4.95 s | 11.57 s |
+| **Tested ceiling · 16 vCPUs, 64 GiB RAM** | | | |
+| Peak RAM (forward and autocomplete) | **1.36 GiB** | 6.79 GiB | 17.42 GiB |
+| Forward | **5,843 req/s** | 2,445 req/s | 4,245 req/s |
+| Reverse | **41,440 req/s** | 2,898 req/s | 3,746 req/s |
+| Autocomplete | **12,484 req/s** | 2,449 req/s | 5,489 req/s |
+| Forward p50 / p99 | **4.09 / 11.15 ms** | 3.90 / 25.71 ms | 8.10 / 47.65 ms |
+| Reverse p50 / p99 | **1.73 / 9.53 ms** | 3.81 / 39.64 ms | 7.33 / 48.09 ms |
+| Autocomplete p50 / p99 | **2.58 / 12.56 ms** | 5.15 / 21.05 ms | 13.29 / 72.77 ms |
+| **Floor at 100 req/s** | | | |
+| Forward | **1 vCPU / 768 MiB** | 4 vCPUs / 4 GiB | 8 vCPUs / 8 GiB |
+| Reverse | **1 vCPU / 512 MiB** | 2 vCPUs / 4 GiB | 2 vCPUs / 6 GiB |
+| Autocomplete | **1 vCPU / 768 MiB** | 6 vCPUs / 6 GiB | 2 vCPUs / 6 GiB |
 
-¹ Peak on 16 vCPU / 64 GiB, page cache included. Photon and Pelias size their heap to the machine, as their documentation says.
-² Highest rate with p99 under 100 ms and at least 99.9% of requests answered, on 16 vCPU / 64 GiB.
-³ The most the load generator could send.
-⁴ The smallest size tried.
+The ceiling rows show median throughput, median p50 and worst p99 across three 10-second runs.
+The floor is the smallest configuration tested that passed on three fresh starts.
+Each floor test ran one operation at 100 req/s for 10 seconds after 8 seconds of warm-up.
+Each run required p99 below 100 ms and at least 99.9% HTTP success.
+Reverse queries used known address points.
 
-See [how it was measured and how to run it again](bench/).
-
-The [reverse benchmark](bench/README.md#reverse-correctness) grades levels separately against official Dutch data and OSM areas.
+See the [speed benchmark and raw results](bench/speed/).
 
 ## Quick links
 
