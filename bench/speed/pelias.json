@@ -1,0 +1,45 @@
+{
+  "logger": {
+    "level": "error",
+    "timestamp": false
+  },
+  "esclient": {
+    "apiVersion": "7.5",
+    "hosts": [
+      {
+        "host": "127.0.0.1",
+        "port": 9200
+      }
+    ]
+  },
+  "elasticsearch": {
+    "settings": {
+      "index": {
+        "refresh_interval": "10s",
+        "number_of_replicas": "0",
+        "number_of_shards": "1"
+      }
+    }
+  },
+  "api": {
+    "services": {
+      "libpostal": {
+        "url": "http://127.0.0.1:4400"
+      }
+    }
+  },
+  "imports": {
+    "adminLookup": {
+      "enabled": false
+    },
+    "openstreetmap": {
+      "leveldbpath": "/tmp",
+      "datapath": "/data",
+      "import": [
+        {
+          "filename": "addresses.osm.pbf"
+        }
+      ]
+    }
+  }
+}

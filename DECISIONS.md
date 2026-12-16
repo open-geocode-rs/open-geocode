@@ -3600,28 +3600,6 @@ Evidence.
 
 Geohash agreement is checked at precision 6 as an absolute grid that cannot be retuned.
 
-### Reverse correctness is scored by level
-
-Where. `bench/src/levels.rs` and `bench/truth/prepare_nl.py`.
-
-A reverse answer can be right at one level and wrong at another. Each area is
-right when its outline contains the point. Locality means municipality where
-the official hierarchy defines one. In the Netherlands the BAG postal town
-(`woonplaats`) and municipality can differ, such as Vleuten and Utrecht.
-[Utrecht's naming history](https://www.utrecht.nl/fileadmin/uploads/documenten/9.digitaalloket/Wijken/boek-Altijd-zoekend-naar-de-juiste-naam-Bettina-van-Santen.pdf#page=65)
-
-A house is right inside the address's building or parcel. In a street, yard or
-open land, any address on the facing block side is right. The street is right
-when the point is on it or the block side faces it. Evidence from a licensed
-official register that og does not ingest is used for the independent grade.
-The OSM atoms asset provides a second grade for area lookup.
-
-Each omitted true level lowers coverage and recall; an answer at an omitted
-level does not count against precision. Precision counts right among given.
-Recall counts right among true. Coverage counts given among true. Postcode is
-reported separately. Precision and coverage at the 95% target come from
-thresholds fitted on other geographic folds, with Wilson bounds in the report.
-
 ### POI benchmark only expects names that are unique within their area
 
 Where. `sample_poi_fixture` in `src/bench/pack.rs`.
@@ -3669,69 +3647,15 @@ Evidence.
 
 The planet's counted build fit its 1.6 billion needed nodes in a 20 GiB budget and peaked at 65 GiB of scratch and Pack, so 80 GB free must pass the check.
 
-### The speed benchmark shares its machine and leaves it as it found it
+### Measure speed separately from accuracy
 
-Where. `pin`, `set_sut`, `evict_here` and `cleanup` in `bench/src/host.rs`.
+Where. `bench/speed/`.
 
-The benchmark machine also serves production, so the harness carves it up instead of owning it.
-Cores 0 to 7 keep everything already running, cores 8 to 15 run the load generator, and cores 16 to 31 belong to the engine under test in `sut.slice`.
-The engine's memory is capped by `MemoryMax`, which counts page cache, so a box's memory figure is a limit the engine lived within, not a resident set reading.
-Every change to a slice the harness did not create is made for the running system only, and is undone on exit, on error, and on Ctrl-C, SIGTERM or SIGHUP.
-A cold start drops only the engine's own data files from the page cache, and follows no symlink out of a data directory.
-
-Rejected.
-
-- **A global `drop_caches`.** It would also empty the page cache of the production services sharing the machine.
-
-### Benchmark distances are measured on a sphere
-
-Where. `haversine_m` and `EARTH_RADIUS_M` in `bench/src/geo.rs`.
-
-Distances are great-circle distances on a sphere of the mean Earth radius.
-
-Rejected.
-
-- **Distances on the ellipsoid.** Against the 100 m threshold the ellipsoid moves a distance by centimetres, which decides no query.
-
-### The memory floor bisects at the geometric midpoint
-
-Where. `memory_floor` and `MEMORY_TOLERANCE` in `bench/src/search.rs`.
-
-The smallest-memory search bisects between a failing and a passing memory at their geometric midpoint, until the two are within 10 percent of each other.
-The tolerance is a ratio, so each step halves the remaining ratio.
-
-Rejected.
-
-- **The arithmetic midpoint.** It takes nine steps from 64 GiB down to 256 MiB, against six.
-
-Evidence.
-
-From 64 GiB down to 256 MiB the geometric search takes six steps, against nine for the arithmetic one.
-
-### A ceiling is reported only where the load generator and the machine cannot explain it
-
-Where. `headroom` in `bench/src/trivial.rs`; `timed`, `STEAL_LIMIT` and `MAX_RETRIES` in `bench/src/run.rs`; `rotation` in `bench/src/main.rs`.
-
-Before any ceiling, the load generator is ramped against an endpoint that does no work, served from the engine's cores, until it can no longer keep the rate.
-No ceiling above a third of that rate is reported, and a rate above it that passes ends the search as bound by the load generator.
-Every timed step is bracketed by noise samples, and a step that lost more than 1 percent of the engine cores' time to steal runs again, up to twice, with the reason kept.
-Engines take turns in a rotating order across repeats, so no engine always goes first.
-
-Rejected.
-
-- **Report the highest passing rate whatever the load generator could drive.** Past that point the load generator, not the engine, may be what limits the rate.
-
-### A rate passes with up to one refusal in a thousand
-
-Where. `ANSWERED_SHARE`, `OhaRun::judge` and `Oha::run` in `bench/src/oha.rs`.
-
-A rate passes when p99 stays under 100 ms, at least 99.9 percent of requests get a 2xx answer, and at least 99 percent of the rate is served.
-A server may refuse at once what it cannot take on instead of making everyone wait, so up to one request in a thousand counts as shed traffic, not a failed rate.
-Rate runs wait for the requests still in flight at the deadline.
-
-Rejected.
-
-- **Count requests in flight at the deadline as errors.** Every rate would fail.
+Moving a query away from a house can change the correct answer.
+The speed benchmark uses exact address points and leaves geographic scoring to accuracy tests.
+One HTTP client, `oha`, drives all three engines from the same sample.
+Three windows at one rate test sustained throughput.
+Three fresh starts at a fixed rate test whether a smaller configuration can serve the same operation reliably.
 
 ## Checks on the code
 

@@ -1,0 +1,20 @@
+{
+  "og": {
+    "port": 17100,
+    "forward": "/geocode?q={q}&limit=1",
+    "reverse": "/reverse?lat={lat}&lon={lon}&layer=address&limit=1",
+    "complete": "/autocomplete?q={q}&limit=5"
+  },
+  "photon": {
+    "port": 17200,
+    "forward": "/api?q={q}&limit=1",
+    "reverse": "/reverse?lat={lat}&lon={lon}&limit=1",
+    "complete": "/api?q={q}&limit=5"
+  },
+  "pelias": {
+    "port": 17300,
+    "forward": "/v1/search?text={q}&size=1",
+    "reverse": "/v1/reverse?point.lat={lat}&point.lon={lon}&size=1&layers=address",
+    "complete": "/v1/autocomplete?text={q}&size=5"
+  }
+}
