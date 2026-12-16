@@ -29,7 +29,7 @@
 Forward, autocomplete, reverse and batch geocoding, served from one file.
 
 Country-scale indexes build in minutes.
-In the [speed benchmark](#speed), og handled over 2.7× as many forward queries and over 20× as many reverse queries per second as either Photon or Pelias.
+In the [speed benchmark](#speed), og handled 38% more forward queries, 11.1× as many reverse queries and 2.27× as many autocomplete queries per second as Pelias, the faster of the two competitors.
 og is an alternative to commercial API quotas and to the days-long builds of Pelias and Nominatim, whether for a single region or for global geocoding.
 
 **Features**
@@ -92,30 +92,33 @@ The other rows come from the paper's June 2026 evaluation.
 
 ### Speed
 
-Each geocoder served the same 4,096 queries per operation from a warm index of 97,734 OpenStreetMap addresses in Utrecht.
-Each had 8 vCPUs and 12 GiB of RAM.
-The load generator used 6 separate vCPUs, or 24 for og reverse.
-
-| Operation | **open-geocode** | Photon | Pelias |
-| --- | ---: | ---: | ---: |
-| Forward | **11,500 req/s** | 3,750 req/s | 4,250 req/s |
-| Reverse | **40,000 req/s** | 1,850 req/s | 1,950 req/s |
-| Autocomplete | **18,400 req/s** | 3,750 req/s | 5,300 req/s |
-| Forward p99 | 20.72 ms | 17.80 ms | 96.27 ms |
-| Reverse p99 | 16.67 ms | 12.76 ms | 63.24 ms |
-| Autocomplete p99 | 27.34 ms | 10.56 ms | 58.83 ms |
-
-Each rate passed three 10-second runs without errors.
-Latency is the worst p99 at each engine's listed rate.
-The highest reverse rate tested was 40,000 req/s.
-Reverse queries used known address points.
-Some tests shared the host with the rideshare benchmark on separate CPUs.
-
-At 100 req/s, these configurations passed forward and reverse separately on three fresh starts.
+Each geocoder indexed the same 9.6 million OpenStreetMap addresses in the Netherlands.
+Each operation used the same list of 8,192 inputs across all three engines.
 
 | | **open-geocode** | Photon | Pelias |
-| --- | ---: | ---: | ---: |
-| Tested configuration | **1 vCPU / 160 MiB** | 2 vCPUs / 448 MiB | 1 vCPU / 3,584 MiB |
+|---|---:|---:|---:|
+| **Build and startup** | | | |
+| Index size | **0.275 GB** | 1.899 GB | 1.689 GB |
+| Import time (8 vCPUs) | **1 min 17 s** | 3 min 05 s | 7 min 39 s |
+| Ready after start | **0.45 s** | 4.95 s | 11.57 s |
+| **Tested ceiling · 16 vCPUs, 64 GiB RAM** | | | |
+| Peak RAM (forward and autocomplete) | **1.36 GiB** | 6.79 GiB | 17.42 GiB |
+| Forward | **5,843 req/s** | 2,445 req/s | 4,245 req/s |
+| Reverse | **41,440 req/s** | 2,898 req/s | 3,746 req/s |
+| Autocomplete | **12,484 req/s** | 2,449 req/s | 5,489 req/s |
+| Forward p50 / p99 | **4.09 / 11.15 ms** | 3.90 / 25.71 ms | 8.10 / 47.65 ms |
+| Reverse p50 / p99 | **1.73 / 9.53 ms** | 3.81 / 39.64 ms | 7.33 / 48.09 ms |
+| Autocomplete p50 / p99 | **2.58 / 12.56 ms** | 5.15 / 21.05 ms | 13.29 / 72.77 ms |
+| **Floor at 100 req/s** | | | |
+| Forward | **1 vCPU / 768 MiB** | 4 vCPUs / 4 GiB | 8 vCPUs / 8 GiB |
+| Reverse | **1 vCPU / 512 MiB** | 2 vCPUs / 4 GiB | 2 vCPUs / 6 GiB |
+| Autocomplete | **1 vCPU / 768 MiB** | 6 vCPUs / 6 GiB | 2 vCPUs / 6 GiB |
+
+The ceiling rows show median throughput, median p50 and worst p99 across three 10-second runs.
+The floor is the smallest configuration tested that passed on three fresh starts.
+Each floor test ran one operation at 100 req/s for 10 seconds after 8 seconds of warm-up.
+Each run required p99 below 100 ms and at least 99.9% HTTP success.
+Reverse queries used known address points.
 
 See the [speed benchmark and raw results](bench/speed/).
 
