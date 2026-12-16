@@ -189,7 +189,9 @@ jobs:
 
       # Advisories, licenses, duplicate crates and sources, as deny.toml sets them.
       - name: Check dependencies
-        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/cargo-deny.sh
 
   licenses:
     needs: changes
