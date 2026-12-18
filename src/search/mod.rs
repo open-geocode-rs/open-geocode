@@ -389,6 +389,10 @@ impl TextSearchHit {
 }
 
 impl TextSearcher {
+    pub(crate) fn spatial(&self) -> &spatial_index::Reader {
+        &self.spatial
+    }
+
     pub fn open(pack_path: impl AsRef<Path>) -> Result<Self> {
         Self::from_pack(Arc::new(pack::Reader::open(pack_path)?))
     }

@@ -759,6 +759,13 @@ impl Writer {
         self.language_names = names;
     }
 
+    pub(crate) fn add_language_names(
+        &mut self,
+        names: impl IntoIterator<Item = (RowIndex, LanguageNames)>,
+    ) {
+        self.language_names.extend(names);
+    }
+
     pub fn set_extents(&mut self, extents: Vec<(RowIndex, Extent)>) {
         self.extents = extents;
     }

@@ -10,7 +10,7 @@ use crate::{
 use super::{
     emitted::Emitted,
     geometry::line_string_geometry,
-    tags::{OsmTags, add_alt_names, alternate_names, name_tags},
+    tags::{OsmTags, add_alt_names, alternate_names, language_names, name_tags},
 };
 
 const STREET_TAG_KEYS: [&str; 2] = ["highway", "ref"];
@@ -64,6 +64,10 @@ pub(crate) fn emit_street(
         let built = line_string_geometry(points)?;
         Some(StreetRecord {
             other_ways: Default::default(),
+            language_names: language_names(tags)
+                .into_iter()
+                .filter(|(_, translated)| *translated != name)
+                .collect(),
             alt_names: alternate_names(tags, &name),
             locality: None,
             road_class: tags
@@ -232,7 +236,13 @@ fn join(mut members: Vec<(StreetRecord, &[[f64; 2]])>) -> StreetRecord {
             &mut street.alt_names,
             std::iter::once(way.name).chain(way.alt_names),
         );
+        for (code, translated) in way.language_names {
+            if !street.language_names.iter().any(|(held, _)| *held == code) {
+                street.language_names.push((code, translated));
+            }
+        }
     }
+    street.language_names.sort_unstable();
     let own = street.source.object_id;
     other_ways.retain(|way| *way != own);
     street.other_ways = SortedWayIds::new(other_ways);
@@ -345,6 +355,7 @@ mod tests {
         let way = |id: i64, points: &[[f64; 2]], alt_names: &[&str]| {
             let coordinates = points.iter().map(|point| point.to_vec().into()).collect();
             StreetRecord {
+                language_names: Vec::new(),
                 other_ways: Default::default(),
                 road_class: RoadClass::Residential,
                 alt_names: alt_names.iter().map(ToString::to_string).collect(),

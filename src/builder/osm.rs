@@ -4536,7 +4536,8 @@ fn write_ordered(
     let ranked = AtomicU64::new(0);
     let ranked_ref = &ranked;
     let mut preparer = writer.preparer();
-    let writer = std::thread::scope(|scope| -> Result<Writer> {
+    let mut street_names = Vec::new();
+    let mut writer = std::thread::scope(|scope| -> Result<Writer> {
         let (pull, pulled) = std::sync::mpsc::sync_channel(0);
         scope.spawn(move || {
             let mut records = records.peekable();
@@ -4603,7 +4604,11 @@ fn write_ordered(
                         {
                             zoning.stamp(&record, context);
                         }
-                        Ok((record, context, country))
+                        let language_names = match &mut record {
+                            Record::Street(street) => std::mem::take(&mut street.language_names),
+                            _ => Vec::new(),
+                        };
+                        Ok((record, context, (country, language_names)))
                     })
                 });
                 let failed = prepared.is_err();
@@ -4614,9 +4619,12 @@ fn write_ordered(
         });
         writer.commit_stream(
             receive.into_iter().map(|prepared| {
-                let (prepared, countries) = prepared?;
-                for ((id, record), country) in prepared.records().zip(countries) {
+                let (prepared, extras) = prepared?;
+                for ((id, record), (country, language_names)) in prepared.records().zip(extras) {
                     sample.offer(id, country, record);
+                    if !language_names.is_empty() {
+                        street_names.push((id, language_names));
+                    }
                 }
                 Ok(prepared)
             }),
@@ -4626,6 +4634,7 @@ fn write_ordered(
             },
         )
     })?;
+    writer.add_language_names(street_names);
     Ok((writer, ranked.into_inner()))
 }
 
@@ -8594,6 +8603,7 @@ mod tests {
             &country("België / Belgique / Belgien", "BE"),
         );
         inside_tiered(&mut map);
+        two_language_streets(&mut map);
         let kept = std::mem::take(&mut map.kept);
         let built = Built::new(
             "admin-cells",
@@ -8742,6 +8752,83 @@ mod tests {
             "London"
         );
         assert!(!properties.area_evidence.contains_key("locality"));
+    }
+
+    fn two_language_streets(map: &mut Map) {
+        let translated = [map.point(51.2, 4.0, &[]), map.point(51.2, 4.004, &[])];
+        map.over(
+            &translated,
+            &[
+                ("highway", "residential"),
+                ("name", "Rue Neuve"),
+                ("name:fr", "Rue Neuve"),
+                ("name:nl", "Nieuwstraat"),
+            ],
+        );
+        map.point(
+            51.2003,
+            4.002,
+            &[("addr:housenumber", "5"), ("addr:street", "Rue Neuve")],
+        );
+        let untranslated = [map.point(51.25, 4.0, &[]), map.point(51.25, 4.004, &[])];
+        map.over(
+            &untranslated,
+            &[("highway", "residential"), ("name", "Rue Neuve")],
+        );
+        map.point(
+            51.2503,
+            4.002,
+            &[("addr:housenumber", "7"), ("addr:street", "Rue Neuve")],
+        );
+    }
+
+    #[test]
+    fn an_address_takes_the_name_its_own_street_has_in_the_asked_language() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let in_language = |code: &str| crate::response::Languages::parse(code).expect("language");
+        let named = |common: &crate::response::Common| {
+            (
+                common.name.clone(),
+                common.label.clone(),
+                common.address.street.clone(),
+            )
+        };
+        let reversed = |lon: f64, lat: f64, code: &str| {
+            let mut answer = reverse_at(lon, lat);
+            crate::response::localize_reverse(&pack, &streets, &mut answer, &in_language(code))
+                .expect("localize");
+            named(&answer.features[0].properties.common)
+        };
+        let found = |query: &str, code: &str| {
+            let hits = searcher
+                .search(&search_options(query, 1, Some("address")))
+                .expect("search");
+            let mut answer =
+                crate::response::forward_collection(&pack, String::new(), hits).expect("render");
+            crate::response::localize_forward(&pack, &streets, &mut answer, &in_language(code))
+                .expect("localize");
+            named(&answer.features[0].properties.common)
+        };
+        let answer = |name: &str, label: &str, street: &str| {
+            (
+                name.to_string(),
+                label.to_string(),
+                Some(street.to_string()),
+            )
+        };
+        let dutch = answer("5 Nieuwstraat", "5 Nieuwstraat", "Nieuwstraat");
+        let local = answer("5 Rue Neuve", "5 Rue Neuve", "Rue Neuve");
+        let elsewhere = answer("7 Rue Neuve", "7 Rue Neuve", "Rue Neuve");
+        assert_eq!(reversed(4.002, 51.2003, "nl"), dutch);
+        assert_eq!(reversed(4.002, 51.2003, "fr"), local);
+        assert_eq!(reversed(4.002, 51.2003, ""), local);
+        assert_eq!(reversed(4.002, 51.2503, "nl"), elsewhere);
+        assert_eq!(found("5 Rue Neuve", "nl"), dutch);
+        assert_eq!(found("5 Rue Neuve", "nl,fr"), dutch);
+        assert_eq!(found("7 Rue Neuve", "nl"), elsewhere);
     }
 
     fn villages(map: &mut Map) {
