@@ -1414,6 +1414,7 @@ pub(crate) mod tests {
     fn street_record(lon: f64, id: i64) -> StreetRecord {
         StreetRecord {
             other_ways: Default::default(),
+            language_names: Vec::new(),
             road_class: crate::record::RoadClass::Residential,
             alt_names: Vec::new(),
             locality: None,
