@@ -606,7 +606,12 @@ pub(crate) const PLACES: Lookup<PlacesParams, Named<PlacesRequest>, ForwardColle
         place: |named| places_place(&named.request),
         answer: |state, named| {
             let mut collection = places_answer(state, named.request)?;
-            api::localize_forward(&state.pack, &mut collection, &named.languages);
+            api::localize_forward(
+                &state.pack,
+                state.searcher.spatial(),
+                &mut collection,
+                &named.languages,
+            )?;
             Ok(collection)
         },
     };
@@ -1110,7 +1115,12 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         }
     };
     api::measure_from(&mut collection, focus);
-    api::localize_forward(&state.pack, &mut collection, &languages);
+    api::localize_forward(
+        &state.pack,
+        state.searcher.spatial(),
+        &mut collection,
+        &languages,
+    )?;
     if languages.is_empty() {
         api::localize_to_query(&state.pack, &mut collection, &options.query);
     }
@@ -1252,7 +1262,12 @@ pub(crate) async fn of_categories(
             let hits = pois_of_categories(&worker, &categories, around, limit, &countries, bbox)?;
             let mut collection = api::forward_collection(&worker.pack, String::new(), hits)?;
             api::measure_from(&mut collection, focus);
-            api::localize_forward(&worker.pack, &mut collection, &languages);
+            api::localize_forward(
+                &worker.pack,
+                worker.searcher.spatial(),
+                &mut collection,
+                &languages,
+            )?;
             Ok(collection)
         })
         .await?;
@@ -1698,7 +1713,12 @@ pub(crate) const GEOCODE: Lookup<
     place: |named| geocode_place(&named.request),
     answer: |state, named| {
         let mut collection = geocode_answer(state, named.request)?;
-        api::localize_forward(&state.pack, &mut collection, &named.languages);
+        api::localize_forward(
+            &state.pack,
+            state.searcher.spatial(),
+            &mut collection,
+            &named.languages,
+        )?;
         Ok(collection)
     },
 };
@@ -1951,7 +1971,12 @@ pub(crate) const REVERSE: Lookup<ReverseParams, Named<ReverseRequest>, ReverseCo
         place: |named| reverse_place(&named.request.options),
         answer: |state, named| {
             let mut collection = reverse_answer(state, named.request)?;
-            api::localize_reverse(&state.pack, &mut collection, &named.languages);
+            api::localize_reverse(
+                &state.pack,
+                state.searcher.spatial(),
+                &mut collection,
+                &named.languages,
+            )?;
             Ok(collection)
         },
     };
@@ -2845,6 +2870,7 @@ pub(crate) mod router_tests {
                 place(207, "Seaview", "town", [-79.5, 45.5]),
             ),
             StreetRecord {
+                language_names: Vec::new(),
                 other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
                 alt_names: Vec::new(),
@@ -5162,6 +5188,7 @@ pub(crate) mod router_tests {
 
     fn write_reverse_streets(writer: &mut PackFixture) {
         let street = |id, name: &str, coordinates: Vec<[f64; 2]>| crate::record::StreetRecord {
+            language_names: Vec::new(),
             other_ways: Default::default(),
             road_class: crate::record::RoadClass::Residential,
             alt_names: Vec::new(),

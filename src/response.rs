@@ -19,6 +19,7 @@ use crate::{
     records, reverse,
     reverse::{GeocodeResponse, MatchKind},
     search::TextSearchHit,
+    spatial_index,
 };
 
 /// A GeoJSON FeatureCollection answering `/geocode`, `/places` or
@@ -857,7 +858,81 @@ fn localize_names(
             ))
         })
         .collect::<BTreeMap<_, _>>();
-    *translations = (!found.is_empty()).then_some(found);
+    if !found.is_empty() {
+        translations.get_or_insert_default().extend(found);
+    }
+}
+
+const ADDRESS_STREET_RADIUS_M: f64 = 500.0;
+
+fn street_of_address(
+    pack: &Reader,
+    streets: &spatial_index::Reader,
+    record_id: RowIndex,
+    street: &str,
+) -> Result<Option<RowIndex>> {
+    let Some(wanted) = crate::pack::text_index::street_search_text(street) else {
+        return Ok(None);
+    };
+    let (_, lon, lat) = pack.records().point(record_id)?;
+    let mut named = Vec::new();
+    for candidate in
+        streets.segment_candidates(lon, lat, Layer::Street, ADDRESS_STREET_RADIUS_M, 0)?
+    {
+        let name = pack.records().summary(candidate.record_id)?.name;
+        if crate::pack::text_index::street_search_text(&name).as_ref() == Some(&wanted) {
+            named.push(candidate);
+        }
+    }
+    Ok(named
+        .into_iter()
+        .min_by(|left, right| {
+            left.distance_m
+                .total_cmp(&right.distance_m)
+                .then(left.record_id.cmp(&right.record_id))
+        })
+        .map(|candidate| candidate.record_id))
+}
+
+fn localize_street(
+    pack: &Reader,
+    streets: &spatial_index::Reader,
+    common: &mut Common,
+    languages: &Languages,
+) -> Result<()> {
+    let Some((first, others)) = languages.codes().split_first() else {
+        return Ok(());
+    };
+    let (Layer::Address, Some(record_id), Some(street)) = (
+        common.layer,
+        common.record_id,
+        common.address.street.clone(),
+    ) else {
+        return Ok(());
+    };
+    let Some(street_id) = street_of_address(pack, streets, record_id, &street)? else {
+        return Ok(());
+    };
+    let found = others
+        .iter()
+        .filter_map(|code| {
+            Some((
+                code.clone(),
+                common
+                    .name
+                    .replacen(&street, pack.language_name(street_id, code)?, 1),
+            ))
+        })
+        .collect::<BTreeMap<_, _>>();
+    if !found.is_empty() {
+        common.translations.get_or_insert_default().extend(found);
+    }
+    if let Some(named) = pack.language_name(street_id, first) {
+        let name = common.name.replacen(&street, named, 1);
+        common.local_name = Some(std::mem::replace(&mut common.name, name));
+        common.address.street = Some(named.to_string());
+    }
+    Ok(())
 }
 
 fn localize_area(pack: &Reader, area: &mut ContextArea, languages: &Languages) {
@@ -969,11 +1044,18 @@ fn move_highlights(highlights: &mut Vec<Highlight>, moved: &[Moved]) {
     });
 }
 
-pub fn localize_forward(pack: &Reader, collection: &mut ForwardCollection, languages: &Languages) {
+pub fn localize_forward(
+    pack: &Reader,
+    streets: &spatial_index::Reader,
+    collection: &mut ForwardCollection,
+    languages: &Languages,
+) -> Result<()> {
     for feature in &mut collection.features {
+        localize_street(pack, streets, &mut feature.properties.common, languages)?;
         let moved = localize_common(pack, &mut feature.properties.common, languages, false);
         move_highlights(&mut feature.properties.highlights, &moved);
     }
+    Ok(())
 }
 
 fn scripts(text: &str) -> std::collections::HashSet<unicode_script::Script> {
@@ -1320,8 +1402,14 @@ fn place_label(common: &Common, county: bool) -> Option<String> {
     (parts.len() > 1).then(|| parts.join(LABEL_SEPARATOR))
 }
 
-pub fn localize_reverse(pack: &Reader, collection: &mut ReverseCollection, languages: &Languages) {
+pub fn localize_reverse(
+    pack: &Reader,
+    streets: &spatial_index::Reader,
+    collection: &mut ReverseCollection,
+    languages: &Languages,
+) -> Result<()> {
     for feature in &mut collection.features {
+        localize_street(pack, streets, &mut feature.properties.common, languages)?;
         localize_common(pack, &mut feature.properties.common, languages, false);
         for evidence in feature.properties.area_evidence.values_mut() {
             for area in &mut evidence.alternatives {
@@ -1329,6 +1417,7 @@ pub fn localize_reverse(pack: &Reader, collection: &mut ReverseCollection, langu
             }
         }
     }
+    Ok(())
 }
 
 pub fn measure_from(collection: &mut ForwardCollection, focus: Option<[f64; 2]>) {

@@ -874,6 +874,7 @@ fn write_pack(dir: &Path) {
     writer
         .add(
             &StreetRecord {
+                language_names: Vec::new(),
                 other_ways: Default::default(),
                 road_class: crate::record::RoadClass::Residential,
                 alt_names: Vec::new(),
