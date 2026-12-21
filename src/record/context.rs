@@ -161,14 +161,13 @@ impl AdminContextTuple {
 
     #[must_use]
     pub fn above(&self, tier: PlaceLayer) -> Self {
-        Self {
-            entries: self
-                .entries
-                .iter()
-                .filter(|entry| entry.tiers.iter().all(|held| held < tier))
-                .copied()
-                .collect(),
-        }
+        self.entries
+            .iter()
+            .map(|entry| AdminEntry {
+                tiers: entry.tiers.iter().filter(|held| *held < tier).collect(),
+                ..*entry
+            })
+            .collect()
     }
 
     pub fn retain(&mut self, keep: impl FnMut(&AdminEntry) -> bool) {

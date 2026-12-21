@@ -1196,7 +1196,11 @@ impl BoundaryIndex {
                 .context_for_point(inner_lon, inner_lat, &SourceContext::default())
                 .admin_context;
         }
+        let town = context.admin_context.locality_record_id();
         context.admin_context = context.admin_context.above(tier);
+        if let Some(town) = town {
+            context.admin_context.set(PlaceLayer::Locality, town);
+        }
         context.admin_context.retain(|entry| {
             context.enclosing.contains(&entry.record_id)
                 && self

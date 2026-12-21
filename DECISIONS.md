@@ -1671,6 +1671,25 @@ A Moscow district inside the city moves below it, and the county around a villag
 A merged municipality stays the town over the village it grew from.
 Town points are towns themselves and never inside another (Te Awamutu, Hamilton).
 
+### An area record keeps the town around it
+
+Where. `BoundaryIndex::area_context` in `src/builder/osm/boundary.rs` and `AdminContextTuple::above` in `src/record/context.rs`.
+
+An area record's context is the context at the area's inner point, cut to the tiers above the area's own tier.
+The town of that point stays as the area's locality whatever the area's own tier, so a borough or a former city inside a larger city keeps that city.
+An area that holds several tiers keeps the ones above the record's own tier, so Wien stays the region of its districts as well as their town.
+Every area kept must still be larger than the record and its bounds must hold the record's bounds, so an area never lists itself, or an area drawn over the same ground, as its parent.
+
+Rejected.
+
+- **Keep only the areas whose every tier lies above the record's own tier.** A district at the locality tier lost Wien whole, region and town together, and Brooklyn and Scarborough lost their city.
+- **A table row that moves the boroughs of New York City below the city (`us within relation:175905 7 city_district`).** A level takes the shallowest layer any of its boundaries asks for, so one row does not move Brooklyn while other level 7 boundaries ask for the locality, and the town would still be cut by the tier filter.
+- **Keep a town mapped as a point.** A point has no outline that shows it holds the area, so an area keeps no town point.
+
+Evidence.
+
+Brooklyn kept only New York State and the country, Innere Stadt only the country, and Scarborough only its region and country, while houses inside each named the city.
+
 ### Country codes are interned in the layer ranking
 
 Where. `Countries` and `Countries::intern` in `src/builder/osm/boundary.rs`.

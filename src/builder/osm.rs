@@ -8571,9 +8571,10 @@ mod tests {
                 .push(relation(id, &[(*outer, "outer")], tags));
         }
 
-        fn over(&mut self, ring: &[i64], tags: &[(&'static str, &'static str)]) {
+        fn over(&mut self, ring: &[i64], tags: &[(&'static str, &'static str)]) -> i64 {
             let id = self.id();
             self.ways.push(way(id, ring, tags));
+            id
         }
 
         fn blocks(self) -> Vec<Vec<TestElement>> {
@@ -8642,6 +8643,10 @@ mod tests {
             &country("België / Belgique / Belgien", "BE"),
         );
         inside_tiered(&mut map);
+        map.area([60.0, 10.0, 62.0, 14.0], &country("Österreich", "AT"));
+        city_state_district(&mut map);
+        map.area([60.0, -120.0, 62.0, -116.0], &country("Canada", "CA"));
+        former_city(&mut map);
         two_language_streets(&mut map);
         street_of_parts_in_two_languages(&mut map);
         port_avenue(&mut map);
@@ -8675,10 +8680,11 @@ mod tests {
     }
 
     fn tiers(pack: &Reader, node: i64) -> Vec<(PlaceLayer, String)> {
-        let record = pack
-            .find_by_source_id(&format!("osm:node:{node}"))
-            .unwrap()
-            .expect("record");
+        source_tiers(pack, &format!("osm:node:{node}"))
+    }
+
+    fn source_tiers(pack: &Reader, source: &str) -> Vec<(PlaceLayer, String)> {
+        let record = pack.find_by_source_id(source).unwrap().expect("record");
         let context = pack.boundary_context(record).unwrap().expect("context");
         PlaceLayer::ALL
             .into_iter()
@@ -9259,7 +9265,8 @@ mod tests {
             &[("place", "city"), ("name", "City of New York")],
         );
         let ring = map.area([40.57, -74.04, 40.74, -73.83], &admin("6", "Kings County"));
-        map.over(&ring, &admin("7", "Brooklyn"));
+        let brooklyn = map.over(&ring, &admin("7", "Brooklyn"));
+        map.keep("brooklyn", brooklyn);
         let parkway = house(map, 40.6712, -73.9636);
         map.keep("parkway", parkway);
     }
@@ -9326,6 +9333,146 @@ mod tests {
             .map(|area| pack.context_record(area).unwrap().expect("area").name)
             .collect::<Vec<_>>();
         assert!(names.contains(&"Kings County".to_string()), "{names:?}");
+    }
+
+    fn forward_context(query: &str) -> (String, Vec<(String, String)>) {
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let hits = searcher
+            .search(&search_options(query, 1, None))
+            .expect("search");
+        let answer = crate::response::forward_collection(&ADMIN.pack(), query.to_string(), hits)
+            .expect("render forward");
+        let properties = &answer.features[0].properties.common;
+        let context = serde_json::to_value(&properties.context).expect("context json");
+        let mut names = context
+            .as_object()
+            .expect("context object")
+            .iter()
+            .map(|(tier, area)| {
+                (
+                    tier.clone(),
+                    area["name"].as_str().expect("name").to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        (properties.id.clone(), names)
+    }
+
+    fn context_names(tiers: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut names = tiers
+            .iter()
+            .map(|(tier, name)| (tier.to_string(), name.to_string()))
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_borough_area_keeps_the_city_around_it_and_not_its_county() {
+        let brooklyn = format!("osm:way:{}", ADMIN.kept["brooklyn"]);
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), &brooklyn),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "New York"),
+                (PlaceLayer::Locality, "City of New York"),
+            ])
+        );
+        assert_eq!(
+            forward_context("Brooklyn"),
+            (
+                brooklyn,
+                context_names(&[
+                    ("country", "United States"),
+                    ("region", "New York"),
+                    ("locality", "City of New York"),
+                ])
+            )
+        );
+    }
+
+    fn city_state_district(map: &mut Map) {
+        map.relation(62_760, [61.0, 12.0, 61.4, 12.6], &admin("4", "Wien"));
+        map.point(61.205, 12.372, &[("place", "city"), ("name", "Wien")]);
+        map.relation(
+            62_761,
+            [61.19, 12.35, 61.22, 12.4],
+            &admin("9", "Innere Stadt"),
+        );
+        let kärntner = house(map, 61.2, 12.36);
+        map.keep("kärntner straße", kärntner);
+    }
+
+    #[test]
+    fn a_district_of_a_city_that_is_its_own_region_keeps_the_city_as_both() {
+        let wien = named(&[
+            (PlaceLayer::Country, "Österreich"),
+            (PlaceLayer::Region, "Wien"),
+            (PlaceLayer::Locality, "Wien"),
+        ]);
+        assert_eq!(
+            ADMIN.tiers("kärntner straße"),
+            [
+                &wien[..],
+                &named(&[(PlaceLayer::SubLocality, "Innere Stadt")])
+            ]
+            .concat()
+        );
+        assert_eq!(source_tiers(&ADMIN.pack(), "osm:relation:62761"), wien);
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), "osm:relation:62760"),
+            named(&[(PlaceLayer::Country, "Österreich")])
+        );
+        assert_eq!(
+            forward_context("Innere Stadt"),
+            (
+                "osm:relation:62761".to_string(),
+                context_names(&[
+                    ("country", "Österreich"),
+                    ("region", "Wien"),
+                    ("locality", "Wien"),
+                ])
+            )
+        );
+    }
+
+    fn former_city(map: &mut Map) {
+        map.relation(62_762, [61.0, -118.0, 61.3, -117.5], &admin("6", "Toronto"));
+        map.point(61.1, -117.8, &[("place", "city"), ("name", "Toronto")]);
+        map.relation(
+            62_763,
+            [61.15, -117.65, 61.28, -117.52],
+            &admin("8", "Scarborough"),
+        );
+        let kingston = house(map, 61.2, -117.6);
+        map.keep("kingston road", kingston);
+    }
+
+    #[test]
+    fn a_former_city_inside_a_larger_city_keeps_the_larger_city() {
+        assert_eq!(
+            ADMIN.tiers("kingston road"),
+            named(&[
+                (PlaceLayer::Country, "Canada"),
+                (PlaceLayer::Locality, "Toronto"),
+                (PlaceLayer::SubLocality, "Scarborough"),
+            ])
+        );
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), "osm:relation:62763"),
+            named(&[
+                (PlaceLayer::Country, "Canada"),
+                (PlaceLayer::Locality, "Toronto"),
+            ])
+        );
+        assert_eq!(
+            forward_context("Scarborough"),
+            (
+                "osm:relation:62763".to_string(),
+                context_names(&[("country", "Canada"), ("locality", "Toronto")])
+            )
+        );
     }
 
     fn tier_names(kept: &str) -> impl Fn(PlaceLayer) -> Option<String> {
