@@ -906,11 +906,11 @@ fn localize_street(
     let (Layer::Address, Some(record_id), Some(street)) = (
         common.layer,
         common.record_id,
-        common.address.street.clone(),
+        common.address.street.as_deref(),
     ) else {
         return Ok(());
     };
-    let Some(street_id) = street_of_address(pack, streets, record_id, &street)? else {
+    let Some(street_id) = street_of_address(pack, streets, record_id, street)? else {
         return Ok(());
     };
     let found = others
@@ -920,7 +920,7 @@ fn localize_street(
                 code.clone(),
                 common
                     .name
-                    .replacen(&street, pack.language_name(street_id, code)?, 1),
+                    .replacen(street, pack.language_name(street_id, code)?, 1),
             ))
         })
         .collect::<BTreeMap<_, _>>();
@@ -928,7 +928,7 @@ fn localize_street(
         common.translations.get_or_insert_default().extend(found);
     }
     if let Some(named) = pack.language_name(street_id, first) {
-        let name = common.name.replacen(&street, named, 1);
+        let name = common.name.replacen(street, named, 1);
         common.local_name = Some(std::mem::replace(&mut common.name, name));
         common.address.street = Some(named.to_string());
         common.address = std::mem::take(&mut common.address).with_parts();
