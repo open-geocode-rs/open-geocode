@@ -927,7 +927,10 @@ fn localize_street(
     if !found.is_empty() {
         common.translations.get_or_insert_default().extend(found);
     }
-    if let Some(named) = pack.language_name(street_id, first) {
+    if let Some(named) = pack
+        .language_name(street_id, first)
+        .filter(|named| *named != street)
+    {
         let name = common.name.replacen(street, named, 1);
         common.local_name = Some(std::mem::replace(&mut common.name, name));
         common.address.street = Some(named.to_string());

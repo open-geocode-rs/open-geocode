@@ -8882,6 +8882,57 @@ mod tests {
         assert_eq!(parts("nl"), (Some("Stationsweg".to_string()), None));
     }
 
+    #[test]
+    fn a_further_language_the_street_is_named_in_comes_back_as_a_translation() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let found = |code: &str| {
+            let mut hits = searcher
+                .search(&search_options("5 Rue Neuve", 1, Some("address")))
+                .expect("search");
+            for hit in &mut hits {
+                hit.highlights = crate::search::typed_highlights("5 Rue Neuve", &hit.record.label);
+            }
+            let mut answer =
+                crate::response::forward_collection(&pack, String::new(), hits).expect("render");
+            let languages = crate::response::Languages::parse(code).expect("language");
+            crate::response::localize_forward(&pack, &streets, &mut answer, &languages)
+                .expect("localize");
+            let properties = answer.features[0].properties.clone();
+            (
+                properties.common.name,
+                properties.common.translations,
+                properties.highlights,
+            )
+        };
+        let in_language = |code: &str, name: &str| {
+            Some(std::collections::BTreeMap::from([(
+                code.to_string(),
+                name.to_string(),
+            )]))
+        };
+        let (_, _, typed) = found("");
+        assert_ne!(typed, Vec::new());
+        assert_eq!(
+            found("nl,fr"),
+            (
+                "5 Nieuwstraat".to_string(),
+                in_language("fr", "5 Rue Neuve"),
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            found("fr,nl"),
+            (
+                "5 Rue Neuve".to_string(),
+                in_language("nl", "5 Nieuwstraat"),
+                typed
+            )
+        );
+    }
+
     fn villages(map: &mut Map) {
         map.point(51.0, -1.0, &[("place", "village"), ("name", "Ashby")]);
         map.point(

@@ -64,10 +64,9 @@ pub(crate) fn emit_street(
         let built = line_string_geometry(points)?;
         Some(StreetRecord {
             other_ways: Default::default(),
-            language_names: language_names(tags)
-                .into_iter()
-                .filter(|(_, translated)| *translated != name)
-                .collect(),
+            language_names: Some(language_names(tags))
+                .filter(|names| names.iter().any(|(_, translated)| *translated != name))
+                .unwrap_or_default(),
             alt_names: alternate_names(tags, &name),
             locality: None,
             road_class: tags
