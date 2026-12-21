@@ -5866,9 +5866,16 @@ mod tests {
         ]]
     }
 
+    static SLASH: LazyLock<Built> = LazyLock::new(|| {
+        Built::new(
+            "slash",
+            vec![("slash", renumbered(slash_numbers(), 300_000))],
+        )
+    });
+
     #[test]
     fn reads_a_slash_number_as_a_flat_of_its_building_never_a_house() {
-        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let searcher = TextSearcher::open(SLASH.pack()).expect("searcher");
         let top = |query: &str| {
             searcher
                 .search(&search_options(query, 1, None))
@@ -8601,7 +8608,6 @@ mod tests {
                 ("map", map.blocks()),
                 ("ward", renumbered(ward(), 100_000)),
                 ("honshu", renumbered(honshu(), 200_000)),
-                ("slash", renumbered(slash_numbers(), 300_000)),
                 (
                     "communes",
                     moved(renumbered(communes(), 400_000), 40.5, -17.0),
