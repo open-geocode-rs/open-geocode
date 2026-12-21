@@ -931,6 +931,7 @@ fn localize_street(
         let name = common.name.replacen(&street, named, 1);
         common.local_name = Some(std::mem::replace(&mut common.name, name));
         common.address.street = Some(named.to_string());
+        common.address = std::mem::take(&mut common.address).with_parts();
     }
     Ok(())
 }

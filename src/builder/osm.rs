@@ -8611,6 +8611,7 @@ mod tests {
         );
         inside_tiered(&mut map);
         two_language_streets(&mut map);
+        street_of_parts_in_two_languages(&mut map);
         let kept = std::mem::take(&mut map.kept);
         let built = Built::new(
             "admin-cells",
@@ -8835,6 +8836,50 @@ mod tests {
         assert_eq!(found("5 Rue Neuve", "nl"), dutch);
         assert_eq!(found("5 Rue Neuve", "nl,fr"), dutch);
         assert_eq!(found("7 Rue Neuve", "nl"), elsewhere);
+    }
+
+    fn street_of_parts_in_two_languages(map: &mut Map) {
+        let street = [map.point(51.3, 4.0, &[]), map.point(51.3, 4.004, &[])];
+        map.over(
+            &street,
+            &[
+                ("highway", "residential"),
+                ("name", "Station Road"),
+                ("name:nl", "Stationsweg"),
+            ],
+        );
+        map.point(
+            51.3003,
+            4.002,
+            &[("addr:housenumber", "9"), ("addr:street", "Station Road")],
+        );
+    }
+
+    #[test]
+    fn a_translated_street_is_split_as_its_new_name() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let parts = |code: &str| {
+            let mut answer = reverse_at(4.002, 51.3003);
+            let languages = crate::response::Languages::parse(code).expect("language");
+            crate::response::localize_reverse(&pack, &streets, &mut answer, &languages)
+                .expect("localize");
+            let address = answer.features[0].properties.common.address.clone();
+            (address.street, address.street_parts)
+        };
+        assert_eq!(
+            parts(""),
+            (
+                Some("Station Road".to_string()),
+                Some(crate::response::StreetParts {
+                    name: "Station".to_string(),
+                    kind: Some("Road".to_string()),
+                    ..Default::default()
+                })
+            )
+        );
+        assert_eq!(parts("nl"), (Some("Stationsweg".to_string()), None));
     }
 
     fn villages(map: &mut Map) {
