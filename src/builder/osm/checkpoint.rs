@@ -169,6 +169,7 @@ pub(super) struct InputState {
     pub node_set: Option<RunState>,
     pub tag_ids: Option<RunState>,
     pub members: Option<RunState>,
+    pub house_streets: RunState,
     pub locations: Option<LocationsState>,
 }
 
@@ -207,6 +208,30 @@ impl Spill for Id {
 
     fn decode_after(delta: &mut Delta, input: &mut &[u8]) -> Result<Self> {
         Ok(Self(get_delta(input, delta)?))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HouseStreet {
+    pub way_id: i64,
+    pub street: String,
+}
+
+impl Spill for HouseStreet {
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_i64(out, self.way_id);
+        put_str(out, &self.street);
+    }
+
+    fn decode(input: &mut &[u8]) -> Result<Self> {
+        Ok(Self {
+            way_id: get_i64(input)?,
+            street: get_string(input)?,
+        })
+    }
+
+    fn resident_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.street.len()
     }
 }
 
