@@ -330,6 +330,33 @@ fn write_numbers(writer: &mut PackFixture) -> RowIndex {
         write_located(writer, record, point, None);
     }
 
+    for (index, (id, number)) in [
+        ("osm:node:1251", "бл. 47"),
+        ("osm:node:1252", "бл. 10"),
+        ("osm:node:1253", "бл48"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut record = address_record(id, number, "", Some("София"), None);
+        record.address.street = None;
+        record.address.place = Some("ж.к. Илинден".to_string());
+        let point = [23.29 + index as f64 * 0.001, 42.70];
+        write_located(writer, record, point, None);
+    }
+    let decoy = address_record("osm:node:1254", "47", "Илинден", Some("Рилци"), None);
+    write_located(writer, decoy, [23.10, 41.99], None);
+    let numbered = address_record("osm:node:1255", "No 20", "Jalan Stesen", None, None);
+    write_located(writer, numbered, [101.69, 3.15], None);
+    let plain = address_record("osm:node:1256", "20", "Jalan Stesen", None, None);
+    write_located(writer, plain, [103.74, 1.48], None);
+    let mut estate = address_record("osm:node:1257", "бл. 512", "", Some("София"), None);
+    estate.address.street = None;
+    estate.address.place = Some("ж.к. Люлин 5".to_string());
+    write_located(writer, estate, [23.26, 42.72], None);
+    let elsewhere = address_record("osm:node:1258", "No 14", "Jalan Stesen", None, None);
+    write_located(writer, elsewhere, [101.70, 3.15], None);
+
     for (index, number) in ["1", "3", "5", "5", "5A", "7", "9;11", "13"]
         .iter()
         .enumerate()

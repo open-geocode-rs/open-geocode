@@ -1394,7 +1394,7 @@ impl Placer<'_, '_> {
             && stated
                 .asked
                 .as_deref()
-                .is_some_and(|plan| carries_asked_house(plan, &hit.record));
+                .is_some_and(|plan| carries_asked_house(plan, None, &hit.record));
         let placement = if contradicts(country) {
             Placement::Abroad
         } else if beside

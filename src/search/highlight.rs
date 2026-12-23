@@ -40,10 +40,14 @@ impl<'a> Highlighter<'a> {
     pub(super) fn ranges(&self, label: &str) -> Vec<Highlight> {
         let spans = search_spans(label);
         let mut marks = Vec::new();
-        if let Some(number) = self.number
-            && let Some(span) = spans.iter().find(|span| span.key == number)
-        {
-            marks.push((span.start, span.end()));
+        if let Some(number) = self.number {
+            let words = number.split_whitespace().collect::<Vec<_>>();
+            if let Some(run) = spans
+                .windows(words.len())
+                .find(|run| run.iter().zip(&words).all(|(span, word)| span.key == *word))
+            {
+                marks.extend(run.iter().map(|span| (span.start, span.end())));
+            }
         }
         if !(self.in_order && self.phrase(&spans, &mut marks)) {
             for at in 0..self.words.len() {

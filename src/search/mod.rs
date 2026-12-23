@@ -92,6 +92,8 @@ pub struct TextSearcher {
     token_totals: Arc<HashMap<Field, u64>>,
     blocks: Arc<near::Blocks>,
     near_words: Arc<Memo<NearWords, Arc<[String]>>>,
+    marker_words: Arc<MarkerWords>,
+    marked_numbers: Arc<Memo<String, Arc<[String]>>>,
     area_words: Arc<Memo<RowIndex, Arc<[String]>>>,
     place_table: Arc<pack::places::Reader>,
 }
@@ -445,6 +447,7 @@ impl TextSearcher {
             );
             columns.insert(segment.segment_id(), held);
         }
+        let marker_words = MarkerWords::read(&reader.searcher(), fields.address_number)?;
         let (confidence, ranker) = models(&pack)?;
         let structured = StructuredIndex::open(pack.container())?.map(Arc::new);
         let prefix_lists =
@@ -471,6 +474,8 @@ impl TextSearcher {
             segments: Arc::from(segments),
             blocks: Arc::new(blocks),
             near_words: Arc::default(),
+            marker_words: Arc::new(marker_words),
+            marked_numbers: Arc::default(),
             area_words: Arc::default(),
             token_totals: Arc::new(token_totals),
             place_table,
@@ -1180,18 +1185,14 @@ fn street_name(record: &Summary) -> &str {
     }
 }
 
-fn carries_asked_house(plan: &QueryPlan, record: &Summary) -> bool {
+fn carries_asked_house(plan: &QueryPlan, marker: Option<&NumberMarker>, record: &Summary) -> bool {
     let Some(number) = &plan.house_number else {
         return false;
     };
-    let carries_number = record
-        .address
-        .housenumber
-        .as_deref()
-        .and_then(search_key)
-        .is_some_and(|stated| {
-            number.forms.stated.contains(&stated) || number.forms.abbreviated.contains(&stated)
-        });
+    let carries_number = number_key(record).is_some_and(|stated| {
+        number.forms.terms().any(|form| *form == stated)
+            || marker.is_some_and(|marker| marker.numbers.contains(&stated))
+    });
     let cover = SubjectCover::of(plan, street_name(record));
     carries_number && !plan.subject.is_empty() && cover.written + cover.near == plan.subject.len()
 }
@@ -1406,6 +1407,9 @@ fn filter_by<T>(items: Vec<T>, keep: impl Fn(usize) -> bool) -> Vec<T> {
 thread_local! {
     static LAST_STRUCTURED: Cell<bool> = const { Cell::new(false) };
     static TEXT_SEARCHES: Cell<usize> = const { Cell::new(0) };
+    static READS_MARKED_NUMBERS: Cell<bool> = const { Cell::new(true) };
+    static MARKER_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+    static MARKER_PROBES: Cell<usize> = const { Cell::new(0) };
     static PIPELINE_ENTRIES: Cell<usize> = const { Cell::new(0) };
     static FORM_READINGS: Cell<usize> = const { Cell::new(0) };
     static FORM_ANSWERS: Cell<usize> = const { Cell::new(0) };
@@ -2061,6 +2065,16 @@ pub fn rank_places(
 }
 
 pub fn suggest(
+    addresses: &TextSearcher,
+    places: &TextSearcher,
+    options: &TextAutocompleteOptions,
+    typed: &TypedPlaces<'_>,
+) -> Result<Vec<TextSearchHit>> {
+    let hits = suggest_expanded(addresses, places, options, typed)?;
+    addresses.with_marked_completions(options, hits, typed.request())
+}
+
+fn suggest_expanded(
     addresses: &TextSearcher,
     places: &TextSearcher,
     options: &TextAutocompleteOptions,
@@ -3569,6 +3583,148 @@ mod tests {
     }
 
     #[test]
+    fn finds_a_block_whose_number_starts_with_a_word() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+
+        for query in [
+            "жк. Илинден бл. 47",
+            "ж.к. Илинден бл. 47, София",
+            "бл. 47 ж.к. Илинден, София",
+        ] {
+            let hits = searcher
+                .search(&TextSearchOptions::new(query, 1))
+                .expect("search");
+            assert_eq!(
+                (hits[0].record.id.as_str(), hits[0].matched.housenumber),
+                ("osm:node:1251", Some(PartMatch::Matched)),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            top_ids(&searcher, "ж.к. Илинден бл. 48, София")[0],
+            "osm:node:1253"
+        );
+        assert_eq!(
+            geocode(&searcher, "бл. 47 ж.к. Илинден", Some("София"), None).as_deref(),
+            Some("osm:node:1251")
+        );
+    }
+
+    #[test]
+    fn a_stated_place_or_focus_outranks_the_word_before_the_number() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let first = |query: &str, focus: Option<[f64; 2]>| {
+            let options = TextSearchOptions {
+                focus,
+                ..TextSearchOptions::new(query, 5)
+            };
+            let hits = searcher.search(&options).expect("search");
+            hits.into_iter().next().expect("a hit").record.id
+        };
+        let johor_bahru = [103.74, 1.48];
+        let kuala_lumpur = [101.69, 3.15];
+        for query in [
+            "No 20 Jalan Stesen",
+            "Jalan Stesen No 20",
+            "Jalan Stesen No20",
+        ] {
+            assert_eq!(first(query, Some(johor_bahru)), "osm:node:1256", "{query}");
+            assert_eq!(first(query, Some(kuala_lumpur)), "osm:node:1255", "{query}");
+            assert_eq!(first(query, None), "osm:node:1255", "{query}");
+        }
+        assert_eq!(
+            first("20 Jalan Stesen", Some(kuala_lumpur)),
+            "osm:node:1255"
+        );
+        assert_eq!(first("20 Jalan Stesen", None), "osm:node:1256");
+    }
+
+    #[test]
+    fn finds_a_block_however_its_word_is_written() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+        for (query, expected) in [
+            ("ж.к. Илинден блок 47, София", "osm:node:1251"),
+            ("ж.к. Илинден, блок 47", "osm:node:1251"),
+            ("ж.к. Илинден бл47", "osm:node:1251"),
+            ("бл47 ж.к. Илинден, София", "osm:node:1251"),
+            ("47 ж.к. Илинден, София", "osm:node:1251"),
+            ("ж.к. Илинден бл. 48", "osm:node:1253"),
+            ("Люлин 5 бл. 512", "osm:node:1257"),
+            ("ж.к. Люлин 5, бл. 512, София", "osm:node:1257"),
+        ] {
+            let hits = searcher
+                .search(&TextSearchOptions::new(query, 1))
+                .expect("search");
+            assert_eq!(
+                (hits[0].record.id.as_str(), hits[0].matched.housenumber),
+                (expected, Some(PartMatch::Matched)),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_marked_only_elsewhere_is_still_placed_between_its_neighbours() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+        assert_eq!(
+            top_ids(&searcher, "Bayview Avenue No 14"),
+            ["derived:estimate:14:osm:node:710:osm:node:711"]
+        );
+        assert_eq!(top_ids(&searcher, "Bayview Avenue No 20"), ["osm:node:711"]);
+    }
+
+    #[test]
+    fn autocomplete_adds_the_house_stored_with_the_word_typed() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let places = searcher.places();
+        for (query, focus, expected) in [
+            (
+                "No 20 Jalan St",
+                None,
+                &["osm:node:1255", "osm:node:1256"][..],
+            ),
+            (
+                "No 20 Jalan St",
+                Some([103.74, 1.48]),
+                &["osm:node:1256", "osm:node:1255"],
+            ),
+            ("ж.к. Илинден бл47", None, &["osm:node:1251"]),
+            ("ж.к. Илинден блок 47 Соф", None, &["osm:node:1251"]),
+        ] {
+            let options = TextAutocompleteOptions {
+                focus,
+                ..TextAutocompleteOptions::new(query, 5)
+            };
+            for hits in [
+                searcher.autocomplete_text(&options).expect("autocomplete"),
+                suggest_text(&searcher, &places, &options).expect("suggestions"),
+            ] {
+                assert_eq!(hit_ids(&hits), expected, "{query}");
+                assert!(!hits[0].highlights.is_empty(), "{query}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_before_a_number_held_only_elsewhere_leaves_the_number_as_read() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+
+        for (query, expected) in [
+            ("Bayview Avenue No 20", "osm:node:711"),
+            ("Илинден бл. 47, Рилци", "osm:node:1254"),
+        ] {
+            let hits = searcher
+                .search(&TextSearchOptions::new(query, 1))
+                .expect("search");
+            assert_eq!(
+                (hits[0].record.id.as_str(), hits[0].matched.housenumber),
+                (expected, Some(PartMatch::Matched)),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
     fn finds_a_building_written_after_its_plot_number() {
         let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
 
@@ -3789,6 +3945,9 @@ use plan::{
 
 mod queries;
 
+mod marked_number;
+use marked_number::{MarkedRequest, MarkerFit, MarkerWords, NumberMarker, number_key};
+
 impl TextSearcher {
     fn queries(&self) -> queries::Queries<'_> {
         queries::Queries {
@@ -3802,6 +3961,8 @@ impl TextSearcher {
             columns: &self.columns,
             blocks: &self.blocks,
             near_words: &self.near_words,
+            marker_words: &self.marker_words,
+            marked_numbers: &self.marked_numbers,
             area_words: &self.area_words,
             token_totals: &self.token_totals,
             place_table: &self.place_table,
@@ -3848,7 +4009,8 @@ fn plan_ranking(
             .zip(plan.unit.as_deref())
             .map(|(number, unit)| number.flat_text(unit)),
         unit: plan.unit.clone().or_else(|| {
-            let number = number.filter(|number| number.short.is_none())?;
+            let number =
+                number.filter(|number| number.short.is_none() && number.marker.is_none())?;
             Some(number.text.split_once(' ')?.0.to_string())
         }),
         numbered: plan.house_number.is_some(),

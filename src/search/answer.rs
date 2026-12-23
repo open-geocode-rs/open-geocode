@@ -172,6 +172,7 @@ pub(super) struct AnswerKey {
     pub(super) ranked: Ordered,
     pub(super) reading: u8,
     pub(super) focus: u8,
+    pub(super) marker: MarkerFit,
     pub(super) retrieved: u32,
     pub(super) record_id: RowIndex,
 }
@@ -224,6 +225,7 @@ impl AnswerKey {
             ranked: Ordered(hit.signals.ranked),
             reading: hit.signals.reading,
             focus: focus_band_of(focus, hit.record.point).min(BIAS_BANDS as u8),
+            marker: MarkerFit::Unmarked,
             retrieved: 0,
             record_id: hit.record_id,
         }
@@ -235,6 +237,7 @@ impl AnswerKey {
         Self {
             names: 0,
             focus: 0,
+            marker: MarkerFit::Unmarked,
             retrieved: 0,
             record_id: 0,
             ..self
@@ -265,6 +268,11 @@ impl TextSearcher {
     ) -> Result<Vec<Ranked>> {
         let judging = self.judging();
         let placer = judging.placer();
+        let marker = readings
+            .iter()
+            .filter_map(|reading| reading.plan.house_number.as_ref()?.marker.as_ref())
+            .reduce(|first, next| if first.written.is_none() { next } else { first })
+            .cloned();
         let ranker = self.ranker.as_ref().filter(|_| numbered.is_some());
         let descriptors = readings
             .iter()
@@ -308,7 +316,7 @@ impl TextSearcher {
                 .filter(|candidate| {
                     !candidate.hit.placement.is_outside()
                         && Precision::of(&candidate.hit, true) == Precision::Exact
-                        && carries_asked_house(plan, &candidate.hit.record)
+                        && carries_asked_house(plan, marker.as_ref(), &candidate.hit.record)
                 })
                 .map(|candidate| &candidate.hit)
                 .cloned()
@@ -323,7 +331,7 @@ impl TextSearcher {
             pool.candidates.iter().any(|candidate| {
                 !candidate.hit.placement.is_outside()
                     && candidate.hit.placement != Placement::Beside
-                    && carries_asked_house(plan, &candidate.hit.record)
+                    && carries_asked_house(plan, marker.as_ref(), &candidate.hit.record)
             })
         });
         let house_held = any_numbered
@@ -343,7 +351,7 @@ impl TextSearcher {
                         !hit.placement.is_outside()
                             && hit.matched.housenumber == Some(PartMatch::Matched)
                             && hit.matched.street == Some(PartMatch::Matched)
-                            && carries_asked_house(plan, &hit.record)
+                            && carries_asked_house(plan, marker.as_ref(), &hit.record)
                     })
                     .map(|hit| match hit.record.address.postcode {
                         None => PostcodeFit::Silent,
@@ -403,10 +411,13 @@ impl TextSearcher {
             key.house = HouseFit::of(
                 hit.placement,
                 key.precision,
-                asked.is_none_or(|plan| carries_asked_house(plan, &hit.record)),
+                asked.is_none_or(|plan| carries_asked_house(plan, marker.as_ref(), &hit.record)),
             );
             if house_held && key.precision > Precision::Neighbour {
                 continue;
+            }
+            if let Some(marker) = &marker {
+                key.marker = marker.fit(&hit.record);
             }
             key.retrieved = u32::try_from(at).unwrap_or(u32::MAX);
             match best.get(&hit.record_id) {
@@ -1326,6 +1337,7 @@ mod tests {
             ranked: Ordered(0.0),
             reading: 0,
             focus: 0,
+            marker: MarkerFit::Unmarked,
             retrieved: 0,
             record_id,
         }

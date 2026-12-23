@@ -395,7 +395,10 @@ impl QueryPlan {
     }
 
     pub(super) fn with_base_house_number(&self) -> Option<Self> {
-        let number = self.house_number.as_ref()?;
+        let number = self
+            .house_number
+            .as_ref()
+            .filter(|number| number.marker.is_none())?;
         if let Some(short) = &number.short {
             let mut plan = Self {
                 house_number: Some(HouseNumber::new(short.text.clone(), number.base, None)),
@@ -502,6 +505,7 @@ pub(super) struct HouseNumber {
     pub(super) base: u32,
     pub(super) short: Option<ShortNumber>,
     pub(super) forms: NumberForms,
+    pub(super) marker: Option<NumberMarker>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -582,6 +586,7 @@ impl HouseNumber {
             text,
             base,
             short,
+            marker: None,
         }
     }
 
