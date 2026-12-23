@@ -875,7 +875,7 @@ fn read_street_names(
     common: &mut Common,
     [lon, lat]: [f64; 2],
 ) -> Result<()> {
-    if common.layer == Layer::Street || !common.street_names.is_empty() {
+    if common.layer == Layer::Street || !common.street_names.is_empty() || pack.names_no_street() {
         return Ok(());
     }
     let Some(stated) = common

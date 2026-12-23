@@ -1216,6 +1216,13 @@ fn record_heap_bytes(record: &Record) -> usize {
                 + strings_heap_bytes(&record.alt_names)
                 + record.locality.as_ref().map_or(0, String::len)
                 + record.other_ways.len() * 8
+                + record
+                    .language_names
+                    .iter()
+                    .map(|(code, name)| {
+                        std::mem::size_of::<(String, String)>() + code.len() + name.len()
+                    })
+                    .sum::<usize>()
         }
         Record::Postcode(record) => record.postcode.len(),
         Record::Place(_, record) => {

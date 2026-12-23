@@ -4536,8 +4536,7 @@ fn write_ordered(
     let ranked = AtomicU64::new(0);
     let ranked_ref = &ranked;
     let mut preparer = writer.preparer();
-    let mut street_names = Vec::new();
-    let mut writer = std::thread::scope(|scope| -> Result<Writer> {
+    let writer = std::thread::scope(|scope| -> Result<Writer> {
         let (pull, pulled) = std::sync::mpsc::sync_channel(0);
         scope.spawn(move || {
             let mut records = records.peekable();
@@ -4604,11 +4603,7 @@ fn write_ordered(
                         {
                             zoning.stamp(&record, context);
                         }
-                        let language_names = match &mut record {
-                            Record::Street(street) => std::mem::take(&mut street.language_names),
-                            _ => Vec::new(),
-                        };
-                        Ok((record, context, (country, language_names)))
+                        Ok((record, context, country))
                     })
                 });
                 let failed = prepared.is_err();
@@ -4619,12 +4614,9 @@ fn write_ordered(
         });
         writer.commit_stream(
             receive.into_iter().map(|prepared| {
-                let (prepared, extras) = prepared?;
-                for ((id, record), (country, language_names)) in prepared.records().zip(extras) {
+                let (prepared, countries) = prepared?;
+                for ((id, record), country) in prepared.records().zip(countries) {
                     sample.offer(id, country, record);
-                    if !language_names.is_empty() {
-                        street_names.push((id, language_names));
-                    }
                 }
                 Ok(prepared)
             }),
@@ -4634,7 +4626,6 @@ fn write_ordered(
             },
         )
     })?;
-    writer.add_language_names(street_names);
     Ok((writer, ranked.into_inner()))
 }
 

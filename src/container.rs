@@ -189,9 +189,14 @@ impl Writer {
 
     pub fn add_file(&mut self, name: &str, version: u32, path: &Path) -> Result<()> {
         self.begin(name, version)?;
+        self.copy_file(path)?;
+        self.end()
+    }
+
+    pub(crate) fn copy_file(&mut self, path: &Path) -> Result<()> {
         let mut source = File::open(path).at("failed to open", path)?;
         io::copy(&mut source, self).at("failed to copy into the Pack", path)?;
-        self.end()
+        Ok(())
     }
 
     pub fn finish(mut self) -> Result<u64> {

@@ -2601,6 +2601,32 @@ Rejected.
 
 - **Verify on every open.** It reads the whole file.
 
+### Street names by language are read from the mapped Pack
+
+Where. `src/pack/street_names.rs`.
+
+Names of streets in other languages have a section of their own, in record order with one index row for 64 streets, and a lookup reads at most 64 short entries from the mapped file.
+The build appends each street's names to a scratch file as it writes the record, and only the index stays in memory, a quarter byte for each such street.
+Areas keep their names in memory, because there are few of them and search reads them on every query.
+A street keeps its language names only when one of them differs from its main name.
+The section is written only when a street has such names, so a Pack without one opens as before.
+
+Rejected.
+
+- **Keep street names in the map that holds area names.** It is filled when a Pack opens, so every server would hold every street name of the planet in memory, asked for or not.
+- **Collect them in memory during the build.** The list was outside the memory budget.
+
+Evidence.
+
+Measured on the Geofabrik extracts of 2026-12-22 for Valencia (143 MB) and the Basque Country (70 MB), built and opened with debug binaries at a 1,024 MiB budget on 8 threads.
+Valencia tags 195,091 names by language on 130,435 named highway ways, of which 54,812 names on 27,919 streets are stored.
+Heap after opening its Pack went from 6.2 MB with the map to 0.3 MB, and the names take 1.4 MB of a 60.0 MB Pack, 26 bytes a name against about 110 in the map.
+The Basque Country stores 16,250 names on 8,088 streets, and its heap at open went from 1.6 MB to under 0.3 MB for 23 bytes a name in the Pack.
+OSM tags about 10.8 million such names in the world.
+If every one were stored the section would take about 280 MB, where the map would have held about 1.2 GB on every server, and at the share these two extracts store it is about 85 MB and 350 MB.
+The planet itself was not built.
+Heap in the stage that writes records stayed at 504 and 513 MB for Valencia, since that much is spent elsewhere, so the build side is bounded by design and shows no gain at this size.
+
 ### Text sections carry an empty document store
 
 Where. `empty_store` and `STORE_EXTENSION` in `src/pack/text_index.rs`.
