@@ -36,7 +36,7 @@ use crate::{
     container::Container,
     pack::places,
     record::PlaceLayer,
-    util::fold::{Piece, search_key, search_pieces},
+    util::fold::{Piece, search_key, search_pieces, search_spans},
 };
 
 pub const MAX_SPAN_TOKENS: usize = 5;
@@ -548,6 +548,68 @@ pub(crate) fn forms_both_ways(word: &str) -> Vec<String> {
         }
     }
     forms
+}
+
+pub(crate) struct AbbreviationText {
+    pub(crate) text: String,
+    pub(crate) form: &'static str,
+}
+
+pub(crate) fn abbreviation_texts(text: &str) -> Vec<AbbreviationText> {
+    #[cfg(test)]
+    if ABBREVIATIONS_OFF.get() {
+        return Vec::new();
+    }
+    let spans = search_spans(text);
+    let characters = text.chars().collect::<Vec<_>>();
+    let words = spans
+        .iter()
+        .map(|span| span.key.as_str())
+        .collect::<Vec<_>>();
+    abbreviations::abbreviations()
+        .rewritten(&words)
+        .into_iter()
+        .filter_map(|(range, form)| {
+            let (start, end) = (spans[range.start].start, spans[range.end - 1].end());
+            if characters[start..end]
+                .iter()
+                .any(|gap| FIELD_BREAKS.contains(gap))
+            {
+                return None;
+            }
+            let after = &characters[end..];
+            let (dot, after) = match after {
+                ['.', after @ ..] => (" ", after),
+                _ => ("", after),
+            };
+            let text = characters[..start]
+                .iter()
+                .copied()
+                .chain(form.chars())
+                .chain(dot.chars())
+                .chain(after.iter().copied())
+                .collect();
+            Some(AbbreviationText { text, form })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ABBREVIATIONS_OFF: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn abbreviations_written_apart() -> Vec<(String, String)> {
+    let mut pairs = abbreviations::abbreviations()
+        .apart
+        .iter()
+        .filter(|(short, _)| short.contains(' '))
+        .flat_map(|(short, fulls)| fulls.iter().map(|full| (short.clone(), full.clone())))
+        .collect::<Vec<_>>();
+    pairs.sort();
+    pairs
 }
 
 pub(crate) fn full_form(word: &str) -> Option<&'static str> {

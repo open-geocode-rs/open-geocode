@@ -554,6 +554,7 @@ pub(super) enum FormKind {
     Variant,
     Ordinal,
     Street,
+    Abbreviation,
 }
 
 #[derive(Clone)]
@@ -670,8 +671,12 @@ impl TextSearcher {
             FormKind::French => !french_answered,
             FormKind::Variant => true,
             FormKind::Ordinal | FormKind::Street => numbered,
+            FormKind::Abbreviation => !pool
+                .candidates
+                .iter()
+                .any(|candidate| reads_street(&candidate.hit, numbered)),
         });
-        if numbered && request.allows_search() {
+        if numbered && filters.layer != Some(Layer::Street.as_str()) && request.allows_search() {
             for text in self.abbreviated_streets(query_text, filters, pool, request)? {
                 if !forms.iter().any(|form| form.text == text) {
                     forms.push(FormText {
@@ -778,6 +783,9 @@ impl TextSearcher {
                     found.admit_waiting(held, waiting);
                 }
                 let confirms = |hit: &TextSearchHit| {
+                    if form.kind == FormKind::Abbreviation {
+                        return reads_street(hit, numbered);
+                    }
                     form.number.as_ref().map_or_else(
                         || number_reading::AddressVariant::reads_right(hit),
                         |number| number.confirms(hit),
@@ -926,18 +934,30 @@ fn matched_house(hit: &TextSearchHit) -> bool {
         && ![hit.matched.locality, hit.matched.region].contains(&Some(PartMatch::Unmatched))
 }
 
+fn reads_street(hit: &TextSearchHit, numbered: bool) -> bool {
+    if numbered {
+        return matched_house(hit);
+    }
+    !hit.fallback
+        && !hit.placement.is_outside()
+        && hit.features.dropped_words == 0
+        && hit.record.layer == Layer::Street.as_str()
+        && hit.matched.street == Some(PartMatch::Matched)
+}
+
 fn forms_run(layer: Option<&str>, pool: &Pool, readings: &[Reading]) -> bool {
-    layer.is_none_or(|layer| layer == Layer::Address.as_str())
-        && !pool.candidates.iter().any(|candidate| {
-            matched_house(&candidate.hit)
-                && candidate.hit.matched.unit != Some(PartMatch::Unmatched)
-        })
-        && !pool.found(readings).any(|candidate| {
-            matches!(
-                candidate.hit.placement,
-                Placement::Outside | Placement::Misstated
-            )
-        })
+    layer.is_none_or(|layer| {
+        [Layer::Address, Layer::Street]
+            .map(Layer::as_str)
+            .contains(&layer)
+    }) && !pool.candidates.iter().any(|candidate| {
+        matched_house(&candidate.hit) && candidate.hit.matched.unit != Some(PartMatch::Unmatched)
+    }) && !pool.found(readings).any(|candidate| {
+        matches!(
+            candidate.hit.placement,
+            Placement::Outside | Placement::Misstated
+        )
+    })
 }
 
 #[derive(Debug, Clone)]

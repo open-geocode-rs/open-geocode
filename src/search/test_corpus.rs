@@ -286,6 +286,34 @@ fn write_numbers(writer: &mut PackFixture) -> RowIndex {
         write_located(writer, record, point, None);
     }
 
+    for (index, (id, number, street)) in [
+        ("osm:node:1111", "18", "Ломоносовский проспект"),
+        ("osm:node:1112", "18", "улица Космонавтов"),
+        ("osm:node:1113", "3", "Ореховый бульвар"),
+        ("osm:node:1114", "3", "улица Кутузова"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = address_record(id, number, street, Some("Москва"), None);
+        let point = [37.5 + index as f64 * 0.01, 55.7];
+        write_located(writer, record, point, None);
+    }
+
+    for (id, number, street, point) in [
+        ("osm:node:1127", "9", "проспект Мира", [37.62, 55.8]),
+        ("osm:node:1128", "9", "улица Мира", [37.63, 55.8]),
+    ] {
+        let record = address_record(id, number, street, Some("Москва"), None);
+        write_located(writer, record, point, None);
+    }
+    writer
+        .add(
+            &street_at("osm:way:1133", "Ореховый бульвар", [37.52, 55.7]).into(),
+            None,
+        )
+        .expect("street");
+
     for (index, (id, number, postcode)) in [
         ("osm:node:1201", "85 с1", "420015"),
         ("osm:node:1202", "85 соор1", "420016"),
@@ -400,6 +428,67 @@ fn write_numbers(writer: &mut PackFixture) -> RowIndex {
 
     tiger
 }
+
+pub(super) static ABBREVIATED: LazyLock<TempDir> = LazyLock::new(|| {
+    corpus("search-abbreviated", |writer| {
+        for (id, number, street, town, point) in [
+            (
+                "osm:node:1122",
+                "7",
+                "улица Победы",
+                "Москва",
+                [37.61, 55.8],
+            ),
+            (
+                "osm:node:1121",
+                "7",
+                "пр-кт Победы",
+                "Москва",
+                [37.60, 55.8],
+            ),
+            (
+                "osm:node:1124",
+                "5",
+                "Strada Decebal",
+                "București",
+                [26.13, 44.4],
+            ),
+            (
+                "osm:node:1123",
+                "5",
+                "B-dul Decebal",
+                "București",
+                [26.12, 44.4],
+            ),
+            (
+                "osm:node:1125",
+                "5",
+                "Calle Le Corbusier",
+                "Madrid",
+                [-3.70, 40.4],
+            ),
+            (
+                "osm:node:1126",
+                "5",
+                "Calle Corbusier",
+                "Madrid",
+                [-3.71, 40.4],
+            ),
+        ] {
+            let record = address_record(id, number, street, Some(town), None);
+            write_located(writer, record, point, None);
+        }
+        for (id, street, point) in [
+            ("osm:way:1131", "пр-кт Победы", [37.60, 55.8]),
+            ("osm:way:1132", "улица Победы", [37.61, 55.8]),
+            ("osm:way:1134", "Ломоносовский проспект", [37.50, 55.7]),
+        ] {
+            writer
+                .add(&street_at(id, street, point).into(), None)
+                .expect("street");
+        }
+    })
+});
 
 fn write_tiger_street(writer: &mut PackFixture) -> RowIndex {
     let at = [-71.4, 41.8];

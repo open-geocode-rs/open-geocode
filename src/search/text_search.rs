@@ -73,7 +73,7 @@ impl TextSearcher {
         };
         let forms = match retrieval {
             Retrieval::Query(Depth::Query) | Retrieval::AddressLine(_) => {
-                self.address_forms(query_text, filters.layer)
+                self.address_forms(query_text, filters.layer)?
             }
             _ => Vec::new(),
         };

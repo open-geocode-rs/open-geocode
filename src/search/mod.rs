@@ -2066,6 +2066,30 @@ pub fn suggest(
     options: &TextAutocompleteOptions,
     typed: &TypedPlaces<'_>,
 ) -> Result<Vec<TextSearchHit>> {
+    let hits = suggest_written(addresses, places, options, typed)?;
+    if !hits.is_empty() {
+        return Ok(hits);
+    }
+    for query in addresses.abbreviation_texts(&options.query)? {
+        let full = TextAutocompleteOptions {
+            query,
+            ..options.clone()
+        };
+        let typed = addresses.typed_places(&full.query, &full.countries)?;
+        let found = suggest_written(addresses, places, &full, &typed)?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+    }
+    Ok(hits)
+}
+
+fn suggest_written(
+    addresses: &TextSearcher,
+    places: &TextSearcher,
+    options: &TextAutocompleteOptions,
+    typed: &TypedPlaces<'_>,
+) -> Result<Vec<TextSearchHit>> {
     let hits = suggest_typed(addresses, places, options, typed)?;
     if !hits.is_empty() || options.query.ends_with(char::is_whitespace) {
         return Ok(hits);
@@ -2811,6 +2835,9 @@ impl tantivy::query::Bm25StatisticsProvider for HouseStatistics<'_> {
 
 #[cfg(test)]
 pub(crate) mod test_corpus;
+
+#[cfg(test)]
+mod punctuation_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3592,6 +3619,85 @@ mod tests {
         );
         let plot = missing.with_base_house_number().expect("plot");
         assert_eq!(answer_plan(&searcher, &plot)[0].record.id, "osm:node:1101");
+    }
+
+    #[test]
+    fn finds_a_street_whose_type_is_abbreviated_with_a_hyphen() {
+        let searcher = TextSearcher::open(&*NUMBERS).expect("searcher");
+
+        for (query, expected) in [
+            ("город москва, пр-кт ломоносовский, 18", "osm:node:1111"),
+            ("москва, ломоносовский пр-кт, 18", "osm:node:1111"),
+            ("пр-кт ломоносовский, 18", "osm:node:1111"),
+            ("пр-кт.Ломоносовский 18, Москва", "osm:node:1111"),
+            ("пр\u{2011}кт ломоносовский 18, Москва", "osm:node:1111"),
+            ("пр\u{2013}кт ломоносовский 18, Москва", "osm:node:1111"),
+            ("пр кт ломоносовский 18, Москва", "osm:node:1111"),
+            ("пр-кт Мира 9", "osm:node:1127"),
+            ("пр-кт Мира 9, Москва", "osm:node:1127"),
+            ("город москва, б-р ореховый, 3", "osm:node:1113"),
+            ("б-р ореховый 3", "osm:node:1113"),
+            ("ореховый б-р 3", "osm:node:1113"),
+        ] {
+            assert_eq!(top_ids(&searcher, query)[0], expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn finds_a_street_stored_with_its_type_abbreviated() {
+        let searcher = TextSearcher::open(&*ABBREVIATED).expect("searcher");
+
+        for (query, expected) in [
+            ("пр-кт Победы 7", "osm:node:1121"),
+            ("пр-кт Победы 7, Москва", "osm:node:1121"),
+            ("пр-кт.Победы 7, Москва", "osm:node:1121"),
+            ("пр\u{2011}кт Победы 7, Москва", "osm:node:1121"),
+            ("пр\u{2013}кт Победы 7, Москва", "osm:node:1121"),
+            ("пр кт Победы 7, Москва", "osm:node:1121"),
+            ("проспект Победы 7, Москва", "osm:node:1121"),
+            ("улица Победы 7, Москва", "osm:node:1122"),
+            ("B-dul Decebal 5, București", "osm:node:1123"),
+            ("Bulevardul Decebal 5, București", "osm:node:1123"),
+            ("Strada Decebal 5, București", "osm:node:1124"),
+            ("C/Le Corbusier 5, Madrid", "osm:node:1125"),
+        ] {
+            assert_eq!(
+                top_ids(&searcher, query).first().map(String::as_str),
+                Some(expected),
+                "{query}"
+            );
+        }
+        for (query, expected) in [
+            ("пр-кт Победы", "osm:way:1131"),
+            ("проспект Победы", "osm:way:1131"),
+            ("пр-кт ломоносовский", "osm:way:1134"),
+        ] {
+            let hits = searcher
+                .search(&TextSearchOptions {
+                    layer: Some(Layer::Street.as_str().to_string()),
+                    ..TextSearchOptions::new(query, 5)
+                })
+                .expect("search");
+            assert_eq!(hit_ids(&hits)[0], expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn completes_a_street_whose_type_is_abbreviated_with_a_hyphen() {
+        let numbers = TextSearcher::open(&*NUMBERS).expect("searcher");
+        let abbreviated = TextSearcher::open(&*ABBREVIATED).expect("searcher");
+        for (searcher, query, expected) in [
+            (&numbers, "б-р ореховый", "osm:way:1133"),
+            (&numbers, "ореховый б-р", "osm:way:1133"),
+            (&numbers, "бульвар ореховый", "osm:way:1133"),
+            (&numbers, "ореховый бульвар", "osm:way:1133"),
+            (&abbreviated, "пр-кт побед", "osm:way:1131"),
+            (&abbreviated, "проспект побед", "osm:way:1131"),
+        ] {
+            let hits = suggest_text(searcher, searcher, &TextAutocompleteOptions::new(query, 5))
+                .expect("autocomplete");
+            assert_eq!(hit_ids(&hits).first(), Some(&expected), "{query}");
+        }
     }
 
     #[test]

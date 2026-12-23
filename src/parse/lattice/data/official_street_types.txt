@@ -1,0 +1,17 @@
+# Street-type abbreviations libpostal's street_types.txt lacks, in its format:
+# a language line, then one street type per line, its full form first and its
+# abbreviations after, apart by `|`.
+# Russian: the road network elements of the rules for short names in Order of the
+# Ministry of Finance of Russia No. 171n of 5 November 2015.
+# ru
+бульвар|б-р
+кольцо|к-цо
+переезд|пер-д
+площадка|пл-ка
+проезд|пр-д
+просек|пр-к
+просека|пр-ка
+проселок|пр-лок
+проспект|пр-кт
+сквер|с-р
+спуск|с-к

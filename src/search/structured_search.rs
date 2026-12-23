@@ -989,6 +989,18 @@ mod tests {
     }
 
     #[test]
+    fn a_street_stored_with_its_type_abbreviated_answers_a_structured_address() {
+        let searcher = TextSearcher::open(&*ABBREVIATED).expect("searcher");
+        for address in ["пр-кт Победы 7", "проспект Победы 7"] {
+            assert_eq!(
+                geocode(&searcher, address, Some("Москва"), None).as_deref(),
+                Some("osm:node:1121"),
+                "{address}"
+            );
+        }
+    }
+
+    #[test]
     fn a_compound_signed_unit_selects_the_entire_unit_in_both_search_paths() {
         let searcher = TextSearcher::open(&*STRUCTURED).expect("searcher");
         assert_eq!(

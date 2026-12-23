@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_ABBREVIATION_TEXTS: usize = 4;
+
 impl TextSearcher {
     pub fn geocode_address(
         &self,
@@ -68,7 +70,11 @@ impl TextSearcher {
             .map(|hit| AddressGeocodeHit { query, hit }))
     }
 
-    pub(super) fn address_forms(&self, address: &str, layer: Option<&str>) -> Vec<FormText> {
+    pub(super) fn address_forms(
+        &self,
+        address: &str,
+        layer: Option<&str>,
+    ) -> Result<Vec<FormText>> {
         let mut forms = form_texts(address, layer);
         if forms.iter().any(|form| form.kind == FormKind::Variant)
             && self
@@ -79,7 +85,39 @@ impl TextSearcher {
         {
             forms.retain(|form| form.kind != FormKind::Variant);
         }
-        forms
+        forms.extend(
+            self.abbreviation_texts(address)?
+                .into_iter()
+                .map(|text| FormText {
+                    text,
+                    kind: FormKind::Abbreviation,
+                    number: None,
+                }),
+        );
+        Ok(forms)
+    }
+
+    pub(super) fn abbreviation_texts(&self, query_text: &str) -> Result<Vec<String>> {
+        let searcher = self.reader.searcher();
+        let held = |form: &str| -> Result<bool> {
+            for word in form.split(' ') {
+                let term = Term::from_field_text(self.fields.content_text, word);
+                if searcher.doc_freq(&term)? == 0 {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        let mut texts = Vec::new();
+        for rewritten in lattice::abbreviation_texts(query_text) {
+            if texts.len() == MAX_ABBREVIATION_TEXTS {
+                break;
+            }
+            if held(rewritten.form)? {
+                texts.push(rewritten.text);
+            }
+        }
+        Ok(texts)
     }
 }
 
