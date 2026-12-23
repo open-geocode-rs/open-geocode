@@ -357,6 +357,8 @@ Evidence.
 
 On the planet Pack `planet-37044d9f`, all 15 golden queries read right and all 7 hard queries read wrong.
 "Hoofdstraat 37, 6049 EA Herten" reads as DE with "ea" as a word of nothing, and with ", Netherlands" it reads as NL.
+On the shared test Pack "10/1367 Eruera Street" read 1367 as a postcode, since four digits have the postcode shape of many countries, and with its line among the hard queries it reads right, as does "2/1182 Eruera Street", which has no line.
+The line reaches only Packs that hold an Eruera Street, so long slash numbers on other streets are not fixed by it.
 "Peterborough ON" reads right on the US and Canada Pack `us-ca-d58fece3` and wrong on the planet Pack, so the same code learns different readings from different records.
 
 ### Street type abbreviations expand but St before a number or at the start is left as Saint

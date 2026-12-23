@@ -5911,6 +5911,16 @@ mod tests {
     }
 
     #[test]
+    fn a_trained_parser_reads_a_long_number_after_a_slash_as_a_house_number_not_a_postcode() {
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let hits = searcher
+            .search(&search_options("10/1367 Eruera Street", 1, None))
+            .expect("search");
+        let ids = hits.iter().map(|hit| hit.record.id.as_str());
+        assert_eq!(ids.collect::<Vec<_>>(), vec!["osm:node:300015"]);
+    }
+
+    #[test]
     fn scan_charges_distinct_occupied_cells_to_the_build_budget() {
         let scan_peak = |name, lon| {
             let dir = TempDir::new(name);
@@ -8657,6 +8667,7 @@ mod tests {
                 ("map", map.blocks()),
                 ("ward", renumbered(ward(), 100_000)),
                 ("honshu", renumbered(honshu(), 200_000)),
+                ("slash", renumbered(slash_numbers(), 300_000)),
                 (
                     "communes",
                     moved(renumbered(communes(), 400_000), 40.5, -17.0),

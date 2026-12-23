@@ -8,3 +8,4 @@ US	100 Main Street, Columbus, IN	house_number street street locality region	#141
 US	1600 amphitheatre pkwy mountain view ca	house_number street street locality locality region	#243
 FR	FR	country	d3cb12ee
 	District Ave #300	street street unit	DECISIONS.md, a written number sign makes the number a flat or suite
+	10/1367 Eruera Street	house_number house_number street street	#276, four digits after a slash are a house number and no postcode
