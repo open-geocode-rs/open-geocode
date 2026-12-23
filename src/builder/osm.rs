@@ -7580,6 +7580,47 @@ mod tests {
     }
 
     #[test]
+    fn a_french_street_names_its_region_and_only_lists_the_grouping_around_it() {
+        let pack = ADMIN.pack();
+        let street = pack
+            .find_by_source_id("osm:way:400700")
+            .unwrap()
+            .expect("street");
+        let name = |area| pack.context_record(area).unwrap().expect("area").name;
+        let context = pack.boundary_context(street).unwrap().expect("context");
+        assert_eq!(
+            context.admin_context.get(PlaceLayer::Region).map(name),
+            Some("Nouvelle-Aquitaine".to_string())
+        );
+        let grouping = "France métropolitaine";
+        assert!(
+            context
+                .admin_context
+                .entries()
+                .iter()
+                .all(|entry| name(entry.record_id) != grouping)
+        );
+        let listed = pack
+            .enclosing_areas(street)
+            .unwrap()
+            .into_iter()
+            .find(|&area| name(area) == grouping)
+            .expect("the grouping stays in the full chain");
+        assert_eq!(
+            pack.area_tags(listed).unwrap().expect("tags").admin_level,
+            Some("3".to_string())
+        );
+
+        let answer = reverse_at(-14.5, 43.0);
+        let context = &answer.features[0].properties.common.context;
+        assert_eq!(
+            context.region.as_ref().map(|area| area.name.as_str()),
+            Some("Nouvelle-Aquitaine")
+        );
+        assert!(context.areas().all(|area| area.name != grouping));
+    }
+
+    #[test]
     fn spilling_to_disk_builds_the_same_pack() {
         let dir = temp_dir("spill");
         let input = dir.join("town.osm.pbf");

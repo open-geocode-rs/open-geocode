@@ -1444,7 +1444,8 @@ Without a table or tag preference, a level uses the convention for its number or
 When candidates at one level prefer different layers, the shallower preference wins.
 A level whose preferred layer is held can move to the next deeper layer when it is free and no deeper level requests it.
 Otherwise the level shares its preferred layer and both boundaries remain available.
-When a broader country-region grouping takes Region from the official state level, the state keeps Region and the grouping uses Subregion.
+When a broader country-region level takes Region from the official state level, the state level keeps Region and the broader level uses Subregion.
+An ISO 3166-2 code can then move single areas, as the next entry says.
 When both boundaries occupy that layer, the address's own matching place name ranks first, then the shallower level.
 Gap filling gives a locality layer to countries outside the table as well.
 Gaps are counted per country because a level means different things on either side of a border.
@@ -1465,6 +1466,55 @@ The ACT has a district at 7 and suburbs at 9, and two spare levels in one countr
 In Moldova, levels 3, 4 and 6 request region.
 Level 4 moves to subregion, then level 6 shares region with level 3 because subregion is held, while level 7 keeps district.
 In the Netherlands, level 3 shares country with level 2 because level 4 requests region, so the provinces keep region.
+
+### The region is the outermost ISO 3166-2 subdivision, and a grouping around it holds no tier
+
+Where. `region_standings`, `assign_layers_by_containment` and `boundary_tiers` in `src/builder/osm/boundary.rs`, `select` in `src/builder/osm/areas/runtime.rs`.
+
+What we do.
+An admin area below the country whose `ISO3166-2` code is its country's own, and which lies in no larger area with such a code, is a first-order subdivision and takes Region whatever its admin level.
+An area with no code that contains one is a grouping, such as France métropolitaine, the federal districts of Russia or the zones of Tanzania.
+A grouping keeps its record in the place layer and its line in the enclosing areas with its raw admin_level, and holds no tier, so no address names it.
+Every other area keeps the tier its level gets.
+The town level is the one the table, the place tags or the level conventions name, and a country without one has no such limit.
+A grouping must also be at least half the size of the subdivision, so a small zone over its midpoint does not count.
+The rule holds no country name, level number or relation id.
+
+What we do not do.
+
+- A coded area at or below the level a country's towns take keeps its tier.
+  The first-order subdivisions of North Macedonia, Taiwan, Qatar and Tuvalu are the areas those countries' rows or conventions call towns, and making them regions would take the town from an address.
+- A coded area that the country table calls a country region, and that contains a coded state, does not take Region.
+  This is the only exception by country, it uses rows the table already had, and it reaches Belgium, Equatorial Guinea, Georgia, Iraq, Malawi and the Philippines.
+  There the province stays the region and the larger area stays Subregion, so in those countries Subregion contains Region.
+- A grouping still counts when tiers are filled by level.
+  Leaving it out would free Subregion and shift the levels under it.
+- A grouping is not removed from the asset.
+- Tiers below the region are not ordered by containment in every country.
+  The table and gap filling can share or swap them, as in Moldova, and this rule leaves that as it was.
+- An official subdivision without its code in OpenStreetMap is not guessed.
+  If it contains coded areas it reads as a grouping, so a lost tag shows in the tier changes of the next asset report.
+
+Rejected.
+
+- **Move the level above the official state down to Subregion.** One level holds France métropolitaine and French Polynesia, so Papeete lost its region, and the rule reached 97 countries.
+- **Exclude relation 1403916 in the country table.** It repairs France alone and leaves the same fault in Finland, Kenya, Mozambique, Myanmar, Tanzania, Chile and Jamaica.
+- **Fill tiers by level as if the groupings were not there.** In a trial over the October 26 r4 rows, Japan's municipalities fell from Locality to Subdistrict because nine levels remained and the fill squeezed the town.
+  Giving the town level Locality regardless then moved 129,963 areas in 42 countries, counties of the United States among them.
+- **Read the guessed locality anchor as the town level.** The regions of Somalia, the provinces of Guinea-Bissau and the islands of Saint Helena sit at a level no row names, so they stayed towns or sublocalities.
+- **Give a grouping Subregion.** A tier would then contain the one above it.
+
+Evidence.
+
+The rule was replayed over the admin rows of `admin-areas-2026-10-26-r4`, with each outline replaced by its bounding box.
+Of 542,984 areas in 216 countries, 454 areas in 34 countries change tier.
+374 of them are coded subdivisions that become Region in 26 countries, and 80 are groupings that lose their tier in 20 countries.
+Nothing else moves.
+Another 231,188 areas near a border have no single country in the replay and are not covered.
+The true outlines around 457 sampled subdivisions in 47 countries confirmed 57 of the 80 groupings, left the rest unsampled or unproven, and found no subdivision moved to Region inside another.
+In r4 France métropolitaine carries `ISO3166-3=FXFR` and no `ISO3166-2`, while the other level 3 areas of France, such as French Polynesia, carry one.
+Seeded property tests in `src/builder/osm/boundary/region_tests.rs` draw hierarchies of any depth and numbering under every country row set without a declared country region.
+They check that an outermost coded area above the towns is Region, that the region contains every lower tier and lies in the country, that a grouping added at any level above moves no region, and that codes move only regions and groupings.
 
 ### An area can hold more than one tier, but only when its tag contradicts its level
 
@@ -2086,7 +2136,7 @@ Evidence.
 
 Australia's level 9 is tagged a suburb and is still the town an address names.
 France in the planet has levels 3 (France metropolitaine) and 5 (Collectivite europeenne d'Alsace) that no table row names, beside 2, 4, 6 and 7 above its communes.
-Nouvelle-Aquitaine beats France metropolitaine for the shared tier.
+France metropolitaine shares Region by level, and holds no tier because it groups coded régions.
 A smoke test over the whole table checks that every country with a town fills locality, including sub-national extracts that have no level 2 boundary and know the country only from the ISO3166-2 tag.
 
 ### The way pass classifies ways again instead of keeping them

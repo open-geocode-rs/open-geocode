@@ -688,7 +688,8 @@ fn select(areas: impl Iterator<Item = Area>) -> Selections {
     let mut admins = [None; PlaceLayer::ALL.len()];
     let mut places = [None; PlaceLayer::ALL.len()];
     let by_size = |a: Area, b: Area| a.size.total_cmp(&b.size).then_with(|| a.row.cmp(&b.row));
-    for area in areas {
+    let holds_a_tier = |area: &Area| area.layer != PlaceLayer::Place || area.admin_level.is_none();
+    for area in areas.filter(holds_a_tier) {
         let mut consider = |layer: PlaceLayer, admin_level: Option<u8>| {
             let index = layer as usize;
             let choices = if admin_level.is_some() {

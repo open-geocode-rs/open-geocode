@@ -1268,9 +1268,14 @@ impl BoundaryIndex {
 
     fn covering(&self, lon: f64, lat: f64, source_context: &SourceContext<'_>) -> Covering<'_> {
         let covered = self.covered(lon, lat);
-        let (best, flags) = best_of_each_tier(&covered, source_context);
-        let mut tuple = match self.town(&covered, &best, source_context, [lon, lat]) {
-            Some(town) => self.around_town(&town, &covered, &best, source_context),
+        let ranked = covered
+            .iter()
+            .copied()
+            .filter(|boundary| !boundary.tiers.is_empty())
+            .collect::<Vec<_>>();
+        let (best, flags) = best_of_each_tier(&ranked, source_context);
+        let mut tuple = match self.town(&ranked, &best, source_context, [lon, lat]) {
+            Some(town) => self.around_town(&town, &ranked, &best, source_context),
             None => tiered(&best),
         };
         let mut derived_country = None;
@@ -2344,6 +2349,14 @@ pub(super) fn assign_layers_by_containment(
             *slot = want;
         }
     }
+    let standings = region_standings(
+        candidates,
+        shapes,
+        &country_names,
+        &country_ids,
+        &verdicts,
+        &wanted,
+    );
 
     let mut assigned: BTreeMap<(CountryId, u8), PlaceLayer> = BTreeMap::new();
     for (country, all_levels) in &wanted {
@@ -2427,11 +2440,102 @@ pub(super) fn assign_layers_by_containment(
         let Some(level) = candidate.boundary.admin_level else {
             continue;
         };
-        if let Some(&layer) = assigned.get(&(country_ids[index], level)) {
+        let layer = match standings[index] {
+            Some(Standing::FirstOrder) => Some(PlaceLayer::Region),
+            Some(Standing::Grouping) => Some(PlaceLayer::Place),
+            None => assigned.get(&(country_ids[index], level)).copied(),
+        };
+        if let Some(layer) = layer {
             candidate.boundary.layer = layer;
         }
     }
     unmatched
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    FirstOrder,
+    Grouping,
+}
+
+fn region_standings(
+    candidates: &[BoundaryCandidate],
+    shapes: &Shapes,
+    country_names: &[Option<String>],
+    country_ids: &[CountryId],
+    verdicts: &[Option<PlaceLayer>],
+    wanted: &BTreeMap<CountryId, BTreeMap<u8, Want>>,
+) -> Vec<Option<Standing>> {
+    let table = admin_levels();
+    let level_of = |index: usize| candidates[index].boundary.admin_level;
+    let mut below_country: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    for (index, country) in country_ids.iter().enumerate() {
+        if let Some(country) = country
+            && level_of(index).is_some_and(|level| level > COUNTRY_ADMIN_LEVEL)
+            && verdicts[index] != Some(PlaceLayer::Country)
+        {
+            below_country.entry(*country).or_default().push(index);
+        }
+    }
+    let mut first_order = Vec::new();
+    for (country, areas) in below_country {
+        let Some(name) = country_names[usize::from(country)].as_deref() else {
+            continue;
+        };
+        let (coded, uncoded) = areas.into_iter().partition::<Vec<_>, _>(|&index| {
+            candidates[index]
+                .subdivision_code()
+                .and_then(|code| code.split_once('-'))
+                .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(name))
+        });
+        let holds = |outer: usize, inner: usize| {
+            level_of(outer) < level_of(inner)
+                && candidates[outer].boundary.area * 2.0 > candidates[inner].boundary.area
+                && contains_for_level_assignment(
+                    shapes,
+                    &candidates[outer].boundary,
+                    candidates[inner].representative(),
+                )
+        };
+        let groups_states = |outer: usize| {
+            level_of(outer).and_then(|level| table.region_role(name, level))
+                == Some(RegionRole::CountryRegion)
+                && coded.iter().any(|&inner| holds(outer, inner))
+        };
+        let nesting = coded
+            .iter()
+            .copied()
+            .filter(|&index| !groups_states(index))
+            .collect::<Vec<_>>();
+        first_order.extend(
+            nesting
+                .iter()
+                .filter(|&&inner| !nesting.iter().any(|&outer| holds(outer, inner)))
+                .map(|&inner| {
+                    let around = uncoded
+                        .iter()
+                        .copied()
+                        .filter(|&outer| holds(outer, inner))
+                        .collect::<Vec<_>>();
+                    (inner, around)
+                }),
+        );
+    }
+    let town_level = |index: usize| {
+        let mut levels = wanted.get(&country_ids[index])?.iter();
+        let (&level, _) = levels.find(|(_, want)| want.layer == Some(PlaceLayer::Locality))?;
+        Some(level)
+    };
+    let mut standings = vec![None; candidates.len()];
+    for (index, around) in first_order {
+        if town_level(index).is_none_or(|town| level_of(index).is_some_and(|level| level < town)) {
+            standings[index] = Some(Standing::FirstOrder);
+            for grouping in around {
+                standings[grouping] = Some(Standing::Grouping);
+            }
+        }
+    }
+    standings
 }
 
 fn keep_state_region(
@@ -2648,6 +2752,9 @@ impl Countries {
 }
 
 fn boundary_tiers(boundary: &BuiltBoundary) -> TierSet {
+    if boundary.layer == PlaceLayer::Place && boundary.admin_level.is_some() {
+        return TierSet::default();
+    }
     let mut tiers = TierSet::of(boundary.layer);
     if let Some(tagged) = boundary.place_layer
         && place_tag_disagrees_with_level(boundary, tagged)
@@ -3095,6 +3202,8 @@ fn object_type_of(code: u8) -> Result<ObjectType> {
     })
 }
 
+#[cfg(test)]
+mod region_tests;
 #[cfg(test)]
 mod tests {
     use super::super::{
