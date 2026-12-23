@@ -3215,7 +3215,7 @@ mod tests {
         test_pbf::{TestElement, node, relation, tag_map, way},
     };
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::{test_support::TempDir, util::random::SplitMix64};
 
     fn dot_with_reach(point: [f64; 2], reach_m: f64) -> TownDot {
         let mut dot = TownDot::new(
@@ -3315,6 +3315,170 @@ mod tests {
             );
             assert_eq!(assignment.flags, CONTEXT_FLAG_AMBIGUOUS_ADMIN);
         }
+    }
+
+    struct NestedArea {
+        record_id: RowIndex,
+        tier: PlaceLayer,
+        rank: Option<u8>,
+        point: [f64; 2],
+        around: Vec<RowIndex>,
+    }
+
+    fn generated_nests(random: &mut SplitMix64) -> (Vec<NestedArea>, Vec<AcceptedBoundary>) {
+        const NESTS: usize = 60;
+        const DEEPEST: usize = 7;
+        const TIERS: [PlaceLayer; 7] = [
+            PlaceLayer::Region,
+            PlaceLayer::SubRegion,
+            PlaceLayer::District,
+            PlaceLayer::SubDistrict,
+            PlaceLayer::Locality,
+            PlaceLayer::SubLocality,
+            PlaceLayer::Neighbourhood,
+        ];
+        let (mut areas, mut boundaries) = (Vec::new(), Vec::new());
+        for nest in 0..NESTS {
+            let [mut west, mut south] = [
+                10.0 + 0.05 * (nest % 10) as f64,
+                10.0 + 0.05 * (nest / 10) as f64,
+            ];
+            let mut side = 0.04;
+            let mut tiers = (0..=random.below(DEEPEST))
+                .map(|_| TIERS[random.below(TIERS.len())])
+                .collect::<Vec<_>>();
+            tiers.sort_unstable();
+            let mut around = Vec::new();
+            for (depth, tier) in tiers.into_iter().enumerate() {
+                let record_id = areas.len() as RowIndex + 1;
+                let point = [west + side * 0.9, south + side * 0.9];
+                let rank =
+                    (tier >= PlaceLayer::District && random.coin()).then(|| random.below(4) as u8);
+                boundaries.push(AcceptedBoundary {
+                    admin_level: Some(2 + depth as u8),
+                    interior_point: Some(point),
+                    town: rank.map(|rank| Settlement {
+                        rank,
+                        prominence: Prominence::default(),
+                    }),
+                    ..square_boundary(
+                        record_id,
+                        &format!("Area {record_id}"),
+                        tier,
+                        west,
+                        south,
+                        west + side,
+                        south + side,
+                    )
+                });
+                areas.push(NestedArea {
+                    record_id,
+                    tier,
+                    rank,
+                    point,
+                    around: around.clone(),
+                });
+                around.push(record_id);
+                let inset = side * (0.05 + 0.2 * random.below(3) as f64 / 2.0);
+                (west, south) = (west + inset, south + inset);
+                side *= 0.5;
+            }
+        }
+        (areas, boundaries)
+    }
+
+    fn town_of_the_houses<'a>(
+        area: &'a NestedArea,
+        areas: &'a [NestedArea],
+    ) -> Option<&'a NestedArea> {
+        let holding = || {
+            let around = area.around.iter().map(|id| &areas[*id as usize - 1]);
+            around.chain([area]).rev()
+        };
+        let tiered = holding().rfind(|held| held.tier == PlaceLayer::Locality);
+        holding()
+            .skip_while(|held| tiered.is_some_and(|tiered| held.record_id != tiered.record_id))
+            .filter(|held| held.rank.is_some())
+            .min_by_key(|held| held.rank)
+            .or(tiered)
+    }
+
+    #[test]
+    fn an_area_of_any_nesting_names_the_town_its_own_houses_name_unless_it_is_that_town() {
+        let mut random = SplitMix64(276);
+        let (areas, boundaries) = generated_nests(&mut random);
+        let points = areas.iter().map(|area| area.point).collect::<Vec<_>>();
+        let index = test_index_over(boundaries, &points);
+        let (mut in_a_town, mut in_none) = (0, 0);
+        for area in &areas {
+            let [lon, lat] = area.point;
+            let source = SourceProvenance::osm(ObjectType::Relation, area.record_id as i64);
+            let record = Record::Place(
+                area.tier,
+                PlaceRecord {
+                    source: source.clone(),
+                    ..crate::http::test_records::place(
+                        area.record_id as i64,
+                        "Area",
+                        "administrative",
+                        area.point,
+                    )
+                },
+            );
+            let own = index.own_area(area.record_id as u32 - 1);
+            let located = record_context(&index, &record, own).expect("located");
+            let context = index
+                .area_context(area.tier, &record, &source, own, located)
+                .expect("context")
+                .admin_context;
+            let house = index.context_for_point(lon, lat, &SourceContext::default());
+            let case = format!(
+                "area {} {:?} rank {:?} around {:?}: {context:?}",
+                area.record_id, area.tier, area.rank, area.around
+            );
+
+            let town = town_of_the_houses(area, &areas).map(|town| town.record_id);
+            assert_eq!(house.admin_context.locality_record_id(), town, "{case}");
+            let parent = town.filter(|town| *town != area.record_id);
+            assert_eq!(context.locality_record_id(), parent, "{case}");
+            let inside_a_locality = area
+                .around
+                .iter()
+                .any(|id| areas[*id as usize - 1].tier == PlaceLayer::Locality);
+            assert!(!inside_a_locality || parent.is_some(), "{case}");
+            assert!(
+                context
+                    .entries()
+                    .iter()
+                    .all(|entry| area.around.contains(&entry.record_id)),
+                "only areas around it, never itself: {case}"
+            );
+            let kept_by_tier = context
+                .entries()
+                .iter()
+                .filter(|entry| Some(entry.record_id) != parent)
+                .copied()
+                .collect::<AdminContextTuple>();
+            let mut above = house.admin_context.above(area.tier);
+            above.retain(|entry| {
+                Some(entry.record_id) != parent && area.around.contains(&entry.record_id)
+            });
+            assert_eq!(kept_by_tier, above, "the town changes nothing else: {case}");
+            let coarser_tiers_hold_finer_ones = |context: &AdminContextTuple| {
+                context.entries().is_sorted_by_key(|entry| entry.record_id)
+            };
+            assert!(
+                coarser_tiers_hold_finer_ones(&context)
+                    || !coarser_tiers_hold_finer_ones(&house.admin_context),
+                "{case}"
+            );
+            if parent.is_some() {
+                in_a_town += 1;
+            } else {
+                in_none += 1;
+            }
+        }
+        assert!(in_a_town > 30 && in_none > 30, "{in_a_town} {in_none}");
     }
 
     #[test]
@@ -4192,6 +4356,10 @@ mod tests {
     }
 
     fn test_index(boundaries: Vec<AcceptedBoundary>, point: [f64; 2]) -> BoundaryIndex {
+        test_index_over(boundaries, &[point])
+    }
+
+    fn test_index_over(boundaries: Vec<AcceptedBoundary>, points: &[[f64; 2]]) -> BoundaryIndex {
         let mut nodes = Vec::new();
         let mut ways = Vec::new();
         let mut relations = Vec::new();
@@ -4209,7 +4377,7 @@ mod tests {
                 &[("name", "Fixture"), ("place", "town")],
             ));
         }
-        let set = load_fixture(&[nodes, ways, relations], &[point]);
+        let set = load_fixture(&[nodes, ways, relations], points);
         BoundaryIndex::new(boundaries, set.atoms)
     }
 }

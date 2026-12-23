@@ -1677,6 +1677,9 @@ Where. `BoundaryIndex::area_context` in `src/builder/osm/boundary.rs` and `Admin
 
 An area record's context is the context at the area's inner point, cut to the tiers above the area's own tier.
 The town of that point stays as the area's locality whatever the area's own tier, so a borough or a former city inside a larger city keeps that city.
+An area therefore names the town that the houses inside it name, and an area that is itself the town of its houses names none.
+The rule reads only the nesting and the tiers, and no country, name or id.
+`an_area_of_any_nesting_names_the_town_its_own_houses_name_unless_it_is_that_town` checks it over generated nestings.
 An area that holds several tiers keeps the ones above the record's own tier, so Wien stays the region of its districts as well as their town.
 Every area kept must still be larger than the record and its bounds must hold the record's bounds, so an area never lists itself, or an area drawn over the same ground, as its parent.
 
@@ -1684,6 +1687,7 @@ Rejected.
 
 - **Keep only the areas whose every tier lies above the record's own tier.** A district at the locality tier lost Wien whole, region and town together, and Brooklyn and Scarborough lost their city.
 - **A table row that moves the boroughs of New York City below the city (`us within relation:175905 7 city_district`).** A level takes the shallowest layer any of its boundaries asks for, so one row does not move Brooklyn while other level 7 boundaries ask for the locality, and the town would still be cut by the tier filter.
+- **Give every area the nearest locality-tier area around it.** In a town inside a town inside a town the houses name the outer one, so the area and its houses would name different towns.
 - **Keep a town mapped as a point.** A point has no outline that shows it holds the area, so an area keeps no town point.
 
 Evidence.
