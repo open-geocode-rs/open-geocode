@@ -91,6 +91,27 @@ pub(super) fn unit_in(words: &[String], from: usize) -> Option<usize> {
         .find(|&at| designates_unit(&words[at]) && flat(&words[at + 1]))
 }
 
+fn street_subject(
+    mut street: Vec<Word>,
+    numbered: bool,
+    describes_street: impl Fn(&str) -> bool,
+) -> Vec<SubjectWord> {
+    if numbered && let Some(last) = street.last_mut() {
+        let mut text = [std::mem::take(&mut last.text)];
+        expand_final_direction(&mut text);
+        [last.text] = text;
+    }
+    let named = street.iter().any(|word| !describes_street(&word.text));
+    street
+        .into_iter()
+        .map(|word| SubjectWord {
+            required: !named || !describes_street(&word.text),
+            text: word.text,
+            corrected: word.corrected,
+        })
+        .collect()
+}
+
 type RunPart = (Vec<String>, Option<Vec<String>>);
 
 fn split_run(
@@ -281,25 +302,10 @@ impl QueryPlan {
         if plan.unit.is_none() && plan.house_number.is_some() {
             plan.unit = unplaced_unit;
         }
-        if plan.house_number.is_some()
-            && let Some(last) = street.last_mut()
-        {
-            let mut text = [std::mem::take(&mut last.text)];
-            expand_final_direction(&mut text);
-            [last.text] = text;
-        }
-        let named = street.iter().any(|word| !describes_street(&word.text));
         if tokens.iter().any(|tagged| tagged.label == Label::Street) && !street.is_empty() {
             plan.subject_part = SubjectPart(Some(Label::Street), Split::default());
         }
-        plan.subject = street
-            .into_iter()
-            .map(|word| SubjectWord {
-                required: !named || !describes_street(&word.text),
-                text: word.text,
-                corrected: word.corrected,
-            })
-            .collect();
+        plan.subject = street_subject(street, plan.house_number.is_some(), describes_street);
         if plan.subject.is_empty() && plan.unplaced.is_empty() {
             let words = if !plan.context.is_empty() {
                 let part = plan.context.remove(0);
@@ -324,6 +330,18 @@ impl QueryPlan {
             return None;
         }
         Some(plan)
+    }
+
+    pub(super) fn on_street(&self, name: &str, describes_street: impl Fn(&str) -> bool) -> Self {
+        let words = expand_street_words(&Tokens::new(name).words);
+        Self {
+            subject: street_subject(
+                Word::paired(words, None),
+                self.house_number.is_some(),
+                describes_street,
+            ),
+            ..self.clone()
+        }
     }
 
     pub(super) fn stated_parts(&self) -> impl Iterator<Item = Label> + '_ {

@@ -1028,6 +1028,29 @@ Rejected.
 - **Reject streets whose type or direction differs.** A query may write a street's type wrong, so a hard rejection would lose the right street.
 - **Rewrite abbreviations in the indexed text.** Abbreviation lists are ambiguous across languages ("pl" is "place" and "platz"), so the query asks for each form instead.
 
+### A house is looked for by its street's main name when another name was typed
+
+Where. `renamed_streets` and `read_forms` in `src/search/readings.rs`.
+
+A house is indexed under the street name its own tag states, which is nearly always the street's main name.
+When a numbered query finds no such house but does find a street by one of its other names, the same query is read once more with the street's main name in place of the one typed.
+Everything else the query states is still checked, and an answer that found its house never runs this.
+It reads names the street already holds, so it adds nothing to the Pack and holds for any language.
+
+Not done.
+
+- A house tagged with its street's second name is found by that name only, since trying every name of a street for every missing number would cost a search for each.
+
+Rejected.
+
+- **Index each house under every name of its street.** It would grow the text index by every language of every street for the few queries that need it.
+
+Evidence.
+
+`a_house_is_found_by_every_name_of_its_street` asks for houses by every name of random streets in ten scripts.
+On the Valencia extract of 2026-12-22, houses asked for by another name of their street came first 199 times in 246, up from 165.
+200 houses asked for by their street's own name and 249 numbers no house has were answered exactly as before, with no measurable change in time.
+
 ### A structured answer that settles ends the query
 
 Where. `TextSearcher::structured_stage` in `src/search/structured_search.rs`, `settles` in `src/search/judging.rs` and `TextSearcher::search_variants` in `src/search/text_search.rs`.

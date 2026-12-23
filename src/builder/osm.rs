@@ -8961,7 +8961,7 @@ mod tests {
                 ("name:es", "Avenida del Puerto"),
             ],
         );
-        map.point(
+        let catalan = map.point(
             39.4602,
             -0.348,
             &[
@@ -8969,6 +8969,7 @@ mod tests {
                 ("addr:street", "Avinguda del Port"),
             ],
         );
+        map.keep("26 Avinguda del Port", catalan);
         map.point(
             39.4602,
             -0.342,
@@ -9010,6 +9011,30 @@ mod tests {
             named("es"),
             answer("80 Avenida del Puerto", "Avenida del Puerto")
         );
+    }
+
+    #[test]
+    fn a_house_is_found_by_another_name_of_its_street() {
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let id = format!("osm:node:{}", ADMIN.kept["26 Avinguda del Port"]);
+        for query in [
+            "26 Avinguda del Port, València",
+            "26 Avenida del Puerto, Valencia",
+            "Avenida del Puerto 26, Valencia",
+        ] {
+            let hits = searcher
+                .search(&search_options(query, 1, None))
+                .expect("search");
+            let found = hits
+                .iter()
+                .map(|hit| (hit.record.id.clone(), hit.record.name.clone(), hit.fallback))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                found,
+                [(id.clone(), "26 Avinguda del Port".to_string(), false)],
+                "{query}"
+            );
+        }
     }
 
     #[tokio::test]

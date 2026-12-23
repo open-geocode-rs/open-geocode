@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use super::*;
 
 pub(super) fn spelt(
@@ -564,6 +566,11 @@ pub(super) struct FormText {
     pub(super) number: Option<number_reading::AddressVariant>,
 }
 
+enum Form {
+    Written(Box<FormText>),
+    Renamed(Box<Reading>),
+}
+
 pub(super) fn form_texts(query_text: &str, layer: Option<&str>) -> Vec<FormText> {
     if layer.is_some_and(|layer| layer != Layer::Address.as_str()) {
         return Vec::new();
@@ -687,9 +694,16 @@ impl TextSearcher {
                 }
             }
         }
-        if forms.is_empty() {
+        let renamed = self.renamed_streets(held, &pool.candidates)?;
+        if forms.is_empty() && renamed.is_empty() {
             return Ok(());
         }
+        let mut forms = forms
+            .into_iter()
+            .map(Box::new)
+            .map(Form::Written)
+            .chain(renamed.into_iter().map(Box::new).map(Form::Renamed))
+            .collect::<VecDeque<_>>();
         let focused;
         let search = match search.focus {
             None if pool
@@ -713,31 +727,32 @@ impl TextSearcher {
         let judging = self.judging();
         let placer = judging.placer();
         let mut found = Pool::default();
-        for form in forms {
+        while let Some(form) = forms.pop_front() {
+            let written = matches!(form, Form::Written(_));
+            let abbreviation = matches!(
+                &form,
+                Form::Written(text) if text.kind == FormKind::Abbreviation
+            );
             let before = found.candidates.len();
-            let cleaned = clean_query(&form.text);
-            let Readings {
-                plans,
-                scores,
-                pieces,
-                nestings,
-                text_count,
-                ..
-            } = readings(&self.queries(), &cleaned, context, parses)?;
-            let parsed = plans
-                .into_iter()
-                .zip(scores)
-                .zip(pieces)
-                .zip(nestings)
-                .take(text_count);
-            for (((plan, score), pieces), nesting) in parsed {
+            let (number, read) = match form {
+                Form::Written(form) => {
+                    let cleaned = clean_query(&form.text);
+                    let read = readings(&self.queries(), &cleaned, context, parses)?;
+                    let count = read.text_count;
+                    let mut read = read.into_readings();
+                    read.truncate(count);
+                    (form.number, read)
+                }
+                Form::Renamed(reading) => (None, vec![*reading]),
+            };
+            for reading in read {
                 crate::stop::check()?;
                 let index = held.len();
                 if found.found_inside(held, index) {
                     break;
                 }
-                let spellings = self.queries().spellings(std::iter::once(&plan))?;
-                let plan = spelt(&self.queries(), &plan, &spellings)?;
+                let spellings = self.queries().spellings(std::iter::once(&reading.plan))?;
+                let plan = spelt(&self.queries(), &reading.plan, &spellings)?;
                 if held.iter().any(|reading| reading.plan == plan) {
                     continue;
                 }
@@ -746,9 +761,7 @@ impl TextSearcher {
                 let reading = Reading {
                     text: plan.text(),
                     plan,
-                    score,
-                    pieces,
-                    nesting,
+                    ..reading
                 };
                 stated.push(placer.resolve_after(
                     &reading,
@@ -782,11 +795,15 @@ impl TextSearcher {
                     )?;
                     found.admit_waiting(held, waiting);
                 }
+                if written {
+                    let renamed = self.renamed_streets(held, &found.candidates[before..])?;
+                    forms.extend(renamed.into_iter().map(Box::new).map(Form::Renamed));
+                }
                 let confirms = |hit: &TextSearchHit| {
-                    if form.kind == FormKind::Abbreviation {
+                    if abbreviation {
                         return reads_street(hit, numbered);
                     }
-                    form.number.as_ref().map_or_else(
+                    number.as_ref().map_or_else(
                         || number_reading::AddressVariant::reads_right(hit),
                         |number| number.confirms(hit),
                     )
@@ -800,7 +817,7 @@ impl TextSearcher {
                     break;
                 }
             }
-            if let Some(number) = &form.number
+            if let Some(number) = &number
                 && number.reads_apart(
                     found.candidates[before..]
                         .iter()
@@ -815,6 +832,40 @@ impl TextSearcher {
         }
         pool.candidates.append(&mut found.candidates);
         Ok(())
+    }
+
+    fn renamed_streets(&self, held: &[Reading], candidates: &[Candidate]) -> Result<Vec<Reading>> {
+        let describes_street = |word: &str| self.describes_street(word);
+        let mut renamed = Vec::<Reading>::new();
+        for candidate in candidates {
+            let hit = &candidate.hit;
+            let reading = &held[candidate.reading];
+            if reading.plan.house_number.is_none()
+                || hit.record.layer != Layer::Street.as_str()
+                || hit.placement.is_outside()
+            {
+                continue;
+            }
+            let asked = reading.plan.subject_texts().join(" ");
+            if road::same_road(&asked, &hit.record.name)
+                || !self
+                    .pack
+                    .records()
+                    .names(hit.record_id)?
+                    .iter()
+                    .any(|name| road::same_road(&asked, name))
+            {
+                continue;
+            }
+            let plan = reading.plan.on_street(&hit.record.name, describes_street);
+            if !renamed.iter().any(|held| held.plan == plan) {
+                renamed.push(Reading {
+                    plan,
+                    ..reading.clone()
+                });
+            }
+        }
+        Ok(renamed)
     }
 
     fn form_focus(&self, plan: &QueryPlan) -> Result<Option<[f64; 2]>> {
@@ -1182,6 +1233,36 @@ mod tests {
                 ("350 5 ave gotham".to_owned(), FormKind::Ordinal),
             ]
         );
+    }
+
+    #[test]
+    fn a_house_is_found_by_every_name_of_its_street() {
+        let (dir, streets) = &*NAMED_STREETS;
+        let searcher = TextSearcher::open(dir).expect("searcher");
+        let first = |query: &str| {
+            let hits = searcher
+                .search(&TextSearchOptions::new(query, 1))
+                .expect("search");
+            hits.into_iter().next().expect("an answer")
+        };
+        let mut found = 0;
+        let mut missed = Vec::new();
+        for street in streets {
+            let Some(house) = &street.house else {
+                continue;
+            };
+            for (_, name) in street.names.iter().filter(|(_, name)| *name != street.name) {
+                let query = format!("{} {name}, {}", street.number, street.town);
+                let hit = first(&query);
+                if hit.record.id == *house {
+                    found += 1;
+                } else if hit.matched.street != Some(PartMatch::Unmatched) {
+                    missed.push((query, &street.name, hit.record.id));
+                }
+            }
+        }
+        assert_eq!(missed, []);
+        assert!(found > 5, "{found}");
     }
 
     #[test]

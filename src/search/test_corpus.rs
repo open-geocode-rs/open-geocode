@@ -2854,6 +2854,7 @@ pub(crate) struct NamedStreet {
     pub(crate) lat: f64,
     pub(crate) number: String,
     pub(crate) town: String,
+    pub(crate) house: Option<String>,
     pub(crate) shop: String,
 }
 
@@ -2921,11 +2922,12 @@ fn write_street(
         write_located(writer, record, [lon + 0.0001, lat], context());
     };
     let even = 2 + 2 * random.below(48);
-    let (mut lat, mut number) = (40.0005, even.to_string());
+    let (mut lat, mut number, mut house_id) = (40.0005, even.to_string(), None);
     match kind {
         "stored" => {
             number += ["", "A", "-14", "/3", " bis"][random.below(5)];
             house(object_id + 1, number.clone(), None, lat);
+            house_id = (*stated == name).then(|| format!("osm:node:{}", object_id + 1));
         }
         "unit" => {
             let unit = (1 + random.below(90)).to_string();
@@ -2976,6 +2978,7 @@ fn write_street(
         lat,
         number,
         town,
+        house: house_id,
         shop: format!("Kiosk {}", town_name(at)),
     }
 }
