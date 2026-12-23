@@ -1688,6 +1688,20 @@ fn append_reverse_areas(
         areas.push((record_id, contexts.pack.record_summary(record_id)?, tier));
     }
     areas.sort_by_key(|(_, summary, tier)| (breadth(&summary.layer), std::cmp::Reverse(*tier)));
+    let boxes = areas
+        .iter()
+        .filter_map(|(record_id, summary, _)| Some((*record_id, summary.bbox?)))
+        .collect::<HashMap<_, _>>();
+    let holds = |outer: RowIndex, inner: RowIndex| {
+        let (Some(outer), Some(inner)) = (boxes.get(&outer), boxes.get(&inner)) else {
+            return false;
+        };
+        outer != inner
+            && outer[0] <= inner[0]
+            && outer[1] <= inner[1]
+            && outer[2] >= inner[2]
+            && outer[3] >= inner[3]
+    };
     for (record_id, summary, tier) in areas {
         let point = summary.point.ok_or_else(|| {
             Error::Inconsistent(format!("context record {record_id} has no point"))
@@ -1699,10 +1713,9 @@ fn append_reverse_areas(
             .take_while(|&layer| tier.is_none_or(|tier| layer < tier))
         {
             let area = point_context.tier_mut(layer);
-            if area
-                .as_ref()
-                .is_some_and(|area| area.record_id != record_id)
-            {
+            if area.as_ref().is_some_and(|area| {
+                area.record_id != record_id && !holds(record_id, area.record_id)
+            }) {
                 context.tier_mut(layer).clone_from(area);
             }
         }

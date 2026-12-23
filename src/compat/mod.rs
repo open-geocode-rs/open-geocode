@@ -1441,8 +1441,102 @@ mod tests {
                 &within,
             );
         }
+        write_areas_around_houses(writer, canada, &mut extents);
         writer.set_extents(extents);
         canada
+    }
+
+    const NESTS: usize = 30;
+
+    fn write_areas_around_houses(
+        writer: &mut crate::pack::fixture::PackFixture,
+        canada: u64,
+        extents: &mut Vec<(u64, crate::geo::Extent)>,
+    ) {
+        use crate::{
+            geo::Extent,
+            http::test_records::{address, house, place},
+            pack::RecordContext,
+            record::{PlaceLayer, Record, context::AdminContextTuple},
+        };
+        const TIERS: [PlaceLayer; 6] = [
+            PlaceLayer::Region,
+            PlaceLayer::District,
+            PlaceLayer::SubDistrict,
+            PlaceLayer::Locality,
+            PlaceLayer::SubLocality,
+            PlaceLayer::Neighbourhood,
+        ];
+        let mut random = crate::util::random::SplitMix64(2760);
+        for nest in 0..NESTS {
+            let at = [-100.0 + nest as f64, 65.0];
+            let depth = 2 + random.below(3);
+            let mut holder_of = TIERS.map(|_| random.below(depth));
+            holder_of.sort_unstable();
+            if random.coin() {
+                let moved = random.below(TIERS.len());
+                holder_of[moved] = random.below(depth);
+            }
+            let mut within = vec![(PlaceLayer::Country, canada)];
+            for level in 0..depth {
+                let held = || {
+                    let tiers = TIERS.into_iter().zip(holder_of);
+                    tiers.filter(|(_, holder)| *holder == level)
+                };
+                let Some((layer, _)) = held().next() else {
+                    continue;
+                };
+                let id = 1000 + (nest * 10 + level) as i64;
+                let name = format!("Nest {nest} Area {level}");
+                let area = Record::Place(layer, place(id, &name, "admin_level:8", at));
+                let record_id = writer.add(&area, None).expect("area");
+                let half = 0.2 / f64::from(1 << level);
+                let sides = [at[0] - half, at[1] - half, at[0] + half, at[1] + half];
+                let sides = sides.map(|side| (side * 1e7) as i32);
+                extents.push((record_id, Extent::from_sides(sides)));
+                within.extend(held().map(|(tier, _)| (tier, record_id)));
+            }
+            let context = RecordContext {
+                admin_context: AdminContextTuple::from_tiers(within),
+                ..Default::default()
+            };
+            let home = house(2000 + nest as i64, at, address("7", "Nest Street"));
+            writer.add(&home.into(), Some(context)).expect("house");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_area_around_a_house_names_an_area_it_holds_as_the_one_around_it() {
+        use crate::http::server::router_tests::state_for;
+        let pack = DEFAULTS.join("pack");
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
+        let side = |bbox: &Value, at: usize| bbox[at].as_f64().expect("side");
+        let (mut areas, mut parents) = (0, 0);
+        for nest in 0..NESTS {
+            let uri = format!("/reverse?lat=65&lon={}", nest as f64 - 100.0);
+            let answer = get_json(&router, uri).await;
+            let features = answer["features"].as_array().expect("features");
+            let box_of = |id: &Value| {
+                features
+                    .iter()
+                    .map(|feature| &feature["properties"])
+                    .find(|properties| properties["id"] == *id)
+                    .map(|properties| &properties["bbox"])
+                    .filter(|bbox| !bbox.is_null())
+            };
+            for properties in features.iter().map(|feature| &feature["properties"]) {
+                let Some(own) = box_of(&properties["id"]) else {
+                    continue;
+                };
+                areas += 1;
+                let around = properties["context"].as_object().expect("context");
+                for bbox in around.values().filter_map(|area| box_of(&area["id"])) {
+                    assert!(side(bbox, 0) < side(own, 0), "{properties}");
+                    parents += 1;
+                }
+            }
+        }
+        assert!(areas > NESTS && parents > NESTS, "{areas} {parents}");
     }
 
     struct GeneratedPlace {

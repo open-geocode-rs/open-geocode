@@ -3307,6 +3307,8 @@ og's own answer keeps its layer, since its context names the city in a field of 
 The rule reads only the layer, the area's box and the town in the context, and no country, name or id, so it holds for every country alike.
 Whatever the nesting, a place typed as a city is never given another city.
 `no_vendor_answer_contradicts_itself_about_the_town_of_a_place` checks that over generated places.
+Asked for the areas around a house, og leaves out of an area's context every area that lies inside it, so an area mapped at two tiers does not name its own child as its town.
+`no_area_around_a_house_names_an_area_it_holds_as_the_one_around_it` checks that over generated nestings.
 Asked for one layer at a point, og lists the areas around the point and not around the area, so a county found there lists itself above the town it holds.
 An area that its own answer lists at a district tier is therefore no part of the town.
 `an_area_is_a_part_of_a_town_by_name_or_at_a_point_only_if_that_town_holds_it` checks this against the boxes of the areas in the shared test Pack.
