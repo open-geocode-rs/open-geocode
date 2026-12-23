@@ -606,7 +606,7 @@ pub(crate) const PLACES: Lookup<PlacesParams, Named<PlacesRequest>, ForwardColle
         place: |named| places_place(&named.request),
         answer: |state, named| {
             let mut collection = places_answer(state, named.request)?;
-            api::localize_forward(
+            api::localize_forward_with_streets(
                 &state.pack,
                 state.searcher.spatial(),
                 &mut collection,
@@ -1115,7 +1115,7 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
         }
     };
     api::measure_from(&mut collection, focus);
-    api::localize_forward(
+    api::localize_forward_with_streets(
         &state.pack,
         state.searcher.spatial(),
         &mut collection,
@@ -1262,7 +1262,7 @@ pub(crate) async fn of_categories(
             let hits = pois_of_categories(&worker, &categories, around, limit, &countries, bbox)?;
             let mut collection = api::forward_collection(&worker.pack, String::new(), hits)?;
             api::measure_from(&mut collection, focus);
-            api::localize_forward(
+            api::localize_forward_with_streets(
                 &worker.pack,
                 worker.searcher.spatial(),
                 &mut collection,
@@ -1713,7 +1713,7 @@ pub(crate) const GEOCODE: Lookup<
     place: |named| geocode_place(&named.request),
     answer: |state, named| {
         let mut collection = geocode_answer(state, named.request)?;
-        api::localize_forward(
+        api::localize_forward_with_streets(
             &state.pack,
             state.searcher.spatial(),
             &mut collection,
@@ -1971,7 +1971,7 @@ pub(crate) const REVERSE: Lookup<ReverseParams, Named<ReverseRequest>, ReverseCo
         place: |named| reverse_place(&named.request.options),
         answer: |state, named| {
             let mut collection = reverse_answer(state, named.request)?;
-            api::localize_reverse(
+            api::localize_reverse_with_streets(
                 &state.pack,
                 state.searcher.spatial(),
                 &mut collection,

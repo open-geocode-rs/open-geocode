@@ -164,7 +164,11 @@ impl LocalizedText {
     fn named(common: &Common, language: &Language) -> Self {
         Self {
             text: common.name.clone(),
-            language_code: language.of(common.record_id, &common.context),
+            language_code: common
+                .street_language
+                .clone()
+                .filter(|_| common.layer != Layer::Poi)
+                .or_else(|| language.of(common.record_id, &common.context)),
         }
     }
 }
@@ -651,7 +655,8 @@ fn address_components(common: &Common, language: &Language) -> Vec<AddressCompon
                 .then(|| compat::us_street(address))
                 .flatten()
                 .unwrap_or_else(|| street.to_string()),
-            ..named(street, &["route"])
+            language_code: common.street_language.clone().or_else(|| local.clone()),
+            ..component(street, &["route"])
         });
     }
     let holding = [

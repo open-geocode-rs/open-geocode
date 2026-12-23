@@ -1645,25 +1645,11 @@ impl Reader {
     }
 
     pub fn language_name_as(&self, record_id: RowIndex, language: &str) -> Option<(&str, &str)> {
-        let names = self.language_names.get(&record_id)?;
-        let find = |wanted: &str| {
-            names
-                .iter()
-                .find(|(code, _)| code.eq_ignore_ascii_case(wanted))
-                .map(|(code, name)| (code.as_str(), name.as_str()))
-        };
-        find(language).or_else(|| {
-            let mut subtags = language.split(['-', '_']);
-            let base = subtags.next()?;
-            if base.len() == language.len() {
-                return None;
-            }
-            let found = find(base)?;
-            match subtags.find(|subtag| is_script_subtag(subtag)) {
-                Some(script) => written_in(found.1, script).then_some(found),
-                None => Some(found),
-            }
-        })
+        name_as(self.names_by_language(record_id), language)
+    }
+
+    pub(crate) fn street_names(&self, street: RowIndex) -> Result<LanguageNames> {
+        Ok(self.names_by_language(street).to_vec())
     }
 
     pub fn timezone(&self, record_id: RowIndex) -> Result<Option<&str>> {
@@ -1992,6 +1978,30 @@ fn written_in(name: &str, code: &str) -> bool {
         .filter(|script| !matches!(script, Script::Common | Script::Inherited))
         .peekable();
     letters.peek().is_some() && letters.all(|script| script == wanted)
+}
+
+pub(crate) fn name_as<'a>(
+    names: &'a [(String, String)],
+    language: &str,
+) -> Option<(&'a str, &'a str)> {
+    let find = |wanted: &str| {
+        names
+            .iter()
+            .find(|(code, _)| code.eq_ignore_ascii_case(wanted))
+            .map(|(code, name)| (code.as_str(), name.as_str()))
+    };
+    find(language).or_else(|| {
+        let mut subtags = language.split(['-', '_']);
+        let base = subtags.next()?;
+        if base.len() == language.len() {
+            return None;
+        }
+        let found = find(base)?;
+        match subtags.find(|subtag| is_script_subtag(subtag)) {
+            Some(script) => written_in(found.1, script).then_some(found),
+            None => Some(found),
+        }
+    })
 }
 
 impl crate::parse::lattice::LatticeTagger {

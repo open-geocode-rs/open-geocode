@@ -2710,6 +2710,37 @@ Evidence.
 
 Vienna tagged in Wien.
 
+### A language renames the street an answer states and nothing else
+
+Where. `localize_street`, `read_street_names` and `relabel_own` in `src/response.rs`, `numbered_street` in `src/record/labels.rs`.
+
+With `lang`, a stored house, a house on an interpolation line, a TIGER or neighbour estimate and a business on a street all go through one function.
+It writes the line again from its parts, the number as it stands and then the street in the language asked, so no kind of answer can lose its number to a translated name.
+The name, the label, the address lines and `address.street` take the same street, and the number, unit, id, layer, point and areas stay as they were.
+A street with no name in the language asked leaves the answer byte for byte as it is without `lang`.
+Every rule reads the names the map holds and none names a country, a language or a data source.
+A TIGER estimate reads the names of the street its range is on.
+Any other answer takes the nearest street within 500 m that goes by the stated name in any language, because a house may be tagged with any of its street's names.
+Google's `route` is marked with the language of the name it shows.
+In `/autocomplete` without `lang`, a street typed by one of its names in another language is shown by the name typed, as a town already is, so the suggestion shows why it matched.
+
+Not done.
+
+- A house answered without `lang` keeps the street name its own tag states, whichever name was typed.
+- A street the map gives no name in the language asked is not transliterated and not machine translated.
+- A block or place name standing where the street would (`addr:place`) is not looked up, because it names an area and not a street.
+
+Rejected.
+
+- **Replace an answer's whole name with the name of the record it points to.** An estimate points to its street, so `850 Grant Avenue` became the street alone.
+- **A branch for each kind of house.** The kind that was not thought of is the one that breaks.
+- **Store the translated street on each house.** Every house on the street would repeat it.
+
+Evidence.
+
+`lang_changes_the_street_of_an_answer_and_nothing_else` writes 24 streets named in ten scripts with random sets of languages, each with one kind of house or business, and compares every forward and reverse answer with and without `lang`.
+`every_vendor_names_the_street_in_the_language_and_keeps_the_number` asks Google, Mapbox and HERE the same.
+
 ### Basemap is served raw with no guard and shutdown stops jobs first
 
 Where. `build_router` in `src/runtime.rs`.

@@ -796,6 +796,108 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_estimated_house_keeps_its_number_when_lang_names_its_street() {
+        use crate::http::{server::router_tests::state_for, test_reply::get_ok};
+        let router = crate::runtime::build_router(state_for(&NUMBERS, true), None, None);
+        let tiger = "50%20Queen%20Street%20West,%20Fairview";
+        for (uri, id, name, label, street) in [
+            (
+                format!("/geocode?q={tiger}&lang=zh"),
+                "derived:tiger:820:L:50",
+                "50 皇后西街",
+                "50 皇后西街, Fairview, RI, 02852",
+                "皇后西街",
+            ),
+            (
+                format!("/geocode?q={tiger}&lang=en"),
+                "derived:tiger:820:L:50",
+                "50 Queen Street West",
+                "50 Queen Street West, Fairview, RI, 02852",
+                "Queen Street West",
+            ),
+            (
+                format!("/autocomplete?q={tiger}&lang=zh"),
+                "derived:tiger:820:L:50",
+                "50 皇后西街",
+                "50 皇后西街, Fairview, RI, 02852",
+                "皇后西街",
+            ),
+            (
+                "/reverse?lon=-71.40002&lat=41.8005&lang=zh".to_string(),
+                "derived:tiger:820:L:50",
+                "50 皇后西街",
+                "50 皇后西街, Fairview, Rhode Island, 02852",
+                "皇后西街",
+            ),
+            (
+                "/geocode?q=50%20Wellesley%20Street&lang=mi".to_string(),
+                "osm:way:620:interp:2-98",
+                "50 Te Tiriti o Wellesley",
+                "50 Te Tiriti o Wellesley",
+                "Te Tiriti o Wellesley",
+            ),
+            (
+                "/reverse?lon=-79.0&lat=43.0008&lang=mi".to_string(),
+                "osm:way:620:interp:2-98",
+                "78 Te Tiriti o Wellesley",
+                "78 Te Tiriti o Wellesley",
+                "Te Tiriti o Wellesley",
+            ),
+            (
+                "/geocode?q=14%20Bayview%20Avenue&lang=fr".to_string(),
+                "derived:estimate:14:osm:node:710:osm:node:711",
+                "14 Avenue Bayview",
+                "14 Avenue Bayview",
+                "Avenue Bayview",
+            ),
+        ] {
+            let answer = get_ok(&router, &uri).await;
+            let found = &answer["features"][0]["properties"];
+            assert_eq!(
+                [
+                    &found["id"],
+                    &found["name"],
+                    &found["label"],
+                    &found["address"]["street"],
+                ],
+                [id, name, label, street],
+                "{uri}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_vendor_keeps_the_number_of_an_estimated_house_in_the_language_asked() {
+        use crate::http::{server::router_tests::state_for, test_reply::get_ok};
+        let router = crate::runtime::build_router(state_for(&NUMBERS, true), None, None);
+        let q = "50%20Queen%20Street%20West,%20Fairview";
+        for (uri, pointer, named) in [
+            (
+                format!("/compat/google/v4/geocode/address?addressQuery={q}&languageCode=zh"),
+                "/results/0/postalAddress/addressLines/0",
+                "50 皇后西街",
+            ),
+            (
+                format!("/compat/mapbox/search/geocode/v6/forward?q={q}&language=zh"),
+                "/features/0/properties/name",
+                "50 皇后西街",
+            ),
+            (
+                format!("/compat/here/v1/geocode?q={q}&lang=zh"),
+                "/items/0/title",
+                "50 皇后西街, Fairview, RI, 02852",
+            ),
+        ] {
+            let answer = get_ok(&router, &uri).await;
+            assert_eq!(
+                answer.pointer(pointer).and_then(serde_json::Value::as_str),
+                Some(named),
+                "{uri} {answer}"
+            );
+        }
+    }
+
     #[test]
     fn a_range_on_the_written_street_beats_a_rooftop_missing_its_direction() {
         let searcher = TextSearcher::open(&*AUTOCOMPLETE).expect("searcher");

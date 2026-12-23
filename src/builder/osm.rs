@@ -8612,6 +8612,7 @@ mod tests {
         inside_tiered(&mut map);
         two_language_streets(&mut map);
         street_of_parts_in_two_languages(&mut map);
+        port_avenue(&mut map);
         let kept = std::mem::take(&mut map.kept);
         let built = Built::new(
             "admin-cells",
@@ -8805,8 +8806,13 @@ mod tests {
         };
         let reversed = |lon: f64, lat: f64, code: &str| {
             let mut answer = reverse_at(lon, lat);
-            crate::response::localize_reverse(&pack, &streets, &mut answer, &in_language(code))
-                .expect("localize");
+            crate::response::localize_reverse_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &in_language(code),
+            )
+            .expect("localize");
             named(&answer.features[0].properties.common)
         };
         let found = |query: &str, code: &str| {
@@ -8815,8 +8821,13 @@ mod tests {
                 .expect("search");
             let mut answer =
                 crate::response::forward_collection(&pack, String::new(), hits).expect("render");
-            crate::response::localize_forward(&pack, &streets, &mut answer, &in_language(code))
-                .expect("localize");
+            crate::response::localize_forward_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &in_language(code),
+            )
+            .expect("localize");
             named(&answer.features[0].properties.common)
         };
         let answer = |name: &str, label: &str, street: &str| {
@@ -8863,8 +8874,13 @@ mod tests {
         let parts = |code: &str| {
             let mut answer = reverse_at(4.002, 51.3003);
             let languages = crate::response::Languages::parse(code).expect("language");
-            crate::response::localize_reverse(&pack, &streets, &mut answer, &languages)
-                .expect("localize");
+            crate::response::localize_reverse_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &languages,
+            )
+            .expect("localize");
             let address = answer.features[0].properties.common.address.clone();
             (address.street, address.street_parts)
         };
@@ -8898,8 +8914,13 @@ mod tests {
             let mut answer =
                 crate::response::forward_collection(&pack, String::new(), hits).expect("render");
             let languages = crate::response::Languages::parse(code).expect("language");
-            crate::response::localize_forward(&pack, &streets, &mut answer, &languages)
-                .expect("localize");
+            crate::response::localize_forward_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &languages,
+            )
+            .expect("localize");
             let properties = answer.features[0].properties.clone();
             (
                 properties.common.name,
@@ -8931,6 +8952,128 @@ mod tests {
                 typed
             )
         );
+    }
+
+    fn port_avenue(map: &mut Map) {
+        let [boundary, level, name] = admin("8", "València");
+        map.area(
+            [39.44, -0.36, 39.48, -0.30],
+            &[boundary, level, name, ("name:es", "Valencia")],
+        );
+        let avenue = [map.point(39.46, -0.35, &[]), map.point(39.46, -0.34, &[])];
+        map.over(
+            &avenue,
+            &[
+                ("highway", "residential"),
+                ("name", "Avinguda del Port"),
+                ("name:ca", "Avinguda del Port"),
+                ("name:es", "Avenida del Puerto"),
+            ],
+        );
+        map.point(
+            39.4602,
+            -0.348,
+            &[
+                ("addr:housenumber", "26"),
+                ("addr:street", "Avinguda del Port"),
+            ],
+        );
+        map.point(
+            39.4602,
+            -0.342,
+            &[
+                ("addr:housenumber", "80"),
+                ("addr:street", "Avenida del Puerto"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_house_tagged_with_another_name_of_its_street_takes_the_asked_one() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let named = |code: &str| {
+            let mut answer = reverse_at(-0.342, 39.4602);
+            let languages = crate::response::Languages::parse(code).expect("language");
+            crate::response::localize_reverse_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &languages,
+            )
+            .expect("localize");
+            let common = &answer.features[0].properties.common;
+            (common.name.clone(), common.address.street.clone())
+        };
+        let answer = |name: &str, street: &str| (name.to_string(), Some(street.to_string()));
+        assert_eq!(
+            named(""),
+            answer("80 Avenida del Puerto", "Avenida del Puerto")
+        );
+        assert_eq!(
+            named("ca"),
+            answer("80 Avinguda del Port", "Avinguda del Port")
+        );
+        assert_eq!(
+            named("es"),
+            answer("80 Avenida del Puerto", "Avenida del Puerto")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_street_is_suggested_by_the_name_typed_unless_a_language_is_asked() {
+        use crate::http::{server::router_tests::state_for, test_reply::get_ok};
+        let router = crate::runtime::build_router(state_for(&ADMIN.built.pack(), true), None, None);
+        for (typed, lang, label) in [
+            ("Avenida%20del%20Pue", "", "Avenida del Puerto, Valencia"),
+            ("Avinguda%20del%20Po", "", "Avinguda del Port, València"),
+            (
+                "Avenida%20del%20Pue",
+                "&lang=ca",
+                "Avinguda del Port, València",
+            ),
+        ] {
+            let answer = get_ok(
+                &router,
+                format!("/autocomplete?q={typed}&layer=street{lang}"),
+            )
+            .await;
+            assert_eq!(
+                answer["features"][0]["properties"]["label"], label,
+                "{typed}{lang}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn google_says_which_language_names_the_street() {
+        use crate::http::{server::router_tests::state_for, test_reply::get_ok};
+        let router = crate::runtime::build_router(state_for(&ADMIN.built.pack(), true), None, None);
+        for (asked, street, code) in [
+            ("es", "Avenida del Puerto", serde_json::json!("es")),
+            ("ca", "Avinguda del Port", serde_json::json!("ca")),
+            ("de", "Avinguda del Port", serde_json::Value::Null),
+        ] {
+            let answer = get_ok(
+                &router,
+                format!(
+                    "/compat/google/v4/geocode/address?addressQuery=26%20Avinguda%20del%20Port,%20Val%C3%A8ncia&languageCode={asked}"
+                ),
+            )
+            .await;
+            let route = answer["results"][0]["addressComponents"]
+                .as_array()
+                .expect("components")
+                .iter()
+                .find(|component| component["types"][0] == "route")
+                .expect("a route");
+            assert_eq!(
+                (&route["longText"], &route["languageCode"]),
+                (&serde_json::json!(street), &code),
+                "{asked}"
+            );
+        }
     }
 
     fn villages(map: &mut Map) {
