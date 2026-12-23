@@ -898,6 +898,55 @@ pub(crate) fn town_of<'a>(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaceInTown {
+    Part,
+    TownOfItsOwn,
+    NoOtherTown,
+}
+
+impl PlaceInTown {
+    pub(crate) fn of(common: &crate::api::Common) -> Self {
+        let context = &common.context;
+        let is_this = |area: &Option<crate::api::ContextArea>| {
+            area.as_ref().is_some_and(|area| area.id == common.id)
+        };
+        Self::read(
+            common.layer,
+            &common.name,
+            common.bbox,
+            context.locality.as_ref().map(|town| town.name.as_str()),
+            is_this(&context.district) || is_this(&context.subdistrict),
+        )
+    }
+
+    pub(crate) fn read(
+        layer: Layer,
+        name: &str,
+        bbox: Option<[f64; 4]>,
+        town: Option<&str>,
+        is_the_district_around_the_town: bool,
+    ) -> Self {
+        let inside_another_town = !is_the_district_around_the_town
+            && town.is_some_and(|town| !town.trim().eq_ignore_ascii_case(name.trim()));
+        let is_mapped_as_an_area = bbox.is_some();
+        match layer {
+            Layer::Locality | Layer::District if inside_another_town && is_mapped_as_an_area => {
+                Self::Part
+            }
+            Layer::Locality if inside_another_town => Self::TownOfItsOwn,
+            _ => Self::NoOtherTown,
+        }
+    }
+
+    pub(crate) fn shown_layer(self, layer: Layer) -> Layer {
+        match self {
+            Self::Part => Layer::Neighbourhood,
+            Self::TownOfItsOwn | Self::NoOtherTown => layer,
+        }
+    }
+}
+
 pub(crate) fn us_street(address: &crate::api::Address) -> Option<String> {
     let street = address.street.as_deref()?;
     let parts = address.street_parts.as_ref();
@@ -1192,13 +1241,15 @@ mod tests {
             .collect(),
         );
         writer.set_default_languages([(country, "en".to_string())].into_iter().collect());
+        let canada = write_towns_within_towns(&mut writer, country);
         writer.set_country_codes(
-            [(
-                country,
-                crate::country::CountryCode::parse("US").expect("code"),
-            )]
-            .into_iter()
-            .collect(),
+            [(country, "US"), (canada, "CA")]
+                .map(|(area, code)| {
+                    let code = crate::country::CountryCode::parse(code).expect("code");
+                    (area, code)
+                })
+                .into_iter()
+                .collect(),
         );
         writer.set_plate_codes([(county, "SIM".to_string())].into_iter().collect());
         writer.set_subdivision_codes([(paris, "FR-75C".to_string())].into_iter().collect());
@@ -1269,6 +1320,385 @@ mod tests {
         writer.add(&front.into(), context).expect("front door");
         write_nested_areas(&mut writer);
         writer.finish().expect("finish");
+    }
+
+    fn write_towns_within_towns(
+        writer: &mut crate::pack::fixture::PackFixture,
+        united_states: u64,
+    ) -> u64 {
+        use crate::{
+            geo::Extent,
+            http::test_records::place,
+            pack::RecordContext,
+            record::{PlaceLayer, Record},
+        };
+        let mut extents = Vec::new();
+        let mut town = |layer,
+                        name: &str,
+                        id: i64,
+                        at: [f64; 2],
+                        half_side: Option<f64>,
+                        within: &[(PlaceLayer, u64)]| {
+            let context = (!within.is_empty()).then(|| RecordContext {
+                admin_context: crate::record::context::AdminContextTuple::from_tiers(
+                    within.iter().copied(),
+                ),
+                ..Default::default()
+            });
+            let record = Record::Place(layer, place(id, name, "admin_level:8", at));
+            let record_id = writer.add(&record, context).expect("town");
+            extents.extend(half_side.map(|half| {
+                let sides = [at[0] - half, at[1] - half, at[0] + half, at[1] + half];
+                let extent = Extent::from_sides(sides.map(|side| (side * 1e7) as i32));
+                (record_id, extent)
+            }));
+            record_id
+        };
+        let canada = town(PlaceLayer::Country, "Canada", 201, [-96.0, 60.0], None, &[]);
+        let toronto = town(
+            PlaceLayer::Locality,
+            "Toronto",
+            202,
+            [-79.4, 43.7],
+            Some(0.4),
+            &[(PlaceLayer::Country, canada)],
+        );
+        town(
+            PlaceLayer::Locality,
+            "Scarborough",
+            203,
+            [-79.25, 43.77],
+            Some(0.1),
+            &[
+                (PlaceLayer::Country, canada),
+                (PlaceLayer::Locality, toronto),
+            ],
+        );
+        let new_york = town(
+            PlaceLayer::Locality,
+            "City of New York",
+            204,
+            [-73.9, 40.7],
+            Some(0.4),
+            &[(PlaceLayer::Country, united_states)],
+        );
+        let in_new_york = [
+            (PlaceLayer::Country, united_states),
+            (PlaceLayer::Locality, new_york),
+        ];
+        town(
+            PlaceLayer::District,
+            "Brooklyn",
+            205,
+            [-73.95, 40.65],
+            Some(0.1),
+            &in_new_york,
+        );
+        town(
+            PlaceLayer::Locality,
+            "Gotham",
+            206,
+            [-74.0, 40.71],
+            None,
+            &in_new_york,
+        );
+        let trois_rivieres = town(
+            PlaceLayer::Locality,
+            "Trois-Rivières",
+            207,
+            [-72.6, 46.35],
+            Some(0.3),
+            &[(PlaceLayer::Country, canada)],
+        );
+        town(
+            PlaceLayer::Locality,
+            "Trois-Rivières",
+            208,
+            [-72.55, 46.34],
+            Some(0.05),
+            &[
+                (PlaceLayer::Country, canada),
+                (PlaceLayer::Locality, trois_rivieres),
+            ],
+        );
+        for (place, id) in generated_places().into_iter().zip(300..) {
+            let within = std::iter::once((PlaceLayer::Country, canada))
+                .chain(place.town.map(|named| {
+                    let town = if named == "Toronto" {
+                        toronto
+                    } else {
+                        trois_rivieres
+                    };
+                    (PlaceLayer::Locality, town)
+                }))
+                .collect::<Vec<_>>();
+            town(
+                place.tier,
+                &place.name,
+                id,
+                [-100.0 + 0.1 * (id - 300) as f64, 55.0],
+                place.is_area.then_some(0.01),
+                &within,
+            );
+        }
+        writer.set_extents(extents);
+        canada
+    }
+
+    struct GeneratedPlace {
+        name: String,
+        tier: crate::record::PlaceLayer,
+        is_area: bool,
+        town: Option<&'static str>,
+    }
+
+    fn generated_places() -> Vec<GeneratedPlace> {
+        use crate::record::PlaceLayer;
+        const PLACES: usize = 40;
+        const SYLLABLES: [&str; 8] = ["bra", "kel", "dun", "mor", "fis", "gow", "zat", "lup"];
+        let mut random = crate::util::random::SplitMix64(276);
+        (0..PLACES)
+            .map(|at| GeneratedPlace {
+                name: [at / 8, at % 8, (at * 3 + 1) % 8, (at * 5 + at / 8) % 8]
+                    .map(|syllable| SYLLABLES[syllable])
+                    .concat(),
+                tier: [
+                    PlaceLayer::District,
+                    PlaceLayer::Locality,
+                    PlaceLayer::SubLocality,
+                    PlaceLayer::Neighbourhood,
+                ][random.below(4)],
+                is_area: random.coin(),
+                town: [None, Some("Toronto"), Some("Trois-Rivières")][random.below(3)],
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn no_vendor_answer_contradicts_itself_about_the_town_of_a_place() {
+        use crate::record::PlaceLayer;
+        for place in generated_places() {
+            let GeneratedPlace {
+                name,
+                tier,
+                is_area,
+                town,
+            } = &place;
+            let case = format!("{name} {tier:?} area:{is_area} in {town:?}");
+            let [google, here, mapbox, precisely] = asked_of_every_vendor(name, "CAN").await;
+
+            let components = google_components(&google);
+            let of_type = |wanted: &str| {
+                components
+                    .iter()
+                    .filter(|(kind, _)| *kind == wanted)
+                    .map(|(_, text)| *text)
+                    .collect::<Vec<_>>()
+            };
+            let google_type = google["types"][0].as_str().expect("type");
+            let here_type = here["localityType"].as_str();
+            let mapbox_type = mapbox["feature_type"].as_str().expect("type");
+            let precisely_type = precisely["location"]["explanation"]["type"].as_str();
+            if google_type == "locality" {
+                let others = of_type("locality");
+                assert!(others.iter().all(|text| text == name), "{case} {google}");
+            }
+            if here_type == Some("city") {
+                assert_eq!(here["address"]["city"], *name, "{case} {here}");
+            }
+            if mapbox_type == "place" {
+                assert_eq!(mapbox["context"]["place"]["name"], *name, "{case} {mapbox}");
+            }
+            if precisely_type == Some("TOWN_CENTROID") {
+                let city = &precisely["address"]["city"]["longName"];
+                assert_eq!(city, name, "{case} {precisely}");
+            }
+
+            let part = *is_area && *tier != PlaceLayer::Neighbourhood && town.is_some();
+            assert_eq!(google_type == "sublocality", part, "{case} {google}");
+            assert_eq!(mapbox_type == "locality", part, "{case} {mapbox}");
+            if let Some(town) = town.filter(|_| part) {
+                assert_eq!(of_type("sublocality"), [name.as_str()], "{case} {google}");
+                assert_eq!(of_type("locality"), [town], "{case} {google}");
+                assert_eq!(here_type, Some("district"), "{case} {here}");
+                assert_eq!(here["address"]["district"], *name, "{case} {here}");
+                assert_eq!(here["address"]["city"], town, "{case} {here}");
+                assert_eq!(
+                    mapbox["context"]["locality"]["name"], *name,
+                    "{case} {mapbox}"
+                );
+                assert_eq!(mapbox["context"]["place"]["name"], town, "{case} {mapbox}");
+                let address = &precisely["address"];
+                assert_eq!(
+                    address["neighborhood"]["longName"], *name,
+                    "{case} {precisely}"
+                );
+                assert_eq!(address["city"]["longName"], town, "{case} {precisely}");
+            }
+        }
+    }
+
+    async fn asked_of_every_vendor(name: &str, country: &str) -> [Value; 4] {
+        use crate::http::server::router_tests::state_for;
+        let pack = DEFAULTS.join("pack");
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
+        let q = name.replace(' ', "%20").replace('è', "%C3%A8");
+        let google = get_json(
+            &router,
+            format!("/compat/google/v4/geocode/address?addressQuery={q}"),
+        )
+        .await;
+        let here = get_json(&router, format!("/compat/here/v1/geocode?q={q}")).await;
+        let mapbox = get_json(
+            &router,
+            format!("/compat/mapbox/search/geocode/v6/forward?q={q}"),
+        )
+        .await;
+        let body = serde_json::json!({"addresses": [{"addressLines": [name], "country": country}]});
+        let request = axum::http::Request::post("/compat/precisely/v1/geocode")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let precisely = send(&router, request).await.json();
+        [
+            google["results"][0].clone(),
+            here["items"][0].clone(),
+            mapbox["features"][0]["properties"].clone(),
+            precisely["responses"][0]["results"][0].clone(),
+        ]
+    }
+
+    fn google_components(result: &Value) -> Vec<(&str, &str)> {
+        result["addressComponents"]
+            .as_array()
+            .expect("components")
+            .iter()
+            .map(|component| {
+                (
+                    component["types"][0].as_str().expect("type"),
+                    component["longText"].as_str().expect("text"),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_town_area_inside_a_larger_town_is_a_part_of_it_to_every_vendor() {
+        for (name, town, country, alpha3) in [
+            ("Scarborough", "Toronto", "Canada", "CAN"),
+            ("Brooklyn", "City of New York", "United States", "USA"),
+        ] {
+            let [google, here, mapbox, precisely] = asked_of_every_vendor(name, alpha3).await;
+            assert_eq!(
+                google["types"],
+                serde_json::json!(["sublocality", "political"]),
+                "{google}"
+            );
+            assert_eq!(
+                google_components(&google),
+                [
+                    ("sublocality", name),
+                    ("locality", town),
+                    ("country", country)
+                ],
+                "{google}"
+            );
+            assert_eq!(
+                (
+                    &google["postalAddress"]["sublocality"],
+                    &google["postalAddress"]["locality"]
+                ),
+                (&serde_json::json!(name), &serde_json::json!(town)),
+                "{google}"
+            );
+
+            assert_eq!(here["resultType"], "locality", "{here}");
+            assert_eq!(here["localityType"], "district", "{here}");
+            assert_eq!(here.get("administrativeAreaType"), None, "{here}");
+            assert_eq!(here["address"]["district"], name, "{here}");
+            assert_eq!(here["address"]["city"], town, "{here}");
+            assert_eq!(here["address"].get("county"), None, "{here}");
+
+            assert_eq!(mapbox["feature_type"], "locality", "{mapbox}");
+            let context = &mapbox["context"];
+            assert_eq!(context["locality"]["name"], name, "{mapbox}");
+            assert_eq!(
+                context["locality"]["mapbox_id"], mapbox["mapbox_id"],
+                "{mapbox}"
+            );
+            assert_eq!(context["place"]["name"], town, "{mapbox}");
+            assert_eq!(context.get("district"), None, "{mapbox}");
+            assert_eq!(
+                mapbox["place_formatted"],
+                format!("{town}, {country}"),
+                "{mapbox}"
+            );
+
+            let address = &precisely["address"];
+            assert_eq!(address["neighborhood"]["longName"], name, "{precisely}");
+            assert_eq!(address["city"]["longName"], town, "{precisely}");
+            assert_eq!(address.get("admin2"), None, "{precisely}");
+            assert_eq!(
+                precisely["location"]["explanation"]["type"], "SUB_TOWN_CENTROID",
+                "{precisely}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_town_point_or_an_area_named_as_its_town_stays_a_town() {
+        for (name, alpha3) in [("Gotham", "USA"), ("Trois-Rivières", "CAN")] {
+            let [google, here, mapbox, precisely] = asked_of_every_vendor(name, alpha3).await;
+            assert_eq!(
+                google["types"],
+                serde_json::json!(["locality", "political"]),
+                "{google}"
+            );
+            assert_eq!(here["localityType"], "city", "{here}");
+            assert_eq!(here["address"]["city"], name, "{here}");
+            assert_eq!(mapbox["feature_type"], "place", "{mapbox}");
+            assert_eq!(mapbox["context"]["place"]["name"], name, "{mapbox}");
+            assert_eq!(
+                precisely["location"]["explanation"]["type"], "TOWN_CENTROID",
+                "{precisely}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_district_that_its_own_answer_lists_above_the_town_is_no_part_of_it() {
+        let read = |is_the_district_around_the_town| {
+            PlaceInTown::read(
+                Layer::District,
+                "Providence County",
+                Some([-71.8, 41.7, -71.3, 42.0]),
+                Some("Providence"),
+                is_the_district_around_the_town,
+            )
+        };
+        assert_eq!(read(false), PlaceInTown::Part);
+        assert_eq!(read(true), PlaceInTown::NoOtherTown);
+        assert_eq!(read(true).shown_layer(Layer::District), Layer::District);
+    }
+
+    #[tokio::test]
+    async fn a_type_filter_finds_a_part_of_a_town_as_that_part() {
+        use crate::http::server::router_tests::state_for;
+        let pack = DEFAULTS.join("pack");
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
+        for (types, found) in [("locality", 1), ("place", 0)] {
+            let uri =
+                format!("/compat/mapbox/search/geocode/v6/forward?q=Scarborough&types={types}");
+            let mapbox = get_json(&router, uri).await;
+            let features = mapbox["features"].as_array().expect("features");
+            assert_eq!(features.len(), found, "{mapbox}");
+        }
+        for (types, found) in [("area", 1), ("city", 0)] {
+            let uri = format!("/compat/here/v1/geocode?q=Scarborough&types={types}");
+            let here = get_json(&router, uri).await;
+            let items = here["items"].as_array().expect("items");
+            assert_eq!(items.len(), found, "{here}");
+        }
     }
 
     fn write_nested_areas(writer: &mut crate::pack::fixture::PackFixture) {

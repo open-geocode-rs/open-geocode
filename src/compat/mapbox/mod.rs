@@ -19,7 +19,7 @@ use crate::{
         Accuracy, Attribution, Common, ForwardCollection, ForwardFeature, PartMatch, QueryMatch,
         ReverseCollection, ReverseFeature,
     },
-    compat::{Args, VendorError, encode_area_id, encode_id, native},
+    compat::{Args, PlaceInTown, VendorError, encode_area_id, encode_id, native},
     http::problem::Problem,
     http::server::AppState,
     iso,
@@ -347,6 +347,7 @@ fn admitted(types: Option<&Types>, common: &Common) -> bool {
 
 fn feature_type(common: &Common) -> &'static str {
     match common.layer {
+        _ if PlaceInTown::of(common) == PlaceInTown::Part => "locality",
         Layer::Address => "address",
         Layer::Interpolation if is_address(common) => "address",
         Layer::Interpolation | Layer::Street => "street",
@@ -741,7 +742,8 @@ impl Translated {
             address_line(parts.housenumber.as_deref(), address_subject)
         };
         let context = context(common, &mapbox_id, is_address);
-        let place_formatted = place_line(common.layer, &context);
+        let place_formatted =
+            place_line(PlaceInTown::of(common).shown_layer(common.layer), &context);
         let address_name = if common.layer == Layer::Poi {
             address.as_deref().filter(|_| address_subject.is_some())
         } else {
@@ -883,7 +885,9 @@ fn context(common: &Common, mapbox_id: &str, is_address: bool) -> Context<Area> 
         context.street = stated(&parts.street);
         return context;
     }
+    let part_of_a_town = PlaceInTown::of(common) == PlaceInTown::Part;
     let below = match common.layer {
+        _ if part_of_a_town => 1,
         Layer::Locality | Layer::Place => 2,
         Layer::District => 3,
         Layer::Region => 4,
@@ -901,6 +905,7 @@ fn context(common: &Common, mapbox_id: &str, is_address: bool) -> Context<Area> 
         *layer = None;
     }
     let slot = match common.layer {
+        _ if part_of_a_town => &mut context.locality,
         Layer::Street | Layer::Interpolation => &mut context.street,
         Layer::Postcode => &mut context.postcode,
         Layer::Neighbourhood => &mut context.neighborhood,

@@ -345,7 +345,13 @@ fn assert_carries(
     let region = or(&context["region"], own("region"));
     let country = or(&context["country"], own("country"));
     let district = or(&context["district"], own("district"));
-    let locality = or(&context["locality"], own("locality"));
+    let is_a_town_mapped_as_a_point =
+        properties["layer"] == "locality" && properties["bbox"].is_null();
+    let locality = if is_a_town_mapped_as_a_point {
+        own("locality")
+    } else {
+        or(&context["locality"], own("locality"))
+    };
     let neighbourhood = or(&context["neighbourhood"], own("neighbourhood"));
     if properties["layer"] == "region" || properties["layer"] == "country" {
         slot("area code", &properties["code"]);

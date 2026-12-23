@@ -3,7 +3,7 @@ use serde::Serialize;
 use super::{LatLng, Viewport, hours, language::Language};
 use crate::{
     api::{Accuracy, Common, ContextArea},
-    compat::{self, encode_id},
+    compat::{self, PlaceInTown, encode_id},
     record::{AccessPoint, Layer},
 };
 
@@ -522,7 +522,10 @@ fn formatted_address(common: &Common) -> Option<String> {
 fn address_fields(common: &Common, language: &Language) -> (Option<PostalAddress>, Option<String>) {
     let mut postal = postal_address(common);
     if let Some(postal) = postal.as_mut() {
-        let town = common.context.locality.as_ref().map(|town| town.record_id);
+        let town = match PlaceInTown::of(common) {
+            PlaceInTown::TownOfItsOwn => common.record_id,
+            _ => common.context.locality.as_ref().map(|town| town.record_id),
+        };
         postal.language_code = language.of(town, &common.context);
     }
     if is_us(common)
@@ -590,9 +593,15 @@ fn postal_address(common: &Common) -> Option<PostalAddress> {
         language_code: None,
         postal_code: address.postcode.clone(),
         administrative_area: address.region.clone().or_else(|| area(&context.region)),
-        locality: compat::town_of(address, context).map(str::to_string),
+        locality: if PlaceInTown::of(common) == PlaceInTown::TownOfItsOwn {
+            Some(common.name.clone())
+        } else {
+            compat::town_of(address, context).map(str::to_string)
+        },
         sublocality: if address.areas.is_empty() {
-            area(&context.sublocality)
+            area(&context.sublocality).or_else(|| {
+                (PlaceInTown::of(common) == PlaceInTown::Part).then(|| common.name.clone())
+            })
         } else {
             Some(address.areas.join(", "))
         },
@@ -612,6 +621,8 @@ fn component(text: &str, types: &[&'static str]) -> AddressComponent {
         language_code: None,
     }
 }
+
+const SUBLOCALITY: [&str; 2] = ["sublocality", "political"];
 
 fn address_components(common: &Common, language: &Language) -> Vec<AddressComponent> {
     const LOWER_ADMIN: [&str; 3] = [
@@ -661,18 +672,30 @@ fn address_components(common: &Common, language: &Language) -> Vec<AddressCompon
     }
     let holding = [
         (&context.neighbourhood, &["neighborhood", "political"][..]),
-        (&context.sublocality, &["sublocality", "political"][..]),
+        (&context.sublocality, &SUBLOCALITY[..]),
     ];
     for (found, types) in holding {
         if let Some(found) = found.as_ref().filter(|found| !found.name.is_empty()) {
             components.push(area(found, types));
         }
     }
+    if context.sublocality.is_none() && PlaceInTown::of(common) == PlaceInTown::Part {
+        components.push(AddressComponent {
+            language_code: language.of(common.record_id, context),
+            ..component(&common.name, &SUBLOCALITY)
+        });
+    }
     match context
         .locality
         .as_ref()
         .filter(|found| !found.name.is_empty())
     {
+        _ if PlaceInTown::of(common) == PlaceInTown::TownOfItsOwn => {
+            components.push(AddressComponent {
+                language_code: language.of(common.record_id, context),
+                ..component(&common.name, &["locality", "political"])
+            });
+        }
         Some(locality) => components.push(area(locality, &["locality", "political"])),
         None => {
             if let Some(text) = address.locality.as_deref().filter(|text| !text.is_empty()) {
@@ -779,6 +802,7 @@ impl Kind {
             {
                 Self::Types(&["premise", "street_address"])
             }
+            _ if PlaceInTown::of(common) == PlaceInTown::Part => Self::Types(&SUBLOCALITY),
             layer => Self::of_layer(layer),
         }
     }

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     api::{self, Accuracy, ForwardFeature, Highlight, PartMatch, QueryMatch, ReverseFeature},
-    compat::{self, encode_parts},
+    compat::{self, PlaceInTown, encode_parts},
     iso,
     record::{Contact, Layer},
     util::geo::haversine_m,
@@ -83,6 +83,7 @@ struct Context {
     neighbourhood: Option<Area>,
     sublocality: Option<Area>,
     locality: Option<Area>,
+    subdistrict: Option<Area>,
     district: Option<Area>,
     region: Option<Area>,
     country: Option<Area>,
@@ -90,6 +91,7 @@ struct Context {
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct Area {
+    id: Option<String>,
     name: String,
     code: Option<String>,
     plate_code: Option<String>,
@@ -98,6 +100,7 @@ struct Area {
 impl Area {
     fn of(area: &api::ContextArea) -> Self {
         Self {
+            id: Some(area.id.clone()),
             name: area.name.clone(),
             code: area.code.clone(),
             plate_code: area.plate_code.clone(),
@@ -162,6 +165,7 @@ impl Feature {
                     neighbourhood: area(&context.neighbourhood),
                     sublocality: area(&context.sublocality),
                     locality: area(&context.locality),
+                    subdistrict: area(&context.subdistrict),
                     district: area(&context.district),
                     region: area(&context.region),
                     country: area(&context.country),
@@ -516,7 +520,7 @@ fn kind(layer: Layer) -> (&'static str, Option<&'static str>, Option<&'static st
 
 pub(super) fn item(feature: &Feature) -> Item {
     let properties = &feature.properties;
-    let (mut result_type, locality_type, administrative_area_type) = kind(properties.layer);
+    let (mut result_type, locality_type, administrative_area_type) = kind(properties.shown_layer());
     if properties.layer == Layer::Interpolation && properties.address.housenumber.is_none() {
         result_type = "street";
     }
@@ -567,6 +571,27 @@ pub(super) fn item(feature: &Feature) -> Item {
         scoring: scoring(properties),
         parsing: None,
         time_zone: None,
+    }
+}
+
+impl Properties {
+    fn in_town(&self) -> PlaceInTown {
+        let context = &self.context;
+        let is_this = |area: &Option<Area>| {
+            area.as_ref()
+                .is_some_and(|area| area.id.as_ref() == Some(&self.id))
+        };
+        PlaceInTown::read(
+            self.layer,
+            &self.name,
+            self.bbox,
+            context.locality.as_ref().map(|town| town.name.as_str()),
+            is_this(&context.district) || is_this(&context.subdistrict),
+        )
+    }
+
+    fn shown_layer(&self) -> Layer {
+        self.in_town().shown_layer(self.layer)
     }
 }
 
@@ -676,7 +701,8 @@ fn address(properties: &Properties) -> ItemAddress {
     let stated = &properties.address;
     let context = &properties.context;
     let area = |area: &Option<Area>| area.as_ref().map(|area| area.name.clone());
-    let own = |layer: Layer| (properties.layer == layer).then(|| properties.name.clone());
+    let shown_layer = properties.shown_layer();
+    let own = |layer: Layer| (shown_layer == layer).then(|| properties.name.clone());
     let own_code = |layer: Layer| {
         properties
             .code
@@ -718,6 +744,7 @@ fn address(properties: &Properties) -> ItemAddress {
             .as_ref()
             .and_then(|county| county.plate_code.clone()),
         city: area(&context.locality)
+            .filter(|_| properties.in_town() != PlaceInTown::TownOfItsOwn)
             .or_else(|| stated.locality.clone())
             .or_else(|| own(Layer::Locality)),
         district: district.or_else(|| own(Layer::Neighbourhood)),

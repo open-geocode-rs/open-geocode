@@ -3294,6 +3294,43 @@ Back Bay Boston district versus Back Bay Road in Newark.
 Paris city versus Paris department.
 Köln and Cologne in Italy.
 
+### A town area inside a larger town is a part of it to every vendor
+
+Where. `PlaceInTown` in `src/compat/mod.rs`, read by `Kind::of`, `postal_address` and `address_components` in `src/compat/google/model.rs`, `feature_type`, `place_line` and `context` in `src/compat/mapbox/mod.rs`, `item` and `address` in `src/compat/here/item.rs`, and `Feature::build` in `src/compat/precisely/result.rs`.
+
+og files Scarborough as a locality and Brooklyn as a district, and names the city around each as its context's locality.
+A vendor's answer has one slot for the town, so an area filed there while its city fills the slot contradicts itself.
+A locality or district area with another town in its context is shown one step below that town.
+Google gets `sublocality` with the city as the `locality` component, HERE `localityType` `district` with the city as `city`, Mapbox `locality` with the city as `place`, and Precisely `neighborhood` with the city as `city`.
+A type filter follows the type shown, so a filter for cities leaves these areas out.
+og's own answer keeps its layer, since its context names the city in a field of its own.
+The rule reads only the layer, the area's box and the town in the context, and no country, name or id, so it holds for every country alike.
+Whatever the nesting, a place typed as a city is never given another city.
+`no_vendor_answer_contradicts_itself_about_the_town_of_a_place` checks that over generated places.
+Asked for one layer at a point, og lists the areas around the point and not around the area, so a county found there lists itself above the town it holds.
+An area that its own answer lists at a district tier is therefore no part of the town.
+`an_area_is_a_part_of_a_town_by_name_or_at_a_point_only_if_that_town_holds_it` checks this against the boxes of the areas in the shared test Pack.
+An area named as the town around it stays a town, because a municipality and the village it grew from share the name.
+
+Not done.
+
+- **A town mapped only as a point is not made a part of the town around it.** A point has no outline to tell a village of a merged municipality from the city's own point, so it stays a town and is given its own name as the city.
+  The municipality around it is left out of the Google, HERE and Precisely answers, and stays in og's own.
+- **A county inside a city is a county at a point and a part of the city by name.** Kings County lies inside New York, and at a point nothing in the answer tells it from a county that holds a town.
+- **The label does not gain the city.** Google writes "Brooklyn, NY, USA" as og does.
+  HERE writes the city in its titles, and og does not.
+
+The vendors' documents say the same.
+Google's reverse geocoding example types "Brooklyn, NY, USA" as `political`, `sublocality` and `sublocality_level_1`, and calls a sublocality a first-order civil entity below a locality.
+HERE lists "Back Bay, Boston, MA, United States" as a `locality` of `localityType` `district`.
+Mapbox calls a locality an official sub-city feature and names the arrondissements of France, and writes `place_formatted` from the place, region, country and postcode of the context.
+Precisely's documents were not consulted, and it follows the other three.
+
+Rejected.
+
+- **Show the area itself as the city.** Its houses name the larger city, so the area and its houses would disagree.
+- **Move these areas to the neighbourhood layer in the Pack.** Scarborough and Brooklyn would leave og's own `layer=locality` and `layer=district` answers.
+
 ### Vendor error responses carry the Problem as Logged, not as a Problem extension
 
 Where. `VendorError` in `src/compat/mod.rs`.

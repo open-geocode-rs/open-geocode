@@ -8705,6 +8705,74 @@ mod tests {
         crate::response::reverse_collection(&pack, &response).expect("render reverse")
     }
 
+    #[test]
+    fn an_area_is_a_part_of_a_town_by_name_or_at_a_point_only_if_that_town_holds_it() {
+        use crate::{compat::PlaceInTown, record::Layer};
+        let pack = std::sync::Arc::new(ADMIN.pack());
+        let geocoder = crate::reverse::PackReverseGeocoder::from_pack(std::sync::Arc::clone(&pack))
+            .expect("reverse reader");
+        let mut contexts = crate::response::Contexts::new(&pack);
+        let holds = |outer: [f64; 4], inner: [f64; 4]| {
+            outer[0] <= inner[0]
+                && outer[1] <= inner[1]
+                && outer[2] >= inner[2]
+                && outer[3] >= inner[3]
+        };
+        let (mut parts, mut around_a_town) = (0, 0);
+        for record_id in 0..=pack.records().record_count() {
+            let Ok(summary) = pack.record_summary(record_id) else {
+                continue;
+            };
+            if let (Some(own), Some(town)) = (
+                summary.bbox,
+                contexts.of(record_id).expect("context").locality,
+            ) {
+                let place = PlaceInTown::read(
+                    Layer::parse(&summary.layer).expect("layer"),
+                    &summary.name,
+                    summary.bbox,
+                    Some(&town.name),
+                    false,
+                );
+                if place == PlaceInTown::Part {
+                    let town_box = pack.record_summary(town.record_id).expect("town").bbox;
+                    let case = format!("{} in {}", summary.label, town.name);
+                    assert!(town_box.is_some_and(|town| holds(town, own)), "{case}");
+                    parts += 1;
+                }
+            }
+            let Some(point) = summary.point else {
+                continue;
+            };
+            for layer in [Layer::District, Layer::Locality] {
+                let options = crate::reverse::GeocodeOptions {
+                    layer: Some(layer),
+                    ..crate::reverse::GeocodeOptions::at(point.lon, point.lat)
+                };
+                let response = geocoder.reverse(options).expect("reverse lookup");
+                let answer =
+                    crate::response::reverse_collection(&pack, &response).expect("render reverse");
+                for feature in answer.features {
+                    let common = feature.properties.common;
+                    let Some(town) = common.context.locality.as_ref() else {
+                        continue;
+                    };
+                    let town_box = pack.record_summary(town.record_id).expect("town").bbox;
+                    let (Some(own), Some(town_box)) = (common.bbox, town_box) else {
+                        continue;
+                    };
+                    let case = format!("{} in {}", common.label, town.name);
+                    if PlaceInTown::of(&common) == PlaceInTown::Part {
+                        assert!(holds(town_box, own), "{case}");
+                    } else if town.id != common.id && holds(own, town_box) {
+                        around_a_town += 1;
+                    }
+                }
+            }
+        }
+        assert!(parts > 5 && around_a_town > 5, "{parts} {around_a_town}");
+    }
+
     fn named(tiers: &[(PlaceLayer, &str)]) -> Vec<(PlaceLayer, String)> {
         tiers
             .iter()
