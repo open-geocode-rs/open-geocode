@@ -1014,7 +1014,7 @@ impl BoundaryIndex {
                     )));
                 }
                 let packed = super::areas::runtime::Area {
-                    row: area.record_id,
+                    key: area.record_id,
                     layer: area.layer,
                     secondary,
                     size: area.area,

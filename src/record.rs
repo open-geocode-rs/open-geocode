@@ -1,4 +1,5 @@
 use crate::licences::OSM_DATASET;
+pub(crate) mod chain;
 pub mod context;
 pub mod labels;
 

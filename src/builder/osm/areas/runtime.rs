@@ -12,7 +12,10 @@ use crate::{
     extsort::{Scratch, ScratchFile, flushed},
     memory::{Budget, Reservation},
     pack::{RowIndex, spatial_index::project_to_segment_m},
-    record::PlaceLayer,
+    record::{
+        PlaceLayer,
+        chain::{ChainArea, NamedTiers, name_chain},
+    },
     search::structured::{box_rows, cell, ring},
     util::{
         codec::{get_u64, put_u64, read_u32_le, read_u64_le},
@@ -47,20 +50,10 @@ type PackedBlock = Arc<Prepared>;
 
 struct Prepared {
     geometry: AtomBlock<Option<Area>>,
-    by_chain: Vec<RowSelection>,
+    by_chain: Vec<NamedTiers<RowIndex>>,
 }
 
-type Selections = [Option<Area>; PlaceLayer::ALL.len()];
-type RowSelection = [Option<RowIndex>; PlaceLayer::ALL.len()];
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Area {
-    pub(crate) row: RowIndex,
-    pub(crate) layer: PlaceLayer,
-    pub(crate) secondary: Option<PlaceLayer>,
-    pub(crate) admin_level: Option<u8>,
-    pub(crate) size: f64,
-}
+pub(crate) type Area = ChainArea<RowIndex>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hit {
@@ -109,7 +102,7 @@ pub(in crate::builder::osm) fn write(
     let mut ids = Vec::with_capacity(areas.len());
     for (source, area) in areas {
         ids.push(source);
-        out(file.write_all(&area.row.to_le_bytes()))?;
+        out(file.write_all(&area.key.to_le_bytes()))?;
         out(file.write_all(&area.size.to_le_bytes()))?;
         let secondary = area.secondary.map_or(0, |tier| tier as u8 + 1);
         let tiers = area.layer as u8 | (secondary << 4);
@@ -384,7 +377,7 @@ impl Reader {
                 return Err(Error::Decode("invalid Pack atom area reference"));
             }
             areas.push(Area {
-                row,
+                key: row,
                 layer,
                 secondary,
                 admin_level: (admin != 0).then_some(admin),
@@ -505,13 +498,10 @@ impl Reader {
         let by_chain = geometry
             .chains
             .iter()
-            .map(|chain| {
-                select(chain.iter().filter_map(|&id| geometry.areas()[id as usize]))
-                    .map(|area| area.map(|area| area.row))
-            })
+            .map(|chain| name_chain(chain.iter().filter_map(|&id| geometry.areas()[id as usize])))
             .collect::<Vec<_>>();
         let bytes = super::reader::geometry_bytes(&geometry)
-            + by_chain.capacity() * std::mem::size_of::<RowSelection>();
+            + by_chain.capacity() * std::mem::size_of::<NamedTiers<RowIndex>>();
         let block = Arc::new(Prepared { geometry, by_chain });
         flight.publish(&block, bytes)?;
         Ok(Some(block))
@@ -534,12 +524,12 @@ impl Reader {
         }
         if let Some(block) = &block {
             let ids = block.geometry.containing_area_ids(x, y).unwrap_or_default();
-            let selection = select(
+            let named = name_chain(
                 ids.iter()
                     .filter_map(|&id| block.geometry.areas()[id as usize]),
             );
-            for (hit, area) in hits.iter_mut().zip(selection) {
-                hit.row = area.map(|area| area.row);
+            for (hit, row) in hits.iter_mut().zip(named) {
+                hit.row = row;
             }
         }
         let nearby = ring(center);
@@ -682,45 +672,4 @@ fn edge_distance(lon: f64, lat: f64, start: [f64; 2], end: [f64; 2]) -> f64 {
         )
     };
     distance(t).min(distance(0.0)).min(distance(1.0))
-}
-
-fn select(areas: impl Iterator<Item = Area>) -> Selections {
-    let mut admins = [None; PlaceLayer::ALL.len()];
-    let mut places = [None; PlaceLayer::ALL.len()];
-    let by_size = |a: Area, b: Area| a.size.total_cmp(&b.size).then_with(|| a.row.cmp(&b.row));
-    let holds_a_tier = |area: &Area| area.layer != PlaceLayer::Place || area.admin_level.is_none();
-    for area in areas.filter(holds_a_tier) {
-        let mut consider = |layer: PlaceLayer, admin_level: Option<u8>| {
-            let index = layer as usize;
-            let choices = if admin_level.is_some() {
-                &mut admins
-            } else {
-                &mut places
-            };
-            if choices[index].is_none_or(|held: Area| {
-                admin_level
-                    .cmp(&held.admin_level)
-                    .then_with(|| by_size(area, held))
-                    .is_lt()
-            }) {
-                choices[index] = Some(Area {
-                    layer,
-                    admin_level,
-                    ..area
-                });
-            }
-        };
-        consider(area.layer, area.admin_level);
-        if let Some(layer) = area.secondary {
-            consider(layer, None);
-        }
-    }
-    std::array::from_fn(|tier| match (admins[tier], places[tier]) {
-        (Some(admin), Some(place)) => Some(if by_size(admin, place).is_le() {
-            admin
-        } else {
-            place
-        }),
-        (a, b) => a.or(b),
-    })
 }
