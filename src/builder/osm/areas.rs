@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
@@ -25,6 +25,7 @@ mod cover;
 mod faces;
 mod frame;
 mod geometry;
+mod nesting;
 mod osmium;
 mod overlay;
 mod reader;
@@ -33,6 +34,8 @@ mod reference;
 pub(crate) mod runtime;
 mod samples;
 mod scalar;
+use nesting::ChainCheck;
+pub use nesting::ChainReport;
 use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
 #[cfg(test)]
@@ -557,6 +560,7 @@ struct Report {
     repeated_area_row_bytes: u64,
     included_areas: usize,
     verification: overlay::VerificationReport,
+    named_chains: ChainReport,
 }
 
 impl Report {
@@ -764,6 +768,7 @@ fn write_asset(
             .push((point, candidate));
     }
     let mut raw = Vec::new();
+    let mut chains = ChainCheck::default();
     let totals = overlay::blocks(
         candidates,
         shapes,
@@ -796,6 +801,7 @@ fn write_asset(
             let lon = i32::midpoint(west, east);
             let lat = i32::midpoint(south, north);
             let decoded = read_atom_block(&compressed, encoded.decoded)?;
+            chains.block(&decoded, |candidate| Some(candidate.chain_area()));
             let source_ids = |rows: Option<Vec<&BoundaryCandidate>>| {
                 rows.map(|areas| {
                     areas
@@ -870,6 +876,11 @@ fn write_asset(
     report.atoms = totals.atoms;
     report.distinct_chains = totals.chains;
     report.verification = totals.verification;
+    let names = candidates
+        .iter()
+        .map(|candidate| (candidate.chain_area().key, candidate.atom_source_name()))
+        .collect::<HashMap<_, _>>();
+    report.named_chains = chains.finish(|key| names[&key].clone());
     let lost_during_overlay = report.included_areas != used_areas.len();
     report.included_areas = used_areas.len();
     for candidate in candidates {

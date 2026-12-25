@@ -1435,6 +1435,28 @@ Each build was timed once.
 A planet build with this change alone was not run.
 The three changes were not timed separately in the product.
 
+### Every chain of areas is named and checked when an asset or a Pack is written
+
+Where. `src/builder/osm/areas/nesting.rs`, `Report` in `src/builder/osm/areas.rs`, `check_chains` in `src/builder/osm/areas/runtime.rs` and `Reader::verify` in `src/pack/mod.rs`.
+
+The atoms list every combination of areas that a point can lie in, so the names of every point can be checked without choosing points.
+`name_chain` in `src/record/chain.rs` turns one combination into named tiers, and the check runs it over all of them.
+A point on a border lies in the areas of both sides, so the joined chain of each border is checked too.
+The report counts the chains, the chains where a finer tier is larger than a coarser one, the chains with a labelled area left without a tier, and the pairs where the coarser area lies wholly inside the finer one.
+One area lies inside another when every chain that holds the first also holds the second.
+That needs no polygon test and no tolerance.
+The asset build writes the counts to its report, the Pack build runs the same check before it publishes, and `pack verify` prints it.
+
+Not guaranteed.
+
+- A regional Pack holds only the chains of its own cells, so an area that crosses the edge of the build can look nested there and not in the planet asset.
+- A border point where three or more chains meet is checked by pairs of sides, not as one joined chain.
+
+Rejected.
+
+- **Check a sample of points.** A random point is almost never in the small overlaps where names go wrong.
+- **Test containment with polygons.** Shared borders need a tolerance, and the atoms already hold the exact answer.
+
 ### Admin levels get layers from tags and gap filling, per country
 
 Where. `assign_layers_by_containment`, `tagged_level_layers`, `conventional_admin_layer` and `compare_boundary` in `src/builder/osm/boundary.rs`.

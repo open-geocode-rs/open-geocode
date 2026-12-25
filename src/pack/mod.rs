@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::builder::osm::areas;
 use crate::error::{Error, IoPathExt, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -1591,8 +1592,9 @@ impl Reader {
         &self.container
     }
 
-    pub fn verify(&self) -> Result<()> {
-        self.container.verify()
+    pub fn verify(&self) -> Result<areas::ChainReport> {
+        self.container.verify()?;
+        areas::runtime::Reader::open(&self.container, self.manifest.record_count)?.check_chains()
     }
 
     pub fn country_code(&self, record_id: RowIndex) -> Option<CountryCode> {

@@ -424,6 +424,18 @@ fn a_cut_area_keeps_its_context() {
 }
 
 #[test]
+fn verifying_a_pack_reads_every_chain_it_holds() {
+    let report = Reader::open(&REGION.pack)
+        .expect("reader")
+        .verify()
+        .expect("verified Pack");
+    assert!(report.chains > 0);
+    assert_eq!(report.misordered_chains, 0);
+    assert_eq!(report.chains_with_an_unnamed_area, 0);
+    assert_eq!(report.inversions, []);
+}
+
+#[test]
 fn openaddresses_does_not_select_a_neighbour_across_the_border() {
     assert_eq!(
         REGION

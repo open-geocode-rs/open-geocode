@@ -6,6 +6,8 @@ use std::{
     time::Duration,
 };
 
+use rayon::prelude::*;
+
 use crate::{
     container::{Bytes, Container},
     error::{Error, IoPathExt, Result},
@@ -41,6 +43,7 @@ const CACHE_BYTES: usize = 256 * 1024 * 1024;
 use super::{
     block::CoordinateUse,
     frame::{self, asset_key, frame_key},
+    nesting::{ChainCheck, ChainReport},
     reader::CACHE_SHARDS,
 };
 
@@ -505,6 +508,26 @@ impl Reader {
         let block = Arc::new(Prepared { geometry, by_chain });
         flight.publish(&block, bytes)?;
         Ok(Some(block))
+    }
+
+    pub(crate) fn check_chains(&self) -> Result<ChainReport> {
+        let frames = self.frames.values().collect::<Vec<_>>();
+        let check = frames
+            .into_par_iter()
+            .map(|frame| {
+                let raw = decode_runtime_frame(&self.bytes[frame.start..frame.end], frame.decoded)?;
+                AtomBlock::decode_geometry(
+                    &raw,
+                    self.mappings[frame.mapping].clone(),
+                    CoordinateUse::Crossing,
+                )
+            })
+            .try_fold(ChainCheck::default, |mut check, block| {
+                check.block(&block?, |area| *area);
+                Ok::<_, Error>(check)
+            })
+            .try_reduce(ChainCheck::default, |left, right| Ok(left.merge(right)))?;
+        Ok(check.finish(|row| row.to_string()))
     }
 
     pub(crate) fn at(

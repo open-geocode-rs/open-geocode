@@ -942,3 +942,38 @@ fn areas_build_lists_checksums_for_the_release_files() {
         line("data.000") + &line("index") + &line("report.json"),
     );
 }
+
+#[test]
+fn the_asset_report_counts_the_chains_whose_tiers_run_out_of_order() {
+    let temp = TempDir::new("atom-chain-check");
+    let input = temp.join("world.osm.pbf");
+    let out = temp.join("asset");
+    let district = &[
+        ("name", "District"),
+        ("boundary", "administrative"),
+        ("admin_level", "6"),
+    ];
+    let mut nodes = Vec::new();
+    let ways = [
+        (101, [-0.008, -0.007, 0.008, 0.007], COUNTRY),
+        (102, [-0.007, -0.006, 0.007, 0.006], district),
+        (103, [-0.003, -0.003, 0.003, 0.003], EAST),
+    ]
+    .map(|(id, bounds, tags)| ring(&mut nodes, id, &rectangle(bounds)[..4], tags));
+    write_pbf(&input, &[nodes, ways.into()]);
+    build(&input, &out, Some(DATE)).expect("asset");
+    let report: serde_json::Value = serde_json::from_slice(
+        &fs::read(out.join(format!("{STEM}.report.json"))).expect("report file"),
+    )
+    .expect("producer report");
+    let named = &report["named_chains"];
+    assert_eq!(
+        named["inversions"],
+        serde_json::json!([{"coarser": "way:103", "finer": "way:102"}])
+    );
+    assert!(named["misordered_chains"].as_u64() > Some(0), "{named}");
+    assert!(
+        named["chains"].as_u64() > named["misordered_chains"].as_u64(),
+        "{named}"
+    );
+}

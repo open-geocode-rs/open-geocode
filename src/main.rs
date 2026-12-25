@@ -759,12 +759,13 @@ async fn main() -> Result<()> {
         }) => inspect_pack(pack, row, id, layer, limit, rejections, context),
         Commands::Pack(PackCommand::Verify { pack }) => {
             let reader = Reader::open(pack)?;
-            reader.verify()?;
+            let named_chains = reader.verify()?;
             write_json(&serde_json::json!({
                 "path": reader.path().display().to_string(),
                 "sections": reader.container().sections().len(),
                 "bytes": reader.container().file_size(),
                 "verified": true,
+                "named_chains": named_chains,
             }))
         }
         Commands::Pack(PackCommand::Places { pack }) => {

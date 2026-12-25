@@ -304,6 +304,14 @@ impl<A> AtomBlock<A> {
         })
     }
 
+    pub(super) fn edge_chains(&self) -> impl Iterator<Item = [u32; 2]> + '_ {
+        let chain = |atom: u32| self.atoms[atom as usize].chain;
+        self.edges.iter().map(move |edge| {
+            let (left, right) = (chain(edge.left), chain(edge.right));
+            [left.min(right), left.max(right)]
+        })
+    }
+
     fn span(&self, key: u32) -> Option<&Span> {
         let at = self.cells.partition_point(|span| span.last < key);
         self.cells.get(at).filter(|span| key >= span.first)

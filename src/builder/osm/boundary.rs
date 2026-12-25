@@ -22,6 +22,7 @@ use crate::{
     extsort::{Scratch, ScratchFile, Spill, Spool, SpoolFile},
     memory::Budget,
     pack::RowIndex,
+    record::chain::ChainArea,
     record::context::{AdminContextTuple, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet},
     record::{
         AddressComponents, Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord,
@@ -450,6 +451,20 @@ impl BoundaryCandidate {
             object_type_code(self.source_object_type),
             self.source_object_id,
         )
+    }
+
+    pub(super) fn chain_area(&self) -> ChainArea<u64> {
+        let (kind, id) = self.atom_source();
+        let boundary = &self.boundary;
+        ChainArea {
+            key: (u64::from(kind) << 62) | id.unsigned_abs(),
+            layer: boundary.layer,
+            secondary: boundary_tiers(boundary)
+                .iter()
+                .find(|&tier| tier != boundary.layer),
+            admin_level: boundary.admin_level,
+            size: boundary.area,
+        }
     }
 
     pub(super) fn atom_source_name(&self) -> String {
