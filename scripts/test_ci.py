@@ -14,6 +14,18 @@ class Selection(unittest.TestCase):
                 ["README.md", "bench/data/messy-streets/README.md"], event
             ), set())
 
+    def test_docs_build_the_site_without_rebuilding_the_engine(self):
+        paths = ["docs/quickstart.md", "docs/guides/typescript.mdx"]
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(self.selected(paths, event), {"docs"})
+        self.assertEqual(self.selected(paths, "push"), set())
+
+    def test_contract_change_runs_the_docs_with_the_engine_tests(self):
+        paths = ["contract/openapi.json"]
+        self.assertEqual(self.selected(paths), {"docs", "engine", "rust", "arm", "desktop"})
+        self.assertEqual(self.selected(paths, "merge_group"), {"docs", "engine", "rust"})
+        self.assertEqual(self.selected(paths, "push"), {"engine", "rust", "arm"})
+
     def test_tools_and_embedded_catalog_data_are_distinct(self):
         self.assertEqual(self.selected(["catalog/catalog.py"]), {"catalog"})
         self.assertEqual(self.selected(["bench/speed/report.py"]), {"bench", "rust"})
@@ -74,7 +86,7 @@ class Selection(unittest.TestCase):
         for paths in ([], ["unrecognized"], ["Cargo.lock"], ["rust-toolchain.toml"], [".cargo/config.toml"],
                       ["README.md", "Cargo.toml"], [".github/workflows/ci.yml"]):
             self.assertEqual(self.selected(paths), {
-                "engine", "rust", "arm", "desktop", "size", "package", "deps",
+                "engine", "rust", "arm", "desktop", "size", "package", "deps", "docs",
                 "catalog", "workflows", "bench", "tooling", "tooling_windows",
             })
 

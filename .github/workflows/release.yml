@@ -298,3 +298,15 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+  custom-publish-docs:
+    needs:
+      - plan
+      - announce
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      plan: ${{ needs.plan.outputs.val }}
+    secrets: inherit
+    permissions:
+      "contents": "write"
+      "pull-requests": "read"

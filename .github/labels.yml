@@ -28,12 +28,14 @@
 - { name: "accept:accuracy", color: "b60205", description: "Maintainer accepts an accuracy drop on purpose." }
 - { name: "accept:time", color: "b60205", description: "Maintainer accepts a slower result on purpose." }
 - { name: "accept:space", color: "b60205", description: "Maintainer accepts a larger Pack or binary on purpose." }
+- { name: "accept:no-docs", color: "b60205", description: "Maintainer accepts an API or command change without a docs change." }
 - { name: "rebuild-needed", color: "5319e7", description: "The change needs a new Pack." }
 - { name: "api-breaking", color: "5319e7", description: "Changes a response field, parameter or error of the API contract." }
 - { name: "experimental", color: "5319e7", description: "New idea in parsing, retrieval, ranking or confidence." }
 
 - { name: "ci:full-suite", color: "0e8a16", description: "Maintainer runs the full fixture suite on this pull request." }
 - { name: "ci:planet-build", color: "0e8a16", description: "Maintainer runs a planet Pack build on this pull request." }
+- { name: "docs-now", color: "0e8a16", description: "The docs edit goes live on merge, not with the next release." }
 
 - { name: "needs-evidence", color: "e99695", description: "Verification does not show the change works." }
 - { name: "needs-split", color: "e99695", description: "More than one problem in one pull request." }
