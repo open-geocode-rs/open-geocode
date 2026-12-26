@@ -269,3 +269,34 @@ fn every_country_keeps_its_levels_and_shares_only_reserved_tiers() {
     }
     assert!(invalid.is_empty(), "{}", invalid.join("\n"));
 }
+
+#[test]
+fn an_area_the_table_leaves_out_moves_no_level_of_its_country() {
+    const LEFT_OUT: i64 = 132_812;
+    let layers = |with_the_area: bool| {
+        let dir = TempDir::new("left-out");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
+        let mut shapes = ShapeWriter::create(&scratch, SHAPES_LABEL).expect("shape file");
+        let areas = [(1, 2), (LEFT_OUT, 3), (2, 4), (3, 6), (4, 8)];
+        let mut candidates = areas
+            .into_iter()
+            .filter(|&(id, _)| with_the_area || id != LEFT_OUT)
+            .map(|(id, level)| {
+                let side = 10.0 / f64::from(level);
+                let area = drawn(id, level, false, [-side, -side, 2.0 * side]);
+                let mut candidate = area.candidate(&mut shapes);
+                candidate.boundary.inferred_country_code = Some("US".to_string());
+                candidate
+            })
+            .collect::<Vec<_>>();
+        assign_tiers(&mut candidates, &shapes.finish().expect("shapes"));
+        candidates
+            .iter()
+            .map(|candidate| (candidate.source_object_id, candidate.layer()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut with_it = layers(true);
+    assert_eq!(with_it.remove(&LEFT_OUT), Some(PlaceLayer::Place));
+    assert_eq!(with_it, layers(false));
+    assert_eq!(with_it[&2], PlaceLayer::Region);
+}

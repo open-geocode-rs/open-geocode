@@ -4,6 +4,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+pub use crate::record::chain::AreaSource;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -223,8 +224,14 @@ pub struct ContextArea {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = json!({"de": "Genf"}))]
     pub translations: Option<BTreeMap<String, String>>,
+    /// Present on `locality` of `context`, and on a town of `hierarchy` that
+    /// is mapped as a point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<AreaSource>,
     #[serde(skip)]
     pub record_id: u64,
+    #[serde(skip)]
+    pub settlement_name: bool,
     #[serde(skip)]
     pub local_name: Option<String>,
     #[serde(skip)]
@@ -251,17 +258,6 @@ pub struct HierarchyArea {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(value_type = Vec<String>, example = json!(["district"]))]
     pub tiers: Vec<&'static str>,
-    /// Present only on a town mapped as a point. It has no outline, so it
-    /// is near the result and does not cover it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source: Option<HierarchySource>,
-}
-
-/// Where an area of `hierarchy` comes from when it is not an outline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum HierarchySource {
-    Point,
 }
 
 pub(crate) struct House {

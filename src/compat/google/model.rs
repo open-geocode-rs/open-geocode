@@ -315,7 +315,7 @@ impl AddressDescriptor {
                     place_id,
                     display_name: LocalizedText {
                         text: area.name.clone(),
-                        language_code: language.of(Some(area.record_id), context),
+                        language_code: language.of_area(area, context),
                     },
                     containment: "WITHIN",
                 }
@@ -522,11 +522,12 @@ fn formatted_address(common: &Common) -> Option<String> {
 fn address_fields(common: &Common, language: &Language) -> (Option<PostalAddress>, Option<String>) {
     let mut postal = postal_address(common);
     if let Some(postal) = postal.as_mut() {
-        let town = match PlaceInTown::of(common) {
-            PlaceInTown::TownOfItsOwn => common.record_id,
-            _ => common.context.locality.as_ref().map(|town| town.record_id),
+        let context = &common.context;
+        postal.language_code = match (&context.locality, PlaceInTown::of(common)) {
+            (_, PlaceInTown::TownOfItsOwn) => language.of(common.record_id, context),
+            (Some(town), _) => language.of_area(town, context),
+            (None, _) => language.local(context),
         };
-        postal.language_code = language.of(town, &common.context);
     }
     if is_us(common)
         && let Some(postal) = postal.as_mut()
@@ -633,7 +634,7 @@ fn address_components(common: &Common, language: &Language) -> Vec<AddressCompon
     let address = &common.address;
     let context = &common.context;
     let area = |area: &ContextArea, types: &[&'static str]| AddressComponent {
-        language_code: language.of(Some(area.record_id), context),
+        language_code: language.of_area(area, context),
         ..component(&area.name, types)
     };
     let local = language.local(context);
@@ -703,6 +704,7 @@ fn address_components(common: &Common, language: &Language) -> Vec<AddressCompon
             }
         }
     }
+    let after_the_town = components.len();
     let lower = [&context.subregion, &context.district, &context.subdistrict]
         .into_iter()
         .filter_map(Option::as_ref)
@@ -753,6 +755,14 @@ fn address_components(common: &Common, language: &Language) -> Vec<AddressCompon
         } else {
             components.push(component(postcode, &["postal_code"]));
         }
+    }
+    let postal_town = address.locality.as_deref().filter(|town| {
+        let is_named =
+            |component: &AddressComponent| component.long_text.eq_ignore_ascii_case(town);
+        !town.is_empty() && !components.iter().any(is_named)
+    });
+    if let Some(town) = postal_town {
+        components.insert(after_the_town, named(town, &["postal_town"]));
     }
     components
 }

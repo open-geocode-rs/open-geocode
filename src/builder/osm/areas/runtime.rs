@@ -16,7 +16,7 @@ use crate::{
     pack::{RowIndex, spatial_index::project_to_segment_m},
     record::{
         PlaceLayer,
-        chain::{ChainArea, Covering, NamedTiers, TownClaim, name_chain},
+        chain::{ChainArea, ChainTown, Covering, NamedTiers, TownBasis, name_chain},
     },
     search::structured::{box_rows, cell, ring},
     util::{
@@ -28,12 +28,12 @@ use crate::{
 use super::{super::containment::fixed, AtomBlock, AtomFiles, reserve};
 
 pub(crate) const SECTION: &str = "areas/atoms";
-pub(crate) const VERSION: u32 = 4;
+pub(crate) const VERSION: u32 = 5;
 pub(crate) const EMPTY: [u8; HEADER_BYTES] = ((HEADER_BYTES as u128) << 64).to_le_bytes();
 pub(in crate::builder::osm) const STAGED: &str = "reverse-atoms.stage";
 pub(in crate::builder::osm) const STAGED_LABEL: &str = "reverse-atoms";
-const DIRECTORY_BYTES: usize = 40;
-const AREA_BYTES: usize = 19;
+const DIRECTORY_BYTES: usize = 48;
+const AREA_BYTES: usize = 18;
 const HEADER_BYTES: usize = 16;
 const WRITE_BUFFER_BYTES: usize = 8 * 1024;
 const VARINT_BYTES: usize = u64::BITS.div_ceil(7) as usize;
@@ -49,12 +49,24 @@ use super::{
 
 impl Prepared {
     fn covering(&self, [x, y]: [i32; 2]) -> Covering {
-        let ids = self.geometry.containing_area_ids(x, y).unwrap_or_default();
-        Covering::of(
-            ids.iter()
-                .filter_map(|&id| self.geometry.areas()[id as usize])
-                .collect(),
-        )
+        let chains = self.geometry.containing_chains(x, y).unwrap_or_default();
+        let ids = self.geometry.area_ids_of(&chains);
+        let areas = ids
+            .iter()
+            .filter_map(|&id| self.geometry.areas()[id as usize])
+            .collect::<Vec<_>>();
+        let size = |town: RowIndex| {
+            let area = areas.iter().find(|area| area.key == town);
+            area.map_or(f64::INFINITY, |area| area.size)
+        };
+        let town = chains
+            .iter()
+            .filter_map(|&chain| self.towns[chain as usize])
+            .min_by(|(left, _), (right, _)| {
+                (size(*left).total_cmp(&size(*right))).then_with(|| left.cmp(right))
+            })
+            .map(|(town, basis)| (ChainTown::Area(town), basis));
+        Covering::of(areas, town)
     }
 }
 
@@ -62,8 +74,11 @@ type Source = (u8, i64);
 type Key = [u32; 2];
 type PackedBlock = Arc<Prepared>;
 
+type AtomTown = Option<(RowIndex, TownBasis)>;
+
 struct Prepared {
     geometry: AtomBlock<Option<Area>>,
+    towns: Vec<AtomTown>,
     by_chain: Vec<NamedTiers<RowIndex>>,
 }
 
@@ -89,6 +104,12 @@ struct Frame {
     end: usize,
     decoded: usize,
     mapping: usize,
+    towns_end: usize,
+}
+
+pub(in crate::builder::osm) struct AreasAndTowns<F> {
+    pub(in crate::builder::osm) areas: BTreeMap<Source, Area>,
+    pub(in crate::builder::osm) town: F,
 }
 
 pub(in crate::builder::osm) fn write(
@@ -97,7 +118,7 @@ pub(in crate::builder::osm) fn write(
     forced: bool,
     files: &AtomFiles,
     cache: &Path,
-    areas: BTreeMap<Source, Area>,
+    AreasAndTowns { areas, town }: AreasAndTowns<impl Fn(&[RowIndex]) -> AtomTown + Sync>,
     check: impl Fn() -> Result<()>,
 ) -> Result<ScratchFile> {
     let mut working = Reservation::empty(memory);
@@ -105,7 +126,7 @@ pub(in crate::builder::osm) fn write(
         &mut working,
         areas
             .len()
-            .saturating_mul(size_of::<Source>())
+            .saturating_mul(size_of::<Source>() + size_of::<RowIndex>())
             .saturating_add(WRITE_BUFFER_BYTES),
         forced,
         "Exporting reverse atoms",
@@ -119,15 +140,13 @@ pub(in crate::builder::osm) fn write(
     out(file.write_all(&[0; HEADER_BYTES - 4]))?;
     let mut position = HEADER_BYTES as u64 + areas.len() as u64 * AREA_BYTES as u64;
     let mut ids = Vec::with_capacity(areas.len());
+    let mut keys = Vec::with_capacity(areas.len());
     for (source, area) in areas {
         ids.push(source);
+        keys.push(area.key);
         out(file.write_all(&area.key.to_le_bytes()))?;
         out(file.write_all(&area.size.to_le_bytes()))?;
-        out(file.write_all(&[
-            area.label as u8,
-            area.admin_level.unwrap_or(0),
-            TownClaim::to_byte(area.town),
-        ]))?;
+        out(file.write_all(&[area.label as u8, area.admin_level.unwrap_or(0)]))?;
     }
     let mut directory = Reservation::empty(memory);
     let mut entries = Vec::new();
@@ -163,16 +182,24 @@ pub(in crate::builder::osm) fn write(
         )?;
         let mut row_ids = Vec::with_capacity(mapping_capacity);
         put_u64(&mut row_ids, rows.len() as u64);
+        let mut table = Vec::with_capacity(rows.len());
         for row in rows {
-            put_u64(
-                &mut row_ids,
-                ids.binary_search(&row.atom_source())
-                    .map_or(0, |id| id as u64 + 1),
-            );
+            let id = ids.binary_search(&row.atom_source()).ok();
+            put_u64(&mut row_ids, id.map_or(0, |id| id as u64 + 1));
+            table.push(id.map(|id| keys[id]));
         }
+        let towns = frames
+            .par_iter()
+            .map(|frame| {
+                let raw = decode_runtime_frame(frame.bytes, frame.decoded)?;
+                let geometry =
+                    AtomBlock::decode_geometry(&raw, table.clone(), CoordinateUse::Crossing)?;
+                Ok(towns_to_bytes(&geometry, &town))
+            })
+            .collect::<Result<Vec<_>>>()?;
         out(file.write_all(&row_ids))?;
         position += row_ids.len() as u64;
-        for frame in frames {
+        for (frame, towns) in frames.into_iter().zip(towns) {
             for part in frame.key {
                 entries.extend_from_slice(&part.to_le_bytes());
             }
@@ -180,8 +207,10 @@ pub(in crate::builder::osm) fn write(
             entries.extend_from_slice(&(frame.bytes.len() as u64).to_le_bytes());
             entries.extend_from_slice(&(frame.decoded as u64).to_le_bytes());
             entries.extend_from_slice(&mapping.to_le_bytes());
+            entries.extend_from_slice(&(towns.len() as u64).to_le_bytes());
             out(file.write_all(frame.bytes))?;
-            position += frame.bytes.len() as u64;
+            out(file.write_all(&towns))?;
+            position += (frame.bytes.len() + towns.len()) as u64;
         }
     }
     out(file.write_all(&entries))?;
@@ -193,6 +222,50 @@ pub(in crate::builder::osm) fn write(
     drop(entries);
     drop(directory);
     Ok(file)
+}
+
+fn towns_to_bytes(
+    geometry: &AtomBlock<Option<RowIndex>>,
+    town: impl Fn(&[RowIndex]) -> AtomTown,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(geometry.chains.len());
+    for chain in &geometry.chains {
+        let rows = chain.iter().map(|&area| geometry.areas()[area as usize]);
+        let held = town(&rows.clone().flatten().collect::<Vec<_>>());
+        let packed = held.and_then(|(town, basis)| {
+            let at = rows.clone().position(|row| row == Some(town))? as u64;
+            Some(1 + u64::from(basis.to_byte()) + at * u64::from(TownBasis::BYTES))
+        });
+        put_u64(&mut bytes, packed.unwrap_or(0));
+    }
+    bytes
+}
+
+fn towns_from_bytes(geometry: &AtomBlock<Option<Area>>, mut bytes: &[u8]) -> Result<Vec<AtomTown>> {
+    let invalid = || Error::Decode("invalid Pack atom town");
+    let towns = geometry
+        .chains
+        .iter()
+        .map(|chain| {
+            let Some(packed) = get_u64(&mut bytes)?.checked_sub(1) else {
+                return Ok(None);
+            };
+            let [at, basis] = [
+                packed / u64::from(TownBasis::BYTES),
+                packed % u64::from(TownBasis::BYTES),
+            ];
+            let area = usize::try_from(at)
+                .ok()
+                .and_then(|at| geometry.areas()[*chain.get(at)? as usize])
+                .ok_or_else(invalid)?;
+            let basis = TownBasis::from_byte(basis as u8).ok_or_else(invalid)?;
+            Ok(Some((area.key, basis)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !bytes.is_empty() {
+        return Err(Error::Decode("trailing Pack atom town bytes"));
+    }
+    Ok(towns)
 }
 
 struct CachedFrame {
@@ -390,7 +463,6 @@ impl Reader {
                 label,
                 admin_level: (admin != 0).then_some(admin),
                 size,
-                town: TownClaim::from_byte(bytes[at + 18]),
             });
         }
         let mut frames = BTreeMap::new();
@@ -403,7 +475,8 @@ impl Reader {
             let end = start.saturating_add(size_at(&bytes, at + 16)?);
             let decoded = size_at(&bytes, at + 24)?;
             let mapping = size_at(&bytes, at + 32)?;
-            if end <= start || end > directory || decoded == 0 {
+            let towns_end = end.saturating_add(size_at(&bytes, at + 40)?);
+            if end <= start || towns_end > directory || decoded == 0 {
                 return Err(Error::Decode("invalid Pack atom block range"));
             }
             if previous != Some(mapping) {
@@ -446,13 +519,14 @@ impl Reader {
                         end,
                         decoded,
                         mapping: mappings.len() - 1,
+                        towns_end,
                     },
                 )
                 .is_some()
             {
                 return Err(Error::Decode("duplicate Pack atom block"));
             }
-            next = end;
+            next = towns_end;
         }
         if next != directory {
             return Err(Error::Decode("trailing bytes in Pack atom section"));
@@ -504,14 +578,26 @@ impl Reader {
         if geometry.key() != asset_key(key) {
             return Err(Error::Decode("Pack atom block key mismatch"));
         }
+        let towns = towns_from_bytes(&geometry, &self.bytes[frame.end..frame.towns_end])?;
         let by_chain = geometry
             .chains
             .iter()
-            .map(|chain| name_chain(chain.iter().filter_map(|&id| geometry.areas()[id as usize])))
+            .zip(&towns)
+            .map(|(chain, town)| {
+                name_chain(
+                    chain.iter().filter_map(|&id| geometry.areas()[id as usize]),
+                    town.map(|(town, _)| ChainTown::Area(town)),
+                )
+            })
             .collect::<Vec<_>>();
         let bytes = super::reader::geometry_bytes(&geometry)
-            + by_chain.capacity() * std::mem::size_of::<NamedTiers<RowIndex>>();
-        let block = Arc::new(Prepared { geometry, by_chain });
+            + by_chain.capacity() * std::mem::size_of::<NamedTiers<RowIndex>>()
+            + towns.capacity() * std::mem::size_of::<AtomTown>();
+        let block = Arc::new(Prepared {
+            geometry,
+            towns,
+            by_chain,
+        });
         flight.publish(&block, bytes)?;
         Ok(Some(block))
     }
@@ -522,14 +608,18 @@ impl Reader {
             .into_par_iter()
             .map(|frame| {
                 let raw = decode_runtime_frame(&self.bytes[frame.start..frame.end], frame.decoded)?;
-                AtomBlock::decode_geometry(
+                let block = AtomBlock::decode_geometry(
                     &raw,
                     self.mappings[frame.mapping].clone(),
                     CoordinateUse::Crossing,
-                )
+                )?;
+                let towns = towns_from_bytes(&block, &self.bytes[frame.end..frame.towns_end])?;
+                Ok::<_, Error>((block, towns))
             })
-            .try_fold(ChainCheck::default, |mut check, block| {
-                check.block(&block?, |area| *area);
+            .try_fold(ChainCheck::default, |mut check, read| {
+                let (block, towns) = read?;
+                let town = |chain: usize| Some(towns.get(chain).copied()??.0);
+                check.block(&block, |area| *area, town);
                 Ok::<_, Error>(check)
             })
             .try_reduce(ChainCheck::default, |left, right| Ok(left.merge(right)))?;

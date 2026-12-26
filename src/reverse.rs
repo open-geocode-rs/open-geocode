@@ -945,13 +945,15 @@ impl PackReverseGeocoder {
         let known = located.covering.tiers;
         (self.pack).complete_from_record(record_id, &mut located.covering)?;
         let tiers = PlaceLayer::ALL.into_iter().zip(located.covering.tiers);
-        for ((tier, area), _) in tiers.zip(known).filter(|(_, known)| known.is_none()) {
-            if let Some(area) = area
-                && let Some(record) = self.pack.context_record(area)?
-            {
-                *located.context.tier_mut(tier) = Some(record.name);
-                located.ids.push(area);
-            }
+        for ((tier, area), _) in tiers.zip(known).filter(|((_, area), known)| area != known) {
+            let record = match area {
+                Some(area) => self.pack.context_record(area)?,
+                None => None,
+            };
+            *located.context.tier_mut(tier) = record.map(|record| record.name);
+            located
+                .ids
+                .extend(area.filter(|area| !located.ids.contains(area)));
         }
         Ok(())
     }

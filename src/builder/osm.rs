@@ -98,7 +98,7 @@ use boundary::{
 };
 use checkpoint::{
     AddressState, AuditState, ContextState, GeometryItem, Id, InputState, KeptWays, NamedPoint,
-    Pass, SEALED_PARTS, ScanCounts, State, Step,
+    Pass, SEALED_PARTS, ScanCounts, State, Step, TownVote,
 };
 use emitted::{Emitted, Ready};
 pub(crate) use locations::{
@@ -389,8 +389,8 @@ struct Sorters {
 }
 
 struct TownVotes {
-    open: Spool<NamedPoint>,
-    saved: Vec<SpoolFile<NamedPoint>>,
+    open: Spool<TownVote>,
+    saved: Vec<SpoolFile<TownVote>>,
 }
 
 struct MarkedInput {
@@ -675,6 +675,7 @@ struct Contexts {
     country_ids: HashMap<String, RowIndex>,
     settled: HashSet<RowIndex>,
     index: BoundaryIndex,
+    town_votes: Vec<SpoolFile<TownVote>>,
     area_names: HashMap<RowIndex, Vec<String>>,
     area_tags: BTreeMap<RowIndex, AreaTags>,
     country_codes: HashMap<RowIndex, CountryCode>,
@@ -682,6 +683,7 @@ struct Contexts {
     plate_codes: HashMap<RowIndex, String>,
     default_languages: HashMap<RowIndex, String>,
     language_names: HashMap<RowIndex, crate::pack::LanguageNames>,
+    settlement_names: HashMap<RowIndex, crate::pack::LanguageNames>,
     extents: Vec<(RowIndex, Extent)>,
     region_groups: HashMap<RowIndex, Vec<RowIndex>>,
 }
@@ -728,11 +730,6 @@ fn town_points_by_own_name(
         });
 }
 
-enum TownReach {
-    Votes(Vec<SpoolFile<NamedPoint>>),
-    Measured(HashMap<RowIndex, u32>),
-}
-
 impl Contexts {
     fn derive(
         boundaries: BoundarySet,
@@ -740,13 +737,14 @@ impl Contexts {
         boundary_ids: Vec<RowIndex>,
         country_ids: HashMap<String, RowIndex>,
         mut settled: HashSet<RowIndex>,
-        reach: TownReach,
+        town_votes: Vec<SpoolFile<TownVote>>,
     ) -> Result<Self> {
         let country_codes = boundaries.country_codes(&boundary_ids, &country_ids);
         let subdivision_codes = boundaries.subdivision_codes(&boundary_ids);
         let plate_codes = boundaries.plate_codes(&boundary_ids);
         let default_languages = boundaries.default_languages(&boundary_ids);
         let language_names = boundaries.language_names(&boundary_ids);
+        let settlement_names = boundaries.settlement_names(&boundary_ids);
         let extents = boundaries.extents(&boundary_ids);
         let area_names = boundaries.context_names(&boundary_ids, &country_ids);
         let area_tags = boundaries.area_tags(&boundary_ids);
@@ -818,6 +816,7 @@ impl Contexts {
             }
         }
         points.par_sort_unstable_by_key(|town| town.record_id);
+        let mut named = Vec::new();
         let mut dots = Vec::new();
         let mut dot_names = Vec::new();
         let mut outlined = index
@@ -857,6 +856,7 @@ impl Contexts {
                 (Some(holder), settlement) => {
                     settled.insert(holder);
                     if let Some(settlement) = settlement {
+                        named.push((holder, settlement));
                         let mut peer_names = dictionary_keys(&place).collect::<Vec<_>>();
                         if let Some(current) = outlined.get(&holder) {
                             peer_names.extend(current.names.iter().cloned());
@@ -873,31 +873,36 @@ impl Contexts {
                 }
                 (None, Some(settlement)) => {
                     dot_names.push(dictionary_keys(&place).collect::<Vec<_>>());
-                    dots.push(TownDot::new(record_id, point, place.name, settlement));
+                    dots.push(TownDot::new(
+                        record_id,
+                        point,
+                        place.name,
+                        &place.alt_names,
+                        settlement,
+                    ));
                 }
                 (None, None) => {}
             }
         }
-        match reach {
-            TownReach::Votes(votes) => towns::measure_reach(
-                &mut dots,
-                &dot_names,
-                &outlined.into_values().collect::<Vec<_>>(),
-                votes.into_iter().flat_map(SpoolFile::into_reader),
-            )?,
-            TownReach::Measured(measured) => {
-                for dot in &mut dots {
-                    dot.reach_m = measured.get(&dot.record_id).copied().map_or(0.0, f64::from);
-                }
-            }
-        }
-        index.add_town_dots(dots);
+        let votes = || {
+            let readers = town_votes.iter().map(SpoolFile::reader);
+            Ok::<_, Error>(readers.collect::<Result<Vec<_>>>()?.into_iter().flatten())
+        };
+        towns::measure_reach(
+            &mut dots,
+            &dot_names,
+            &outlined.into_values().collect::<Vec<_>>(),
+            votes()?.map(|vote| Ok(vote?.town)),
+        )?;
+        index.add_towns(named, dots);
+        index.count_town_votes(votes()?)?;
         Ok(Self {
             ordered,
             boundary_ids,
             country_ids,
             settled,
             index,
+            town_votes,
             area_names,
             area_tags,
             country_codes,
@@ -905,6 +910,7 @@ impl Contexts {
             plate_codes,
             default_languages,
             language_names,
+            settlement_names,
             extents,
             region_groups,
         })
@@ -1896,7 +1902,7 @@ impl<'a> Run<'a> {
             boundary_ids,
             country_ids,
             settled,
-            TownReach::Votes(town_votes.finish()?),
+            town_votes.finish()?,
         )?;
         self.build.report.phases.context_record_write_ms = phase.elapsed().as_millis();
         Ok(Unjoined {
@@ -2256,6 +2262,7 @@ impl<'a> Run<'a> {
             plate_codes,
             default_languages,
             language_names,
+            settlement_names,
             extents,
             region_groups,
             ..
@@ -2287,6 +2294,7 @@ impl<'a> Run<'a> {
         writer.set_plate_codes(plate_codes);
         writer.set_default_languages(default_languages);
         writer.set_language_names(language_names);
+        writer.set_settlement_names(settlement_names);
         writer.set_extents(extents);
         writer.set_region_groups(region_groups);
         let mut sample = Sampler::default();
@@ -2501,7 +2509,7 @@ impl<'a> Run<'a> {
                 settled.sort_unstable();
                 settled
             },
-            town_reach: contexts.index.town_reach(),
+            town_votes: contexts.town_votes.iter().map(SpoolFile::state).collect(),
         });
         let sample = match saved.sample {
             Some(sample) => {
@@ -2524,7 +2532,8 @@ impl<'a> Run<'a> {
             }
             None => (None, None),
         };
-        for state in geometry.iter().chain(&town_votes) {
+        let counted = contexts.iter().flat_map(|contexts| &contexts.town_votes);
+        for state in geometry.iter().chain(&town_votes).chain(counted) {
             files.extend(state.files(&scratch));
         }
         let boundaries = saved.boundaries.map(|files| files.saved.state());
@@ -2845,14 +2854,16 @@ impl Restore<'_> {
             context_records: self.sorter(CONTEXT_RECORDS, context_share(self.budget))?,
             town_votes: TownVotes {
                 open: Spool::create(self.scratch, TOWN_VOTES)?,
-                saved: self
-                    .state
-                    .town_votes
-                    .iter()
-                    .map(|part| SpoolFile::restore(self.scratch, part))
-                    .collect::<Result<Vec<_>>>()?,
+                saved: self.town_votes(&self.state.town_votes)?,
             },
         })
+    }
+
+    fn town_votes(&self, parts: &[RunState]) -> Result<Vec<SpoolFile<TownVote>>> {
+        parts
+            .iter()
+            .map(|part| SpoolFile::restore(self.scratch, part))
+            .collect()
     }
 
     fn gathered(&self) -> Result<Gathered> {
@@ -2946,7 +2957,7 @@ impl Restore<'_> {
             saved.boundary_ids.clone(),
             saved.country_ids.clone().into_iter().collect(),
             saved.settled.iter().copied().collect(),
-            TownReach::Measured(saved.town_reach.iter().copied().collect()),
+            self.town_votes(&saved.town_votes)?,
         )?;
         Ok(Placed {
             contexts,
@@ -3238,7 +3249,7 @@ impl TownVotes {
         Ok(self.saved.iter().map(SpoolFile::state).collect())
     }
 
-    fn finish(self) -> Result<Vec<SpoolFile<NamedPoint>>> {
+    fn finish(self) -> Result<Vec<SpoolFile<TownVote>>> {
         let Self { open, mut saved } = self;
         if open.written() > 0 {
             saved.push(open.finish()?);
@@ -3307,10 +3318,15 @@ impl Build {
             let fields = address.fields();
             [fields.locality, fields.place].map(|name| name.map(str::to_string))
         });
-        for name in town_names.into_iter().flatten() {
-            sorters.town_votes.open.write(&NamedPoint {
-                name,
-                point: address.point,
+        let is_from_osm = dataset == 0;
+        for (name, counts) in town_names.into_iter().zip([is_from_osm, false]) {
+            let Some(name) = name else { continue };
+            sorters.town_votes.open.write(&TownVote {
+                town: NamedPoint {
+                    name,
+                    point: address.point,
+                },
+                counts,
             })?;
         }
         self.seq += 1;
@@ -6979,9 +6995,9 @@ mod tests {
     fn the_schema_moves_with_every_section() {
         let formats = section_formats(&TOWN.pack());
         let expected = [
-            ("areas/*", 4),
+            ("areas/*", 5),
             ("context/*", 2),
-            ("context/*", 4),
+            ("context/*", 5),
             ("country_codes", 1),
             ("default_languages", 1),
             ("extents", 1),
@@ -7365,7 +7381,6 @@ mod tests {
         nodes.extend(square(121, 0.6, 0.9));
         nodes.extend([
             node(130, 0.75, 0.75, &[("place", "town"), ("name", "Kingston")]),
-            node(131, 0.5, 0.5, &[("place", "town"), ("name", "Auckland")]),
             node(201, 0.2, 0.2, &[]),
             node(202, 0.2, 0.201, &[]),
             node(203, 0.2, 0.202, &[]),
@@ -8461,7 +8476,11 @@ mod tests {
         let (king, south, bay) = (id("osm:node:1"), id("osm:node:2010"), id("osm:way:602"));
         let (ward, ward_relation) = (id("osm:way:605"), id("osm:relation:902"));
         let context = pack.boundary_context(king).unwrap().expect("context");
-        assert_eq!(context.admin_context.locality_record_id(), Some(toronto));
+        assert_eq!(context.admin_context.locality_record_id(), Some(metro));
+        assert_eq!(
+            context.admin_context.get(PlaceLayer::SubLocality),
+            Some(toronto)
+        );
         let canada = context.admin_context.country_record_id().expect("country");
 
         let lists = [
@@ -8764,7 +8783,7 @@ mod tests {
                 }
             }
         }
-        assert!(parts > 3 && around_a_town > 3, "{parts} {around_a_town}");
+        assert!(parts > 5 && around_a_town > 5, "{parts} {around_a_town}");
     }
 
     fn named(tiers: &[(PlaceLayer, &str)]) -> Vec<(PlaceLayer, String)> {
@@ -8783,9 +8802,7 @@ mod tests {
     }
 
     fn town_dot(map: &mut Map) {
-        let mut greater_london = admin("5", "Greater London").to_vec();
-        greater_london.push(("wikidata", "Q84"));
-        map.area([51.3, -0.5, 51.7, 0.3], &greater_london);
+        map.area([51.3, -0.5, 51.7, 0.3], &admin("5", "Greater London"));
         map.area(
             [51.49, -0.16, 51.52, -0.11],
             &admin("8", "City of Westminster"),
@@ -8821,8 +8838,6 @@ mod tests {
                 ("addr:city", "London"),
             ],
         );
-        let camden = house(map, 51.539, -0.142);
-        map.keep("camden", camden);
         let downing = map.point(
             51.5034,
             -0.1276,
@@ -8835,24 +8850,35 @@ mod tests {
     }
 
     #[test]
-    fn a_city_inside_the_area_of_a_larger_city_is_the_town_of_its_own_houses() {
-        assert_eq!(
-            ADMIN.tiers("camden"),
-            named(&[
-                (PlaceLayer::Country, "United Kingdom"),
-                (PlaceLayer::Region, "England"),
-                (PlaceLayer::Locality, "Greater London"),
-            ])
-        );
+    fn a_town_point_is_the_locality_and_a_city_tagged_borough_yields_to_its_city() {
         assert_eq!(
             ADMIN.tiers("downing"),
             named(&[
                 (PlaceLayer::Country, "United Kingdom"),
                 (PlaceLayer::Region, "England"),
-                (PlaceLayer::SubRegion, "Greater London"),
-                (PlaceLayer::Locality, "City of Westminster"),
+                (PlaceLayer::District, "Greater London"),
+                (PlaceLayer::Locality, "London"),
+                (PlaceLayer::SubLocality, "City of Westminster"),
             ])
         );
+        let answer = reverse_at(-0.1276, 51.5034);
+        let properties = &answer.features[0].properties;
+        assert_eq!(properties.common.address.housenumber.as_deref(), Some("10"));
+        assert_eq!(
+            properties.common.address.street.as_deref(),
+            Some("Downing Street")
+        );
+        assert_eq!(
+            properties
+                .common
+                .context
+                .locality
+                .as_ref()
+                .expect("locality")
+                .name,
+            "London"
+        );
+        assert!(!properties.area_evidence.contains_key("locality"));
     }
 
     fn two_language_streets(map: &mut Map) {
@@ -9299,16 +9325,16 @@ mod tests {
             named(&[
                 (PlaceLayer::Country, "Deutschland"),
                 (PlaceLayer::Region, "Bayern"),
-                (PlaceLayer::District, "Oberbayern"),
+                (PlaceLayer::SubRegion, "Oberbayern"),
                 (PlaceLayer::Locality, "München"),
-                (PlaceLayer::Neighbourhood, "Altstadt-Lehel"),
+                (PlaceLayer::SubLocality, "Altstadt-Lehel"),
             ])
         );
         let answer = reverse_at(11.5755, 48.1374);
         let context = &answer.features[0].properties.common.context;
         assert_eq!(context.locality.as_ref().expect("locality").name, "München");
         assert_eq!(
-            context.neighbourhood.as_ref().expect("neighbourhood").name,
+            context.sublocality.as_ref().expect("sublocality").name,
             "Altstadt-Lehel"
         );
     }
@@ -9511,7 +9537,7 @@ mod tests {
             named(&[
                 (PlaceLayer::Country, "Canada"),
                 (PlaceLayer::Locality, "Toronto"),
-                (PlaceLayer::Neighbourhood, "Scarborough"),
+                (PlaceLayer::SubLocality, "Scarborough"),
             ])
         );
         assert_eq!(
@@ -9787,7 +9813,6 @@ mod tests {
         map.area([50.6, 2.5, 51.4, 5.9], &admin("4", "Vlaanderen"));
         map.area([50.73, 3.43, 50.8, 3.58], &admin("8", "Kluisbergen"));
         map.area([50.73, 3.47, 50.8, 3.58], &admin("9", "Kwaremont"));
-        map.point(50.74, 3.44, &[("place", "town"), ("name", "Kluisbergen")]);
         map.point(
             50.755,
             3.525,
@@ -9805,7 +9830,7 @@ mod tests {
                 (PlaceLayer::Country, "België / Belgique / Belgien"),
                 (PlaceLayer::Region, "Vlaanderen"),
                 (PlaceLayer::Locality, "Kluisbergen"),
-                (PlaceLayer::Neighbourhood, "Kwaremont"),
+                (PlaceLayer::SubLocality, "Kwaremont"),
             ])
         );
         let answer = reverse_at(3.526, 50.756);
@@ -9815,7 +9840,7 @@ mod tests {
             "Kluisbergen"
         );
         assert_eq!(
-            context.neighbourhood.as_ref().expect("neighbourhood").name,
+            context.sublocality.as_ref().expect("sublocality").name,
             "Kwaremont"
         );
     }
@@ -10348,7 +10373,7 @@ mod tests {
             vec![TestElement::Relation {
                 id: 900,
                 members: vec![(100, "outer")],
-                nodes: vec![(10, "admin_centre")],
+                nodes: vec![(10, "label"), (10, "admin_centre")],
                 tags: vec![
                     ("boundary", "administrative"),
                     ("admin_level", "6"),
@@ -10444,7 +10469,6 @@ mod tests {
                 node(201, -1.0, 6.0, &[]),
                 node(202, 6.0, 6.0, &[]),
                 node(203, 6.0, -1.0, &[]),
-                node(204, 5.5, 5.5, &[("place", "city"), ("name", "Lake City")]),
             ],
             vec![
                 way(100, &[100, 101, 102, 103, 100], &admin("10", "Ballard")),

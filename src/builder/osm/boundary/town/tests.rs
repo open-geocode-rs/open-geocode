@@ -82,6 +82,7 @@ fn accepted(row: usize, area: &DrawnArea, is_live: bool) -> AcceptedBoundary {
         record_id: row as RowIndex,
         layer: if is_live { PlaceLayer::Locality } else { label },
         label,
+        is_at_the_town_tier: is_live,
         known: AreaTown::new(&area.name, &area.other_names, &links),
         admin_level: area.level,
         inferred_country_record_id: None,
@@ -270,7 +271,7 @@ fn drawn_votes(random: &mut SplitMix64) -> BTreeMap<String, u32> {
 }
 
 fn drawn_place(random: &mut SplitMix64) -> DrawnPlace {
-    let areas = (0..1 + random.below(5))
+    let areas = (0..=random.below(5))
         .map(|at| DrawnArea {
             id: at.to_string(),
             name: word(random),

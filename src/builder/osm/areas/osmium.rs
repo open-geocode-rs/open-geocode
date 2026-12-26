@@ -32,11 +32,10 @@ use super::super::{
 pub(super) const VERSION: &str = "1.19.0";
 pub(super) const LIB_VERSION: &str = "2.23.0";
 const FILTERED: &str = "candidate.osm.pbf";
-const FILTERS: [&str; 4] = [
+const FILTERS: [&str; 3] = [
     "ar/boundary",
     "ar/place",
-    "n/place=city,town,village,hamlet",
-    "n/addr:city",
+    "n/place=city,town,village,suburb,borough,quarter,neighbourhood",
 ];
 const OUTLINES: &str = "outlines.geojsonseq.zst";
 const FILTER_RECEIPT: &str = "filter-source.json";
@@ -712,8 +711,8 @@ fn descend(
     }
 }
 
-pub(super) fn evidence(work: &Path, progress: &Progress) -> Result<super::Evidence> {
-    super::evidence::read(&work.join(FILTERED), progress)
+pub(super) fn places(work: &Path, progress: &Progress) -> Result<Vec<super::PlacePoint>> {
+    super::places::read(&work.join(FILTERED), progress)
 }
 
 pub(super) struct Gathered {

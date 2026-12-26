@@ -119,7 +119,7 @@ pub fn sample_truth(index_path: &Path, fixture_path: &Path, output: impl Write) 
         let atom = read_atom_block(&compressed, block.decoded_bytes)?;
         for (sample, &[lon, lat]) in matches {
             let areas = atom.containing_areas(lon, lat).unwrap_or_default();
-            let named = name_chain(areas.iter().map(|area| area.chain_area()));
+            let named = name_chain(areas.iter().map(|area| area.chain_area()), None);
             for (tier, key) in PlaceLayer::ALL.into_iter().zip(named) {
                 let Some(area) = areas.iter().find(|area| Some(area.chain_area().key) == key)
                 else {

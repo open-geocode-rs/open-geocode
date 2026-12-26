@@ -6,22 +6,30 @@ use crate::{
     container::{Bytes, Container, Writer},
     enclosing::{self, AreaTags},
     record::RowIndex,
+    record::chain::TownBasis,
     record::context::{AdminContextTuple, AdminEntry, RecordContext, TierSet},
     records::ContextRef,
     util::codec::{read_u32_le, read_u64_le},
 };
 
 pub const SECTION_TUPLES: &str = "context/tuples";
-pub const CONTEXT_VERSION: u32 = 4;
+pub const CONTEXT_VERSION: u32 = 5;
 const ENTRY_BYTES: usize = 6;
-const CHAIN_HEADER_BYTES: usize = 3;
+const CHAIN_HEADER_BYTES: usize = 4;
 const MAX_CHAIN: usize = 32;
+
+type ChainKey = (
+    AdminContextTuple,
+    Option<TownBasis>,
+    Vec<RowIndex>,
+    Option<u16>,
+);
 
 #[derive(Debug, Default)]
 pub struct TupleWriter {
-    tuples: Vec<(AdminContextTuple, Option<u16>)>,
+    tuples: Vec<(AdminContextTuple, Option<TownBasis>, Option<u16>)>,
     lists: Vec<Vec<RowIndex>>,
-    ids: HashMap<(AdminContextTuple, Vec<RowIndex>, Option<u16>), u32>,
+    ids: HashMap<ChainKey, u32>,
     area_tags: BTreeMap<RowIndex, AreaTags>,
 }
 
@@ -41,6 +49,7 @@ impl TupleWriter {
         }
         let key = (
             context.admin_context.clone(),
+            context.town,
             context.enclosing.clone(),
             context.zone,
         );
@@ -62,8 +71,8 @@ impl TupleWriter {
             }
             let id = u32::try_from(self.tuples.len())
                 .map_err(|_| Error::Inconsistent("context table is full".into()))?;
-            self.tuples.push((key.0.clone(), key.2));
-            self.lists.push(key.1.clone());
+            self.tuples.push((key.0.clone(), key.1, key.3));
+            self.lists.push(key.2.clone());
             self.ids.insert(key, id);
             id
         };
@@ -78,8 +87,9 @@ impl TupleWriter {
         let mut bytes =
             Vec::with_capacity(8 + self.tuples.len() * (CHAIN_HEADER_BYTES + 4 * ENTRY_BYTES));
         bytes.extend_from_slice(&(self.tuples.len() as u64).to_le_bytes());
-        for (tuple, zone) in &self.tuples {
+        for (tuple, town, zone) in &self.tuples {
             bytes.push(tuple.entries().len() as u8);
+            bytes.push(town.map_or(0, |town| town.to_byte() + 1));
             bytes.extend_from_slice(&zone.map_or(0, |zone| zone + 1).to_le_bytes());
             for entry in tuple.entries() {
                 bytes.extend_from_slice(&(entry.record_id as u32).to_le_bytes());
@@ -88,7 +98,7 @@ impl TupleWriter {
         }
         pack.add(SECTION_TUPLES, CONTEXT_VERSION, &bytes)?;
         enclosing::write(pack, &self.lists, &self.area_tags)?;
-        Ok(self.tuples.into_iter().map(|(tuple, _)| tuple).collect())
+        Ok(self.tuples.into_iter().map(|(tuple, ..)| tuple).collect())
     }
 }
 
@@ -138,7 +148,13 @@ impl Reader {
         };
         let offset = offset as usize;
         let len = self.tuples[offset] as usize;
-        let zone = u16::from_le_bytes([self.tuples[offset + 1], self.tuples[offset + 2]]);
+        let town = match self.tuples[offset + 1].checked_sub(1) {
+            Some(byte) => Some(TownBasis::from_byte(byte).ok_or_else(|| {
+                Error::Inconsistent("a chain's town has an unknown source".into())
+            })?),
+            None => None,
+        };
+        let zone = u16::from_le_bytes([self.tuples[offset + 2], self.tuples[offset + 3]]);
         let mut entries = Vec::with_capacity(len);
         for index in 0..len {
             let at = offset + CHAIN_HEADER_BYTES + index * ENTRY_BYTES;
@@ -153,6 +169,7 @@ impl Reader {
         }
         Ok(RecordContext {
             admin_context: entries.into_iter().collect(),
+            town,
             outer_only: false,
             enclosing: Vec::new(),
             zone: zone.checked_sub(1),
@@ -216,7 +233,7 @@ mod tests {
             admin_context: admin_context.clone(),
             outer_only: false,
             zone,
-            enclosing: Vec::new(),
+            ..RecordContext::default()
         };
         let mut writer = TupleWriter::default();
         let mut intern = |context: &RecordContext| {

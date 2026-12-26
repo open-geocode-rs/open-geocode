@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::error::{Error, Result};
 
 pub use crate::feature_properties::{
-    Accuracy, Address, Context, ContextArea, HierarchyArea, HierarchySource, Highlight, PartMatch,
+    Accuracy, Address, AreaSource, Context, ContextArea, HierarchyArea, Highlight, PartMatch,
     QueryMatch, StreetParts,
 };
 use serde::Serialize;
@@ -553,7 +553,9 @@ impl Context {
     ///     name: name.to_string(),
     ///     code: None,
     ///     translations: None,
+    ///     source: None,
     ///     record_id: 0,
+    ///     settlement_name: false,
     ///     local_name: None,
     ///     wikidata: None,
     ///     plate_code: None,
@@ -681,6 +683,14 @@ impl<'a> Contexts<'a> {
         for (tier, area) in PlaceLayer::ALL.into_iter().zip(covering.tiers) {
             *context.tier_mut(tier) = self.area(area)?;
         }
+        if let (Some(town), Some(basis)) = (&mut context.locality, covering.basis) {
+            town.source = Some(basis.source);
+            let settlement = self.pack.settlement_name(town.record_id);
+            if let Some(name) = settlement.filter(|_| basis.settlement_name) {
+                town.name = name.to_string();
+                town.settlement_name = true;
+            }
+        }
         Ok(context)
     }
 
@@ -692,15 +702,16 @@ impl<'a> Contexts<'a> {
                 area,
                 admin_level,
                 tiers: covering.tiers_of(row).map(PlaceLayer::as_str).collect(),
-                source: None,
             }));
         }
         if let Some(town) = self.area(covering.dot_town())? {
             let town = HierarchyArea {
-                area: town,
+                area: ContextArea {
+                    source: Some(AreaSource::Point),
+                    ..town
+                },
                 admin_level: None,
                 tiers: vec![PlaceLayer::Locality.as_str()],
-                source: Some(HierarchySource::Point),
             };
             listed.insert(covering.first_inside_the_town().min(listed.len()), town);
         }
@@ -756,7 +767,9 @@ impl<'a> Contexts<'a> {
                     name: record.name,
                     code: self.code(record_id),
                     translations: None,
+                    source: None,
                     record_id,
+                    settlement_name: false,
                     local_name: None,
                     wikidata: self.pack.records().wikidata(record_id)?,
                     plate_code: self.pack.plate_code(record_id).map(str::to_string),
@@ -894,8 +907,7 @@ fn is_language_code(code: &str) -> bool {
 }
 
 fn localize_names(
-    pack: &Reader,
-    record_id: RowIndex,
+    names: &[(String, String)],
     languages: &Languages,
     name: &mut String,
     local_name: &mut Option<String>,
@@ -904,19 +916,14 @@ fn localize_names(
     let Some((first, others)) = languages.codes().split_first() else {
         return;
     };
-    if let Some(named) = pack.language_name(record_id, first)
+    if let Some((_, named)) = name_as(names, first)
         && named != name.as_str()
     {
         *local_name = Some(std::mem::replace(name, named.to_string()));
     }
     let found = others
         .iter()
-        .filter_map(|code| {
-            Some((
-                code.clone(),
-                pack.language_name(record_id, code)?.to_string(),
-            ))
-        })
+        .filter_map(|code| Some((code.clone(), name_as(names, code)?.1.to_string())))
         .collect::<BTreeMap<_, _>>();
     if !found.is_empty() {
         translations.get_or_insert_default().extend(found);
@@ -1009,8 +1016,7 @@ fn localize_street(common: &mut Common, languages: &Languages) -> Option<Renamed
 
 fn localize_area(pack: &Reader, area: &mut ContextArea, languages: &Languages) {
     localize_names(
-        pack,
-        area.record_id,
+        pack.names_of_area(area),
         languages,
         &mut area.name,
         &mut area.local_name,
@@ -1033,8 +1039,7 @@ fn localize_common(
     if !keep_name {
         if let Some(record_id) = common.record_id.filter(|_| !of_street) {
             localize_names(
-                pack,
-                record_id,
+                pack.names_by_language(record_id),
                 languages,
                 &mut common.name,
                 &mut common.local_name,

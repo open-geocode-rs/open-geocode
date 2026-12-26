@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::record::{
     PlaceLayer,
-    chain::{ChainArea, NamedTiers, name_chain},
+    chain::{ChainArea, ChainTown, NamedTiers, name_chain},
 };
 
 use super::block::AtomBlock;
@@ -61,6 +61,7 @@ impl ChainCheck {
         &mut self,
         block: &AtomBlock<A>,
         area: impl Fn(&A) -> Option<ChainArea<u64>>,
+        town: impl Fn(usize) -> Option<u64>,
     ) {
         let areas = block.areas().iter().map(area).collect::<Vec<_>>();
         let chains = block.every_chain().map(|chain| {
@@ -71,7 +72,7 @@ impl ChainCheck {
         });
         let mut around = BTreeMap::<u64, Vec<u64>>::new();
         let mut named = BTreeSet::new();
-        for chain in chains {
+        for (at, chain) in chains.enumerate() {
             let mut keys = chain.iter().map(|area| area.key).collect::<Vec<_>>();
             keys.sort_unstable();
             for key in &keys {
@@ -80,7 +81,7 @@ impl ChainCheck {
                     .and_modify(|held| held.retain(|area| keys.binary_search(area).is_ok()))
                     .or_insert_with(|| keys.clone());
             }
-            let tiers = name_chain(chain.iter().copied());
+            let tiers = name_chain(chain.iter().copied(), town(at).map(ChainTown::Area));
             named.extend(self.chain(&chain, &tiers));
         }
         self.named.extend(

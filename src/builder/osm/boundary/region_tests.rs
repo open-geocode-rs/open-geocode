@@ -1,8 +1,4 @@
-use crate::{
-    builder::osm::areas::{Evidence, SampledHouse, SettlementPoint},
-    test_support::TempDir,
-    util::random::SplitMix64,
-};
+use crate::{builder::osm::areas::PlacePoint, test_support::TempDir, util::random::SplitMix64};
 
 use super::{
     super::{
@@ -11,13 +7,14 @@ use super::{
     },
     *,
 };
+use crate::record::chain::ChainTown;
 
 const HIERARCHIES: u64 = 300;
 const DEEPEST_LEVEL: u8 = 11;
 const COUNTRY_SIDE: f64 = 16.0;
 
 #[derive(Clone, Debug)]
-struct DrawnArea {
+pub(super) struct DrawnArea {
     id: i64,
     level: u8,
     coded: bool,
@@ -27,7 +24,7 @@ struct DrawnArea {
 }
 
 impl DrawnArea {
-    fn candidate(&self, shapes: &mut ShapeWriter) -> BoundaryCandidate {
+    pub(super) fn candidate(&self, shapes: &mut ShapeWriter) -> BoundaryCandidate {
         let bounds = Rect::new(
             (self.west, self.south),
             (self.west + self.side, self.south + self.side),
@@ -43,7 +40,8 @@ impl DrawnArea {
             boundary: BuiltBoundary {
                 layer: provisional_admin_layer(self.level).expect("layer"),
                 label: PlaceLayer::Place,
-                claim: None,
+                links: TownLinks::default(),
+                designation: None,
                 admin_level: Some(self.level),
                 place_type: None,
                 name: format!("area {}", self.id),
@@ -82,8 +80,6 @@ impl DrawnArea {
 #[derive(Clone, Debug)]
 struct Hierarchy {
     areas: Vec<DrawnArea>,
-    settled: Vec<i64>,
-    addressed: Vec<i64>,
 }
 
 impl Hierarchy {
@@ -119,48 +115,7 @@ impl Hierarchy {
             }
             at += 1;
         }
-        let mut drawn = |chance: usize| {
-            let ids = areas.iter().skip(1).map(|area| area.id);
-            ids.filter(|_| random.below(chance) == 0).collect()
-        };
-        Self {
-            settled: drawn(4),
-            addressed: drawn(2),
-            areas,
-        }
-    }
-
-    fn evidence(&self) -> Evidence {
-        let area = |id: &i64| {
-            let area = self.areas.iter().find(|area| area.id == *id);
-            let area = area.expect("a drawn area");
-            let corner = [area.west, area.south].map(|side| side + area.side * 0.95);
-            (format!("area {id}"), corner)
-        };
-        Evidence {
-            settlements: self
-                .settled
-                .iter()
-                .map(|id| {
-                    let (name, point) = area(id);
-                    SettlementPoint {
-                        node: *id,
-                        rank: (id % 4) as u8,
-                        name,
-                        item: None,
-                        point,
-                    }
-                })
-                .collect(),
-            houses: self
-                .addressed
-                .iter()
-                .map(|id| {
-                    let (town, point) = area(id);
-                    SampledHouse { town, point }
-                })
-                .collect(),
-        }
+        Self { areas }
     }
 
     fn assign(&self) -> BTreeMap<i64, BoundaryCandidate> {
@@ -173,7 +128,7 @@ impl Hierarchy {
             .map(|area| area.candidate(&mut shapes))
             .collect::<Vec<_>>();
         let shapes = shapes.finish().expect("shapes");
-        assign_tiers(&mut candidates, &shapes, &self.evidence());
+        assign_tiers(&mut candidates, &shapes);
         candidates
             .into_iter()
             .map(|candidate| (candidate.source_object_id, candidate))
@@ -196,8 +151,15 @@ impl Hierarchy {
             .areas
             .iter()
             .filter(|area| area.id == point.id || area.holds(point))
-            .map(|area| assigned[&area.id].chain_area());
-        let named = name_chain(areas);
+            .map(|area| &assigned[&area.id])
+            .collect::<Vec<_>>();
+        let town = areas
+            .iter()
+            .filter(|area| area.layer() == PlaceLayer::Locality)
+            .map(|area| area.chain_area())
+            .min_by(|left, right| left.size.total_cmp(&right.size))
+            .map(|area| ChainTown::Area(area.key));
+        let named = name_chain(areas.iter().map(|area| area.chain_area()), town);
         PlaceLayer::ALL
             .into_iter()
             .zip(named)
@@ -216,7 +178,7 @@ impl Hierarchy {
 fn tiers(assigned: &BTreeMap<i64, BoundaryCandidate>) -> BTreeMap<i64, PlaceLayer> {
     assigned
         .iter()
-        .map(|(&id, candidate)| (id, candidate.layer()))
+        .map(|(&id, candidate)| (id, candidate.boundary.label))
         .collect()
 }
 
@@ -232,7 +194,7 @@ fn an_outermost_iso_subdivision_is_the_region_in_every_hierarchy() {
         let assigned = hierarchy.assign();
         for area in hierarchy.outermost_coded() {
             assert_eq!(
-                assigned[&area.id].layer(),
+                assigned[&area.id].boundary.label,
                 PlaceLayer::Region,
                 "{area:?} in {hierarchy:?}"
             );
@@ -298,26 +260,41 @@ fn a_level_holds_one_label_apart_from_regions_and_their_groupings() {
             labels
                 .entry(area.level)
                 .or_default()
-                .insert(assigned[&area.id].layer());
+                .insert(assigned[&area.id].boundary.label);
         }
-        let by_level = labels
-            .values()
-            .map(|labels| {
-                let own = labels
-                    .iter()
-                    .filter(|label| !matches!(label, PlaceLayer::Region | PlaceLayer::Place))
-                    .collect::<Vec<_>>();
-                assert!(own.len() <= 1, "{labels:?} in {hierarchy:?}");
-                own.first().map(|label| **label)
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            by_level
+        for labels in labels.values() {
+            let own = labels
                 .iter()
-                .flatten()
-                .is_sorted_by(|left, right| left < right),
-            "{by_level:?} in {hierarchy:?}"
-        );
+                .filter(|label| !matches!(label, PlaceLayer::Region | PlaceLayer::Place));
+            assert!(own.count() <= 1, "{labels:?} in {hierarchy:?}");
+        }
+    });
+}
+
+#[test]
+fn a_code_moves_only_the_region_it_names_and_the_groupings_around_it() {
+    every_hierarchy(|hierarchy| {
+        let mut by_level = hierarchy.clone();
+        for area in &mut by_level.areas {
+            area.coded = false;
+        }
+        let by_level = by_level.assign();
+        let outermost = hierarchy.outermost_coded();
+        let assigned = hierarchy.assign();
+        for area in &hierarchy.areas {
+            let tier = assigned[&area.id].layer();
+            if tier == by_level[&area.id].layer() {
+                continue;
+            }
+            let explained = match tier {
+                PlaceLayer::Region => outermost.iter().any(|region| region.id == area.id),
+                PlaceLayer::Place => {
+                    !area.coded && outermost.iter().any(|region| area.holds(region))
+                }
+                _ => false,
+            };
+            assert!(explained, "{area:?} became {tier:?} in {hierarchy:?}");
+        }
     });
 }
 
@@ -339,10 +316,10 @@ fn a_grouping_added_around_a_region_leaves_every_region_in_place() {
                 ..country.clone()
             });
             let assigned = grouped.assign();
-            assert_eq!(assigned[&1_000_000].layer(), PlaceLayer::Place);
+            assert_eq!(assigned[&1_000_000].boundary.label, PlaceLayer::Place);
             for region in &regions {
                 assert_eq!(
-                    assigned[&region.id].layer(),
+                    assigned[&region.id].boundary.label,
                     PlaceLayer::Region,
                     "{region:?} under a grouping at {level} in {hierarchy:?}"
                 );
@@ -351,7 +328,7 @@ fn a_grouping_added_around_a_region_leaves_every_region_in_place() {
     });
 }
 
-fn drawn(id: i64, level: u8, coded: bool, [west, south, side]: [f64; 3]) -> DrawnArea {
+pub(super) fn drawn(id: i64, level: u8, coded: bool, [west, south, side]: [f64; 3]) -> DrawnArea {
     DrawnArea {
         id,
         level,
@@ -362,12 +339,8 @@ fn drawn(id: i64, level: u8, coded: bool, [west, south, side]: [f64; 3]) -> Draw
     }
 }
 
-fn drawn_tiers(areas: Vec<DrawnArea>, settled: &[i64]) -> Vec<PlaceLayer> {
-    let hierarchy = Hierarchy {
-        areas,
-        settled: settled.to_vec(),
-        addressed: Vec::new(),
-    };
+fn drawn_tiers(areas: Vec<DrawnArea>) -> Vec<PlaceLayer> {
+    let hierarchy = Hierarchy { areas };
     tiers(&hierarchy.assign()).into_values().collect()
 }
 
@@ -382,7 +355,7 @@ fn a_small_area_over_the_middle_of_a_region_is_no_grouping() {
         drawn(4, 8, false, [1.0, 1.0, 1.0]),
     ];
     assert_eq!(
-        drawn_tiers(middle.to_vec(), &[4]),
+        drawn_tiers(middle.to_vec()),
         [Country, District, Region, Locality]
     );
 }
@@ -398,7 +371,7 @@ fn official_regions_keep_region_inside_a_regional_group() {
         drawn(4, 8, false, [1.0, 1.0, 1.0]),
     ];
     assert_eq!(
-        drawn_tiers(states.to_vec(), &[4]),
+        drawn_tiers(states.to_vec()),
         [Country, Place, Region, Locality]
     );
 }
@@ -411,8 +384,6 @@ fn a_town_that_is_a_first_order_subdivision_is_both() {
             drawn(2, 8, true, [0.0, 0.0, 4.0]),
             drawn(3, 8, true, [8.0, 8.0, 4.0]),
         ],
-        settled: vec![2],
-        addressed: Vec::new(),
     };
     let assigned = hierarchy.assign();
     let named = |at: usize| {
@@ -425,7 +396,10 @@ fn a_town_that_is_a_first_order_subdivision_is_both() {
         named(1),
         [(country, 1), (region, 2), (PlaceLayer::Locality, 2)]
     );
-    assert_eq!(named(2), [(country, 1), (region, 3)]);
+    assert_eq!(
+        named(2),
+        [(country, 1), (region, 3), (PlaceLayer::Locality, 3)]
+    );
 }
 
 #[test]
@@ -440,65 +414,103 @@ fn a_coded_region_holds_its_coded_provinces() {
         drawn(5, 8, false, [2.0, 2.0, 1.0]),
     ];
     assert_eq!(
-        drawn_tiers(belgium.to_vec(), &[5]),
+        drawn_tiers(belgium.to_vec()),
         [Country, Region, Region, District, Locality]
     );
 }
 
-fn town_claims(areas: &[DrawnArea], evidence: &Evidence) -> Vec<Option<TownClaim>> {
-    let dir = TempDir::new("town-claims");
+fn links_of(
+    areas: &[(DrawnArea, Option<i64>, Option<u32>)],
+    points: &[PlacePoint],
+) -> BTreeMap<i64, TownLinks> {
+    let dir = TempDir::new("town-links");
     let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
     let mut shapes = ShapeWriter::create(&scratch, SHAPES_LABEL).expect("shape file");
     let mut candidates = areas
         .iter()
-        .map(|area| {
+        .map(|(area, label, item)| {
             let mut candidate = area.candidate(&mut shapes);
-            candidate.boundary.name = "Ashby".to_string();
+            candidate.label = *label;
+            candidate.boundary.wikidata = *item;
             candidate
         })
         .collect::<Vec<_>>();
-    let shapes = shapes.finish().expect("shapes");
-    assign_tiers(&mut candidates, &shapes, evidence);
-    let claims = candidates
-        .iter()
-        .map(|candidate| candidate.chain_area().town);
-    claims.collect()
+    link_towns(&mut candidates, &shapes.finish().expect("shapes"), points);
+    candidates
+        .into_iter()
+        .map(|candidate| (candidate.source_object_id, candidate.boundary.links))
+        .collect()
+}
+
+fn place_point(node: i64, rank: Option<u8>, name: &str, point: [f64; 2]) -> PlacePoint {
+    PlacePoint {
+        node,
+        rank,
+        name: name.to_string(),
+        alt_names: Vec::new(),
+        language_names: Vec::new(),
+        item: None,
+        point,
+    }
 }
 
 #[test]
-fn a_settlement_belongs_to_the_smallest_area_of_its_name_whatever_the_level() {
+fn the_order_of_areas_and_points_never_changes_a_link() {
+    const NAMES: [&str; 5] = ["Ashby", "ashby", "Birch", "Cedar", "Elm"];
     for seed in 0..HIERARCHIES {
         let mut random = SplitMix64(seed);
         let mut areas = (0..2 + random.below(5))
             .map(|at| {
                 let level = 5 + random.below(7) as u8;
-                drawn(at as i64 + 2, level, false, [0.0, 0.0, 9.0 - at as f64])
+                let area = drawn(at as i64 + 2, level, false, [0.0, 0.0, 9.0 - at as f64]);
+                let label = random.coin().then(|| 100 + random.below(8) as i64);
+                (
+                    area,
+                    label,
+                    random.coin().then(|| random.below(3) as u32 + 1),
+                )
             })
             .collect::<Vec<_>>();
-        let smallest = areas.last().expect("an area").id;
-        random.shuffle(&mut areas);
-        let mut settlements = [(1, [0.5, 0.5]), (0, [12.0, 12.0])]
-            .map(|(rank, point)| SettlementPoint {
-                node: 1_000 + i64::from(rank),
-                rank,
-                name: "ashby".to_string(),
-                item: None,
-                point,
+        let mut points = (0..8)
+            .map(|node| {
+                let rank = random.chance(0.8).then(|| 16 + random.below(4) as u8);
+                let at = [0, 0].map(|_| 10.0 * random.below(100) as f64 / 100.0);
+                PlacePoint {
+                    item: random.coin().then(|| random.below(3) as u32 + 1),
+                    ..place_point(100 + node, rank, NAMES[random.below(NAMES.len())], at)
+                }
             })
-            .to_vec();
-        random.shuffle(&mut settlements);
-        let evidence = Evidence {
-            settlements,
-            houses: Vec::new(),
-        };
-        for (area, claim) in areas.iter().zip(town_claims(&areas, &evidence)) {
-            assert_eq!(
-                claim == Some(TownClaim::Settlement(1)),
-                area.id == smallest,
-                "seed {seed}: {area:?} {claim:?} in {areas:?}"
-            );
-        }
+            .collect::<Vec<_>>();
+        let links = links_of(&areas, &points);
+        random.shuffle(&mut areas);
+        random.shuffle(&mut points);
+        assert_eq!(links_of(&areas, &points), links, "seed {seed}");
     }
+}
+
+#[test]
+fn a_label_or_a_shared_item_links_a_town_and_its_name_alone_does_not() {
+    let area = || drawn(2, 8, false, [0.0, 0.0, 4.0]);
+    let village = town_rank("village");
+    let inside = || place_point(7, village, "area 2", [1.0, 1.0]);
+    let shared = PlacePoint {
+        item: Some(5),
+        ..inside()
+    };
+    let outside = PlacePoint {
+        point: [9.0, 9.0],
+        ..shared.clone()
+    };
+    let rank = |label, item, point: &PlacePoint| {
+        links_of(&[(area(), label, item)], std::slice::from_ref(point))[&2].rank()
+    };
+    assert_eq!(rank(Some(7), None, &inside()), village);
+    assert_eq!(rank(None, Some(5), &shared), village);
+    assert_eq!(rank(None, Some(5), &outside), None);
+    assert_eq!(rank(None, None, &inside()), None);
+    let suburb = place_point(7, None, "area 2", [1.0, 1.0]);
+    let links = &links_of(&[(area(), Some(7), None)], &[suburb])[&2];
+    assert_eq!((links.rank(), links.is_part_of_a_town), (None, true));
 }
 
 const FRANCE: [f64; 4] = [2.00, 48.70, 2.40, 48.90];

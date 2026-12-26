@@ -729,7 +729,7 @@ fn address_result() -> Value {
             "regionCode": "CA",
             "postalCode": "M5V 1A1",
             "administrativeArea": "ON",
-            "locality": "City of Toronto",
+            "locality": "Toronto",
             "sublocality": "Old Town, Market",
             "addressLines": ["10 King Street", "4B"],
         },
@@ -740,6 +740,7 @@ fn address_result() -> Value {
             {"longText": "St. Lawrence", "shortText": "St. Lawrence", "types": ["neighborhood", "political"]},
             {"longText": "Old Toronto", "shortText": "Old Toronto", "types": ["sublocality", "political"]},
             {"longText": "Toronto", "shortText": "Toronto", "types": ["locality", "political"]},
+            {"longText": "City of Toronto", "shortText": "City of Toronto", "types": ["postal_town"]},
             {"longText": "York", "shortText": "York", "types": ["administrative_area_level_3", "political"]},
             {"longText": "Golden Horseshoe", "shortText": "Golden Horseshoe", "types": ["administrative_area_level_2", "political"]},
             {"longText": "Ontario", "shortText": "ON", "types": ["administrative_area_level_1", "political"]},
@@ -1372,7 +1373,8 @@ async fn every_og_value_lands_in_its_google_slot() {
             Some(stated) => stated.clone(),
             None => context[area]["name"].clone(),
         };
-        assert_eq!(postal["locality"], stated_or("locality", "locality"));
+        assert_eq!(postal["locality"], context["locality"]["name"]);
+        assert_eq!(component("postal_town")["longText"], address["locality"]);
         assert_eq!(postal["administrativeArea"], stated_or("region", "region"));
         let areas = address["areas"].as_array().map(|areas| {
             areas

@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use super::{PlaceLayer, RowIndex, chain::NamedTiers};
+use super::{
+    PlaceLayer, RowIndex,
+    chain::{NamedTiers, TownBasis},
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TierSet(u16);
@@ -74,6 +77,7 @@ pub struct AdminContextTuple {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordContext {
     pub admin_context: AdminContextTuple,
+    pub town: Option<TownBasis>,
     pub outer_only: bool,
     pub enclosing: Vec<RowIndex>,
     pub zone: Option<u16>,

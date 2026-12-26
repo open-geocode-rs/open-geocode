@@ -964,9 +964,7 @@ fn write_geneva_pack(dir: &Path) {
         1_685_488,
         Some(RecordContext {
             admin_context: AdminContextTuple::from_tiers([(PlaceLayer::Country, country)]),
-            outer_only: false,
-            zone: None,
-            enclosing: Vec::new(),
+            ..RecordContext::default()
         }),
     );
     let names = |pairs: &[(&str, &str)]| {
@@ -1002,9 +1000,7 @@ fn write_geneva_pack(dir: &Path) {
             (PlaceLayer::Country, country),
             (PlaceLayer::Locality, locality),
         ]),
-        outer_only: false,
-        zone: None,
-        enclosing: Vec::new(),
+        ..RecordContext::default()
     });
     writer
         .add(

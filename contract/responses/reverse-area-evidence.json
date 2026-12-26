@@ -54,7 +54,8 @@
           },
           "locality": {
             "id": "osm:way:30",
-            "name": "East Town"
+            "name": "East Town",
+            "source": "fallback"
           },
           "place": {
             "id": "osm:way:50",
@@ -193,7 +194,8 @@
           },
           "locality": {
             "id": "osm:way:30",
-            "name": "East Town"
+            "name": "East Town",
+            "source": "fallback"
           }
         },
         "hierarchy": [

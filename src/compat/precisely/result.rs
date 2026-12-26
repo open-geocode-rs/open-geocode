@@ -6,7 +6,7 @@ use super::match_code::{Holds, MatchCode};
 use crate::{
     api::{self, Accuracy, Highlight, PartMatch, QueryMatch},
     compat::{
-        PlaceInTown, encode_parts, town,
+        PlaceInTown, encode_parts, postal_town,
         usps::{self, Style, UsAddress},
     },
     iso,
@@ -692,19 +692,22 @@ impl Feature {
         let admin2 = area(&context.district)
             .or_else(|| area(&context.subregion))
             .or_else(|| own("district"));
-        let city = town(
-            address.locality.as_deref(),
-            context
-                .locality
-                .as_ref()
-                .filter(|_| in_town != PlaceInTown::TownOfItsOwn)
-                .map(|area| area.name.as_str()),
-            &[
-                admin2.as_deref(),
-                region.map(|region| region.name),
-                address.region.as_deref(),
-            ],
-        )
+        let town = (context.locality.as_ref())
+            .filter(|_| in_town != PlaceInTown::TownOfItsOwn)
+            .map(|area| area.name.as_str());
+        let stated = address.locality.as_deref();
+        let city = if self.country_code() == Some("US") {
+            let around = [
+                &context.subdistrict,
+                &context.district,
+                &context.subregion,
+                &context.region,
+            ];
+            let around = around.map(|area| area.as_ref().map(|area| area.name.as_str()));
+            postal_town(stated, town, &around)
+        } else {
+            town.or(stated)
+        }
         .map(str::to_string)
         .or_else(|| own("locality"));
         let judged = properties.matched.unwrap_or_default();

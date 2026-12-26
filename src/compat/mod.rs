@@ -861,41 +861,44 @@ pub(crate) fn radius(metres: f64) -> String {
         .to_string()
 }
 
-pub(crate) fn town<'a>(
+pub(crate) fn postal_town<'a>(
     stated: Option<&'a str>,
-    holding: Option<&'a str>,
-    others: &[Option<&str>],
+    town: Option<&'a str>,
+    around: &[Option<&str>],
 ) -> Option<&'a str> {
-    let names_other = |name: &str| {
-        others
-            .iter()
-            .flatten()
-            .any(|area| area.eq_ignore_ascii_case(name))
+    let names_the_town_or_an_area_around_it = |stated: &str| {
+        let mut held = around.iter().chain([&town]).flatten();
+        held.any(|area| area.eq_ignore_ascii_case(stated))
     };
-    match stated {
-        Some(name) if holding.is_some() && names_other(name) => holding,
-        Some(name) if holding.is_some_and(|holding| holding.eq_ignore_ascii_case(name)) => holding,
-        stated => stated.or(holding),
-    }
+    stated
+        .filter(|stated| town.is_none() || !names_the_town_or_an_area_around_it(stated))
+        .or(town)
+}
+
+pub(crate) fn postal_town_of<'a>(
+    address: &'a crate::api::Address,
+    context: &'a crate::api::Context,
+) -> Option<&'a str> {
+    let name =
+        |area: &'a Option<crate::api::ContextArea>| area.as_ref().map(|area| area.name.as_str());
+    postal_town(
+        address.locality.as_deref(),
+        name(&context.locality),
+        &[
+            name(&context.subdistrict),
+            name(&context.district),
+            name(&context.subregion),
+            name(&context.region),
+        ],
+    )
 }
 
 pub(crate) fn town_of<'a>(
     address: &'a crate::api::Address,
     context: &'a crate::api::Context,
 ) -> Option<&'a str> {
-    let name =
-        |area: &'a Option<crate::api::ContextArea>| area.as_ref().map(|area| area.name.as_str());
-    town(
-        address.locality.as_deref(),
-        name(&context.locality),
-        &[
-            name(&context.neighbourhood),
-            name(&context.sublocality),
-            name(&context.district),
-            name(&context.subregion),
-            name(&context.region),
-        ],
-    )
+    let town = context.locality.as_ref().map(|area| area.name.as_str());
+    town.or(address.locality.as_deref())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -971,7 +974,7 @@ pub(crate) fn postal_lines(
     context: &crate::api::Context,
 ) -> Vec<String> {
     let mut written = address.clone();
-    written.locality = town_of(address, context).map(str::to_string);
+    written.locality = postal_town_of(address, context).map(str::to_string);
     if country_code(context) == Some("US") {
         written.street = us_street(address).or(written.street);
     }
@@ -1024,7 +1027,9 @@ mod tests {
             name: name.to_string(),
             code: code.map(str::to_string),
             translations: None,
+            source: None,
             record_id: 0,
+            settlement_name: false,
             local_name: None,
             wikidata: None,
             plate_code: None,
@@ -1071,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn postal_lines_are_rendered_in_the_town_a_vendor_writes() {
+    fn postal_lines_are_rendered_in_the_town_the_address_states() {
         let vienna = crate::api::Context {
             sublocality: area("Leopoldstadt", None),
             locality: area("Wien", None),
@@ -1084,7 +1089,7 @@ mod tests {
                 &house("42", "Heinestraße", "Leopoldstadt", "1020"),
                 &vienna
             ),
-            ["Heinestraße 42", "1020 Wien", "Austria"]
+            ["Heinestraße 42", "1020 Leopoldstadt", "Austria"]
         );
         let paris = crate::api::Context {
             sublocality: area("Paris 2e Arrondissement", None),
@@ -1098,7 +1103,7 @@ mod tests {
                 &house("5", "Rue Daunou", "Paris 2e Arrondissement", "75002"),
                 &paris
             ),
-            ["5 Rue Daunou", "75002 Paris", "France"]
+            ["5 Rue Daunou", "75002 Paris 2e Arrondissement", "France"]
         );
         let boston = crate::api::Context {
             locality: area("Boston", None),
@@ -2036,30 +2041,41 @@ mod tests {
     }
 
     #[test]
-    fn a_county_written_as_the_town_gives_way_to_the_town_holding_the_record() {
-        let county = Some("Lycoming County");
+    fn a_printed_line_keeps_the_stated_town_unless_it_names_an_area_around_the_town() {
+        let printed = |stated: &str, context: &crate::api::Context| {
+            let address = house("1", "Main Street", stated, "");
+            postal_town_of(&address, context).map(str::to_string)
+        };
+        let montoursville = crate::api::Context {
+            sublocality: area("Old Town", None),
+            locality: area("Montoursville", None),
+            district: area("Lycoming County", None),
+            region: area("Pennsylvania", Some("US-PA")),
+            ..crate::api::Context::default()
+        };
+        for (stated, town) in [
+            ("Lycoming County", "Montoursville"),
+            ("Pennsylvania", "Montoursville"),
+            ("MONTOURSVILLE", "Montoursville"),
+            ("Old Town", "Old Town"),
+            ("Loyalsock Township", "Loyalsock Township"),
+        ] {
+            assert_eq!(printed(stated, &montoursville).as_deref(), Some(town));
+        }
+        let nieuwkoop = crate::api::Context {
+            sublocality: area("Ter Aar", None),
+            locality: area("Nieuwkoop", None),
+            ..crate::api::Context::default()
+        };
+        assert_eq!(printed("Ter Aar", &nieuwkoop).as_deref(), Some("Ter Aar"));
+        let townless = crate::api::Context {
+            district: area("Lycoming County", None),
+            ..crate::api::Context::default()
+        };
         assert_eq!(
-            town(
-                county,
-                Some("Montoursville"),
-                &[county, Some("Pennsylvania")]
-            ),
-            Some("Montoursville")
+            printed("Lycoming County", &townless).as_deref(),
+            Some("Lycoming County")
         );
-        assert_eq!(
-            town(Some("Montoursville"), Some("Loyalsock Township"), &[county]),
-            Some("Montoursville")
-        );
-        assert_eq!(
-            town(
-                Some("Paris 2e Arrondissement"),
-                Some("Paris"),
-                &[Some("Paris 2e Arrondissement")]
-            ),
-            Some("Paris")
-        );
-        assert_eq!(town(county, None, &[county]), county);
-        assert_eq!(town(None, Some("Troy"), &[]), Some("Troy"));
     }
 
     #[test]

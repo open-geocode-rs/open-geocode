@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
@@ -21,13 +22,14 @@ use crate::{
     extsort::{Scratch, ScratchFile, Spill, Spool, SpoolFile},
     memory::Budget,
     pack::RowIndex,
-    record::chain::{ChainArea, TownClaim, name_chain},
+    record::chain::{ChainArea, name_chain},
     record::context::{AdminContextTuple, RecordContext},
     record::{
         Layer, LocationPrecision, ObjectType, PlaceLayer, PlaceRecord, Prominence, Record,
         SourceProvenance, place_rank,
     },
     util::{
+        fold::search_key,
         geo::{EARTH_RADIUS_M, point_lon_lat},
         text::normalize_for_compare,
     },
@@ -35,6 +37,7 @@ use crate::{
 
 use super::{
     areas::AtomIndex,
+    checkpoint::TownVote,
     containment::{
         SHAPES_LABEL, ShapeRef, ShapeWriter, Shapes, encode_shape, ground, narrowest_extent,
     },
@@ -46,9 +49,13 @@ use super::{
 };
 
 mod levels;
+mod links;
 mod tiers;
-pub(super) use levels::TownRule;
+mod town;
+use links::TownLinks;
+pub(super) use links::{LinkedTown, is_part_of_a_town, link_towns};
 pub(super) use tiers::assign_tiers;
+use town::{AreaTown, Names, Shown, Spot, Statement, Votes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PolygonRelation {
@@ -83,6 +90,7 @@ pub(crate) struct BoundaryIndex {
     atoms: AtomIndex<Option<usize>>,
     dots: RTree<TownDot>,
     by_record: HashMap<RowIndex, usize>,
+    votes: Votes,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +98,7 @@ pub(crate) struct TownDot {
     pub(crate) record_id: RowIndex,
     pub(crate) point: [f64; 2],
     pub(crate) name: String,
+    names: Names,
     pub(crate) settlement: Settlement,
     pub(crate) reach_m: f64,
     country: Option<RowIndex>,
@@ -100,11 +109,13 @@ impl TownDot {
         record_id: RowIndex,
         point: [f64; 2],
         name: String,
+        alt_names: &[String],
         settlement: Settlement,
     ) -> Self {
         Self {
             record_id,
             point,
+            names: Names::new(&name, alt_names),
             name,
             settlement,
             reach_m: 0.0,
@@ -117,6 +128,22 @@ impl TownDot {
 pub(crate) struct Settlement {
     pub(crate) rank: u8,
     pub(crate) prominence: Prominence,
+}
+
+impl Settlement {
+    fn max(self, other: Self) -> Self {
+        if other.cmp_importance(self).is_lt() {
+            other
+        } else {
+            self
+        }
+    }
+
+    fn cmp_importance(self, other: Self) -> Ordering {
+        self.rank
+            .cmp(&other.rank)
+            .then(other.prominence.cmp(&self.prominence))
+    }
 }
 
 const ENVELOPE_SLACK: f64 = 1.000_001;
@@ -145,7 +172,8 @@ struct AcceptedBoundary {
     record_id: RowIndex,
     layer: PlaceLayer,
     label: PlaceLayer,
-    claim: Option<TownClaim>,
+    is_at_the_town_tier: bool,
+    known: AreaTown,
     admin_level: Option<u8>,
     inferred_country_record_id: Option<RowIndex>,
     source_object_type: ObjectType,
@@ -163,7 +191,6 @@ impl AcceptedBoundary {
             label: self.label,
             admin_level: self.admin_level,
             size: self.area,
-            town: self.claim,
         }
     }
 }
@@ -172,7 +199,8 @@ impl AcceptedBoundary {
 struct BuiltBoundary {
     layer: PlaceLayer,
     label: PlaceLayer,
-    claim: Option<TownClaim>,
+    links: TownLinks,
+    designation: Option<String>,
     admin_level: Option<u8>,
     place_type: Option<String>,
     name: String,
@@ -391,32 +419,16 @@ pub(super) struct AssetPolygon {
 }
 
 impl BoundarySet {
-    pub(super) fn from_atoms(mut candidates: Vec<BoundaryCandidate>, atoms: AtomIndex) -> Self {
-        let derived_countries = derived_country_records(&candidates);
-        candidates.par_iter_mut().for_each(|candidate| {
-            candidate.boundary.layer = candidate.tier_at_its_own_point(&atoms);
-        });
+    pub(super) fn from_atoms(candidates: Vec<BoundaryCandidate>, atoms: AtomIndex) -> Self {
         Self {
+            derived_countries: derived_country_records(&candidates),
             candidates,
-            derived_countries,
             atoms,
         }
     }
 }
 
 impl BoundaryCandidate {
-    fn tier_at_its_own_point(&self, atoms: &AtomIndex) -> PlaceLayer {
-        let own = self.chain_area().key;
-        self.boundary
-            .interior_point
-            .and_then(|point| atoms.at(point, |areas| name_chain(areas.map(Self::chain_area))))
-            .and_then(|named| {
-                let tiers = PlaceLayer::ALL.into_iter();
-                tiers.zip(named).find(|(_, area)| *area == Some(own))
-            })
-            .map_or(self.boundary.label, |(tier, _)| tier)
-    }
-
     pub(super) fn representative(&self) -> [f64; 2] {
         self.boundary.representative_point
     }
@@ -447,6 +459,12 @@ impl BoundaryCandidate {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn linked_town_names(&self) -> Vec<&str> {
+        let linked = self.boundary.links.linked.iter();
+        linked.map(|town| town.name.as_str()).collect()
+    }
+
     pub(super) fn atom_source(&self) -> (u8, i64) {
         (
             object_type_code(self.source_object_type),
@@ -462,7 +480,6 @@ impl BoundaryCandidate {
             label: boundary.label,
             admin_level: boundary.admin_level,
             size: boundary.area,
-            town: boundary.claim,
         }
     }
 
@@ -526,6 +543,8 @@ impl BoundaryCandidate {
             + text(&boundary.area_tags.boundary)
             + text(&boundary.area_tags.place)
             + text(&boundary.plate_code)
+            + text(&boundary.designation)
+            + boundary.links.heap_bytes()
             + text(&boundary.default_language)
             + boundary.language_names.capacity() * std::mem::size_of::<(String, String)>()
             + boundary
@@ -861,6 +880,21 @@ impl BoundarySet {
         })
     }
 
+    pub(crate) fn settlement_names(
+        &self,
+        boundary_record_ids: &[RowIndex],
+    ) -> HashMap<RowIndex, crate::pack::LanguageNames> {
+        self.per_boundary(boundary_record_ids, |boundary| {
+            let town = boundary.links.settlement()?;
+            (search_key(&town.name) != search_key(&boundary.name)).then(|| {
+                let own = (String::new(), town.name.clone());
+                std::iter::once(own)
+                    .chain(town.language_names.iter().cloned())
+                    .collect()
+            })
+        })
+    }
+
     pub(crate) fn subdivision_codes(
         &self,
         boundary_record_ids: &[RowIndex],
@@ -935,7 +969,8 @@ impl BoundarySet {
                     record_id: *record_id,
                     layer: boundary.layer,
                     label: boundary.label,
-                    claim: boundary.claim,
+                    is_at_the_town_tier: is_at_the_town_tier(&boundary),
+                    known: AreaTown::new(&boundary.name, &boundary.alt_names, &boundary.links),
                     area: boundary.area,
                     interior_point: boundary.interior_point,
                     bounds: boundary.bounds,
@@ -967,7 +1002,31 @@ pub(crate) fn record_context(
         Record::Place(_, place) => Some(place.name.as_str()),
         _ => None,
     };
-    Some(index.context_around([lon, lat], own_name, own))
+    Some(index.context_around([lon, lat], own_name, stated_town(record), own))
+}
+
+fn is_from_osm(source: &SourceProvenance) -> bool {
+    source.object_type != ObjectType::Row
+}
+
+fn stated_town(record: &Record) -> Option<Statement<'_>> {
+    let (town, is_a_vote) = match record {
+        Record::Address(record) => (&record.address.locality, is_from_osm(&record.source)),
+        Record::Poi(record) => {
+            let address = record.address.as_ref()?;
+            let has_a_number = !address.number.is_empty();
+            (
+                &address.locality,
+                has_a_number && is_from_osm(&record.source),
+            )
+        }
+        Record::Interpolation(record) => (&record.address.locality, false),
+        _ => return None,
+    };
+    Some(Statement {
+        town: town.as_deref()?,
+        is_a_vote,
+    })
 }
 
 impl BoundaryIndex {
@@ -991,7 +1050,17 @@ impl BoundaryIndex {
                 (source, area.chain_area())
             })
             .collect();
-        super::areas::runtime::write(scratch, memory, forced, files, cache, areas, check)
+        let town = |rows: &[RowIndex]| {
+            let areas = rows.iter().filter_map(|row| self.by_record.get(row));
+            let spot = Spot {
+                areas: areas.map(|&at| &self.boundaries[at]).collect(),
+                reaching: Vec::new(),
+            };
+            let Shown { town, basis } = spot.town_of_every_point(&self.votes)?;
+            Some((town.record_id(), basis))
+        };
+        let named = super::areas::runtime::AreasAndTowns { areas, town };
+        super::areas::runtime::write(scratch, memory, forced, files, cache, named, check)
     }
 
     pub(super) fn census_codes(
@@ -1065,32 +1134,54 @@ impl BoundaryIndex {
             atoms: atoms.map_rows(|candidate| by_source.get(&candidate.atom_source()).copied()),
             dots: RTree::new(),
             by_record,
+            votes: Votes::default(),
         }
     }
 
-    pub(crate) fn add_town_dots(&mut self, dots: Vec<TownDot>) {
+    pub(crate) fn add_towns(
+        &mut self,
+        named: impl IntoIterator<Item = (RowIndex, Settlement)>,
+        dots: Vec<TownDot>,
+    ) {
+        for (record_id, settlement) in named {
+            if let Some(&at) = self.by_record.get(&record_id) {
+                let town = &mut self.boundaries[at].town;
+                *town = Some(town.map_or(settlement, |held| held.max(settlement)));
+            }
+        }
         let dots = dots
             .into_iter()
             .map(|mut dot| {
                 let [lon, lat] = dot.point;
-                dot.country = self
-                    .named(&self.covered(lon, lat))
-                    .tuple
-                    .country_record_id();
+                dot.country = self.country_of(&self.covered(lon, lat));
                 dot
             })
             .collect();
         self.dots = RTree::bulk_load(dots);
+        self.votes = Votes::known(&self.boundaries, self.dots.iter());
     }
 
-    pub(crate) fn town_reach(&self) -> Vec<(RowIndex, u32)> {
-        let mut reach = self
-            .dots
-            .iter()
-            .map(|dot| (dot.record_id, dot.reach_m as u32))
-            .collect::<Vec<_>>();
-        reach.sort_unstable();
-        reach
+    pub(crate) fn count_town_votes(
+        &mut self,
+        votes: impl Iterator<Item = Result<TownVote>>,
+    ) -> Result<()> {
+        let mut counted = std::mem::take(&mut self.votes);
+        let mut votes = votes
+            .filter(|vote| vote.as_ref().map_or(true, |vote| vote.counts))
+            .peekable();
+        while votes.peek().is_some() {
+            let mut batch = votes
+                .by_ref()
+                .take(TOWN_VOTE_BATCH)
+                .collect::<Result<Vec<_>>>()?;
+            batch.par_sort_by_cached_key(|vote| AtomIndex::cache_order(vote.town.point));
+            counted.count(batch.into_par_iter().map(|vote| {
+                let spot = self.spot(vote.town.point, None);
+                (spot, vote.town.name)
+            }));
+        }
+        self.votes = counted;
+        Ok(())
     }
 
     pub(crate) fn settlement_areas(&self) -> impl Iterator<Item = (RowIndex, u8, [f64; 2])> + '_ {
@@ -1124,16 +1215,23 @@ impl BoundaryIndex {
     }
 
     pub(crate) fn area_context(&self, own: OwnArea, located: RecordContext) -> RecordContext {
-        let around = own
-            .point
-            .map_or_else(Vec::new, |[lon, lat]| self.covered(lon, lat));
-        let mut admin_context = self.named(&around).tuple;
+        let spot = Spot {
+            areas: own
+                .point
+                .map_or_else(Vec::new, |[lon, lat]| self.covered(lon, lat)),
+            reaching: Vec::new(),
+        };
+        let shown = spot.town(None, &self.votes);
+        let mut admin_context = self.named(&spot.areas, shown).tuple;
         admin_context.retain(|entry| {
             self.by_record
                 .get(&entry.record_id)
                 .is_none_or(|&at| self.boundaries[at].area > own.area)
         });
         RecordContext {
+            town: shown
+                .map(|shown| shown.basis)
+                .filter(|_| admin_context.locality_record_id().is_some()),
             admin_context,
             outer_only: true,
             ..located
@@ -1141,7 +1239,7 @@ impl BoundaryIndex {
     }
 
     pub(crate) fn context_for_point(&self, lon: f64, lat: f64) -> RecordContext {
-        self.context_around([lon, lat], None, None)
+        self.context_around([lon, lat], None, None, None)
     }
 
     pub(crate) fn own_area(&self, origin: u32) -> Option<OwnArea> {
@@ -1157,6 +1255,7 @@ impl BoundaryIndex {
         &self,
         point: [f64; 2],
         own_name: Option<&str>,
+        said: Option<Statement<'_>>,
         own: Option<OwnArea>,
     ) -> RecordContext {
         let [lon, lat] = point;
@@ -1167,30 +1266,40 @@ impl BoundaryIndex {
             return RecordContext::default();
         }
 
-        let covered = self.covered(lon, lat);
-        let mut at = self.named(&covered);
-        if at.tuple.locality_record_id().is_none()
-            && let Some(dot) = self.dot_town(point, at.tuple.country_record_id(), own_name)
-        {
-            at.tuple.set(PlaceLayer::Locality, dot.record_id);
-        }
+        let spot = self.spot(point, own_name);
+        let shown = spot.town(said, &self.votes);
+        let at = self.named(&spot.areas, shown);
         let around = own
             .and_then(|own| own.point)
             .filter(|inner| *inner != point)
             .map(|[lon, lat]| self.covered(lon, lat));
         let (covered, derived_country) = match around {
             Some(around) => {
-                let derived_country = self.named(&around).derived_country;
+                let derived_country = self.named(&around, None).derived_country;
                 (around, derived_country)
             }
-            None => (covered, at.derived_country),
+            None => (spot.areas, at.derived_country),
         };
         RecordContext {
             admin_context: at.tuple,
+            town: shown.map(|shown| shown.basis),
             outer_only: false,
             enclosing: enclosing(covered, derived_country, own.map(|own| own.area)),
             zone: None,
         }
+    }
+
+    fn spot(&self, [lon, lat]: [f64; 2], own_name: Option<&str>) -> Spot<'_> {
+        let areas = self.covered(lon, lat);
+        let mut reaching = self
+            .dots_reaching(lon, lat, self.country_of(&areas))
+            .collect::<Vec<_>>();
+        let is_itself =
+            |dot: &TownDot| dot.point == [lon, lat] && own_name == Some(dot.name.as_str());
+        if reaching.iter().any(|(dot, _)| is_itself(dot)) {
+            reaching.clear();
+        }
+        Spot { areas, reaching }
     }
 
     fn covered(&self, lon: f64, lat: f64) -> Vec<&AcceptedBoundary> {
@@ -1202,9 +1311,14 @@ impl BoundaryIndex {
             .unwrap_or_default()
     }
 
-    fn named(&self, covered: &[&AcceptedBoundary]) -> Named {
+    fn country_of(&self, covered: &[&AcceptedBoundary]) -> Option<RowIndex> {
+        self.named(covered, None).tuple.country_record_id()
+    }
+
+    fn named(&self, covered: &[&AcceptedBoundary], town: Option<Shown<'_>>) -> Named {
         let mut tuple = AdminContextTuple::of_chain(&name_chain(
             covered.iter().map(|boundary| boundary.chain_area()),
+            town.map(|shown| shown.town.in_chain()),
         ));
         let derived_country = match tuple.country_record_id() {
             Some(_) => None,
@@ -1220,28 +1334,6 @@ impl BoundaryIndex {
             tuple,
             derived_country,
         }
-    }
-
-    fn dot_town(
-        &self,
-        [lon, lat]: [f64; 2],
-        country: Option<RowIndex>,
-        own_name: Option<&str>,
-    ) -> Option<&TownDot> {
-        let reaching = self.dots_reaching(lon, lat, country).collect::<Vec<_>>();
-        let is_itself =
-            |dot: &TownDot| dot.point == [lon, lat] && own_name == Some(dot.name.as_str());
-        if reaching.iter().any(|(dot, _)| is_itself(dot)) {
-            return None;
-        }
-        reaching
-            .into_iter()
-            .min_by(|(left, left_share), (right, right_share)| {
-                (left.settlement.rank.cmp(&right.settlement.rank))
-                    .then_with(|| left_share.total_cmp(right_share))
-                    .then_with(|| left.record_id.cmp(&right.record_id))
-            })
-            .map(|(dot, _)| dot)
     }
 
     fn dots_reaching(
@@ -1271,6 +1363,8 @@ pub(crate) fn town_rank(place_type: &str) -> Option<u8> {
         .then(|| place_rank(place_type))
         .flatten()
 }
+
+const TOWN_VOTE_BATCH: usize = 1 << 20;
 
 const TOWN_KINDS: [&str; 4] = ["city", "town", "village", "hamlet"];
 
@@ -1482,7 +1576,10 @@ fn built(
         BuiltBoundary {
             layer,
             label: layer,
-            claim: None,
+            links: TownLinks::default(),
+            designation: tags
+                .cleaned("designation")
+                .filter(|_| admin_level.is_some()),
             admin_level,
             place_type,
             name,
@@ -1982,6 +2079,19 @@ impl Countries {
 
 const COUNTRY_ADMIN_LEVEL: u8 = 2;
 
+fn is_at_the_town_tier(boundary: &BuiltBoundary) -> bool {
+    let is_a_town = |layer: PlaceLayer| layer.record_layer() == PlaceLayer::Locality.record_layer();
+    let conventional = boundary.admin_level.and_then(conventional_admin_layer);
+    let is_tagged_a_town_above_its_level = || {
+        let tagged = boundary.area_tags.place.as_deref().and_then(place_layer);
+        tagged == Some(PlaceLayer::Locality)
+            && boundary.layer != PlaceLayer::Place
+            && conventional.is_some_and(|layer| !is_a_town(layer))
+            && !is_a_town(boundary.layer)
+    };
+    boundary.layer == PlaceLayer::Locality || is_tagged_a_town_above_its_level()
+}
+
 fn representative_point(geometry: &MultiPolygon<f64>) -> Option<[f64; 2]> {
     geometry.centroid().map(|point| [point.x(), point.y()])
 }
@@ -2141,7 +2251,8 @@ impl Spill for SetItem {
                 let boundary = &candidate.boundary;
                 out.push(boundary.layer as u8);
                 out.push(boundary.label as u8);
-                out.push(TownClaim::to_byte(boundary.claim));
+                boundary.links.put(out);
+                put_opt_str(out, boundary.designation.as_deref());
                 out.push(
                     boundary
                         .admin_level
@@ -2219,7 +2330,8 @@ impl Spill for SetItem {
                 };
                 let boundary_layer = layer(get_u8(input)?)?;
                 let boundary_label = layer(get_u8(input)?)?;
-                let claim = TownClaim::from_byte(get_u8(input)?);
+                let links = TownLinks::get(input)?;
+                let designation = get_opt_string(input)?;
                 let admin_level = get_u8(input)?.checked_sub(1);
                 let place_type = get_opt_string(input)?;
                 let name = get_string(input)?;
@@ -2281,7 +2393,8 @@ impl Spill for SetItem {
                     boundary: BuiltBoundary {
                         layer: boundary_layer,
                         label: boundary_label,
-                        claim,
+                        links,
+                        designation,
                         admin_level,
                         place_type,
                         name,
@@ -2351,6 +2464,8 @@ fn object_type_of(code: u8) -> Result<ObjectType> {
 }
 
 #[cfg(test)]
+mod level_tests;
+#[cfg(test)]
 mod region_tests;
 #[cfg(test)]
 mod tests {
@@ -2361,11 +2476,19 @@ mod tests {
     use super::*;
     use crate::util::random::SplitMix64;
 
+    fn settlement(kind: &str) -> Option<Settlement> {
+        Some(Settlement {
+            rank: town_rank(kind)?,
+            prominence: Prominence::default(),
+        })
+    }
+
     fn dot_with_reach(point: [f64; 2], reach_m: f64) -> TownDot {
         let mut dot = TownDot::new(
             1,
             point,
             "Ashby".to_string(),
+            &[],
             Settlement {
                 rank: 2,
                 prominence: Prominence::default(),
@@ -2377,7 +2500,7 @@ mod tests {
 
     fn reaches(dot: TownDot, [lon, lat]: [f64; 2]) -> bool {
         let mut index = BoundaryIndex::new(Vec::new(), AtomIndex::default());
-        index.add_town_dots(vec![dot]);
+        index.add_towns([], vec![dot]);
         index.dots_reaching(lon, lat, None).count() == 1
     }
 
@@ -2489,7 +2612,7 @@ mod tests {
                 boundary.admin_level = Some(2 + depth as u8);
                 boundary.interior_point = Some(point);
                 if tier >= PlaceLayer::District && random.coin() {
-                    boundary.claim = Some(TownClaim::Settlement(random.below(4) as u8));
+                    boundary.town = settlement(["city", "town", "village"][random.below(3)]);
                 }
                 boundaries.push(boundary);
                 areas.push(NestedArea {
@@ -2563,7 +2686,7 @@ mod tests {
     fn a_dual_role_boundary_carries_both_tiers_to_a_point() {
         let germany = square_boundary(1, PlaceLayer::Country, -9.0, -9.0, 9.0, 9.0);
         let mut berlin = square_boundary(2, PlaceLayer::Region, -1.0, -1.0, 1.0, 1.0);
-        berlin.claim = town_rank("city").map(TownClaim::Settlement);
+        berlin.town = settlement("city");
         let index = test_index(vec![germany, berlin], [0.0, 0.0]);
 
         let assignment = index.context_for_point(0.0, 0.0);
@@ -2696,7 +2819,8 @@ mod tests {
         BuiltBoundary {
             layer,
             label: layer,
-            claim: None,
+            links: TownLinks::default(),
+            designation: None,
             admin_level: Some(4),
             place_type: None,
             name: "Test".to_string(),
@@ -2740,7 +2864,7 @@ mod tests {
     fn overlapping_areas_inside_a_town_are_named_from_the_larger_to_the_smaller() {
         let layer = PlaceLayer::Locality;
         let mut town = square_boundary(1, layer, -3.0, -3.0, 3.0, 3.0);
-        town.claim = town_rank("town").map(TownClaim::Settlement);
+        town.town = settlement("town");
         let smaller = square_boundary(2, layer, -1.9, -1.9, 0.3, 0.3);
         let larger = square_boundary(3, layer, -0.3, -0.3, 2.4, 2.4);
         let index = test_index(vec![town, smaller, larger], [0.0, 0.0]);
@@ -2781,8 +2905,8 @@ mod tests {
         assert_eq!(tuple.get(PlaceLayer::Country), Some(2_323_309));
         assert_eq!(tuple.get(PlaceLayer::Region), Some(47654));
         assert_eq!(tuple.get(PlaceLayer::Locality), Some(47811));
-        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), Some(1_411_101));
-        assert_eq!(tuple.get(PlaceLayer::SubNeighbourhood), None);
+        assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(1_411_101));
+        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), None);
     }
 
     #[test]
@@ -2790,8 +2914,8 @@ mod tests {
         let (set, record_ids) = dutch_shared_tier_boundaries();
         let index = set.into_index(&record_ids, &HashMap::new());
         let tuple = index.context_for_point(0.01, 0.0).admin_context;
-        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), Some(1_411_101));
-        assert_eq!(tuple.get(PlaceLayer::SubNeighbourhood), Some(9_010_001));
+        assert_eq!(tuple.get(PlaceLayer::SubLocality), Some(1_411_101));
+        assert_eq!(tuple.get(PlaceLayer::Neighbourhood), Some(9_010_001));
     }
 
     fn dutch_shared_tier_boundaries() -> (BoundarySet, Vec<RowIndex>) {
@@ -2995,7 +3119,8 @@ mod tests {
             record_id,
             layer,
             label: layer,
-            claim: (layer == PlaceLayer::Locality).then_some(TownClaim::UsualLevel),
+            is_at_the_town_tier: layer == PlaceLayer::Locality,
+            known: AreaTown::default(),
             admin_level: Some(8),
             inferred_country_record_id: None,
             source_object_type: ObjectType::Relation,
