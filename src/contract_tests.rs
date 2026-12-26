@@ -797,7 +797,7 @@ fn write_pack(dir: &Path) {
             (PlaceLayer::Region, region),
             (PlaceLayer::Locality, locality),
         ]),
-        flags: 0,
+        outer_only: false,
         ..Default::default()
     });
     let king = AddressComponents {
@@ -970,7 +970,7 @@ fn write_geneva_pack(dir: &Path) {
         1_685_488,
         Some(RecordContext {
             admin_context: AdminContextTuple::from_tiers([(PlaceLayer::Country, country)]),
-            flags: 0,
+            outer_only: false,
             zone: None,
             enclosing: Vec::new(),
         }),
@@ -1008,7 +1008,7 @@ fn write_geneva_pack(dir: &Path) {
             (PlaceLayer::Country, country),
             (PlaceLayer::Locality, locality),
         ]),
-        flags: 0,
+        outer_only: false,
         zone: None,
         enclosing: Vec::new(),
     });

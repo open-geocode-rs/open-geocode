@@ -1063,7 +1063,6 @@ fn boundary_context_json(reader: &Reader, record_id: RowIndex) -> Result<Value> 
         return Ok(serde_json::json!(null));
     };
     let mut object = serde_json::Map::new();
-    object.insert("flags".to_string(), serde_json::json!(context.flags));
 
     {
         let tuple = context.admin_context;

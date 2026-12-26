@@ -1,8 +1,12 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use geo::{Covers, LineString, Point, Polygon};
+use serde_json::json;
 
-use crate::{search::structured::cell, test_support::TempDir};
+use crate::{
+    builder::osm::boundary::town_rank, record::chain::TownClaim, search::structured::cell,
+    test_support::TempDir,
+};
 
 use super::{
     super::{
@@ -13,7 +17,7 @@ use super::{
     },
     AtomBlock, Index, Layout, Report, Scratch,
     block::{CoordinateUse, block_of},
-    build, build_verified, frame, fs, read_atom_block, write_asset,
+    build, build_from, build_verified, frame, fs, read_atom_block, write_asset,
 };
 
 const STEM: &str = "admin-areas-2026-10-26";
@@ -648,8 +652,8 @@ fn overlap_keeps_both_areas_at_the_same_level() {
     assert_eq!(
         layers,
         [
-            (104, crate::record::PlaceLayer::Locality),
-            (105, crate::record::PlaceLayer::Locality)
+            (104, crate::record::PlaceLayer::District),
+            (105, crate::record::PlaceLayer::District)
         ]
     );
 }
@@ -706,7 +710,7 @@ fn informal_place_outlines_keep_the_official_region_slot() {
     assert_eq!(
         areas
             .iter()
-            .filter(|area| area.atom_names().2.contains(PlaceLayer::Region))
+            .filter(|area| area.layer() == PlaceLayer::Region)
             .map(|area| area.atom_names().0)
             .collect::<Vec<_>>(),
         ["West"]
@@ -943,8 +947,128 @@ fn areas_build_lists_checksums_for_the_release_files() {
     );
 }
 
+const MUNICIPALITY: &[(&str, &str)] = &[
+    ("name", "Ashby"),
+    ("boundary", "administrative"),
+    ("admin_level", "8"),
+];
+const QUARTER: &[(&str, &str)] = &[
+    ("name", "Mill End"),
+    ("boundary", "administrative"),
+    ("admin_level", "9"),
+];
+
+fn asset_with_houses(
+    temp: &TempDir,
+    town: &'static str,
+    before: Option<&str>,
+) -> crate::error::Result<(serde_json::Value, Vec<Option<TownClaim>>)> {
+    let input = temp.join("world.osm.pbf");
+    let output = temp.join(town);
+    let continuity = temp.join(format!("{town}.json"));
+    if let Some(before) = before {
+        fs::write(&continuity, before).expect("continuity file");
+    }
+    let mut nodes = Vec::new();
+    let ways = [
+        (101, [-0.008, -0.007, 0.008, 0.007], COUNTRY),
+        (102, [-0.007, -0.006, 0.007, 0.006], WEST),
+        (103, [-0.005, -0.005, 0.005, 0.005], MUNICIPALITY),
+        (104, [-0.003, -0.003, 0.003, 0.003], QUARTER),
+    ]
+    .map(|(id, bounds, tags)| ring(&mut nodes, id, &rectangle(bounds)[..4], tags));
+    nodes.push(node(
+        9_000,
+        0.001,
+        0.001,
+        &[("place", "village"), ("name", "Mill End")],
+    ));
+    nodes.extend((9_001..9_004).map(|id| {
+        let tags = [("addr:housenumber", "4"), ("addr:city", town)];
+        node(id, 0.0, 0.0, &tags)
+    }));
+    write_pbf(&input, &[nodes, ways.into()]);
+    build_from(
+        &input,
+        &output,
+        Some(DATE),
+        0,
+        None,
+        before.is_some().then_some(continuity.as_path()),
+    )?;
+    let report = fs::read(output.join(format!("{STEM}.report.json"))).expect("report");
+    let blocks = read_assets(&output);
+    let areas = blocks[&block_of(cell(0, 0))]
+        .containing_areas(0, 0)
+        .expect("nested outlines");
+    let claims = areas.iter().map(|area| area.chain_area().town).collect();
+    Ok((serde_json::from_slice(&report)?, claims))
+}
+
 #[test]
-fn the_asset_report_counts_the_chains_whose_tiers_run_out_of_order() {
+fn houses_that_state_the_municipality_make_its_level_the_town_level() {
+    let temp = TempDir::new("atom-town-level");
+    let level = Some(TownClaim::AddressLevel);
+    let village = town_rank("village").map(TownClaim::Settlement);
+
+    let (report, claims) = asset_with_houses(&temp, "Ashby", None).expect("asset");
+    assert_eq!(report["towns"]["ZZ"]["address_level"], 8);
+    assert_eq!(report["towns"]["ZZ"]["houses"], 3);
+    assert_eq!(report["countries_with_few_houses"], json!(["ZZ"]));
+    assert_eq!(claims, [None, None, level, village]);
+
+    let (report, claims) = asset_with_houses(&temp, "Mill End", None).expect("asset");
+    assert_eq!(report["towns"]["ZZ"]["address_level"], json!(null));
+    assert_eq!(report["towns"]["ZZ"]["usual_level"], 9);
+    assert_eq!(claims, [None, None, None, village]);
+
+    let (report, _) = asset_with_houses(&temp, "Elsewhere", None).expect("asset");
+    assert_eq!(report["towns"]["ZZ"]["houses"], 0);
+}
+
+#[test]
+fn a_town_level_that_changed_since_the_previous_asset_needs_a_review() {
+    let temp = TempDir::new("atom-town-review");
+    let before = |level: &str| format!(r#"{{"before":{{}},"address_levels":{{"ZZ":{level}}}}}"#);
+    let refused = asset_with_houses(&temp, "Ashby", Some(&before("null")));
+    let message = refused.expect_err("a changed level").to_string();
+    assert!(
+        message.contains("the town level changed in ZZ"),
+        "{message}"
+    );
+    asset_with_houses(&temp, "Mill End", Some(&before("null"))).expect("an unchanged choice");
+}
+
+#[test]
+fn the_report_counts_the_chains_with_more_areas_than_tiers() {
+    let temp = TempDir::new("atom-long-chain");
+    let chains = |areas: usize| {
+        let input = temp.join(format!("{areas}.osm.pbf"));
+        let output = temp.join(areas.to_string());
+        let mut nodes = Vec::new();
+        let country = rectangle([-0.02, -0.02, 0.02, 0.02]);
+        let mut ways = vec![ring(&mut nodes, 101, &country[..4], COUNTRY)];
+        for area in 0..areas {
+            let half = 0.018 - 0.002 * area as f64;
+            let square = rectangle([-half, -half, half, half]);
+            let id = 102 + area as i64;
+            ways.push(ring(&mut nodes, id, &square[..4], QUARTER));
+        }
+        write_pbf(&input, &[nodes, ways]);
+        build_from(&input, &output, Some(DATE), 0, None, None).expect("asset");
+        let report = fs::read(output.join(format!("{STEM}.report.json"))).expect("report");
+        let report: serde_json::Value = serde_json::from_slice(&report).expect("JSON");
+        report["named_chains"].clone()
+    };
+    assert_eq!(chains(5)["chains_with_an_unnamed_area"], 0);
+    let long = chains(6);
+    assert!(long["chains_with_an_unnamed_area"].as_u64() > Some(0));
+    assert_eq!(long["misordered_chains"], 0);
+    assert_eq!(long["inversions"], json!([]));
+}
+
+#[test]
+fn a_region_level_area_inside_a_district_is_not_named_around_it() {
     let temp = TempDir::new("atom-chain-check");
     let input = temp.join("world.osm.pbf");
     let out = temp.join("asset");
@@ -967,13 +1091,7 @@ fn the_asset_report_counts_the_chains_whose_tiers_run_out_of_order() {
     )
     .expect("producer report");
     let named = &report["named_chains"];
-    assert_eq!(
-        named["inversions"],
-        serde_json::json!([{"coarser": "way:103", "finer": "way:102"}])
-    );
-    assert!(named["misordered_chains"].as_u64() > Some(0), "{named}");
-    assert!(
-        named["chains"].as_u64() > named["misordered_chains"].as_u64(),
-        "{named}"
-    );
+    assert!(named["chains"].as_u64() > Some(0), "{named}");
+    assert_eq!(named["misordered_chains"], 0);
+    assert_eq!(named["inversions"], serde_json::json!([]));
 }

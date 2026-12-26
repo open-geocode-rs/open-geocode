@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{PlaceLayer, RowIndex};
-
-pub const CONTEXT_FLAG_AMBIGUOUS_ADMIN: u16 = 1;
-pub(crate) const CONTEXT_FLAG_OUTER_ONLY: u16 = 2;
+use super::{PlaceLayer, RowIndex, chain::NamedTiers};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TierSet(u16);
@@ -77,7 +74,7 @@ pub struct AdminContextTuple {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordContext {
     pub admin_context: AdminContextTuple,
-    pub flags: u16,
+    pub outer_only: bool,
     pub enclosing: Vec<RowIndex>,
     pub zone: Option<u16>,
 }
@@ -88,8 +85,7 @@ impl RecordContext {
     }
 
     pub fn is_area_list(&self) -> bool {
-        self.flags & CONTEXT_FLAG_OUTER_ONLY != 0
-            || (self.admin_context.is_empty() && !self.enclosing.is_empty())
+        self.outer_only || (self.admin_context.is_empty() && !self.enclosing.is_empty())
     }
 }
 
@@ -159,17 +155,6 @@ impl AdminContextTuple {
         self.entries.iter().rev().map(|entry| entry.record_id)
     }
 
-    #[must_use]
-    pub fn above(&self, tier: PlaceLayer) -> Self {
-        self.entries
-            .iter()
-            .map(|entry| AdminEntry {
-                tiers: entry.tiers.iter().filter(|held| *held < tier).collect(),
-                ..*entry
-            })
-            .collect()
-    }
-
     pub fn retain(&mut self, keep: impl FnMut(&AdminEntry) -> bool) {
         self.entries.retain(keep);
     }
@@ -200,6 +185,15 @@ impl AdminContextTuple {
 }
 
 impl AdminContextTuple {
+    pub(crate) fn of_chain(named: &NamedTiers<RowIndex>) -> Self {
+        Self::from_tiers(
+            PlaceLayer::ALL
+                .into_iter()
+                .zip(named)
+                .filter_map(|(tier, area)| Some((tier, (*area)?))),
+        )
+    }
+
     pub fn from_tiers<I>(tiers: I) -> Self
     where
         I: IntoIterator<Item = (PlaceLayer, RowIndex)>,

@@ -658,7 +658,7 @@ mod tests {
                     .into_iter()
                     .flatten(),
                 ),
-                flags: 0,
+                outer_only: false,
                 ..Default::default()
             })
         };

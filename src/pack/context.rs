@@ -6,9 +6,7 @@ use crate::{
     container::{Bytes, Container, Writer},
     enclosing::{self, AreaTags},
     record::RowIndex,
-    record::context::{
-        AdminContextTuple, AdminEntry, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet,
-    },
+    record::context::{AdminContextTuple, AdminEntry, RecordContext, TierSet},
     records::ContextRef,
     util::codec::{read_u32_le, read_u64_le},
 };
@@ -69,10 +67,7 @@ impl TupleWriter {
             self.ids.insert(key, id);
             id
         };
-        Ok(Some(ContextRef {
-            tuple_id,
-            ambiguous: context.flags & CONTEXT_FLAG_AMBIGUOUS_ADMIN != 0,
-        }))
+        Ok(Some(ContextRef { tuple_id }))
     }
 
     pub fn tuple_count(&self) -> u64 {
@@ -158,11 +153,7 @@ impl Reader {
         }
         Ok(RecordContext {
             admin_context: entries.into_iter().collect(),
-            flags: if reference.ambiguous {
-                CONTEXT_FLAG_AMBIGUOUS_ADMIN
-            } else {
-                0
-            },
+            outer_only: false,
             enclosing: Vec::new(),
             zone: zone.checked_sub(1),
         })
@@ -223,7 +214,7 @@ mod tests {
         let town = AdminContextTuple::from_tiers([(PlaceLayer::Locality, 3)]);
         let context = |admin_context: &AdminContextTuple, zone| RecordContext {
             admin_context: admin_context.clone(),
-            flags: 0,
+            outer_only: false,
             zone,
             enclosing: Vec::new(),
         };
@@ -255,14 +246,7 @@ mod tests {
         writer.finish(&mut pack).expect("finish");
         pack.finish().expect("pack finish");
         let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
-        let resolve = |tuple_id| {
-            reader
-                .resolve(ContextRef {
-                    tuple_id,
-                    ambiguous: false,
-                })
-                .expect("resolve")
-        };
+        let resolve = |tuple_id| reader.resolve(ContextRef { tuple_id }).expect("resolve");
         assert_eq!(resolve(0), context(&town, None));
         assert_eq!(resolve(1), context(&town, Some(0)));
         assert_eq!(resolve(2), context(&town, Some(418)));
@@ -270,9 +254,9 @@ mod tests {
     }
 
     #[test]
-    fn flags_alone_are_no_chain_and_an_area_list_alone_is_one() {
-        let flagged = RecordContext {
-            flags: CONTEXT_FLAG_AMBIGUOUS_ADMIN,
+    fn a_mark_alone_is_no_chain_and_an_area_list_alone_is_one() {
+        let marked = RecordContext {
+            outer_only: true,
             ..Default::default()
         };
         let areas = RecordContext {
@@ -280,13 +264,10 @@ mod tests {
             ..Default::default()
         };
         let mut writer = TupleWriter::default();
-        assert_eq!(writer.intern(&flagged).expect("flags"), None);
+        assert_eq!(writer.intern(&marked).expect("mark"), None);
         assert_eq!(
             writer.intern(&areas).expect("areas"),
-            Some(ContextRef {
-                tuple_id: 0,
-                ambiguous: false,
-            })
+            Some(ContextRef { tuple_id: 0 })
         );
         assert_eq!(writer.tuple_count(), 1);
     }
@@ -304,7 +285,7 @@ mod tests {
         let first = writer
             .intern(&RecordContext {
                 admin_context: tuple.clone(),
-                flags: 0,
+                outer_only: false,
                 ..Default::default()
             })
             .expect("intern")
@@ -312,13 +293,12 @@ mod tests {
         let second = writer
             .intern(&RecordContext {
                 admin_context: tuple.clone(),
-                flags: CONTEXT_FLAG_AMBIGUOUS_ADMIN,
+                outer_only: true,
                 ..Default::default()
             })
             .expect("intern")
             .expect("reference");
         assert_eq!(first.tuple_id, second.tuple_id);
-        assert!(second.ambiguous);
         assert_eq!(
             writer.intern(&RecordContext::default()).expect("empty"),
             None
@@ -331,7 +311,6 @@ mod tests {
         let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
         let resolved = reader.resolve(second).expect("resolve");
         assert_eq!(resolved.admin_context, tuple);
-        assert_eq!(resolved.flags, CONTEXT_FLAG_AMBIGUOUS_ADMIN);
         assert_eq!(
             resolved
                 .admin_context

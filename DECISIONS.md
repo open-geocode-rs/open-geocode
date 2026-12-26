@@ -1344,7 +1344,7 @@ Where. `src/builder/osm/areas.rs` and `src/builder/osm/areas/`.
 
 An atom is a connected face of the overlay with a constant chain of covering areas.
 Pinned osmium assembles the producer's outlines from the filtered snapshot.
-The producer preserves the original 1e-7 degree coordinate grid, assigns tiers, and overlays the repaired source polygons on the structured index grid.
+The producer preserves the original 1e-7 degree coordinate grid, labels the areas and settles what makes each a town, and overlays the repaired source polygons on the structured index grid.
 Each outer shell contributes its covered surface after subtracting its own holes.
 The area covers the union of those surfaces.
 A shared edge or vertex contributes all its incident chains.
@@ -1441,137 +1441,155 @@ Where. `src/builder/osm/areas/nesting.rs`, `Report` in `src/builder/osm/areas.rs
 
 The atoms list every combination of areas that a point can lie in, so the names of every point can be checked without choosing points.
 `name_chain` in `src/record/chain.rs` turns one combination into named tiers, and the check runs it over all of them.
-A point on a border lies in the areas of both sides, so the joined chain of each border is checked too.
+A point on a border lies in the areas of every side, and the joined chain of each border point is checked too.
 The report counts the chains, the chains where a finer tier is larger than a coarser one, the chains with a labelled area left without a tier, and the pairs where the coarser area lies wholly inside the finer one.
 One area lies inside another when every chain that holds the first also holds the second.
 That needs no polygon test and no tolerance.
-The asset build writes the counts to its report, the Pack build runs the same check before it publishes, and `pack verify` prints it.
+
+A finer tier that is larger than a coarser one stops the asset build, the Pack build and `pack verify`.
+A pair named inside out stops the asset build only.
+A Pack holds the chains of its own cells, so an area that crosses the edge of the build can look nested there when it is not.
+An unnamed area stops nothing, because a chain can hold more areas than there are tiers.
+
+`pack verify` also names the areas of every record that lies at a point again and fails when one stored tier differs or is missing.
+A tier may hold a record outside the list only when that record has no outline, as a town point has none.
 
 Not guaranteed.
 
-- A regional Pack holds only the chains of its own cells, so an area that crosses the edge of the build can look nested there and not in the planet asset.
-- A border point where three or more chains meet is checked by pairs of sides, not as one joined chain.
+- The record of an area lists only the areas larger than itself, and its tiers cannot be derived from that list alone.
+  `pack verify` checks that each of its tiers is one of the listed areas.
 
 Rejected.
 
 - **Check a sample of points.** A random point is almost never in the small overlaps where names go wrong.
 - **Test containment with polygons.** Shared borders need a tolerance, and the atoms already hold the exact answer.
+- **Refuse a regional Pack that names a pair inside out.** Two areas that cross are ordered by size, and a build that cuts them can hold only the part they share.
+  `a_pack_cut_through_two_crossing_areas_is_valid` builds one.
 
-### Admin levels get layers from tags and gap filling, per country
+### The labels of a country's levels follow from its region level and its town level
 
-Where. `assign_layers_by_containment`, `tagged_level_layers`, `conventional_admin_layer` and `compare_boundary` in `src/builder/osm/boundary.rs`.
+Where. `CountryLevels` in `src/builder/osm/boundary/levels.rs`.
 
-Every retained admin boundary at one level in a country takes that level's assigned layer.
-The country table supplies preferred layers where it has a verdict.
-For other boundaries, at least 10 place tags at the same level and 80 percent agreement supply a preference for that level.
-Without a table or tag preference, a level uses the convention for its number or fills an open layer.
-When candidates at one level prefer different layers, the shallower preference wins.
-A level whose preferred layer is held can move to the next deeper layer when it is free and no deeper level requests it.
-Otherwise the level shares its preferred layer and both boundaries remain available.
-When a broader country-region level takes Region from the official state level, the state level keeps Region and the broader level uses Subregion.
-An ISO 3166-2 code can then move single areas, as the next entry says.
-When both boundaries occupy that layer, the address's own matching place name ranks first, then the shallower level.
-Gap filling gives a locality layer to countries outside the table as well.
-Gaps are counted per country because a level means different things on either side of a border.
-They are not counted per chain, because one sparsely mapped region would then classify differently from its neighbours, which is how a relative-depth scheme goes wrong.
-Counting the whole level keeps neighbouring boundaries of one level in one layer.
+The region level holds the region and the town level the locality.
+The levels between them are districts and the levels inside the town are neighbourhoods.
+One level on a side takes that tier, a second one the subdistrict or the subneighbourhood inside it, and a third one the subregion or the sublocality around it.
+Search reads a subregion as a region and a sublocality as a locality, so a county that is the only level between region and town has to be a district.
+When a side has more levels than tiers, the levels with the fewest areas get no label.
+Labels are counted per country because a level means different things on either side of a border, and never per chain, because a sparsely mapped region would then differ from its neighbours.
+No table names a country, a level or an area.
+
+What is not promised.
+
+- The word a level gets is its position, not a fact about the country.
+  A level called subregion in one country can be called district in another.
+- A level without a label is still listed with its admin level among the areas around a record.
+- Levels outside the region level get no label, because a tier would then lie around the region.
 
 Rejected.
 
-- **Count gaps per individual boundary chain (relative depth).** One sparsely mapped region classifies differently to its neighbours.
-- **Maintain a per-country table only.** Countries nobody has looked at would get no locality layer.
+- **Read the label of each level from a table per country.** libpostal's table gives several levels of a country one tier, names levels that OpenStreetMap has renumbered and holds nothing for many countries.
+  Its two rows that drop an area are for a relation that OpenStreetMap has deleted and for a node, which is no area.
+- **Let place tags and the table vote and take the cheapest deepening labels.** Five kinds of votes and their weights decided a word that nobody can check.
+- **Let two levels share a tier.** One of the two areas was hidden at 135,854 of the 1,339,938 chains of `admin-areas-2026-12-21`.
+- **Count gaps per boundary chain.** Neighbouring areas of one level were labelled differently.
 
 Evidence.
 
-Japan puts cities, towns, villages and Tokyo's special wards at level 7, tagging many place=city, town or village, and the wards of designated cities at level 8 with place=suburb, so 7 is locality and 8 lies below.
-An Australian extract has every suburb at level 9 and nothing at 8, so 9 becomes the locality layer that address queries match on, and without that an Australian Pack answers no structured query.
-A German extract fills 8, 9 and 10, so 8 keeps locality and 9 settles below it.
-The ACT has a district at 7 and suburbs at 9, and two spare levels in one country must take two layers.
-In Moldova, levels 3, 4 and 6 request region.
-Level 4 moves to subregion, then level 6 shares region with level 3 because subregion is held, while level 7 keeps district.
-In the Netherlands, level 3 shares country with level 2 because level 4 requests region, so the provinces keep region.
+The tests draw countries with any levels and check that the labels deepen strictly with the level.
 
-### The region is the outermost ISO 3166-2 subdivision, and a grouping around it holds no tier
+### The region is the outermost ISO 3166-2 subdivision, and nothing around it holds a tier
 
-Where. `region_standings`, `assign_layers_by_containment` and `boundary_tiers` in `src/builder/osm/boundary.rs`, `select` in `src/builder/osm/areas/runtime.rs`.
+Where. `first_order_subdivisions` and `areas_around` in `src/builder/osm/boundary/tiers.rs`, `CountryLevels::region` in `src/builder/osm/boundary/levels.rs`.
 
-What we do.
-An admin area below the country whose `ISO3166-2` code is its country's own, and which lies in no larger area with such a code, is a first-order subdivision and takes Region whatever its admin level.
-An area with no code that contains one is a grouping, such as France métropolitaine, the federal districts of Russia or the zones of Tanzania.
-A grouping keeps its record in the place layer and its line in the enclosing areas with its raw admin_level, and holds no tier, so no address names it.
-Every other area keeps the tier its level gets.
-The town level is the one the table, the place tags or the level conventions name, and a country without one has no such limit.
-A grouping must also be at least half the size of the subdivision, so a small zone over its midpoint does not count.
-The rule holds no country name, level number or relation id.
+An admin area whose `ISO3166-2` code is its country's own, and which lies in no larger area with such a code, is a first-order subdivision.
+It is a region whatever its admin level, also when it is a town as well.
+The level whose first-order subdivisions cover the most ground is the region level, so an area of that level without a code is a region too.
+A country without such codes takes level 4, which OpenStreetMap uses for first-order subdivisions, if it has areas there.
+An area around a region is a grouping, such as France métropolitaine, the federal districts of Russia or the zones of Tanzania.
+A grouping keeps its record in the place layer and its line in the enclosing areas with its raw admin_level, and holds no tier.
+An area at level 2 without a country code that lies in a coded country holds no tier either, so a disputed territory does not replace the country.
+The rule holds no country name and no relation id.
 
-What we do not do.
+What is not promised.
 
-- A coded area at or below the level a country's towns take keeps its tier.
-  The first-order subdivisions of North Macedonia, Taiwan, Qatar and Tuvalu are the areas those countries' rows or conventions call towns, and making them regions would take the town from an address.
-- A coded area that the country table calls a country region, and that contains a coded state, does not take Region.
-  This is the only exception by country, it uses rows the table already had, and it reaches Belgium, Equatorial Guinea, Georgia, Iraq, Malawi and the Philippines.
-  There the province stays the region and the larger area stays Subregion, so in those countries Subregion contains Region.
-- A grouping still counts when tiers are filled by level.
-  Leaving it out would free Subregion and shift the levels under it.
-- A grouping is not removed from the asset.
-- Tiers below the region are not ordered by containment in every country.
-  The table and gap filling can share or swap them, as in Moldova, and this rule leaves that as it was.
 - An official subdivision without its code in OpenStreetMap is not guessed.
-  If it contains coded areas it reads as a grouping, so a lost tag shows in the tier changes of the next asset report.
+  If it contains coded areas it reads as a grouping.
+- The region is the ISO subdivision, not always the area people name first.
+  Belgium answers Flanders and not a province, and the Philippines answer the region and not the province, which lies inside it.
+- Where the first-order subdivisions are municipalities, as in Slovenia, Liechtenstein and Malta, the region is the municipality.
+  A country without codes and without level 4 has no region.
 
 Rejected.
 
-- **Move the level above the official state down to Subregion.** One level holds France métropolitaine and French Polynesia, so Papeete lost its region, and the rule reached 97 countries.
-- **Exclude relation 1403916 in the country table.** It repairs France alone and leaves the same fault in Finland, Kenya, Mozambique, Myanmar, Tanzania, Chile and Jamaica.
-- **Fill tiers by level as if the groupings were not there.** In a trial over the October 26 r4 rows, Japan's municipalities fell from Locality to Subdistrict because nine levels remained and the fill squeezed the town.
-  Giving the town level Locality regardless then moved 129,963 areas in 42 countries, counties of the United States among them.
-- **Read the guessed locality anchor as the town level.** The regions of Somalia, the provinces of Guinea-Bissau and the islands of Saint Helena sit at a level no row names, so they stayed towns or sublocalities.
-- **Give a grouping Subregion.** A tier would then contain the one above it.
+- **Leave out coded areas at or below the town level.** Region and town then depended on each other, and one country's municipalities were regions or not by the level its towns took.
+- **Move the level above the official state down to subregion.** One level holds France métropolitaine and French Polynesia, so Papeete lost its region.
+- **Exclude relation 1403916 by its id.** It repairs France alone.
+- **Give a grouping a tier.** A tier would then contain the one above it.
 
 Evidence.
 
-The rule was replayed over the admin rows of `admin-areas-2026-10-26-r4`, with each outline replaced by its bounding box.
-Of 542,984 areas in 216 countries, 454 areas in 34 countries change tier.
-374 of them are coded subdivisions that become Region in 26 countries, and 80 are groupings that lose their tier in 20 countries.
-Nothing else moves.
-Another 231,188 areas near a border have no single country in the replay and are not covered.
-The true outlines around 457 sampled subdivisions in 47 countries confirmed 57 of the 80 groupings, left the rest unsampled or unproven, and found no subdivision moved to Region inside another.
-In r4 France métropolitaine carries `ISO3166-3=FXFR` and no `ISO3166-2`, while the other level 3 areas of France, such as French Polynesia, carry one.
-Seeded property tests in `src/builder/osm/boundary/region_tests.rs` draw hierarchies of any depth and numbering under every country row set without a declared country region.
-They check that an outermost coded area above the towns is Region, that the region contains every lower tier and lies in the country, that a grouping added at any level above moves no region, and that codes move only regions and groupings.
+Seeded tests in `src/builder/osm/boundary/region_tests.rs` draw hierarchies of any depth and numbering.
+They check that an outermost coded area is its own region, that the region contains every finer tier and lies in the country, and that a grouping added at any level moves no region.
 
-### An area can hold more than one tier, but only when its tag contradicts its level
+### An area holds two tiers only when it is a region and also the town
 
-Where. `TierSet` in `src/record/context.rs` and `boundary_tiers` in `src/builder/osm/boundary.rs`.
+Where. `TierSet` in `src/record/context.rs` and `name_chain` in `src/record/chain.rs`.
 
 Each area in a chain stores a set of tiers, one bit per layer, and sorts at its outermost tier.
-An admin boundary gains a second tier only when its place tag disagrees with what its admin level means.
-A place area never gains one, because it takes its layer from its tag and giving it both would say an island is also a city.
+Berlin is a German state and a city, so its houses name it as the region and as the locality.
+The town of a point can be the region area itself, and no other pair of tiers can share an area.
+A country is never its own town.
+A city state is named as the locality by its town point when it has one.
 
 Rejected.
 
-- **One tier per area.** Whichever tier is stored, the other true fact is gone, so a query for a city named Berlin and a query for the states of Germany cannot both be answered.
-- **Treat the place tag as a second role whenever it differs from the ranked tier.** The tag is what ranking reads to place a level, so every tagged suburb filed under two tiers.
-  It put every ACT suburb in both the neighbourhood and the sub-locality of its address.
+- **One tier per area.** A query for a city named Berlin and a query for the states of Germany cannot both be answered.
+- **Give a second tier to any area whose place tag disagrees with its level.** The town choice already reads the tag, and a second rule for the same fact could disagree with it.
+  It once put every suburb of Canberra in both the neighbourhood and the sublocality of its address.
+- **Forbid a region to be the town.** The right town fell from 93 to 81.6 percent in the measure of the entry on the town of a chain.
+
+### One function names the tiers of a chain, from the largest area to the smallest
+
+Where. `name_chain` in `src/record/chain.rs`, called by the asset build, `BoundaryIndex::named` in `src/builder/osm/boundary.rs` and `src/builder/osm/areas/runtime.rs`.
+
+The areas around a point are sorted by size, larger first, then by admin level, then by row.
+The smallest area labelled country is the country, and areas around it hold no tier.
+The largest area labelled region inside it is the region, and areas between the two hold no tier.
+The town is chosen among the region and the areas inside it, as the entry on the town of a chain says.
+The remaining areas are walked from the outside in.
+Each takes the tier of its label if that tier is still free and deeper than the last one given, else the next deeper tier.
+Tiers around the town end at subdistrict and tiers inside it start at sublocality.
+When no deeper tier is left the area holds none.
+Inside the town, areas of one size are one place mapped twice, and only the deepest of them holds a tier.
+So Brooklyn is the sublocality of New York and Kings County, drawn on the same line, is listed without a tier.
+So a finer tier is never a larger area, and no two areas want one tier, whatever the labels say.
+An island or another named area without an admin level fills the place slot, and the smallest wins.
+
+What is not promised.
+
+- **A finer tier need not lie inside the coarser one.** Mapped borders cross, and two crossing areas are ordered by size alone.
+  What holds is that a finer tier never contains a coarser one.
+- **The same area can hold different tiers at two points.** 40,111 of the 1,038,847 areas that hold a tier do, mostly where a town takes a tier at one point only.
+- A chain longer than the free tiers leaves areas unnamed.
+  17,735 of the 1,339,938 chains hold such an area.
+- Two areas on one ground that were drawn with different lines count as two.
+- On a shared border the areas of both sides are one chain, so the neighbour's area can hold the next tier.
+
+Rejected.
+
+- **Pick the best area of each tier on its own.** It hid one area where two shared a tier and named the municipality of Palamas inside its own unit.
+- **Name both areas of one ground inside the town.** Kings County would take the sublocality and push Brooklyn and Park Slope one tier down.
+  5,560 pairs in the asset are such copies, and outside the town a department and its commune can share a ground without lacking tiers.
+- **Leave out every area inside the town whose label lies around it.** Indonesian cities would lose the districts between the city and its villages at 12,346 chains.
+- **Leave out overflowing areas from the outside.** The town would then lose its place to a crowded level.
+- **Test containment between the named areas.** Borders that miss each other by a metre would remove tiers.
+- **Let the address's own words choose between areas.** Two houses on one point would then name different areas, and reverse has no words to read.
 
 Evidence.
 
-Berlin is a German state by admin level and a city by tag.
-Tokyo is a city and a prefecture, Singapore a city and a country, Washington DC a city and a top-level region.
-
-### Best boundary per tier is found in one pass
-
-Where. `best_of_each_tier` in `src/builder/osm/boundary.rs`.
-
-One pass over the covering boundaries keeps the best of each tier and flags a tier wanted by two as ambiguous.
-Between administrative levels assigned to the same tier, the shallower level wins.
-Between the chosen administrative outline and named-place outline in a tier, the smaller area wins.
-The address's stated names break equal-area ties in that comparison.
-Settlement links still select and place towns relative to their enclosing areas.
-
-Rejected.
-
-- **One filtering pass per tier.** This runs for every record of the build, and a pass per tier allocated a vector for each of the ten tiers even though all but two or three are empty.
+Over the 1,339,938 chains of `admin-areas-2026-12-21` the old choice named 39,376 pairs of areas inside out and hid an area at 135,854 chains.
+The new one has none of either.
+The tests draw chains with any labels, equal sizes and more areas than tiers.
 
 ### Pack builds get enclosing areas from atoms
 
@@ -1668,62 +1686,107 @@ Rejected.
 
 - **Save the boundary index, context names, country codes and rank index in the checkpoint.** Each is rebuilt from saved data far faster than the stage that produced it, so saving them only adds checkpoint size.
 
-### Choosing a record's town and nesting around it
+### The town of a chain is the area that houses or settlements say is a town
 
-Where. `BoundaryIndex::lies_inside`, `Candidate::cmp_alike`, `compare_side_by_side` and `around_town` in `src/builder/osm/boundary.rs`.
+Where. `town_among` in `src/record/chain.rs`, `settle`, `learn` and `claim` in `src/builder/osm/boundary/tiers.rs`, `TownRule` in `src/builder/osm/boundary/levels.rs`, `src/builder/osm/areas/evidence.rs`, `dot_town` in `src/builder/osm/boundary.rs`.
 
-Two areas that each cover the other's inner point are drawn over the same ground when the smaller is more than half the size of the larger, and lie inside neither.
-Containment is decided by whether the outer area covers a point inside the inner one, not by size alone, since size orders areas but does not prove one lies in the next.
-Among settlements of the same kind the smaller area wins, or the town point whose reach the record lies furthest inside, because a village drawn inside a city is part of the city.
-How well known a settlement is plays no part there.
-The best area and best point are found apart, and then the one the source names wins, else the more important, else the area.
-Ties break on the source object so one input gives one order.
-Areas the tiers put on the wrong side of the town move to a free tier on their own side.
-Among areas of the same size, the finer admin level counts as smaller.
+An area can have one of three claims to be the town, and the strongest one in the chain wins.
+Of equal claims the smaller area wins.
+The region and the areas inside it take part.
+
+1. It lies at the level that the addresses of its country name.
+2. It is the area of a settlement, city before town, village and hamlet.
+3. It lies at the usual level of its country, the one below the region whose settled areas cover the most ground.
+
+A settlement is a `place` node of those four kinds.
+Its area is the boundary that names the node as its `label` member.
+Without one it is the smallest area around the node with the same Wikidata item, and without that the smallest one with the same name.
+A hamlet does not make a region a town by sharing its name.
+An area with such a `place` tag of its own is settled too.
+
+The asset build reads the towns that houses state, and learns one choice per country from them.
+Each sampled house with an `addr:city` that some area around it carries as its name asks which rule names that area.
+The candidates are claims 2 and 3 alone and each level below the region put before them.
+The one that names the most houses right wins, a tie keeps the settlements, and a tie between levels takes the lower number.
+The asset stores the claim of each area, so every Pack and every lookup makes the same choice without the houses.
+The report lists the choice, its houses and its counts for each country, and the countries where fewer than 30 houses chose a level.
+A changed level refuses the build until `--continuity` is reviewed, because it renames the towns of a whole country.
+
+The sample is a function of the input alone.
+It takes the 16 houses with the lowest hash of their node id in each quarter degree cell, so a mapped city does not outvote its country.
+
+A town mapped only as a point fills the locality when no area does, the best kind first and then the one whose reach the record lies furthest inside.
+It never moves an area to another tier, and its own record names no other point as its town.
+
+What is not promised.
+
+- **The town is not always the one an address states.** In the measure below about one house in twenty reads another town.
+  Taiwan and Turkey name the region in their addresses, so the word is in `region` and the locality is a smaller area.
+  In Egypt a governorate that shares its capital's name takes the city's settlement when the city has no outline.
+  Belgian and Portuguese addresses mix two levels, and one choice per country cannot follow both.
+  Danish houses state a postal town that has no area.
+- **A city inside a city takes its houses from the larger one.** OpenStreetMap calls Westminster a city and Greater London the area of the city London, so a house in Westminster has the City of Westminster as its locality and Greater London around it.
+  Letting the larger of two cities win names the stated town for 0.3 points fewer houses.
+- A boundary whose `label` member is the seat and not the area itself counts as the area of that seat.
+- A level learned from few houses can be wrong. Nepal, Thailand, Ecuador, Nigeria, Myanmar and Costa Rica chose one from fewer than 30 houses.
+- Only houses mapped as nodes are read, because the size of the input would grow several times with the ways.
+- A house whose address names another town than the outline keeps both.
+  The address keeps its words, and the context keeps the outline.
+- A point has no outline, so its place in the nesting is unknown and it stands beside the areas, not inside one of them.
 
 Rejected.
 
-- **Rank towns by how well known they are.** A house by one village's point is in that village, whatever the next village is called in other languages.
-- **Decide containment by area size alone.** A borough and its county are drawn over the same ground and neither lies inside the other.
+- **A table with the town level of each country.** It named the stated town for 73.7 percent of the houses in the study, and somebody has to know each country and keep the row right.
+- **Only the settlements, or only the best level of each country.** Merged municipalities fall apart into the villages they grew from without the learned level, and one level alone loses the towns that a country maps at several levels.
+- **Let the region level be the learned level.** It moved 1.1 points of the stated towns, all of them names that the answer already holds as the region.
+- **Link a settlement to the smallest of all areas that share its node, item or name.** 91.7 percent against 92.9 with the order above, because a quarter often carries the name of its town.
+- **Forbid a region to take any settlement by name.** 89.9 percent, and Slovenia, Suriname and Trinidad lost their towns.
+  Leaving out only hamlets loses none and is what og does, because a state often holds a hamlet of its name (Hessen, Sachsen).
+- **Let a better known town point replace an outline.** The areas around it then had to be moved to free tiers by their level number, which put them out of order.
+- **Learn from the words of each address while serving.** Two houses on one point would then name different areas, and reverse has no words to read.
 
 Evidence.
 
-A borough and its county are the same-ground case.
-The inner point of a municipality lies in one of the villages it is made of, which is still a part of it.
-A borough that is a city by its own tags yields to the better-known city point inside it.
-A Moscow district inside the city moves below it, and the county around a village moves above it.
-A merged municipality stays the town over the village it grew from.
-Town points are towns themselves and never inside another (Te Awamutu, Hamilton).
+Houses around the world that state a town were split in two halves, one to learn from and one to measure.
+The rule was replayed on `admin-areas-2026-12-21` and names the stated town for 94.6 percent of the measured houses, and for 93 percent as the mean over countries.
+The town or the region carries the stated name for 95 percent of them.
+That sample also held houses mapped as ways and was drawn before the sampling above was fixed, so the report of an asset build is the measure of the rule as built.
+Tests draw settlements and houses, check that no added house for a level takes the choice away from it, and that a town never depends on the order of the input.
 
-### An area record keeps the town around it
+### An area record names the areas around it by the rule of its houses
 
-Where. `BoundaryIndex::area_context` in `src/builder/osm/boundary.rs` and `AdminContextTuple::above` in `src/record/context.rs`.
+Where. `BoundaryIndex::area_context` and `tier_at_its_own_point` in `src/builder/osm/boundary.rs`.
 
-An area record's context is the context at the area's inner point, cut to the tiers above the area's own tier.
-The town of that point stays as the area's locality whatever the area's own tier, so a borough or a former city inside a larger city keeps that city.
-An area therefore names the town that the houses inside it name, and an area that is itself the town of its houses names none.
-The rule reads only the nesting and the tiers, and no country, name or id.
-`an_area_of_any_nesting_names_the_town_its_own_houses_name_unless_it_is_that_town` checks it over generated nestings.
-An area that holds several tiers keeps the ones above the record's own tier, so Wien stays the region of its districts as well as their town.
-Every area kept must still be larger than the record and its bounds must hold the record's bounds, so an area never lists itself, or an area drawn over the same ground, as its parent.
+An area's record is stored in the layer of the tier that the area holds at its own inner point.
+So Toronto, a city at a level where Ontario has counties, is a locality as its houses say, and not a district.
+An area that holds no tier there takes the label of its level.
+
+Its context is the chain at that point, and it keeps the tiers of the areas larger than itself.
+So a borough or a former city inside a larger city names that city, and an area never names itself or an area drawn over the same ground.
+`an_area_of_any_nesting_names_only_areas_around_it_by_the_rule_of_its_houses` checks it over generated nestings.
+
+What is not promised.
+
+- An area can hold another tier at another point.
+  The record has one layer, the one at the inner point.
+- An area around the inner point need not hold the whole area, because mapped borders cross.
+- **A town mapped as a point is not named.** A point has no outline that shows it holds the area.
 
 Rejected.
 
-- **Keep only the areas whose every tier lies above the record's own tier.** A district at the locality tier lost Wien whole, region and town together, and Brooklyn and Scarborough lost their city.
-- **A table row that moves the boroughs of New York City below the city (`us within relation:175905 7 city_district`).** A level takes the shallowest layer any of its boundaries asks for, so one row does not move Brooklyn while other level 7 boundaries ask for the locality, and the town would still be cut by the tier filter.
-- **Give every area the nearest locality-tier area around it.** In a town inside a town inside a town the houses name the outer one, so the area and its houses would name different towns.
-- **Keep a town mapped as a point.** A point has no outline that shows it holds the area, so an area keeps no town point.
+- **Store the label of the level as the layer.** Search then called an area a district that reverse called the locality.
+- **Leave out an area whose bounds do not hold the record's bounds.** One vertex over the line removed the city from a borough.
+- **Cut the context of a house to the tiers above the area's own tier.** The town had to be put back by hand, and Brooklyn, Scarborough and the districts of Wien each lost their city at some point.
 
 Evidence.
 
-Brooklyn kept only New York State and the country, Innere Stadt only the country, and Scarborough only its region and country, while houses inside each named the city.
+Brooklyn, Innere Stadt and Scarborough name New York, Wien and Toronto, as the houses inside them do.
 
 ### Country codes are interned in the layer ranking
 
 Where. `Countries` and `Countries::intern` in `src/builder/osm/boundary.rs`.
 
 Codes are stored once and every per-country map keys on a small index.
-Codes are lower-cased once per country, because the table is keyed in lower case and codes come off OSM tags in upper.
 
 Rejected.
 
@@ -2054,28 +2117,6 @@ Evidence.
 
 Tests cover a ring ending at 180 with one starting at -180 (one area), islands either side of the antimeridian, and two equal gaps.
 
-### Nine admin tiers reserve deeper preferences
-
-Where. `assign_layers_by_containment` and `ADMIN_LAYER_ORDER` in `src/builder/osm/boundary.rs`.
-
-Admin boundaries rank into nine layers, with a sub-tier under each conventional tier.
-The assignment cursor leaves room for deeper levels as it places levels with free preferences.
-A level whose preferred slot is held can move one tier deeper if that slot is free and no later level requests it.
-Otherwise it shares its preferred tier, and the shallower level supplies the shown context.
-A country with more levels than slots can also share the last tier.
-
-Rejected.
-
-- **Five tiers, with levels competing for them.** The levels that lost the race were dropped from every address of the country.
-- **Let outer levels take the tier they prefer without reserving room.** An outer preference strands deeper levels at the innermost tier.
-
-Evidence.
-
-With five tiers, four of Germany's nine levels (three state_district, two city_district) were dropped from every German address.
-Taiwan calls its level 4 a city, which alone would spend six tiers before its five deeper levels are placed.
-Australia calls both its 9 and 10 a suburb, so 10 is the neighbourhood and 9 the sub-locality above it, where before one of the two was dropped.
-A Canada Pack with every level 2 to 11 has ten levels for nine tiers.
-
 ### One sorter is capped in size because huge buffers are slower
 
 Where. `BuildPlan.sorter_bytes` and `derived_budget` in `src/builder/plan.rs`, and `MAX_DERIVED_BUDGET_BYTES` in `src/memory.rs`.
@@ -2164,27 +2205,6 @@ Rejected.
 Evidence.
 
 0.0003 degrees of longitude is about 30 m, inside the gap.
-
-### The locality anchor and folded levels
-
-Where. `anchor_level` and `folded_levels` in `src/builder/osm/boundary.rs`.
-
-Each country has an anchor level for the locality tier, the tier an address query matches a town on.
-It is the outermost level the table calls a city, else the outermost below the district.
-When more levels lie above the anchor than tiers above locality, the outermost levels that claim no tier fold into the tier inside them and give up a tier of their own.
-Where two share a tier the smaller boundary wins it.
-The anchor is also given room to reach the locality tier, so an outer level that settles too deep cannot push it past its own.
-
-Rejected.
-
-- **Give every unnamed outer level its own tier.** The arrondissements took the locality tier and the communes the one below.
-
-Evidence.
-
-Australia's level 9 is tagged a suburb and is still the town an address names.
-France in the planet has levels 3 (France metropolitaine) and 5 (Collectivite europeenne d'Alsace) that no table row names, beside 2, 4, 6 and 7 above its communes.
-France metropolitaine shares Region by level, and holds no tier because it groups coded régions.
-A smoke test over the whole table checks that every country with a town fills locality, including sub-national extracts that have no level 2 boundary and know the country only from the ISO3166-2 tag.
 
 ### The way pass classifies ways again instead of keeping them
 
@@ -2345,23 +2365,6 @@ Rejected.
 - **Count the brand's item as the place's own.** The item is the chain's, never the place's.
 
 ## Reading OSM data
-
-### Admin levels come from a per-country table, not code
-
-Where. `verdict` and `AdminLevels` in `src/builder/osm/admin_levels.rs`.
-
-Which layer each admin level is comes from a vendored table read the same way for every country, with rules by OSM id (London is a city), by level inside another boundary (a level 10 inside Berlin is a neighbourhood), by designation (a British unitary authority is a district) and by level (Germany's 5, 6 and 7 are districts, 8 cities).
-A country or level the table does not list keeps the layer the boundary code gives it.
-A group of regions (関東地方) counts as a region because queries name it, and a record keeps the smaller region (its prefecture) as its own.
-A country described only down to its regions (the UAE and its emirates) has no locality tier, and no ranking can invent one.
-
-Rejected.
-
-- **Invent a locality tier by ranking when the table has none.** No ranking can invent a tier the data does not describe.
-
-Evidence.
-
-Germany's levels 5, 6, 7 and 8, London, Berlin level 10, the UAE emirates and 関東地方.
 
 ### Admin tiers are deeper than the conventional five and search as their parent tier
 
@@ -3697,7 +3700,7 @@ Rejected.
 
 Where. `builder/osm/areas/runtime.rs`, `PackReverseGeocoder` and `response::reverse_collection`.
 
-Pack schema 13 stores administrative outlines in `areas/atoms`.
+The Pack stores administrative outlines in `areas/atoms`.
 The nearest-address and street searches still choose address and street evidence.
 The query point's atom supplies area tiers in a reverse answer, even with
 no nearby address or street. A missing settlement tier can use the selected
@@ -3718,17 +3721,8 @@ billion longitude and 1.8 billion latitude units, which bounds the intercept
 by 6.48 quintillion. The decoder stores the coefficients compactly and uses
 i128 for the crossing products and comparisons.
 
-Among administrative outlines in one tier, the shallower level takes
-precedence. The remaining administrative and named outlines compete by area,
-with the Pack row as a stable tie key. This applies to every country and tier.
-An area with two roles uses one row and stores its secondary tier in the upper four bits of the tier byte.
-Schema 13 requires atom section version 3. Export rejects an area with three or more tiers.
+Each area row stores the label, the admin level, the size and the settlement rank that `name_chain` reads, so reverse names the tiers of a point as the build does.
 An unoutlined place point cannot provide containment evidence.
-The London fixture therefore returns Greater London as
-district and Westminster as sublocality. The Munich fixture returns its
-München outline as district and Altstadt-Lehel as sublocality. The address
-builder's separate settlement-point rules supply the locality in both cases.
-
 The nearest edge that changes a selected level supplies its margin in metres
 within the surrounding cells. `accuracy_m` describes up to 1,000 metres of point
 uncertainty. Its circle can make a tier ambiguous and return the other named

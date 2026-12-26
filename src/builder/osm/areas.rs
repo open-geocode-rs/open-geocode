@@ -22,6 +22,7 @@ use crate::{
 
 mod block;
 mod cover;
+mod evidence;
 mod faces;
 mod frame;
 mod geometry;
@@ -34,6 +35,7 @@ mod reference;
 pub(crate) mod runtime;
 mod samples;
 mod scalar;
+pub(super) use evidence::{Evidence, SampledHouse, SettlementPoint};
 use nesting::ChainCheck;
 pub use nesting::ChainReport;
 use reader::CachedBlock;
@@ -50,12 +52,13 @@ pub(super) use geometry::ring_self_intersects;
 pub use samples::sample_truth;
 
 use super::{
-    boundary::{BoundaryCandidate, BoundarySet, assign_layers_by_containment, country_codes_for},
+    boundary::{BoundaryCandidate, BoundarySet, TownRule, assign_tiers, country_codes_for},
     containment::{Shapes, fixed},
     locations,
 };
 
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
+const FEW_HOUSES: u64 = 30;
 const PART_BYTES: u64 = 1 << 30;
 const MAX_VERIFY_POINTS: u64 = 100_000_000;
 
@@ -464,39 +467,18 @@ fn build_with_options(
         issues,
         counts,
         diagnostics,
-        mut missing_major,
+        missing_major,
         normalized_relations,
         normalized_outlines,
         official_outlines,
     } = osmium::gather(input, work, &scratch, &progress)?;
-    let original = candidates
-        .iter()
-        .map(|candidate| {
-            let required = candidate.is_administrative()
-                && (major_tier(candidate.layer().as_str())
-                    || candidate.subdivision_code().is_some());
-            (candidate.atom_source_name(), required)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let unmatched_levels = assign_layers_by_containment(&mut candidates, &shapes);
     for candidate in &mut candidates {
-        candidate.finalize_atom_tiers();
+        candidate.keep_informal_places_out_of_the_tiers();
     }
+    let evidence = osmium::evidence(work, &progress)?;
+    let towns = assign_tiers(&mut candidates, &shapes, &evidence);
+    drop(evidence);
     candidates.sort_unstable_by_key(BoundaryCandidate::atom_source);
-    let kept = candidates
-        .iter()
-        .map(BoundaryCandidate::atom_source_name)
-        .collect::<BTreeSet<_>>();
-    let mut omitted = issues.rejected;
-    for (id, required) in original {
-        if !kept.contains(&id) {
-            let cause = "excluded by the admin level table".to_string();
-            if required {
-                missing_major.insert(id.clone(), cause.clone());
-            }
-            omitted.insert(id, cause);
-        }
-    }
     let mut report = Report {
         osmium: osmium::VERSION,
         libosmium: osmium::LIB_VERSION,
@@ -506,10 +488,15 @@ fn build_with_options(
         osmium_diagnostics: diagnostics,
         missing_major,
         official_outlines,
-        omitted,
+        omitted: issues.rejected,
         repairs: issues.repairs,
-        unmatched_levels,
-        included_areas: kept.len(),
+        countries_with_few_houses: towns
+            .iter()
+            .filter(|(_, rule)| rule.address_level.is_some() && rule.houses < FEW_HOUSES)
+            .map(|(country, _)| country.clone())
+            .collect(),
+        towns,
+        included_areas: candidates.len(),
         ..Report::default()
     };
     if let Some(baseline) = &continuity {
@@ -548,7 +535,8 @@ struct Report {
     continuity: Option<Delta>,
     omitted: BTreeMap<String, String>,
     repairs: BTreeMap<String, Vec<String>>,
-    unmatched_levels: Vec<String>,
+    towns: BTreeMap<String, TownRule>,
+    countries_with_few_houses: Vec<String>,
     geometry_union_changes: Vec<String>,
     distinct_block_chains: u64,
     atoms: u64,
@@ -590,11 +578,22 @@ impl Report {
                 delta.missing_major.len()
             ));
         }
+        if let Some(delta) = &self.continuity
+            && !delta.town_level_changes.is_empty()
+        {
+            return Some(format!(
+                "the town level changed in {}. Review the counts under \"towns\" and state the new levels in the continuity file",
+                delta.town_level_changes.join(", ")
+            ));
+        }
         None
     }
 
     fn refusal(&self, verify_points: u64) -> Option<String> {
         if let Some(reason) = self.completeness_refusal() {
+            return Some(reason);
+        }
+        if let Some(reason) = self.named_chains.refusal() {
             return Some(reason);
         }
         if self.max_leaf_edges > overlay::MAX_BORDER_CELL_EDGES {
@@ -619,6 +618,8 @@ impl Report {
 #[derive(Deserialize)]
 struct Continuity {
     before: BTreeMap<String, String>,
+    #[serde(default)]
+    address_levels: BTreeMap<String, Option<u8>>,
 }
 
 #[derive(Default, Serialize)]
@@ -634,6 +635,7 @@ struct Delta {
     by_tier: BTreeMap<String, TierDelta>,
     tier_changes_by_country: BTreeMap<String, Vec<TierChange>>,
     missing_major: BTreeMap<String, String>,
+    town_level_changes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -655,7 +657,18 @@ impl Continuity {
             .map(|candidate| (candidate.atom_source_name(), candidate))
             .filter(|(id, _)| !report.omitted.contains_key(id))
             .collect::<BTreeMap<_, _>>();
-        let mut delta = Delta::default();
+        let mut delta = Delta {
+            town_level_changes: self
+                .address_levels
+                .iter()
+                .filter(|(country, before)| {
+                    let now = report.towns.get(*country);
+                    now.is_some_and(|rule| rule.address_level != **before)
+                })
+                .map(|(country, _)| country.clone())
+                .collect(),
+            ..Delta::default()
+        };
         for (id, candidate) in &current {
             if !self.before.contains_key(id) {
                 let now = candidate.layer().as_str();

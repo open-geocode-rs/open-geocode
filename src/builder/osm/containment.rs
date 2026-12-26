@@ -482,6 +482,31 @@ pub(crate) fn interior_point(block: &[u8]) -> Option<[f64; 2]> {
     exact_scanline_interior(&block, latitude)
 }
 
+pub(super) fn ground(bytes: &[u8]) -> f64 {
+    let block = Block::of(bytes);
+    let doubled = block
+        .rings()
+        .enumerate()
+        .map(|(ring, vertices)| {
+            let turned = vertices
+                .skip(1)
+                .map(|end| {
+                    let ([x0, y0], [x1, y1]) =
+                        (block.fixed_vertex(end - 1), block.fixed_vertex(end));
+                    i128::from(x0) * i128::from(y1) - i128::from(x1) * i128::from(y0)
+                })
+                .sum::<i128>()
+                .abs();
+            if block.shell(ring) == ring {
+                turned
+            } else {
+                -turned
+            }
+        })
+        .sum::<i128>();
+    doubled as f64 / 2e14
+}
+
 pub(super) fn repaired_interior_point(bytes: &[u8]) -> Option<[f64; 2]> {
     let block = Block::of(bytes);
     block

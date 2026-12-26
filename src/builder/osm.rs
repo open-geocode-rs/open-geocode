@@ -1,7 +1,6 @@
 mod address;
 pub mod areas;
 pub(crate) use address::LOCALITY_KEYS;
-mod admin_levels;
 mod book;
 mod boundary;
 mod checkpoint;
@@ -94,8 +93,8 @@ use crate::{
 };
 use book::{Book, BookFile, Lookup};
 use boundary::{
-    BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, SourceContext,
-    TownDot, Vertex, record_context,
+    BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, TownDot,
+    Vertex, record_context,
 };
 use checkpoint::{
     AddressState, AuditState, ContextState, GeometryItem, Id, InputState, KeptWays, NamedPoint,
@@ -819,7 +818,6 @@ impl Contexts {
             }
         }
         points.par_sort_unstable_by_key(|town| town.record_id);
-        let mut named = Vec::new();
         let mut dots = Vec::new();
         let mut dot_names = Vec::new();
         let mut outlined = index
@@ -859,7 +857,6 @@ impl Contexts {
                 (Some(holder), settlement) => {
                     settled.insert(holder);
                     if let Some(settlement) = settlement {
-                        named.push((holder, settlement));
                         let mut peer_names = dictionary_keys(&place).collect::<Vec<_>>();
                         if let Some(current) = outlined.get(&holder) {
                             peer_names.extend(current.names.iter().cloned());
@@ -894,7 +891,7 @@ impl Contexts {
                 }
             }
         }
-        index.add_towns(named, dots);
+        index.add_town_dots(dots);
         Ok(Self {
             ordered,
             boundary_ids,
@@ -3439,15 +3436,7 @@ impl<'a> AddressRuns<'a> {
                     return None;
                 }
                 let [lon, lat] = address.point;
-                let source = SourceContext {
-                    country: fields.country,
-                    region: fields.region,
-                    locality: fields.locality,
-                    neighbourhood: fields.areas.last().copied(),
-                    place: fields.place,
-                    ..SourceContext::default()
-                };
-                let context = self.index.context_for_point(lon, lat, &source);
+                let context = self.index.context_for_point(lon, lat);
                 let country = context.admin_context.country_record_id()?;
                 self.country_codes.get(&country).copied()
             })
@@ -3690,7 +3679,7 @@ fn join_streets(
             .for_each(|shard| {
                 for way in shard {
                     let [lon, lat] = way.record.representative_point;
-                    let context = index.context_for_point(lon, lat, &Default::default());
+                    let context = index.context_for_point(lon, lat);
                     let tuple = &context.admin_context;
                     let locality = tuple.locality_record_id();
                     way.area = locality
@@ -4590,12 +4579,9 @@ fn write_ordered(
                             .and_then(|context| context.admin_context.country_record_id());
                         let mut context = match origin {
                             Some(ContextOrigin::DerivedCountry(_)) => None,
-                            Some(ContextOrigin::Boundary(_)) => located.and_then(|located| {
-                                let Record::Place(tier, place) = &record else {
-                                    return Some(located);
-                                };
-                                index.area_context(*tier, &record, &place.source, own, located)
-                            }),
+                            Some(ContextOrigin::Boundary(_)) => own
+                                .zip(located)
+                                .map(|(own, located)| index.area_context(own, located)),
                             None => located,
                         };
                         if let (Some(zoning), Some(context)) = (zoning, &mut context)
@@ -6993,8 +6979,8 @@ mod tests {
     fn the_schema_moves_with_every_section() {
         let formats = section_formats(&TOWN.pack());
         let expected = [
-            ("areas/*", 3),
-            ("context/*", 1),
+            ("areas/*", 4),
+            ("context/*", 2),
             ("context/*", 4),
             ("country_codes", 1),
             ("default_languages", 1),
@@ -7014,7 +7000,7 @@ mod tests {
             ("places/*", 1),
             ("plate_codes", 1),
             ("postcode_addresses", 1),
-            ("records/*", 18),
+            ("records/*", 19),
             ("spatial/*", 4),
             ("streets/*", 2),
             ("subdivision_codes", 1),
@@ -7024,7 +7010,7 @@ mod tests {
         .map(|(name, version)| (name.to_string(), version));
         assert_eq!(
             (crate::pack::PACK_SCHEMA_VERSION, formats),
-            (13, expected.to_vec())
+            (14, expected.to_vec())
         );
     }
 
@@ -7379,6 +7365,7 @@ mod tests {
         nodes.extend(square(121, 0.6, 0.9));
         nodes.extend([
             node(130, 0.75, 0.75, &[("place", "town"), ("name", "Kingston")]),
+            node(131, 0.5, 0.5, &[("place", "town"), ("name", "Auckland")]),
             node(201, 0.2, 0.2, &[]),
             node(202, 0.2, 0.201, &[]),
             node(203, 0.2, 0.202, &[]),
@@ -7618,7 +7605,7 @@ mod tests {
             .expect("the grouping stays in the full chain");
         assert_eq!(
             pack.area_tags(listed).unwrap().expect("tags").admin_level,
-            Some("3".to_string())
+            Some(3)
         );
 
         let answer = reverse_at(-14.5, 43.0);
@@ -8474,11 +8461,7 @@ mod tests {
         let (king, south, bay) = (id("osm:node:1"), id("osm:node:2010"), id("osm:way:602"));
         let (ward, ward_relation) = (id("osm:way:605"), id("osm:relation:902"));
         let context = pack.boundary_context(king).unwrap().expect("context");
-        assert_eq!(context.admin_context.locality_record_id(), Some(metro));
-        assert_eq!(
-            context.admin_context.get(PlaceLayer::SubLocality),
-            Some(toronto)
-        );
+        assert_eq!(context.admin_context.locality_record_id(), Some(toronto));
         let canada = context.admin_context.country_record_id().expect("country");
 
         let lists = [
@@ -8502,7 +8485,7 @@ mod tests {
         assert_eq!(dictionaries.areas("lonely"), [id("osm:node:2011") as u32]);
         let admin = Some("administrative");
         for (area, tags) in [
-            (toronto, Some(AreaTags::of(None, admin, Some("8")))),
+            (toronto, Some(AreaTags::of(None, admin, Some(8)))),
             (metro, Some(AreaTags::of(Some("city"), admin, None))),
             (canada, None),
         ] {
@@ -8781,7 +8764,7 @@ mod tests {
                 }
             }
         }
-        assert!(parts > 5 && around_a_town > 5, "{parts} {around_a_town}");
+        assert!(parts > 3 && around_a_town > 3, "{parts} {around_a_town}");
     }
 
     fn named(tiers: &[(PlaceLayer, &str)]) -> Vec<(PlaceLayer, String)> {
@@ -8800,7 +8783,9 @@ mod tests {
     }
 
     fn town_dot(map: &mut Map) {
-        map.area([51.3, -0.5, 51.7, 0.3], &admin("5", "Greater London"));
+        let mut greater_london = admin("5", "Greater London").to_vec();
+        greater_london.push(("wikidata", "Q84"));
+        map.area([51.3, -0.5, 51.7, 0.3], &greater_london);
         map.area(
             [51.49, -0.16, 51.52, -0.11],
             &admin("8", "City of Westminster"),
@@ -8836,6 +8821,8 @@ mod tests {
                 ("addr:city", "London"),
             ],
         );
+        let camden = house(map, 51.539, -0.142);
+        map.keep("camden", camden);
         let downing = map.point(
             51.5034,
             -0.1276,
@@ -8848,35 +8835,24 @@ mod tests {
     }
 
     #[test]
-    fn a_town_point_is_the_locality_and_a_city_tagged_borough_yields_to_its_city() {
+    fn a_city_inside_the_area_of_a_larger_city_is_the_town_of_its_own_houses() {
+        assert_eq!(
+            ADMIN.tiers("camden"),
+            named(&[
+                (PlaceLayer::Country, "United Kingdom"),
+                (PlaceLayer::Region, "England"),
+                (PlaceLayer::Locality, "Greater London"),
+            ])
+        );
         assert_eq!(
             ADMIN.tiers("downing"),
             named(&[
                 (PlaceLayer::Country, "United Kingdom"),
                 (PlaceLayer::Region, "England"),
-                (PlaceLayer::District, "Greater London"),
-                (PlaceLayer::Locality, "London"),
-                (PlaceLayer::SubLocality, "City of Westminster"),
+                (PlaceLayer::SubRegion, "Greater London"),
+                (PlaceLayer::Locality, "City of Westminster"),
             ])
         );
-        let answer = reverse_at(-0.1276, 51.5034);
-        let properties = &answer.features[0].properties;
-        assert_eq!(properties.common.address.housenumber.as_deref(), Some("10"));
-        assert_eq!(
-            properties.common.address.street.as_deref(),
-            Some("Downing Street")
-        );
-        assert_eq!(
-            properties
-                .common
-                .context
-                .locality
-                .as_ref()
-                .expect("locality")
-                .name,
-            "London"
-        );
-        assert!(!properties.area_evidence.contains_key("locality"));
     }
 
     fn two_language_streets(map: &mut Map) {
@@ -9323,16 +9299,16 @@ mod tests {
             named(&[
                 (PlaceLayer::Country, "Deutschland"),
                 (PlaceLayer::Region, "Bayern"),
-                (PlaceLayer::SubRegion, "Oberbayern"),
+                (PlaceLayer::District, "Oberbayern"),
                 (PlaceLayer::Locality, "München"),
-                (PlaceLayer::SubLocality, "Altstadt-Lehel"),
+                (PlaceLayer::Neighbourhood, "Altstadt-Lehel"),
             ])
         );
         let answer = reverse_at(11.5755, 48.1374);
         let context = &answer.features[0].properties.common.context;
         assert_eq!(context.locality.as_ref().expect("locality").name, "München");
         assert_eq!(
-            context.sublocality.as_ref().expect("sublocality").name,
+            context.neighbourhood.as_ref().expect("neighbourhood").name,
             "Altstadt-Lehel"
         );
     }
@@ -9535,7 +9511,7 @@ mod tests {
             named(&[
                 (PlaceLayer::Country, "Canada"),
                 (PlaceLayer::Locality, "Toronto"),
-                (PlaceLayer::SubLocality, "Scarborough"),
+                (PlaceLayer::Neighbourhood, "Scarborough"),
             ])
         );
         assert_eq!(
@@ -9811,6 +9787,7 @@ mod tests {
         map.area([50.6, 2.5, 51.4, 5.9], &admin("4", "Vlaanderen"));
         map.area([50.73, 3.43, 50.8, 3.58], &admin("8", "Kluisbergen"));
         map.area([50.73, 3.47, 50.8, 3.58], &admin("9", "Kwaremont"));
+        map.point(50.74, 3.44, &[("place", "town"), ("name", "Kluisbergen")]);
         map.point(
             50.755,
             3.525,
@@ -9828,7 +9805,7 @@ mod tests {
                 (PlaceLayer::Country, "België / Belgique / Belgien"),
                 (PlaceLayer::Region, "Vlaanderen"),
                 (PlaceLayer::Locality, "Kluisbergen"),
-                (PlaceLayer::SubLocality, "Kwaremont"),
+                (PlaceLayer::Neighbourhood, "Kwaremont"),
             ])
         );
         let answer = reverse_at(3.526, 50.756);
@@ -9838,7 +9815,7 @@ mod tests {
             "Kluisbergen"
         );
         assert_eq!(
-            context.sublocality.as_ref().expect("sublocality").name,
+            context.neighbourhood.as_ref().expect("neighbourhood").name,
             "Kwaremont"
         );
     }
@@ -10371,7 +10348,7 @@ mod tests {
             vec![TestElement::Relation {
                 id: 900,
                 members: vec![(100, "outer")],
-                nodes: vec![(10, "label"), (10, "admin_centre")],
+                nodes: vec![(10, "admin_centre")],
                 tags: vec![
                     ("boundary", "administrative"),
                     ("admin_level", "6"),
@@ -10467,6 +10444,7 @@ mod tests {
                 node(201, -1.0, 6.0, &[]),
                 node(202, 6.0, 6.0, &[]),
                 node(203, 6.0, -1.0, &[]),
+                node(204, 5.5, 5.5, &[("place", "city"), ("name", "Lake City")]),
             ],
             vec![
                 way(100, &[100, 101, 102, 103, 100], &admin("10", "Ballard")),

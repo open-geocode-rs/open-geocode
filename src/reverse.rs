@@ -1121,7 +1121,7 @@ pub(crate) mod tests {
                         PlaceLayer::Locality,
                         boundary_locality,
                     )]),
-                    flags: 0,
+                    outer_only: false,
                     ..Default::default()
                 }),
             )
@@ -1489,6 +1489,9 @@ pub(crate) mod atom_tests {
             if level == "2" {
                 tags.push(("ISO3166-1:alpha2", "NL"));
             }
+            if level == "8" {
+                tags.push(("place", "town"));
+            }
             ways.push(way(id, &[id, id + 1, id + 2, id + 3, id], &tags));
         }
         nodes.extend([
@@ -1539,7 +1542,14 @@ pub(crate) mod atom_tests {
                 "2",
                 Some(("ISO3166-1:alpha2", "ZZ")),
             ),
-            (110, 1.003, 1.036, "Outer Town", "8", None),
+            (
+                110,
+                1.003,
+                1.036,
+                "Outer Town",
+                "8",
+                Some(("place", "town")),
+            ),
             (120, 1.012, 1.024, "Inner Ward", "9", None),
             (
                 200,
@@ -1633,10 +1643,11 @@ pub(crate) mod atom_tests {
     }
 
     #[test]
-    fn the_smaller_settlement_outline_wins_a_mixed_tier() {
+    fn a_village_outline_inside_a_municipality_is_a_part_of_it() {
         let response = point_response(0.011, 0.011, None);
         let first = &response["features"][0]["properties"];
-        assert_eq!(first["context"]["locality"]["name"], "Garden Village");
+        assert_eq!(first["context"]["locality"]["name"], "East Town");
+        assert_eq!(first["context"]["sublocality"]["name"], "Garden Village");
     }
 
     #[test]

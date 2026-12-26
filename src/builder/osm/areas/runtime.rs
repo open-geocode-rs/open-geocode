@@ -16,7 +16,7 @@ use crate::{
     pack::{RowIndex, spatial_index::project_to_segment_m},
     record::{
         PlaceLayer,
-        chain::{ChainArea, NamedTiers, name_chain},
+        chain::{ChainArea, NamedTiers, TownClaim, name_chain},
     },
     search::structured::{box_rows, cell, ring},
     util::{
@@ -28,12 +28,12 @@ use crate::{
 use super::{super::containment::fixed, AtomBlock, AtomFiles, reserve};
 
 pub(crate) const SECTION: &str = "areas/atoms";
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 4;
 pub(crate) const EMPTY: [u8; HEADER_BYTES] = ((HEADER_BYTES as u128) << 64).to_le_bytes();
 pub(in crate::builder::osm) const STAGED: &str = "reverse-atoms.stage";
 pub(in crate::builder::osm) const STAGED_LABEL: &str = "reverse-atoms";
 const DIRECTORY_BYTES: usize = 40;
-const AREA_BYTES: usize = 18;
+const AREA_BYTES: usize = 19;
 const HEADER_BYTES: usize = 16;
 const WRITE_BUFFER_BYTES: usize = 8 * 1024;
 const VARINT_BYTES: usize = u64::BITS.div_ceil(7) as usize;
@@ -107,9 +107,11 @@ pub(in crate::builder::osm) fn write(
         ids.push(source);
         out(file.write_all(&area.key.to_le_bytes()))?;
         out(file.write_all(&area.size.to_le_bytes()))?;
-        let secondary = area.secondary.map_or(0, |tier| tier as u8 + 1);
-        let tiers = area.layer as u8 | (secondary << 4);
-        out(file.write_all(&[tiers, area.admin_level.unwrap_or(0)]))?;
+        out(file.write_all(&[
+            area.label as u8,
+            area.admin_level.unwrap_or(0),
+            TownClaim::to_byte(area.town),
+        ]))?;
     }
     let mut directory = Reservation::empty(memory);
     let mut entries = Vec::new();
@@ -359,32 +361,20 @@ impl Reader {
         for at in (HEADER_BYTES..payload).step_by(AREA_BYTES) {
             let row = u64_at(&bytes, at)?;
             let size = f64::from_bits(u64_at(&bytes, at + 8)?);
-            let tiers = bytes[at + 16];
-            let (primary, secondary) = (tiers & 0x0f, tiers >> 4);
-            let layer = PlaceLayer::ALL
-                .get(usize::from(primary))
+            let label = PlaceLayer::ALL
+                .get(usize::from(bytes[at + 16]))
                 .copied()
-                .ok_or(Error::Decode("invalid Pack atom area tier"))?;
-            let secondary = secondary
-                .checked_sub(1)
-                .map(|tier| {
-                    PlaceLayer::ALL
-                        .get(usize::from(tier))
-                        .copied()
-                        .filter(|&secondary| secondary != layer)
-                        .ok_or(Error::Decode("invalid secondary Pack atom area tier"))
-                })
-                .transpose()?;
+                .ok_or(Error::Decode("invalid Pack atom area label"))?;
             let admin = bytes[at + 17];
             if row >= records || !size.is_finite() || size < 0.0 {
                 return Err(Error::Decode("invalid Pack atom area reference"));
             }
             areas.push(Area {
                 key: row,
-                layer,
-                secondary,
+                label,
                 admin_level: (admin != 0).then_some(admin),
                 size,
+                town: TownClaim::from_byte(bytes[at + 18]),
             });
         }
         let mut frames = BTreeMap::new();

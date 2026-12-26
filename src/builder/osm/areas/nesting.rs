@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::record::{
     PlaceLayer,
-    chain::{ChainArea, name_chain},
+    chain::{ChainArea, NamedTiers, name_chain},
 };
 
 use super::block::AtomBlock;
@@ -19,6 +19,28 @@ pub struct ChainReport {
     pub misordered_chains: u64,
     pub chains_with_an_unnamed_area: u64,
     pub inversions: Vec<Inversion>,
+}
+
+impl ChainReport {
+    pub(crate) fn misordered(&self) -> Option<String> {
+        (self.misordered_chains != 0).then(|| {
+            format!(
+                "{} chains of areas name a finer tier larger than a coarser one",
+                self.misordered_chains
+            )
+        })
+    }
+
+    pub(super) fn refusal(&self) -> Option<String> {
+        self.misordered().or_else(|| {
+            (!self.inversions.is_empty()).then(|| {
+                format!(
+                    "{} pairs of areas are named inside out",
+                    self.inversions.len()
+                )
+            })
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -41,15 +63,12 @@ impl ChainCheck {
         area: impl Fn(&A) -> Option<ChainArea<u64>>,
     ) {
         let areas = block.areas().iter().map(area).collect::<Vec<_>>();
-        self.chains(block.every_chain().map(|chain| {
+        let chains = block.every_chain().map(|chain| {
             chain
                 .iter()
                 .filter_map(|&id| areas[id as usize])
                 .collect::<Vec<_>>()
-        }));
-    }
-
-    fn chains(&mut self, chains: impl IntoIterator<Item = Vec<ChainArea<u64>>>) {
+        });
         let mut around = BTreeMap::<u64, Vec<u64>>::new();
         let mut named = BTreeSet::new();
         for chain in chains {
@@ -61,7 +80,8 @@ impl ChainCheck {
                     .and_modify(|held| held.retain(|area| keys.binary_search(area).is_ok()))
                     .or_insert_with(|| keys.clone());
             }
-            named.extend(self.chain(&chain));
+            let tiers = name_chain(chain.iter().copied());
+            named.extend(self.chain(&chain, &tiers));
         }
         self.named.extend(
             named
@@ -73,8 +93,7 @@ impl ChainCheck {
         }
     }
 
-    fn chain(&mut self, chain: &[ChainArea<u64>]) -> Vec<(u64, u64)> {
-        let named = name_chain(chain.iter().copied());
+    fn chain(&mut self, chain: &[ChainArea<u64>], named: &NamedTiers<u64>) -> Vec<(u64, u64)> {
         let tiers = PlaceLayer::ADMIN
             .into_iter()
             .filter_map(|tier| named[tier as usize])
@@ -91,7 +110,7 @@ impl ChainCheck {
         self.report.chains_with_an_unnamed_area += u64::from(
             chain
                 .iter()
-                .any(|area| area.layer != PlaceLayer::Place && !named.contains(&Some(area.key))),
+                .any(|area| area.label != PlaceLayer::Place && !named.contains(&Some(area.key))),
         );
         tiers
             .iter()
@@ -162,90 +181,5 @@ impl<A> AtomBlock<A> {
                     .collect::<BTreeSet<_>>();
                 Cow::Owned(both.into_iter().collect())
             }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn area(key: u64, layer: PlaceLayer, admin_level: u8, size: f64) -> ChainArea<u64> {
-        ChainArea {
-            key,
-            layer,
-            secondary: None,
-            admin_level: Some(admin_level),
-            size,
-        }
-    }
-
-    fn checked(blocks: &[Vec<Vec<ChainArea<u64>>>]) -> ChainReport {
-        let mut check = ChainCheck::default();
-        for block in blocks {
-            check.chains(block.iter().cloned());
-        }
-        check.finish(|key| key.to_string())
-    }
-
-    #[test]
-    fn a_coarser_tier_inside_a_finer_one_is_reported_once() {
-        let municipality = area(1, PlaceLayer::District, 7, 2.0);
-        let unit = area(2, PlaceLayer::SubDistrict, 6, 8.0);
-        let report = checked(&[
-            vec![vec![unit], vec![municipality, unit]],
-            vec![vec![municipality, unit]],
-        ]);
-        assert_eq!(report.chains, 3);
-        assert_eq!(report.misordered_chains, 2);
-        assert_eq!(
-            report.inversions,
-            [Inversion {
-                coarser: "1".into(),
-                finer: "2".into(),
-            }]
-        );
-    }
-
-    #[test]
-    fn an_overlap_that_looks_nested_in_one_block_is_no_inversion() {
-        let district = area(1, PlaceLayer::District, 6, 9.0);
-        let town = area(2, PlaceLayer::Locality, 8, 5.0);
-        let report = checked(&[vec![vec![town], vec![district, town]], vec![vec![district]]]);
-        assert_eq!(report.inversions, []);
-        assert_eq!(report.misordered_chains, 0);
-    }
-
-    #[test]
-    fn two_areas_of_one_tier_leave_one_unnamed() {
-        let province = area(1, PlaceLayer::Region, 5, 9.0);
-        let municipality = area(2, PlaceLayer::Region, 6, 5.0);
-        let grouping = area(3, PlaceLayer::Place, 3, 20.0);
-        let report = checked(&[vec![
-            vec![province, grouping],
-            vec![province, municipality, grouping],
-        ]]);
-        assert_eq!(report.chains_with_an_unnamed_area, 1);
-    }
-
-    #[test]
-    fn blocks_checked_apart_report_what_blocks_checked_together_do() {
-        let district = area(1, PlaceLayer::District, 7, 2.0);
-        let unit = area(2, PlaceLayer::SubDistrict, 6, 8.0);
-        let town = area(3, PlaceLayer::Locality, 8, 9.0);
-        let blocks = [
-            vec![vec![unit], vec![district, unit, town]],
-            vec![vec![town], vec![unit, town]],
-            vec![vec![district, unit]],
-        ];
-        let apart = blocks
-            .iter()
-            .map(|block| {
-                let mut check = ChainCheck::default();
-                check.chains(block.iter().cloned());
-                check
-            })
-            .fold(ChainCheck::default(), ChainCheck::merge)
-            .finish(|key| key.to_string());
-        assert_eq!(apart, checked(&blocks));
     }
 }

@@ -1863,7 +1863,7 @@ mod tests {
         };
         let context = |tiers: &[(PlaceLayer, RowIndex)]| RecordContext {
             admin_context: AdminContextTuple::from_tiers(tiers.iter().copied()),
-            flags: 0,
+            outer_only: false,
             ..Default::default()
         };
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
