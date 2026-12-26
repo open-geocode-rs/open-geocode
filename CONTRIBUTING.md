@@ -71,7 +71,7 @@ First-time contributors still need approval before their pull request workflows 
 
 `CI passed` checks that each job selected by [the change planner](scripts/ci.py) succeeded.
 Documentation alone skips the engine matrix.
-Changes to `docs/` or `contract/` build the site from them and check its links.
+Changes to `contract/` also run `Docs` on the pull request.
 Changes confined to `tools/xtask/` run the repository Rust lints and tooling checks on Linux, with separate Windows tooling tests on pull requests.
 Changes to `.cargo/config.toml` trigger full validation because Cargo reads it for the entire repository.
 Catalog files embedded in Rust still run it.
