@@ -10,7 +10,7 @@ To use another region, choose its ID from the catalog.
 
 [Install a prebuilt binary](/docs/installation/) for Linux, macOS or Windows.
 Prebuilt binaries run without Rust or Cargo.
-The [Cargo option](/docs/installation/#install-with-cargo) needs Cargo and Rust 1.88 or newer.
+The [Cargo option](/docs/installation/#install-with-cargo) needs Cargo and Rust 1.95 or newer.
 
 Both options install two binaries.
 
