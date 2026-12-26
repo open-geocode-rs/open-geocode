@@ -3159,6 +3159,37 @@ Tests in `src/builder/osm/areas/agreement_tests.rs` build a Pack of drawn, cross
 They compare the stored areas of addresses, streets, POIs and areas with the atoms, and estimated houses with their own point.
 They also ask every endpoint that finds a house, batches and the vendor-compatible forward and reverse routes included, for the same areas.
 
+### `hierarchy` lists every area around a result, with or without a tier
+
+Where. `HierarchyArea` in `src/feature_properties.rs`, `Contexts::hierarchy` in `src/response.rs` and the `hierarchy` parameter in `src/http/server.rs`.
+
+`context` has nine fields and a point can lie in more areas than that, so some areas had no place in an answer.
+`hierarchy` lists each covering area once, largest first, with its id, name, code and OSM `admin_level`.
+`tiers` names the `context` fields the area fills.
+It is always a list, because Berlin is both a region and a locality, and an area that fills no field has none.
+A town mapped as a point stands before the first named area inside the town and carries `"source": "point"`, since nothing shows that it covers the result.
+`lang` changes its names as it does those of `context`.
+
+`/geocode`, `/reverse` and `/places` list it unless `hierarchy=false` is given.
+`/autocomplete` lists it only when `hierarchy=true` is given, because it answers on each keystroke.
+
+Not promised.
+
+- **An area need not lie inside the one before it.** The list is ordered by size, and mapped borders cross.
+- **`admin_level` is not comparable between countries.** Level 6 is a county in one country and a town in another.
+- An area found by name does not list itself, and an area found at a point does, because it covers that point.
+- The vendor-compatible answers do not carry it. Their formats have no field for an area without a type.
+
+Rejected.
+
+- **One `tier`, and the area listed twice when it has two.** A reader that counts areas or joins by id would then count Berlin twice.
+- **`tier` for one and `tiers` for two.** Every reader would have to handle both shapes for a case it meets in few places.
+- **Add more fields to `context`.** The number of areas has no upper limit, and nobody could say what a tenth tier means.
+
+Evidence.
+
+`a_hierarchy_lists_every_drawn_area_around_a_point_once_from_the_outside_in` compares the list with drawn rectangles at 200 random points.
+
 ### A bare unit number is labelled "Unit N"
 
 Where. `unit_label` in `src/record/labels.rs`.

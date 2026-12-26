@@ -1900,8 +1900,7 @@ impl Reader {
         let own = self.covering_record(record_id)?;
         if !lies_in_an_outline {
             *covering = own;
-        } else if let Some(town) = own.tier(PlaceLayer::Locality)
-            && !own.areas.contains(&town)
+        } else if let Some(town) = own.dot_town()
             && own.tier(PlaceLayer::Country) == covering.tier(PlaceLayer::Country)
         {
             covering.name(PlaceLayer::Locality, town);

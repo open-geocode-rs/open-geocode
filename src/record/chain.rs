@@ -79,6 +79,29 @@ impl Covering {
         self.tiers[tier as usize]
     }
 
+    pub(crate) fn tiers_of(&self, area: RowIndex) -> impl Iterator<Item = PlaceLayer> {
+        PlaceLayer::ALL
+            .into_iter()
+            .zip(self.tiers)
+            .filter_map(move |(tier, held)| (held == Some(area)).then_some(tier))
+    }
+
+    pub(crate) fn dot_town(&self) -> Option<RowIndex> {
+        self.tier(PlaceLayer::Locality)
+            .filter(|town| !self.areas.contains(town))
+    }
+
+    pub(crate) fn first_inside_the_town(&self) -> usize {
+        let is_inside = |area: &RowIndex| {
+            self.tiers_of(*area)
+                .any(|tier| tier > PlaceLayer::Locality && tier != PlaceLayer::Place)
+        };
+        self.areas
+            .iter()
+            .position(is_inside)
+            .unwrap_or(self.areas.len())
+    }
+
     pub(crate) fn name(&mut self, tier: PlaceLayer, area: RowIndex) {
         self.tiers[tier as usize] = Some(area);
     }

@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, LazyLock},
 };
 
@@ -20,7 +20,7 @@ use crate::{
     http::server::AppState,
     limits::Limits,
     pack::Reader,
-    record::{Layer, PlaceLayer, RowIndex},
+    record::{Layer, PlaceLayer, Record, RowIndex},
     response::{Contexts, forward_feature, reverse_collection},
     reverse::{GeocodeOptions, PackReverseGeocoder},
     runtime::build_router,
@@ -50,6 +50,7 @@ struct Drawn {
 struct Map {
     nodes: Vec<TestElement>,
     ways: Vec<TestElement>,
+    areas: Vec<(&'static str, [usize; 4])>,
     next: i64,
 }
 
@@ -65,7 +66,10 @@ impl Map {
         self.ways.push(way(self.next, points, tags));
     }
 
-    fn area(&mut self, [west, south, east, north]: [usize; 4], tags: &[Tag]) {
+    fn area(&mut self, bounds: [usize; 4], tags: &[Tag]) {
+        let [west, south, east, north] = bounds;
+        let name = tags.iter().find(|(key, _)| *key == "name").expect("name").1;
+        self.areas.push((name, bounds));
         let corners = [[west, south], [east, south], [east, north], [west, north]]
             .map(|[x, y]| self.node([x as f64 * STEP, y as f64 * STEP], &[]));
         let ring = [&corners[..], &corners[..1]].concat();
@@ -224,15 +228,16 @@ fn found(address: &str) -> ForwardFeature {
     forward_feature(&mut Contexts::new(&DRAWN.pack), hit).expect("forward answer")
 }
 
-fn located(point: [f64; 2], layer: Layer) -> Common {
+fn located(point: [f64; 2], layer: Option<Layer>) -> Common {
     let response = DRAWN
         .reverse
         .reverse(GeocodeOptions {
-            layer: Some(layer),
+            layer,
             ..GeocodeOptions::at(point[0], point[1])
         })
         .expect("reverse");
     let mut answer = reverse_collection(&DRAWN.pack, &response).expect("reverse answer");
+    answer.list_hierarchies(&DRAWN.pack).expect("hierarchies");
     answer.features.swap_remove(0).properties.common
 }
 
@@ -255,6 +260,41 @@ fn every_address_street_and_poi_stores_the_areas_and_tiers_of_its_own_point() {
         }
         assert!(dots > 0, "no {layer:?} names a town mapped as a point");
     }
+}
+
+#[test]
+fn every_area_says_the_tier_and_the_areas_around_it_of_a_point_inside_it() {
+    let areas = DRAWN.pack.atoms().areas();
+    let rows = areas
+        .iter()
+        .map(|(&row, own)| (DRAWN.pack.record_summary(row).expect("record").name, *own))
+        .collect::<BTreeMap<_, _>>();
+    let mut named = 0;
+    for (name, [west, south, east, north]) in drawn_map().areas {
+        let own = rows[name];
+        let stored = DRAWN.pack.covering_record(own.key).expect("stored areas");
+        let Record::Place(layer, _) = DRAWN.pack.records().record(own.key).expect("record") else {
+            panic!("{name} is no place");
+        };
+        let points = (2 * west + 1..2 * east)
+            .flat_map(|x| (2 * south + 1..2 * north).map(move |y| [x, y]))
+            .map(|half_cells| half_cells.map(|half| half as f64 * STEP / 2.0));
+        let is_larger = |other: &RowIndex| areas[other].size > own.size;
+        let agrees = points.into_iter().any(|point| {
+            let inside = DRAWN.pack.atoms().covering(point).expect("areas");
+            let around = inside.areas.iter().copied().filter(is_larger);
+            let mut tiers = inside.tiers_of(own.key).peekable();
+            stored.areas == around.collect::<Vec<_>>()
+                && PlaceLayer::ALL
+                    .into_iter()
+                    .all(|tier| stored.tier(tier) == inside.tier(tier).filter(is_larger))
+                && (tiers.peek().is_none()
+                    || tiers.any(|tier| tier.record_layer() == layer.record_layer()))
+        });
+        assert!(agrees, "{name} is a {layer:?} around {stored:?}");
+        named += usize::from(layer != PlaceLayer::Place);
+    }
+    assert!(named > AREAS_PER_COUNTRY, "{named}");
 }
 
 async fn answer(router: &Router, method: &str, uri: &str, body: String) -> Value {
@@ -363,7 +403,7 @@ fn a_house_has_one_context_whether_it_is_searched_or_found_at_its_point() {
     for (house, point) in records(Layer::Address) {
         let label = DRAWN.pack.record_summary(house).expect("record").label;
         let searched = found(&label).properties.common;
-        let located = located(point, Layer::Address);
+        let located = located(point, Some(Layer::Address));
         assert_eq!(searched.id, located.id, "{label}");
         assert_eq!(searched.context, located.context, "{label}");
     }
@@ -383,11 +423,79 @@ fn an_estimated_house_names_the_areas_at_its_own_point() {
                 "{}",
                 searched.label
             );
-            let located = located(point, Layer::Interpolation);
+            let located = located(point, Some(Layer::Interpolation));
             assert_eq!(searched.context, located.context, "{}", searched.label);
             searched.context
         });
         crossings += usize::from(contexts.iter().any(|context| *context != contexts[0]));
     }
     assert!(crossings > 0, "no line crosses a border");
+}
+
+#[test]
+fn a_hierarchy_lists_every_drawn_area_around_a_point_once_from_the_outside_in() {
+    let drawn = drawn_map().areas;
+    let mut random = SplitMix64(11);
+    let (mut unnamed, mut dots) = (0, 0);
+    for _ in 0..200 {
+        let cell = [COUNTRY_CELLS * COUNTRIES.len(), COUNTRY_CELLS].map(|side| random.below(side));
+        let found = located(cell.map(|side| (side as f64 + 0.5) * STEP), None);
+        let covers = |&[west, south, east, north]: &[usize; 4]| {
+            (west..east).contains(&cell[0]) && (south..north).contains(&cell[1])
+        };
+        let expected = drawn
+            .iter()
+            .filter(|(_, bounds)| covers(bounds))
+            .map(|(name, _)| *name)
+            .collect::<BTreeSet<_>>();
+        let (towns, outlines) = found
+            .hierarchy
+            .iter()
+            .partition::<Vec<_>, _>(|area| area.source.is_some());
+        let listed = outlines.iter().map(|area| area.area.name.as_str());
+        assert_eq!(
+            listed.clone().collect::<BTreeSet<_>>(),
+            expected,
+            "{cell:?}"
+        );
+        assert_eq!(
+            outlines.len(),
+            expected.len(),
+            "{cell:?} lists an area twice"
+        );
+        let size = |name: &str| {
+            let (_, [west, south, east, north]) = drawn
+                .iter()
+                .find(|(drawn, _)| *drawn == name)
+                .expect("drawn");
+            (east - west) * (north - south)
+        };
+        let sizes = listed.map(size).collect::<Vec<_>>();
+        assert!(
+            sizes.is_sorted_by(|outer, inner| outer >= inner),
+            "{sizes:?}"
+        );
+
+        for town in &towns {
+            assert_eq!(town.tiers, ["locality"], "{cell:?}");
+        }
+        let named = found.hierarchy.iter().flat_map(|area| {
+            let tiers = area.tiers.iter();
+            tiers.map(|tier| ((*tier).to_string(), area.area.id.clone()))
+        });
+        let context = serde_json::to_value(&found.context).expect("context");
+        let context = context.as_object().expect("fields").iter();
+        let context = context.map(|(tier, area)| {
+            let id = area["id"].as_str().expect("id");
+            (tier.clone(), id.to_string())
+        });
+        assert_eq!(
+            named.collect::<BTreeSet<_>>(),
+            context.collect::<BTreeSet<_>>(),
+            "{cell:?}"
+        );
+        unnamed += usize::from(outlines.iter().any(|area| area.tiers.is_empty()));
+        dots += towns.len();
+    }
+    assert!(unnamed > 0 && dots > 0, "{unnamed} {dots}");
 }

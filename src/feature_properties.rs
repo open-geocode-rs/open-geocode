@@ -235,6 +235,35 @@ pub struct ContextArea {
     pub census_code: Option<String>,
 }
 
+/// One area around a result. `hierarchy` lists every area that covers the
+/// result's point, also the areas no `context` field holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct HierarchyArea {
+    #[serde(flatten)]
+    pub area: ContextArea,
+    /// The area's level as OpenStreetMap tags it, which means something else
+    /// in every country. Absent on an area without one, such as an island.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = 6)]
+    pub admin_level: Option<u8>,
+    /// The fields of `context` that hold this area, outermost first. Absent
+    /// on an area no field holds, and two on a city that is a region too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(value_type = Vec<String>, example = json!(["district"]))]
+    pub tiers: Vec<&'static str>,
+    /// Present only on a town mapped as a point. It has no outline, so it
+    /// is near the result and does not cover it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<HierarchySource>,
+}
+
+/// Where an area of `hierarchy` comes from when it is not an outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HierarchySource {
+    Point,
+}
+
 pub(crate) struct House {
     key: (String, String, Option<String>),
     point: [f64; 2],

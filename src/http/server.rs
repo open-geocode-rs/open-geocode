@@ -236,6 +236,7 @@ pub(crate) struct PlacesParams {
     focus: Param,
     bbox: Param,
     lang: Param,
+    hierarchy: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -248,6 +249,7 @@ pub(crate) struct AutocompleteParams {
     focus: Param,
     bbox: Param,
     lang: Param,
+    hierarchy: Option<bool>,
 }
 
 fn parse_layer(layer: &Param) -> Result<Option<Layer>, Problem> {
@@ -303,6 +305,7 @@ pub(crate) struct GeocodeParams {
     layer: Param,
     country: Param,
     lang: Param,
+    hierarchy: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,6 +318,7 @@ pub(crate) struct ReverseParams {
     radius: Option<f64>,
     accuracy_m: Option<f64>,
     lang: Param,
+    hierarchy: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -348,6 +352,7 @@ fn parse_lang(lang: &Param) -> Result<api::Languages, Problem> {
 pub(crate) struct Named<R> {
     pub(crate) request: R,
     languages: api::Languages,
+    lists_hierarchy: bool,
 }
 
 pub(crate) fn native_router(state: &AppState) -> Router<AppState> {
@@ -497,6 +502,10 @@ fn malformed_parameters(_: QueryRejection) -> Problem {
                         exists. Repeats count once. A malformed code, or more \
                         than 20 distinct codes, returns `400`.",
          example = "fr,de"),
+        ("hierarchy" = Option<bool>, Query,
+         description = "Whether each result lists every area that covers it in \
+                        `hierarchy`. `true` by default.",
+         example = false),
     ),
     responses(
         (status = 200, description = "Matching places, best first.",
@@ -600,12 +609,16 @@ pub(crate) const PLACES: Lookup<PlacesParams, Named<PlacesRequest>, ForwardColle
         prepare: |state, params| {
             Ok(Named {
                 languages: parse_lang(&params.lang)?,
+                lists_hierarchy: params.hierarchy.unwrap_or(true),
                 request: places_request(state, params)?,
             })
         },
         place: |named| places_place(&named.request),
         answer: |state, named| {
             let mut collection = places_answer(state, named.request)?;
+            if named.lists_hierarchy {
+                collection.list_hierarchies(&state.pack)?;
+            }
             api::localize_forward_with_streets(
                 &state.pack,
                 state.searcher.spatial(),
@@ -894,6 +907,10 @@ fn text_request(params: TextParams) -> Result<TextSearchOptions, Problem> {
                         exists. Repeats count once. A malformed code, or more \
                         than 20 distinct codes, returns `400`.",
          example = "fr,de"),
+        ("hierarchy" = Option<bool>, Query,
+         description = "Whether each result lists every area that covers it in \
+                        `hierarchy`. `false` by default.",
+         example = true),
     ),
     responses(
         (status = 200, description = "Suggested results, best first.",
@@ -971,6 +988,7 @@ fn autocomplete_request(params: &AutocompleteParams) -> Result<AutocompleteReque
             layer,
         ),
         languages,
+        lists_hierarchy: params.hierarchy.unwrap_or(false),
     })
 }
 
@@ -1114,6 +1132,9 @@ fn autocomplete_answer(state: &AppState, named: AutocompleteRequest) -> Result<F
             options.limit = more;
         }
     };
+    if named.lists_hierarchy {
+        collection.list_hierarchies(&state.pack)?;
+    }
     api::measure_from(&mut collection, focus);
     api::localize_forward_with_streets(
         &state.pack,
@@ -1596,6 +1617,10 @@ fn place_named(
                         exists. Repeats count once. A malformed code, or more \
                         than 20 distinct codes, returns `400`.",
          example = "fr,de"),
+        ("hierarchy" = Option<bool>, Query,
+         description = "Whether each result lists every area that covers it in \
+                        `hierarchy`. `true` by default.",
+         example = false),
     ),
     responses(
         (status = 200,
@@ -1707,12 +1732,16 @@ pub(crate) const GEOCODE: Lookup<
     prepare: |state, params| {
         Ok(Named {
             languages: parse_lang(&params.lang)?,
+            lists_hierarchy: params.hierarchy.unwrap_or(true),
             request: geocode_request(state, params)?,
         })
     },
     place: |named| geocode_place(&named.request),
     answer: |state, named| {
         let mut collection = geocode_answer(state, named.request)?;
+        if named.lists_hierarchy {
+            collection.list_hierarchies(&state.pack)?;
+        }
         api::localize_forward_with_streets(
             &state.pack,
             state.searcher.spatial(),
@@ -1876,6 +1905,10 @@ fn geocode_answer(state: &AppState, request: GeocodeRequest) -> Result<ForwardCo
                         exists. Repeats count once. A malformed code, or more \
                         than 20 distinct codes, returns `400`.",
          example = "fr,de"),
+        ("hierarchy" = Option<bool>, Query,
+         description = "Whether each result lists every area that covers it in \
+                        `hierarchy`. `true` by default.",
+         example = false),
     ),
     responses(
         (status = 200, description = "Results at the point, most precise first. \
@@ -1965,12 +1998,16 @@ pub(crate) const REVERSE: Lookup<ReverseParams, Named<ReverseRequest>, ReverseCo
         prepare: |state, params| {
             Ok(Named {
                 languages: parse_lang(&params.lang)?,
+                lists_hierarchy: params.hierarchy.unwrap_or(true),
                 request: reverse_request(state, params)?,
             })
         },
         place: |named| reverse_place(&named.request.options),
         answer: |state, named| {
             let mut collection = reverse_answer(state, named.request)?;
+            if named.lists_hierarchy {
+                collection.list_hierarchies(&state.pack)?;
+            }
             api::localize_reverse_with_streets(
                 &state.pack,
                 state.searcher.spatial(),
@@ -1990,6 +2027,7 @@ fn reverse_request(_: &AppState, params: ReverseParams) -> Result<ReverseRequest
         radius,
         accuracy_m,
         lang: _,
+        hierarchy: _,
     } = params;
     bounds::validate_coords(lon, lat)?;
     let radius_m = radius.unwrap_or(crate::reverse::DEFAULT_RADIUS_M);
@@ -7002,7 +7040,7 @@ pub(crate) mod router_tests {
                 route: "/geocode",
                 batchable: true,
                 fields: field_names::<GeocodeParams>(),
-                fixed: &[("limit", "0")],
+                fixed: &[("limit", "0"), ("hierarchy", "true")],
                 filled: &[
                     ("q", "10 King Street"),
                     ("focus", "-79,43"),
@@ -7039,7 +7077,7 @@ pub(crate) mod router_tests {
                 route: "/places",
                 batchable: true,
                 fields: field_names::<PlacesParams>(),
-                fixed: &[("limit", "0")],
+                fixed: &[("limit", "0"), ("hierarchy", "true")],
                 filled: &[
                     ("q", "King Street"),
                     ("ids", "osm:node:1"),
@@ -7071,7 +7109,7 @@ pub(crate) mod router_tests {
                 route: "/autocomplete",
                 batchable: false,
                 fields: field_names::<AutocompleteParams>(),
-                fixed: &[("limit", "0")],
+                fixed: &[("limit", "0"), ("hierarchy", "true")],
                 filled: &[
                     ("q", "10 King"),
                     ("country", "CA"),
@@ -7094,6 +7132,7 @@ pub(crate) mod router_tests {
                     ("limit", "0"),
                     ("radius", "150"),
                     ("accuracy_m", "20"),
+                    ("hierarchy", "true"),
                 ],
                 filled: &[("layer", "address"), ("lang", "fr,de")],
                 outcome_classes: &[&["layer"]],

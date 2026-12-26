@@ -62,6 +62,31 @@
         "cuisine": [
           "coffee_shop"
         ],
+        "hierarchy": [
+          {
+            "code": "CA",
+            "id": "osm:relation:1",
+            "name": "Canada",
+            "tiers": [
+              "country"
+            ]
+          },
+          {
+            "code": "CA-ON",
+            "id": "osm:relation:2",
+            "name": "Ontario",
+            "tiers": [
+              "region"
+            ]
+          },
+          {
+            "id": "osm:relation:3",
+            "name": "Toronto",
+            "tiers": [
+              "locality"
+            ]
+          }
+        ],
         "id": "osm:way:11",
         "label": "Queen Bakery, 12 King Street, Toronto, M5V 1A1",
         "layer": "poi",

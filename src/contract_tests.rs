@@ -1037,6 +1037,30 @@ fn write_geneva_pack(dir: &Path) {
 }
 
 #[tokio::test]
+async fn a_hierarchy_is_listed_unless_refused_and_typed_text_must_ask_for_it() {
+    let dir = TempDir::new("hierarchy");
+    write_pack(&dir.join("pack"));
+    let router = served(&dir.join("pack"), &dir.join("jobs"));
+    for (uri, listed) in [
+        ("/geocode?q=10%20King%20Street", true),
+        ("/geocode?q=10%20King%20Street&hierarchy=false", false),
+        ("/reverse?lon=-79&lat=43", true),
+        ("/reverse?lon=-79&lat=43&hierarchy=false", false),
+        ("/autocomplete?q=10%20King", false),
+        ("/autocomplete?q=10%20King&hierarchy=true", true),
+    ] {
+        let answer = get(&router, uri).await;
+        let properties = &answer["features"][0]["properties"];
+        assert!(
+            properties["context"]["locality"].is_object(),
+            "{uri}: {answer}"
+        );
+        let hierarchy = properties["hierarchy"].as_array();
+        assert_eq!(hierarchy.is_some(), listed, "{uri}: {answer}");
+    }
+}
+
+#[tokio::test]
 async fn lang_names_results_and_areas_in_the_languages_asked() {
     let dir = TempDir::new("geneva");
     write_geneva_pack(&dir.join("pack"));

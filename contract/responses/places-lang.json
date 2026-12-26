@@ -20,6 +20,19 @@
             }
           }
         },
+        "hierarchy": [
+          {
+            "code": "CH",
+            "id": "osm:relation:51701",
+            "name": "Suisse",
+            "tiers": [
+              "country"
+            ],
+            "translations": {
+              "de": "Schweiz"
+            }
+          }
+        ],
         "id": "osm:relation:1685488",
         "label": "Genève",
         "layer": "locality",

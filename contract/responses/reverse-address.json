@@ -41,6 +41,31 @@
           }
         },
         "distance_m": 0.0,
+        "hierarchy": [
+          {
+            "code": "CA",
+            "id": "osm:relation:1",
+            "name": "Canada",
+            "tiers": [
+              "country"
+            ]
+          },
+          {
+            "code": "CA-ON",
+            "id": "osm:relation:2",
+            "name": "Ontario",
+            "tiers": [
+              "region"
+            ]
+          },
+          {
+            "id": "osm:relation:3",
+            "name": "Toronto",
+            "tiers": [
+              "locality"
+            ]
+          }
+        ],
         "id": "osm:node:10",
         "label": "10 King Street, M5V 1A1",
         "layer": "address",
@@ -80,6 +105,24 @@
             "name": "Ontario"
           }
         },
+        "hierarchy": [
+          {
+            "code": "CA",
+            "id": "osm:relation:1",
+            "name": "Canada",
+            "tiers": [
+              "country"
+            ]
+          },
+          {
+            "code": "CA-ON",
+            "id": "osm:relation:2",
+            "name": "Ontario",
+            "tiers": [
+              "region"
+            ]
+          }
+        ],
         "id": "osm:relation:3",
         "label": "Toronto",
         "layer": "locality",
@@ -115,6 +158,16 @@
             "name": "Canada"
           }
         },
+        "hierarchy": [
+          {
+            "code": "CA",
+            "id": "osm:relation:1",
+            "name": "Canada",
+            "tiers": [
+              "country"
+            ]
+          }
+        ],
         "id": "osm:relation:2",
         "label": "Ontario",
         "layer": "region",

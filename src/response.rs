@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::error::{Error, Result};
 
 pub use crate::feature_properties::{
-    Accuracy, Address, Context, ContextArea, Highlight, PartMatch, QueryMatch, StreetParts,
+    Accuracy, Address, Context, ContextArea, HierarchyArea, HierarchySource, Highlight, PartMatch,
+    QueryMatch, StreetParts,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -296,11 +297,21 @@ pub struct Common {
     /// where the Pack has that name.
     #[serde(skip_serializing_if = "Address::is_empty")]
     pub address: Address,
-    /// Areas containing the result for forward geocoding.
-    /// Reverse geocoding reports areas containing the query point when the
-    /// Pack includes reverse area geometry. Older Packs use the result's areas.
+    /// Areas around the result, and for an address found by `/reverse` the
+    /// areas around the point asked about. The fields run from the larger
+    /// area to the smaller. An area `context` has no field for is in
+    /// `hierarchy`.
     #[serde(skip_serializing_if = "Context::is_empty")]
     pub context: Context,
+    /// Every area that covers the result's point, outermost first, with the
+    /// `context` fields it fills. A mapped area that fills no field is here
+    /// too, so nothing `context` has no room for is lost. A town mapped only
+    /// as a point is listed with `source`. `hierarchy=false` leaves the list
+    /// out, and `/autocomplete` gives it only with `hierarchy=true`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hierarchy: Vec<HierarchyArea>,
+    #[serde(skip)]
+    pub(crate) covering: Covering,
     pub source: Source,
     /// The result's name in each further language `lang` asks for, by the
     /// code as asked. Present only when `lang` names more than one language
@@ -673,6 +684,29 @@ impl<'a> Contexts<'a> {
         Ok(context)
     }
 
+    fn hierarchy(&mut self, covering: &Covering) -> Result<Vec<HierarchyArea>> {
+        let mut listed = Vec::with_capacity(covering.areas.len() + 1);
+        for &row in &covering.areas {
+            let admin_level = self.pack.area_tags(row)?.and_then(|tags| tags.admin_level);
+            listed.extend(self.area(Some(row))?.map(|area| HierarchyArea {
+                area,
+                admin_level,
+                tiers: covering.tiers_of(row).map(PlaceLayer::as_str).collect(),
+                source: None,
+            }));
+        }
+        if let Some(town) = self.area(covering.dot_town())? {
+            let town = HierarchyArea {
+                area: town,
+                admin_level: None,
+                tiers: vec![PlaceLayer::Locality.as_str()],
+                source: Some(HierarchySource::Point),
+            };
+            listed.insert(covering.first_inside_the_town().min(listed.len()), town);
+        }
+        Ok(listed)
+    }
+
     fn is_code(&self, record_id: RowIndex, stated: &str) -> bool {
         self.code(record_id).is_some_and(|code| {
             code.eq_ignore_ascii_case(stated)
@@ -733,6 +767,31 @@ impl<'a> Contexts<'a> {
         self.areas.insert(record_id, area.clone());
         Ok(area)
     }
+}
+
+impl ForwardCollection {
+    pub fn list_hierarchies(&mut self, pack: &Reader) -> Result<()> {
+        let results = self.features.iter_mut();
+        list_hierarchies(pack, results.map(|feature| &mut feature.properties.common))
+    }
+}
+
+impl ReverseCollection {
+    pub fn list_hierarchies(&mut self, pack: &Reader) -> Result<()> {
+        let results = self.features.iter_mut();
+        list_hierarchies(pack, results.map(|feature| &mut feature.properties.common))
+    }
+}
+
+fn list_hierarchies<'a>(
+    pack: &Reader,
+    results: impl IntoIterator<Item = &'a mut Common>,
+) -> Result<()> {
+    let mut contexts = Contexts::new(pack);
+    for common in results {
+        common.hierarchy = contexts.hierarchy(&common.covering)?;
+    }
+    Ok(())
 }
 
 pub fn forward_collection(
@@ -985,7 +1044,8 @@ fn localize_common(
         line = localize_street(common, languages);
     }
     let context = &mut common.context;
-    for area in context.areas_mut() {
+    let listed = common.hierarchy.iter_mut().map(|listed| &mut listed.area);
+    for area in context.areas_mut().chain(listed) {
         localize_area(pack, area, languages);
     }
     for part in common.address.area_names_mut() {
@@ -1808,6 +1868,8 @@ fn common(
         address_lines: crate::address_lines::address_lines(layer, &address, &context),
         address,
         context,
+        hierarchy: Vec::new(),
+        covering: covering.clone(),
         source: Source {
             dataset: summary.source.dataset,
         },
