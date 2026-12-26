@@ -17,6 +17,18 @@
           43.8554425
         ],
         "confidence": 0.0,
+        "context": {
+          "country": {
+            "code": "CA",
+            "id": "osm:relation:1",
+            "name": "Canada"
+          },
+          "region": {
+            "code": "CA-ON",
+            "id": "osm:relation:2",
+            "name": "Ontario"
+          }
+        },
         "fallback": true,
         "id": "osm:relation:3",
         "label": "Toronto",

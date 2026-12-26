@@ -67,13 +67,10 @@ fn line(from: [f64; 2], to: [f64; 2]) -> geojson::Geometry {
 
 fn write_pack(dir: &Path) {
     let mut writer = PackFixture::create(dir).expect("writer");
+    let mut areas = Vec::new();
     let mut place = |layer, name: &str, id| {
-        writer
-            .add(
-                &Record::Place(layer, place(id, name, "admin_level:8", [-79.0, 43.0])),
-                None,
-            )
-            .expect("place")
+        let area = place(id, name, "admin_level:8", [-79.0, 43.0]);
+        writer.add_area(layer, area, &mut areas).expect("place")
     };
     let country = place(PlaceLayer::Country, "Canada", 1);
     let region = place(PlaceLayer::Region, "Ontario", 2);

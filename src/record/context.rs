@@ -98,6 +98,12 @@ impl AdminContextTuple {
         &self.entries
     }
 
+    pub(crate) fn tiers(&self) -> impl Iterator<Item = (PlaceLayer, RowIndex)> {
+        self.entries
+            .iter()
+            .flat_map(|entry| entry.tiers.iter().map(|tier| (tier, entry.record_id)))
+    }
+
     pub fn set(&mut self, tier: PlaceLayer, record_id: RowIndex) {
         if let Some(entry) = self
             .entries

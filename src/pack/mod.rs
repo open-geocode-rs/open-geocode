@@ -23,8 +23,9 @@ use crate::{
     extsort::{CheckpointDirectory, Scratch},
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES},
     parse::lattice::dictionary::{Builder, RecordNames},
+    record::chain::{Covering, name_chain},
     record::labels,
-    record::{InterpolationRecord, Layer, Record, RejectedRecord, StreetRecord},
+    record::{InterpolationRecord, Layer, PlaceLayer, Record, RejectedRecord, StreetRecord},
     records,
     text_index::PostcodeAreas,
 };
@@ -1461,6 +1462,7 @@ pub struct Reader {
     records: records::Reader,
     context: context::Reader,
     enclosing: Option<enclosing::Reader>,
+    atoms: areas::runtime::Reader,
     postcode_addresses: PostcodeAddresses,
     country_codes: HashMap<RowIndex, CountryCode>,
     subdivision_codes: HashMap<RowIndex, String>,
@@ -1537,6 +1539,7 @@ impl Reader {
             .transpose()?
             .unwrap_or_default();
         let street_names = street_names::Reader::open(&container)?;
+        let atoms = areas::runtime::Reader::open(&container, manifest.record_count)?;
         let extents = container
             .optional_section(EXTENTS_SECTION, EXTENTS_VERSION)?
             .map(Extents::open)
@@ -1561,6 +1564,7 @@ impl Reader {
             records,
             context,
             enclosing,
+            atoms,
             postcode_addresses,
             country_codes,
             subdivision_codes,
@@ -1594,12 +1598,45 @@ impl Reader {
 
     pub fn verify(&self) -> Result<areas::ChainReport> {
         self.container.verify()?;
-        let report = areas::runtime::Reader::open(&self.container, self.manifest.record_count)?
-            .check_chains()?;
-        match report.misordered() {
-            Some(reason) => Err(Error::Inconsistent(reason)),
-            None => Ok(report),
+        let report = self.atoms.check_chains()?;
+        if let Some(reason) = report.misordered() {
+            return Err(Error::Inconsistent(reason));
         }
+        self.check_stored_tiers()?;
+        Ok(report)
+    }
+
+    fn check_stored_tiers(&self) -> Result<()> {
+        let areas = self.atoms.areas();
+        let tuples = usize::try_from(self.manifest.context_tuple_count)?;
+        let mut lies_at_a_point = vec![false; tuples];
+        for record in 0..self.manifest.record_count {
+            if let Some(context) = self.records.header(record)?.context
+                && !areas.contains_key(&record)
+            {
+                lies_at_a_point[context.tuple_id as usize] = true;
+            }
+        }
+        for (tuple, lies_at_a_point) in (0..).zip(lies_at_a_point) {
+            let stored = self.tuple_chain(tuple)?;
+            let list = self.tuple_enclosing(tuple)?;
+            let named = name_chain(list.iter().filter_map(|area| areas.get(area)).copied());
+            let differs = PlaceLayer::ALL.into_iter().find(|&tier| {
+                let held = stored.get(tier).filter(|area| areas.contains_key(area));
+                if lies_at_a_point {
+                    held != named[tier as usize]
+                } else {
+                    held.is_some_and(|area| !list.contains(&area))
+                }
+            });
+            if let Some(tier) = differs {
+                return Err(Error::Inconsistent(format!(
+                    "the {} stored in context {tuple} is not the one its areas name",
+                    tier.as_str()
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn country_code(&self, record_id: RowIndex) -> Option<CountryCode> {
@@ -1812,6 +1849,64 @@ impl Reader {
             .map(|reference| self.context.resolve(reference))
             .transpose()?;
         Ok(context.filter(|context| !context.admin_context.is_empty() || context.zone.is_some()))
+    }
+
+    pub(crate) fn atoms(&self) -> &areas::runtime::Reader {
+        &self.atoms
+    }
+
+    pub(crate) fn covering_record(&self, record_id: RowIndex) -> Result<Covering> {
+        let mut covering = Covering {
+            areas: self.enclosing_areas(record_id)?,
+            ..Covering::default()
+        };
+        covering.areas.reverse();
+        if let Some(context) = self.boundary_context(record_id)? {
+            for (tier, area) in context.admin_context.tiers() {
+                covering.name(tier, area);
+            }
+        }
+        Ok(covering)
+    }
+
+    pub(crate) fn covering_point(&self, point: [f64; 2], record_id: RowIndex) -> Result<Covering> {
+        let mut covering = self.atoms.covering(point)?;
+        self.add_derived_country(&mut covering)?;
+        self.complete_from_record(record_id, &mut covering)?;
+        Ok(covering)
+    }
+
+    pub(crate) fn add_derived_country(&self, covering: &mut Covering) -> Result<()> {
+        if covering.tier(PlaceLayer::Country).is_none()
+            && let Some(region) = covering.tier(PlaceLayer::Region)
+            && let Some(context) = self.boundary_context(region)?
+            && let Some(country) = context.admin_context.country_record_id()
+        {
+            covering.name(PlaceLayer::Country, country);
+            covering.areas.insert(0, country);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn complete_from_record(
+        &self,
+        record_id: RowIndex,
+        covering: &mut Covering,
+    ) -> Result<()> {
+        let lies_in_an_outline = !covering.areas.is_empty();
+        if lies_in_an_outline && covering.tier(PlaceLayer::Locality).is_some() {
+            return Ok(());
+        }
+        let own = self.covering_record(record_id)?;
+        if !lies_in_an_outline {
+            *covering = own;
+        } else if let Some(town) = own.tier(PlaceLayer::Locality)
+            && !own.areas.contains(&town)
+            && own.tier(PlaceLayer::Country) == covering.tier(PlaceLayer::Country)
+        {
+            covering.name(PlaceLayer::Locality, town);
+        }
+        Ok(())
     }
 
     pub fn enclosing_areas(&self, record_id: RowIndex) -> Result<Vec<RowIndex>> {

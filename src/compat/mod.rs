@@ -916,7 +916,14 @@ impl PlaceInTown {
             &common.name,
             common.bbox,
             context.locality.as_ref().map(|town| town.name.as_str()),
-            is_this(&context.district) || is_this(&context.subdistrict),
+            [
+                &context.region,
+                &context.subregion,
+                &context.district,
+                &context.subdistrict,
+            ]
+            .into_iter()
+            .any(is_this),
         )
     }
 
@@ -1489,7 +1496,11 @@ mod tests {
                 let id = 1000 + (nest * 10 + level) as i64;
                 let name = format!("Nest {nest} Area {level}");
                 let area = Record::Place(layer, place(id, &name, "admin_level:8", at));
-                let record_id = writer.add(&area, None).expect("area");
+                let around = RecordContext {
+                    admin_context: AdminContextTuple::from_tiers(within.iter().copied()),
+                    ..Default::default()
+                };
+                let record_id = writer.add(&area, Some(around)).expect("area");
                 let half = 0.2 / f64::from(1 << level);
                 let sides = [at[0] - half, at[1] - half, at[0] + half, at[1] + half];
                 let sides = sides.map(|side| (side * 1e7) as i32);

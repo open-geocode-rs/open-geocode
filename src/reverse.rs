@@ -7,7 +7,7 @@ use crate::{
     builder::osm::areas::runtime,
     pack::{self, ContextRecord, RowIndex},
     record::{AddressRecord, Layer, Record},
-    record::{PlaceLayer, labels},
+    record::{PlaceLayer, chain::Covering, labels},
     spatial_index,
 };
 
@@ -21,7 +21,6 @@ const POSTCODE_CANDIDATE_LIMIT: usize = 6;
 pub struct PackReverseGeocoder {
     pack: Arc<pack::Reader>,
     spatial: spatial_index::Reader,
-    atoms: runtime::Reader,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -153,6 +152,8 @@ pub struct Evidence {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub context_record_ids: Vec<RowIndex>,
     #[serde(skip)]
+    pub(crate) covering: Covering,
+    #[serde(skip)]
     pub(crate) atom_areas: [runtime::Hit; PlaceLayer::ALL.len()],
 }
 
@@ -161,6 +162,7 @@ struct AtomContext {
     context: Context,
     ids: Vec<RowIndex>,
     postcode_row: Option<RowIndex>,
+    covering: Covering,
     hits: [runtime::Hit; PlaceLayer::ALL.len()],
 }
 
@@ -182,12 +184,7 @@ impl PackReverseGeocoder {
 
     pub fn from_pack(pack: Arc<pack::Reader>) -> Result<Self> {
         let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
-        let atoms = runtime::Reader::open(pack.container(), pack.manifest().record_count)?;
-        Ok(Self {
-            pack,
-            spatial,
-            atoms,
-        })
+        Ok(Self { pack, spatial })
     }
 
     pub fn nearest_pois(
@@ -218,11 +215,13 @@ impl PackReverseGeocoder {
         options: GeocodeOptions,
         accuracy_m: Option<f64>,
     ) -> Result<AtomContext> {
-        let hits = self.atoms.at(options.lon, options.lat, accuracy_m)?;
+        let runtime::AtPoint { mut covering, hits } =
+            (self.pack.atoms()).at(options.lon, options.lat, accuracy_m)?;
+        self.pack.add_derived_country(&mut covering)?;
         let mut context = Context::default();
         let mut ids = Vec::new();
-        for (layer, hit) in PlaceLayer::ALL.into_iter().zip(&hits) {
-            if let Some(row) = hit.row
+        for (layer, row) in PlaceLayer::ALL.into_iter().zip(covering.tiers) {
+            if let Some(row) = row
                 && let Some(record) = self.pack.context_record(row)?
             {
                 *context.tier_mut(layer) = Some(record.name);
@@ -233,6 +232,7 @@ impl PackReverseGeocoder {
             context,
             ids,
             postcode_row: None,
+            covering,
             hits,
         })
     }
@@ -532,7 +532,7 @@ impl PackReverseGeocoder {
             return Ok(None);
         };
 
-        self.enrich_record_context(candidate.record_id, located)?;
+        self.complete_from_record(candidate.record_id, located)?;
         apply_stated_parts(
             &mut located.context,
             address.street.clone(),
@@ -557,6 +557,7 @@ impl PackReverseGeocoder {
             evidence: Evidence {
                 explicit_address_record_id: Some(candidate.record_id),
                 context_record_ids: located.ids.clone(),
+                covering: located.covering.clone(),
                 atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
@@ -637,7 +638,7 @@ impl PackReverseGeocoder {
         if distance > radius {
             return Ok(None);
         }
-        self.enrich_record_context(candidate.record_id, located)?;
+        self.complete_from_record(candidate.record_id, located)?;
         located.context.street = Some(street.name.clone());
         located.context.postcode = range.postcode().or_else(|| {
             self.pack
@@ -662,6 +663,7 @@ impl PackReverseGeocoder {
             evidence: Evidence {
                 street_record_id: Some(candidate.record_id),
                 context_record_ids: located.ids.clone(),
+                covering: located.covering.clone(),
                 atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
@@ -678,7 +680,7 @@ impl PackReverseGeocoder {
             return Ok(None);
         };
         let number = interpolation.interpolation.number_at(candidate.fraction);
-        self.enrich_record_context(candidate.record_id, located)?;
+        self.complete_from_record(candidate.record_id, located)?;
         let address = &interpolation.address;
         apply_stated_parts(
             &mut located.context,
@@ -706,6 +708,7 @@ impl PackReverseGeocoder {
             evidence: Evidence {
                 interpolation_record_id: Some(candidate.record_id),
                 context_record_ids: located.ids.clone(),
+                covering: located.covering.clone(),
                 atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
@@ -739,7 +742,7 @@ impl PackReverseGeocoder {
         };
 
         set_if_missing(&mut located.context.street, street.name.clone());
-        self.enrich_record_context(candidate.record_id, located)?;
+        self.complete_from_record(candidate.record_id, located)?;
         self.fill_postcode(options, located)?;
 
         Ok(Some(GeocodeResult {
@@ -759,6 +762,7 @@ impl PackReverseGeocoder {
             evidence: Evidence {
                 street_record_id: Some(candidate.record_id),
                 context_record_ids: located.ids.clone(),
+                covering: located.covering.clone(),
                 atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
@@ -792,7 +796,7 @@ impl PackReverseGeocoder {
             return Ok(None);
         };
 
-        self.enrich_record_context(candidate.record_id, located)?;
+        self.complete_from_record(candidate.record_id, located)?;
         if let Some(address) = &poi.address {
             apply_stated_parts(
                 &mut located.context,
@@ -818,6 +822,7 @@ impl PackReverseGeocoder {
             context: located.context.clone(),
             evidence: Evidence {
                 context_record_ids: located.ids.clone(),
+                covering: located.covering.clone(),
                 atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
@@ -836,8 +841,8 @@ impl PackReverseGeocoder {
         } else {
             PlaceLayer::ALL
                 .into_iter()
-                .zip(&located.hits)
-                .find_map(|(tier, hit)| (tier.record_layer() == layer).then_some(hit.row).flatten())
+                .zip(located.covering.tiers)
+                .find_map(|(tier, row)| row.filter(|_| tier.record_layer() == layer))
         };
         if let Some(record_id) = row
             && let Some(record) = self.pack.context_record(record_id)?
@@ -854,6 +859,7 @@ impl PackReverseGeocoder {
                 context: located.context.clone(),
                 evidence: Evidence {
                     context_record_ids: located.ids.clone(),
+                    covering: located.covering.clone(),
                     atom_areas: located.hits.clone(),
                     ..Evidence::default()
                 },
@@ -875,9 +881,9 @@ impl PackReverseGeocoder {
             };
             let atom_layer = PlaceLayer::ALL
                 .into_iter()
-                .zip(&located.hits)
+                .zip(located.covering.tiers)
                 .rev()
-                .find_map(|(layer, hit)| (hit.row == Some(record_id)).then_some(layer));
+                .find_map(|(layer, row)| (row == Some(record_id)).then_some(layer));
             let layer = match atom_layer {
                 Some(layer) => layer.as_str(),
                 None => record.layer.as_str(),
@@ -906,6 +912,7 @@ impl PackReverseGeocoder {
             context: located.context.clone(),
             evidence: Evidence {
                 context_record_ids: located.ids.clone(),
+                covering: located.covering.clone(),
                 atom_areas: located.hits.clone(),
                 ..Evidence::default()
             },
@@ -934,22 +941,16 @@ impl PackReverseGeocoder {
         Ok(())
     }
 
-    fn enrich_record_context(&self, record_id: RowIndex, located: &mut AtomContext) -> Result<()> {
-        let tiers = PlaceLayer::ALL.into_iter().zip(&mut located.hits);
-        let mut missing = tiers.filter(|(_, hit)| hit.row.is_none()).peekable();
-        if missing.peek().is_none() {
-            return Ok(());
-        }
-        let Some(own) = self.pack.boundary_context(record_id)? else {
-            return Ok(());
-        };
-        for (tier, hit) in missing {
-            if let Some(row) = own.admin_context.get(tier)
-                && let Some(record) = self.pack.context_record(row)?
+    fn complete_from_record(&self, record_id: RowIndex, located: &mut AtomContext) -> Result<()> {
+        let known = located.covering.tiers;
+        (self.pack).complete_from_record(record_id, &mut located.covering)?;
+        let tiers = PlaceLayer::ALL.into_iter().zip(located.covering.tiers);
+        for ((tier, area), _) in tiers.zip(known).filter(|(_, known)| known.is_none()) {
+            if let Some(area) = area
+                && let Some(record) = self.pack.context_record(area)?
             {
-                hit.settlement = Some(row);
                 *located.context.tier_mut(tier) = Some(record.name);
-                located.ids.push(row);
+                located.ids.push(area);
             }
         }
         Ok(())

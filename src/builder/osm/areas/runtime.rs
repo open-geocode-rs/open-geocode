@@ -16,7 +16,7 @@ use crate::{
     pack::{RowIndex, spatial_index::project_to_segment_m},
     record::{
         PlaceLayer,
-        chain::{ChainArea, NamedTiers, TownClaim, name_chain},
+        chain::{ChainArea, Covering, NamedTiers, TownClaim, name_chain},
     },
     search::structured::{box_rows, cell, ring},
     util::{
@@ -47,6 +47,17 @@ use super::{
     reader::CACHE_SHARDS,
 };
 
+impl Prepared {
+    fn covering(&self, [x, y]: [i32; 2]) -> Covering {
+        let ids = self.geometry.containing_area_ids(x, y).unwrap_or_default();
+        Covering::of(
+            ids.iter()
+                .filter_map(|&id| self.geometry.areas()[id as usize])
+                .collect(),
+        )
+    }
+}
+
 type Source = (u8, i64);
 type Key = [u32; 2];
 type PackedBlock = Arc<Prepared>;
@@ -61,10 +72,15 @@ pub(crate) type Area = ChainArea<RowIndex>;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hit {
     pub(crate) row: Option<RowIndex>,
-    pub(crate) settlement: Option<RowIndex>,
     pub(crate) margin_m: Option<f64>,
     pub(crate) alternatives: BTreeSet<RowIndex>,
     pub(crate) ambiguous: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AtPoint {
+    pub(crate) covering: Covering,
+    pub(crate) hits: [Hit; PlaceLayer::ALL.len()],
 }
 
 #[derive(Debug)]
@@ -520,28 +536,37 @@ impl Reader {
         Ok(check.finish(|row| row.to_string()))
     }
 
-    pub(crate) fn at(
-        &self,
-        lon: f64,
-        lat: f64,
-        accuracy: Option<f64>,
-    ) -> Result<[Hit; PlaceLayer::ALL.len()]> {
-        let mut hits = std::array::from_fn(|_| Hit::default());
+    pub(crate) fn areas(&self) -> BTreeMap<RowIndex, Area> {
+        self.mappings
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|area| (area.key, *area))
+            .collect()
+    }
+
+    pub(crate) fn covering(&self, [lon, lat]: [f64; 2]) -> Result<Covering> {
+        let [x, y] = [fixed(lon), fixed(lat)];
+        Ok(self
+            .block(frame_key(cell(x, y)))?
+            .map(|block| block.covering([x, y]))
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn at(&self, lon: f64, lat: f64, accuracy: Option<f64>) -> Result<AtPoint> {
+        let mut at = AtPoint::default();
+        let hits = &mut at.hits;
         let accuracy = accuracy.filter(|radius| *radius > 0.0);
         let [x, y] = [fixed(lon), fixed(lat)];
         let center = cell(x, y);
         let center_key = frame_key(center);
         let block = self.block(center_key)?;
         if block.is_none() && accuracy.is_none() {
-            return Ok(hits);
+            return Ok(at);
         }
         if let Some(block) = &block {
-            let ids = block.geometry.containing_area_ids(x, y).unwrap_or_default();
-            let named = name_chain(
-                ids.iter()
-                    .filter_map(|&id| block.geometry.areas()[id as usize]),
-            );
-            for (hit, row) in hits.iter_mut().zip(named) {
+            at.covering = block.covering([x, y]);
+            for (hit, row) in hits.iter_mut().zip(at.covering.tiers) {
                 hit.row = row;
             }
         }
@@ -573,18 +598,23 @@ impl Reader {
             block.geometry.edges(cell, |edge, bounds, left, right| {
                 let left = &block.by_chain[left];
                 let right = &block.by_chain[right];
-                if !left.iter().zip(right).zip(&hits).any(|((&a, &b), hit)| {
-                    a != b
-                        && (accuracy.is_some()
-                            || hit.row.is_some() && (a == hit.row || b == hit.row))
-                }) {
+                if !left
+                    .iter()
+                    .zip(right)
+                    .zip(hits.iter())
+                    .any(|((&a, &b), hit)| {
+                        a != b
+                            && (accuracy.is_some()
+                                || hit.row.is_some() && (a == hit.row || b == hit.row))
+                    })
+                {
                     return;
                 }
                 let Some(points) = edge.distance_in_leaf(bounds) else {
                     return;
                 };
                 let distance = edge_distance(lon, lat, points[0], points[1]);
-                for ((&a, &b), hit) in left.iter().zip(right).zip(&mut hits) {
+                for ((&a, &b), hit) in left.iter().zip(right).zip(hits.iter_mut()) {
                     if a == b {
                         continue;
                     }
@@ -607,7 +637,7 @@ impl Reader {
                 }
             })?;
         }
-        Ok(hits)
+        Ok(at)
     }
 }
 

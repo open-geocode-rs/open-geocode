@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use super::PlaceLayer;
+use super::{PlaceLayer, RowIndex};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TownClaim {
@@ -57,6 +57,30 @@ impl<K: Copy + Ord> ChainArea<K> {
         left.size
             .total_cmp(&right.size)
             .then_with(|| left.key.cmp(&right.key))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Covering {
+    pub(crate) tiers: NamedTiers<RowIndex>,
+    pub(crate) areas: Vec<RowIndex>,
+}
+
+impl Covering {
+    pub(crate) fn of(mut areas: Vec<ChainArea<RowIndex>>) -> Self {
+        areas.sort_unstable_by(ChainArea::outside_in);
+        Self {
+            tiers: name_chain(areas.iter().copied()),
+            areas: areas.into_iter().map(|area| area.key).collect(),
+        }
+    }
+
+    pub(crate) fn tier(&self, tier: PlaceLayer) -> Option<RowIndex> {
+        self.tiers[tier as usize]
+    }
+
+    pub(crate) fn name(&mut self, tier: PlaceLayer, area: RowIndex) {
+        self.tiers[tier as usize] = Some(area);
     }
 }
 

@@ -42,6 +42,7 @@ use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
 #[cfg(test)]
 mod arithmetic_tests;
+mod agreement_tests;
 #[cfg(test)]
 pub(crate) mod pack_tests;
 #[cfg(test)]

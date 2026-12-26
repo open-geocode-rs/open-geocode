@@ -740,24 +740,18 @@ async fn get(router: &Router, uri: &str) -> Value {
 fn write_pack(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
     let mut writer = PackFixture::create(dir).expect("writer");
-    let place = |writer: &mut PackFixture, layer, name: &str, id| {
-        writer
-            .add(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-79.0, 43.0),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
-                ),
-                None,
-            )
-            .expect("place")
+    let mut areas = Vec::new();
+    let mut place = |writer: &mut PackFixture, layer, name: &str, id| {
+        let area = PlaceRecord {
+            alt_names: Vec::new(),
+            name: name.to_string(),
+            place_type: "admin_level:8".to_string(),
+            geometry: point_geometry(-79.0, 43.0),
+            source: SourceProvenance::osm(ObjectType::Relation, id),
+            prominence: Default::default(),
+            wikidata: None,
+        };
+        writer.add_area(layer, area, &mut areas).expect("place")
     };
     let country = place(&mut writer, PlaceLayer::Country, "Canada", 1);
     let region = place(&mut writer, PlaceLayer::Region, "Ontario", 2);

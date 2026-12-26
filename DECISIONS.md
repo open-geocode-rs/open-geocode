@@ -1599,7 +1599,7 @@ An extract can omit member ways outside its outline.
 A Pack build selects blocks using the input footprint and verifies each downloaded block before caching it.
 It reads the assigned layers from area rows and matches label nodes from the input.
 Each record's point looks up its enclosing areas on the overlay.
-This lookup keeps the tier rules for choosing among the returned areas.
+`name_chain` names the returned areas, and both the areas and the names are stored for the record.
 Settlements represented by an area keep their points in the neighbouring-settlement and name tests used to measure a town dot's reach.
 A vote whose closest settlement of the stated name already has an area does not extend a different town's dot.
 A checkpoint names the selected blocks by checksum and restores them from the verified cache.
@@ -3128,6 +3128,37 @@ Past that, a house says less about where the point is than the areas that hold i
 A caller may ask for at most 1,000 m, because candidates are read cell by cell and the cost grows with the square of the radius.
 The radius never bounds areas, since they hold the point.
 
+### Search, autocomplete and reverse read one list of areas
+
+Where. `Covering` in `src/record/chain.rs`, `covering_record` and `covering_point` in `src/pack/mod.rs`, used by `Contexts` in `src/response.rs` and by `src/reverse.rs`.
+
+The areas and tiers of an answer come from the atoms at one point and from `name_chain`.
+The Pack stores the result for each record, and that copy is what search and autocomplete read.
+Reverse reads the atoms at the query point.
+The vendor-compatible answers are written from the same context.
+A house placed between two others has no record at its point, so its areas are read from the atoms there.
+
+An answer never mixes the outlines of two points.
+Where an outline covers the point, a nearby record adds only the town mapped as a point that it belongs to, when no area fills the locality and both lie in one country.
+Where no outline covers the point at all, as beside a harbour, the answer takes the areas of the record it found.
+A country without an outline is taken from the region at the point.
+
+What is not promised.
+
+- The town point of an estimated house is that of its street, not one measured from the estimated point.
+
+Rejected.
+
+- **Fill the tiers a query point lacks from the nearest record.** An address across a border then supplied its own district to a point outside it.
+- **Give an estimated house the areas of its street or number line.** A house at the far end of a line that crosses a border was answered with the wrong region and country.
+- **Name the tiers again for every search answer.** The build has done it, and one block read per answer costs more than the stored copy.
+
+Evidence.
+
+Tests in `src/builder/osm/areas/agreement_tests.rs` build a Pack of drawn, crossing areas in two countries, with houses on their edges and corners.
+They compare the stored areas of addresses, streets, POIs and areas with the atoms, and estimated houses with their own point.
+They also ask every endpoint that finds a house, batches and the vendor-compatible forward and reverse routes included, for the same areas.
+
 ### A bare unit number is labelled "Unit N"
 
 Where. `unit_label` in `src/record/labels.rs`.
@@ -3334,10 +3365,10 @@ og's own answer keeps its layer, since its context names the city in a field of 
 The rule reads only the layer, the area's box and the town in the context, and no country, name or id, so it holds for every country alike.
 Whatever the nesting, a place typed as a city is never given another city.
 `no_vendor_answer_contradicts_itself_about_the_town_of_a_place` checks that over generated places.
-Asked for the areas around a house, og leaves out of an area's context every area that lies inside it, so an area mapped at two tiers does not name its own child as its town.
+Asked for the areas around a house, og gives each of them its own stored context, which names only larger areas.
 `no_area_around_a_house_names_an_area_it_holds_as_the_one_around_it` checks that over generated nestings.
 Asked for one layer at a point, og lists the areas around the point and not around the area, so a county found there lists itself above the town it holds.
-An area that its own answer lists at a district tier is therefore no part of the town.
+An area that its own answer lists at a tier around the town is therefore no part of the town.
 `an_area_is_a_part_of_a_town_by_name_or_at_a_point_only_if_that_town_holds_it` checks this against the boxes of the areas in the shared test Pack.
 An area named as the town around it stays a town, because a municipality and the village it grew from share the name.
 
@@ -3703,8 +3734,7 @@ Where. `builder/osm/areas/runtime.rs`, `PackReverseGeocoder` and `response::reve
 The Pack stores administrative outlines in `areas/atoms`.
 The nearest-address and street searches still choose address and street evidence.
 The query point's atom supplies area tiers in a reverse answer, even with
-no nearby address or street. A missing settlement tier can use the selected
-record's assigned settlement. Postcodes still use spatial point lookup.
+no nearby address or street. Postcodes still use spatial point lookup.
 
 The asset and the Pack use the same compressed geometry frames. The Pack
 writes its area references once per source block and copies the frames
@@ -3723,6 +3753,7 @@ i128 for the crossing products and comparisons.
 
 Each area row stores the label, the admin level, the size and the settlement rank that `name_chain` reads, so reverse names the tiers of a point as the build does.
 An unoutlined place point cannot provide containment evidence.
+An area listed around the point answers with its own stored context, as a search for it does.
 The nearest edge that changes a selected level supplies its margin in metres
 within the surrounding cells. `accuracy_m` describes up to 1,000 metres of point
 uncertainty. Its circle can make a tier ambiguous and return the other named
