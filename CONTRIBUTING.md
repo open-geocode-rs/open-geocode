@@ -57,13 +57,7 @@ A maintainer can add `accept:no-docs` when there is nothing to write, then rerun
 A maintainer adds `docs:publish-on-merge` before merging a docs fix that should not wait for a release.
 Only that pull request's edits under `docs/` go live, on top of the docs of the last release.
 
-To read your pages on the site before you push, clone [open-geocode-live](https://github.com/open-geocode-rs/open-geocode-live) and run this in its `site/` directory.
-
-```sh
-bun install
-ENGINE_DIR=/path/to/open-geocode bun run sync
-bun run dev
-```
+The site builds itself from these pages and checks the ones on main once a day, links included.
 
 ## Code rules
 

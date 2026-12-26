@@ -14,16 +14,14 @@ class Selection(unittest.TestCase):
                 ["README.md", "bench/data/messy-streets/README.md"], event
             ), set())
 
-    def test_docs_build_the_site_without_rebuilding_the_engine(self):
-        paths = ["docs/quickstart.md", "docs/guides/typescript.mdx"]
-        for event in ("pull_request", "merge_group"):
-            self.assertEqual(self.selected(paths, event), {"docs"})
-        self.assertEqual(self.selected(paths, "push"), set())
+    def test_docs_change_does_not_rebuild_the_engine(self):
+        for event in ("pull_request", "merge_group", "push"):
+            self.assertEqual(self.selected(["docs/quickstart.md", "docs/guides/typescript.mdx"], event), set())
 
-    def test_contract_change_runs_the_docs_with_the_engine_tests(self):
+    def test_contract_change_asks_for_docs_on_the_pull_request(self):
         paths = ["contract/openapi.json"]
         self.assertEqual(self.selected(paths), {"docs", "engine", "rust", "arm", "desktop"})
-        self.assertEqual(self.selected(paths, "merge_group"), {"docs", "engine", "rust"})
+        self.assertEqual(self.selected(paths, "merge_group"), {"engine", "rust"})
         self.assertEqual(self.selected(paths, "push"), {"engine", "rust", "arm"})
 
     def test_tools_and_embedded_catalog_data_are_distinct(self):
@@ -93,7 +91,8 @@ class Selection(unittest.TestCase):
     def test_release_checks_are_mandatory_even_for_changelog_changes(self):
         for event in ("pull_request", "schedule", "workflow_dispatch"):
             flags = plan(["CHANGELOG.md"], event, "release-please--branches--main")
-            self.assertTrue(all(expected(flags).values()))
+            skipped = {job for job, run in expected(flags).items() if not run}
+            self.assertEqual(skipped, set() if event == "pull_request" else {"docs"})
             self.assertTrue(flags["package"] and flags["desktop"])
 
 

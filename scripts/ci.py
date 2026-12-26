@@ -25,12 +25,10 @@ def affected(path):
     if path in {
         "README.md", "CONTRIBUTING.md", "GLOSSARY.md", "REVIEW.md",
         "DECISIONS.md", "AGENTS.md", "CHANGELOG.md", "Dockerfile", ".dockerignore",
-    } or (path.startswith(("bench/", ".github/")) and path.endswith(".md")):
+    } or path.startswith("docs/") or (path.startswith(("bench/", ".github/")) and path.endswith(".md")):
         return set()
     if path.startswith((".github/ISSUE_TEMPLATE/", ".github/PULL_REQUEST_TEMPLATE/")):
         return set()
-    if path.startswith("docs/"):
-        return {"docs"}
     if path.startswith("contract/"):
         return {"docs", "tests"}
     if path.startswith("tools/xtask/"):
@@ -90,7 +88,7 @@ def plan(paths, event, head=""):
         "arm": engine and (not queue or "storage" in components or full),
         "desktop": engine and (pr or release),
         "release": release,
-        "docs": (full or "docs" in components) and event != "push",
+        "docs": pr and (full or "docs" in components),
         "deps": (full or "deps" in components) and not queue,
         "bench": bench,
         "catalog": full or "catalog" in components,
