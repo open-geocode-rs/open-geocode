@@ -1,7 +1,7 @@
 name: Publish docs
 
 # The site builds its docs from the docs-live branch. A release replaces them.
-# Between releases, a merged pull request labelled docs-now adds its docs edit alone.
+# Between releases, a merged pull request labelled docs:publish-on-merge adds its docs edit alone.
 on:
   workflow_call:
     inputs:
@@ -40,13 +40,13 @@ jobs:
           TAG: ${{ inputs.plan && fromJSON(inputs.plan).announcement_tag }}
         run: scripts/publish-docs.sh release "$TAG"
 
-      - name: Add the edits labelled docs-now
+      - name: Add the edits labelled docs:publish-on-merge
         if: ${{ !inputs.plan }}
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.event.after }}
-        run: scripts/publish-docs.sh now "$BEFORE" "$AFTER"
+        run: scripts/publish-docs.sh on-merge "$BEFORE" "$AFTER"
 
       - name: Push docs-live
         id: push

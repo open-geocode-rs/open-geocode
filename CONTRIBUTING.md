@@ -54,7 +54,7 @@ A pull request that changes the HTTP API or a command's help also changes `docs/
 Rewording an API description does not count, because the site makes the API reference from `contract/openapi.json`.
 A maintainer can add `accept:no-docs` when there is nothing to write, then rerun the check.
 
-A maintainer adds `docs-now` before merging a docs fix that should not wait for a release.
+A maintainer adds `docs:publish-on-merge` before merging a docs fix that should not wait for a release.
 Only that pull request's edits under `docs/` go live, on top of the docs of the last release.
 
 To read your pages on the site before you push, clone [open-geocode-live](https://github.com/open-geocode-rs/open-geocode-live) and run this in its `site/` directory.

@@ -90,14 +90,14 @@ class PublishDocs(unittest.TestCase):
         fixed = self.merge("Fix a typo", {
             "docs/index.md": "ONE\ntwo\nthree\nfour\nunreleased\n", "contract/openapi.json": "2\n",
         }, label=True)
-        self.assertEqual(self.publish("now", self.first, fixed).returncode, 0)
+        self.assertEqual(self.publish("on-merge", self.first, fixed).returncode, 0)
         self.assertEqual(self.live()["docs/index.md"], "ONE\ntwo\nthree\nfour\nfive")
         self.assertEqual(self.live()["contract/openapi.json"], "1")
         self.assertEqual(self.git("log", "-1", "--format=%s", "docs-live"), "Fix a typo")
 
     def test_unlabelled_docs_wait_for_the_release(self):
         merged = self.merge("Reword", {"docs/index.md": "reworded\n"})
-        self.assertEqual(self.publish("now", self.first, merged).returncode, 0)
+        self.assertEqual(self.publish("on-merge", self.first, merged).returncode, 0)
         self.assertEqual(self.git("branch", "--list", "docs-live"), "")
 
     def test_an_edit_to_unreleased_docs_is_refused(self):
@@ -105,7 +105,7 @@ class PublishDocs(unittest.TestCase):
         before = self.git("rev-parse", "docs-live")
         self.merge("Unreleased page", {"docs/next.md": "draft\n"})
         fixed = self.merge("Fix the unreleased page", {"docs/next.md": "fixed\n"}, label=True)
-        result = self.publish("now", self.first, fixed)
+        result = self.publish("on-merge", self.first, fixed)
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"::error::{fixed} edits docs the last release does not have.", result.stdout)
         self.assertEqual(self.git("rev-parse", "docs-live"), before)

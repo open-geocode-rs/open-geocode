@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Moves the docs the site shows, on the docs-live branch, and leaves the push to the caller.
-#   scripts/publish-docs.sh release v2.0.0         takes every docs file from the release
-#   scripts/publish-docs.sh now <before> <after>   adds the docs edits of merged pull requests labelled docs-now
+#   scripts/publish-docs.sh release v2.0.0              takes every docs file from the release
+#   scripts/publish-docs.sh on-merge <before> <after>   adds the docs edits of merged pull requests labelled docs:publish-on-merge
 set -euo pipefail
 
 mode=$1
@@ -19,10 +19,10 @@ case $mode in
     git checkout --quiet "$tag" -- docs contract/openapi.json CHANGELOG.md
     commit "docs: $tag"
     ;;
-  now)
+  on-merge)
     commits=$(git rev-list --reverse "$1..$2" -- docs)
     for merged in $commits; do
-      labelled=$(gh api "repos/$GITHUB_REPOSITORY/commits/$merged/pulls" --jq 'any(.[].labels[]; .name == "docs-now")')
+      labelled=$(gh api "repos/$GITHUB_REPOSITORY/commits/$merged/pulls" --jq 'any(.[].labels[]; .name == "docs:publish-on-merge")')
       [[ $labelled == true ]] || continue
       git switch --quiet docs-live
       if ! git diff --binary "$merged^" "$merged" -- docs | git apply --index --3way; then
@@ -33,7 +33,7 @@ case $mode in
     done
     ;;
   *)
-    echo "Expected release or now, got $mode" >&2
+    echo "Expected release or on-merge, got $mode" >&2
     exit 2
     ;;
 esac
