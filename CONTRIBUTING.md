@@ -66,6 +66,8 @@ Intel Mac users can build from source, but releases no longer include an Intel M
 
 Local builds, CI, releases and the Docker image all use the Rust version in [`rust-toolchain.toml`](rust-toolchain.toml).
 Dependabot proposes each new version, and that pull request also fixes the lints it adds.
+The minimum Rust for people who install from crates.io is separate: it is `rust-version` in [`Cargo.toml`](Cargo.toml), and CI compiles og on it.
+Raise it in the pull request whose code needs the newer version.
 
 `Binary size` compares the Linux musl distribution with the pull request base.
 Growth above 1% needs a maintainer to add `accept:space`.
