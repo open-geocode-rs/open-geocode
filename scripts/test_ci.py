@@ -15,8 +15,10 @@ class Selection(unittest.TestCase):
             ), set())
 
     def test_docs_change_does_not_rebuild_the_engine(self):
-        for event in ("pull_request", "merge_group", "push"):
-            self.assertEqual(self.selected(["docs/quickstart.md", "docs/guides/typescript.mdx"], event), set())
+        paths = ["docs/quickstart.md", "docs/guides/typescript.mdx"]
+        self.assertEqual(self.selected(paths), {"docs"})
+        for event in ("merge_group", "push"):
+            self.assertEqual(self.selected(paths, event), set())
 
     def test_contract_change_asks_for_docs_on_the_pull_request(self):
         paths = ["contract/openapi.json"]
