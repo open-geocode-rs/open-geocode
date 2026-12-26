@@ -57,13 +57,7 @@ A maintainer can add `accept:no-docs` when there is nothing to write, then rerun
 A maintainer adds `docs:publish-on-merge` before merging a docs fix that should not wait for a release.
 Only that pull request's edits under `docs/` go live, on top of the docs of the last release.
 
-To read your pages on the site before you push, clone [open-geocode-live](https://github.com/open-geocode-rs/open-geocode-live) and run this in its `site/` directory.
-
-```sh
-bun install
-ENGINE_DIR=/path/to/open-geocode bun run sync
-bun run dev
-```
+`Docs` also fails when a link points to a page or heading that is not there.
 
 ## Code rules
 
@@ -77,7 +71,7 @@ First-time contributors still need approval before their pull request workflows 
 
 `CI passed` checks that each job selected by [the change planner](scripts/ci.py) succeeded.
 Documentation alone skips the engine matrix.
-Changes to `docs/` or `contract/` build the site from them and check its links.
+Changes to `docs/` or `contract/` run `Docs` on the pull request.
 Changes confined to `tools/xtask/` run the repository Rust lints and tooling checks on Linux, with separate Windows tooling tests on pull requests.
 Changes to `.cargo/config.toml` trigger full validation because Cargo reads it for the entire repository.
 Catalog files embedded in Rust still run it.

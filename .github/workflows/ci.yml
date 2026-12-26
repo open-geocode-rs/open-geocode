@@ -191,7 +191,7 @@ jobs:
 
       # The label is read when the job runs, so a rerun sees one added after a failure.
       - name: Ask for docs when the API or a command changes
-        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please--')
+        if: ${{ !startsWith(github.head_ref, 'release-please--') }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -216,32 +216,11 @@ jobs:
           echo "::error::The API or a command changed and docs/ did not. Update docs/, or ask a maintainer for the accept:no-docs label and rerun this job."
           exit 1
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: open-geocode-rs/open-geocode-live
-          path: out/site
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: out/site/site/package.json
-
-      - name: Build the site from these docs
-        working-directory: out/site/site
-        env:
-          ENGINE_DIR: ${{ github.workspace }}
-        run: |
-          bun install --frozen-lockfile
-          bun run sync
-          bun run check:reference
-          bun run build
-
-      - name: Check links
+      # The site makes the API reference, the install scripts and the downloads, so it checks the links to them.
+      - name: Check links between the pages
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          workingDirectory: out/site/site
-          # The API's own paths are answered by a server, not by a file.
-          args: --offline --include-fragments --no-progress --root-dir ${{ github.workspace }}/out/site/site/dist --index-files index.html --exclude '/dist/api/' dist
+          args: --offline --include-fragments --no-progress --root-dir ${{ github.workspace }} --fallback-extensions md,mdx --index-files index.md --exclude '/docs/api(/|$)' --exclude '/(install|install\.ps1|openapi\.json)$' --exclude '/downloads/' docs
 
   deny:
     needs: changes

@@ -90,7 +90,7 @@ def plan(paths, event, head=""):
         "arm": engine and (not queue or "storage" in components or full),
         "desktop": engine and (pr or release),
         "release": release,
-        "docs": (full or "docs" in components) and event != "push",
+        "docs": pr and (full or "docs" in components),
         "deps": (full or "deps" in components) and not queue,
         "bench": bench,
         "catalog": full or "catalog" in components,
