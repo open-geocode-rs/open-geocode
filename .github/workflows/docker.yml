@@ -15,6 +15,7 @@ on:
       - .dockerignore
       - .github/workflows/docker.yml
       - Cargo.lock
+      - rust-toolchain.toml
 
 permissions:
   contents: read

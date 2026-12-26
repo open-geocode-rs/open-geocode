@@ -44,9 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
+        run: rustup toolchain install --no-self-update
 
       - name: Install og
         run: cargo install --path . --features tui --bin og

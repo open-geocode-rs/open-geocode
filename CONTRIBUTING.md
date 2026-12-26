@@ -64,6 +64,9 @@ The merge queue checks the combined tree on Linux and adds ARM64 for storage, bu
 Nightly runs, manual CI runs and release-please pull requests require all four platforms.
 Intel Mac users can build from source, but releases no longer include an Intel Mac archive.
 
+Local builds, CI, releases and the Docker image all use the Rust version in [`rust-toolchain.toml`](rust-toolchain.toml).
+Dependabot proposes each new version, and that pull request also fixes the lints it adds.
+
 `Binary size` compares the Linux musl distribution with the pull request base.
 Growth above 1% needs a maintainer to add `accept:space`.
 Adding or removing that label checks the saved measurements again.

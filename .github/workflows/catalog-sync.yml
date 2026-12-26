@@ -73,7 +73,7 @@ jobs:
       # Repinning lists what each extract outline holds in the admin areas asset with open-geocode.
       - name: Install Rust
         if: steps.moved.outputs.changed == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        run: rustup toolchain install --no-self-update
 
       - name: Cache Rust
         if: steps.moved.outputs.changed == 'true'

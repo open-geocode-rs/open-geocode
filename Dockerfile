@@ -9,10 +9,13 @@
 # glibc, not static musl: on the Netherlands Pack musl's memcpy cut /geocode throughput by a third
 # and raised p99 under load sixfold. Builder and runtime are both Debian 13, so glibc versions match.
 
-FROM rust:1.99.1-slim-trixie@sha256:7eab7ce19273ce785e0ca7578bdf7bc1fcbae621775a8197379a04c9f6e03cd5 AS chef
+FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS chef
 RUN cargo install cargo-chef --locked --version 0.1.78 \
  && cargo install cargo-about --locked --features cli --version 0.9.3
 WORKDIR /src
+# The pinned compiler builds og, whichever Rust the base image carries.
+COPY rust-toolchain.toml .
+RUN rustup toolchain install
 
 FROM chef AS planner
 COPY . .
