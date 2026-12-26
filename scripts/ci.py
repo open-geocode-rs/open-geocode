@@ -98,6 +98,7 @@ def plan(paths, event, head=""):
 def expected(flags):
     return {
         "changes": True, "lint": True, "deny": flags["deps"], "licenses": flags["deps"],
+        "minimum-rust": flags["engine"],
         "test-linux": flags["engine"], "test-linux-arm": flags["arm"],
         "tooling-windows": flags["tooling_windows"],
         "test-windows": flags["desktop"], "test-macos-release": flags["release"],

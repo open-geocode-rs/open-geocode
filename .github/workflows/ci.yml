@@ -221,6 +221,29 @@ jobs:
       - name: Generate THIRD-PARTY-LICENSES
         run: cargo about generate --all-features --locked --fail -o THIRD-PARTY-LICENSES about.hbs
 
+  minimum-rust:
+    name: Compile on the minimum Rust
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install the minimum Rust
+        run: |
+          minimum=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"])')
+          rustup toolchain install "$minimum" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$minimum" >> "$GITHUB_ENV"
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - run: cargo check --locked --all-features
+
   test-linux:
     name: Test (ubuntu-latest)
     needs: changes
@@ -343,7 +366,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [changes, lint, deny, licenses, test-linux, test-linux-arm, test-windows, test-macos-release, tooling-windows]
+    needs: [changes, lint, deny, licenses, minimum-rust, test-linux, test-linux-arm, test-windows, test-macos-release, tooling-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
