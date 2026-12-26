@@ -1,0 +1,260 @@
+---
+title: TypeScript
+description: Call OpenGeocode from TypeScript with @open-geocode/client. Typed parameters and results, batches and jobs, errors, timeouts, retries and request IDs.
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+`@open-geocode/client` is the TypeScript client for OpenGeocode.
+It runs in Node.js, Bun, Deno and the browser, ships as ES modules and has no runtime dependencies.
+Every parameter and response field is typed from og's OpenAPI contract.
+
+The client connects to your OpenGeocode server. See [Get started](/docs/quickstart/) for setup.
+
+## Install the client
+
+<Tabs>
+<TabItem label="npm">
+
+```sh
+npm install @open-geocode/client
+```
+
+</TabItem>
+<TabItem label="pnpm">
+
+```sh
+pnpm add @open-geocode/client
+```
+
+</TabItem>
+<TabItem label="Yarn">
+
+```sh
+yarn add @open-geocode/client
+```
+
+</TabItem>
+<TabItem label="Bun">
+
+```sh
+bun add @open-geocode/client
+```
+
+</TabItem>
+<TabItem label="Deno">
+
+```sh
+deno add npm:@open-geocode/client
+```
+
+</TabItem>
+</Tabs>
+
+## Initialize
+
+Create one client for your og server and reuse it.
+
+```typescript
+import { createClient } from "@open-geocode/client";
+
+const og = createClient({ baseUrl: "http://127.0.0.1:8080" });
+```
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `baseUrl` | | Your og server's URL. |
+| `timeout` | `60000` | Milliseconds before a request fails with `timeout`. |
+| `maxRetries` | `2` | Times a failed request is retried, with backoff that honours `Retry-After`. |
+| `headers` | | Headers sent with every request, such as your gateway's auth header. |
+| `fetch` | global `fetch` | A custom `fetch`. |
+| `logLevel` | `"warn"` | `"off"`, `"error"`, `"warn"`, `"info"` or `"debug"`. |
+| `logger` | `console` | Where log lines go. |
+| `plugins` | | [Plugins](https://github.com/open-geocode-rs/og-sdk-js/tree/main/packages/client#plugins) that wrap every call, such as a cache or failover. |
+
+Every method also takes `timeout`, `maxRetries` and an abort `signal` as its last argument.
+
+## Geocoding
+
+Every method returns a GeoJSON `FeatureCollection`, so coordinates are longitude first.
+When nothing matches, `features` is empty.
+Show the credits in `geocoding.attribution` wherever you show the results.
+
+### Forward geocode
+
+Turn an address into coordinates with [`/geocode`](/docs/api/operations/geocode/).
+
+```typescript
+const { features } = await og.geocode({ q: "10 King Street, Toronto", limit: 1 });
+
+const [lon, lat] = features[0]?.geometry.coordinates ?? [];
+```
+
+### Reverse geocode
+
+Find the address nearest to a point with [`/reverse`](/docs/api/operations/reverse/).
+
+```typescript
+const { features } = await og.reverse({ lon: -79.3832, lat: 43.6532 });
+```
+
+### Autocomplete
+
+Suggest addresses and places as someone types with [`/autocomplete`](/docs/api/operations/autocomplete/).
+It is retried only when you ask, since a retried keystroke is already stale.
+
+```typescript
+const { features } = await og.autocomplete({
+  q: "Toronto Public Lib",
+  focus: "-79.3832,43.6532",
+});
+```
+
+### Place search
+
+Find a landmark, shop or town by name with [`/places`](/docs/api/operations/places/).
+
+```typescript
+const { features } = await og.places({ q: "CN Tower" });
+```
+
+### Batch
+
+Send up to 1,000 lookups in one request with `og.batch.geocode`, `og.batch.reverse` or `og.batch.places`.
+A bad item fails on its own and the rest still answer.
+
+```typescript
+const batch = await og.batch.geocode(
+  [
+    { id: "a", q: "10 King Street, Toronto" },
+    { id: "b", q: "24 Sussex Drive, Ottawa" },
+  ],
+  { country: "CA" },
+);
+
+for (const result of batch.results) {
+  console.log(result.id, result.status, result.response?.features[0]?.properties.label);
+}
+```
+
+For a file too large for one request, upload it as a [job](/docs/api/operations/create/) with `og.jobs.create`.
+
+## Extras
+
+A result carries its ID, layer, accuracy, name, label, address, context and source.
+Name any of the extras below in `include` to keep them too, and the result's type follows what you named.
+og sends every field, and the client drops the extras you didn't ask for, so a cached answer stays lean.
+
+```typescript
+const { features } = await og.geocode({
+  q: "CN Tower, Toronto",
+  include: ["timezone", "bbox"],
+});
+
+features[0]?.properties.timezone; // typed, since it was included
+features[0]?.properties.contact; // type error, since it was not
+```
+
+`ALL_EXTRAS` names every extra.
+An extra is present only when the pack has it for that result, so it can still be `undefined`.
+
+### `bbox`
+
+The box around a result larger than a point, as `[west, south, east, north]` in degrees.
+For a result that crosses the antimeridian, `west` is greater than `east`.
+
+### `address_lines`
+
+The address as the lines of a postal address, top to bottom, the way the result's country writes one.
+
+### `access`
+
+The points to route to when going to the result, which are the entrances OpenStreetMap maps for it.
+
+### `timezone`
+
+The IANA name of the timezone the result lies in, such as `Europe/Monaco`.
+Work out its offset from UTC yourself, since the offset changes with the date.
+
+### `contact`
+
+A place's phone number, website and email, each as its source writes it.
+Present only on POIs that state at least one.
+
+### `opening_hours`
+
+When a place is open, in OpenStreetMap's `opening_hours` syntax, such as `Mo-Fr 08:00-18:00; Sa 09:00-13:00`.
+og doesn't parse it, so it never says whether the place is open now.
+Present only on POIs that state it.
+
+### `brand`
+
+The chain a place belongs to, when its name may not say.
+Present only on places.
+
+### `match`
+
+How each address part the query states matched the result.
+Present on `/geocode` results when the query states a part, and absent on `/places` and `/autocomplete`.
+
+### `highlights`
+
+The parts of `label` that the typed text matched, in order.
+Present on `/autocomplete` results.
+
+## Errors
+
+Every failure throws a `GeocoderError`.
+Branch on its `code`.
+
+```typescript
+import { GeocoderError } from "@open-geocode/client";
+
+try {
+  await og.geocode({ q: "" });
+} catch (error) {
+  if (error instanceof GeocoderError) {
+    console.log(error.code, error.status, error.requestId);
+    console.log(error.problem?.error_code); // og's own error code
+  }
+}
+```
+
+| `code` | Meaning |
+| --- | --- |
+| `invalid_request` | A parameter was missing or malformed. |
+| `unauthenticated` | The key or token was missing or rejected. |
+| `permission_denied` | The key does not allow this call. |
+| `not_found` | No such record, job or endpoint. |
+| `conflict` | The job is not in a state that allows this. |
+| `payload_too_large` | The upload or batch is too large. |
+| `rate_limited` | Too many requests, or the quota is used up. |
+| `unsupported` | The server has no such method. |
+| `timeout` | The server did not answer in time. |
+| `aborted` | Your `signal` fired. |
+| `connection` | The server could not be reached. |
+| `unavailable` | The server is overloaded or down for now. |
+| `provider_error` | The server failed, or sent an answer that cannot be read. |
+| `vetoed` | A plugin refused the call. |
+| `unknown` | Anything else. |
+
+`error.retryable` says whether trying again could succeed.
+`error.problem` is og's [problem document](/docs/responses/#errors), with og's own `error_code`.
+Log `code`, `message` and `requestId` rather than the whole error, since `cause` and `headers` can hold details that don't belong in a log.
+
+## Request IDs
+
+`.withResponse()` returns the answer with the HTTP `Response` and the request ID og logged it under.
+Quote the request ID when you report a problem.
+
+```typescript
+const { data, requestId, response } = await og
+  .geocode({ q: "10 King Street, Toronto" })
+  .withResponse();
+```
+
+## Resources
+
+- [Compatibility](/docs/compatibility/) covers the Google, Mapbox, HERE and Precisely clients in the same package.
+- The [client README](https://github.com/open-geocode-rs/og-sdk-js/tree/main/packages/client) documents every type, plugin and job method.
+- The [API reference](/docs/api/) lists every parameter and field.
