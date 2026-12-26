@@ -1,0 +1,76 @@
+name: Publish docs
+
+# The site builds its docs from the docs-live branch. A release replaces them.
+# Between releases, a merged pull request labelled docs:publish-on-merge adds its docs edit alone.
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+  push:
+    branches: [main]
+    paths: ["docs/**"]
+
+permissions: {}
+
+jobs:
+  update:
+    name: Update docs-live
+    if: ${{ !inputs.plan || !fromJSON(inputs.plan).announcement_is_prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.push.outputs.changed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Identify the author
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Take the docs of the release
+        if: inputs.plan
+        env:
+          TAG: ${{ inputs.plan && fromJSON(inputs.plan).announcement_tag }}
+        run: scripts/publish-docs.sh release "$TAG"
+
+      - name: Add the edits labelled docs:publish-on-merge
+        if: ${{ !inputs.plan }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: scripts/publish-docs.sh on-merge "$BEFORE" "$AFTER"
+
+      - name: Push docs-live
+        id: push
+        run: |
+          updated=$(git rev-parse --quiet --verify refs/heads/docs-live || true)
+          if [[ -z "$updated" || "$updated" == "$(git rev-parse --quiet --verify origin/docs-live)" ]]; then
+            echo "Nothing to publish."
+            exit 0
+          fi
+          git push origin docs-live
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Rebuild the site
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call the site's deploy hook
+        env:
+          DOCS_DEPLOY_HOOK: ${{ secrets.DOCS_DEPLOY_HOOK }}
+        run: |
+          if [[ -z "$DOCS_DEPLOY_HOOK" ]]; then
+            echo "::error::Set DOCS_DEPLOY_HOOK so the site rebuilds when docs-live changes."
+            exit 1
+          fi
+          curl -fsS --retry 3 -X POST -o /dev/null "$DOCS_DEPLOY_HOOK"

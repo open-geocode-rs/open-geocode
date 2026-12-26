@@ -22,6 +22,7 @@ jobs:
     name: Check changed paths
     runs-on: ubuntu-latest
     outputs:
+      docs: ${{ steps.paths.outputs.docs }}
       engine: ${{ steps.paths.outputs.engine }}
       arm: ${{ steps.paths.outputs.arm }}
       desktop: ${{ steps.paths.outputs.desktop }}
@@ -54,9 +55,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check CI policy and binary size comparisons
+      - name: Check CI policy, docs publishing and binary size comparisons
         run: |
           python3 -I -m unittest discover -s scripts -p 'test_ci.py'
+          python3 -I -m unittest discover -s scripts -p 'test_publish_docs.py'
           python3 -I -m unittest discover -s scripts -p 'test_binary_size.py'
 
       - name: Validate workflows
@@ -172,6 +174,74 @@ jobs:
             echo "::error::The crate is $size bytes, over the crates.io upload limit of $limit. Exclude files the build does not read in Cargo.toml."
             exit 1
           fi
+
+  docs:
+    name: Docs
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # The label is read when the job runs, so a rerun sees one added after a failure.
+      - name: Ask for docs when the API or a command changes
+        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please--')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          changed() { ! git diff --quiet HEAD^1 HEAD -- "$@"; }
+          if changed docs || ! changed contract/openapi.json contract/help contract/batch-audit-columns.txt; then exit 0; fi
+
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/oasdiff.tar.gz" https://github.com/oasdiff/oasdiff/releases/download/v1.46.0/oasdiff_1.46.0_linux_amd64.tar.gz
+          echo "f426537c8798109d096d2b72e63b02bfcc1de03f3b732c215032b872f76b39c9  $RUNNER_TEMP/oasdiff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
+
+          api=0
+          "$RUNNER_TEMP/oasdiff" changelog --fail-on INFO --format singleline HEAD^1:contract/openapi.json HEAD:contract/openapi.json || api=$?
+          if (( api > 1 )); then exit "$api"; fi
+          if (( api == 0 )) && ! changed contract/help contract/batch-audit-columns.txt; then
+            echo "Only wording changed, and the API reference picks that up by itself."
+            exit 0
+          fi
+          git --no-pager diff HEAD^1 HEAD -- contract/help contract/batch-audit-columns.txt
+
+          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name' | grep -qx 'accept:no-docs'; then exit 0; fi
+          echo "::error::The API or a command changed and docs/ did not. Update docs/, or ask a maintainer for the accept:no-docs label and rerun this job."
+          exit 1
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: open-geocode-rs/open-geocode-live
+          path: out/site
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: out/site/site/package.json
+
+      - name: Build the site from these docs
+        working-directory: out/site/site
+        env:
+          ENGINE_DIR: ${{ github.workspace }}
+        run: |
+          bun install --frozen-lockfile
+          bun run sync
+          bun run check:reference
+          bun run build
+
+      - name: Check links
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          workingDirectory: out/site/site
+          # The API's own paths are answered by a server, not by a file.
+          args: --offline --include-fragments --no-progress --root-dir ${{ github.workspace }}/out/site/site/dist --index-files index.html --exclude '/dist/api/' dist
 
   deny:
     needs: changes
@@ -366,7 +436,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [changes, lint, deny, licenses, minimum-rust, test-linux, test-linux-arm, test-windows, test-macos-release, tooling-windows]
+    needs: [changes, lint, docs, deny, licenses, minimum-rust, test-linux, test-linux-arm, test-windows, test-macos-release, tooling-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
