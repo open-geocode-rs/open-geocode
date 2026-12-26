@@ -6,7 +6,7 @@ use super::match_code::{Holds, MatchCode};
 use crate::{
     api::{self, Accuracy, Highlight, PartMatch, QueryMatch},
     compat::{
-        PlaceInTown, encode_parts, postal_town,
+        PlaceInTown, encode_parts,
         usps::{self, Style, UsAddress},
     },
     iso,
@@ -695,21 +695,10 @@ impl Feature {
         let town = (context.locality.as_ref())
             .filter(|_| in_town != PlaceInTown::TownOfItsOwn)
             .map(|area| area.name.as_str());
-        let stated = address.locality.as_deref();
-        let city = if self.country_code() == Some("US") {
-            let around = [
-                &context.subdistrict,
-                &context.district,
-                &context.subregion,
-                &context.region,
-            ];
-            let around = around.map(|area| area.as_ref().map(|area| area.name.as_str()));
-            postal_town(stated, town, &around)
-        } else {
-            town.or(stated)
-        }
-        .map(str::to_string)
-        .or_else(|| own("locality"));
+        let city = town
+            .or(address.locality.as_deref())
+            .map(str::to_string)
+            .or_else(|| own("locality"));
         let judged = properties.matched.unwrap_or_default();
         let kind = address.unit.as_deref().and_then(unit_type);
         let mut candidate = Candidate {

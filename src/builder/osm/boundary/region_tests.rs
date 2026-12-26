@@ -220,7 +220,7 @@ fn a_region_contains_every_lower_tier_and_the_country_contains_it_in_every_hiera
                     named.iter().all(|(tier, area)| match tier {
                         PlaceLayer::Country => area.holds(region),
                         PlaceLayer::Region => area.id == region.id,
-                        PlaceLayer::Locality if area.id == region.id => true,
+                        PlaceLayer::Locality if area.id == region.id || area.holds(region) => true,
                         _ => region.holds(area),
                     }),
                     "{named:?} around {point:?} in {hierarchy:?}"
@@ -241,7 +241,7 @@ fn a_higher_tier_contains_every_lower_tier_in_every_hierarchy() {
                     let [(outer_tier, outer), (inner_tier, inner)] = pair else {
                         return false;
                     };
-                    let is_region_and_town = outer.id == inner.id
+                    let is_region_and_town = (outer.id == inner.id || inner.holds(outer))
                         && [*outer_tier, *inner_tier] == [PlaceLayer::Region, PlaceLayer::Locality];
                     is_region_and_town || outer.holds(inner)
                 }),

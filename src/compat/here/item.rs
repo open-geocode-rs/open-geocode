@@ -716,7 +716,6 @@ fn address(properties: &Properties) -> ItemAddress {
         .or_else(|| own_code(Layer::Country))
         .or(stated.country.as_deref())
         .and_then(|code| iso::alpha3(&code.to_ascii_uppercase()));
-    let is_in_the_us = country_code == Some("USA");
     let (district, subdistrict) = match (area(&context.sublocality), area(&context.neighbourhood)) {
         (Some(sublocality), neighbourhood) => (Some(sublocality), neighbourhood),
         (None, Some(neighbourhood)) => (Some(neighbourhood), None),
@@ -744,12 +743,8 @@ fn address(properties: &Properties) -> ItemAddress {
             .district
             .as_ref()
             .and_then(|county| county.plate_code.clone()),
-        city: (stated.locality.clone())
-            .filter(|_| is_in_the_us)
-            .or_else(|| {
-                area(&context.locality)
-                    .filter(|_| properties.in_town() != PlaceInTown::TownOfItsOwn)
-            })
+        city: area(&context.locality)
+            .filter(|_| properties.in_town() != PlaceInTown::TownOfItsOwn)
             .or_else(|| stated.locality.clone())
             .or_else(|| own(Layer::Locality)),
         district: district.or_else(|| own(Layer::Neighbourhood)),

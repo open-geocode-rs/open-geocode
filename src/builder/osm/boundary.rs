@@ -172,7 +172,6 @@ struct AcceptedBoundary {
     record_id: RowIndex,
     layer: PlaceLayer,
     label: PlaceLayer,
-    is_at_the_town_tier: bool,
     known: AreaTown,
     admin_level: Option<u8>,
     inferred_country_record_id: Option<RowIndex>,
@@ -969,7 +968,6 @@ impl BoundarySet {
                     record_id: *record_id,
                     layer: boundary.layer,
                     label: boundary.label,
-                    is_at_the_town_tier: is_at_the_town_tier(&boundary),
                     known: AreaTown::new(&boundary.name, &boundary.alt_names, &boundary.links),
                     area: boundary.area,
                     interior_point: boundary.interior_point,
@@ -1056,7 +1054,7 @@ impl BoundaryIndex {
                 areas: areas.map(|&at| &self.boundaries[at]).collect(),
                 reaching: Vec::new(),
             };
-            let Shown { town, basis } = spot.town_of_every_point(&self.votes)?;
+            let Shown { town, basis } = spot.town(None, &self.votes)?;
             Some((town.record_id(), basis))
         };
         let named = super::areas::runtime::AreasAndTowns { areas, town };
@@ -2078,19 +2076,6 @@ impl Countries {
 }
 
 const COUNTRY_ADMIN_LEVEL: u8 = 2;
-
-fn is_at_the_town_tier(boundary: &BuiltBoundary) -> bool {
-    let is_a_town = |layer: PlaceLayer| layer.record_layer() == PlaceLayer::Locality.record_layer();
-    let conventional = boundary.admin_level.and_then(conventional_admin_layer);
-    let is_tagged_a_town_above_its_level = || {
-        let tagged = boundary.area_tags.place.as_deref().and_then(place_layer);
-        tagged == Some(PlaceLayer::Locality)
-            && boundary.layer != PlaceLayer::Place
-            && conventional.is_some_and(|layer| !is_a_town(layer))
-            && !is_a_town(boundary.layer)
-    };
-    boundary.layer == PlaceLayer::Locality || is_tagged_a_town_above_its_level()
-}
 
 fn representative_point(geometry: &MultiPolygon<f64>) -> Option<[f64; 2]> {
     geometry.centroid().map(|point| [point.x(), point.y()])
@@ -3119,7 +3104,6 @@ mod tests {
             record_id,
             layer,
             label: layer,
-            is_at_the_town_tier: layer == PlaceLayer::Locality,
             known: AreaTown::default(),
             admin_level: Some(8),
             inferred_country_record_id: None,

@@ -87,7 +87,7 @@
         "type": "string"
       },
       "AreaSource": {
-        "description": "Where an area of a result comes from.\n\n- `address`: the result's address states this town.\n- `nearby_addresses`: the addresses in the same areas state this town.\n- `map`: OpenStreetMap links the areas to this city or settlement.\n- `fallback`: none of these choose, so the admin levels and the town\n  points of the map do.\n- `point`: a town in `hierarchy` that is mapped as a point. It has no\n  outline, so it is near the result and does not cover it.",
+        "description": "Where an area of a result comes from.\n\n- `address`: the result's address states this town.\n- `nearby_addresses`: the addresses in the same areas state this town.\n- `map`: OpenStreetMap links the areas to this city or settlement.\n- `fallback`: none of these choose, so the admin levels and the town\n  points of the map do.\n- `point`: an area in `hierarchy` that is near the result and is not known\n  to cover it, such as a town that is mapped as a point.",
         "enum": [
           "address",
           "nearby_addresses",

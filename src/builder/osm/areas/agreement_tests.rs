@@ -34,7 +34,7 @@ use super::pack_tests::build_with_test_areas;
 
 const STEP: f64 = 0.002;
 const COUNTRY_CELLS: usize = 30;
-const COUNTRIES: [&str; 2] = ["ZY", "ZX"];
+const COUNTRIES: [&str; 2] = ["US", "FR"];
 const AREAS_PER_COUNTRY: usize = 30;
 const HOUSES: usize = 90;
 const DOTS: usize = 6;
@@ -204,13 +204,12 @@ const LINE_NAMES: [&str; 12] = [
     "Kestrel", "Laurel",
 ];
 
-static DRAWN: LazyLock<Drawn> = LazyLock::new(|| Drawn::new("area-agreement", None));
+static DRAWN: LazyLock<Drawn> = LazyLock::new(|| Drawn::new("area-agreement", drawn_map(), None));
 
 impl Drawn {
-    fn new(name: &str, addresses: Option<&str>) -> Self {
+    fn new(name: &str, map: Map, addresses: Option<&str>) -> Self {
         let directory = TempDir::new(name);
         let input = directory.join("drawn.osm.pbf");
-        let map = drawn_map();
         write_pbf(&input, &[map.nodes, map.ways]);
         let pack = directory.join("pack");
         build_with_test_areas(&BuildOsmOptions {
@@ -362,6 +361,7 @@ fn vendor_town(areas: &Value) -> Option<&str> {
     of_google()
         .or_else(|| named("/city"))
         .or_else(|| named("/place/name"))
+        .or_else(|| named("/city/longName"))
 }
 
 #[tokio::test]
@@ -378,6 +378,7 @@ async fn every_endpoint_names_the_same_areas_around_a_house_or_a_poi() {
             .unwrap_or_else(|| panic!("{id} is missing in {list}"));
         ["context", "hierarchy"].map(|field| same[field].clone())
     };
+    let mut asked = BTreeSet::new();
     for (layer, name) in [(Layer::Address, "address"), (Layer::Poi, "poi")] {
         for (record, [lon, lat]) in records(layer).into_iter().step_by(7) {
             let summary = DRAWN.pack.record_summary(record).expect("record");
@@ -424,8 +425,26 @@ async fn every_endpoint_names_the_same_areas_around_a_house_or_a_poi() {
                     "/features/0/properties/context",
                 ),
             ];
+            let country = expected[0]["country"]["code"].as_str().expect("a country");
+            asked.insert(country.to_owned());
             let town = expected[0]["locality"]["name"].as_str();
             let town = town.or(summary.address.locality.as_deref());
+            let precisely = [
+                (
+                    "/compat/precisely/v1/geocode",
+                    json!({"addresses": [{"addressLines": [&summary.name], "country": country}]}),
+                ),
+                (
+                    "/compat/precisely/v1/reverse-geocode",
+                    json!({"locations": [{"longitude": lon, "latitude": lat}]}),
+                ),
+            ];
+            for (uri, body) in precisely {
+                let answered = answer(&router, "POST", uri, body.to_string()).await;
+                let address = answered.pointer("/responses/0/results/0/address");
+                let address = address.unwrap_or_else(|| panic!("{uri} finds nothing: {answered}"));
+                assert_eq!(vendor_town(address), town, "{uri} {}", summary.label);
+            }
             for (forward, reverse, areas) in vendors {
                 let [searched, located] = [get(forward.clone()).await, get(reverse).await];
                 let searched = searched.pointer(areas).expect("a searched house");
@@ -434,6 +453,169 @@ async fn every_endpoint_names_the_same_areas_around_a_house_or_a_poi() {
             }
         }
     }
+    assert_eq!(asked, COUNTRIES.map(str::to_owned).into());
+}
+
+#[test]
+fn a_point_of_the_same_areas_names_what_the_record_near_it_names() {
+    let mut compared = 0;
+    for (house, [lon, lat]) in records(Layer::Address) {
+        let stored = DRAWN.pack.covering_record(house).expect("stored areas");
+        for [east, north] in [[0.3, 0.2], [-0.3, 0.2], [0.2, -0.3], [-0.2, -0.3]] {
+            let point = [lon + east * STEP, lat + north * STEP];
+            let outlines = DRAWN.pack.atoms().covering(point).expect("areas");
+            let read = DRAWN.pack.covering_point(point, house).expect("areas");
+            for area in &outlines.areas {
+                assert!(read.areas.contains(area), "{area} is lost at {point:?}");
+            }
+            if outlines.areas == stored.areas {
+                assert_eq!(read, stored, "{house} at {point:?}");
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > HOUSES, "{compared}");
+}
+
+#[test]
+fn a_point_with_no_record_near_it_names_the_town_a_street_or_poi_there_names() {
+    let mut compared = 0;
+    for layer in [Layer::Street, Layer::Poi] {
+        for (record, point) in records(layer) {
+            let stored = DRAWN.pack.covering_record(record).expect("stored areas");
+            let read = DRAWN.pack.atoms().covering(point).expect("areas");
+            assert_eq!(read.areas, stored.areas);
+            let town = read.tier(PlaceLayer::Locality);
+            if town.is_some_and(|town| stored.areas.contains(&town)) {
+                assert_eq!(town, stored.tier(PlaceLayer::Locality), "{record}");
+                assert_eq!(read.basis, stored.basis, "{record}");
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 20, "{compared}");
+}
+
+#[test]
+fn a_point_loses_no_area_the_record_near_it_filled_in_before() {
+    let houses = records(Layer::Address);
+    let mut random = SplitMix64(41);
+    let mut filled = 0;
+    for _ in 0..4_000 {
+        let point = [COUNTRY_CELLS * COUNTRIES.len(), COUNTRY_CELLS]
+            .map(|side| (random.below(2 * side) as f64 + 0.5) * STEP / 2.0);
+        let (house, _) = houses[random.below(houses.len())];
+        let outlines = DRAWN.pack.atoms().covering(point).expect("areas");
+        let stored = DRAWN.pack.covering_record(house).expect("stored areas");
+        let read = DRAWN.pack.covering_point(point, house).expect("areas");
+        for tier in PlaceLayer::ALL {
+            let before = outlines.tier(tier).or_else(|| stored.tier(tier));
+            assert!(
+                before.is_none_or(
+                    |area| read.tiers.contains(&Some(area)) || read.areas.contains(&area)
+                ),
+                "{tier:?} of {house} at {point:?}"
+            );
+            let is_filled = outlines.tier(tier).is_none() && read.tier(tier).is_some();
+            filled += usize::from(is_filled);
+        }
+        let covers = |area| outlines.areas.contains(&area);
+        assert!(
+            read.tier(PlaceLayer::Locality).is_some()
+                || stored.tier(PlaceLayer::Locality).is_none_or(covers),
+            "{house} at {point:?}"
+        );
+    }
+    assert!(filled > 100, "{filled}");
+}
+
+fn cities_that_hold_their_region() -> Map {
+    let mut map = Map::default();
+    let mut country =
+        |west: usize, code: &'static str, areas: &[(&'static str, u8, Tag, [usize; 4])]| {
+            let shifted = |[a, south, b, north]: [usize; 4]| [west + a, south, west + b, north];
+            map.area(
+                shifted([0, 0, 12, 12]),
+                &[
+                    ("boundary", "administrative"),
+                    ("admin_level", "2"),
+                    ("ISO3166-1:alpha2", code),
+                    ("name", text(format!("Country {code}"))),
+                ],
+            );
+            for &(name, level, tag, bounds) in areas {
+                map.area(
+                    shifted(bounds),
+                    &[
+                        ("boundary", "administrative"),
+                        ("admin_level", text(level.to_string())),
+                        ("name", name),
+                        tag,
+                    ],
+                );
+            }
+            map.node(
+                [(west as f64 + 3.4) * STEP, 3.4 * STEP],
+                &[
+                    ("addr:housenumber", "1"),
+                    ("addr:street", text(format!("{code} Road"))),
+                ],
+            );
+        };
+    country(
+        0,
+        "MC",
+        &[
+            ("Monaco", 8, ("place", "city"), [1, 1, 9, 9]),
+            ("La Rousse", 10, ("ISO3166-2", "MC-LR"), [2, 2, 5, 5]),
+        ],
+    );
+    country(
+        20,
+        "VE",
+        &[
+            ("Caracas", 8, ("place", "city"), [1, 1, 11, 9]),
+            ("Distrito Capital", 4, ("ISO3166-2", "VE-A"), [1, 1, 7, 9]),
+            ("Libertador", 6, ("type", "boundary"), [1, 1, 7, 9]),
+        ],
+    );
+    country(
+        40,
+        "MK",
+        &[
+            ("Град Скопје", 6, ("type", "boundary"), [1, 1, 9, 9]),
+            ("Општина Центар", 7, ("ISO3166-2", "MK-814"), [2, 2, 5, 5]),
+        ],
+    );
+    map
+}
+
+#[test]
+fn a_city_around_a_coded_part_of_its_country_is_still_the_town() {
+    let drawn = Drawn::new("cities", cities_that_hold_their_region(), None);
+    let mut contexts = Contexts::new(&drawn.pack);
+    let towns = (0..drawn.pack.manifest().record_count)
+        .map(|record| (record, drawn.pack.record_summary(record).expect("record")))
+        .filter(|(_, summary)| summary.name.contains(" Road"))
+        .map(|(record, summary)| {
+            let context = contexts.of(record).expect("context");
+            let point = summary.point.expect("point");
+            let read = drawn.pack.atoms().covering([point.lon, point.lat]);
+            let stored = drawn.pack.covering_record(record).expect("stored areas");
+            assert_eq!(read.expect("areas").tiers, stored.tiers, "{}", summary.name);
+            let region = context.region.map(|region| region.name);
+            let town = context.locality.expect("a town");
+            (region.expect("a region"), town.name, town.source)
+        })
+        .collect::<BTreeSet<_>>();
+    let expected = [
+        ("La Rousse", "Monaco", AreaSource::Fallback),
+        ("Distrito Capital", "Caracas", AreaSource::Fallback),
+        ("Општина Центар", "Град Скопје", AreaSource::Fallback),
+    ];
+    let expected =
+        expected.map(|(region, town, source)| (region.to_owned(), town.to_owned(), Some(source)));
+    assert_eq!(towns, expected.into());
 }
 
 #[test]
@@ -501,7 +683,7 @@ fn a_hierarchy_lists_every_drawn_area_around_a_point_once_from_the_outside_in() 
             .filter(|(_, bounds)| covers(bounds))
             .map(|(name, _)| *name)
             .collect::<BTreeSet<_>>();
-        let (towns, outlines) = found
+        let (nearby, outlines) = found
             .hierarchy
             .iter()
             .partition::<Vec<_>, _>(|area| area.area.source.is_some());
@@ -529,8 +711,8 @@ fn a_hierarchy_lists_every_drawn_area_around_a_point_once_from_the_outside_in() 
             "{sizes:?}"
         );
 
-        for town in &towns {
-            assert_eq!(town.tiers, ["locality"], "{cell:?}");
+        for area in &nearby {
+            assert!(!area.tiers.is_empty(), "{cell:?}");
         }
         let named = found.hierarchy.iter().flat_map(|area| {
             let tiers = area.tiers.iter();
@@ -548,7 +730,7 @@ fn a_hierarchy_lists_every_drawn_area_around_a_point_once_from_the_outside_in() 
             "{cell:?}"
         );
         unnamed += usize::from(outlines.iter().any(|area| area.tiers.is_empty()));
-        dots += towns.len();
+        dots += nearby.len();
     }
     assert!(unnamed > 0 && dots > 0, "{unnamed} {dots}");
 }
@@ -576,12 +758,18 @@ fn the_town_of_a_house_is_the_one_it_states_or_the_reason_says_otherwise() {
 }
 
 #[test]
-fn a_bulk_address_file_changes_no_town_of_a_mapped_record() {
+fn a_bulk_address_file_only_widens_how_far_a_town_point_reaches() {
     let mut random = SplitMix64(31);
     let mut rows = String::from("LON,LAT,NUMBER,STREET,CITY,POSTCODE\n");
     let areas = drawn_map().areas;
     for row in 0..600 {
-        let (town, [west, south, east, north]) = areas[random.below(areas.len())];
+        let (area, [west, south, east, north]) = areas[random.below(areas.len())];
+        let country = COUNTRIES[west / COUNTRY_CELLS];
+        let town = if random.coin() {
+            area.to_owned()
+        } else {
+            format!("Dot {country} {}", random.below(DOTS))
+        };
         let [x, y] = [
             west + random.below(east - west),
             south + random.below(north - south),
@@ -589,7 +777,7 @@ fn a_bulk_address_file_changes_no_town_of_a_mapped_record() {
         .map(|cell| (cell as f64 + 0.4) * STEP);
         rows.push_str(&format!("{x},{y},{row},Bulk Road,{town},\n"));
     }
-    let with_a_file = Drawn::new("area-agreement-bulk", Some(&rows));
+    let with_a_file = Drawn::new("area-agreement-bulk", drawn_map(), Some(&rows));
     let towns = |drawn: &Drawn| {
         let pack = &drawn.pack;
         let mut contexts = Contexts::new(pack);
@@ -602,5 +790,17 @@ fn a_bulk_address_file_changes_no_town_of_a_mapped_record() {
     };
     let imported = with_a_file.pack.manifest().record_count - DRAWN.pack.manifest().record_count;
     assert!(imported > 500, "{imported}");
-    assert_eq!(towns(&with_a_file), towns(&DRAWN));
+    let before = towns(&DRAWN);
+    let changed = towns(&with_a_file)
+        .into_iter()
+        .filter(|(id, town)| before.get(id) != Some(town))
+        .collect::<BTreeMap<_, _>>();
+    assert!(!changed.is_empty());
+    for (id, town) in changed {
+        let (_, name, source) = town.expect("a town");
+        assert!(
+            name.starts_with("Dot "),
+            "{id} shows {name} from {source:?}"
+        );
+    }
 }

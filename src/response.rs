@@ -695,25 +695,22 @@ impl<'a> Contexts<'a> {
     }
 
     fn hierarchy(&mut self, covering: &Covering) -> Result<Vec<HierarchyArea>> {
-        let mut listed = Vec::with_capacity(covering.areas.len() + 1);
-        for &row in &covering.areas {
-            let admin_level = self.pack.area_tags(row)?.and_then(|tags| tags.admin_level);
-            listed.extend(self.area(Some(row))?.map(|area| HierarchyArea {
+        let mut listed = Vec::new();
+        for row in covering.with_the_areas_nearby() {
+            let Some(mut area) = self.area(Some(row))? else {
+                continue;
+            };
+            let mut admin_level = None;
+            if covering.areas.contains(&row) {
+                admin_level = self.pack.area_tags(row)?.and_then(|tags| tags.admin_level);
+            } else {
+                area.source = Some(AreaSource::Point);
+            }
+            listed.push(HierarchyArea {
                 area,
                 admin_level,
                 tiers: covering.tiers_of(row).map(PlaceLayer::as_str).collect(),
-            }));
-        }
-        if let Some(town) = self.area(covering.dot_town())? {
-            let town = HierarchyArea {
-                area: ContextArea {
-                    source: Some(AreaSource::Point),
-                    ..town
-                },
-                admin_level: None,
-                tiers: vec![PlaceLayer::Locality.as_str()],
-            };
-            listed.insert(covering.first_inside_the_town().min(listed.len()), town);
+            });
         }
         Ok(listed)
     }

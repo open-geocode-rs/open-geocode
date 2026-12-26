@@ -95,16 +95,25 @@ impl ChainCheck {
     }
 
     fn chain(&mut self, chain: &[ChainArea<u64>], named: &NamedTiers<u64>) -> Vec<(u64, u64)> {
-        let tiers = PlaceLayer::ADMIN
-            .into_iter()
-            .filter_map(|tier| named[tier as usize])
-            .collect::<Vec<_>>();
         let size = |key: u64| {
             chain
                 .iter()
                 .find(|area| area.key == key)
                 .map_or(0.0, |area| area.size)
         };
+        let mut tiers = PlaceLayer::ADMIN
+            .into_iter()
+            .filter_map(|tier| named[tier as usize])
+            .collect::<Vec<_>>();
+        let [region, town] =
+            [PlaceLayer::Region, PlaceLayer::Locality].map(|tier| named[tier as usize]);
+        if let (Some(region), Some(town)) = (region, town)
+            && size(town) > size(region)
+            && let Some(at) = tiers.iter().position(|&key| key == region)
+        {
+            tiers.retain(|&key| key != town);
+            tiers.insert(at, town);
+        }
         self.report.chains += 1;
         self.report.misordered_chains +=
             u64::from(tiers.windows(2).any(|pair| size(pair[0]) < size(pair[1])));

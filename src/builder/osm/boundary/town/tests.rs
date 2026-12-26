@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 
 use geo::Rect;
 use serde::Deserialize;
@@ -12,6 +12,8 @@ use crate::{
 
 const PLACES: &str = include_str!("places.json");
 const KNOWN_WRONG: &str = include_str!("known_wrong.tsv");
+const KEPT: &str = include_str!("kept.json");
+const FIRST_CHOICES: &str = include_str!("first_choices.tsv");
 const CASES: u64 = 3_000;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -20,6 +22,7 @@ struct DrawnTown {
     kind: String,
     name: String,
     other_names: Vec<String>,
+    share: f64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -29,6 +32,8 @@ struct DrawnArea {
     name: String,
     other_names: Vec<String>,
     level: Option<u8>,
+    layer: Option<PlaceLayer>,
+    settlement: Option<String>,
     size: f64,
     linked: Vec<DrawnTown>,
     tagged: Option<String>,
@@ -53,6 +58,7 @@ struct DrawnPlace {
     live_area: Option<String>,
     town: Option<String>,
     town_without_an_address: Option<String>,
+    class: String,
 }
 
 fn linked(town: &DrawnTown) -> LinkedTown {
@@ -64,7 +70,7 @@ fn linked(town: &DrawnTown) -> LinkedTown {
     }
 }
 
-fn accepted(row: usize, area: &DrawnArea, is_live: bool) -> AcceptedBoundary {
+fn accepted(row: usize, area: &DrawnArea) -> AcceptedBoundary {
     let links = TownLinks {
         linked: area.linked.iter().map(linked).collect(),
         tagged: area.tagged.as_deref().and_then(town_rank),
@@ -80,9 +86,8 @@ fn accepted(row: usize, area: &DrawnArea, is_live: bool) -> AcceptedBoundary {
     };
     AcceptedBoundary {
         record_id: row as RowIndex,
-        layer: if is_live { PlaceLayer::Locality } else { label },
+        layer: area.layer.unwrap_or(label),
         label,
-        is_at_the_town_tier: is_live,
         known: AreaTown::new(&area.name, &area.other_names, &links),
         admin_level: area.level,
         inferred_country_record_id: None,
@@ -91,7 +96,14 @@ fn accepted(row: usize, area: &DrawnArea, is_live: bool) -> AcceptedBoundary {
         bounds: Rect::new((0.0, 0.0), (1.0, 1.0)),
         area: area.size,
         interior_point: None,
-        town: None,
+        town: area.settlement.as_deref().map(settlement),
+    }
+}
+
+fn settlement(kind: &str) -> Settlement {
+    Settlement {
+        rank: town_rank(kind).expect("a town kind"),
+        prominence: Prominence::default(),
     }
 }
 
@@ -104,7 +116,7 @@ struct World {
 impl World {
     fn new(place: DrawnPlace) -> Self {
         let areas = (place.areas.iter().enumerate())
-            .map(|(row, area)| accepted(row, area, place.live_area.as_ref() == Some(&area.id)))
+            .map(|(row, area)| accepted(row, area))
             .collect();
         let dots = (place.points.iter().enumerate())
             .map(|(row, town)| {
@@ -113,10 +125,7 @@ impl World {
                     [0.0, 0.0],
                     town.name.clone(),
                     &town.other_names,
-                    Settlement {
-                        rank: town_rank(&town.kind).expect("a town kind"),
-                        prominence: Prominence::default(),
-                    },
+                    settlement(&town.kind),
                 )
             })
             .collect();
@@ -126,8 +135,8 @@ impl World {
     fn spot(&self) -> Spot<'_> {
         Spot {
             areas: self.areas.iter().collect(),
-            reaching: (self.dots.iter().enumerate())
-                .map(|(at, dot)| (dot, at as f64 / 100.0))
+            reaching: (self.dots.iter().zip(&self.place.points))
+                .map(|(dot, town)| (dot, town.share))
                 .collect(),
         }
     }
@@ -138,17 +147,18 @@ impl World {
         let tally = |stated: &BTreeMap<String, u32>| {
             let mut tally = Tally::default();
             for (said, &count) in stated {
-                let Voice {
-                    name,
-                    by_settlement_name,
-                } = spot.voice(said, &votes);
-                let named = Named {
-                    votes: count,
-                    by_settlement_name: if by_settlement_name { count } else { 0 },
-                };
+                let voice = search_key(said).map(|said| spot.voice(&said, &votes));
+                let named = voice.and_then(|voice| {
+                    let by_settlement_name = if voice.by_settlement_name { count } else { 0 };
+                    let named = Named {
+                        votes: count,
+                        by_settlement_name,
+                    };
+                    Some((voice.name?, named))
+                });
                 tally.merge(Tally {
                     total: count,
-                    named: name.map(|name| (name, named)).into_iter().collect(),
+                    named: named.into_iter().collect(),
                 });
             }
             tally
@@ -162,14 +172,28 @@ impl World {
         votes
     }
 
-    fn first(&self) -> Option<Town<'_>> {
-        let is_live = |id: &String| self.place.live_area.as_ref() == Some(id);
-        let area = self.place.areas.iter().position(|area| is_live(&area.id));
-        area.map(|at| Town::Area(&self.areas[at])).or_else(|| {
-            let live = self.place.live.as_ref()?;
-            let dot = self.dots.iter().find(|dot| dot.name == *live)?;
-            Some(Town::Dot(dot))
-        })
+    fn without_its_own_vote(mut place: DrawnPlace) -> Self {
+        let said = place.said.take().filter(|_| place.is_a_vote);
+        if let Some(said) = said {
+            let areas = place.areas.iter_mut().map(|area| &mut area.votes);
+            for votes in areas.chain([&mut place.votes]) {
+                if let Some(count) = votes.get_mut(&said) {
+                    *count -= 1;
+                }
+                votes.retain(|_, count| *count > 0);
+            }
+        }
+        Self::new(place)
+    }
+
+    fn first(&self, said: Option<Statement<'_>>) -> Option<Town<'_>> {
+        let said = said.map(|said| normalize_for_compare(said.town));
+        self.spot().first_choice(said.as_deref())
+    }
+
+    fn id(&self, town: Town<'_>) -> Option<&str> {
+        let at = usize::try_from(town.record_id()).ok()?;
+        self.place.areas.get(at).map(|area| area.id.as_str())
     }
 
     fn statement(&self) -> Option<Statement<'_>> {
@@ -181,7 +205,7 @@ impl World {
 
     fn shown(&self, said: Option<Statement<'_>>) -> Option<(String, Shown<'_>)> {
         let votes = self.votes();
-        let shown = self.spot().town_instead_of(self.first(), said, &votes)?;
+        let shown = self.spot().town(said, &votes)?;
         Some((printed(shown), shown))
     }
 
@@ -209,32 +233,164 @@ fn places() -> Vec<DrawnPlace> {
     serde_json::from_str(PLACES).expect("places")
 }
 
+fn kept() -> Vec<DrawnPlace> {
+    serde_json::from_str(KEPT).expect("places")
+}
+
 #[test]
 fn every_real_place_shows_its_town_and_only_the_listed_ones_are_wrong() {
     let mut wrong = Vec::new();
     for place in places() {
+        let without_the_house = World::without_its_own_vote(place.clone());
         let world = World::new(place);
         let place = &world.place;
         for (question, shown, expected) in [
             ("address", world.town(), &place.town),
             (
                 "point",
-                world.town_without_an_address(),
+                without_the_house.town_without_an_address(),
                 &place.town_without_an_address,
             ),
         ] {
             if shown != expected.as_deref().and_then(search_key) {
+                let said = world.statement().filter(|_| question == "address");
+                let before = world.first(said).map(|first| first.names().key.as_str());
                 wrong.push(format!(
-                    "{}\t{question}\t{}\t{}",
+                    "{}\t{question}\t{}\t{}\t{}",
                     place.place,
                     expected.as_deref().unwrap_or("-"),
                     shown.as_deref().unwrap_or("-"),
+                    before.unwrap_or("-"),
                 ));
             }
         }
     }
     let listed = KNOWN_WRONG.lines().skip(1).collect::<Vec<_>>();
-    assert_eq!(wrong, listed, "place, question, right town, town shown");
+    assert_eq!(
+        wrong, listed,
+        "place, question, right town, town shown, town shown before"
+    );
+}
+
+#[test]
+fn a_house_that_a_looser_rule_took_the_town_from_keeps_the_stated_one() {
+    for place in kept() {
+        let world = World::new(place);
+        let place = &world.place;
+        assert!(!place.class.is_empty(), "{}", place.place);
+        assert_eq!(
+            world.town(),
+            place.town.as_deref().and_then(search_key),
+            "{}",
+            place.place
+        );
+    }
+}
+
+#[test]
+fn the_first_choice_of_every_real_place_is_the_one_it_had_before() {
+    let mut changed = Vec::new();
+    for place in places().into_iter().chain(kept()) {
+        let world = World::new(place);
+        let first = world.first(world.statement());
+        let name = first.map(|first| first.names().key.clone());
+        let now = (name, first.and_then(|first| world.id(first)));
+        let place = &world.place;
+        let before = place.live.as_deref().and_then(search_key);
+        if now != (before.clone(), place.live_area.as_deref()) {
+            changed.push(format!(
+                "{}: {now:?}, before {before:?} {:?}",
+                place.place, place.live_area
+            ));
+        }
+    }
+    assert!(changed.is_empty(), "{changed:#?}");
+}
+
+const KIND_LETTERS: [(char, &str); 4] = [
+    ('C', "city"),
+    ('T', "town"),
+    ('V', "village"),
+    ('H', "hamlet"),
+];
+const LAYER_LETTERS: &str = "crstdlunbp";
+const POINT: usize = 1_000;
+
+fn drawn_shape(shape: &str) -> Vec<DrawnArea> {
+    let mut size = 1_000.0;
+    shape
+        .split(' ')
+        .enumerate()
+        .map(|(at, token)| {
+            if !token.starts_with('=') {
+                size -= 1.0;
+            }
+            let token = token.trim_start_matches('=');
+            let layer = LAYER_LETTERS.find(&token[..1]).expect("a layer");
+            let kind = KIND_LETTERS
+                .iter()
+                .find(|(letter, _)| token.ends_with(*letter));
+            let level = token[1..].trim_end_matches(char::is_alphabetic);
+            DrawnArea {
+                id: at.to_string(),
+                name: format!("area {at}"),
+                level: level.parse().ok(),
+                layer: Some(PlaceLayer::ALL[layer]),
+                settlement: kind.map(|(_, kind)| (*kind).to_string()),
+                size,
+                ..DrawnArea::default()
+            }
+        })
+        .collect()
+}
+
+fn first_choice_in(areas: &[DrawnArea], said: Option<usize>, point: Option<&str>) -> char {
+    let world = World::new(DrawnPlace {
+        said: said.map(|at| format!("area {at}")),
+        areas: areas.to_vec(),
+        points: point
+            .map(|kind| DrawnTown {
+                kind: kind.to_string(),
+                name: "point".to_string(),
+                ..DrawnTown::default()
+            })
+            .into_iter()
+            .collect(),
+        ..DrawnPlace::default()
+    });
+    match world
+        .first(world.statement())
+        .map(|town| town.record_id() as usize)
+    {
+        None => '-',
+        Some(POINT) => '*',
+        Some(at) => char::from_digit(at as u32, 36).expect("few areas"),
+    }
+}
+
+#[test]
+fn the_first_choice_is_the_one_made_before_in_every_chain_of_the_planet() {
+    let mut chains = 0;
+    for line in FIRST_CHOICES.lines() {
+        let [count, shape, plain, named] = line
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("four columns");
+        chains += count.parse::<u32>().expect("a count");
+        let areas = drawn_shape(shape);
+        let points = KIND_LETTERS.iter().map(|(_, kind)| Some(*kind));
+        let shown = std::iter::once(None)
+            .chain(points)
+            .map(|point| first_choice_in(&areas, None, point))
+            .collect::<String>();
+        assert_eq!(shown, plain, "{shape}");
+        let shown = (0..areas.len())
+            .map(|at| first_choice_in(&areas, Some(at), Some("city")))
+            .collect::<String>();
+        assert_eq!(shown, named, "{shape}, an area named by the address");
+    }
+    assert_eq!(chains, 1_350_046);
 }
 
 const WORDS: [&str; 7] = [
@@ -247,6 +403,12 @@ const WORDS: [&str; 7] = [
     "oak",
 ];
 const KINDS: [&str; 3] = ["city", "town", "village"];
+const LAYERS: [PlaceLayer; 4] = [
+    PlaceLayer::Region,
+    PlaceLayer::District,
+    PlaceLayer::Locality,
+    PlaceLayer::Place,
+];
 
 fn word(random: &mut SplitMix64) -> String {
     WORDS[random.below(WORDS.len())].to_string()
@@ -261,6 +423,7 @@ fn drawn_town(random: &mut SplitMix64) -> DrawnTown {
             .then(|| word(random))
             .into_iter()
             .collect(),
+        share: random.below(100) as f64 / 100.0,
     }
 }
 
@@ -276,6 +439,13 @@ fn drawn_place(random: &mut SplitMix64) -> DrawnPlace {
             id: at.to_string(),
             name: word(random),
             level: random.chance(0.9).then(|| 2 + 2 * at as u8),
+            layer: Some(if at == 0 {
+                PlaceLayer::Country
+            } else {
+                LAYERS[random.below(LAYERS.len())]
+            }),
+            settlement: (at > 0 && random.chance(0.3))
+                .then(|| KINDS[random.below(KINDS.len())].to_string()),
             size: 100.0 - 10.0 * at as f64,
             linked: random
                 .chance(0.4)
@@ -296,20 +466,11 @@ fn drawn_place(random: &mut SplitMix64) -> DrawnPlace {
     let points = (0..random.below(3))
         .map(|_| drawn_town(random))
         .collect::<Vec<_>>();
-    let live_area = random
-        .chance(0.7)
-        .then(|| areas[random.below(areas.len())].id.clone())
-        .filter(|id| id != "0");
-    let live = (points.first())
-        .filter(|_| live_area.is_none())
-        .map(|point| point.name.clone());
     DrawnPlace {
         said: random.chance(0.8).then(|| word(random)),
         areas,
         points,
         votes: drawn_votes(random),
-        live,
-        live_area,
         ..DrawnPlace::default()
     }
 }
@@ -332,7 +493,7 @@ fn with_no_statement_no_votes_and_no_links_the_first_choice_is_the_town() {
             area.inside.clear();
         }
         let world = World::new(place);
-        let first = world.first().map(Town::record_id);
+        let first = world.first(None).map(Town::record_id);
         let shown = world.shown(None).map(|(_, shown)| shown);
         assert_eq!(
             shown.map(|shown| (shown.town.record_id(), shown.basis)),
@@ -351,7 +512,7 @@ fn with_no_statement_no_votes_and_no_links_the_first_choice_is_the_town() {
 #[test]
 fn a_result_with_a_town_never_loses_it() {
     every_place(|seed, world| {
-        if world.first().is_some() {
+        if world.first(None).is_some() {
             assert!(world.town().is_some(), "seed {seed}");
             assert!(world.town_without_an_address().is_some(), "seed {seed}");
         }
@@ -364,7 +525,8 @@ fn a_town_the_rules_choose_is_never_the_country_nor_an_unlinked_region() {
         let Some((_, shown)) = world.shown(world.statement()) else {
             return;
         };
-        let is_first = world.first().map(Town::record_id) == Some(shown.town.record_id());
+        let first = world.first(world.statement());
+        let is_first = first.map(Town::record_id) == Some(shown.town.record_id());
         if let Some(area) = shown.town.area().filter(|_| !is_first) {
             assert!(area.lies_below_the_country(), "seed {seed}");
             assert!(
@@ -378,7 +540,7 @@ fn a_town_the_rules_choose_is_never_the_country_nor_an_unlinked_region() {
 #[test]
 fn a_statement_never_puts_an_unlinked_area_in_place_of_a_linked_city() {
     every_place(|seed, world| {
-        let Some(first) = world.first().and_then(Town::area) else {
+        let Some(first) = world.first(world.statement()).and_then(Town::area) else {
             return;
         };
         let Some((_, shown)) = world.shown(world.statement()) else {
@@ -399,35 +561,38 @@ fn a_statement_never_puts_an_unlinked_area_in_place_of_a_linked_city() {
 
 #[test]
 fn a_statement_never_wins_where_four_in_five_of_three_votes_name_the_first_choice() {
+    let kept = [Cell::new(false), Cell::new(false)];
     every_place(|seed, world| {
-        let mut place = world.place;
-        place.points.clear();
-        let (Some(live), Some(said)) = (place.live_area.clone(), place.said.clone()) else {
+        let (Some(first), Some(_)) = (world.first(world.statement()), world.statement()) else {
             return;
         };
-        let live = place
-            .areas
-            .iter()
-            .find(|area| area.id == live)
-            .expect("live area")
-            .name
-            .clone();
+        let first = first.names().key.clone();
+        let mut place = world.place;
         for area in &mut place.areas {
-            area.votes = BTreeMap::from([(live.clone(), 4), (String::from("elsewhere"), 1)]);
+            area.votes = BTreeMap::from([(first.clone(), 4), (String::from("elsewhere"), 1)]);
         }
         let world = World::new(place);
         let (_, shown) = world.shown(world.statement()).expect("a town");
-        let first = world.first().expect("a first choice");
-        let votes_name_the_first = world
-            .spot()
-            .meaning(&first.names().key)
+        let first = world.first(world.statement()).expect("a first choice");
+        let spot = world.spot();
+        let meaning = |said: &str| spot.meaning(&search_key(said)?);
+        let votes_name_the_first = meaning(&first.names().key)
             .is_some_and(|meant| meant.town.record_id() == first.record_id());
-        if shown.basis.source == AreaSource::Address && votes_name_the_first {
+        let states_another_area = (world.place.said.as_deref())
+            .and_then(meaning)
+            .is_some_and(|meant| meant.town.area().is_some() && meant.key() != first.names().key);
+        if votes_name_the_first && states_another_area {
             let is_the_first = shown.town.names().key == first.names().key
                 || shown.town.record_id() == first.record_id();
-            assert!(is_the_first, "seed {seed}: {said} {:?}", world.place);
+            assert!(
+                shown.basis.source != AreaSource::Address || is_the_first,
+                "seed {seed}: {:?}",
+                world.place
+            );
+            kept[usize::from(first.area().is_none())].set(true);
         }
     });
+    assert!(kept.iter().all(Cell::get));
 }
 
 #[test]
@@ -435,13 +600,20 @@ fn a_statement_that_only_extends_the_first_choice_never_replaces_it() {
     every_place(|seed, world| {
         let mut place = world.place;
         let Some(first) = World::new(place.clone())
-            .first()
+            .first(None)
             .map(|first| first.names().key.clone())
         else {
             return;
         };
         place.said = Some(format!("{first} north"));
         let world = World::new(place);
+        if world
+            .first(world.statement())
+            .map(|first| &first.names().key)
+            != Some(&first)
+        {
+            return;
+        }
         let (_, shown) = world.shown(world.statement()).expect("a town");
         if shown.basis.source == AreaSource::Address {
             assert_eq!(shown.town.names().key, first, "seed {seed}");

@@ -59,31 +59,37 @@ pub(in crate::builder::osm) fn assign_tiers(
     let (verdicts, unmatched) = table_layers(candidates, shapes, &country_names, &country_ids);
     let wanted = wanted_layers(candidates, &verdicts, &country_ids);
     let assigned = assigned_layers(&wanted, &country_names);
-    let town_level = |country: &CountryId| {
-        let mut levels = wanted.get(country)?.iter();
-        let (&level, _) = levels.find(|(_, want)| **want == Some(PlaceLayer::Locality))?;
-        Some(level)
-    };
+    let standings = region_standings(
+        candidates,
+        shapes,
+        &country_names,
+        &country_ids,
+        &verdicts,
+        &wanted,
+    );
     for (index, candidate) in candidates.iter_mut().enumerate() {
         let Some(level) = candidate.admin_level() else {
             continue;
         };
         let country = country_ids[index];
-        let is_above_the_towns = || town_level(&country).is_none_or(|town| level < town);
-        let layer = if stray_countries[index] || groupings[index] || verdicts[index] == Some(None) {
+        let of_the_level = if stray_countries[index] || verdicts[index] == Some(None) {
             PlaceLayer::Place
-        } else if first_order[index] && is_above_the_towns() {
-            PlaceLayer::Region
         } else {
             assigned[&(country, level)]
         };
-        candidate.boundary.layer = layer;
+        candidate.boundary.layer = match standings[index] {
+            Some(Standing::FirstOrder) => PlaceLayer::Region,
+            Some(Standing::Grouping) => PlaceLayer::Place,
+            None => of_the_level,
+        };
+        let is_a_country_below_countries =
+            of_the_level == PlaceLayer::Country && level > COUNTRY_ADMIN_LEVEL;
         candidate.boundary.label = if first_order[index] {
             PlaceLayer::Region
-        } else if layer == PlaceLayer::Country && level > COUNTRY_ADMIN_LEVEL {
+        } else if groupings[index] || is_a_country_below_countries {
             PlaceLayer::Place
         } else {
-            layer
+            of_the_level
         };
     }
     unmatched
@@ -201,6 +207,85 @@ fn assigned_layers(
         }
     }
     assigned
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    FirstOrder,
+    Grouping,
+}
+
+fn region_standings(
+    candidates: &[BoundaryCandidate],
+    shapes: &Shapes,
+    country_names: &[Option<String>],
+    country_ids: &[CountryId],
+    verdicts: &[Option<levels::Verdict>],
+    wanted: &BTreeMap<CountryId, Wanted>,
+) -> Vec<Option<Standing>> {
+    let table = admin_levels();
+    let level_of = |index: usize| candidates[index].boundary.admin_level;
+    let mut below_country = BTreeMap::<u16, Vec<usize>>::new();
+    for (index, country) in country_ids.iter().enumerate() {
+        if let Some(country) = country
+            && level_of(index).is_some_and(|level| level > COUNTRY_ADMIN_LEVEL)
+            && !matches!(verdicts[index], Some(None | Some(PlaceLayer::Country)))
+        {
+            below_country.entry(*country).or_default().push(index);
+        }
+    }
+    let mut standings = vec![None; candidates.len()];
+    for (country, areas) in below_country {
+        let Some(name) = country_names[usize::from(country)].as_deref() else {
+            continue;
+        };
+        let (coded, uncoded) = areas
+            .into_iter()
+            .partition::<Vec<_>, _>(|&index| is_coded_in(&candidates[index], name));
+        let holds = |outer: usize, inner: usize| {
+            level_of(outer) < level_of(inner)
+                && candidates[outer].boundary.area * 2.0 > candidates[inner].boundary.area
+                && contains_for_level_assignment(
+                    shapes,
+                    &candidates[outer].boundary,
+                    candidates[inner].representative(),
+                )
+        };
+        let groups_states = |outer: usize| {
+            level_of(outer).and_then(|level| table.region_role(name, level))
+                == Some(RegionRole::CountryRegion)
+                && coded.iter().any(|&inner| holds(outer, inner))
+        };
+        let nesting = coded
+            .iter()
+            .copied()
+            .filter(|&index| !groups_states(index))
+            .collect::<Vec<_>>();
+        let town_level = wanted.get(&Some(country)).and_then(|levels| {
+            let mut levels = levels.iter();
+            let (&level, _) = levels.find(|(_, want)| **want == Some(PlaceLayer::Locality))?;
+            Some(level)
+        });
+        let first_order = nesting
+            .iter()
+            .copied()
+            .filter(|&inner| !nesting.iter().any(|&outer| holds(outer, inner)))
+            .filter(|&inner| town_level.is_none_or(|town| level_of(inner) < Some(town)));
+        for inner in first_order {
+            standings[inner] = Some(Standing::FirstOrder);
+            for &outer in uncoded.iter().filter(|&&outer| holds(outer, inner)) {
+                standings[outer] = Some(Standing::Grouping);
+            }
+        }
+    }
+    standings
+}
+
+fn is_coded_in(candidate: &BoundaryCandidate, country: &str) -> bool {
+    candidate
+        .subdivision_code()
+        .and_then(|code| code.split_once('-'))
+        .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(country))
 }
 
 fn keep_state_region(
@@ -354,10 +439,7 @@ fn first_order_subdivisions(
                 .admin_level()
                 .is_some_and(|level| level > COUNTRY_ADMIN_LEVEL)
             && let Some(name) = country_names[usize::from(*country)].as_deref()
-            && candidate
-                .subdivision_code()
-                .and_then(|code| code.split_once('-'))
-                .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(name))
+            && is_coded_in(candidate, name)
         {
             coded.entry(*country).or_default().push(index);
         }

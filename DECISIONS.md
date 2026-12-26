@@ -1447,6 +1447,7 @@ One area lies inside another when every chain that holds the first also holds th
 That needs no polygon test and no tolerance.
 
 A finer tier that is larger than a coarser one stops the asset build, the Pack build and `pack verify`.
+The one exception is a town larger than the region, because Caracas holds the Distrito Capital, and the town then counts as the area around it.
 A pair named inside out stops the asset build only.
 A Pack holds the chains of its own cells, so an area that crosses the edge of the build can look nested there when it is not.
 An unnamed area stops nothing, because a chain can hold more areas than there are tiers.
@@ -1479,7 +1480,12 @@ A level whose preferred layer is held can move to the next deeper layer when it 
 Otherwise the level shares its preferred layer and both boundaries remain available.
 When a broader country-region level takes Region from the official state level, the state level keeps Region and the broader level uses Subregion.
 An ISO 3166-2 code can then move single areas, as the next entry says.
-This layer chooses the town of the entry on the town below, and it is the label from which `name_chain` lays the other tiers.
+The layer chooses the town of the entry on the town below.
+`name_chain` lays the other tiers from a label, which is the layer of the level with the regions and groupings of the next entry.
+The two differ for one reason: a grouping holds no tier in an answer, and it can still be the town.
+For the layer, a coded subdivision becomes the region only when its level number is lower than the town level.
+An area around it leaves its layer only when its own level number is lower still.
+So Monaco, Caracas and Град Скопје, which each hold coded subdivisions, stay the towns of their houses.
 Two areas that share a layer therefore no longer hide one another.
 Gap filling gives a locality layer to countries outside the table as well.
 Gaps are counted per country because a level means different things on either side of a border.
@@ -1714,42 +1720,48 @@ A statement is refused in four cases.
 - Three or more addresses lie in the smaller of the two areas and 80 percent state the first choice.
 - Its area has no link, is smaller, and is a suburb, borough, quarter or neighbourhood in OpenStreetMap, while the first choice is a settlement.
 
-An area is linked to a `city`, `town` or `village` node when the node is its `label` member, when a node inside it has the same Wikidata item, or when the area has that `place` tag itself.
+An area is linked to a settlement when a place node is its `label` member, when a node inside it has the same Wikidata item, or when the area has that `place` tag itself.
 A name alone and an `admin_centre` member are no link.
+In the third rule an area has a settlement of its own when it is linked, or when a `city` or `town` node inside it has its name.
+A `village` node does not count there, because a district often holds a village of its name.
 A stated name counts by what it means here: the area's own name, a name of its settlement in any language, or one of those with one or two characters after it, as in "København V".
-A linked settlement whose name is part of its area's longer name gives the area its name, when the address states the settlement or when half of three or more addresses do.
-So a point in Cidade de Maputo shows Maputo, with the `map` source when no other rule chose.
+
+A linked settlement whose name is part of its area's longer name can give the area its name.
+The address decides when it states the area: it must state the settlement's name itself, and "Neustadt in Holstein" does not state Neustadt.
+Without such a statement, half of three or more addresses in the area must use the short name.
+So a point in Cidade de Maputo shows Maputo, with the `map` source when no other rule chose, and a house there that states Cidade de Maputo shows that.
 
 An address counts as a vote only when OpenStreetMap holds it.
-An imported file states the town of its own rows and no other.
+An imported file states the town of its own rows, and it does one thing more, as it did before these rules.
+Each imported address that states the name of a town point widens how far that point reaches, so a mapped record near it can take the point as its town.
 A record's own statement never counts among its neighbours.
 
 The answer is the same wherever it is read.
 Votes are counted once in the build, the answer of each atom is stored in `areas/atoms`, and each record stores its own.
 Reverse gives a record its stored town when the point lies in the same set of areas, and gives another point the town of its atom.
-A point without a town takes only the town point of the record found beside it, never one of its areas.
+A point in other areas than the record beside it takes from that record each tier that its own areas leave empty.
+Those areas need not cover the point, so `hierarchy` lists them with the source `point`.
 `context.locality`, the label and every vendor's answer read this one town.
 `address.locality` keeps the word the address states, and so does a printed address line.
 
 What is not promised.
 
-- **A result can still show another town than its address.** Of 32,599 sampled houses that state a town, a replay of these rules shows it for 86.0 percent, against 72.0 percent before.
-  7.4 percent state a name that no area or town point has, 2.3 percent state a longer or shorter form of the town shown, 2.2 percent lie in no town, and 2.0 percent are refused.
-- **Some answers get worse.** `known_wrong.tsv` beside the tests lists each known one, and a new one fails the test.
-  Some statements are refused wrongly, so Çeşme stays İzmir and İzmit stays Kocaeli.
-  Rule 3 replaces الاضارع, Panasqueira and Kalamu with the city around them.
-  Four former communes of France replace the commune they were merged into.
-- An address and a point beside it can show two towns, which happened for 9.7 percent of the houses.
+- **A result can still show another town than its address.** Of 32,599 sampled houses that state a town, a replay of these rules shows it for 86.4 percent, against 72.0 percent before.
+- **Some answers are wrong or get worse.** `known_wrong.tsv` beside the tests lists every wrong answer among the places in `places.json`, with the town shown before.
+  The test fails when one of those places gets a new wrong answer, and it says nothing about other places.
+  İzmit stays Kocaeli because its statement is refused, and a point in Çeşme shows İzmir.
+  A point in الاضارع, Panasqueira or Kalamu shows the city around it once the house's own vote is left out.
+- **The full stated name stays even when the short one is better known.** An address that states "City of Edinburgh" shows City of Edinburgh, and one that states "Bogotá, Ciudad" shows that.
+  A point there can show the short name when its neighbours use it.
+- An address and a point beside it can show two towns, which happened for 11.7 percent of the houses.
   A set of areas that holds two towns gives every point in it one answer.
   So a point in Bilthoven shows De Bilt and one in Ter Aar shows Nieuwkoop.
-- A point in København shows Københavns Kommune and one in Aarhus shows Aarhus Kommune, because their only settlement member is an `admin_centre`.
-  A house there that states København or Aarhus shows it.
+- A point in Aarhus shows Aarhus Kommune, because its only settlement member is an `admin_centre`.
+  A house there that states Aarhus shows it.
 - Auckland stays Waitematā and Macau stays 珠海市.
-- A house in Dún Laoghaire shows the townland Dunleary, because the Irish name of that townland is the name the house states and an area is read before a point.
 - An isolated town with fewer than three addresses that states a larger linked region shows the region.
 - An import inside OpenStreetMap that states the municipality everywhere misleads the second rule.
-- Statements are weakest in Kuwait, Taiwan, Thailand, Oman, the United Arab Emirates, Nepal, Qatar and Egypt, where between 10 and 49 percent are shown.
-- The reach of a town point still grows with every address that states it, imported ones too, as it did before.
+- Statements are weakest in Kuwait, Somalia, Taiwan, Thailand, Oman, the United Arab Emirates, Nepal, the Cayman Islands, Mauritania and Qatar, where between 10 and 49 percent are shown.
 - The rules were measured on samples and not on a build of the planet.
 
 Rejected.
@@ -1759,15 +1771,21 @@ Rejected.
 - **Trust a name match as a link.** A quarter often has the name of its town.
 - **Look for neighbours in wider areas, or accept three of them.** It repaired more houses and broke more of them.
 - **Never let a larger area replace a town.** It loses 18 right Czech and other register answers.
-- **Let a point copy the areas of the nearest record.** The record can lie across a border.
+- **Replace the areas of a point with those of the nearest record.** The record can lie across a border, so it only fills tiers the point lacks.
+- **Count a longer stated name as the short one.** It took the stated name from 20 sampled houses, and it repaired none that a strict reading does not.
 - **A second field for the stated town.** `address.locality` holds it already.
 
 Evidence.
 
 The replay ran the Rust rules over 32,599 houses from `planet-areas-2026-12-21` with the areas, links and votes that surround each.
+It repaired 4,702 of them and took the right town from none.
+For 2,343 houses the sample lacked the settlement that the earlier answer came from, and it was filled in from that answer.
+The replay is not in the repository.
+`kept.json` holds 44 houses that lost their town in earlier versions of these rules or of the replay, with the cause of each, and its test fails when one loses it again.
 `places.json` holds real places with the areas OpenStreetMap draws around them, and the test beside it checks the town shown with an address and without one.
 Seeded tests draw places with any links, votes and statements, and check that a town is never lost, that nothing changes without a statement, votes or links, and that each refusal holds.
-`a_bulk_address_file_changes_no_town_of_a_mapped_record` builds one map with and without an imported file.
+`a_bulk_address_file_only_widens_how_far_a_town_point_reaches` builds one map with and without an imported file, and every town that changes becomes a town point.
+`a_city_around_a_coded_part_of_its_country_is_still_the_town` builds Monaco, Caracas and Град Скопје.
 
 ### The first choice of a town comes from the admin levels and the town points
 
@@ -1785,6 +1803,8 @@ Rejected.
 
 Evidence.
 
+`first_choices.tsv` holds the choice that the code before these rules made for all 1,350,046 chains of areas of the planet, as 1,851 shapes that differ in the areas that can matter.
+Each shape is asked without a town point, with a point of each kind, and with each area named by the address, and the choice must be the same.
 A merged municipality stays the town over the village it grew from.
 A borough that is a city by its own tags yields to the better-known city point inside it.
 
@@ -3257,7 +3277,7 @@ Where. `HierarchyArea` in `src/feature_properties.rs`, `Contexts::hierarchy` in 
 `hierarchy` lists each covering area once, largest first, with its id, name, code and OSM `admin_level`.
 `tiers` names the `context` fields the area fills.
 It is always a list, because Berlin is both a region and a locality, and an area that fills no field has none.
-A town mapped as a point stands before the first named area inside the town and carries `"source": "point"`, since nothing shows that it covers the result.
+An area of `context` that is not known to cover the result, such as a town mapped as a point, stands before the first listed area of a finer tier and carries `"source": "point"`.
 It keeps the area's own name where `context.locality` shows the settlement's.
 `lang` changes its names as it does those of `context`.
 

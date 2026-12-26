@@ -59,7 +59,7 @@ use super::{
     locations,
 };
 
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 const PART_BYTES: u64 = 1 << 30;
 const MAX_VERIFY_POINTS: u64 = 100_000_000;
 

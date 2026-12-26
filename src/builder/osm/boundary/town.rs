@@ -56,8 +56,8 @@ impl Names {
             .is_some_and(|suffix| (1..=TOWN_SUFFIX_CHARS).contains(&suffix.chars().count()))
     }
 
-    fn is_used_in(&self, said: &str) -> bool {
-        said == self.key || extension(said, &self.key).is_some() || self.is_another(said)
+    fn is_said(&self, said: &str) -> bool {
+        said == self.key || self.is_another(said) || self.is_with_a_suffix(said)
     }
 
     fn is_part_of(&self, longer: &str) -> bool {
@@ -152,6 +152,18 @@ impl<'a> Town<'a> {
         }
     }
 
+    fn short_name(self) -> Option<&'a Names> {
+        let known = &self.area()?.known;
+        known
+            .settlement
+            .as_ref()
+            .filter(|_| known.is_named_after_it)
+    }
+
+    fn is_said_by_its_short_name(self, said: &str) -> bool {
+        self.short_name().is_some_and(|name| name.is_said(said))
+    }
+
     fn keys(self) -> impl Iterator<Item = &'a str> {
         let linked = self.area().map_or(&[][..], |area| &area.known.linked);
         std::iter::once(self.names())
@@ -218,7 +230,7 @@ impl<'a> Spot<'a> {
             self.areas
                 .iter()
                 .copied()
-                .filter(|area| area.is_at_the_town_tier)
+                .filter(|area| area.layer == PlaceLayer::Locality)
                 .filter(|area| area.admin_level.is_some() == administrative)
                 .min_by(|left, right| {
                     is_named(&right.known.own)
@@ -277,15 +289,7 @@ impl<'a> Spot<'a> {
 
     pub(super) fn town(&self, said: Option<Statement<'_>>, votes: &Votes) -> Option<Shown<'a>> {
         let plain = said.map(|said| normalize_for_compare(said.town));
-        self.town_instead_of(self.first_choice(plain.as_deref()), said, votes)
-    }
-
-    fn town_instead_of(
-        &self,
-        first: Option<Town<'a>>,
-        said: Option<Statement<'_>>,
-        votes: &Votes,
-    ) -> Option<Shown<'a>> {
+        let first = self.first_choice(plain.as_deref());
         let key = said.and_then(|said| search_key(said.town));
         let key = key.as_deref();
         let own = key
@@ -297,7 +301,8 @@ impl<'a> Spot<'a> {
             .or_else(|| self.city_around(first, &votes))
             .or_else(|| {
                 let town = first?;
-                let settlement_name = votes.are_short(town, key);
+                let settlement_name = key.is_some_and(|said| town.is_said_by_its_short_name(said))
+                    || votes.use_the_short_name(town);
                 let source = if settlement_name {
                     AreaSource::Map
                 } else {
@@ -313,13 +318,6 @@ impl<'a> Spot<'a> {
             })
     }
 
-    pub(super) fn town_of_every_point(&self, votes: &Votes) -> Option<Shown<'a>> {
-        if self.of_the_town_tier(|_| false).is_some() {
-            return self.town(None, votes);
-        }
-        self.stated_by_neighbours(None, &VotesAround { votes, own: None })
-    }
-
     fn stated(
         &self,
         said: &str,
@@ -330,7 +328,7 @@ impl<'a> Spot<'a> {
             town,
             basis: TownBasis {
                 source: AreaSource::Address,
-                settlement_name: settlement_name || votes.are_short(town, Some(said)),
+                settlement_name: settlement_name || town.is_said_by_its_short_name(said),
             },
         };
         if let Some(first) = first.filter(|first| said == first.names().key) {
@@ -500,7 +498,7 @@ impl<'a> Spot<'a> {
         }
         let short = self.areas.iter().find_map(|area| {
             let town = area.known.settlement.as_ref()?;
-            (area.known.is_named_after_it && town.is_used_in(said)).then_some(&town.key)
+            (area.known.is_named_after_it && town.is_said(said)).then_some(&town.key)
         });
         Voice {
             name: votes.id(short.map_or(said, String::as_str)),
@@ -741,16 +739,10 @@ impl<'a> VotesAround<'a> {
         self.without_own(self.votes.by_area.get(&area.record_id))
     }
 
-    fn are_short(&self, town: Town<'_>, said: Option<&str>) -> bool {
-        let Some(area) = town.area().filter(|area| area.known.is_named_after_it) else {
+    fn use_the_short_name(&self, town: Town<'_>) -> bool {
+        let (Some(area), Some(settlement)) = (town.area(), town.short_name()) else {
             return false;
         };
-        let Some(settlement) = &area.known.settlement else {
-            return false;
-        };
-        if said.is_some_and(|said| settlement.is_used_in(said)) {
-            return true;
-        }
         let inside = self.inside(area);
         let by_link =
             (self.votes.id(&area.known.own.key)).map_or(0, |own| inside.of(own).by_settlement_name);

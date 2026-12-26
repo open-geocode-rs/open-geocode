@@ -1957,12 +1957,17 @@ impl Reader {
         let own = self.covering_record(record_id)?;
         if covering.areas.is_empty() || covering.areas == own.areas {
             *covering = own;
-        } else if covering.tier(PlaceLayer::Locality).is_none()
-            && let Some(town) = own.dot_town()
-            && own.tier(PlaceLayer::Country) == covering.tier(PlaceLayer::Country)
-        {
-            covering.name(PlaceLayer::Locality, town);
-            covering.basis = own.basis;
+            return Ok(());
+        }
+        for (tier, area) in PlaceLayer::ALL.into_iter().zip(own.tiers) {
+            if covering.tier(tier).is_none()
+                && let Some(area) = area.filter(|area| !covering.areas.contains(area))
+            {
+                covering.name(tier, area);
+                if tier == PlaceLayer::Locality {
+                    covering.basis = own.basis;
+                }
+            }
         }
         Ok(())
     }

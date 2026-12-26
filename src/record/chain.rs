@@ -12,8 +12,8 @@ use super::{PlaceLayer, RowIndex};
 /// - `map`: OpenStreetMap links the areas to this city or settlement.
 /// - `fallback`: none of these choose, so the admin levels and the town
 ///   points of the map do.
-/// - `point`: a town in `hierarchy` that is mapped as a point. It has no
-///   outline, so it is near the result and does not cover it.
+/// - `point`: an area in `hierarchy` that is near the result and is not known
+///   to cover it, such as a town that is mapped as a point.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
 )]
@@ -131,20 +131,20 @@ impl Covering {
             .filter_map(move |(tier, held)| (held == Some(area)).then_some(tier))
     }
 
-    pub(crate) fn dot_town(&self) -> Option<RowIndex> {
-        self.tier(PlaceLayer::Locality)
-            .filter(|town| !self.areas.contains(town))
-    }
-
-    pub(crate) fn first_inside_the_town(&self) -> usize {
-        let is_inside = |area: &RowIndex| {
-            self.tiers_of(*area)
-                .any(|tier| tier > PlaceLayer::Locality && tier != PlaceLayer::Place)
-        };
-        self.areas
-            .iter()
-            .position(is_inside)
-            .unwrap_or(self.areas.len())
+    pub(crate) fn with_the_areas_nearby(&self) -> Vec<RowIndex> {
+        let mut listed = self.areas.clone();
+        for (tier, area) in PlaceLayer::ALL.into_iter().zip(self.tiers) {
+            let Some(area) = area.filter(|area| !listed.contains(area)) else {
+                continue;
+            };
+            let is_finer = |listed: &RowIndex| {
+                self.tiers_of(*listed)
+                    .any(|other| other > tier && other != PlaceLayer::Place)
+            };
+            let at = listed.iter().position(is_finer).unwrap_or(listed.len());
+            listed.insert(at, area);
+        }
+        listed
     }
 
     pub(crate) fn name(&mut self, tier: PlaceLayer, area: RowIndex) {
