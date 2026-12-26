@@ -2409,7 +2409,7 @@ Rejected.
 - **Share equal lists inside Tantivy's own files.** Tantivy's term dictionary stores only where each list starts and takes its end from the next word's start, as a delta from the first word of its block, so a word cannot point at another word's list.
 - **Inline single-document words, one dictionary for all fields, or Elias-Fano lists in the other fields.** Tantivy keeps one dictionary per field, reads every word's list from the postings file and has one fixed list codec, so each needs a fork of Tantivy.
 - **Move every field out of Tantivy.** As bitmaps the other fields shrink by 4 percent together, against 80 percent for `context_text`.
-- **Depend on the `roaring` crate to build the bitmaps.** Its current releases need a newer Rust than og's minimum, and og reads the layout itself to seek without decoding a list.
+- **Depend on the `roaring` crate to build the bitmaps.** og reads the layout itself to seek without decoding a list.
 
 Evidence.
 
