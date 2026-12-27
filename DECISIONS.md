@@ -1820,8 +1820,11 @@ A borough that is a city by its own tags yields to the better-known city point i
 Where. `BoundaryIndex::area_context` in `src/builder/osm/boundary.rs`.
 
 The context of an area is the chain at its own inner point, with the town that point has without an address, and it keeps the tiers of the areas larger than itself.
-So a borough or a former city inside a larger city names that city, and an area never names itself or an area drawn over the same ground.
-`an_area_of_any_nesting_names_only_areas_around_it_by_the_rule_of_its_houses` checks it over generated nestings.
+An area never names itself or an area drawn over the same ground.
+When the town at that point is the area itself or a smaller one, the town is chosen again, by the same rule, from the larger areas alone.
+So a borough or a former city inside a larger city names that city, also when the addresses inside the borough name the borough as their town.
+A town that lies in no larger town names none, and its record keeps the tiers of a place that is a town.
+`an_area_of_any_nesting_names_only_areas_around_it_by_the_rule_of_its_houses` and `an_area_that_is_its_own_town_names_the_town_of_the_ground_beside_it` check it over generated nestings.
 
 What is not promised.
 
@@ -1832,12 +1835,16 @@ What is not promised.
 Rejected.
 
 - **Store the tier an area holds at its inner point as its layer.** The town is known only when all addresses are read, and the area records are written before that.
+- **Drop the town when it is the area itself.** Brooklyn then named no town, because its addresses state Brooklyn.
 - **Leave out an area whose bounds do not hold the record's bounds.** One vertex over the line removed the city from a borough.
 - **Cut the context of a house to the tiers above the area's own tier.** The town had to be put back by hand, and Brooklyn, Scarborough and the districts of Wien each lost their city at some point.
 
 Evidence.
 
-Brooklyn, Innere Stadt and Scarborough name New York, Wien and Toronto, as the houses inside them do.
+Brooklyn, Innere Stadt and Scarborough name New York, Wien and Toronto.
+The houses of Innere Stadt and Scarborough show the same town.
+The houses of Brooklyn show Brooklyn, because at least 19 in 20 of the addresses around them state it, and New York is their subregion.
+`a_borough_that_is_the_town_of_its_houses_names_the_city_around_it` builds such a borough.
 
 ### Country codes are interned in the layer ranking
 

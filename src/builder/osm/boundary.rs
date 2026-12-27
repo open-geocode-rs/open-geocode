@@ -1213,23 +1213,34 @@ impl BoundaryIndex {
     }
 
     pub(crate) fn area_context(&self, own: OwnArea, located: RecordContext) -> RecordContext {
-        let spot = Spot {
-            areas: own
-                .point
-                .map_or_else(Vec::new, |[lon, lat]| self.covered(lon, lat)),
+        let is_around = |area: &AcceptedBoundary| area.area > own.area;
+        let covered = own
+            .point
+            .map_or_else(Vec::new, |[lon, lat]| self.covered(lon, lat));
+        let around = Spot {
+            areas: covered
+                .iter()
+                .copied()
+                .filter(|area| is_around(area))
+                .collect(),
             reaching: Vec::new(),
         };
-        let shown = spot.town(None, &self.votes);
-        let mut admin_context = self.named(&spot.areas, shown).tuple;
+        let inside = Spot {
+            areas: covered,
+            reaching: Vec::new(),
+        };
+        let of_its_houses = inside.town(None, &self.votes);
+        let shown = of_its_houses
+            .filter(|shown| shown.town.area().is_some_and(is_around))
+            .or_else(|| around.town(None, &self.votes));
+        let mut admin_context = self.named(&inside.areas, shown.or(of_its_houses)).tuple;
         admin_context.retain(|entry| {
             self.by_record
                 .get(&entry.record_id)
-                .is_none_or(|&at| self.boundaries[at].area > own.area)
+                .is_none_or(|&at| is_around(&self.boundaries[at]))
         });
         RecordContext {
-            town: shown
-                .map(|shown| shown.basis)
-                .filter(|_| admin_context.locality_record_id().is_some()),
+            town: shown.map(|shown| shown.basis),
             admin_context,
             outer_only: true,
             ..located
@@ -2665,6 +2676,45 @@ mod tests {
             }
         }
         assert!(in_a_town > 30 && in_none > 30, "{in_a_town} {in_none}");
+    }
+
+    #[test]
+    fn an_area_that_is_its_own_town_names_the_town_of_the_ground_beside_it() {
+        let mut random = SplitMix64(312);
+        let (areas, boundaries) = generated_nests(&mut random);
+        let points = areas.iter().map(|area| area.point).collect::<Vec<_>>();
+        let index = test_index_over(boundaries, &points);
+        let town_at = |[lon, lat]: [f64; 2]| {
+            let context = index.context_for_point(lon, lat);
+            context.admin_context.locality_record_id()
+        };
+        let (mut in_a_town, mut in_none) = (0, 0);
+        for area in &areas {
+            if town_at(area.point) != Some(area.record_id) {
+                continue;
+            }
+            let own = index.own_area(area.record_id as u32 - 1).expect("area");
+            let context = index.area_context(own, RecordContext::default());
+            let beside = area.around.last().and_then(|around| {
+                let around = areas.iter().find(|area| area.record_id == *around);
+                town_at(around.expect("area around").point)
+            });
+            assert_eq!(
+                context.admin_context.locality_record_id(),
+                beside,
+                "area {} {:?} around {:?}: {context:?}",
+                area.record_id,
+                area.tier,
+                area.around
+            );
+            assert_eq!(context.town.is_some(), beside.is_some());
+            *(if beside.is_some() {
+                &mut in_a_town
+            } else {
+                &mut in_none
+            }) += 1;
+        }
+        assert!(in_a_town > 5 && in_none > 5, "{in_a_town} {in_none}");
     }
 
     #[test]

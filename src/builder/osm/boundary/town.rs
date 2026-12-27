@@ -138,7 +138,7 @@ impl<'a> Town<'a> {
         }
     }
 
-    fn area(self) -> Option<&'a AcceptedBoundary> {
+    pub(super) fn area(self) -> Option<&'a AcceptedBoundary> {
         match self {
             Self::Area(area) => Some(area),
             Self::Dot(_) => None,

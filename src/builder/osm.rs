@@ -8639,6 +8639,7 @@ mod tests {
         plate_codes(&mut map);
         map.area([40.0, -75.0, 42.0, -73.0], &country("United States", "US"));
         borough(&mut map);
+        borough_its_addresses_name(&mut map);
         state_outline(&mut map);
         map.area([54.0, 36.0, 57.0, 45.0], &country("Россия", "RU"));
         district(&mut map);
@@ -9468,6 +9469,67 @@ mod tests {
                     ("country", "United States"),
                     ("region", "New York"),
                     ("locality", "City of New York"),
+                ])
+            )
+        );
+    }
+
+    fn borough_its_addresses_name(map: &mut Map) {
+        map.area(
+            [41.0, -74.6, 41.3, -74.2],
+            &[("place", "city"), ("name", "City of Ashford")],
+        );
+        let ring = map.area([41.05, -74.55, 41.15, -74.4], &admin("6", "Ashford County"));
+        let kingsmere = map.over(&ring, &admin("7", "Kingsmere"));
+        map.keep("kingsmere", kingsmere);
+        for number in ["1", "2", "3", "4", "5"] {
+            map.point(
+                41.1,
+                -74.5,
+                &[
+                    ("addr:housenumber", number),
+                    ("addr:street", "Quay Street"),
+                    ("addr:city", "Kingsmere"),
+                ],
+            );
+        }
+        let unstated = map.point(
+            41.1,
+            -74.5,
+            &[("addr:housenumber", "6"), ("addr:street", "Quay Street")],
+        );
+        map.keep("quay street", unstated);
+    }
+
+    #[test]
+    fn a_borough_that_is_the_town_of_its_houses_names_the_city_around_it() {
+        assert_eq!(
+            ADMIN.tiers("quay street"),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "New York"),
+                (PlaceLayer::SubRegion, "City of Ashford"),
+                (PlaceLayer::District, "Ashford County"),
+                (PlaceLayer::Locality, "Kingsmere"),
+            ])
+        );
+        let kingsmere = format!("osm:way:{}", ADMIN.kept["kingsmere"]);
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), &kingsmere),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "New York"),
+                (PlaceLayer::Locality, "City of Ashford"),
+            ])
+        );
+        assert_eq!(
+            forward_context("Kingsmere"),
+            (
+                kingsmere,
+                context_names(&[
+                    ("country", "United States"),
+                    ("region", "New York"),
+                    ("locality", "City of Ashford"),
                 ])
             )
         );

@@ -331,10 +331,13 @@ fn every_area_names_the_areas_around_it_as_a_point_of_one_town_inside_it_does() 
         let agrees = points.into_iter().any(|point| {
             let inside = DRAWN.pack.atoms().covering(point).expect("areas");
             let around = inside.areas.iter().copied().filter(is_larger);
-            let names_one_town = inside.tier(PlaceLayer::Locality).is_some();
+            let town = inside.tier(PlaceLayer::Locality);
+            let names_one_town = town.is_some_and(|town| is_larger(&town));
+            let is_in_a_town = stored.tier(PlaceLayer::Locality).is_some();
             let mut tiers = PlaceLayer::ALL.into_iter();
             stored.areas == around.collect::<Vec<_>>()
-                && (!names_one_town
+                && (town.is_none()
+                    || !names_one_town && is_in_a_town
                     || tiers.all(|tier| stored.tier(tier) == inside.tier(tier).filter(is_larger)))
         });
         assert!(agrees, "{name} is a {layer:?} around {stored:?}");
