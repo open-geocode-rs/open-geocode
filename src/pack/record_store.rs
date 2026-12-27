@@ -1650,6 +1650,7 @@ impl Reader {
                 },
                 road_class: road_class_field(&mut fields.bytes)?,
                 other_ways: other_ways_field(&mut fields.bytes, header.object()?.1)?,
+                language_names: Vec::new(),
                 geometry: Self::geometry(&header, fields)?,
                 representative_point: [header.lon(), header.lat()],
                 source: header.provenance(&self.datasets)?,
@@ -3377,6 +3378,7 @@ mod tests {
             }),
             Record::Street(StreetRecord {
                 other_ways: vec![5, 1_400_000_000].into(),
+                language_names: Vec::new(),
                 road_class: RoadClass::Residential,
                 alt_names: vec!["Rue King".into(), "キングストリート".into()],
                 locality: None,
@@ -3559,6 +3561,7 @@ mod tests {
                 ),
                 source: SourceProvenance::osm(ObjectType::Way, id),
                 other_ways: Default::default(),
+                language_names: Vec::new(),
             })
         };
         let records = [
@@ -4315,6 +4318,7 @@ mod tests {
                 ),
                 source: SourceProvenance::osm(ObjectType::Way, id),
                 other_ways: Default::default(),
+                language_names: Vec::new(),
             })
         };
         let long: Vec<[f64; 2]> = (0..500)

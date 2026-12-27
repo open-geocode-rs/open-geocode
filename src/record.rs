@@ -65,6 +65,7 @@ pub struct StreetRecord {
     pub representative_point: [f64; 2],
     pub source: SourceProvenance,
     pub other_ways: SortedWayIds,
+    pub language_names: crate::pack::LanguageNames,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

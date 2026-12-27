@@ -5,7 +5,11 @@ use crate::{
 };
 
 pub fn address_name(components: &AddressComponents) -> String {
-    [Some(components.number.as_str()), components.subject()]
+    numbered_street(Some(&components.number), components.subject())
+}
+
+pub(crate) fn numbered_street(number: Option<&str>, street: Option<&str>) -> String {
+    [number, street]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -95,7 +99,7 @@ pub fn estimated_address_name(
         .street
         .as_deref()
         .or(components.place.as_deref())
-        .map(|street_or_place| format!("{number} {street_or_place}"))
+        .map(|street_or_place| numbered_street(Some(&number.to_string()), Some(street_or_place)))
 }
 
 pub fn estimated_address_label(

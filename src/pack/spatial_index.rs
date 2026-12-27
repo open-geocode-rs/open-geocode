@@ -1831,6 +1831,7 @@ mod tests {
         let street = |object_id: i64, lon: f64| {
             Record::Street(StreetRecord {
                 other_ways: Default::default(),
+                language_names: Vec::new(),
                 road_class: crate::record::RoadClass::Residential,
                 alt_names: Vec::new(),
                 locality: None,
@@ -1877,6 +1878,7 @@ mod tests {
         let part = |lon: f64| vec![vec![lon, 43.0].into(), vec![lon, 43.001].into()];
         let street = Record::Street(StreetRecord {
             other_ways: Default::default(),
+            language_names: Vec::new(),
             road_class: crate::record::RoadClass::Residential,
             alt_names: Vec::new(),
             locality: None,

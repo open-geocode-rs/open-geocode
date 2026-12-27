@@ -314,7 +314,7 @@ pub(crate) fn encode_blocks(mut entries: Vec<(RowIndex, u64)>) -> Vec<u8> {
     bytes
 }
 
-fn index_end(bytes: &[u8], row_width: usize) -> Option<usize> {
+pub(super) fn index_end(bytes: &[u8], row_width: usize) -> Option<usize> {
     crate::util::codec::read_u64_le(bytes, 0)
         .and_then(|end| usize::try_from(end).ok())
         .filter(|&end| end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(row_width))

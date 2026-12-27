@@ -1028,6 +1028,29 @@ Rejected.
 - **Reject streets whose type or direction differs.** A query may write a street's type wrong, so a hard rejection would lose the right street.
 - **Rewrite abbreviations in the indexed text.** Abbreviation lists are ambiguous across languages ("pl" is "place" and "platz"), so the query asks for each form instead.
 
+### A house is looked for by its street's main name when another name was typed
+
+Where. `renamed_streets` and `read_forms` in `src/search/readings.rs`.
+
+A house is indexed under the street name its own tag states, which is nearly always the street's main name.
+When a numbered query finds no such house but does find a street by one of its other names, the same query is read once more with the street's main name in place of the one typed.
+Everything else the query states is still checked, and an answer that found its house never runs this.
+It reads names the street already holds, so it adds nothing to the Pack and holds for any language.
+
+Not done.
+
+- A house tagged with its street's second name is found by that name only, since trying every name of a street for every missing number would cost a search for each.
+
+Rejected.
+
+- **Index each house under every name of its street.** It would grow the text index by every language of every street for the few queries that need it.
+
+Evidence.
+
+`a_house_is_found_by_every_name_of_its_street` asks for houses by every name of random streets in ten scripts.
+On the Valencia extract of 2026-12-22, houses asked for by another name of their street came first 199 times in 246, up from 165.
+200 houses asked for by their street's own name and 249 numbers no house has were answered exactly as before, with no measurable change in time.
+
 ### A structured answer that settles ends the query
 
 Where. `TextSearcher::structured_stage` in `src/search/structured_search.rs`, `settles` in `src/search/judging.rs` and `TextSearcher::search_variants` in `src/search/text_search.rs`.
@@ -2601,6 +2624,32 @@ Rejected.
 
 - **Verify on every open.** It reads the whole file.
 
+### Street names by language are read from the mapped Pack
+
+Where. `src/pack/street_names.rs`.
+
+Names of streets in other languages have a section of their own, in record order with one index row for 64 streets, and a lookup reads at most 64 short entries from the mapped file.
+The build appends each street's names to a scratch file as it writes the record, and only the index stays in memory, a quarter byte for each such street.
+Areas keep their names in memory, because there are few of them and search reads them on every query.
+A street keeps its language names only when one of them differs from its main name.
+The section is written only when a street has such names, so a Pack without one opens as before.
+
+Rejected.
+
+- **Keep street names in the map that holds area names.** It is filled when a Pack opens, so every server would hold every street name of the planet in memory, asked for or not.
+- **Collect them in memory during the build.** The list was outside the memory budget.
+
+Evidence.
+
+Measured on the Geofabrik extracts of 2026-12-22 for Valencia (143 MB) and the Basque Country (70 MB), built and opened with debug binaries at a 1,024 MiB budget on 8 threads.
+Valencia tags 195,091 names by language on 130,435 named highway ways, of which 54,812 names on 27,919 streets are stored.
+Heap after opening its Pack went from 6.2 MB with the map to 0.3 MB, and the names take 1.4 MB of a 60.0 MB Pack, 26 bytes a name against about 110 in the map.
+The Basque Country stores 16,250 names on 8,088 streets, and its heap at open went from 1.6 MB to under 0.3 MB for 23 bytes a name in the Pack.
+OSM tags about 10.8 million such names in the world.
+If every one were stored the section would take about 280 MB, where the map would have held about 1.2 GB on every server, and at the share these two extracts store it is about 85 MB and 350 MB.
+The planet itself was not built.
+Heap in the stage that writes records stayed at 504 and 513 MB for Valencia, since that much is spent elsewhere, so the build side is bounded by design and shows no gain at this size.
+
 ### Text sections carry an empty document store
 
 Where. `empty_store` and `STORE_EXTENSION` in `src/pack/text_index.rs`.
@@ -2709,6 +2758,37 @@ Rejected.
 Evidence.
 
 Vienna tagged in Wien.
+
+### A language renames the street an answer states and nothing else
+
+Where. `localize_street`, `read_street_names` and `relabel_own` in `src/response.rs`, `numbered_street` in `src/record/labels.rs`.
+
+With `lang`, a stored house, a house on an interpolation line, a TIGER or neighbour estimate and a business on a street all go through one function.
+It writes the line again from its parts, the number as it stands and then the street in the language asked, so no kind of answer can lose its number to a translated name.
+The name, the label, the address lines and `address.street` take the same street, and the number, unit, id, layer, point and areas stay as they were.
+A street with no name in the language asked leaves the answer byte for byte as it is without `lang`.
+Every rule reads the names the map holds and none names a country, a language or a data source.
+A TIGER estimate reads the names of the street its range is on.
+Any other answer takes the nearest street within 500 m that goes by the stated name in any language, because a house may be tagged with any of its street's names.
+Google's `route` is marked with the language of the name it shows.
+In `/autocomplete` without `lang`, a street typed by one of its names in another language is shown by the name typed, as a town already is, so the suggestion shows why it matched.
+
+Not done.
+
+- A house answered without `lang` keeps the street name its own tag states, whichever name was typed.
+- A street the map gives no name in the language asked is not transliterated and not machine translated.
+- A block or place name standing where the street would (`addr:place`) is not looked up, because it names an area and not a street.
+
+Rejected.
+
+- **Replace an answer's whole name with the name of the record it points to.** An estimate points to its street, so `850 Grant Avenue` became the street alone.
+- **A branch for each kind of house.** The kind that was not thought of is the one that breaks.
+- **Store the translated street on each house.** Every house on the street would repeat it.
+
+Evidence.
+
+`lang_changes_the_street_of_an_answer_and_nothing_else` writes 24 streets named in ten scripts with random sets of languages, each with one kind of house or business, and compares every forward and reverse answer with and without `lang`.
+`every_vendor_names_the_street_in_the_language_and_keeps_the_number` asks Google, Mapbox and HERE the same.
 
 ### Basemap is served raw with no guard and shutdown stops jobs first
 

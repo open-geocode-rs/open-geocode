@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 use crate::{
     licences::OSM_DATASET,
-    pack::{Reader, RowIndex, Summary},
+    pack::{LanguageNames, Reader, RowIndex, Summary, name_as, text_index::street_search_text},
     record::labels,
     record::{
         AccessPoint, AddressComponents, Brand, Contact, InterpolationAddressComponents, Layer,
@@ -19,6 +19,7 @@ use crate::{
     records, reverse,
     reverse::{GeocodeResponse, MatchKind},
     search::TextSearchHit,
+    spatial_index,
 };
 
 /// A GeoJSON FeatureCollection answering `/geocode`, `/places` or
@@ -290,6 +291,8 @@ pub struct Common {
     #[schema(example = json!(["10 King Street West", "Toronto, ON M5H 1A1", "Canada"]))]
     pub address_lines: Vec<String>,
     /// Address parts stated by the source record.
+    /// With `lang`, the street and the areas are named in the language asked,
+    /// where the Pack has that name.
     #[serde(skip_serializing_if = "Address::is_empty")]
     pub address: Address,
     /// Areas containing the result for forward geocoding.
@@ -308,6 +311,10 @@ pub struct Common {
     pub record_id: Option<RowIndex>,
     #[serde(skip)]
     pub local_name: Option<String>,
+    #[serde(skip)]
+    pub(crate) street_names: LanguageNames,
+    #[serde(skip)]
+    pub(crate) street_language: Option<String>,
 }
 
 /// Properties of a forward geocoding result.
@@ -857,7 +864,93 @@ fn localize_names(
             ))
         })
         .collect::<BTreeMap<_, _>>();
-    *translations = (!found.is_empty()).then_some(found);
+    if !found.is_empty() {
+        translations.get_or_insert_default().extend(found);
+    }
+}
+
+const ADDRESS_STREET_RADIUS_M: f64 = 500.0;
+
+fn read_street_names(
+    pack: &Reader,
+    streets: &spatial_index::Reader,
+    common: &mut Common,
+    [lon, lat]: [f64; 2],
+) -> Result<()> {
+    if common.layer == Layer::Street || !common.street_names.is_empty() || pack.names_no_street() {
+        return Ok(());
+    }
+    let Some(stated) = common
+        .address
+        .street
+        .as_deref()
+        .and_then(street_search_text)
+    else {
+        return Ok(());
+    };
+    let is_stated = |name: &str| street_search_text(name).as_ref() == Some(&stated);
+    for near in streets.segment_candidates(lon, lat, Layer::Street, ADDRESS_STREET_RADIUS_M, 0)? {
+        let names = pack.street_names(near.record_id)?;
+        if names.iter().any(|(_, name)| is_stated(name))
+            || !names.is_empty() && is_stated(&pack.records().summary(near.record_id)?.name)
+        {
+            common.street_names = names;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn localize_street(common: &mut Common, languages: &Languages) -> Option<Renamed> {
+    let Common {
+        layer,
+        name,
+        address,
+        local_name,
+        translations,
+        street_names,
+        street_language,
+        ..
+    } = common;
+    let (first, others) = languages.codes().split_first()?;
+    let street = match layer {
+        Layer::Street => name.clone(),
+        _ => address.street.clone()?,
+    };
+    let number = match layer {
+        Layer::Street => None,
+        _ => address.housenumber.clone(),
+    };
+    let line = |street: &str| labels::numbered_street(number.as_deref(), Some(street));
+    let local = line(&street);
+    let names_answer = match layer {
+        Layer::Street | Layer::Address | Layer::Interpolation if *name == local => true,
+        Layer::Street | Layer::Address | Layer::Interpolation => return None,
+        _ => false,
+    };
+    if names_answer {
+        let found = others
+            .iter()
+            .filter_map(|code| Some((code.clone(), line(name_as(street_names, code)?.1))))
+            .collect::<BTreeMap<_, _>>();
+        if !found.is_empty() {
+            translations.get_or_insert_default().extend(found);
+        }
+    }
+    let (held, named) = name_as(street_names, first)?;
+    *street_language = Some(held.to_string());
+    if named == street {
+        return None;
+    }
+    let translated = line(named);
+    if address.street.is_some() {
+        address.street = Some(named.to_string());
+        *address = std::mem::take(address).with_parts();
+    }
+    if names_answer {
+        *local_name = Some(std::mem::replace(name, translated.clone()));
+    }
+    (names_answer || number.is_some()).then_some((local, translated))
 }
 
 fn localize_area(pack: &Reader, area: &mut ContextArea, languages: &Languages) {
@@ -877,19 +970,24 @@ fn localize_common(
     languages: &Languages,
     keep_name: bool,
 ) -> Vec<Moved> {
-    if let Some(record_id) = common.record_id {
-        let name = common.name.clone();
-        localize_names(
-            pack,
-            record_id,
-            languages,
-            &mut common.name,
-            &mut common.local_name,
-            &mut common.translations,
-        );
-        if keep_name {
-            common.name = name;
+    let local = common.name.clone();
+    let of_street = matches!(
+        common.layer,
+        Layer::Street | Layer::Address | Layer::Interpolation
+    );
+    let mut line = None;
+    if !keep_name {
+        if let Some(record_id) = common.record_id.filter(|_| !of_street) {
+            localize_names(
+                pack,
+                record_id,
+                languages,
+                &mut common.name,
+                &mut common.local_name,
+                &mut common.translations,
+            );
         }
+        line = localize_street(common, languages);
     }
     let context = &mut common.context;
     for area in context.areas_mut() {
@@ -905,20 +1003,29 @@ fn localize_common(
     }
     common.address_lines =
         crate::address_lines::address_lines(common.layer, &common.address, &common.context);
-    let context = &common.context;
-    let renamed = std::iter::once((common.local_name.as_deref(), common.name.as_str()))
-        .filter(|_| !keep_name)
+    let renamed = common
+        .local_name
+        .as_deref()
+        .filter(|_| !of_street && !keep_name)
+        .map(|local| (local, common.name.as_str()))
+        .into_iter()
         .chain(
-            context
+            common
+                .context
                 .areas()
-                .map(|area| (area.local_name.as_deref(), area.name.as_str())),
+                .filter_map(|area| Some((area.local_name.as_deref()?, area.name.as_str()))),
         )
-        .filter_map(|(local, named)| Some((local?.to_string(), named.to_string())))
+        .map(|(local, named)| (local.to_string(), named.to_string()))
         .collect::<Vec<_>>();
-    let (label, moved) = relabel(&common.label, &renamed);
+    let own = std::iter::once((local, common.name.clone()))
+        .chain(line.filter(|_| !of_street))
+        .collect::<Vec<_>>();
+    let (label, moved) = relabel_own(&common.label, &own, &renamed);
     common.label = label;
     moved
 }
+
+type Renamed = (String, String);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Moved {
@@ -929,25 +1036,44 @@ struct Moved {
 
 const LABEL_SEPARATOR: &str = ", ";
 
-fn relabel(label: &str, renamed: &[(String, String)]) -> (String, Vec<Moved>) {
+fn relabel(label: &str, renamed: &[Renamed]) -> (String, Vec<Moved>) {
+    relabel_own(label, &[], renamed)
+}
+
+fn relabel_own(label: &str, mut own: &[Renamed], renamed: &[Renamed]) -> (String, Vec<Moved>) {
+    let starts = |rest: &str, local: &str| {
+        !local.is_empty()
+            && rest
+                .strip_prefix(local)
+                .is_some_and(|after| after.is_empty() || after.starts_with(LABEL_SEPARATOR))
+    };
     let mut parts = Vec::new();
     let mut moved = Vec::new();
     let (mut start, mut to) = (0, 0);
-    for part in label.split(LABEL_SEPARATOR) {
+    let mut unread = Some(label);
+    while let Some(rest) = unread {
+        let found = if let Some(at) = own.iter().position(|(local, _)| starts(rest, local)) {
+            let found = &own[at];
+            own = &own[at + 1..];
+            Some(found)
+        } else {
+            renamed.iter().find(|(local, _)| starts(rest, local))
+        };
+        let part = found.map_or_else(
+            || rest.split(LABEL_SEPARATOR).next().unwrap_or(rest),
+            |(local, _)| local.as_str(),
+        );
+        let written = found.map_or(part, |(_, named)| named.as_str());
         let length = part.chars().count();
-        let new = renamed
-            .iter()
-            .find(|(local, _)| local == part)
-            .map(|(_, named)| named.as_str());
         moved.push(Moved {
             start,
             end: start + length,
-            to: new.is_none().then_some(to),
+            to: (written == part).then_some(to),
         });
-        let written = new.unwrap_or(part);
         to += written.chars().count() + LABEL_SEPARATOR.chars().count();
         start += length + LABEL_SEPARATOR.chars().count();
         parts.push(written);
+        unread = rest[part.len()..].strip_prefix(LABEL_SEPARATOR);
     }
     (parts.join(LABEL_SEPARATOR), moved)
 }
@@ -974,6 +1100,27 @@ pub fn localize_forward(pack: &Reader, collection: &mut ForwardCollection, langu
         let moved = localize_common(pack, &mut feature.properties.common, languages, false);
         move_highlights(&mut feature.properties.highlights, &moved);
     }
+}
+
+pub(crate) fn localize_forward_with_streets(
+    pack: &Reader,
+    streets: &spatial_index::Reader,
+    collection: &mut ForwardCollection,
+    languages: &Languages,
+) -> Result<()> {
+    if languages.is_empty() {
+        return Ok(());
+    }
+    for feature in &mut collection.features {
+        read_street_names(
+            pack,
+            streets,
+            &mut feature.properties.common,
+            feature.geometry.coordinates,
+        )?;
+    }
+    localize_forward(pack, collection, languages);
+    Ok(())
 }
 
 fn scripts(text: &str) -> std::collections::HashSet<unicode_script::Script> {
@@ -1044,8 +1191,11 @@ pub fn localize_to_query(pack: &Reader, collection: &mut ForwardCollection, quer
         }
         let foreign = !scripts(&common.label).is_subset(&typed);
         let fits = |name: &str| scripts(name).is_subset(&typed) && (foreign || holds_typed(name));
-        let code = pack
-            .names_by_language(record_id)
+        let names = match common.layer {
+            Layer::Street => &common.street_names[..],
+            _ => pack.names_by_language(record_id),
+        };
+        let code = names
             .iter()
             .filter(|(_, name)| fits(name))
             .min_by_key(|(code, name)| {
@@ -1329,6 +1479,27 @@ pub fn localize_reverse(pack: &Reader, collection: &mut ReverseCollection, langu
             }
         }
     }
+}
+
+pub(crate) fn localize_reverse_with_streets(
+    pack: &Reader,
+    streets: &spatial_index::Reader,
+    collection: &mut ReverseCollection,
+    languages: &Languages,
+) -> Result<()> {
+    if languages.is_empty() {
+        return Ok(());
+    }
+    for feature in &mut collection.features {
+        read_street_names(
+            pack,
+            streets,
+            &mut feature.properties.common,
+            feature.geometry.coordinates,
+        )?;
+    }
+    localize_reverse(pack, collection, languages);
+    Ok(())
 }
 
 pub fn measure_from(collection: &mut ForwardCollection, focus: Option<[f64; 2]>) {
@@ -1621,6 +1792,11 @@ fn common(
     let tiger_block_2010 = stored_address
         .then(|| contexts.pack.tiger_historical.code(record_id))
         .flatten();
+    let street_names = match (layer, tiger_range) {
+        (Layer::Street, _) => contexts.pack.street_names(record_id)?,
+        (_, Some(range)) => contexts.pack.street_names(range.street)?,
+        _ => LanguageNames::new(),
+    };
     let tiger_block_left = side(b'L');
     let tiger_block_right = side(b'R');
     Ok(Common {
@@ -1663,6 +1839,8 @@ fn common(
         translations: None,
         record_id: Some(record_id),
         local_name: None,
+        street_names,
+        street_language: None,
     })
 }
 
@@ -1813,9 +1991,14 @@ fn flat(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
+    use crate::{
+        http::{server::router_tests::state_for, test_reply::get_ok},
+        search::test_corpus::{KINDS, NAMED_STREETS},
+        util::random::SplitMix64,
+    };
 
     #[test]
     fn a_label_names_its_parts_as_lang_does_and_its_highlights_follow() {
@@ -1835,6 +2018,250 @@ mod tests {
                 Highlight { start: 39, end: 44 }
             ]
         );
+    }
+
+    fn renamed_answer(local: &Value, named: &str) -> Value {
+        let mut answer = local.clone();
+        let found = &mut answer["properties"];
+        let street = found["address"]["street"]
+            .as_str()
+            .expect("street")
+            .to_string();
+        let number = found["address"]["housenumber"]
+            .as_str()
+            .expect("number")
+            .to_string();
+        let [from, to] = [&street, named].map(|street| format!("{number} {street}"));
+        let label = found["label"].as_str().expect("label").to_string();
+        let (before, line) = match found["name"].as_str().expect("name") {
+            shop if found["layer"] == "poi" => label.split_at(shop.len() + ", ".len()),
+            _ => ("", label.as_str()),
+        };
+        if let Some(after) = line.strip_prefix(&from) {
+            found["label"] = json!(format!("{before}{to}{after}"));
+        } else {
+            assert_eq!(found["layer"], "poi", "a house label opens with the house");
+        }
+        if found["name"] == json!(from) {
+            found["name"] = json!(to);
+        }
+        found["address"]["street"] = json!(named);
+        answer
+    }
+
+    fn without_split(answer: &Value) -> Value {
+        let mut answer = answer.clone();
+        let found = &mut answer["properties"];
+        for (of, field) in [
+            ("address", "street_parts"),
+            ("", "address_lines"),
+            ("", "highlights"),
+        ] {
+            let holder = if of.is_empty() {
+                &mut *found
+            } else {
+                &mut found[of]
+            };
+            holder.as_object_mut().expect("object").remove(field);
+        }
+        answer
+    }
+
+    #[tokio::test]
+    async fn every_vendor_names_the_street_in_the_language_and_keeps_the_number() {
+        let mut random = SplitMix64(299);
+        let (dir, streets) = &*NAMED_STREETS;
+        let router = crate::runtime::build_router(state_for(dir, true), None, None);
+        let component = |answer: &Value, kind: &str| {
+            answer["results"][0]["addressComponents"]
+                .as_array()
+                .and_then(|parts| parts.iter().find(|part| part["types"][0] == kind))
+                .map_or(Value::Null, |part| part["longText"].clone())
+        };
+        let read = |vendor: &str, answer: &Value| match vendor {
+            "google" => (
+                component(answer, "street_number"),
+                component(answer, "route"),
+                answer["results"][0]["location"]["longitude"].as_f64(),
+            ),
+            "mapbox" => {
+                let found = &answer["features"][0];
+                let address = &found["properties"]["context"]["address"];
+                (
+                    address["address_number"].clone(),
+                    address["street_name"].clone(),
+                    found["geometry"]["coordinates"][0].as_f64(),
+                )
+            }
+            _ => {
+                let found = &answer["items"][0];
+                (
+                    found["address"]["houseNumber"].clone(),
+                    found["address"]["street"].clone(),
+                    found["position"]["lng"].as_f64(),
+                )
+            }
+        };
+        let mut renamed = std::collections::BTreeSet::new();
+        for street in streets.iter().filter(|street| street.kind != "poi") {
+            let (lon, lat) = (street.beside(), street.lat);
+            let text = format!("{} {}, {}", street.number, street.name, street.town);
+            let text = |field: &str| {
+                serde_urlencoded::to_string([(field, text.as_str())]).expect("a query")
+            };
+            for (vendor, way, uri, lang) in [
+                (
+                    "google",
+                    "forward",
+                    format!("/compat/google/v4/geocode/address?{}", text("addressQuery")),
+                    "languageCode",
+                ),
+                (
+                    "google",
+                    "reverse",
+                    format!("/compat/google/v4/geocode/location/{lat},{lon}?"),
+                    "languageCode",
+                ),
+                (
+                    "mapbox",
+                    "forward",
+                    format!("/compat/mapbox/search/geocode/v6/forward?{}", text("q")),
+                    "language",
+                ),
+                (
+                    "mapbox",
+                    "reverse",
+                    format!(
+                        "/compat/mapbox/search/geocode/v6/reverse?longitude={lon}&latitude={lat}"
+                    ),
+                    "language",
+                ),
+                (
+                    "here",
+                    "forward",
+                    format!("/compat/here/v1/geocode?{}", text("q")),
+                    "lang",
+                ),
+                (
+                    "here",
+                    "reverse",
+                    format!("/compat/here/v1/revgeocode?at={lat},{lon}"),
+                    "lang",
+                ),
+            ] {
+                let (number, local, at) = read(vendor, &get_ok(&router, &uri).await);
+                if number.is_null() || !at.is_some_and(|at| (at - lon).abs() < 0.01) {
+                    continue;
+                }
+                let [code, _] = street.two_codes(&mut random);
+                let held = street.names.iter().find(|(held, _)| held == code);
+                let expected = held.map_or_else(|| local.clone(), |(_, named)| json!(named));
+                let answer = get_ok(&router, format!("{uri}&{lang}={code}")).await;
+                assert_eq!(
+                    read(vendor, &answer),
+                    (number, expected.clone(), at),
+                    "{uri} {code} {}",
+                    street.kind
+                );
+                if expected != local {
+                    renamed.insert((vendor, way, street.kind));
+                }
+            }
+        }
+        let every = ["google", "here", "mapbox"]
+            .into_iter()
+            .flat_map(|vendor| ["forward", "reverse"].map(|way| (vendor, way)))
+            .flat_map(|(vendor, way)| {
+                KINDS
+                    .into_iter()
+                    .filter(|kind| *kind != "poi")
+                    .map(move |kind| (vendor, way, kind))
+            })
+            .collect();
+        assert_eq!(renamed, every);
+    }
+
+    #[tokio::test]
+    async fn lang_changes_the_street_of_an_answer_and_nothing_else() {
+        let mut random = SplitMix64(300);
+        let (dir, streets) = &*NAMED_STREETS;
+        let router = crate::runtime::build_router(state_for(dir, true), None, None);
+        let first = async |uri: String| get_ok(&router, uri).await["features"][0].clone();
+        let mut renamed = BTreeMap::<(&str, &str), usize>::new();
+        for street in streets {
+            let encoded =
+                |text: String| serde_urlencoded::to_string([("q", text)]).expect("a query");
+            let (layer, asked) = match street.kind {
+                "poi" => (
+                    "&layer=poi",
+                    format!("/autocomplete?{}", encoded(street.shop.clone())),
+                ),
+                _ => (
+                    "",
+                    format!(
+                        "/geocode?{}",
+                        encoded(format!(
+                            "{} {}, {}",
+                            street.number, street.name, street.town
+                        ))
+                    ),
+                ),
+            };
+            let at = format!("/reverse?lon={}&lat={}{layer}", street.beside(), street.lat);
+            let reversed = first(at.clone()).await;
+            let found = first(asked.clone()).await;
+            for code in street.two_codes(&mut random) {
+                let held = street.names.iter().find(|(held, _)| held == code);
+                for (way, uri, local) in [("reverse", &at, &reversed), ("forward", &asked, &found)]
+                {
+                    let at = local["geometry"]["coordinates"][0].as_f64();
+                    if local["properties"]["address"]["housenumber"].is_null()
+                        || !at.is_some_and(|at| (at - street.lon).abs() < 0.01)
+                    {
+                        continue;
+                    }
+                    let answer = first(format!("{uri}&lang={code}")).await;
+                    let context = format!("{} {way} {code} {}", street.kind, street.name);
+                    let Some((_, named)) = held else {
+                        assert_eq!(answer, *local, "{context}");
+                        continue;
+                    };
+                    assert_eq!(
+                        without_split(&answer),
+                        without_split(&renamed_answer(local, named)),
+                        "{context}"
+                    );
+                    let before = local["properties"]["address"]["street"]
+                        .as_str()
+                        .expect("street");
+                    assert_eq!(
+                        answer["properties"]["address_lines"].to_string(),
+                        local["properties"]["address_lines"]
+                            .to_string()
+                            .replacen(before, named, 1),
+                        "{context}"
+                    );
+                    if local["properties"]["address"]["street"] != json!(named) {
+                        *renamed.entry((street.kind, way)).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let seen = renamed.keys().copied().collect::<Vec<_>>();
+        let mut every = KINDS
+            .into_iter()
+            .flat_map(|kind| [(kind, "forward"), (kind, "reverse")])
+            .collect::<Vec<_>>();
+        every.sort_unstable();
+        assert_eq!(seen, every);
+    }
+
+    #[test]
+    fn a_renamed_street_leaves_a_town_of_the_same_name_in_the_label() {
+        let own = [("Wien".to_string(), "Vienna Road".to_string())];
+        assert_eq!(relabel_own("Wien, Wien", &own, &[]).0, "Vienna Road, Wien");
+        let own = [("5 A, B".to_string(), "5 C".to_string())];
+        assert_eq!(relabel_own("5 A, B, Wien", &own, &[]).0, "5 C, Wien");
     }
 
     const TWENTY: [&str; MAX_LANGUAGES] = [

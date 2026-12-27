@@ -39,7 +39,7 @@
         "type": "string"
       },
       "Address": {
-        "description": "Address parts stated by the source record. Parts the record omits are\nabsent, not filled in from `context`.",
+        "description": "Address parts stated by the source record. Parts the record omits are\nabsent, not filled in from `context`. With `lang`, the street and the\nareas are named in the language asked, where the Pack has that name.",
         "properties": {
           "areas": {
             "description": "Areas below the locality, outermost first (OSM `addr:suburb`,\n`addr:quarter`, `addr:neighbourhood`).",
@@ -184,7 +184,7 @@
           },
           "address": {
             "$ref": "#/components/schemas/Address",
-            "description": "Address parts stated by the source record."
+            "description": "Address parts stated by the source record.\nWith `lang`, the street and the areas are named in the language asked,\nwhere the Pack has that name."
           },
           "address_lines": {
             "description": "The address as the lines of a postal address, top to bottom, the way\nthe result's country writes one. The country's address template\nsays which parts go on which line and in what order. Each part is\nwhat `address` states or, where it states none, the area of\n`context`, and a part og has nothing for is left out. A region is\nits ISO 3166-2 short code where the template asks for one. The last\nline names the country as `context.country` does, so `lang` names it\ntoo. Present on an address with its house number, and on a POI that\nstates its street. Absent on every other layer, and on a result in\nno country og has a template for.",

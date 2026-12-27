@@ -128,7 +128,8 @@ pub enum Accuracy {
 }
 
 /// Address parts stated by the source record. Parts the record omits are
-/// absent, not filled in from `context`.
+/// absent, not filled in from `context`. With `lang`, the street and the
+/// areas are named in the language asked, where the Pack has that name.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Address {
     #[serde(skip_serializing_if = "Option::is_none")]

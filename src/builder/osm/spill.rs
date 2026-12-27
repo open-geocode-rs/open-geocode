@@ -1216,6 +1216,13 @@ fn record_heap_bytes(record: &Record) -> usize {
                 + strings_heap_bytes(&record.alt_names)
                 + record.locality.as_ref().map_or(0, String::len)
                 + record.other_ways.len() * 8
+                + record
+                    .language_names
+                    .iter()
+                    .map(|(code, name)| {
+                        std::mem::size_of::<(String, String)>() + code.len() + name.len()
+                    })
+                    .sum::<usize>()
         }
         Record::Postcode(record) => record.postcode.len(),
         Record::Place(_, record) => {
@@ -1393,6 +1400,11 @@ pub(super) fn encode_record(out: &mut Vec<u8>, record: &Record) {
             for way in record.other_ways.iter() {
                 put_i64(out, *way);
             }
+            put_u64(out, record.language_names.len() as u64);
+            for (code, name) in &record.language_names {
+                put_str(out, code);
+                put_str(out, name);
+            }
         }
         Record::Postcode(record) => {
             put_str(out, &record.postcode);
@@ -1523,6 +1535,17 @@ pub(super) fn decode_record(input: &mut &[u8]) -> Result<Record> {
                     .map(|_| get_i64(input))
                     .collect::<Result<Vec<_>>>()?
                     .into()
+            },
+            language_names: {
+                let count = get_u64(input)?;
+                if count > input.len() as u64 {
+                    return Err(Error::Decode(
+                        "spilled street's language names are truncated",
+                    ));
+                }
+                (0..count)
+                    .map(|_| Ok((get_string(input)?, get_string(input)?)))
+                    .collect::<Result<Vec<_>>>()?
             },
         }),
         Layer::Postcode => Record::Postcode(PostcodeRecord {
@@ -1776,6 +1799,7 @@ mod tests {
         let edge_road = |far: f64| {
             Record::Street(StreetRecord {
                 other_ways: Default::default(),
+                language_names: Vec::new(),
                 road_class: RoadClass::Residential,
                 alt_names: Vec::new(),
                 name: "Edge Road".into(),
@@ -1813,6 +1837,7 @@ mod tests {
         let records = [
             Record::Street(StreetRecord {
                 other_ways: Default::default(),
+                language_names: Vec::new(),
                 road_class: RoadClass::Residential,
                 alt_names: Vec::new(),
                 name: "King Street".into(),
@@ -1823,6 +1848,7 @@ mod tests {
             }),
             Record::Street(StreetRecord {
                 other_ways: vec![14, 2_000_000_000].into(),
+                language_names: Vec::new(),
                 road_class: RoadClass::Residential,
                 alt_names: vec!["Te Huarahi o King".into()],
                 name: "King Street".into(),

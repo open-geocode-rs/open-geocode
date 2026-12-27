@@ -13,6 +13,7 @@ use crate::{
     },
     test_support::TempDir,
     text_index::PostcodeAreas,
+    util::random::SplitMix64,
 };
 
 pub(crate) fn corpus(name: &str, write: impl FnOnce(&mut PackFixture)) -> TempDir {
@@ -128,6 +129,24 @@ pub(super) static NUMBERS: LazyLock<TempDir> = LazyLock::new(|| {
     let dir = TempDir::new("search-numbers");
     let mut writer = PackFixture::create(&dir).expect("writer");
     let street = write_numbers(&mut writer);
+    finish_with_ranges(
+        writer,
+        vec![crate::tiger::Range {
+            street,
+            from: 2,
+            to: 98,
+            start: 0.0,
+            end: 1.0,
+            zip: Some(2852),
+            line: 820,
+            step: 2,
+            side: b'L',
+        }],
+    );
+    dir
+});
+
+fn finish_with_ranges(writer: PackFixture, ranges: Vec<crate::tiger::Range>) {
     let scratch = std::sync::Arc::clone(writer.scratch());
     let (mut pack, _) = writer.seal().expect("seal");
     crate::structured::add_to(
@@ -144,23 +163,11 @@ pub(super) static NUMBERS: LazyLock<TempDir> = LazyLock::new(|| {
         usize::MAX,
     )
     .expect("ids");
-    let ranges = crate::tiger::encode(vec![crate::tiger::Range {
-        street,
-        from: 2,
-        to: 98,
-        start: 0.0,
-        end: 1.0,
-        zip: Some(2852),
-        line: 820,
-        step: 2,
-        side: b'L',
-    }])
-    .expect("ranges");
+    let ranges = crate::tiger::encode(ranges).expect("ranges");
     pack.add_section(crate::tiger::SECTION, crate::tiger::VERSION, &ranges)
         .expect("TIGER section");
     pack.publish().expect("publish");
-    dir
-});
+}
 
 fn write_numbers(writer: &mut PackFixture) -> RowIndex {
     for (id, locality, point) in [
@@ -217,6 +224,7 @@ fn write_numbers(writer: &mut PackFixture) -> RowIndex {
 
     let mut street = street_record("osm:way:630", "Wellesley Street");
     street.geometry = queen_street_line();
+    street.language_names = in_languages(&[("mi", "Te Tiriti o Wellesley")]);
     writer.add(&street.into(), None).expect("street");
     writer
         .add(
@@ -235,6 +243,9 @@ fn write_numbers(writer: &mut PackFixture) -> RowIndex {
         let mut street = street_record(id, name);
         street.geometry = line(lon, [46.0, 46.01]);
         street.representative_point = [lon, 46.005];
+        if name == "Bayview Avenue" {
+            street.language_names = in_languages(&[("fr", "Avenue Bayview")]);
+        }
         writer.add(&street.into(), None).expect("street");
     };
     street("osm:way:701", "Bayview Avenue", -79.0);
@@ -517,6 +528,13 @@ pub(super) static ABBREVIATED: LazyLock<TempDir> = LazyLock::new(|| {
     })
 });
 
+fn in_languages(names: &[(&str, &str)]) -> pack::LanguageNames {
+    names
+        .iter()
+        .map(|(code, name)| (code.to_string(), name.to_string()))
+        .collect()
+}
+
 fn write_tiger_street(writer: &mut PackFixture) -> RowIndex {
     let at = [-71.4, 41.8];
     let region = boundary(writer, PlaceLayer::Region, "Rhode Island", 802, at, None);
@@ -540,6 +558,7 @@ fn write_tiger_street(writer: &mut PackFixture) -> RowIndex {
     );
     let mut road = street_record("osm:way:820", "Queen Street West");
     road.locality = Some("Fairview".to_string());
+    road.language_names = in_languages(&[("en", "Queen Street West"), ("zh", "皇后西街")]);
     road.geometry = line(at[0], [at[1], at[1] + 0.001]);
     road.representative_point = [at[0], at[1] + 0.0005];
     writer
@@ -1597,12 +1616,13 @@ pub(crate) fn address_record(
     }
 }
 
-pub(super) fn street_record(id: &str, label: &str) -> StreetRecord {
+pub(crate) fn street_record(id: &str, label: &str) -> StreetRecord {
     let object_id = id
         .strip_prefix("osm:way:")
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(9);
     StreetRecord {
+        language_names: Vec::new(),
         other_ways: Default::default(),
         road_class: crate::record::RoadClass::Residential,
         alt_names: Vec::new(),
@@ -2764,4 +2784,237 @@ pub(super) static SCOPES: LazyLock<TempDir> = LazyLock::new(|| {
                 .expect("postcode");
         }
     })
+});
+
+const CODES: [&str; 10] = ["ar", "de", "el", "en", "hi", "ko", "ru", "sw", "th", "zh"];
+
+fn street_name(random: &mut SplitMix64) -> String {
+    const WORDS: [[&[&str]; 2]; 10] = [
+        [&["Quay", "Mews"], &["O'Hara", "Granite", "Saint-Jean"]],
+        [&["Rua", "Travessa"], &["São João", "Ávila", "do Carmo"]],
+        [&["улица", "проспект"], &["Ленина", "Большая", "Мира"]],
+        [&["شارع", "طريق"], &["الملك", "فهد", "النيل"]],
+        [&["大道", "路"], &["格兰特", "皇后", "中山"]],
+        [&["대로", "길"], &["세종", "강남", "한강"]],
+        [&["मार्ग", "पथ"], &["महात्मा", "गांधी", "नेहरू"]],
+        [&["ถนน", "ซอย"], &["สุขุมวิท", "สีลม"]],
+        [&["Λεωφόρος", "Οδός"], &["Αθηνών", "Ερμού"]],
+        [
+            &["Barabara", "Njia"],
+            &["ya Uhuru, Kenyatta", "Moi", "Nyerere"],
+        ],
+    ];
+    let [kinds, names] = WORDS[random.below(WORDS.len())];
+    let kind = kinds[random.below(kinds.len())];
+    let name = names[random.below(names.len())];
+    match random.below(3) {
+        0 => name.to_string(),
+        1 => format!("{kind} {name}"),
+        _ => format!("{name} {kind}"),
+    }
+}
+
+fn town_name(at: usize) -> String {
+    const SYLLABLES: [&str; 8] = ["ba", "ke", "lo", "mi", "ru", "ta", "vo", "ni"];
+    let mut left = at * 1237 % 4096;
+    let mut name = "W".to_string();
+    for _ in 0..4 {
+        name += SYLLABLES[left % 8];
+        left /= 8;
+    }
+    name
+}
+
+pub(crate) const KINDS: [&str; 6] = ["stored", "unit", "range", "tiger", "neighbour", "poi"];
+
+impl NamedStreet {
+    pub(crate) fn beside(&self) -> f64 {
+        self.lon
+            + if self.kind == "tiger" {
+                -0.00002
+            } else {
+                0.00005
+            }
+    }
+
+    pub(crate) fn two_codes(&self, random: &mut SplitMix64) -> [&str; 2] {
+        let any = CODES[random.below(CODES.len())];
+        match self.names.as_slice() {
+            [] => [any, "xx"],
+            names => [&names[random.below(names.len())].0, any],
+        }
+    }
+}
+
+pub(crate) struct NamedStreet {
+    pub(crate) kind: &'static str,
+    pub(crate) lon: f64,
+    pub(crate) name: String,
+    pub(crate) names: pack::LanguageNames,
+    pub(crate) lat: f64,
+    pub(crate) number: String,
+    pub(crate) town: String,
+    pub(crate) house: Option<String>,
+    pub(crate) shop: String,
+}
+
+fn write_street(
+    writer: &mut PackFixture,
+    ranges: &mut Vec<crate::tiger::Range>,
+    towns: &mut HashMap<RowIndex, Vec<String>>,
+    random: &mut SplitMix64,
+    country: RowIndex,
+    at: usize,
+) -> NamedStreet {
+    let kind = KINDS[at % KINDS.len()];
+    let lon = -100.0 + at as f64 * 0.05;
+    let name = street_name(random);
+    let mut names = Vec::new();
+    for code in CODES {
+        if random.chance(0.4) {
+            names.push((code.to_string(), street_name(random)));
+        }
+    }
+    if names.iter().all(|(_, named)| *named == name) {
+        names.clear();
+    }
+    let town = match random.below(3) {
+        0 => name.clone(),
+        _ => town_name(at),
+    };
+    let object_id = 10 * at as i64 + 1000;
+    let locality = place(
+        writer,
+        crate::record::PlaceLayer::Locality,
+        &town,
+        ObjectType::Node,
+        object_id,
+        [lon, 40.0005],
+        chain(&[(crate::record::PlaceLayer::Country, country)]),
+    );
+    towns.insert(locality, vec![town.clone()]);
+    let context = || {
+        chain(&[
+            (crate::record::PlaceLayer::Country, country),
+            (crate::record::PlaceLayer::Locality, locality),
+        ])
+    };
+    let mut road = street_record(&format!("osm:way:{object_id}"), &name);
+    road.locality = Some(town.clone());
+    road.alt_names = names.iter().map(|(_, named)| named.clone()).collect();
+    road.language_names.clone_from(&names);
+    road.geometry = line(lon, [40.0, 40.001]);
+    road.representative_point = [lon, 40.0005];
+    let street = writer.add(&road.into(), context()).expect("street");
+    let stated = match names.first() {
+        Some((_, other)) if random.chance(0.3) => other,
+        _ => &name,
+    };
+    let mut house = |id: i64, number: String, unit: Option<String>, lat: f64| {
+        let mut record = address_record(
+            &format!("osm:node:{id}"),
+            &number,
+            stated,
+            Some(&town),
+            None,
+        );
+        record.address.unit = unit;
+        write_located(writer, record, [lon + 0.0001, lat], context());
+    };
+    let even = 2 + 2 * random.below(48);
+    let (mut lat, mut number, mut house_id) = (40.0005, even.to_string(), None);
+    match kind {
+        "stored" => {
+            number += ["", "A", "-14", "/3", " bis"][random.below(5)];
+            house(object_id + 1, number.clone(), None, lat);
+            house_id = (*stated == name).then(|| format!("osm:node:{}", object_id + 1));
+        }
+        "unit" => {
+            let unit = (1 + random.below(90)).to_string();
+            house(object_id + 1, number.clone(), Some(unit), lat);
+        }
+        "neighbour" => {
+            lat = 40.0002;
+            house(object_id + 1, number.clone(), None, lat);
+            house(object_id + 2, (even + 8).to_string(), None, 40.0008);
+            number = (even + 4).to_string();
+        }
+        "range" => {
+            let mut range = interpolation(&name, "even", [2, 98], object_id + 1);
+            range.address.locality = Some(town.clone());
+            range.geometry = line(lon, [40.0, 40.001]);
+            range.representative_point = [lon, 40.0005];
+            writer.add(&range.into(), context()).expect("range");
+        }
+        "tiger" => ranges.push(crate::tiger::Range {
+            street,
+            from: 2,
+            to: 98,
+            start: 0.0,
+            end: 1.0,
+            zip: Some(2852),
+            line: u32::try_from(object_id).expect("line"),
+            step: 2,
+            side: b'L',
+        }),
+        _ => {
+            let point = [lon + 0.0001, lat];
+            let mut shop = poi(
+                object_id + 1,
+                &format!("Kiosk {}", town_name(at)),
+                "shop=kiosk",
+                point,
+            );
+            let stated = address_record("osm:node:1", &number, &name, Some(&town), None);
+            shop.address = Some(stated.address);
+            writer.add(&shop.into(), context()).expect("shop");
+        }
+    }
+    NamedStreet {
+        kind,
+        lon,
+        name,
+        names,
+        lat,
+        number,
+        town,
+        house: house_id,
+        shop: format!("Kiosk {}", town_name(at)),
+    }
+}
+
+pub(crate) static NAMED_STREETS: LazyLock<(TempDir, Vec<NamedStreet>)> = LazyLock::new(|| {
+    let mut random = SplitMix64(298);
+    let dir = TempDir::new("lang-property");
+    let mut writer = PackFixture::create(&dir).expect("writer");
+    let mut ranges = Vec::new();
+    let holding = countries(
+        &mut writer,
+        [
+            ("US", "United States", 9001, [-99.0, 40.0]),
+            ("DE", "Deutschland", 9002, [-99.0, 40.0]),
+        ],
+    );
+    let mut towns = holding
+        .into_iter()
+        .zip([
+            vec!["United States".to_string()],
+            vec!["Deutschland".to_string()],
+        ])
+        .collect::<HashMap<_, _>>();
+    let streets = (0..24)
+        .map(|at| {
+            write_street(
+                &mut writer,
+                &mut ranges,
+                &mut towns,
+                &mut random,
+                holding[at / KINDS.len() % 2],
+                at,
+            )
+        })
+        .collect::<Vec<_>>();
+    writer.set_context_names(towns);
+    finish_with_ranges(writer, ranges);
+    (dir, streets)
 });

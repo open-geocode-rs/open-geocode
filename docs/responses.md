@@ -131,6 +131,28 @@ Pass `layer=` to `/geocode`, `/autocomplete` or `/reverse` to get only one kind.
 | `centroid` | the centre of a mapped way or relation |
 | `approximate` | a point standing for something larger, such as a town or a postcode |
 
+## Languages
+
+`lang` takes one or more language codes, separated by commas, on `/geocode`, `/autocomplete`, `/places` and `/reverse`.
+
+- The first code names the result, its street and the areas around it.
+  A name the pack does not have in that language stays local.
+- Each other code goes into `translations`, where a name in it exists.
+
+A house takes the translated name of its own street, so `name`, `label`, `address_lines` and `address.street` all change together.
+
+```sh
+curl --get 'http://127.0.0.1:8080/geocode' \
+  --data-urlencode 'q=Almirante Cadarso 26, 46005 Valencia' \
+  --data 'layer=address' --data 'limit=1' --data 'lang=es'
+```
+
+On a pack of Valencia, `name` is `26 Calle del Almirante Cadarso`.
+Without `lang` it is `26 Carrer de l'Almirall Cadarso`, and `lang=es,ca` returns that name in `translations` under `ca`.
+
+Street names come from the `name:<lang>` tags of OpenStreetMap.
+A pack built before og stored them still opens, and its streets keep their local names until you rebuild it.
+
 ## Score and confidence
 
 - `score` ranks results within one response, highest first.

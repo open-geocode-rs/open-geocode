@@ -5866,9 +5866,16 @@ mod tests {
         ]]
     }
 
+    static SLASH: LazyLock<Built> = LazyLock::new(|| {
+        Built::new(
+            "slash",
+            vec![("slash", renumbered(slash_numbers(), 300_000))],
+        )
+    });
+
     #[test]
     fn reads_a_slash_number_as_a_flat_of_its_building_never_a_house() {
-        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let searcher = TextSearcher::open(SLASH.pack()).expect("searcher");
         let top = |query: &str| {
             searcher
                 .search(&search_options(query, 1, None))
@@ -8594,6 +8601,9 @@ mod tests {
             &country("België / Belgique / Belgien", "BE"),
         );
         inside_tiered(&mut map);
+        two_language_streets(&mut map);
+        street_of_parts_in_two_languages(&mut map);
+        port_avenue(&mut map);
         let kept = std::mem::take(&mut map.kept);
         let built = Built::new(
             "admin-cells",
@@ -8601,7 +8611,6 @@ mod tests {
                 ("map", map.blocks()),
                 ("ward", renumbered(ward(), 100_000)),
                 ("honshu", renumbered(honshu(), 200_000)),
-                ("slash", renumbered(slash_numbers(), 300_000)),
                 (
                     "communes",
                     moved(renumbered(communes(), 400_000), 40.5, -17.0),
@@ -8742,6 +8751,345 @@ mod tests {
             "London"
         );
         assert!(!properties.area_evidence.contains_key("locality"));
+    }
+
+    fn two_language_streets(map: &mut Map) {
+        let translated = [map.point(51.2, 4.0, &[]), map.point(51.2, 4.004, &[])];
+        map.over(
+            &translated,
+            &[
+                ("highway", "residential"),
+                ("name", "Rue Neuve"),
+                ("name:fr", "Rue Neuve"),
+                ("name:nl", "Nieuwstraat"),
+            ],
+        );
+        map.point(
+            51.2003,
+            4.002,
+            &[("addr:housenumber", "5"), ("addr:street", "Rue Neuve")],
+        );
+        let untranslated = [map.point(51.25, 4.0, &[]), map.point(51.25, 4.004, &[])];
+        map.over(
+            &untranslated,
+            &[("highway", "residential"), ("name", "Rue Neuve")],
+        );
+        map.point(
+            51.2503,
+            4.002,
+            &[("addr:housenumber", "7"), ("addr:street", "Rue Neuve")],
+        );
+    }
+
+    #[test]
+    fn an_address_takes_the_name_its_own_street_has_in_the_asked_language() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let in_language = |code: &str| crate::response::Languages::parse(code).expect("language");
+        let named = |common: &crate::response::Common| {
+            (
+                common.name.clone(),
+                common.label.clone(),
+                common.address.street.clone(),
+            )
+        };
+        let reversed = |lon: f64, lat: f64, code: &str| {
+            let mut answer = reverse_at(lon, lat);
+            crate::response::localize_reverse_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &in_language(code),
+            )
+            .expect("localize");
+            named(&answer.features[0].properties.common)
+        };
+        let found = |query: &str, code: &str| {
+            let hits = searcher
+                .search(&search_options(query, 1, Some("address")))
+                .expect("search");
+            let mut answer =
+                crate::response::forward_collection(&pack, String::new(), hits).expect("render");
+            crate::response::localize_forward_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &in_language(code),
+            )
+            .expect("localize");
+            named(&answer.features[0].properties.common)
+        };
+        let answer = |name: &str, label: &str, street: &str| {
+            (
+                name.to_string(),
+                label.to_string(),
+                Some(street.to_string()),
+            )
+        };
+        let dutch = answer("5 Nieuwstraat", "5 Nieuwstraat", "Nieuwstraat");
+        let local = answer("5 Rue Neuve", "5 Rue Neuve", "Rue Neuve");
+        let elsewhere = answer("7 Rue Neuve", "7 Rue Neuve", "Rue Neuve");
+        assert_eq!(reversed(4.002, 51.2003, "nl"), dutch);
+        assert_eq!(reversed(4.002, 51.2003, "fr"), local);
+        assert_eq!(reversed(4.002, 51.2003, ""), local);
+        assert_eq!(reversed(4.002, 51.2503, "nl"), elsewhere);
+        assert_eq!(found("5 Rue Neuve", "nl"), dutch);
+        assert_eq!(found("5 Rue Neuve", "nl,fr"), dutch);
+        assert_eq!(found("7 Rue Neuve", "nl"), elsewhere);
+    }
+
+    fn street_of_parts_in_two_languages(map: &mut Map) {
+        let street = [map.point(51.3, 4.0, &[]), map.point(51.3, 4.004, &[])];
+        map.over(
+            &street,
+            &[
+                ("highway", "residential"),
+                ("name", "Station Road"),
+                ("name:nl", "Stationsweg"),
+            ],
+        );
+        map.point(
+            51.3003,
+            4.002,
+            &[("addr:housenumber", "9"), ("addr:street", "Station Road")],
+        );
+    }
+
+    #[test]
+    fn a_translated_street_is_split_as_its_new_name() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let parts = |code: &str| {
+            let mut answer = reverse_at(4.002, 51.3003);
+            let languages = crate::response::Languages::parse(code).expect("language");
+            crate::response::localize_reverse_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &languages,
+            )
+            .expect("localize");
+            let address = answer.features[0].properties.common.address.clone();
+            (address.street, address.street_parts)
+        };
+        assert_eq!(
+            parts(""),
+            (
+                Some("Station Road".to_string()),
+                Some(crate::response::StreetParts {
+                    name: "Station".to_string(),
+                    kind: Some("Road".to_string()),
+                    ..Default::default()
+                })
+            )
+        );
+        assert_eq!(parts("nl"), (Some("Stationsweg".to_string()), None));
+    }
+
+    #[test]
+    fn a_further_language_the_street_is_named_in_comes_back_as_a_translation() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let found = |code: &str| {
+            let mut hits = searcher
+                .search(&search_options("5 Rue Neuve", 1, Some("address")))
+                .expect("search");
+            for hit in &mut hits {
+                hit.highlights = crate::search::typed_highlights("5 Rue Neuve", &hit.record.label);
+            }
+            let mut answer =
+                crate::response::forward_collection(&pack, String::new(), hits).expect("render");
+            let languages = crate::response::Languages::parse(code).expect("language");
+            crate::response::localize_forward_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &languages,
+            )
+            .expect("localize");
+            let properties = answer.features[0].properties.clone();
+            (
+                properties.common.name,
+                properties.common.translations,
+                properties.highlights,
+            )
+        };
+        let in_language = |code: &str, name: &str| {
+            Some(std::collections::BTreeMap::from([(
+                code.to_string(),
+                name.to_string(),
+            )]))
+        };
+        let (_, _, typed) = found("");
+        assert_ne!(typed, Vec::new());
+        assert_eq!(
+            found("nl,fr"),
+            (
+                "5 Nieuwstraat".to_string(),
+                in_language("fr", "5 Rue Neuve"),
+                Vec::new()
+            )
+        );
+        assert_eq!(
+            found("fr,nl"),
+            (
+                "5 Rue Neuve".to_string(),
+                in_language("nl", "5 Nieuwstraat"),
+                typed
+            )
+        );
+    }
+
+    fn port_avenue(map: &mut Map) {
+        let [boundary, level, name] = admin("8", "València");
+        map.area(
+            [39.44, -0.36, 39.48, -0.30],
+            &[boundary, level, name, ("name:es", "Valencia")],
+        );
+        let avenue = [map.point(39.46, -0.35, &[]), map.point(39.46, -0.34, &[])];
+        map.over(
+            &avenue,
+            &[
+                ("highway", "residential"),
+                ("name", "Avinguda del Port"),
+                ("name:ca", "Avinguda del Port"),
+                ("name:es", "Avenida del Puerto"),
+            ],
+        );
+        let catalan = map.point(
+            39.4602,
+            -0.348,
+            &[
+                ("addr:housenumber", "26"),
+                ("addr:street", "Avinguda del Port"),
+            ],
+        );
+        map.keep("26 Avinguda del Port", catalan);
+        map.point(
+            39.4602,
+            -0.342,
+            &[
+                ("addr:housenumber", "80"),
+                ("addr:street", "Avenida del Puerto"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_house_tagged_with_another_name_of_its_street_takes_the_asked_one() {
+        let pack = ADMIN.pack();
+        let streets = crate::spatial_index::Reader::open(pack.container(), pack.records().clone())
+            .expect("street index");
+        let named = |code: &str| {
+            let mut answer = reverse_at(-0.342, 39.4602);
+            let languages = crate::response::Languages::parse(code).expect("language");
+            crate::response::localize_reverse_with_streets(
+                &pack,
+                &streets,
+                &mut answer,
+                &languages,
+            )
+            .expect("localize");
+            let common = &answer.features[0].properties.common;
+            (common.name.clone(), common.address.street.clone())
+        };
+        let answer = |name: &str, street: &str| (name.to_string(), Some(street.to_string()));
+        assert_eq!(
+            named(""),
+            answer("80 Avenida del Puerto", "Avenida del Puerto")
+        );
+        assert_eq!(
+            named("ca"),
+            answer("80 Avinguda del Port", "Avinguda del Port")
+        );
+        assert_eq!(
+            named("es"),
+            answer("80 Avenida del Puerto", "Avenida del Puerto")
+        );
+    }
+
+    #[test]
+    fn a_house_is_found_by_another_name_of_its_street() {
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let id = format!("osm:node:{}", ADMIN.kept["26 Avinguda del Port"]);
+        for query in [
+            "26 Avinguda del Port, València",
+            "26 Avenida del Puerto, Valencia",
+            "Avenida del Puerto 26, Valencia",
+        ] {
+            let hits = searcher
+                .search(&search_options(query, 1, None))
+                .expect("search");
+            let found = hits
+                .iter()
+                .map(|hit| (hit.record.id.clone(), hit.record.name.clone(), hit.fallback))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                found,
+                [(id.clone(), "26 Avinguda del Port".to_string(), false)],
+                "{query}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_street_is_suggested_by_the_name_typed_unless_a_language_is_asked() {
+        use crate::http::{server::router_tests::state_for, test_reply::get_ok};
+        let router = crate::runtime::build_router(state_for(&ADMIN.built.pack(), true), None, None);
+        for (typed, lang, label) in [
+            ("Avenida%20del%20Pue", "", "Avenida del Puerto, Valencia"),
+            ("Avinguda%20del%20Po", "", "Avinguda del Port, València"),
+            (
+                "Avenida%20del%20Pue",
+                "&lang=ca",
+                "Avinguda del Port, València",
+            ),
+        ] {
+            let answer = get_ok(
+                &router,
+                format!("/autocomplete?q={typed}&layer=street{lang}"),
+            )
+            .await;
+            assert_eq!(
+                answer["features"][0]["properties"]["label"], label,
+                "{typed}{lang}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn google_says_which_language_names_the_street() {
+        use crate::http::{server::router_tests::state_for, test_reply::get_ok};
+        let router = crate::runtime::build_router(state_for(&ADMIN.built.pack(), true), None, None);
+        for (asked, street, code) in [
+            ("es", "Avenida del Puerto", serde_json::json!("es")),
+            ("ca", "Avinguda del Port", serde_json::json!("ca")),
+            ("de", "Avinguda del Port", serde_json::Value::Null),
+        ] {
+            let answer = get_ok(
+                &router,
+                format!(
+                    "/compat/google/v4/geocode/address?addressQuery=26%20Avinguda%20del%20Port,%20Val%C3%A8ncia&languageCode={asked}"
+                ),
+            )
+            .await;
+            let route = answer["results"][0]["addressComponents"]
+                .as_array()
+                .expect("components")
+                .iter()
+                .find(|component| component["types"][0] == "route")
+                .expect("a route");
+            assert_eq!(
+                (&route["longText"], &route["languageCode"]),
+                (&serde_json::json!(street), &code),
+                "{asked}"
+            );
+        }
     }
 
     fn villages(map: &mut Map) {

@@ -46,6 +46,7 @@ pub mod places;
 mod publication;
 pub mod record_store;
 pub mod spatial_index;
+mod street_names;
 pub mod text_index;
 pub(crate) mod tiger;
 pub(crate) use publication::generation_root;
@@ -465,6 +466,7 @@ pub struct Writer {
     census_codes: HashMap<RowIndex, String>,
     default_languages: HashMap<RowIndex, String>,
     language_names: HashMap<RowIndex, LanguageNames>,
+    street_names: street_names::Writer,
     extents: Vec<(RowIndex, Extent)>,
     timezones: Option<AreaZones>,
     postcode_areas: Arc<PostcodeAreas>,
@@ -690,6 +692,7 @@ impl Writer {
                 options.text_index_memory_bytes,
             )?,
             spatial: spatial_index::Writer::new(&scratch)?,
+            street_names: street_names::Writer::new(&scratch)?,
             dictionaries: Builder::new(&scratch, &options.memory, options.sorter_bytes),
             scratch,
             memory: Arc::clone(&options.memory),
@@ -823,6 +826,7 @@ impl Writer {
             text,
             spatial,
             layer_counts,
+            street_names,
             postcode_addresses,
             dictionaries,
             ..
@@ -932,6 +936,7 @@ impl Writer {
                             };
                             records.write(record, context)?;
                             spatial.add(first + offset as u64, record)?;
+                            street_names.add(first + offset as u64, record)?;
                             if let Record::Postcode(postcode) = record {
                                 postcode_addresses
                                     .add(postcode.country, postcode.source.record_count);
@@ -981,6 +986,7 @@ impl Writer {
             census_codes,
             default_languages,
             language_names,
+            street_names,
             extents,
             timezones,
             postcode_addresses,
@@ -1046,6 +1052,7 @@ impl Writer {
             &language_names_to_bytes(&language_names),
         )?;
         drop(language_names);
+        street_names.finish(&mut pack)?;
         pack.add(EXTENTS_SECTION, EXTENTS_VERSION, &extents_to_bytes(extents))?;
         if let Some(AreaZones { names, areas }) = timezones {
             pack.add(
@@ -1460,6 +1467,7 @@ pub struct Reader {
     census_codes: HashMap<RowIndex, String>,
     default_languages: HashMap<RowIndex, String>,
     language_names: HashMap<RowIndex, LanguageNames>,
+    street_names: street_names::Reader,
     extents: Extents,
     timezones: Timezones,
     pub(crate) tiger_ranges: tiger::Ranges,
@@ -1527,6 +1535,7 @@ impl Reader {
             .map(|bytes| language_names_from_bytes(&bytes))
             .transpose()?
             .unwrap_or_default();
+        let street_names = street_names::Reader::open(&container)?;
         let extents = container
             .optional_section(EXTENTS_SECTION, EXTENTS_VERSION)?
             .map(Extents::open)
@@ -1558,6 +1567,7 @@ impl Reader {
             census_codes,
             default_languages,
             language_names,
+            street_names,
             extents,
             timezones,
             tiger_ranges,
@@ -1638,25 +1648,15 @@ impl Reader {
     }
 
     pub fn language_name_as(&self, record_id: RowIndex, language: &str) -> Option<(&str, &str)> {
-        let names = self.language_names.get(&record_id)?;
-        let find = |wanted: &str| {
-            names
-                .iter()
-                .find(|(code, _)| code.eq_ignore_ascii_case(wanted))
-                .map(|(code, name)| (code.as_str(), name.as_str()))
-        };
-        find(language).or_else(|| {
-            let mut subtags = language.split(['-', '_']);
-            let base = subtags.next()?;
-            if base.len() == language.len() {
-                return None;
-            }
-            let found = find(base)?;
-            match subtags.find(|subtag| is_script_subtag(subtag)) {
-                Some(script) => written_in(found.1, script).then_some(found),
-                None => Some(found),
-            }
-        })
+        name_as(self.names_by_language(record_id), language)
+    }
+
+    pub(crate) fn names_no_street(&self) -> bool {
+        self.street_names.is_empty()
+    }
+
+    pub(crate) fn street_names(&self, street: RowIndex) -> Result<LanguageNames> {
+        self.street_names.of(street)
     }
 
     pub fn timezone(&self, record_id: RowIndex) -> Result<Option<&str>> {
@@ -1985,6 +1985,30 @@ fn written_in(name: &str, code: &str) -> bool {
         .filter(|script| !matches!(script, Script::Common | Script::Inherited))
         .peekable();
     letters.peek().is_some() && letters.all(|script| script == wanted)
+}
+
+pub(crate) fn name_as<'a>(
+    names: &'a [(String, String)],
+    language: &str,
+) -> Option<(&'a str, &'a str)> {
+    let find = |wanted: &str| {
+        names
+            .iter()
+            .find(|(code, _)| code.eq_ignore_ascii_case(wanted))
+            .map(|(code, name)| (code.as_str(), name.as_str()))
+    };
+    find(language).or_else(|| {
+        let mut subtags = language.split(['-', '_']);
+        let base = subtags.next()?;
+        if base.len() == language.len() {
+            return None;
+        }
+        let found = find(base)?;
+        match subtags.find(|subtag| is_script_subtag(subtag)) {
+            Some(script) => written_in(found.1, script).then_some(found),
+            None => Some(found),
+        }
+    })
 }
 
 impl crate::parse::lattice::LatticeTagger {
