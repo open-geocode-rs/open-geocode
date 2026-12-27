@@ -291,6 +291,8 @@ pub struct Common {
     #[schema(example = json!(["10 King Street West", "Toronto, ON M5H 1A1", "Canada"]))]
     pub address_lines: Vec<String>,
     /// Address parts stated by the source record.
+    /// With `lang`, the street and the areas are named in the language asked,
+    /// where the Pack has that name.
     #[serde(skip_serializing_if = "Address::is_empty")]
     pub address: Address,
     /// Areas containing the result for forward geocoding.
