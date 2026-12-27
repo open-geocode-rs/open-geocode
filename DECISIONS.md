@@ -124,6 +124,41 @@ Evidence.
 Gütersloh, Berlin, Hamburg, kreisfreie Stadt.
 The same rule is applied in the PlaceLayer::Region and PlaceLayer::District branches.
 
+### Training takes the suburb of a row from the layer of an area, not from its tier
+
+Where. `Suburbs` in `src/builder/training.rs`.
+
+A rendered row gets a suburb when its address states none, in three rows of ten.
+The suburb is the smallest named area around the record whose own layer is neighbourhood, on whatever tier the chain names it.
+The tier of an area depends on what else covers the point, so an area of the sublocality layer can stand on the neighbourhood tier.
+That says how to list the areas of one point, and not how people write addresses.
+In Bulgaria housing estates moved to that tier when the districts of Sofia took the sublocality, and an estate is written in the place of a street, with the block after it.
+
+`a_suburb_is_an_area_of_the_neighbourhood_layer_on_whatever_tier_it_is_named` checks every record of a generated map.
+
+Rejected.
+
+- **Take the area on the neighbourhood tier.** The parser learned estates as suburbs, and `ж.к. Надежда 1 бл. 115` answered the estate instead of the block.
+- **Teach no suburb.** It reads the most Bulgarian block numbers, but it loses addresses in Île-de-France.
+
+Evidence.
+
+Right first results, within 100 m, as the mean over the training seeds.
+Before is the code below the ordered tiers.
+The spread is the standard deviation between seeds, and the largest of the four columns is given.
+
+| Queries | Before | Tier | Layer | No suburb | Spread |
+|---|---|---|---|---|---|
+| Bulgaria, 1,000 with a block number | 842.8 | 784.0 | 859.2 | 894.8 | 17.8 |
+| Luxembourg, 4,000 | 3,869.0 | 3,868.5 | 3,869.0 | 3,869.2 | 1.2 |
+| Valencia, 492 | 147.6 | 144.6 | 146.5 | 146.5 | 3.5 |
+| Île-de-France, 376 | 164.0 | 161.0 | 164.0 | 158.8 | 5.8 |
+| Vienna, 652 | 616.8 | 618.2 | 617.8 | 617.8 | 1.9 |
+
+Every mean is over at least four seeds.
+The columns Before and Layer have five in Bulgaria, eight in Valencia, and ten and twelve in Île-de-France.
+So the layer gains in Bulgaria, and its other differences from before are smaller than the spread.
+
 ### A query is decoded only under its candidate countries, never against a global reading
 
 Where. `countries` and `best` in `src/parse/lattice/decode.rs`.

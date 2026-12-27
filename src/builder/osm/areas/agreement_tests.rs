@@ -241,6 +241,10 @@ impl Drawn {
     }
 }
 
+pub(in crate::builder) fn drawn_pack() -> &'static Reader {
+    &DRAWN.pack
+}
+
 fn records(layer: Layer) -> Vec<(RowIndex, [f64; 2])> {
     let records = DRAWN.pack.records();
     (0..DRAWN.pack.manifest().record_count)

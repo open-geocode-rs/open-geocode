@@ -9,7 +9,7 @@ use std::{
 
 use crate::error::{Error, Result};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use unicode_script::{Script, UnicodeScript};
 
@@ -29,7 +29,7 @@ use crate::{
     memory::{Budget, Reservation, Spillable},
     pack::{Reader, RowIndex},
     parse::types::Label,
-    record::{AddressComponents, Layer, PlaceLayer, Record},
+    record::{AddressComponents, Layer, PlaceLayer, Record, context::AdminContextTuple},
     records,
     resources::Resources,
     util::{
@@ -1365,9 +1365,28 @@ impl Seen {
     }
 }
 
+struct Suburbs(FxHashSet<RowIndex>);
+
+impl Suburbs {
+    fn of(pack: &Reader) -> Self {
+        let areas = pack.atoms().areas().into_values();
+        Self(
+            areas
+                .filter(|area| area.label == PlaceLayer::Neighbourhood)
+                .map(|area| area.key)
+                .collect(),
+        )
+    }
+
+    fn around(&self, tuple: &AdminContextTuple) -> Option<RowIndex> {
+        tuple.parent_record_ids().find(|area| self.0.contains(area))
+    }
+}
+
 struct Renderer<'a> {
     pack: &'a Reader,
     tagger: &'a LatticeTagger,
+    suburbs: Suburbs,
     names: FxHashMap<RowIndex, Rc<[String]>>,
     country_codes: FxHashMap<RowIndex, Option<CountryCode>>,
     localities: RefCell<FxHashMap<String, bool>>,
@@ -1383,6 +1402,7 @@ impl<'a> Renderer<'a> {
         Self {
             pack,
             tagger,
+            suburbs: Suburbs::of(pack),
             names: FxHashMap::default(),
             country_codes: FxHashMap::default(),
             localities: RefCell::default(),
@@ -1976,7 +1996,7 @@ impl<'a> Renderer<'a> {
             locality,
             district,
             island: self.name(tuple.place_record_id(), random)?,
-            suburb: self.name(tuple.neighbourhood_record_id(), random)?,
+            suburb: self.name(self.suburbs.around(&tuple), random)?,
             region,
             country,
             country_code,
@@ -2233,6 +2253,9 @@ fn typo(word: &str, random: &mut SplitMix64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    use crate::builder::osm::areas::agreement_tests::drawn_pack;
     use crate::pack::fixture::PackFixture;
     use crate::parse::lattice::dictionary::Entry;
     use crate::test_support::TempDir;
@@ -2325,6 +2348,46 @@ mod tests {
         assert!(
             counts.iter().all(|&count| count < rows / 5),
             "each in a small share of rows: {counts:?}"
+        );
+    }
+
+    #[test]
+    fn a_suburb_is_an_area_of_the_neighbourhood_layer_on_whatever_tier_it_is_named() {
+        let pack = drawn_pack();
+        let areas = pack.atoms().areas();
+        let names = areas
+            .iter()
+            .map(|(&id, area)| (pack.records().names(id).expect("names").remove(0), area))
+            .collect::<HashMap<_, _>>();
+        let tagger = LatticeTagger::new(
+            Dictionaries::from_entries([] as [(Field, &str, Entry); 0]),
+            Weights::zero(),
+        );
+        let mut renderer = Renderer::new(pack, &tagger);
+        let mut random = SplitMix64(312);
+        let (mut on_its_tier, mut deeper, mut others) = (0, 0, 0);
+        for id in 0..pack.manifest().record_count {
+            let Some(context) = pack.boundary_context(id).expect("context") else {
+                continue;
+            };
+            let tuple = context.admin_context;
+            let expected = tuple
+                .parent_record_ids()
+                .filter_map(|id| areas.get(&id))
+                .filter(|area| area.label == PlaceLayer::Neighbourhood)
+                .min_by(|left, right| left.size.total_cmp(&right.size))
+                .map(|area| area.key);
+            let suburb = renderer.context(id, &mut random).expect("areas").suburb;
+            let taught = suburb.map(|name| names[&name].key);
+            assert_eq!(taught, expected, "record {id} in {tuple:?}");
+            let on_the_tier = tuple.neighbourhood_record_id();
+            on_its_tier += usize::from(taught.is_some() && taught == on_the_tier);
+            deeper += usize::from(taught.is_some() && taught != on_the_tier);
+            others += usize::from(taught.is_none() && on_the_tier.is_some());
+        }
+        assert!(
+            on_its_tier > 10 && deeper > 2 && others > 10,
+            "{on_its_tier} {deeper} {others}"
         );
     }
 

@@ -35,15 +35,15 @@ mod reference;
 pub(crate) mod runtime;
 mod samples;
 mod scalar;
-pub(super) use evidence::{Evidence, SampledHouse, SettlementPoint};
 use nesting::ChainCheck;
 pub use nesting::ChainReport;
 pub(super) use places::PlacePoint;
 use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
 #[cfg(test)]
+pub(in crate::builder) mod agreement_tests;
+#[cfg(test)]
 mod arithmetic_tests;
-mod agreement_tests;
 #[cfg(test)]
 pub(crate) mod pack_tests;
 #[cfg(test)]
