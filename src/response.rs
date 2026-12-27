@@ -700,10 +700,8 @@ impl<'a> Contexts<'a> {
             let Some(mut area) = self.area(Some(row))? else {
                 continue;
             };
-            let mut admin_level = None;
-            if covering.areas.contains(&row) {
-                admin_level = self.pack.area_tags(row)?.and_then(|tags| tags.admin_level);
-            } else {
+            let admin_level = self.pack.area_tags(row)?.and_then(|tags| tags.admin_level);
+            if !covering.areas.contains(&row) {
                 area.source = Some(AreaSource::Point);
             }
             listed.push(HierarchyArea {

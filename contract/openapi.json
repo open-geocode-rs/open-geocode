@@ -398,7 +398,7 @@
           },
           "source": {
             "$ref": "#/components/schemas/AreaSource",
-            "description": "Present on `locality` of `context`, and on a town of `hierarchy` that\nis mapped as a point."
+            "description": "Present on `locality` of `context`, and on an area of `hierarchy` that\nis near the result and is not known to cover it."
           },
           "translations": {
             "additionalProperties": {
@@ -690,7 +690,7 @@
             "type": "object"
           }
         ],
-        "description": "One area around a result. `hierarchy` lists every area that covers the\nresult's point, also the areas no `context` field holds."
+        "description": "One area around a result. `hierarchy` lists every area that covers the\nresult's point, also the areas no `context` field holds. It also lists the\nareas of `context` that come from the nearest record and are not known to\ncover the point, each with the source `point`. A point that no area covers\nlists all areas of that record this way."
       },
       "Highlight": {
         "description": "A range of a result's `label` that the typed text matched.\n\n`start` and `end` count Unicode scalar values from the start of the\nlabel, `end` exclusive. They are not bytes and not UTF-16 code units, so\na client converts them to the offsets its strings use.\n\nSearch matches typed words against the record, not against the label,\nso each typed word is placed by finding it again in the label, cut into\nwords and folded as the index folds text. `elysee` marks `Élysée`. A\nword still being typed marks only the letters typed so far, and a word\nmatched through a typo marks the whole label word.",

@@ -104,6 +104,7 @@ impl<K: Copy + Ord> ChainArea<K> {
 pub(crate) struct Covering {
     pub(crate) tiers: NamedTiers<RowIndex>,
     pub(crate) areas: Vec<RowIndex>,
+    pub(crate) nearby: Vec<RowIndex>,
     pub(crate) basis: Option<TownBasis>,
 }
 
@@ -116,6 +117,7 @@ impl Covering {
         Self {
             tiers: name_chain(areas.iter().copied(), town.map(|(town, _)| town)),
             areas: areas.into_iter().map(|area| area.key).collect(),
+            nearby: Vec::new(),
             basis: town.map(|(_, basis)| basis),
         }
     }
@@ -132,7 +134,7 @@ impl Covering {
     }
 
     pub(crate) fn with_the_areas_nearby(&self) -> Vec<RowIndex> {
-        let mut listed = self.areas.clone();
+        let mut listed = [self.areas.as_slice(), &self.nearby].concat();
         for (tier, area) in PlaceLayer::ALL.into_iter().zip(self.tiers) {
             let Some(area) = area.filter(|area| !listed.contains(area)) else {
                 continue;

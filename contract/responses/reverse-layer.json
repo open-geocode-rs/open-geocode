@@ -38,6 +38,7 @@
             "code": "CA",
             "id": "osm:relation:1",
             "name": "Canada",
+            "source": "point",
             "tiers": [
               "country"
             ]
@@ -46,6 +47,7 @@
             "code": "CA-ON",
             "id": "osm:relation:2",
             "name": "Ontario",
+            "source": "point",
             "tiers": [
               "region"
             ]
@@ -53,6 +55,7 @@
           {
             "id": "osm:relation:3",
             "name": "Toronto",
+            "source": "point",
             "tiers": [
               "locality"
             ]

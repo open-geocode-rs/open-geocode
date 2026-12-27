@@ -161,7 +161,13 @@ impl<'a> Town<'a> {
     }
 
     fn is_said_by_its_short_name(self, said: &str) -> bool {
-        self.short_name().is_some_and(|name| name.is_said(said))
+        self.short_name().is_some_and(|name| name.is_said(said)) && !self.is_said_in_full(said)
+    }
+
+    fn is_said_in_full(self, said: &str) -> bool {
+        let names = self.names();
+        self.short_name().is_some_and(|short| short.key != said)
+            && (names.key == said || names.is_another(said))
     }
 
     fn keys(self) -> impl Iterator<Item = &'a str> {
@@ -302,7 +308,8 @@ impl<'a> Spot<'a> {
             .or_else(|| {
                 let town = first?;
                 let settlement_name = key.is_some_and(|said| town.is_said_by_its_short_name(said))
-                    || votes.use_the_short_name(town);
+                    || !key.is_some_and(|said| town.is_said_in_full(said))
+                        && votes.use_the_short_name(town);
                 let source = if settlement_name {
                     AreaSource::Map
                 } else {
@@ -328,7 +335,8 @@ impl<'a> Spot<'a> {
             town,
             basis: TownBasis {
                 source: AreaSource::Address,
-                settlement_name: settlement_name || town.is_said_by_its_short_name(said),
+                settlement_name: settlement_name && !town.is_said_in_full(said)
+                    || town.is_said_by_its_short_name(said),
             },
         };
         if let Some(first) = first.filter(|first| said == first.names().key) {

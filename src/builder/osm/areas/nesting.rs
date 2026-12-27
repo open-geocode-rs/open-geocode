@@ -193,3 +193,60 @@ impl<A> AtomBlock<A> {
             }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZES: [(PlaceLayer, f64); 4] = [
+        (PlaceLayer::Country, 100.0),
+        (PlaceLayer::Region, 50.0),
+        (PlaceLayer::District, 20.0),
+        (PlaceLayer::Locality, 10.0),
+    ];
+
+    fn refusal(sizes: [(PlaceLayer, f64); 4]) -> Option<String> {
+        let mut named = NamedTiers::<u64>::default();
+        let chain = sizes.map(|(tier, size)| {
+            named[tier as usize] = Some(tier as u64);
+            ChainArea {
+                key: tier as u64,
+                label: tier,
+                admin_level: None,
+                size,
+            }
+        });
+        let mut check = ChainCheck::default();
+        check.chain(&chain, &named);
+        check.finish(|key| key.to_string()).refusal()
+    }
+
+    fn resized(tier: PlaceLayer, size: f64) -> [(PlaceLayer, f64); 4] {
+        SIZES.map(|(other, held)| (other, if other == tier { size } else { held }))
+    }
+
+    #[test]
+    fn a_finer_tier_larger_than_a_coarser_one_is_refused() {
+        assert_eq!(refusal(SIZES), None);
+        let reason = "1 chains of areas name a finer tier larger than a coarser one";
+        for (tier, size) in [
+            (PlaceLayer::Region, 101.0),
+            (PlaceLayer::District, 51.0),
+            (PlaceLayer::Locality, 21.0),
+        ] {
+            assert_eq!(refusal(resized(tier, size)).as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn only_a_town_larger_than_its_region_may_stand_before_it() {
+        assert_eq!(refusal(resized(PlaceLayer::Locality, 51.0)), None);
+        for size in [21.0, 50.0, 101.0] {
+            let refused = refusal(resized(PlaceLayer::Locality, size));
+            assert!(refused.is_some(), "{size}");
+        }
+        let mut district = resized(PlaceLayer::Locality, 60.0);
+        district[2].1 = 55.0;
+        assert!(refusal(district).is_some());
+    }
+}

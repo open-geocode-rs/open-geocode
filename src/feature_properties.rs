@@ -224,8 +224,8 @@ pub struct ContextArea {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = json!({"de": "Genf"}))]
     pub translations: Option<BTreeMap<String, String>>,
-    /// Present on `locality` of `context`, and on a town of `hierarchy` that
-    /// is mapped as a point.
+    /// Present on `locality` of `context`, and on an area of `hierarchy` that
+    /// is near the result and is not known to cover it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<AreaSource>,
     #[serde(skip)]
@@ -243,7 +243,10 @@ pub struct ContextArea {
 }
 
 /// One area around a result. `hierarchy` lists every area that covers the
-/// result's point, also the areas no `context` field holds.
+/// result's point, also the areas no `context` field holds. It also lists the
+/// areas of `context` that come from the nearest record and are not known to
+/// cover the point, each with the source `point`. A point that no area covers
+/// lists all areas of that record this way.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct HierarchyArea {
     #[serde(flatten)]

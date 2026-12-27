@@ -21,7 +21,7 @@ use crate::{
     http::server::AppState,
     limits::Limits,
     pack::Reader,
-    record::{Layer, PlaceLayer, Record, RowIndex},
+    record::{Layer, PlaceLayer, Record, RowIndex, chain::Covering},
     response::{Contexts, forward_feature, reverse_collection},
     reverse::{GeocodeOptions, PackReverseGeocoder},
     runtime::build_router,
@@ -272,6 +272,10 @@ fn found(address: &str) -> ForwardFeature {
 }
 
 fn located(point: [f64; 2], layer: Option<Layer>) -> Common {
+    nearest(point, layer).expect("a result")
+}
+
+fn nearest(point: [f64; 2], layer: Option<Layer>) -> Option<Common> {
     let response = DRAWN
         .reverse
         .reverse(GeocodeOptions {
@@ -281,7 +285,8 @@ fn located(point: [f64; 2], layer: Option<Layer>) -> Common {
         .expect("reverse");
     let mut answer = reverse_collection(&DRAWN.pack, &response).expect("reverse answer");
     answer.list_hierarchies(&DRAWN.pack).expect("hierarchies");
-    answer.features.swap_remove(0).properties.common
+    let nearest = answer.features.into_iter().next();
+    nearest.map(|feature| feature.properties.common)
 }
 
 #[test]
@@ -500,7 +505,7 @@ fn a_point_with_no_record_near_it_names_the_town_a_street_or_poi_there_names() {
 fn a_point_loses_no_area_the_record_near_it_filled_in_before() {
     let houses = records(Layer::Address);
     let mut random = SplitMix64(41);
-    let mut filled = 0;
+    let (mut filled, mut abroad) = (0, 0);
     for _ in 0..4_000 {
         let point = [COUNTRY_CELLS * COUNTRIES.len(), COUNTRY_CELLS]
             .map(|side| (random.below(2 * side) as f64 + 0.5) * STEP / 2.0);
@@ -508,8 +513,18 @@ fn a_point_loses_no_area_the_record_near_it_filled_in_before() {
         let outlines = DRAWN.pack.atoms().covering(point).expect("areas");
         let stored = DRAWN.pack.covering_record(house).expect("stored areas");
         let read = DRAWN.pack.covering_point(point, house).expect("areas");
+        let country = |covering: &Covering| covering.tier(PlaceLayer::Country);
+        let is_in_the_same_country =
+            country(&outlines).is_none_or(|here| country(&stored) == Some(here));
+        abroad += usize::from(!is_in_the_same_country);
+        if !is_in_the_same_country {
+            assert_eq!(read, outlines, "{house} at {point:?}");
+        }
         for tier in PlaceLayer::ALL {
-            let before = outlines.tier(tier).or_else(|| stored.tier(tier));
+            let before = outlines.tier(tier).or_else(|| {
+                let of_the_record = stored.tier(tier);
+                of_the_record.filter(|_| is_in_the_same_country)
+            });
             assert!(
                 before.is_none_or(
                     |area| read.tiers.contains(&Some(area)) || read.areas.contains(&area)
@@ -522,11 +537,47 @@ fn a_point_loses_no_area_the_record_near_it_filled_in_before() {
         let covers = |area| outlines.areas.contains(&area);
         assert!(
             read.tier(PlaceLayer::Locality).is_some()
-                || stored.tier(PlaceLayer::Locality).is_none_or(covers),
+                || stored.tier(PlaceLayer::Locality).is_none_or(covers)
+                || !is_in_the_same_country,
             "{house} at {point:?}"
         );
     }
-    assert!(filled > 100, "{filled}");
+    assert!(filled > 100 && abroad > 100, "{filled} {abroad}");
+}
+
+#[test]
+fn every_listed_area_covers_the_point_or_is_marked_as_near_it() {
+    let bounds = drawn_map().areas.into_iter().collect::<BTreeMap<_, _>>();
+    let mut random = SplitMix64(43);
+    let (mut marked, mut outside) = (0, 0);
+    for (house, near) in records(Layer::Address) {
+        for _ in 0..32 {
+            let point = near.map(|at| at + (random.below(90) as f64 - 44.5) / 200.0 * STEP);
+            let covers = |[west, south, east, north]: [usize; 4]| {
+                let [west, south, east, north] =
+                    [west, south, east, north].map(|side| side as f64 * STEP);
+                (west..=east).contains(&point[0]) && (south..=north).contains(&point[1])
+            };
+            let is_outside = !bounds.values().any(|bounds| covers(*bounds));
+            let Some(found) = nearest(point, Some(Layer::Address)) else {
+                continue;
+            };
+            let listed = found.hierarchy;
+            for area in &listed {
+                let is_marked = area.area.source == Some(AreaSource::Point);
+                let drawn = bounds.get(area.area.name.as_str());
+                assert_eq!(
+                    !is_marked,
+                    drawn.is_some_and(|bounds| covers(*bounds)),
+                    "{} for {house} at {point:?}",
+                    area.area.name
+                );
+                marked += usize::from(is_marked && drawn.is_some());
+            }
+            outside += usize::from(is_outside && !listed.is_empty());
+        }
+    }
+    assert!(marked > 50 && outside > 5, "{marked} {outside}");
 }
 
 fn cities_that_hold_their_region() -> Map {

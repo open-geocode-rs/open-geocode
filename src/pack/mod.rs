@@ -1955,13 +1955,29 @@ impl Reader {
         covering: &mut Covering,
     ) -> Result<()> {
         let own = self.covering_record(record_id)?;
-        if covering.areas.is_empty() || covering.areas == own.areas {
+        if covering.areas == own.areas {
             *covering = own;
+            return Ok(());
+        }
+        if covering.areas.is_empty() && covering.nearby.is_empty() {
+            *covering = Covering {
+                areas: Vec::new(),
+                nearby: own.areas,
+                ..own
+            };
+            return Ok(());
+        }
+        let countries = [&*covering, &own].map(|held| held.tier(PlaceLayer::Country));
+        if let [Some(here), Some(there)] = countries
+            && here != there
+        {
             return Ok(());
         }
         for (tier, area) in PlaceLayer::ALL.into_iter().zip(own.tiers) {
             if covering.tier(tier).is_none()
-                && let Some(area) = area.filter(|area| !covering.areas.contains(area))
+                && let Some(area) = area.filter(|area| {
+                    !covering.areas.contains(area) && !covering.nearby.contains(area)
+                })
             {
                 covering.name(tier, area);
                 if tier == PlaceLayer::Locality {

@@ -1722,12 +1722,15 @@ A statement is refused in four cases.
 
 An area is linked to a settlement when a place node is its `label` member, when a node inside it has the same Wikidata item, or when the area has that `place` tag itself.
 A name alone and an `admin_centre` member are no link.
-In the third rule an area has a settlement of its own when it is linked, or when a `city` or `town` node inside it has its name.
+The third rule looks at the `city` and `town` nodes inside an area that has no link.
+It leaves the area as the town when one of those nodes has a name that no linked area around it has.
 A `village` node does not count there, because a district often holds a village of its name.
 A stated name counts by what it means here: the area's own name, a name of its settlement in any language, or one of those with one or two characters after it, as in "København V".
 
 A linked settlement whose name is part of its area's longer name can give the area its name.
-The address decides when it states the area: it must state the settlement's name itself, and "Neustadt in Holstein" does not state Neustadt.
+The address decides when it states the area.
+The short name is shown when the address states the settlement's name itself, and never when it states a longer name of the area.
+So "Neustadt in Holstein" does not show Neustadt, and "Hasle LU" does not show Hasle, though LU looks like a postal suffix.
 Without such a statement, half of three or more addresses in the area must use the short name.
 So a point in Cidade de Maputo shows Maputo, with the `map` source when no other rule chose, and a house there that states Cidade de Maputo shows that.
 
@@ -1739,21 +1742,21 @@ A record's own statement never counts among its neighbours.
 The answer is the same wherever it is read.
 Votes are counted once in the build, the answer of each atom is stored in `areas/atoms`, and each record stores its own.
 Reverse gives a record its stored town when the point lies in the same set of areas, and gives another point the town of its atom.
-A point in other areas than the record beside it takes from that record each tier that its own areas leave empty.
+A point in other areas than the record beside it takes from that record each tier that its own areas leave empty, when both lie in one country.
 Those areas need not cover the point, so `hierarchy` lists them with the source `point`.
 `context.locality`, the label and every vendor's answer read this one town.
 `address.locality` keeps the word the address states, and so does a printed address line.
 
 What is not promised.
 
-- **A result can still show another town than its address.** Of 32,599 sampled houses that state a town, a replay of these rules shows it for 86.4 percent, against 72.0 percent before.
+- **A result can still show another town than its address.** Of 32,599 sampled houses that state a town, a replay of these rules shows exactly that name for 79.7 percent, against 66.6 percent before.
 - **Some answers are wrong or get worse.** `known_wrong.tsv` beside the tests lists every wrong answer among the places in `places.json`, with the town shown before.
   The test fails when one of those places gets a new wrong answer, and it says nothing about other places.
   İzmit stays Kocaeli because its statement is refused, and a point in Çeşme shows İzmir.
   A point in الاضارع, Panasqueira or Kalamu shows the city around it once the house's own vote is left out.
 - **The full stated name stays even when the short one is better known.** An address that states "City of Edinburgh" shows City of Edinburgh, and one that states "Bogotá, Ciudad" shows that.
   A point there can show the short name when its neighbours use it.
-- An address and a point beside it can show two towns, which happened for 11.7 percent of the houses.
+- An address and a point beside it can show two towns, which happened for about 12 percent of the houses.
   A set of areas that holds two towns gives every point in it one answer.
   So a point in Bilthoven shows De Bilt and one in Ter Aar shows Nieuwkoop.
 - A point in Aarhus shows Aarhus Kommune, because its only settlement member is an `admin_centre`.
@@ -1761,7 +1764,8 @@ What is not promised.
 - Auckland stays Waitematā and Macau stays 珠海市.
 - An isolated town with fewer than three addresses that states a larger linked region shows the region.
 - An import inside OpenStreetMap that states the municipality everywhere misleads the second rule.
-- Statements are weakest in Kuwait, Somalia, Taiwan, Thailand, Oman, the United Arab Emirates, Nepal, the Cayman Islands, Mauritania and Qatar, where between 10 and 49 percent are shown.
+- The exact stated name is shown least often in Cambodia, Kuwait, Somalia, Qatar, Bangladesh and Myanmar, for fewer than 10 percent of the houses.
+  Some of those show the same town in another language.
 - The rules were measured on samples and not on a build of the planet.
 
 Rejected.
@@ -1771,17 +1775,20 @@ Rejected.
 - **Trust a name match as a link.** A quarter often has the name of its town.
 - **Look for neighbours in wider areas, or accept three of them.** It repaired more houses and broke more of them.
 - **Never let a larger area replace a town.** It loses 18 right Czech and other register answers.
-- **Replace the areas of a point with those of the nearest record.** The record can lie across a border, so it only fills tiers the point lacks.
+- **Replace the areas of a point with those of the nearest record.** The record can lie across a border, so it only fills tiers the point lacks, and only inside one country.
 - **Count a longer stated name as the short one.** It took the stated name from 20 sampled houses, and it repaired none that a strict reading does not.
 - **A second field for the stated town.** `address.locality` holds it already.
 
 Evidence.
 
 The replay ran the Rust rules over 32,599 houses from `planet-areas-2026-12-21` with the areas, links and votes that surround each.
-It repaired 4,702 of them and took the right town from none.
+A house counts as right only when the shown name is the stated one, apart from case, accents and punctuation.
+With one first choice for both, the rules repaired 3,804 of them and took the stated town from none.
+Against the answers of the older planet file, they repaired 4,285 and changed 17.
+Those 17 state Ciutadella, whose area OpenStreetMap has since renamed Ciutadella de Menorca.
 For 2,343 houses the sample lacked the settlement that the earlier answer came from, and it was filled in from that answer.
-The replay is not in the repository.
-`kept.json` holds 44 houses that lost their town in earlier versions of these rules or of the replay, with the cause of each, and its test fails when one loses it again.
+The replay is not in the repository, because its input is 64 MB cut from the planet file by one-off scripts.
+`kept.json` holds 63 houses that lost their town in earlier versions of these rules or of the replay, with the cause of each, and its test fails when one loses it again.
 `places.json` holds real places with the areas OpenStreetMap draws around them, and the test beside it checks the town shown with an address and without one.
 Seeded tests draw places with any links, votes and statements, and check that a town is never lost, that nothing changes without a statement, votes or links, and that each refusal holds.
 `a_bulk_address_file_only_widens_how_far_a_town_point_reaches` builds one map with and without an imported file, and every town that changes becomes a town point.
@@ -3248,18 +3255,22 @@ Reverse reads the atoms at the query point.
 The vendor-compatible answers are written from the same context.
 A house placed between two others has no record at its point, so its areas are read from the atoms there.
 
-An answer never mixes the outlines of two points.
-Where an outline covers the point, a nearby record adds only the town mapped as a point that it belongs to, when no area fills the locality and both lie in one country.
-Where no outline covers the point at all, as beside a harbour, the answer takes the areas of the record it found.
+The outlines that cover the point come first, and the record found beside it never replaces one of them.
+That record fills each tier the outlines leave empty, unless the two lie in different countries.
+When a side has no country it fills them too.
+Where no outline covers the point at all, as beside a harbour, the answer takes all areas of the record it found.
+An area taken from the record is not known to cover the point, so `hierarchy` lists it with the source `point`.
 A country without an outline is taken from the region at the point.
 
 What is not promised.
 
+- **A filled tier can be wrong.** Inside one country the record can lie across a district border, and then its district does not hold the point.
 - The town point of an estimated house is that of its street, not one measured from the estimated point.
 
 Rejected.
 
-- **Fill the tiers a query point lacks from the nearest record.** An address across a border then supplied its own district to a point outside it.
+- **Fill nothing but a town point from the nearest record.** Reverse then lost areas it had always returned.
+- **Fill the tiers from a record in another country.** An address across a border then supplied its own district to a point outside it.
 - **Give an estimated house the areas of its street or number line.** A house at the far end of a line that crosses a border was answered with the wrong region and country.
 - **Name the tiers again for every search answer.** The build has done it, and one block read per answer costs more than the stored copy.
 
