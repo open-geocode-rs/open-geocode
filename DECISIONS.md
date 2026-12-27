@@ -191,6 +191,54 @@ Evidence.
 
 hauptstr versus estr.
 
+### Punctuation only separates words, and a listed abbreviation is one more reading
+
+Where. `split` in `src/util/fold.rs`, `abbreviation_texts` in `src/parse/lattice.rs`, `Abbreviations::rewritten` in `src/parse/lattice/abbreviations.rs`, `TextSearcher::abbreviation_texts` in `src/search/fields.rs`, `FormKind::Abbreviation` in `src/search/readings.rs` and `suggest` in `src/search/mod.rs`.
+
+What we do.
+
+- **One rule cuts every name and every query, in every script and country, and it reads no list.**
+  Every character that is not a letter, a digit or a mark ends a word: hyphen, dot, slash, apostrophe, U+2011, en dash and space alike.
+  "пр-кт", "пр.кт", "пр кт" and "пр-кт." are the words "пр" and "кт" on both sides, so a stored street is always found by its own text and by any other punctuation of it.
+- **Knowing that "пр-кт" means "проспект" is a dictionary's work, and it only adds readings.**
+  A form of a street type that is several words long ("пр кт", "b dul") is replaced by its full form, and a one-word full form by its listed forms of several words.
+  The rewritten query is one more form of the written address, as in "Another form of the written address is a reading, never a second search".
+  It runs only when no answer reads the street, and the house when one is asked for, and its answer joins only when it reads them, so the text as written always has its say first.
+  Autocomplete completes a rewritten query only when the text as written completes nothing.
+- **The Pack decides which rewrites count.**
+  A rewrite is read only when the text index holds every word it puts in, and at most four are read.
+
+What we do not do.
+
+- **Cut or join words by a list.** The first fix for #195 joined "пр-кт" into "пркт" in the query when a list named it.
+  Streets stored as "пр-кт Победы" were then no longer found by "пр-кт Победы 7", nor "B-dul Decebal" by its own name, and "C/Le Corbusier" lost its "Le" to the Italian "c.le".
+  Joining in the index as well needs every Pack rebuilt and leaves each unlisted country with the old behaviour.
+- **Index the joined and the split form together.** Names cut only at punctuation already agree on both sides, so the joined form would add postings for every hyphenated name and find nothing new.
+- **Read a rewrite beside the text when the text already found its street.** Lists of many languages share forms, so "c le" is also "cortile".
+- **Match abbreviations by subword embeddings such as fastText.** A vector gives a degree of likeness, and an abbreviation is a yes or a no.
+  By fastText's own subwords (3 to 6 letters), "б-р" and "бульвар" share none, while "просека" and "просек", two different road types, have a cosine of 0.70 against 0.11 for "пр-кт" and "проспект".
+  No model was trained, but training places words by their contexts, and "улица", "проспект" and "проезд" share theirs, so it should draw different road types closer.
+- **Mine the pairs from the build yet.** The lists stay the source until the design below is measured.
+
+Long-term design for the dictionary.
+
+The lists cover what libpostal and one Russian order name, and no list will cover every country.
+The build sees the same street written twice: a house's `addr:street` and the `name` of the way beside it, and `name`, `alt_name` and `short_name` on one way.
+Dropping the words both share leaves a pair such as "av" and "avenida".
+A trial matched `addr:street` against way names by shared words over three Geofabrik extracts downloaded on 23 December 2026, keeping pairs seen on two or more streets whose short side is a subsequence of the full side with the same first letter.
+Northern Brazil gave "av" avenida (30 streets), "ala" alameda (26), "r" rua (8), "tv" travessa (5) and "rod" rodovia (2), and Moldova "ул" улица (131), "пер" переулок (16) and "str" strada (6).
+Moldova also gave "strada" stradela (42), which are two streets, and "m" mihai (8), which is a given name, and Kaliningrad gave nothing but "ул" and one wrong pair, so "пр-кт" would still need the list there.
+A sound version therefore pairs a house only with the way it stands on, refuses a pair when both sides name streets of one town, keeps only a full side that the Pack already counts as a street type, and asks for support across several towns.
+It would write the pairs per country into a Pack section that feeds this same reading, so a wrong pair could still only add a reading that must then match a stored street.
+It needs a Pack format change and a measured false-pair rate on several countries, which is a feature of its own.
+
+Official abbreviations libpostal's list lacks are kept in og's own `official_street_types.txt` beside it, which names their source, so an update from libpostal cannot drop them.
+
+Evidence.
+
+"город москва, пр-кт ломоносовский, 18" answered 18 улица Космонавтов and "город москва, б-р ореховый, 3" answered Москва (#195).
+`src/search/punctuation_tests.rs` holds the properties: generated names in Latin, Cyrillic, Greek, Georgian and Arabic are cut alike and found under every punctuation, and the dictionary never takes an answer away.
+
 ### Hand transliteration tables for kana, Cyrillic and Greek
 
 Where. `to_latin` in `src/util/transliterate.rs`.

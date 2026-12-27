@@ -1,10 +1,11 @@
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::{collections::BTreeSet, ops::Range, sync::OnceLock};
 
 use rustc_hash::FxHashMap;
 
 use crate::util::fold::search_key;
 
 const STREET_TYPES: &str = include_str!("data/street_types.txt");
+const OFFICIAL_STREET_TYPES: &str = include_str!("data/official_street_types.txt");
 const DIRECTIONALS: &str = include_str!("data/directionals.txt");
 const CONCATENATED_SUFFIXES: &str = include_str!("data/concatenated_suffixes.txt");
 
@@ -16,6 +17,8 @@ pub(super) struct Abbreviations {
     full: FxHashMap<String, Vec<String>>,
     short: FxHashMap<String, Vec<String>>,
     glued: FxHashMap<String, Vec<String>>,
+    pub(super) apart: FxHashMap<String, Vec<String>>,
+    longest_apart: usize,
 }
 
 pub(super) fn abbreviations() -> &'static Abbreviations {
@@ -24,7 +27,11 @@ pub(super) fn abbreviations() -> &'static Abbreviations {
         let gluing = languages(CONCATENATED_SUFFIXES);
         let mut table = Abbreviations::default();
         let mut glued = FxHashMap::<String, BTreeSet<String>>::default();
-        for (list, glues) in [(STREET_TYPES, true), (DIRECTIONALS, false)] {
+        for (list, glues) in [
+            (STREET_TYPES, true),
+            (OFFICIAL_STREET_TYPES, true),
+            (DIRECTIONALS, false),
+        ] {
             for (language, forms) in phrases(list) {
                 let [full, variants @ ..] = &forms[..] else {
                     continue;
@@ -40,6 +47,23 @@ pub(super) fn abbreviations() -> &'static Abbreviations {
                             .or_default()
                             .extend(forms.iter().filter(|other| *other != form).cloned());
                     }
+                }
+            }
+        }
+        for line in STREET_TYPES
+            .lines()
+            .chain(OFFICIAL_STREET_TYPES.lines())
+            .filter(|line| !line.starts_with('#'))
+        {
+            let mut forms = line.split('|').filter_map(search_key);
+            let Some(full) = forms.next() else {
+                continue;
+            };
+            for form in forms.filter(|form| form.contains(' ') && *form != full) {
+                table.longest_apart = table.longest_apart.max(form.split(' ').count());
+                push(&mut table.apart, &form, &full);
+                if !full.contains(' ') {
+                    push(&mut table.apart, &full, &form);
                 }
             }
         }
@@ -94,6 +118,23 @@ impl Abbreviations {
         spellings.dedup();
         spellings.truncate(MAX_SPELLINGS);
         spellings
+    }
+
+    pub(super) fn rewritten(&self, words: &[&str]) -> Vec<(Range<usize>, &str)> {
+        (0..words.len())
+            .flat_map(|start| {
+                (start + 1..=words.len().min(start + self.longest_apart))
+                    .rev()
+                    .map(move |end| start..end)
+            })
+            .flat_map(|range| {
+                self.apart
+                    .get(&words[range.clone()].join(" "))
+                    .into_iter()
+                    .flatten()
+                    .map(move |full| (range.clone(), full.as_str()))
+            })
+            .collect()
     }
 
     pub(super) fn full_forms(&self, word: &str) -> &[String] {
