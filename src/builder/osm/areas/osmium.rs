@@ -20,10 +20,9 @@ use crate::{
 
 use super::super::{
     address::collect_clean_tags,
-    admin_levels::object_key,
     boundary::{
         AssetGeometry, AssetIssues, AssetOutline, AssetPolygon, BoundaryBuilder, BoundaryCandidate,
-        Vertex, area_census,
+        Vertex, area_census, object_key,
     },
     containment::{Shapes, fixed},
     locations::degrees,
@@ -33,6 +32,11 @@ use super::super::{
 pub(super) const VERSION: &str = "1.19.0";
 pub(super) const LIB_VERSION: &str = "2.23.0";
 const FILTERED: &str = "candidate.osm.pbf";
+const FILTERS: [&str; 3] = [
+    "ar/boundary",
+    "ar/place",
+    "n/place=city,town,village,suburb,borough,quarter,neighbourhood",
+];
 const OUTLINES: &str = "outlines.geojsonseq.zst";
 const FILTER_RECEIPT: &str = "filter-source.json";
 const ERRORS: &str = "export.log";
@@ -49,6 +53,7 @@ struct Source {
     modified_ns: String,
     osmium: String,
     libosmium: String,
+    filters: Vec<String>,
 }
 
 fn source(input: &Path) -> Result<Source> {
@@ -82,6 +87,7 @@ fn source(input: &Path) -> Result<Source> {
         modified_ns,
         osmium: VERSION.into(),
         libosmium: LIB_VERSION.into(),
+        filters: FILTERS.map(str::to_owned).into(),
     })
 }
 
@@ -119,7 +125,8 @@ pub(super) fn prepare(input: &Path, directory: &Path) -> Result<()> {
                 "--remove-tags",
             ])
             .arg(&input.path)
-            .args(["ar/boundary", "ar/place", "-o"])
+            .args(FILTERS)
+            .arg("-o")
             .arg(&filtered))?;
         save_source(directory, &filter_receipt, &input)?;
     }
@@ -168,7 +175,7 @@ fn verify_source(receipt: &Path, input: &Source) -> Result<()> {
     ))?;
     if *input != previous {
         return Err(Error::BadInput(format!(
-            "osmium receipt {} belongs to another PBF or osmium version",
+            "osmium receipt {} belongs to another PBF, osmium version or filter",
             receipt.display()
         )));
     }
@@ -702,6 +709,10 @@ fn descend(
             pending.extend(members.iter().rev().copied());
         }
     }
+}
+
+pub(super) fn places(work: &Path, progress: &Progress) -> Result<Vec<super::PlacePoint>> {
+    super::places::read(&work.join(FILTERED), progress)
 }
 
 pub(super) struct Gathered {

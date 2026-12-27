@@ -54,7 +54,8 @@
           },
           "locality": {
             "id": "osm:way:30",
-            "name": "East Town"
+            "name": "East Town",
+            "source": "fallback"
           },
           "place": {
             "id": "osm:way:50",
@@ -62,6 +63,32 @@
           }
         },
         "distance_m": 16.679262032489543,
+        "hierarchy": [
+          {
+            "admin_level": 2,
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland",
+            "tiers": [
+              "country"
+            ]
+          },
+          {
+            "admin_level": 8,
+            "id": "osm:way:30",
+            "name": "East Town",
+            "tiers": [
+              "locality"
+            ]
+          },
+          {
+            "id": "osm:way:50",
+            "name": "Garden Estate",
+            "tiers": [
+              "place"
+            ]
+          }
+        ],
         "id": "osm:node:1",
         "label": "8 Border Road",
         "layer": "address",
@@ -95,6 +122,17 @@
             "name": "Testland"
           }
         },
+        "hierarchy": [
+          {
+            "admin_level": 2,
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland",
+            "tiers": [
+              "country"
+            ]
+          }
+        ],
         "id": "osm:way:30",
         "label": "East Town",
         "layer": "locality",
@@ -156,9 +194,29 @@
           },
           "locality": {
             "id": "osm:way:30",
-            "name": "East Town"
+            "name": "East Town",
+            "source": "fallback"
           }
         },
+        "hierarchy": [
+          {
+            "admin_level": 2,
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland",
+            "tiers": [
+              "country"
+            ]
+          },
+          {
+            "admin_level": 8,
+            "id": "osm:way:30",
+            "name": "East Town",
+            "tiers": [
+              "locality"
+            ]
+          }
+        ],
         "id": "osm:way:50",
         "label": "Garden Estate",
         "layer": "place",

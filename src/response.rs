@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::error::{Error, Result};
 
 pub use crate::feature_properties::{
-    Accuracy, Address, Context, ContextArea, Highlight, PartMatch, QueryMatch, StreetParts,
+    Accuracy, Address, AreaSource, Context, ContextArea, HierarchyArea, Highlight, PartMatch,
+    QueryMatch, StreetParts,
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -11,6 +12,7 @@ use utoipa::ToSchema;
 use crate::{
     licences::OSM_DATASET,
     pack::{LanguageNames, Reader, RowIndex, Summary, name_as, text_index::street_search_text},
+    record::chain::Covering,
     record::labels,
     record::{
         AccessPoint, AddressComponents, Brand, Contact, InterpolationAddressComponents, Layer,
@@ -295,11 +297,21 @@ pub struct Common {
     /// where the Pack has that name.
     #[serde(skip_serializing_if = "Address::is_empty")]
     pub address: Address,
-    /// Areas containing the result for forward geocoding.
-    /// Reverse geocoding reports areas containing the query point when the
-    /// Pack includes reverse area geometry. Older Packs use the result's areas.
+    /// Areas around the result, and for an address found by `/reverse` the
+    /// areas around the point asked about. The fields run from the larger
+    /// area to the smaller. An area `context` has no field for is in
+    /// `hierarchy`.
     #[serde(skip_serializing_if = "Context::is_empty")]
     pub context: Context,
+    /// Every area that covers the result's point, outermost first, with the
+    /// `context` fields it fills. A mapped area that fills no field is here
+    /// too, so nothing `context` has no room for is lost. A town mapped only
+    /// as a point is listed with `source`. `hierarchy=false` leaves the list
+    /// out, and `/autocomplete` gives it only with `hierarchy=true`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hierarchy: Vec<HierarchyArea>,
+    #[serde(skip)]
+    pub(crate) covering: Covering,
     pub source: Source,
     /// The result's name in each further language `lang` asks for, by the
     /// code as asked. Present only when `lang` names more than one language
@@ -541,7 +553,9 @@ impl Context {
     ///     name: name.to_string(),
     ///     code: None,
     ///     translations: None,
+    ///     source: None,
     ///     record_id: 0,
+    ///     settlement_name: false,
     ///     local_name: None,
     ///     wikidata: None,
     ///     plate_code: None,
@@ -660,22 +674,43 @@ impl<'a> Contexts<'a> {
     }
 
     pub fn of(&mut self, record_id: RowIndex) -> Result<Context> {
-        let Some(context) = self.pack.boundary_context(record_id)? else {
-            return Ok(Context::default());
-        };
-        let tuple = &context.admin_context;
-        Ok(Context {
-            subneighbourhood: None,
-            neighbourhood: self.area(tuple.get(PlaceLayer::Neighbourhood))?,
-            sublocality: self.area(tuple.get(PlaceLayer::SubLocality))?,
-            locality: self.area(tuple.get(PlaceLayer::Locality))?,
-            subdistrict: self.area(tuple.get(PlaceLayer::SubDistrict))?,
-            district: self.area(tuple.get(PlaceLayer::District))?,
-            subregion: self.area(tuple.get(PlaceLayer::SubRegion))?,
-            region: self.area(tuple.get(PlaceLayer::Region))?,
-            country: self.area(tuple.get(PlaceLayer::Country))?,
-            place: self.area(tuple.get(PlaceLayer::Place))?,
-        })
+        let covering = self.pack.covering_record(record_id)?;
+        self.named(&covering)
+    }
+
+    fn named(&mut self, covering: &Covering) -> Result<Context> {
+        let mut context = Context::default();
+        for (tier, area) in PlaceLayer::ALL.into_iter().zip(covering.tiers) {
+            *context.tier_mut(tier) = self.area(area)?;
+        }
+        if let (Some(town), Some(basis)) = (&mut context.locality, covering.basis) {
+            town.source = Some(basis.source);
+            let settlement = self.pack.settlement_name(town.record_id);
+            if let Some(name) = settlement.filter(|_| basis.settlement_name) {
+                town.name = name.to_string();
+                town.settlement_name = true;
+            }
+        }
+        Ok(context)
+    }
+
+    fn hierarchy(&mut self, covering: &Covering) -> Result<Vec<HierarchyArea>> {
+        let mut listed = Vec::new();
+        for row in covering.with_the_areas_nearby() {
+            let Some(mut area) = self.area(Some(row))? else {
+                continue;
+            };
+            let admin_level = self.pack.area_tags(row)?.and_then(|tags| tags.admin_level);
+            if !covering.areas.contains(&row) {
+                area.source = Some(AreaSource::Point);
+            }
+            listed.push(HierarchyArea {
+                area,
+                admin_level,
+                tiers: covering.tiers_of(row).map(PlaceLayer::as_str).collect(),
+            });
+        }
+        Ok(listed)
     }
 
     fn is_code(&self, record_id: RowIndex, stated: &str) -> bool {
@@ -727,7 +762,9 @@ impl<'a> Contexts<'a> {
                     name: record.name,
                     code: self.code(record_id),
                     translations: None,
+                    source: None,
                     record_id,
+                    settlement_name: false,
                     local_name: None,
                     wikidata: self.pack.records().wikidata(record_id)?,
                     plate_code: self.pack.plate_code(record_id).map(str::to_string),
@@ -738,6 +775,31 @@ impl<'a> Contexts<'a> {
         self.areas.insert(record_id, area.clone());
         Ok(area)
     }
+}
+
+impl ForwardCollection {
+    pub fn list_hierarchies(&mut self, pack: &Reader) -> Result<()> {
+        let results = self.features.iter_mut();
+        list_hierarchies(pack, results.map(|feature| &mut feature.properties.common))
+    }
+}
+
+impl ReverseCollection {
+    pub fn list_hierarchies(&mut self, pack: &Reader) -> Result<()> {
+        let results = self.features.iter_mut();
+        list_hierarchies(pack, results.map(|feature| &mut feature.properties.common))
+    }
+}
+
+fn list_hierarchies<'a>(
+    pack: &Reader,
+    results: impl IntoIterator<Item = &'a mut Common>,
+) -> Result<()> {
+    let mut contexts = Contexts::new(pack);
+    for common in results {
+        common.hierarchy = contexts.hierarchy(&common.covering)?;
+    }
+    Ok(())
 }
 
 pub fn forward_collection(
@@ -840,8 +902,7 @@ fn is_language_code(code: &str) -> bool {
 }
 
 fn localize_names(
-    pack: &Reader,
-    record_id: RowIndex,
+    names: &[(String, String)],
     languages: &Languages,
     name: &mut String,
     local_name: &mut Option<String>,
@@ -850,19 +911,14 @@ fn localize_names(
     let Some((first, others)) = languages.codes().split_first() else {
         return;
     };
-    if let Some(named) = pack.language_name(record_id, first)
+    if let Some((_, named)) = name_as(names, first)
         && named != name.as_str()
     {
         *local_name = Some(std::mem::replace(name, named.to_string()));
     }
     let found = others
         .iter()
-        .filter_map(|code| {
-            Some((
-                code.clone(),
-                pack.language_name(record_id, code)?.to_string(),
-            ))
-        })
+        .filter_map(|code| Some((code.clone(), name_as(names, code)?.1.to_string())))
         .collect::<BTreeMap<_, _>>();
     if !found.is_empty() {
         translations.get_or_insert_default().extend(found);
@@ -955,8 +1011,7 @@ fn localize_street(common: &mut Common, languages: &Languages) -> Option<Renamed
 
 fn localize_area(pack: &Reader, area: &mut ContextArea, languages: &Languages) {
     localize_names(
-        pack,
-        area.record_id,
+        pack.names_of_area(area),
         languages,
         &mut area.name,
         &mut area.local_name,
@@ -979,8 +1034,7 @@ fn localize_common(
     if !keep_name {
         if let Some(record_id) = common.record_id.filter(|_| !of_street) {
             localize_names(
-                pack,
-                record_id,
+                pack.names_by_language(record_id),
                 languages,
                 &mut common.name,
                 &mut common.local_name,
@@ -990,7 +1044,8 @@ fn localize_common(
         line = localize_street(common, languages);
     }
     let context = &mut common.context;
-    for area in context.areas_mut() {
+    let listed = common.hierarchy.iter_mut().map(|listed| &mut listed.area);
+    for area in context.areas_mut().chain(listed) {
         localize_area(pack, area, languages);
     }
     for part in common.address.area_names_mut() {
@@ -1519,7 +1574,14 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
         .point
         .ok_or_else(|| Error::Inconsistent(format!("search hit {} has no point", hit.record.id)))?;
     let accuracy = Accuracy::of(point.precision, &hit.record.source);
-    let mut common = common(contexts, hit.record_id, hit.record, accuracy, None)?;
+    let covering = if point.precision == records::PointPrecision::Estimated {
+        contexts
+            .pack
+            .covering_point([point.lon, point.lat], hit.record_id)?
+    } else {
+        contexts.pack.covering_record(hit.record_id)?
+    };
+    let mut common = common(contexts, hit.record_id, hit.record, accuracy, &covering)?;
     let mut highlights = hit.highlights;
     let moved = name_stated_parts(contexts, &mut common)?;
     if !moved.is_empty() {
@@ -1536,18 +1598,12 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
     Ok(ForwardFeature::new(point.lon, point.lat, properties))
 }
 
-fn atom_context(
+fn area_evidence(
     contexts: &mut Contexts<'_>,
     hits: &[crate::builder::osm::areas::runtime::Hit; PlaceLayer::ALL.len()],
-) -> Result<(Context, BTreeMap<String, ReverseAreaEvidence>)> {
-    let mut context = Context::default();
+) -> Result<BTreeMap<String, ReverseAreaEvidence>> {
     let mut evidence = BTreeMap::new();
     for (layer, hit) in PlaceLayer::ALL.into_iter().zip(hits) {
-        let area = contexts.area(hit.row.or(hit.settlement))?;
-        if area.is_none() && !hit.ambiguous {
-            continue;
-        }
-        *context.tier_mut(layer) = area;
         if hit.row.is_none() && !hit.ambiguous {
             continue;
         }
@@ -1566,7 +1622,7 @@ fn atom_context(
             },
         );
     }
-    Ok((context, evidence))
+    Ok(evidence)
 }
 
 pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<ReverseCollection> {
@@ -1631,17 +1687,11 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
             summary.layer.clone_from(layer);
         }
         summary.label.clone_from(&result.label);
-        let (mut context, area_evidence) =
-            atom_context(&mut contexts, &result.evidence.atom_areas)?;
+        let area_evidence = area_evidence(&mut contexts, &result.evidence.atom_areas)?;
         features.reserve(result.evidence.context_record_ids.len() + 1);
-        append_reverse_areas(
-            &mut contexts,
-            &mut features,
-            result,
-            &mut context,
-            record_id,
-        )?;
-        let mut common = common(&mut contexts, record_id, summary, accuracy, Some(context))?;
+        append_reverse_areas(&mut contexts, &mut features, &result.evidence, record_id)?;
+        let covering = &result.evidence.covering;
+        let mut common = common(&mut contexts, record_id, summary, accuracy, covering)?;
         name_stated_parts(&mut contexts, &mut common)?;
         let properties = ReverseProperties {
             common,
@@ -1672,41 +1722,29 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
 fn append_reverse_areas(
     contexts: &mut Contexts<'_>,
     features: &mut Vec<ReverseFeature>,
-    result: &reverse::GeocodeResult,
-    point_context: &mut Context,
+    evidence: &reverse::Evidence,
     primary_record_id: RowIndex,
 ) -> Result<()> {
-    let tiers = PlaceLayer::ALL.into_iter().zip(&result.evidence.atom_areas);
+    let tiers = PlaceLayer::ALL.into_iter().zip(evidence.covering.tiers);
     let mut areas = Vec::new();
-    for &record_id in &result.evidence.context_record_ids {
+    for &record_id in &evidence.context_record_ids {
         if record_id == primary_record_id || areas.iter().any(|(id, _, _)| *id == record_id) {
             continue;
         }
-        let tier = tiers.clone().rev().find_map(|(layer, hit)| {
-            (hit.row.or(hit.settlement) == Some(record_id)).then_some(layer)
-        });
+        let tier = tiers
+            .clone()
+            .rev()
+            .find_map(|(layer, row)| (row == Some(record_id)).then_some(layer));
         areas.push((record_id, contexts.pack.record_summary(record_id)?, tier));
     }
     areas.sort_by_key(|(_, summary, tier)| (breadth(&summary.layer), std::cmp::Reverse(*tier)));
-    for (record_id, summary, tier) in areas {
+    for (record_id, summary, _) in areas {
         let point = summary.point.ok_or_else(|| {
             Error::Inconsistent(format!("context record {record_id} has no point"))
         })?;
         let accuracy = Accuracy::of(point.precision, &summary.source);
-        let mut context = Context::default();
-        for layer in PlaceLayer::ALL
-            .into_iter()
-            .take_while(|&layer| tier.is_none_or(|tier| layer < tier))
-        {
-            let area = point_context.tier_mut(layer);
-            if area
-                .as_ref()
-                .is_some_and(|area| area.record_id != record_id)
-            {
-                context.tier_mut(layer).clone_from(area);
-            }
-        }
-        let common = common(contexts, record_id, summary, accuracy, Some(context))?;
+        let covering = contexts.pack.covering_record(record_id)?;
+        let common = common(contexts, record_id, summary, accuracy, &covering)?;
         let properties = ReverseProperties {
             common,
             distance_m: None,
@@ -1739,7 +1777,7 @@ fn common(
     record_id: RowIndex,
     summary: Summary,
     accuracy: Accuracy,
-    context: Option<Context>,
+    covering: &Covering,
 ) -> Result<Common> {
     let layer = Layer::parse(&summary.layer).ok_or_else(|| {
         Error::Inconsistent(format!(
@@ -1765,10 +1803,7 @@ fn common(
         None
     };
     let address = summary.address.with_parts();
-    let context = match context {
-        Some(context) => context,
-        None => contexts.of(record_id)?,
-    };
+    let context = contexts.named(covering)?;
     let stored_address = layer == Layer::Address
         && !summary.id.starts_with("derived:")
         && accuracy != Accuracy::Interpolated;
@@ -1833,6 +1868,8 @@ fn common(
         address_lines: crate::address_lines::address_lines(layer, &address, &context),
         address,
         context,
+        hierarchy: Vec::new(),
+        covering: covering.clone(),
         source: Source {
             dataset: summary.source.dataset,
         },

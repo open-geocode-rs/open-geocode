@@ -2,9 +2,9 @@ use axum::http::HeaderMap;
 
 use super::invalid;
 use crate::{
-    api::{Context, Languages},
+    api::{Context, ContextArea, Languages},
     compat::{self, VendorError, header},
-    pack::{Reader, RowIndex},
+    pack::{Reader, RowIndex, name_as},
 };
 
 pub(super) struct Language<'a> {
@@ -35,6 +35,13 @@ impl<'a> Language<'a> {
     pub(super) fn of(&self, record_id: Option<RowIndex>, place: &Context) -> Option<String> {
         self.held(record_id)
             .or_else(|| compat::place_language(self.pack, place))
+    }
+
+    pub(super) fn of_area(&self, area: &ContextArea, place: &Context) -> Option<String> {
+        let names = self.pack.names_of_area(area);
+        (self.code.as_deref())
+            .and_then(|code| Some(name_as(names, code)?.0.to_string()))
+            .or_else(|| self.local(place))
     }
 
     pub(super) fn local(&self, place: &Context) -> Option<String> {

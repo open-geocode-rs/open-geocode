@@ -68,13 +68,10 @@ fn address_vendor_id(og_id: &str) -> String {
 
 fn write_pack(dir: &Path) {
     let mut writer = PackFixture::create(dir).expect("writer");
+    let mut areas = Vec::new();
     let mut place = |layer, name: &str, id| {
-        writer
-            .add(
-                &Record::Place(layer, place(id, name, "admin_level:8", [-79.38, 43.65])),
-                None,
-            )
-            .expect("place")
+        let area = place(id, name, "admin_level:8", [-79.38, 43.65]);
+        writer.add_area(layer, area, &mut areas).expect("place")
     };
     let country = place(PlaceLayer::Country, "Canada", 1);
     let region = place(PlaceLayer::Region, "Ontario", 2);
@@ -345,7 +342,13 @@ fn assert_carries(
     let region = or(&context["region"], own("region"));
     let country = or(&context["country"], own("country"));
     let district = or(&context["district"], own("district"));
-    let locality = or(&context["locality"], own("locality"));
+    let is_a_town_mapped_as_a_point =
+        properties["layer"] == "locality" && properties["bbox"].is_null();
+    let locality = if is_a_town_mapped_as_a_point {
+        own("locality")
+    } else {
+        or(&context["locality"], own("locality"))
+    };
     let neighbourhood = or(&context["neighbourhood"], own("neighbourhood"));
     if properties["layer"] == "region" || properties["layer"] == "country" {
         slot("area code", &properties["code"]);

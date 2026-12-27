@@ -6,7 +6,7 @@ use super::match_code::{Holds, MatchCode};
 use crate::{
     api::{self, Accuracy, Highlight, PartMatch, QueryMatch},
     compat::{
-        encode_parts, town,
+        PlaceInTown, encode_parts,
         usps::{self, Style, UsAddress},
     },
     iso,
@@ -46,6 +46,7 @@ struct Properties {
     tiger_block_right: Option<String>,
     id: String,
     layer: Layer,
+    bbox: Option<[f64; 4]>,
     accuracy: Accuracy,
     name: String,
     label: String,
@@ -96,6 +97,7 @@ struct Context {
     neighbourhood: Option<Area>,
     sublocality: Option<Area>,
     locality: Option<Area>,
+    subdistrict: Option<Area>,
     district: Option<Area>,
     subregion: Option<Area>,
     region: Option<Area>,
@@ -104,6 +106,7 @@ struct Context {
 
 #[derive(Debug, Deserialize)]
 struct Area {
+    id: Option<String>,
     name: String,
     code: Option<String>,
     census_code: Option<String>,
@@ -135,6 +138,7 @@ impl Feature {
         let context = &common.context;
         let area = |area: &Option<api::ContextArea>| {
             area.as_ref().map(|area| Area {
+                id: Some(area.id.clone()),
                 name: area.name.clone(),
                 code: area.code.clone(),
                 census_code: area.census_code.clone(),
@@ -150,6 +154,7 @@ impl Feature {
                 tiger_block_right: common.tiger_block_right.clone(),
                 id: common.id.clone(),
                 layer: common.layer,
+                bbox: common.bbox,
                 accuracy: common.accuracy,
                 name: common.name.clone(),
                 label: common.label.clone(),
@@ -175,6 +180,7 @@ impl Feature {
                     neighbourhood: area(&context.neighbourhood),
                     sublocality: area(&context.sublocality),
                     locality: area(&context.locality),
+                    subdistrict: area(&context.subdistrict),
                     district: area(&context.district),
                     subregion: area(&context.subregion),
                     region: area(&context.region),
@@ -616,7 +622,18 @@ impl Feature {
         let properties = &self.properties;
         let address = &properties.address;
         let context = &properties.context;
-        let layer = properties.layer.as_str();
+        let is_this = |area: &Option<Area>| {
+            area.as_ref()
+                .is_some_and(|area| area.id.as_ref() == Some(&properties.id))
+        };
+        let in_town = PlaceInTown::read(
+            properties.layer,
+            &properties.name,
+            properties.bbox,
+            context.locality.as_ref().map(|town| town.name.as_str()),
+            is_this(&context.district) || is_this(&context.subdistrict),
+        );
+        let layer = in_town.shown_layer(properties.layer).as_str();
         let accuracy = properties.accuracy.as_str();
         let is_street_line = matches!(layer, "address" | "interpolation" | "street");
         let area = |area: &Option<Area>| area.as_ref().map(|area| area.name.clone());
@@ -675,17 +692,13 @@ impl Feature {
         let admin2 = area(&context.district)
             .or_else(|| area(&context.subregion))
             .or_else(|| own("district"));
-        let city = town(
-            address.locality.as_deref(),
-            context.locality.as_ref().map(|area| area.name.as_str()),
-            &[
-                admin2.as_deref(),
-                region.map(|region| region.name),
-                address.region.as_deref(),
-            ],
-        )
-        .map(str::to_string)
-        .or_else(|| own("locality"));
+        let town = (context.locality.as_ref())
+            .filter(|_| in_town != PlaceInTown::TownOfItsOwn)
+            .map(|area| area.name.as_str());
+        let city = town
+            .or(address.locality.as_deref())
+            .map(str::to_string)
+            .or_else(|| own("locality"));
         let judged = properties.matched.unwrap_or_default();
         let kind = address.unit.as_deref().and_then(unit_type);
         let mut candidate = Candidate {

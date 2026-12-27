@@ -32,7 +32,12 @@ _Avoid_: type, category
 **Enclosing area**:
 Any area of the Pack a record lies in, whether or not it holds a tier of the record's context.
 A Pack keeps them, smallest first, with the OSM `place`, `boundary` and `admin_level` tags of each.
-_Avoid_: parent, ancestor, hierarchy
+_Avoid_: parent, ancestor
+
+**Hierarchy**:
+The list in a response of every area that covers the result's point, largest first, each with the tiers it holds, if any.
+A town mapped only as a point stands in it with its source stated.
+_Avoid_: admin chain, parents
 
 **Place type**:
 The size class the source gave a place (city, town, village, hamlet, or an administrative level), which breaks ties between places of the same name.

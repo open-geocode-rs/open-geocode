@@ -226,6 +226,26 @@ impl<A> AtomBlock<A> {
     }
 
     pub(super) fn containing_area_ids(&self, lon_e7: i32, lat_e7: i32) -> Option<Cow<'_, [u32]>> {
+        let chains = self.containing_chains(lon_e7, lat_e7)?;
+        Some(match chains {
+            Cow::Borrowed(chains) => self.area_ids_of(chains),
+            Cow::Owned(chains) => Cow::Owned(self.area_ids_of(&chains).into_owned()),
+        })
+    }
+
+    pub(super) fn area_ids_of(&self, chains: &[u32]) -> Cow<'_, [u32]> {
+        match chains {
+            [] => Cow::Borrowed(&[]),
+            [chain] => Cow::Borrowed(&self.chains[*chain as usize]),
+            _ => Cow::Owned(
+                self.area_ids_for(chains.iter().copied())
+                    .into_iter()
+                    .collect(),
+            ),
+        }
+    }
+
+    pub(super) fn containing_chains(&self, lon_e7: i32, lat_e7: i32) -> Option<Cow<'_, [u32]>> {
         if !(-1_800_000_000..=1_800_000_000).contains(&lon_e7)
             || !(-900_000_000..=900_000_000).contains(&lat_e7)
         {
@@ -239,24 +259,23 @@ impl<A> AtomBlock<A> {
             .vertices
             .binary_search_by_key(&[lon_e7, lat_e7], |&(point, _)| point)
         {
-            let chain = self.vertices[vertex].1;
-            return Some(Cow::Borrowed(&self.chains[chain as usize]));
+            return Some(Cow::Borrowed(std::slice::from_ref(
+                &self.vertices[vertex].1,
+            )));
         }
         let Some(span) = self.span(key) else {
             return Some(Cow::Borrowed(&[]));
         };
-        let chain = |atom: u32| self.atoms[atom as usize].chain;
+        let chain = |atom: u32| &self.atoms[atom as usize].chain;
         Some(
             match span
                 .cell
                 .locate(&self.edges, cell_box(key), [lon_e7, lat_e7])
             {
-                Located::One(atom) => Cow::Borrowed(&self.chains[chain(atom) as usize]),
-                Located::Touching(atoms) => Cow::Owned(
-                    self.area_ids_for(atoms.into_iter().map(chain))
-                        .into_iter()
-                        .collect(),
-                ),
+                Located::One(atom) => Cow::Borrowed(std::slice::from_ref(chain(atom))),
+                Located::Touching(atoms) => {
+                    Cow::Owned(atoms.into_iter().map(chain).copied().collect())
+                }
             },
         )
     }
@@ -301,6 +320,14 @@ impl<A> AtomBlock<A> {
             let edge = &self.edges[id as usize];
             visit(edge, bounds, chain(edge.left), chain(edge.right));
             Ok(())
+        })
+    }
+
+    pub(super) fn edge_chains(&self) -> impl Iterator<Item = [u32; 2]> + '_ {
+        let chain = |atom: u32| self.atoms[atom as usize].chain;
+        self.edges.iter().map(move |edge| {
+            let (left, right) = (chain(edge.left), chain(edge.right));
+            [left.min(right), left.max(right)]
         })
     }
 

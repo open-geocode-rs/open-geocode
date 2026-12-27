@@ -86,6 +86,17 @@
         ],
         "type": "string"
       },
+      "AreaSource": {
+        "description": "Where an area of a result comes from.\n\n- `address`: the result's address states this town.\n- `nearby_addresses`: the addresses in the same areas state this town.\n- `map`: OpenStreetMap links the areas to this city or settlement.\n- `fallback`: none of these choose, so the admin levels and the town\n  points of the map do.\n- `point`: an area in `hierarchy` that is near the result and is not known\n  to cover it, such as a town that is mapped as a point.",
+        "enum": [
+          "address",
+          "nearby_addresses",
+          "map",
+          "fallback",
+          "point"
+        ],
+        "type": "string"
+      },
       "Attribution": {
         "description": "A data set an answer comes from and how its licence asks it to be\ncredited. OpenStreetMap is always first: every answer's areas and labels\ncome from it.",
         "properties": {
@@ -235,7 +246,7 @@
           },
           "context": {
             "$ref": "#/components/schemas/Context",
-            "description": "Areas containing the result for forward geocoding.\nReverse geocoding reports areas containing the query point when the\nPack includes reverse area geometry. Older Packs use the result's areas."
+            "description": "Areas around the result, and for an address found by `/reverse` the\nareas around the point asked about. The fields run from the larger\narea to the smaller. An area `context` has no field for is in\n`hierarchy`."
           },
           "cuisine": {
             "description": "The kinds of food a place serves, as OpenStreetMap's `cuisine` tag\nlists them, in lower case and in order. Absent on a result that\nstates none.",
@@ -245,6 +256,13 @@
             ],
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "hierarchy": {
+            "description": "Every area that covers the result's point, outermost first, with the\n`context` fields it fills. A mapped area that fills no field is here\ntoo, so nothing `context` has no room for is lost. A town mapped only\nas a point is listed with `source`. `hierarchy=false` leaves the list\nout, and `/autocomplete` gives it only with `hierarchy=true`.",
+            "items": {
+              "$ref": "#/components/schemas/HierarchyArea"
             },
             "type": "array"
           },
@@ -377,6 +395,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AreaSource",
+            "description": "Present on `locality` of `context`, and on an area of `hierarchy` that\nis near the result and is not known to cover it."
           },
           "translations": {
             "additionalProperties": {
@@ -639,6 +661,36 @@
           }
         },
         "type": "object"
+      },
+      "HierarchyArea": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ContextArea"
+          },
+          {
+            "properties": {
+              "admin_level": {
+                "description": "The area's level as OpenStreetMap tags it, which means something else\nin every country. Absent on an area without one, such as an island.",
+                "example": 6,
+                "format": "int32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tiers": {
+                "description": "The fields of `context` that hold this area, outermost first. Absent\non an area no field holds, and two on a city that is a region too.",
+                "example": [
+                  "district"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          }
+        ],
+        "description": "One area around a result. `hierarchy` lists every area that covers the\nresult's point, also the areas no `context` field holds. It also lists the\nareas of `context` that come from the nearest record and are not known to\ncover the point, each with the source `point`. A point that no area covers\nlists all areas of that record this way."
       },
       "Highlight": {
         "description": "A range of a result's `label` that the typed text matched.\n\n`start` and `end` count Unicode scalar values from the start of the\nlabel, `end` exclusive. They are not bytes and not UTF-16 code units, so\na client converts them to the offsets its strings use.\n\nSearch matches typed words against the record, not against the label,\nso each typed word is placed by finding it again in the label, cut into\nwords and folded as the index folds text. `elysee` marks `Élysée`. A\nword still being typed marks only the letters typed so far, and a word\nmatched through a typo marks the whole label word.",
@@ -1404,6 +1456,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Whether each result lists every area that covers it in `hierarchy`. `false` by default.",
+            "example": true,
+            "in": "query",
+            "name": "hierarchy",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -1634,6 +1696,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Whether each result lists every area that covers it in `hierarchy`. `true` by default.",
+            "example": false,
+            "in": "query",
+            "name": "hierarchy",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -2956,6 +3028,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Whether each result lists every area that covers it in `hierarchy`. `true` by default.",
+            "example": false,
+            "in": "query",
+            "name": "hierarchy",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -3626,6 +3708,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Whether each result lists every area that covers it in `hierarchy`. `true` by default.",
+            "example": false,
+            "in": "query",
+            "name": "hierarchy",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

@@ -251,8 +251,8 @@ impl Estimator<'_> {
             .and_then(|record| record.locality);
         let region = self
             .pack
-            .boundary_context(street.record_id)?
-            .and_then(|context| context.admin_context.get(PlaceLayer::Region))
+            .covering_point([lon, lat], street.record_id)?
+            .tier(PlaceLayer::Region)
             .and_then(|id| self.pack.subdivision_code(id))
             .and_then(|iso| iso.strip_prefix("US-"))
             .map(str::to_string);

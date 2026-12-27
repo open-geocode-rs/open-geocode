@@ -183,6 +183,7 @@ mod tests {
             id,
             point,
             format!("Town {id}"),
+            &[],
             Settlement {
                 rank,
                 prominence: Prominence::default(),

@@ -4,6 +4,7 @@ use std::{
 };
 
 use super::{BuildStats, InGeneration, Manifest, RecordContext, RowIndex, SealedPack, Writer};
+use crate::record::{PlaceLayer, PlaceRecord, Record, context::AdminContextTuple};
 
 pub(crate) struct PackFixture(Option<InGeneration<Writer>>);
 
@@ -14,12 +15,36 @@ impl PackFixture {
 
     pub(crate) fn add(
         &mut self,
-        record: &crate::record::Record,
+        record: &Record,
         context: Option<RecordContext>,
     ) -> crate::Result<RowIndex> {
+        let context = context.map(|mut context| {
+            if context.enclosing.is_empty() {
+                let named = context.admin_context.entries().iter().rev();
+                context.enclosing = named.map(|area| area.record_id).collect();
+                context.enclosing.dedup();
+            }
+            context
+        });
         let writer = self.0.take().expect("a fixture has an open Pack writer");
         let (writer, row) = writer.write(record, context)?;
         self.0 = Some(writer);
+        Ok(row)
+    }
+
+    pub(crate) fn add_area(
+        &mut self,
+        tier: PlaceLayer,
+        place: PlaceRecord,
+        areas: &mut Vec<(PlaceLayer, RowIndex)>,
+    ) -> crate::Result<RowIndex> {
+        let around = areas.iter().copied().filter(|(wider, _)| *wider < tier);
+        let context = RecordContext {
+            admin_context: AdminContextTuple::from_tiers(around),
+            ..RecordContext::default()
+        };
+        let row = self.add(&Record::Place(tier, place), Some(context))?;
+        areas.push((tier, row));
         Ok(row)
     }
 

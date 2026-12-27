@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::builder::osm::areas;
 use crate::error::{Error, IoPathExt, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -20,10 +21,14 @@ use crate::{
     context::TupleWriter,
     enclosing::AreaTags,
     extsort::{CheckpointDirectory, Scratch},
+    feature_properties::ContextArea,
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES},
     parse::lattice::dictionary::{Builder, RecordNames},
+    record::chain::{ChainTown, Covering, name_chain},
     record::labels,
-    record::{InterpolationRecord, Layer, Record, RejectedRecord, StreetRecord},
+    record::{
+        InterpolationRecord, Layer, PlaceLayer, Record, RejectedRecord, StreetRecord, place_rank,
+    },
     records,
     text_index::PostcodeAreas,
 };
@@ -57,7 +62,7 @@ pub const AUDIT_DIR: &str = "audit";
 pub const REJECTIONS_FILE: &str = "rejections.jsonl";
 pub const BUILD_REPORT_FILE: &str = "build-report.json";
 pub const MIN_PACK_SCHEMA_VERSION: u32 = PACK_SCHEMA_VERSION;
-pub const PACK_SCHEMA_VERSION: u32 = 13;
+pub const PACK_SCHEMA_VERSION: u32 = 14;
 
 pub(crate) const OVERTURE_NOTICES_SECTION: &str = "overture/notices";
 const MANIFEST_SECTION: &str = "manifest";
@@ -75,6 +80,8 @@ const PLATE_CODES_VERSION: u32 = 1;
 const DEFAULT_LANGUAGES_SECTION: &str = "default_languages";
 const DEFAULT_LANGUAGES_VERSION: u32 = 1;
 const LANGUAGE_NAMES_SECTION: &str = "language_names";
+const SETTLEMENT_NAMES_SECTION: &str = "settlement_names";
+const SETTLEMENT_NAMES_VERSION: u32 = 1;
 const LANGUAGE_NAMES_VERSION: u32 = 1;
 const EXTENTS_SECTION: &str = "extents";
 const EXTENTS_VERSION: u32 = 1;
@@ -466,6 +473,7 @@ pub struct Writer {
     census_codes: HashMap<RowIndex, String>,
     default_languages: HashMap<RowIndex, String>,
     language_names: HashMap<RowIndex, LanguageNames>,
+    settlement_names: HashMap<RowIndex, LanguageNames>,
     street_names: street_names::Writer,
     extents: Vec<(RowIndex, Extent)>,
     timezones: Option<AreaZones>,
@@ -706,6 +714,7 @@ impl Writer {
             census_codes: HashMap::new(),
             default_languages: HashMap::new(),
             language_names: HashMap::new(),
+            settlement_names: HashMap::new(),
             extents: Vec::new(),
             timezones: None,
             postcode_areas: Arc::default(),
@@ -760,6 +769,10 @@ impl Writer {
 
     pub fn set_language_names(&mut self, names: HashMap<RowIndex, LanguageNames>) {
         self.language_names = names;
+    }
+
+    pub fn set_settlement_names(&mut self, names: HashMap<RowIndex, LanguageNames>) {
+        self.settlement_names = names;
     }
 
     pub fn set_extents(&mut self, extents: Vec<(RowIndex, Extent)>) {
@@ -986,6 +999,7 @@ impl Writer {
             census_codes,
             default_languages,
             language_names,
+            settlement_names,
             street_names,
             extents,
             timezones,
@@ -1052,6 +1066,13 @@ impl Writer {
             &language_names_to_bytes(&language_names),
         )?;
         drop(language_names);
+        if !settlement_names.is_empty() {
+            pack.add(
+                SETTLEMENT_NAMES_SECTION,
+                SETTLEMENT_NAMES_VERSION,
+                &language_names_to_bytes(&settlement_names),
+            )?;
+        }
         street_names.finish(&mut pack)?;
         pack.add(EXTENTS_SECTION, EXTENTS_VERSION, &extents_to_bytes(extents))?;
         if let Some(AreaZones { names, areas }) = timezones {
@@ -1460,6 +1481,7 @@ pub struct Reader {
     records: records::Reader,
     context: context::Reader,
     enclosing: Option<enclosing::Reader>,
+    atoms: areas::runtime::Reader,
     postcode_addresses: PostcodeAddresses,
     country_codes: HashMap<RowIndex, CountryCode>,
     subdivision_codes: HashMap<RowIndex, String>,
@@ -1467,6 +1489,7 @@ pub struct Reader {
     census_codes: HashMap<RowIndex, String>,
     default_languages: HashMap<RowIndex, String>,
     language_names: HashMap<RowIndex, LanguageNames>,
+    settlement_names: HashMap<RowIndex, LanguageNames>,
     street_names: street_names::Reader,
     extents: Extents,
     timezones: Timezones,
@@ -1530,12 +1553,16 @@ impl Reader {
         let plate_codes = codes(PLATE_CODES_SECTION, PLATE_CODES_VERSION)?;
         let census_codes = codes(CENSUS_CODES_SECTION, CENSUS_CODES_VERSION)?;
         let default_languages = codes(DEFAULT_LANGUAGES_SECTION, DEFAULT_LANGUAGES_VERSION)?;
-        let language_names = container
-            .optional_section(LANGUAGE_NAMES_SECTION, LANGUAGE_NAMES_VERSION)?
-            .map(|bytes| language_names_from_bytes(&bytes))
-            .transpose()?
-            .unwrap_or_default();
+        let names = |section, version| -> Result<_> {
+            let names = container
+                .optional_section(section, version)?
+                .map(|bytes| language_names_from_bytes(&bytes));
+            Ok(names.transpose()?.unwrap_or_default())
+        };
+        let language_names = names(LANGUAGE_NAMES_SECTION, LANGUAGE_NAMES_VERSION)?;
+        let settlement_names = names(SETTLEMENT_NAMES_SECTION, SETTLEMENT_NAMES_VERSION)?;
         let street_names = street_names::Reader::open(&container)?;
+        let atoms = areas::runtime::Reader::open(&container, manifest.record_count)?;
         let extents = container
             .optional_section(EXTENTS_SECTION, EXTENTS_VERSION)?
             .map(Extents::open)
@@ -1560,6 +1587,7 @@ impl Reader {
             records,
             context,
             enclosing,
+            atoms,
             postcode_addresses,
             country_codes,
             subdivision_codes,
@@ -1567,6 +1595,7 @@ impl Reader {
             census_codes,
             default_languages,
             language_names,
+            settlement_names,
             street_names,
             extents,
             timezones,
@@ -1591,8 +1620,66 @@ impl Reader {
         &self.container
     }
 
-    pub fn verify(&self) -> Result<()> {
-        self.container.verify()
+    pub fn verify(&self) -> Result<areas::ChainReport> {
+        self.container.verify()?;
+        let report = self.atoms.check_chains()?;
+        if let Some(reason) = report.misordered() {
+            return Err(Error::Inconsistent(reason));
+        }
+        self.check_stored_tiers()?;
+        Ok(report)
+    }
+
+    fn check_stored_tiers(&self) -> Result<()> {
+        let areas = self.atoms.areas();
+        let tuples = usize::try_from(self.manifest.context_tuple_count)?;
+        let missing = || Error::Inconsistent("a record names a context that is not stored".into());
+        let mut lies_at_a_point = vec![false; tuples];
+        for record in 0..self.manifest.record_count {
+            if let Some(context) = self.records.header(record)?.context
+                && !areas.contains_key(&record)
+            {
+                *(lies_at_a_point.get_mut(context.tuple_id as usize)).ok_or_else(missing)? = true;
+            }
+        }
+        for (tuple, lies_at_a_point) in (0..).zip(lies_at_a_point) {
+            let stored = self.tuple_chain(tuple)?;
+            let list = self.tuple_enclosing(tuple)?;
+            let town = match stored.locality_record_id() {
+                Some(town) if areas.contains_key(&town) => {
+                    list.contains(&town).then_some(ChainTown::Area(town))
+                }
+                Some(town) => {
+                    let rank = match self.records.record(town)? {
+                        Record::Place(_, place) => place_rank(&place.place_type),
+                        _ => None,
+                    };
+                    Some(ChainTown::Point(town, rank.unwrap_or(u8::MAX)))
+                }
+                None => None,
+            };
+            let named = name_chain(
+                list.iter().filter_map(|area| areas.get(area)).copied(),
+                town,
+            );
+            let differs = PlaceLayer::ALL.into_iter().find(|&tier| {
+                let held = stored
+                    .get(tier)
+                    .filter(|area| tier == PlaceLayer::Locality || areas.contains_key(area));
+                if lies_at_a_point {
+                    held != named[tier as usize]
+                } else {
+                    held.is_some_and(|area| areas.contains_key(&area) && !list.contains(&area))
+                }
+            });
+            if let Some(tier) = differs {
+                return Err(Error::Inconsistent(format!(
+                    "the {} stored in context {tuple} is not the one its areas name",
+                    tier.as_str()
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn country_code(&self, record_id: RowIndex) -> Option<CountryCode> {
@@ -1631,6 +1718,20 @@ impl Reader {
     pub fn language_name(&self, record_id: RowIndex, language: &str) -> Option<&str> {
         self.language_name_as(record_id, language)
             .map(|(_, name)| name)
+    }
+
+    pub(crate) fn settlement_name(&self, area: RowIndex) -> Option<&str> {
+        let (_, name) = self.settlement_names.get(&area)?.first()?;
+        Some(name)
+    }
+
+    pub(crate) fn names_of_area(&self, area: &ContextArea) -> &[(String, String)] {
+        if area.settlement_name {
+            let names = self.settlement_names.get(&area.record_id);
+            names.map_or(&[], |names| &names[1..])
+        } else {
+            self.names_by_language(area.record_id)
+        }
     }
 
     pub fn names_by_language(&self, record_id: RowIndex) -> &[(String, String)] {
@@ -1733,15 +1834,18 @@ impl Reader {
     }
 
     pub fn locality(&self, record_id: RowIndex) -> Result<Option<String>> {
-        let Some(area_id) = self.boundary_context(record_id)?.and_then(|context| {
-            let tuple = &context.admin_context;
-            tuple
-                .locality_record_id()
-                .or_else(|| tuple.district_record_id())
-        }) else {
+        let Some(context) = self.boundary_context(record_id)? else {
             return Ok(None);
         };
-        Ok(self.context_record(area_id)?.map(|record| record.name))
+        let town = context.admin_context.locality_record_id();
+        let settlement = context.town.filter(|town| town.settlement_name).and(town);
+        if let Some(name) = settlement.and_then(|town| self.settlement_name(town)) {
+            return Ok(Some(name.to_string()));
+        }
+        let Some(area) = town.or_else(|| context.admin_context.district_record_id()) else {
+            return Ok(None);
+        };
+        Ok(self.context_record(area)?.map(|record| record.name))
     }
 
     pub fn record_json(&self, record_id: RowIndex) -> Result<Value> {
@@ -1807,6 +1911,83 @@ impl Reader {
         Ok(context.filter(|context| !context.admin_context.is_empty() || context.zone.is_some()))
     }
 
+    pub(crate) fn atoms(&self) -> &areas::runtime::Reader {
+        &self.atoms
+    }
+
+    pub(crate) fn covering_record(&self, record_id: RowIndex) -> Result<Covering> {
+        let mut covering = Covering {
+            areas: self.enclosing_areas(record_id)?,
+            ..Covering::default()
+        };
+        covering.areas.reverse();
+        if let Some(context) = self.boundary_context(record_id)? {
+            covering.basis = context.town;
+            for (tier, area) in context.admin_context.tiers() {
+                covering.name(tier, area);
+            }
+        }
+        Ok(covering)
+    }
+
+    pub(crate) fn covering_point(&self, point: [f64; 2], record_id: RowIndex) -> Result<Covering> {
+        let mut covering = self.atoms.covering(point)?;
+        self.add_derived_country(&mut covering)?;
+        self.complete_from_record(record_id, &mut covering)?;
+        Ok(covering)
+    }
+
+    pub(crate) fn add_derived_country(&self, covering: &mut Covering) -> Result<()> {
+        if covering.tier(PlaceLayer::Country).is_none()
+            && let Some(region) = covering.tier(PlaceLayer::Region)
+            && let Some(context) = self.boundary_context(region)?
+            && let Some(country) = context.admin_context.country_record_id()
+        {
+            covering.name(PlaceLayer::Country, country);
+            covering.areas.insert(0, country);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn complete_from_record(
+        &self,
+        record_id: RowIndex,
+        covering: &mut Covering,
+    ) -> Result<()> {
+        let own = self.covering_record(record_id)?;
+        if covering.areas == own.areas {
+            *covering = own;
+            return Ok(());
+        }
+        if covering.areas.is_empty() && covering.nearby.is_empty() {
+            *covering = Covering {
+                areas: Vec::new(),
+                nearby: own.areas,
+                ..own
+            };
+            return Ok(());
+        }
+        let countries = [&*covering, &own].map(|held| held.tier(PlaceLayer::Country));
+        if let [Some(here), Some(there)] = countries
+            && here != there
+        {
+            return Ok(());
+        }
+        for (tier, area) in PlaceLayer::ALL.into_iter().zip(own.tiers) {
+            if covering.tier(tier).is_none()
+                && let Some(area) = area.filter(|area| {
+                    !covering.areas.contains(area) && !covering.nearby.contains(area)
+                })
+            {
+                covering.name(tier, area);
+                if tier == PlaceLayer::Locality {
+                    covering.basis = own.basis;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn enclosing_areas(&self, record_id: RowIndex) -> Result<Vec<RowIndex>> {
         match (&self.enclosing, self.records.header(record_id)?.context) {
             (Some(enclosing), Some(reference)) => enclosing.areas(reference.tuple_id),
@@ -1823,10 +2004,7 @@ impl Reader {
     pub fn tuple_chain(&self, tuple: u32) -> Result<AdminContextTuple> {
         Ok(self
             .context
-            .resolve(ContextRef {
-                tuple_id: tuple,
-                ambiguous: false,
-            })?
+            .resolve(ContextRef { tuple_id: tuple })?
             .admin_context)
     }
 

@@ -13,7 +13,7 @@ use super::{
     },
     AtomBlock, Index, Layout, Report, Scratch,
     block::{CoordinateUse, block_of},
-    build, build_verified, frame, fs, read_atom_block, write_asset,
+    build, build_from, build_verified, frame, fs, read_atom_block, write_asset,
 };
 
 const STEM: &str = "admin-areas-2026-10-26";
@@ -706,7 +706,7 @@ fn informal_place_outlines_keep_the_official_region_slot() {
     assert_eq!(
         areas
             .iter()
-            .filter(|area| area.atom_names().2.contains(PlaceLayer::Region))
+            .filter(|area| area.layer() == PlaceLayer::Region)
             .map(|area| area.atom_names().0)
             .collect::<Vec<_>>(),
         ["West"]
@@ -940,5 +940,46 @@ fn areas_build_lists_checksums_for_the_release_files() {
     assert_eq!(
         fs::read_to_string(output.join("SHA256SUMS")).expect("release checksums"),
         line("data.000") + &line("index") + &line("report.json"),
+    );
+}
+
+const MUNICIPALITY: &[(&str, &str)] = &[
+    ("name", "Ashby"),
+    ("boundary", "administrative"),
+    ("admin_level", "8"),
+];
+const QUARTER: &[(&str, &str)] = &[
+    ("name", "Mill End"),
+    ("boundary", "administrative"),
+    ("admin_level", "9"),
+];
+
+#[test]
+fn an_area_in_an_asset_keeps_the_town_it_is_linked_to() {
+    let temp = TempDir::new("atom-linked-towns");
+    let input = temp.join("world.osm.pbf");
+    let output = temp.join("asset");
+    let item = ("wikidata", "Q7");
+    let municipality = [MUNICIPALITY, &[item]].concat();
+    let mut nodes = Vec::new();
+    let ways = [
+        (101, [-0.008, -0.007, 0.008, 0.007], COUNTRY),
+        (102, [-0.007, -0.006, 0.007, 0.006], WEST),
+        (103, [-0.005, -0.005, 0.005, 0.005], &municipality),
+        (104, [-0.003, -0.003, 0.003, 0.003], QUARTER),
+    ]
+    .map(|(id, bounds, tags)| ring(&mut nodes, id, &rectangle(bounds)[..4], tags));
+    let village = [("place", "village"), ("name", "Mill End"), item];
+    nodes.push(node(9_000, 0.001, 0.001, &village));
+    write_pbf(&input, &[nodes, ways.into()]);
+    build_from(&input, &output, Some(DATE), 0, None, None).expect("asset");
+    let blocks = read_assets(&output);
+    let areas = blocks[&block_of(cell(0, 0))]
+        .containing_areas(0, 0)
+        .expect("nested outlines");
+    let linked = areas.iter().map(|area| area.linked_town_names());
+    assert_eq!(
+        linked.collect::<Vec<_>>(),
+        [vec![], vec![], vec!["Mill End"], vec![]]
     );
 }

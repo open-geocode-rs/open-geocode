@@ -424,6 +424,76 @@ fn a_cut_area_keeps_its_context() {
 }
 
 #[test]
+fn verifying_a_pack_reads_every_chain_it_holds() {
+    let report = Reader::open(&REGION.pack)
+        .expect("reader")
+        .verify()
+        .expect("verified Pack");
+    assert!(report.chains > 0);
+    assert_eq!(report.misordered_chains, 0);
+    assert_eq!(report.chains_with_an_unnamed_area, 0);
+    assert_eq!(report.inversions, []);
+}
+
+#[test]
+fn a_pack_cut_through_two_crossing_areas_is_valid() {
+    let directory = TempDir::new("crossing-areas");
+    let admin = |level, name| {
+        [
+            ("boundary", "administrative"),
+            ("admin_level", level),
+            ("name", name),
+        ]
+    };
+    let mut country = admin("2", "Country").to_vec();
+    country.push(("ISO3166-1:alpha2", "ZY"));
+    let (mut nodes, mut ways) = (Vec::new(), Vec::new());
+    for (id, tags, [west, south, east, north]) in [
+        (10, country, [-1.0, -1.0, 31.0, 3.0]),
+        (20, admin("6", "West").to_vec(), [0.0, 0.0, 20.0, 2.0]),
+        (30, admin("8", "East").to_vec(), [14.0, 0.0, 30.0, 2.0]),
+    ] {
+        let corners = [(south, west), (south, east), (north, east), (north, west)];
+        nodes.extend(
+            (id..)
+                .zip(corners)
+                .map(|(id, (lat, lon))| node(id, lat, lon, &[])),
+        );
+        ways.push(way(id, &[id, id + 1, id + 2, id + 3, id], &tags));
+    }
+    nodes.push(node(40, 1.0, 29.0, &[("place", "town"), ("name", "East")]));
+    let house = |id, lon| {
+        let tags = [("addr:street", "Mill Lane"), ("addr:housenumber", "4")];
+        node(id, 1.0, lon, &tags)
+    };
+    nodes.extend([house(41, 19.9), house(42, 20.1)]);
+    let planet = directory.join("world.osm.pbf");
+    write_pbf(&planet, &[nodes, ways]);
+    let extract = directory.join("extract.osm.pbf");
+    write_pbf(&extract, &[vec![house(41, 19.9), house(42, 20.1)]]);
+    let asset = build_fixture_asset(&[planet], &directory, Layout::default());
+    let pack = directory.join("pack");
+    let admin_areas = install_asset(&asset, &pack);
+    build_osm_pack(&BuildOsmOptions {
+        inputs: vec![extract],
+        pack: pack.clone(),
+        admin_areas,
+        ..BuildOsmOptions::default()
+    })
+    .expect("a Pack of the crossing");
+    let report = Reader::open(&pack)
+        .expect("reader")
+        .verify()
+        .expect("verified Pack");
+    assert_eq!(report.misordered_chains, 0);
+    assert_eq!(
+        report.inversions.len(),
+        1,
+        "the cut shows West only inside East"
+    );
+}
+
+#[test]
 fn openaddresses_does_not_select_a_neighbour_across_the_border() {
     assert_eq!(
         REGION

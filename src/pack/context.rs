@@ -6,24 +6,30 @@ use crate::{
     container::{Bytes, Container, Writer},
     enclosing::{self, AreaTags},
     record::RowIndex,
-    record::context::{
-        AdminContextTuple, AdminEntry, CONTEXT_FLAG_AMBIGUOUS_ADMIN, RecordContext, TierSet,
-    },
+    record::chain::TownBasis,
+    record::context::{AdminContextTuple, AdminEntry, RecordContext, TierSet},
     records::ContextRef,
     util::codec::{read_u32_le, read_u64_le},
 };
 
 pub const SECTION_TUPLES: &str = "context/tuples";
-pub const CONTEXT_VERSION: u32 = 4;
+pub const CONTEXT_VERSION: u32 = 5;
 const ENTRY_BYTES: usize = 6;
-const CHAIN_HEADER_BYTES: usize = 3;
+const CHAIN_HEADER_BYTES: usize = 4;
 const MAX_CHAIN: usize = 32;
+
+type ChainKey = (
+    AdminContextTuple,
+    Option<TownBasis>,
+    Vec<RowIndex>,
+    Option<u16>,
+);
 
 #[derive(Debug, Default)]
 pub struct TupleWriter {
-    tuples: Vec<(AdminContextTuple, Option<u16>)>,
+    tuples: Vec<(AdminContextTuple, Option<TownBasis>, Option<u16>)>,
     lists: Vec<Vec<RowIndex>>,
-    ids: HashMap<(AdminContextTuple, Vec<RowIndex>, Option<u16>), u32>,
+    ids: HashMap<ChainKey, u32>,
     area_tags: BTreeMap<RowIndex, AreaTags>,
 }
 
@@ -43,6 +49,7 @@ impl TupleWriter {
         }
         let key = (
             context.admin_context.clone(),
+            context.town,
             context.enclosing.clone(),
             context.zone,
         );
@@ -64,15 +71,12 @@ impl TupleWriter {
             }
             let id = u32::try_from(self.tuples.len())
                 .map_err(|_| Error::Inconsistent("context table is full".into()))?;
-            self.tuples.push((key.0.clone(), key.2));
-            self.lists.push(key.1.clone());
+            self.tuples.push((key.0.clone(), key.1, key.3));
+            self.lists.push(key.2.clone());
             self.ids.insert(key, id);
             id
         };
-        Ok(Some(ContextRef {
-            tuple_id,
-            ambiguous: context.flags & CONTEXT_FLAG_AMBIGUOUS_ADMIN != 0,
-        }))
+        Ok(Some(ContextRef { tuple_id }))
     }
 
     pub fn tuple_count(&self) -> u64 {
@@ -83,8 +87,9 @@ impl TupleWriter {
         let mut bytes =
             Vec::with_capacity(8 + self.tuples.len() * (CHAIN_HEADER_BYTES + 4 * ENTRY_BYTES));
         bytes.extend_from_slice(&(self.tuples.len() as u64).to_le_bytes());
-        for (tuple, zone) in &self.tuples {
+        for (tuple, town, zone) in &self.tuples {
             bytes.push(tuple.entries().len() as u8);
+            bytes.push(town.map_or(0, |town| town.to_byte() + 1));
             bytes.extend_from_slice(&zone.map_or(0, |zone| zone + 1).to_le_bytes());
             for entry in tuple.entries() {
                 bytes.extend_from_slice(&(entry.record_id as u32).to_le_bytes());
@@ -93,7 +98,7 @@ impl TupleWriter {
         }
         pack.add(SECTION_TUPLES, CONTEXT_VERSION, &bytes)?;
         enclosing::write(pack, &self.lists, &self.area_tags)?;
-        Ok(self.tuples.into_iter().map(|(tuple, _)| tuple).collect())
+        Ok(self.tuples.into_iter().map(|(tuple, ..)| tuple).collect())
     }
 }
 
@@ -143,7 +148,13 @@ impl Reader {
         };
         let offset = offset as usize;
         let len = self.tuples[offset] as usize;
-        let zone = u16::from_le_bytes([self.tuples[offset + 1], self.tuples[offset + 2]]);
+        let town = match self.tuples[offset + 1].checked_sub(1) {
+            Some(byte) => Some(TownBasis::from_byte(byte).ok_or_else(|| {
+                Error::Inconsistent("a chain's town has an unknown source".into())
+            })?),
+            None => None,
+        };
+        let zone = u16::from_le_bytes([self.tuples[offset + 2], self.tuples[offset + 3]]);
         let mut entries = Vec::with_capacity(len);
         for index in 0..len {
             let at = offset + CHAIN_HEADER_BYTES + index * ENTRY_BYTES;
@@ -158,11 +169,8 @@ impl Reader {
         }
         Ok(RecordContext {
             admin_context: entries.into_iter().collect(),
-            flags: if reference.ambiguous {
-                CONTEXT_FLAG_AMBIGUOUS_ADMIN
-            } else {
-                0
-            },
+            town,
+            outer_only: false,
             enclosing: Vec::new(),
             zone: zone.checked_sub(1),
         })
@@ -223,9 +231,9 @@ mod tests {
         let town = AdminContextTuple::from_tiers([(PlaceLayer::Locality, 3)]);
         let context = |admin_context: &AdminContextTuple, zone| RecordContext {
             admin_context: admin_context.clone(),
-            flags: 0,
+            outer_only: false,
             zone,
-            enclosing: Vec::new(),
+            ..RecordContext::default()
         };
         let mut writer = TupleWriter::default();
         let mut intern = |context: &RecordContext| {
@@ -255,14 +263,7 @@ mod tests {
         writer.finish(&mut pack).expect("finish");
         pack.finish().expect("pack finish");
         let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
-        let resolve = |tuple_id| {
-            reader
-                .resolve(ContextRef {
-                    tuple_id,
-                    ambiguous: false,
-                })
-                .expect("resolve")
-        };
+        let resolve = |tuple_id| reader.resolve(ContextRef { tuple_id }).expect("resolve");
         assert_eq!(resolve(0), context(&town, None));
         assert_eq!(resolve(1), context(&town, Some(0)));
         assert_eq!(resolve(2), context(&town, Some(418)));
@@ -270,9 +271,9 @@ mod tests {
     }
 
     #[test]
-    fn flags_alone_are_no_chain_and_an_area_list_alone_is_one() {
-        let flagged = RecordContext {
-            flags: CONTEXT_FLAG_AMBIGUOUS_ADMIN,
+    fn a_mark_alone_is_no_chain_and_an_area_list_alone_is_one() {
+        let marked = RecordContext {
+            outer_only: true,
             ..Default::default()
         };
         let areas = RecordContext {
@@ -280,13 +281,10 @@ mod tests {
             ..Default::default()
         };
         let mut writer = TupleWriter::default();
-        assert_eq!(writer.intern(&flagged).expect("flags"), None);
+        assert_eq!(writer.intern(&marked).expect("mark"), None);
         assert_eq!(
             writer.intern(&areas).expect("areas"),
-            Some(ContextRef {
-                tuple_id: 0,
-                ambiguous: false,
-            })
+            Some(ContextRef { tuple_id: 0 })
         );
         assert_eq!(writer.tuple_count(), 1);
     }
@@ -304,7 +302,7 @@ mod tests {
         let first = writer
             .intern(&RecordContext {
                 admin_context: tuple.clone(),
-                flags: 0,
+                outer_only: false,
                 ..Default::default()
             })
             .expect("intern")
@@ -312,13 +310,12 @@ mod tests {
         let second = writer
             .intern(&RecordContext {
                 admin_context: tuple.clone(),
-                flags: CONTEXT_FLAG_AMBIGUOUS_ADMIN,
+                outer_only: true,
                 ..Default::default()
             })
             .expect("intern")
             .expect("reference");
         assert_eq!(first.tuple_id, second.tuple_id);
-        assert!(second.ambiguous);
         assert_eq!(
             writer.intern(&RecordContext::default()).expect("empty"),
             None
@@ -331,7 +328,6 @@ mod tests {
         let reader = Reader::open(&Container::open(&path).expect("open")).expect("reader");
         let resolved = reader.resolve(second).expect("resolve");
         assert_eq!(resolved.admin_context, tuple);
-        assert_eq!(resolved.flags, CONTEXT_FLAG_AMBIGUOUS_ADMIN);
         assert_eq!(
             resolved
                 .admin_context

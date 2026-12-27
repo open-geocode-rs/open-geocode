@@ -759,12 +759,13 @@ async fn main() -> Result<()> {
         }) => inspect_pack(pack, row, id, layer, limit, rejections, context),
         Commands::Pack(PackCommand::Verify { pack }) => {
             let reader = Reader::open(pack)?;
-            reader.verify()?;
+            let named_chains = reader.verify()?;
             write_json(&serde_json::json!({
                 "path": reader.path().display().to_string(),
                 "sections": reader.container().sections().len(),
                 "bytes": reader.container().file_size(),
                 "verified": true,
+                "named_chains": named_chains,
             }))
         }
         Commands::Pack(PackCommand::Places { pack }) => {
@@ -1062,7 +1063,6 @@ fn boundary_context_json(reader: &Reader, record_id: RowIndex) -> Result<Value> 
         return Ok(serde_json::json!(null));
     };
     let mut object = serde_json::Map::new();
-    object.insert("flags".to_string(), serde_json::json!(context.flags));
 
     {
         let tuple = context.admin_context;
@@ -1184,18 +1184,18 @@ fn search_pack(pack: PathBuf, query: String, layer: Option<String>, limit: usize
         focus: None,
         bbox: None,
     })?;
-    write_json(&serde_json::to_value(api::forward_collection(
-        &pack, query, hits,
-    )?)?)
+    let mut collection = api::forward_collection(&pack, query, hits)?;
+    collection.list_hierarchies(&pack)?;
+    write_json(&serde_json::to_value(collection)?)
 }
 
 fn reverse_pack(pack: PathBuf, lon: f64, lat: f64) -> Result<()> {
     let pack = Arc::new(Reader::open(pack)?);
     let geocoder = PackReverseGeocoder::from_pack(Arc::clone(&pack))?;
     let response = geocoder.reverse(reverse::GeocodeOptions::at(lon, lat))?;
-    write_json(&serde_json::to_value(api::reverse_collection(
-        &pack, &response,
-    )?)?)
+    let mut collection = api::reverse_collection(&pack, &response)?;
+    collection.list_hierarchies(&pack)?;
+    write_json(&serde_json::to_value(collection)?)
 }
 
 fn bench_pack(

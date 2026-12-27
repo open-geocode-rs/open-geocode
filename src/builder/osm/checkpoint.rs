@@ -186,7 +186,7 @@ pub(super) struct ContextState {
     pub boundary_ids: Vec<u64>,
     pub country_ids: BTreeMap<String, u64>,
     pub settled: Vec<u64>,
-    pub town_reach: Vec<(u64, u32)>,
+    pub town_votes: Vec<RunState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +234,30 @@ impl Spill for NamedPoint {
 
     fn resident_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.name.len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TownVote {
+    pub town: NamedPoint,
+    pub counts: bool,
+}
+
+impl Spill for TownVote {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.town.encode(out);
+        out.push(u8::from(self.counts));
+    }
+
+    fn decode(input: &mut &[u8]) -> Result<Self> {
+        Ok(Self {
+            town: NamedPoint::decode(input)?,
+            counts: get_u8(input)? == 1,
+        })
+    }
+
+    fn resident_bytes(&self) -> usize {
+        self.town.resident_bytes() + 1
     }
 }
 
@@ -496,10 +520,15 @@ mod tests {
             GeometryItem::Member(501, Some(vec![vertex(1, -1, 1)])),
         ]);
         round_trip(&[Id(5), Id(-3), Id(i64::MAX), Id(0)]);
-        round_trip(&[NamedPoint {
+        let named = NamedPoint {
             name: "M5V 1A1".into(),
             point: [-79.4, 43.6],
-        }]);
+        };
+        round_trip(&[true, false].map(|counts| TownVote {
+            town: named.clone(),
+            counts,
+        }));
+        round_trip(&[named]);
     }
 
     #[test]

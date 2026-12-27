@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
@@ -25,16 +25,23 @@ mod cover;
 mod faces;
 mod frame;
 mod geometry;
+mod nesting;
 mod osmium;
 mod overlay;
+mod places;
 mod reader;
 #[cfg(test)]
 mod reference;
 pub(crate) mod runtime;
 mod samples;
 mod scalar;
+use nesting::ChainCheck;
+pub use nesting::ChainReport;
+pub(super) use places::PlacePoint;
 use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
+#[cfg(test)]
+pub(in crate::builder) mod agreement_tests;
 #[cfg(test)]
 mod arithmetic_tests;
 #[cfg(test)]
@@ -47,12 +54,12 @@ pub(super) use geometry::ring_self_intersects;
 pub use samples::sample_truth;
 
 use super::{
-    boundary::{BoundaryCandidate, BoundarySet, assign_layers_by_containment, country_codes_for},
+    boundary::{BoundaryCandidate, BoundarySet, assign_tiers, country_codes_for, link_towns},
     containment::{Shapes, fixed},
     locations,
 };
 
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 4;
 const PART_BYTES: u64 = 1 << 30;
 const MAX_VERIFY_POINTS: u64 = 100_000_000;
 
@@ -461,39 +468,17 @@ fn build_with_options(
         issues,
         counts,
         diagnostics,
-        mut missing_major,
+        missing_major,
         normalized_relations,
         normalized_outlines,
         official_outlines,
     } = osmium::gather(input, work, &scratch, &progress)?;
-    let original = candidates
-        .iter()
-        .map(|candidate| {
-            let required = candidate.is_administrative()
-                && (major_tier(candidate.layer().as_str())
-                    || candidate.subdivision_code().is_some());
-            (candidate.atom_source_name(), required)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let unmatched_levels = assign_layers_by_containment(&mut candidates, &shapes);
     for candidate in &mut candidates {
-        candidate.finalize_atom_tiers();
+        candidate.keep_informal_places_out_of_the_tiers();
     }
+    let unmatched_levels = assign_tiers(&mut candidates, &shapes);
+    link_towns(&mut candidates, &shapes, &osmium::places(work, &progress)?);
     candidates.sort_unstable_by_key(BoundaryCandidate::atom_source);
-    let kept = candidates
-        .iter()
-        .map(BoundaryCandidate::atom_source_name)
-        .collect::<BTreeSet<_>>();
-    let mut omitted = issues.rejected;
-    for (id, required) in original {
-        if !kept.contains(&id) {
-            let cause = "excluded by the admin level table".to_string();
-            if required {
-                missing_major.insert(id.clone(), cause.clone());
-            }
-            omitted.insert(id, cause);
-        }
-    }
     let mut report = Report {
         osmium: osmium::VERSION,
         libosmium: osmium::LIB_VERSION,
@@ -503,10 +488,10 @@ fn build_with_options(
         osmium_diagnostics: diagnostics,
         missing_major,
         official_outlines,
-        omitted,
+        omitted: issues.rejected,
         repairs: issues.repairs,
         unmatched_levels,
-        included_areas: kept.len(),
+        included_areas: candidates.len(),
         ..Report::default()
     };
     if let Some(baseline) = &continuity {
@@ -557,6 +542,7 @@ struct Report {
     repeated_area_row_bytes: u64,
     included_areas: usize,
     verification: overlay::VerificationReport,
+    named_chains: ChainReport,
 }
 
 impl Report {
@@ -591,6 +577,9 @@ impl Report {
 
     fn refusal(&self, verify_points: u64) -> Option<String> {
         if let Some(reason) = self.completeness_refusal() {
+            return Some(reason);
+        }
+        if let Some(reason) = self.named_chains.refusal() {
             return Some(reason);
         }
         if self.max_leaf_edges > overlay::MAX_BORDER_CELL_EDGES {
@@ -764,6 +753,7 @@ fn write_asset(
             .push((point, candidate));
     }
     let mut raw = Vec::new();
+    let mut chains = ChainCheck::default();
     let totals = overlay::blocks(
         candidates,
         shapes,
@@ -796,6 +786,7 @@ fn write_asset(
             let lon = i32::midpoint(west, east);
             let lat = i32::midpoint(south, north);
             let decoded = read_atom_block(&compressed, encoded.decoded)?;
+            chains.block(&decoded, |candidate| Some(candidate.chain_area()), |_| None);
             let source_ids = |rows: Option<Vec<&BoundaryCandidate>>| {
                 rows.map(|areas| {
                     areas
@@ -870,6 +861,11 @@ fn write_asset(
     report.atoms = totals.atoms;
     report.distinct_chains = totals.chains;
     report.verification = totals.verification;
+    let names = candidates
+        .iter()
+        .map(|candidate| (candidate.chain_area().key, candidate.atom_source_name()))
+        .collect::<HashMap<_, _>>();
+    report.named_chains = chains.finish(|key| names[&key].clone());
     let lost_during_overlay = report.included_areas != used_areas.len();
     report.included_areas = used_areas.len();
     for candidate in candidates {

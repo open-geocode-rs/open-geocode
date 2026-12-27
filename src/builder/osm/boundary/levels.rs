@@ -5,7 +5,7 @@ use std::{
 
 use crate::record::{ObjectType, PlaceLayer};
 
-const TABLE: &str = include_str!("../../parse/lattice/data/admin_levels.tsv");
+const TABLE: &str = include_str!("../../../parse/lattice/data/admin_levels.tsv");
 
 pub(super) type Verdict = Option<PlaceLayer>;
 
@@ -196,10 +196,6 @@ fn object(key: &str) -> Option<(ObjectType, i64)> {
     Some((kind, id.parse().ok()?))
 }
 
-pub(super) fn object_key((kind, id): (ObjectType, i64)) -> String {
-    format!("{}:{id}", crate::record::labels::object_type_name(kind))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +252,5 @@ mod tests {
             table.verdict(unitary, |_| false),
             Some(Some(PlaceLayer::District))
         );
-        assert_eq!(object_key((ObjectType::Relation, 65606)), "relation:65606");
     }
 }

@@ -8,10 +8,10 @@ use utoipa::OpenApi;
 
 use crate::{
     api::{
-        Accuracy, Address, Attribution, Common, Context, ContextArea, FeatureCollectionType,
-        FeatureType, ForwardCollection, ForwardFeature, ForwardGeocoding, ForwardProperties,
-        LonLat, Point, PointType, ReverseCollection, ReverseFeature, ReverseGeocoding,
-        ReverseProperties, Source, Version,
+        Accuracy, Address, AreaSource, Attribution, Common, Context, ContextArea,
+        FeatureCollectionType, FeatureType, ForwardCollection, ForwardFeature, ForwardGeocoding,
+        ForwardProperties, HierarchyArea, LonLat, Point, PointType, ReverseCollection,
+        ReverseFeature, ReverseGeocoding, ReverseProperties, Source, Version,
     },
     http::batch,
     http::server::AppState,
@@ -79,6 +79,8 @@ const REQUEST_ID_HEADER: &str = "X-Request-Id";
         Address,
         Context,
         ContextArea,
+        HierarchyArea,
+        AreaSource,
         Source,
         RoadClass,
         Brand,

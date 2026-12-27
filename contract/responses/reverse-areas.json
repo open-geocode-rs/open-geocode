@@ -41,13 +41,41 @@
           },
           "locality": {
             "id": "osm:way:30",
-            "name": "East Town"
+            "name": "East Town",
+            "source": "fallback"
           },
           "neighbourhood": {
             "id": "osm:way:40",
             "name": "Garden Quarter"
           }
         },
+        "hierarchy": [
+          {
+            "admin_level": 2,
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland",
+            "tiers": [
+              "country"
+            ]
+          },
+          {
+            "admin_level": 8,
+            "id": "osm:way:30",
+            "name": "East Town",
+            "tiers": [
+              "locality"
+            ]
+          },
+          {
+            "admin_level": 10,
+            "id": "osm:way:40",
+            "name": "Garden Quarter",
+            "tiers": [
+              "neighbourhood"
+            ]
+          }
+        ],
         "id": "osm:way:40",
         "label": "Garden Quarter, East Town, Testland",
         "layer": "neighbourhood",
@@ -81,6 +109,17 @@
             "name": "Testland"
           }
         },
+        "hierarchy": [
+          {
+            "admin_level": 2,
+            "code": "NL",
+            "id": "osm:way:10",
+            "name": "Testland",
+            "tiers": [
+              "country"
+            ]
+          }
+        ],
         "id": "osm:way:30",
         "label": "East Town",
         "layer": "locality",

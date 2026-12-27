@@ -67,13 +67,10 @@ fn line(from: [f64; 2], to: [f64; 2]) -> geojson::Geometry {
 
 fn write_pack(dir: &Path) {
     let mut writer = PackFixture::create(dir).expect("writer");
+    let mut areas = Vec::new();
     let mut place = |layer, name: &str, id| {
-        writer
-            .add(
-                &Record::Place(layer, place(id, name, "admin_level:8", [-79.0, 43.0])),
-                None,
-            )
-            .expect("place")
+        let area = place(id, name, "admin_level:8", [-79.0, 43.0]);
+        writer.add_area(layer, area, &mut areas).expect("place")
     };
     let country = place(PlaceLayer::Country, "Canada", 1);
     let region = place(PlaceLayer::Region, "Ontario", 2);
@@ -1287,9 +1284,11 @@ fn assert_fidelity(properties: &Value, coordinates: &Value, item: &Value, uri: &
         text(&address["street"]).or_else(|| own("street")),
         "{at}"
     );
+    let is_a_town_mapped_as_a_point = layer == "locality" && properties["bbox"].is_null();
     assert_eq!(
         slot("city"),
         area("locality")
+            .filter(|town| !is_a_town_mapped_as_a_point || properties["name"] == *town)
             .or_else(|| text(&address["locality"]))
             .or_else(|| own("locality")),
         "{at}"
@@ -1967,7 +1966,7 @@ async fn a_revgeocode_batch_waits_for_its_start() {
             json!({"recId": "r2", "results": [
                 king,
                 {"title": "Entertainment District", "address": {"city": "Toronto"}},
-                {"title": "Old Toronto", "address": {"city": "Toronto"}},
+                {"title": "Old Toronto", "address": {"city": "Old Toronto"}},
             ]}),
         ]
     );

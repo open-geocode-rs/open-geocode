@@ -6,13 +6,18 @@ use std::{
     time::Duration,
 };
 
+use rayon::prelude::*;
+
 use crate::{
     container::{Bytes, Container},
     error::{Error, IoPathExt, Result},
     extsort::{Scratch, ScratchFile, flushed},
     memory::{Budget, Reservation},
     pack::{RowIndex, spatial_index::project_to_segment_m},
-    record::PlaceLayer,
+    record::{
+        PlaceLayer,
+        chain::{ChainArea, ChainTown, Covering, NamedTiers, TownBasis, name_chain},
+    },
     search::structured::{box_rows, cell, ring},
     util::{
         codec::{get_u64, put_u64, read_u32_le, read_u64_le},
@@ -23,11 +28,11 @@ use crate::{
 use super::{super::containment::fixed, AtomBlock, AtomFiles, reserve};
 
 pub(crate) const SECTION: &str = "areas/atoms";
-pub(crate) const VERSION: u32 = 3;
+pub(crate) const VERSION: u32 = 5;
 pub(crate) const EMPTY: [u8; HEADER_BYTES] = ((HEADER_BYTES as u128) << 64).to_le_bytes();
 pub(in crate::builder::osm) const STAGED: &str = "reverse-atoms.stage";
 pub(in crate::builder::osm) const STAGED_LABEL: &str = "reverse-atoms";
-const DIRECTORY_BYTES: usize = 40;
+const DIRECTORY_BYTES: usize = 48;
 const AREA_BYTES: usize = 18;
 const HEADER_BYTES: usize = 16;
 const WRITE_BUFFER_BYTES: usize = 8 * 1024;
@@ -38,37 +43,59 @@ const CACHE_BYTES: usize = 256 * 1024 * 1024;
 use super::{
     block::CoordinateUse,
     frame::{self, asset_key, frame_key},
+    nesting::{ChainCheck, ChainReport},
     reader::CACHE_SHARDS,
 };
+
+impl Prepared {
+    fn covering(&self, [x, y]: [i32; 2]) -> Covering {
+        let chains = self.geometry.containing_chains(x, y).unwrap_or_default();
+        let ids = self.geometry.area_ids_of(&chains);
+        let areas = ids
+            .iter()
+            .filter_map(|&id| self.geometry.areas()[id as usize])
+            .collect::<Vec<_>>();
+        let size = |town: RowIndex| {
+            let area = areas.iter().find(|area| area.key == town);
+            area.map_or(f64::INFINITY, |area| area.size)
+        };
+        let town = chains
+            .iter()
+            .filter_map(|&chain| self.towns[chain as usize])
+            .min_by(|(left, _), (right, _)| {
+                (size(*left).total_cmp(&size(*right))).then_with(|| left.cmp(right))
+            })
+            .map(|(town, basis)| (ChainTown::Area(town), basis));
+        Covering::of(areas, town)
+    }
+}
 
 type Source = (u8, i64);
 type Key = [u32; 2];
 type PackedBlock = Arc<Prepared>;
 
+type AtomTown = Option<(RowIndex, TownBasis)>;
+
 struct Prepared {
     geometry: AtomBlock<Option<Area>>,
-    by_chain: Vec<RowSelection>,
+    towns: Vec<AtomTown>,
+    by_chain: Vec<NamedTiers<RowIndex>>,
 }
 
-type Selections = [Option<Area>; PlaceLayer::ALL.len()];
-type RowSelection = [Option<RowIndex>; PlaceLayer::ALL.len()];
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Area {
-    pub(crate) row: RowIndex,
-    pub(crate) layer: PlaceLayer,
-    pub(crate) secondary: Option<PlaceLayer>,
-    pub(crate) admin_level: Option<u8>,
-    pub(crate) size: f64,
-}
+pub(crate) type Area = ChainArea<RowIndex>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Hit {
     pub(crate) row: Option<RowIndex>,
-    pub(crate) settlement: Option<RowIndex>,
     pub(crate) margin_m: Option<f64>,
     pub(crate) alternatives: BTreeSet<RowIndex>,
     pub(crate) ambiguous: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AtPoint {
+    pub(crate) covering: Covering,
+    pub(crate) hits: [Hit; PlaceLayer::ALL.len()],
 }
 
 #[derive(Debug)]
@@ -77,6 +104,12 @@ struct Frame {
     end: usize,
     decoded: usize,
     mapping: usize,
+    towns_end: usize,
+}
+
+pub(in crate::builder::osm) struct AreasAndTowns<F> {
+    pub(in crate::builder::osm) areas: BTreeMap<Source, Area>,
+    pub(in crate::builder::osm) town: F,
 }
 
 pub(in crate::builder::osm) fn write(
@@ -85,7 +118,7 @@ pub(in crate::builder::osm) fn write(
     forced: bool,
     files: &AtomFiles,
     cache: &Path,
-    areas: BTreeMap<Source, Area>,
+    AreasAndTowns { areas, town }: AreasAndTowns<impl Fn(&[RowIndex]) -> AtomTown + Sync>,
     check: impl Fn() -> Result<()>,
 ) -> Result<ScratchFile> {
     let mut working = Reservation::empty(memory);
@@ -93,7 +126,7 @@ pub(in crate::builder::osm) fn write(
         &mut working,
         areas
             .len()
-            .saturating_mul(size_of::<Source>())
+            .saturating_mul(size_of::<Source>() + size_of::<RowIndex>())
             .saturating_add(WRITE_BUFFER_BYTES),
         forced,
         "Exporting reverse atoms",
@@ -107,13 +140,13 @@ pub(in crate::builder::osm) fn write(
     out(file.write_all(&[0; HEADER_BYTES - 4]))?;
     let mut position = HEADER_BYTES as u64 + areas.len() as u64 * AREA_BYTES as u64;
     let mut ids = Vec::with_capacity(areas.len());
+    let mut keys = Vec::with_capacity(areas.len());
     for (source, area) in areas {
         ids.push(source);
-        out(file.write_all(&area.row.to_le_bytes()))?;
+        keys.push(area.key);
+        out(file.write_all(&area.key.to_le_bytes()))?;
         out(file.write_all(&area.size.to_le_bytes()))?;
-        let secondary = area.secondary.map_or(0, |tier| tier as u8 + 1);
-        let tiers = area.layer as u8 | (secondary << 4);
-        out(file.write_all(&[tiers, area.admin_level.unwrap_or(0)]))?;
+        out(file.write_all(&[area.label as u8, area.admin_level.unwrap_or(0)]))?;
     }
     let mut directory = Reservation::empty(memory);
     let mut entries = Vec::new();
@@ -149,16 +182,24 @@ pub(in crate::builder::osm) fn write(
         )?;
         let mut row_ids = Vec::with_capacity(mapping_capacity);
         put_u64(&mut row_ids, rows.len() as u64);
+        let mut table = Vec::with_capacity(rows.len());
         for row in rows {
-            put_u64(
-                &mut row_ids,
-                ids.binary_search(&row.atom_source())
-                    .map_or(0, |id| id as u64 + 1),
-            );
+            let id = ids.binary_search(&row.atom_source()).ok();
+            put_u64(&mut row_ids, id.map_or(0, |id| id as u64 + 1));
+            table.push(id.map(|id| keys[id]));
         }
+        let towns = frames
+            .par_iter()
+            .map(|frame| {
+                let raw = decode_runtime_frame(frame.bytes, frame.decoded)?;
+                let geometry =
+                    AtomBlock::decode_geometry(&raw, table.clone(), CoordinateUse::Crossing)?;
+                Ok(towns_to_bytes(&geometry, &town))
+            })
+            .collect::<Result<Vec<_>>>()?;
         out(file.write_all(&row_ids))?;
         position += row_ids.len() as u64;
-        for frame in frames {
+        for (frame, towns) in frames.into_iter().zip(towns) {
             for part in frame.key {
                 entries.extend_from_slice(&part.to_le_bytes());
             }
@@ -166,8 +207,10 @@ pub(in crate::builder::osm) fn write(
             entries.extend_from_slice(&(frame.bytes.len() as u64).to_le_bytes());
             entries.extend_from_slice(&(frame.decoded as u64).to_le_bytes());
             entries.extend_from_slice(&mapping.to_le_bytes());
+            entries.extend_from_slice(&(towns.len() as u64).to_le_bytes());
             out(file.write_all(frame.bytes))?;
-            position += frame.bytes.len() as u64;
+            out(file.write_all(&towns))?;
+            position += (frame.bytes.len() + towns.len()) as u64;
         }
     }
     out(file.write_all(&entries))?;
@@ -179,6 +222,50 @@ pub(in crate::builder::osm) fn write(
     drop(entries);
     drop(directory);
     Ok(file)
+}
+
+fn towns_to_bytes(
+    geometry: &AtomBlock<Option<RowIndex>>,
+    town: impl Fn(&[RowIndex]) -> AtomTown,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(geometry.chains.len());
+    for chain in &geometry.chains {
+        let rows = chain.iter().map(|&area| geometry.areas()[area as usize]);
+        let held = town(&rows.clone().flatten().collect::<Vec<_>>());
+        let packed = held.and_then(|(town, basis)| {
+            let at = rows.clone().position(|row| row == Some(town))? as u64;
+            Some(1 + u64::from(basis.to_byte()) + at * u64::from(TownBasis::BYTES))
+        });
+        put_u64(&mut bytes, packed.unwrap_or(0));
+    }
+    bytes
+}
+
+fn towns_from_bytes(geometry: &AtomBlock<Option<Area>>, mut bytes: &[u8]) -> Result<Vec<AtomTown>> {
+    let invalid = || Error::Decode("invalid Pack atom town");
+    let towns = geometry
+        .chains
+        .iter()
+        .map(|chain| {
+            let Some(packed) = get_u64(&mut bytes)?.checked_sub(1) else {
+                return Ok(None);
+            };
+            let [at, basis] = [
+                packed / u64::from(TownBasis::BYTES),
+                packed % u64::from(TownBasis::BYTES),
+            ];
+            let area = usize::try_from(at)
+                .ok()
+                .and_then(|at| geometry.areas()[*chain.get(at)? as usize])
+                .ok_or_else(invalid)?;
+            let basis = TownBasis::from_byte(basis as u8).ok_or_else(invalid)?;
+            Ok(Some((area.key, basis)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if !bytes.is_empty() {
+        return Err(Error::Decode("trailing Pack atom town bytes"));
+    }
+    Ok(towns)
 }
 
 struct CachedFrame {
@@ -363,30 +450,17 @@ impl Reader {
         for at in (HEADER_BYTES..payload).step_by(AREA_BYTES) {
             let row = u64_at(&bytes, at)?;
             let size = f64::from_bits(u64_at(&bytes, at + 8)?);
-            let tiers = bytes[at + 16];
-            let (primary, secondary) = (tiers & 0x0f, tiers >> 4);
-            let layer = PlaceLayer::ALL
-                .get(usize::from(primary))
+            let label = PlaceLayer::ALL
+                .get(usize::from(bytes[at + 16]))
                 .copied()
-                .ok_or(Error::Decode("invalid Pack atom area tier"))?;
-            let secondary = secondary
-                .checked_sub(1)
-                .map(|tier| {
-                    PlaceLayer::ALL
-                        .get(usize::from(tier))
-                        .copied()
-                        .filter(|&secondary| secondary != layer)
-                        .ok_or(Error::Decode("invalid secondary Pack atom area tier"))
-                })
-                .transpose()?;
+                .ok_or(Error::Decode("invalid Pack atom area label"))?;
             let admin = bytes[at + 17];
             if row >= records || !size.is_finite() || size < 0.0 {
                 return Err(Error::Decode("invalid Pack atom area reference"));
             }
             areas.push(Area {
-                row,
-                layer,
-                secondary,
+                key: row,
+                label,
                 admin_level: (admin != 0).then_some(admin),
                 size,
             });
@@ -401,7 +475,8 @@ impl Reader {
             let end = start.saturating_add(size_at(&bytes, at + 16)?);
             let decoded = size_at(&bytes, at + 24)?;
             let mapping = size_at(&bytes, at + 32)?;
-            if end <= start || end > directory || decoded == 0 {
+            let towns_end = end.saturating_add(size_at(&bytes, at + 40)?);
+            if end <= start || towns_end > directory || decoded == 0 {
                 return Err(Error::Decode("invalid Pack atom block range"));
             }
             if previous != Some(mapping) {
@@ -444,13 +519,14 @@ impl Reader {
                         end,
                         decoded,
                         mapping: mappings.len() - 1,
+                        towns_end,
                     },
                 )
                 .is_some()
             {
                 return Err(Error::Decode("duplicate Pack atom block"));
             }
-            next = end;
+            next = towns_end;
         }
         if next != directory {
             return Err(Error::Decode("trailing bytes in Pack atom section"));
@@ -502,44 +578,86 @@ impl Reader {
         if geometry.key() != asset_key(key) {
             return Err(Error::Decode("Pack atom block key mismatch"));
         }
+        let towns = towns_from_bytes(&geometry, &self.bytes[frame.end..frame.towns_end])?;
         let by_chain = geometry
             .chains
             .iter()
-            .map(|chain| {
-                select(chain.iter().filter_map(|&id| geometry.areas()[id as usize]))
-                    .map(|area| area.map(|area| area.row))
+            .zip(&towns)
+            .map(|(chain, town)| {
+                name_chain(
+                    chain.iter().filter_map(|&id| geometry.areas()[id as usize]),
+                    town.map(|(town, _)| ChainTown::Area(town)),
+                )
             })
             .collect::<Vec<_>>();
         let bytes = super::reader::geometry_bytes(&geometry)
-            + by_chain.capacity() * std::mem::size_of::<RowSelection>();
-        let block = Arc::new(Prepared { geometry, by_chain });
+            + by_chain.capacity() * std::mem::size_of::<NamedTiers<RowIndex>>()
+            + towns.capacity() * std::mem::size_of::<AtomTown>();
+        let block = Arc::new(Prepared {
+            geometry,
+            towns,
+            by_chain,
+        });
         flight.publish(&block, bytes)?;
         Ok(Some(block))
     }
 
-    pub(crate) fn at(
-        &self,
-        lon: f64,
-        lat: f64,
-        accuracy: Option<f64>,
-    ) -> Result<[Hit; PlaceLayer::ALL.len()]> {
-        let mut hits = std::array::from_fn(|_| Hit::default());
+    pub(crate) fn check_chains(&self) -> Result<ChainReport> {
+        let frames = self.frames.values().collect::<Vec<_>>();
+        let check = frames
+            .into_par_iter()
+            .map(|frame| {
+                let raw = decode_runtime_frame(&self.bytes[frame.start..frame.end], frame.decoded)?;
+                let block = AtomBlock::decode_geometry(
+                    &raw,
+                    self.mappings[frame.mapping].clone(),
+                    CoordinateUse::Crossing,
+                )?;
+                let towns = towns_from_bytes(&block, &self.bytes[frame.end..frame.towns_end])?;
+                Ok::<_, Error>((block, towns))
+            })
+            .try_fold(ChainCheck::default, |mut check, read| {
+                let (block, towns) = read?;
+                let town = |chain: usize| Some(towns.get(chain).copied()??.0);
+                check.block(&block, |area| *area, town);
+                Ok::<_, Error>(check)
+            })
+            .try_reduce(ChainCheck::default, |left, right| Ok(left.merge(right)))?;
+        Ok(check.finish(|row| row.to_string()))
+    }
+
+    pub(crate) fn areas(&self) -> BTreeMap<RowIndex, Area> {
+        self.mappings
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|area| (area.key, *area))
+            .collect()
+    }
+
+    pub(crate) fn covering(&self, [lon, lat]: [f64; 2]) -> Result<Covering> {
+        let [x, y] = [fixed(lon), fixed(lat)];
+        Ok(self
+            .block(frame_key(cell(x, y)))?
+            .map(|block| block.covering([x, y]))
+            .unwrap_or_default())
+    }
+
+    pub(crate) fn at(&self, lon: f64, lat: f64, accuracy: Option<f64>) -> Result<AtPoint> {
+        let mut at = AtPoint::default();
+        let hits = &mut at.hits;
         let accuracy = accuracy.filter(|radius| *radius > 0.0);
         let [x, y] = [fixed(lon), fixed(lat)];
         let center = cell(x, y);
         let center_key = frame_key(center);
         let block = self.block(center_key)?;
         if block.is_none() && accuracy.is_none() {
-            return Ok(hits);
+            return Ok(at);
         }
         if let Some(block) = &block {
-            let ids = block.geometry.containing_area_ids(x, y).unwrap_or_default();
-            let selection = select(
-                ids.iter()
-                    .filter_map(|&id| block.geometry.areas()[id as usize]),
-            );
-            for (hit, area) in hits.iter_mut().zip(selection) {
-                hit.row = area.map(|area| area.row);
+            at.covering = block.covering([x, y]);
+            for (hit, row) in hits.iter_mut().zip(at.covering.tiers) {
+                hit.row = row;
             }
         }
         let nearby = ring(center);
@@ -570,18 +688,23 @@ impl Reader {
             block.geometry.edges(cell, |edge, bounds, left, right| {
                 let left = &block.by_chain[left];
                 let right = &block.by_chain[right];
-                if !left.iter().zip(right).zip(&hits).any(|((&a, &b), hit)| {
-                    a != b
-                        && (accuracy.is_some()
-                            || hit.row.is_some() && (a == hit.row || b == hit.row))
-                }) {
+                if !left
+                    .iter()
+                    .zip(right)
+                    .zip(hits.iter())
+                    .any(|((&a, &b), hit)| {
+                        a != b
+                            && (accuracy.is_some()
+                                || hit.row.is_some() && (a == hit.row || b == hit.row))
+                    })
+                {
                     return;
                 }
                 let Some(points) = edge.distance_in_leaf(bounds) else {
                     return;
                 };
                 let distance = edge_distance(lon, lat, points[0], points[1]);
-                for ((&a, &b), hit) in left.iter().zip(right).zip(&mut hits) {
+                for ((&a, &b), hit) in left.iter().zip(right).zip(hits.iter_mut()) {
                     if a == b {
                         continue;
                     }
@@ -604,7 +727,7 @@ impl Reader {
                 }
             })?;
         }
-        Ok(hits)
+        Ok(at)
     }
 }
 
@@ -682,44 +805,4 @@ fn edge_distance(lon: f64, lat: f64, start: [f64; 2], end: [f64; 2]) -> f64 {
         )
     };
     distance(t).min(distance(0.0)).min(distance(1.0))
-}
-
-fn select(areas: impl Iterator<Item = Area>) -> Selections {
-    let mut admins = [None; PlaceLayer::ALL.len()];
-    let mut places = [None; PlaceLayer::ALL.len()];
-    let by_size = |a: Area, b: Area| a.size.total_cmp(&b.size).then_with(|| a.row.cmp(&b.row));
-    for area in areas {
-        let mut consider = |layer: PlaceLayer, admin_level: Option<u8>| {
-            let index = layer as usize;
-            let choices = if admin_level.is_some() {
-                &mut admins
-            } else {
-                &mut places
-            };
-            if choices[index].is_none_or(|held: Area| {
-                admin_level
-                    .cmp(&held.admin_level)
-                    .then_with(|| by_size(area, held))
-                    .is_lt()
-            }) {
-                choices[index] = Some(Area {
-                    layer,
-                    admin_level,
-                    ..area
-                });
-            }
-        };
-        consider(area.layer, area.admin_level);
-        if let Some(layer) = area.secondary {
-            consider(layer, None);
-        }
-    }
-    std::array::from_fn(|tier| match (admins[tier], places[tier]) {
-        (Some(admin), Some(place)) => Some(if by_size(admin, place).is_le() {
-            admin
-        } else {
-            place
-        }),
-        (a, b) => a.or(b),
-    })
 }

@@ -131,6 +131,30 @@ Pass `layer=` to `/geocode`, `/autocomplete` or `/reverse` to get only one kind.
 | `centroid` | the centre of a mapped way or relation |
 | `approximate` | a point standing for something larger, such as a town or a postcode |
 
+## Areas
+
+`context` names the areas around a result in up to nine fields, from the largest to the smallest: `country`, `region`, `subregion`, `district`, `subdistrict`, `locality`, `sublocality`, `neighbourhood` and `subneighbourhood`.
+A field is absent where the map has no area of that kind.
+
+`context.locality` is the town of the result, and its `source` says how og chose it.
+
+| source | The town is |
+| --- | --- |
+| `address` | the one the result's own address states |
+| `nearby_addresses` | the one the addresses in the same areas state |
+| `map` | the city or settlement OpenStreetMap links those areas to |
+| `fallback` | the one the admin levels and town points of the map give, when nothing above chooses |
+
+`hierarchy` lists every area that covers the result's point, largest first, each with its `id`, `name`, `code` and OpenStreetMap `admin_level` where it has them.
+`tiers` names the `context` fields the area fills.
+An area that fills no field is listed without `tiers`, so nothing is lost when a country has more levels than `context` has fields.
+An area with the `source` `point` is near the result and is not known to cover it, such as a town that is mapped only as a point.
+
+For 8 Avenue Parmentier in Paris, `hierarchy` reads France (`country`), France métropolitaine (no tier), Île-de-France (`region`), Paris (`district`), Paris (`subdistrict`), Paris (`locality`), Paris 11e Arrondissement (`sublocality`) and Quartier de la Roquette (`neighbourhood`).
+
+`/geocode`, `/reverse` and `/places` list `hierarchy` unless you pass `hierarchy=false`.
+`/autocomplete` lists it only with `hierarchy=true`.
+
 ## Languages
 
 `lang` takes one or more language codes, separated by commas, on `/geocode`, `/autocomplete`, `/places` and `/reverse`.

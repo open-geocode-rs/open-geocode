@@ -11,12 +11,12 @@ use crate::{
 };
 
 pub(crate) const SECTION: &str = "context/enclosing";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AreaTags {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub admin_level: Option<String>,
+    pub admin_level: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boundary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,7 +26,9 @@ pub struct AreaTags {
 impl AreaTags {
     pub fn from_osm(tags: &BTreeMap<String, String>) -> Self {
         Self {
-            admin_level: tags.get("admin_level").cloned(),
+            admin_level: tags
+                .get("admin_level")
+                .and_then(|level| level.trim().parse().ok()),
             boundary: tags.get("boundary").cloned(),
             place: tags.get("place").cloned(),
         }
@@ -37,14 +39,21 @@ impl AreaTags {
     }
 
     pub(crate) fn put(&self, out: &mut Vec<u8>) {
-        for tag in [&self.admin_level, &self.boundary, &self.place] {
+        put_u64(
+            out,
+            self.admin_level.map_or(0, |level| u64::from(level) + 1),
+        );
+        for tag in [&self.boundary, &self.place] {
             put_opt_str(out, tag.as_deref());
         }
     }
 
     pub(crate) fn get(input: &mut &[u8]) -> Result<Self> {
         Ok(Self {
-            admin_level: get_opt_string(input)?,
+            admin_level: get_u64(input)?
+                .checked_sub(1)
+                .map(u8::try_from)
+                .transpose()?,
             boundary: get_opt_string(input)?,
             place: get_opt_string(input)?,
         })
@@ -162,10 +171,10 @@ impl Reader {
 
 #[cfg(test)]
 impl AreaTags {
-    pub(crate) fn of(place: Option<&str>, boundary: Option<&str>, level: Option<&str>) -> Self {
+    pub(crate) fn of(place: Option<&str>, boundary: Option<&str>, level: Option<u8>) -> Self {
         let text = |value: Option<&str>| value.map(str::to_string);
         Self {
-            admin_level: text(level),
+            admin_level: level,
             boundary: text(boundary),
             place: text(place),
         }
@@ -195,7 +204,7 @@ mod tests {
         let tags = BTreeMap::from([
             (
                 1,
-                AreaTags::of(Some("city"), Some("administrative"), Some("8")),
+                AreaTags::of(Some("city"), Some("administrative"), Some(8)),
             ),
             (2, AreaTags::of(Some(" City "), Some(""), None)),
             (3, AreaTags::default()),
@@ -216,7 +225,7 @@ mod tests {
 
     #[test]
     fn a_damaged_section_is_refused_with_what_is_wrong() {
-        let good = [2, 2, 1, 2, 1, 3, 1, 3, 1, 1, b'8', 0, 0];
+        let good = [2, 2, 1, 2, 1, 3, 1, 3, 9, 0, 0];
         let padded = [&good[..], &[0]].concat();
         let cases: [(&[u8], [u64; 2], &str); 5] = [
             (
@@ -247,7 +256,7 @@ mod tests {
             assert_eq!(refusal(bytes, sizes), expected, "{bytes:?}");
         }
         assert_eq!(
-            refusal(&good[..12], [2, 4]),
+            refusal(&good[..10], [2, 4]),
             "Pack data is malformed: unexpected end of encoded data"
         );
         assert!(open(|_| Ok(()), 2, 4).unwrap().is_none());

@@ -61,7 +61,7 @@ pub const SECTION_DATASETS: &str = "records/datasets";
 const SECTION_PARCEL_DATASETS: &str = "records/parcel_datasets";
 const PARCEL_DATASETS_VERSION: u32 = 1;
 pub const SECTION_STRINGS: &str = "records/strings";
-pub const RECORDS_VERSION: u32 = 18;
+pub const RECORDS_VERSION: u32 = 19;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogueId {
@@ -116,28 +116,21 @@ enum SourceKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextRef {
     pub tuple_id: u32,
-    pub ambiguous: bool,
 }
 
 impl ContextRef {
     fn code(context: Option<Self>) -> u64 {
-        context.map_or(0, |context| {
-            ((u64::from(context.tuple_id) + 1) << 1) | u64::from(context.ambiguous)
-        })
+        context.map_or(0, |context| u64::from(context.tuple_id) + 1)
     }
 
     fn of_code(code: u64) -> Result<Option<Self>> {
-        if code == 0 {
-            return Ok(None);
-        }
-        let tuple_id = (code >> 1)
-            .checked_sub(1)
-            .and_then(|tuple| u32::try_from(tuple).ok())
-            .ok_or(Error::Decode("context id out of range"))?;
-        Ok(Some(Self {
-            tuple_id,
-            ambiguous: code & 1 == 1,
-        }))
+        code.checked_sub(1)
+            .map(|tuple| {
+                u32::try_from(tuple)
+                    .map(|tuple_id| Self { tuple_id })
+                    .map_err(|_| Error::Decode("context id out of range"))
+            })
+            .transpose()
     }
 }
 
@@ -4098,10 +4091,7 @@ mod tests {
                 records.push(street.clone());
                 contexts.push(None);
             }
-            let context = (index != 30).then_some(ContextRef {
-                tuple_id: 4,
-                ambiguous: false,
-            });
+            let context = (index != 30).then_some(ContextRef { tuple_id: 4 });
             records.push(record);
             contexts.push(context);
         }

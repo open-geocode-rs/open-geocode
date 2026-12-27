@@ -740,24 +740,18 @@ async fn get(router: &Router, uri: &str) -> Value {
 fn write_pack(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
     let mut writer = PackFixture::create(dir).expect("writer");
-    let place = |writer: &mut PackFixture, layer, name: &str, id| {
-        writer
-            .add(
-                &Record::Place(
-                    layer,
-                    PlaceRecord {
-                        alt_names: Vec::new(),
-                        name: name.to_string(),
-                        place_type: "admin_level:8".to_string(),
-                        geometry: point_geometry(-79.0, 43.0),
-                        source: SourceProvenance::osm(ObjectType::Relation, id),
-                        prominence: Default::default(),
-                        wikidata: None,
-                    },
-                ),
-                None,
-            )
-            .expect("place")
+    let mut areas = Vec::new();
+    let mut place = |writer: &mut PackFixture, layer, name: &str, id| {
+        let area = PlaceRecord {
+            alt_names: Vec::new(),
+            name: name.to_string(),
+            place_type: "admin_level:8".to_string(),
+            geometry: point_geometry(-79.0, 43.0),
+            source: SourceProvenance::osm(ObjectType::Relation, id),
+            prominence: Default::default(),
+            wikidata: None,
+        };
+        writer.add_area(layer, area, &mut areas).expect("place")
     };
     let country = place(&mut writer, PlaceLayer::Country, "Canada", 1);
     let region = place(&mut writer, PlaceLayer::Region, "Ontario", 2);
@@ -797,7 +791,7 @@ fn write_pack(dir: &Path) {
             (PlaceLayer::Region, region),
             (PlaceLayer::Locality, locality),
         ]),
-        flags: 0,
+        outer_only: false,
         ..Default::default()
     });
     let king = AddressComponents {
@@ -970,9 +964,7 @@ fn write_geneva_pack(dir: &Path) {
         1_685_488,
         Some(RecordContext {
             admin_context: AdminContextTuple::from_tiers([(PlaceLayer::Country, country)]),
-            flags: 0,
-            zone: None,
-            enclosing: Vec::new(),
+            ..RecordContext::default()
         }),
     );
     let names = |pairs: &[(&str, &str)]| {
@@ -1008,9 +1000,7 @@ fn write_geneva_pack(dir: &Path) {
             (PlaceLayer::Country, country),
             (PlaceLayer::Locality, locality),
         ]),
-        flags: 0,
-        zone: None,
-        enclosing: Vec::new(),
+        ..RecordContext::default()
     });
     writer
         .add(
@@ -1040,6 +1030,30 @@ fn write_geneva_pack(dir: &Path) {
         )
         .expect("address");
     writer.finish().expect("finish");
+}
+
+#[tokio::test]
+async fn a_hierarchy_is_listed_unless_refused_and_typed_text_must_ask_for_it() {
+    let dir = TempDir::new("hierarchy");
+    write_pack(&dir.join("pack"));
+    let router = served(&dir.join("pack"), &dir.join("jobs"));
+    for (uri, listed) in [
+        ("/geocode?q=10%20King%20Street", true),
+        ("/geocode?q=10%20King%20Street&hierarchy=false", false),
+        ("/reverse?lon=-79&lat=43", true),
+        ("/reverse?lon=-79&lat=43&hierarchy=false", false),
+        ("/autocomplete?q=10%20King", false),
+        ("/autocomplete?q=10%20King&hierarchy=true", true),
+    ] {
+        let answer = get(&router, uri).await;
+        let properties = &answer["features"][0]["properties"];
+        assert!(
+            properties["context"]["locality"].is_object(),
+            "{uri}: {answer}"
+        );
+        let hierarchy = properties["hierarchy"].as_array();
+        assert_eq!(hierarchy.is_some(), listed, "{uri}: {answer}");
+    }
 }
 
 #[tokio::test]

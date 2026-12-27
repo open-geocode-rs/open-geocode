@@ -1,7 +1,6 @@
 mod address;
 pub mod areas;
 pub(crate) use address::LOCALITY_KEYS;
-mod admin_levels;
 mod book;
 mod boundary;
 mod checkpoint;
@@ -94,12 +93,12 @@ use crate::{
 };
 use book::{Book, BookFile, Lookup};
 use boundary::{
-    BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, SourceContext,
-    TownDot, Vertex, record_context,
+    BoundaryIndex, BoundarySet, ContextOrigin, PolygonRelation, SetItem, Settlement, TownDot,
+    Vertex, record_context,
 };
 use checkpoint::{
     AddressState, AuditState, ContextState, GeometryItem, Id, InputState, KeptWays, NamedPoint,
-    Pass, SEALED_PARTS, ScanCounts, State, Step,
+    Pass, SEALED_PARTS, ScanCounts, State, Step, TownVote,
 };
 use emitted::{Emitted, Ready};
 pub(crate) use locations::{
@@ -390,8 +389,8 @@ struct Sorters {
 }
 
 struct TownVotes {
-    open: Spool<NamedPoint>,
-    saved: Vec<SpoolFile<NamedPoint>>,
+    open: Spool<TownVote>,
+    saved: Vec<SpoolFile<TownVote>>,
 }
 
 struct MarkedInput {
@@ -676,6 +675,7 @@ struct Contexts {
     country_ids: HashMap<String, RowIndex>,
     settled: HashSet<RowIndex>,
     index: BoundaryIndex,
+    town_votes: Vec<SpoolFile<TownVote>>,
     area_names: HashMap<RowIndex, Vec<String>>,
     area_tags: BTreeMap<RowIndex, AreaTags>,
     country_codes: HashMap<RowIndex, CountryCode>,
@@ -683,6 +683,7 @@ struct Contexts {
     plate_codes: HashMap<RowIndex, String>,
     default_languages: HashMap<RowIndex, String>,
     language_names: HashMap<RowIndex, crate::pack::LanguageNames>,
+    settlement_names: HashMap<RowIndex, crate::pack::LanguageNames>,
     extents: Vec<(RowIndex, Extent)>,
     region_groups: HashMap<RowIndex, Vec<RowIndex>>,
 }
@@ -729,11 +730,6 @@ fn town_points_by_own_name(
         });
 }
 
-enum TownReach {
-    Votes(Vec<SpoolFile<NamedPoint>>),
-    Measured(HashMap<RowIndex, u32>),
-}
-
 impl Contexts {
     fn derive(
         boundaries: BoundarySet,
@@ -741,13 +737,14 @@ impl Contexts {
         boundary_ids: Vec<RowIndex>,
         country_ids: HashMap<String, RowIndex>,
         mut settled: HashSet<RowIndex>,
-        reach: TownReach,
+        town_votes: Vec<SpoolFile<TownVote>>,
     ) -> Result<Self> {
         let country_codes = boundaries.country_codes(&boundary_ids, &country_ids);
         let subdivision_codes = boundaries.subdivision_codes(&boundary_ids);
         let plate_codes = boundaries.plate_codes(&boundary_ids);
         let default_languages = boundaries.default_languages(&boundary_ids);
         let language_names = boundaries.language_names(&boundary_ids);
+        let settlement_names = boundaries.settlement_names(&boundary_ids);
         let extents = boundaries.extents(&boundary_ids);
         let area_names = boundaries.context_names(&boundary_ids, &country_ids);
         let area_tags = boundaries.area_tags(&boundary_ids);
@@ -876,31 +873,36 @@ impl Contexts {
                 }
                 (None, Some(settlement)) => {
                     dot_names.push(dictionary_keys(&place).collect::<Vec<_>>());
-                    dots.push(TownDot::new(record_id, point, place.name, settlement));
+                    dots.push(TownDot::new(
+                        record_id,
+                        point,
+                        place.name,
+                        &place.alt_names,
+                        settlement,
+                    ));
                 }
                 (None, None) => {}
             }
         }
-        match reach {
-            TownReach::Votes(votes) => towns::measure_reach(
-                &mut dots,
-                &dot_names,
-                &outlined.into_values().collect::<Vec<_>>(),
-                votes.into_iter().flat_map(SpoolFile::into_reader),
-            )?,
-            TownReach::Measured(measured) => {
-                for dot in &mut dots {
-                    dot.reach_m = measured.get(&dot.record_id).copied().map_or(0.0, f64::from);
-                }
-            }
-        }
+        let votes = || {
+            let readers = town_votes.iter().map(SpoolFile::reader);
+            Ok::<_, Error>(readers.collect::<Result<Vec<_>>>()?.into_iter().flatten())
+        };
+        towns::measure_reach(
+            &mut dots,
+            &dot_names,
+            &outlined.into_values().collect::<Vec<_>>(),
+            votes()?.map(|vote| Ok(vote?.town)),
+        )?;
         index.add_towns(named, dots);
+        index.count_town_votes(votes()?)?;
         Ok(Self {
             ordered,
             boundary_ids,
             country_ids,
             settled,
             index,
+            town_votes,
             area_names,
             area_tags,
             country_codes,
@@ -908,6 +910,7 @@ impl Contexts {
             plate_codes,
             default_languages,
             language_names,
+            settlement_names,
             extents,
             region_groups,
         })
@@ -1899,7 +1902,7 @@ impl<'a> Run<'a> {
             boundary_ids,
             country_ids,
             settled,
-            TownReach::Votes(town_votes.finish()?),
+            town_votes.finish()?,
         )?;
         self.build.report.phases.context_record_write_ms = phase.elapsed().as_millis();
         Ok(Unjoined {
@@ -2259,6 +2262,7 @@ impl<'a> Run<'a> {
             plate_codes,
             default_languages,
             language_names,
+            settlement_names,
             extents,
             region_groups,
             ..
@@ -2290,6 +2294,7 @@ impl<'a> Run<'a> {
         writer.set_plate_codes(plate_codes);
         writer.set_default_languages(default_languages);
         writer.set_language_names(language_names);
+        writer.set_settlement_names(settlement_names);
         writer.set_extents(extents);
         writer.set_region_groups(region_groups);
         let mut sample = Sampler::default();
@@ -2504,7 +2509,7 @@ impl<'a> Run<'a> {
                 settled.sort_unstable();
                 settled
             },
-            town_reach: contexts.index.town_reach(),
+            town_votes: contexts.town_votes.iter().map(SpoolFile::state).collect(),
         });
         let sample = match saved.sample {
             Some(sample) => {
@@ -2527,7 +2532,8 @@ impl<'a> Run<'a> {
             }
             None => (None, None),
         };
-        for state in geometry.iter().chain(&town_votes) {
+        let counted = contexts.iter().flat_map(|contexts| &contexts.town_votes);
+        for state in geometry.iter().chain(&town_votes).chain(counted) {
             files.extend(state.files(&scratch));
         }
         let boundaries = saved.boundaries.map(|files| files.saved.state());
@@ -2848,14 +2854,16 @@ impl Restore<'_> {
             context_records: self.sorter(CONTEXT_RECORDS, context_share(self.budget))?,
             town_votes: TownVotes {
                 open: Spool::create(self.scratch, TOWN_VOTES)?,
-                saved: self
-                    .state
-                    .town_votes
-                    .iter()
-                    .map(|part| SpoolFile::restore(self.scratch, part))
-                    .collect::<Result<Vec<_>>>()?,
+                saved: self.town_votes(&self.state.town_votes)?,
             },
         })
+    }
+
+    fn town_votes(&self, parts: &[RunState]) -> Result<Vec<SpoolFile<TownVote>>> {
+        parts
+            .iter()
+            .map(|part| SpoolFile::restore(self.scratch, part))
+            .collect()
     }
 
     fn gathered(&self) -> Result<Gathered> {
@@ -2949,7 +2957,7 @@ impl Restore<'_> {
             saved.boundary_ids.clone(),
             saved.country_ids.clone().into_iter().collect(),
             saved.settled.iter().copied().collect(),
-            TownReach::Measured(saved.town_reach.iter().copied().collect()),
+            self.town_votes(&saved.town_votes)?,
         )?;
         Ok(Placed {
             contexts,
@@ -3241,7 +3249,7 @@ impl TownVotes {
         Ok(self.saved.iter().map(SpoolFile::state).collect())
     }
 
-    fn finish(self) -> Result<Vec<SpoolFile<NamedPoint>>> {
+    fn finish(self) -> Result<Vec<SpoolFile<TownVote>>> {
         let Self { open, mut saved } = self;
         if open.written() > 0 {
             saved.push(open.finish()?);
@@ -3310,10 +3318,15 @@ impl Build {
             let fields = address.fields();
             [fields.locality, fields.place].map(|name| name.map(str::to_string))
         });
-        for name in town_names.into_iter().flatten() {
-            sorters.town_votes.open.write(&NamedPoint {
-                name,
-                point: address.point,
+        let is_from_osm = dataset == 0;
+        for (name, counts) in town_names.into_iter().zip([is_from_osm, false]) {
+            let Some(name) = name else { continue };
+            sorters.town_votes.open.write(&TownVote {
+                town: NamedPoint {
+                    name,
+                    point: address.point,
+                },
+                counts,
             })?;
         }
         self.seq += 1;
@@ -3439,15 +3452,7 @@ impl<'a> AddressRuns<'a> {
                     return None;
                 }
                 let [lon, lat] = address.point;
-                let source = SourceContext {
-                    country: fields.country,
-                    region: fields.region,
-                    locality: fields.locality,
-                    neighbourhood: fields.areas.last().copied(),
-                    place: fields.place,
-                    ..SourceContext::default()
-                };
-                let context = self.index.context_for_point(lon, lat, &source);
+                let context = self.index.context_for_point(lon, lat);
                 let country = context.admin_context.country_record_id()?;
                 self.country_codes.get(&country).copied()
             })
@@ -3690,7 +3695,7 @@ fn join_streets(
             .for_each(|shard| {
                 for way in shard {
                     let [lon, lat] = way.record.representative_point;
-                    let context = index.context_for_point(lon, lat, &Default::default());
+                    let context = index.context_for_point(lon, lat);
                     let tuple = &context.admin_context;
                     let locality = tuple.locality_record_id();
                     way.area = locality
@@ -4590,12 +4595,9 @@ fn write_ordered(
                             .and_then(|context| context.admin_context.country_record_id());
                         let mut context = match origin {
                             Some(ContextOrigin::DerivedCountry(_)) => None,
-                            Some(ContextOrigin::Boundary(_)) => located.and_then(|located| {
-                                let Record::Place(tier, place) = &record else {
-                                    return Some(located);
-                                };
-                                index.area_context(*tier, &record, &place.source, own, located)
-                            }),
+                            Some(ContextOrigin::Boundary(_)) => own
+                                .zip(located)
+                                .map(|(own, located)| index.area_context(own, located)),
                             None => located,
                         };
                         if let (Some(zoning), Some(context)) = (zoning, &mut context)
@@ -5911,6 +5913,16 @@ mod tests {
     }
 
     #[test]
+    fn a_trained_parser_reads_a_long_number_after_a_slash_as_a_house_number_not_a_postcode() {
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let hits = searcher
+            .search(&search_options("10/1367 Eruera Street", 1, None))
+            .expect("search");
+        let ids = hits.iter().map(|hit| hit.record.id.as_str());
+        assert_eq!(ids.collect::<Vec<_>>(), vec!["osm:node:300015"]);
+    }
+
+    #[test]
     fn scan_charges_distinct_occupied_cells_to_the_build_budget() {
         let scan_peak = |name, lon| {
             let dir = TempDir::new(name);
@@ -6983,9 +6995,9 @@ mod tests {
     fn the_schema_moves_with_every_section() {
         let formats = section_formats(&TOWN.pack());
         let expected = [
-            ("areas/*", 3),
-            ("context/*", 1),
-            ("context/*", 4),
+            ("areas/*", 5),
+            ("context/*", 2),
+            ("context/*", 5),
             ("country_codes", 1),
             ("default_languages", 1),
             ("extents", 1),
@@ -7004,7 +7016,7 @@ mod tests {
             ("places/*", 1),
             ("plate_codes", 1),
             ("postcode_addresses", 1),
-            ("records/*", 18),
+            ("records/*", 19),
             ("spatial/*", 4),
             ("streets/*", 2),
             ("subdivision_codes", 1),
@@ -7014,7 +7026,7 @@ mod tests {
         .map(|(name, version)| (name.to_string(), version));
         assert_eq!(
             (crate::pack::PACK_SCHEMA_VERSION, formats),
-            (13, expected.to_vec())
+            (14, expected.to_vec())
         );
     }
 
@@ -7577,6 +7589,47 @@ mod tests {
             .map(|hit| hit.record.id)
             .collect::<Vec<_>>();
         assert_eq!(found, ["osm:way:400700"]);
+    }
+
+    #[test]
+    fn a_french_street_names_its_region_and_only_lists_the_grouping_around_it() {
+        let pack = ADMIN.pack();
+        let street = pack
+            .find_by_source_id("osm:way:400700")
+            .unwrap()
+            .expect("street");
+        let name = |area| pack.context_record(area).unwrap().expect("area").name;
+        let context = pack.boundary_context(street).unwrap().expect("context");
+        assert_eq!(
+            context.admin_context.get(PlaceLayer::Region).map(name),
+            Some("Nouvelle-Aquitaine".to_string())
+        );
+        let grouping = "France métropolitaine";
+        assert!(
+            context
+                .admin_context
+                .entries()
+                .iter()
+                .all(|entry| name(entry.record_id) != grouping)
+        );
+        let listed = pack
+            .enclosing_areas(street)
+            .unwrap()
+            .into_iter()
+            .find(|&area| name(area) == grouping)
+            .expect("the grouping stays in the full chain");
+        assert_eq!(
+            pack.area_tags(listed).unwrap().expect("tags").admin_level,
+            Some(3)
+        );
+
+        let answer = reverse_at(-14.5, 43.0);
+        let context = &answer.features[0].properties.common.context;
+        assert_eq!(
+            context.region.as_ref().map(|area| area.name.as_str()),
+            Some("Nouvelle-Aquitaine")
+        );
+        assert!(context.areas().all(|area| area.name != grouping));
     }
 
     #[test]
@@ -8451,7 +8504,7 @@ mod tests {
         assert_eq!(dictionaries.areas("lonely"), [id("osm:node:2011") as u32]);
         let admin = Some("administrative");
         for (area, tags) in [
-            (toronto, Some(AreaTags::of(None, admin, Some("8")))),
+            (toronto, Some(AreaTags::of(None, admin, Some(8)))),
             (metro, Some(AreaTags::of(Some("city"), admin, None))),
             (canada, None),
         ] {
@@ -8530,9 +8583,10 @@ mod tests {
                 .push(relation(id, &[(*outer, "outer")], tags));
         }
 
-        fn over(&mut self, ring: &[i64], tags: &[(&'static str, &'static str)]) {
+        fn over(&mut self, ring: &[i64], tags: &[(&'static str, &'static str)]) -> i64 {
             let id = self.id();
             self.ways.push(way(id, ring, tags));
+            id
         }
 
         fn blocks(self) -> Vec<Vec<TestElement>> {
@@ -8585,6 +8639,7 @@ mod tests {
         plate_codes(&mut map);
         map.area([40.0, -75.0, 42.0, -73.0], &country("United States", "US"));
         borough(&mut map);
+        borough_its_addresses_name(&mut map);
         state_outline(&mut map);
         map.area([54.0, 36.0, 57.0, 45.0], &country("Россия", "RU"));
         district(&mut map);
@@ -8601,6 +8656,10 @@ mod tests {
             &country("België / Belgique / Belgien", "BE"),
         );
         inside_tiered(&mut map);
+        map.area([60.0, 10.0, 62.0, 14.0], &country("Österreich", "AT"));
+        city_state_district(&mut map);
+        map.area([60.0, -120.0, 62.0, -116.0], &country("Canada", "CA"));
+        former_city(&mut map);
         two_language_streets(&mut map);
         street_of_parts_in_two_languages(&mut map);
         port_avenue(&mut map);
@@ -8611,6 +8670,7 @@ mod tests {
                 ("map", map.blocks()),
                 ("ward", renumbered(ward(), 100_000)),
                 ("honshu", renumbered(honshu(), 200_000)),
+                ("slash", renumbered(slash_numbers(), 300_000)),
                 (
                     "communes",
                     moved(renumbered(communes(), 400_000), 40.5, -17.0),
@@ -8634,10 +8694,11 @@ mod tests {
     }
 
     fn tiers(pack: &Reader, node: i64) -> Vec<(PlaceLayer, String)> {
-        let record = pack
-            .find_by_source_id(&format!("osm:node:{node}"))
-            .unwrap()
-            .expect("record");
+        source_tiers(pack, &format!("osm:node:{node}"))
+    }
+
+    fn source_tiers(pack: &Reader, source: &str) -> Vec<(PlaceLayer, String)> {
+        let record = pack.find_by_source_id(source).unwrap().expect("record");
         let context = pack.boundary_context(record).unwrap().expect("context");
         PlaceLayer::ALL
             .into_iter()
@@ -8656,6 +8717,74 @@ mod tests {
             .reverse(crate::reverse::GeocodeOptions::at(lon, lat))
             .expect("reverse lookup");
         crate::response::reverse_collection(&pack, &response).expect("render reverse")
+    }
+
+    #[test]
+    fn an_area_is_a_part_of_a_town_by_name_or_at_a_point_only_if_that_town_holds_it() {
+        use crate::{compat::PlaceInTown, record::Layer};
+        let pack = std::sync::Arc::new(ADMIN.pack());
+        let geocoder = crate::reverse::PackReverseGeocoder::from_pack(std::sync::Arc::clone(&pack))
+            .expect("reverse reader");
+        let mut contexts = crate::response::Contexts::new(&pack);
+        let holds = |outer: [f64; 4], inner: [f64; 4]| {
+            outer[0] <= inner[0]
+                && outer[1] <= inner[1]
+                && outer[2] >= inner[2]
+                && outer[3] >= inner[3]
+        };
+        let (mut parts, mut around_a_town) = (0, 0);
+        for record_id in 0..=pack.records().record_count() {
+            let Ok(summary) = pack.record_summary(record_id) else {
+                continue;
+            };
+            if let (Some(own), Some(town)) = (
+                summary.bbox,
+                contexts.of(record_id).expect("context").locality,
+            ) {
+                let place = PlaceInTown::read(
+                    Layer::parse(&summary.layer).expect("layer"),
+                    &summary.name,
+                    summary.bbox,
+                    Some(&town.name),
+                    false,
+                );
+                if place == PlaceInTown::Part {
+                    let town_box = pack.record_summary(town.record_id).expect("town").bbox;
+                    let case = format!("{} in {}", summary.label, town.name);
+                    assert!(town_box.is_some_and(|town| holds(town, own)), "{case}");
+                    parts += 1;
+                }
+            }
+            let Some(point) = summary.point else {
+                continue;
+            };
+            for layer in [Layer::District, Layer::Locality] {
+                let options = crate::reverse::GeocodeOptions {
+                    layer: Some(layer),
+                    ..crate::reverse::GeocodeOptions::at(point.lon, point.lat)
+                };
+                let response = geocoder.reverse(options).expect("reverse lookup");
+                let answer =
+                    crate::response::reverse_collection(&pack, &response).expect("render reverse");
+                for feature in answer.features {
+                    let common = feature.properties.common;
+                    let Some(town) = common.context.locality.as_ref() else {
+                        continue;
+                    };
+                    let town_box = pack.record_summary(town.record_id).expect("town").bbox;
+                    let (Some(own), Some(town_box)) = (common.bbox, town_box) else {
+                        continue;
+                    };
+                    let case = format!("{} in {}", common.label, town.name);
+                    if PlaceInTown::of(&common) == PlaceInTown::Part {
+                        assert!(holds(town_box, own), "{case}");
+                    } else if town.id != common.id && holds(own, town_box) {
+                        around_a_town += 1;
+                    }
+                }
+            }
+        }
+        assert!(parts > 5 && around_a_town > 5, "{parts} {around_a_town}");
     }
 
     fn named(tiers: &[(PlaceLayer, &str)]) -> Vec<(PlaceLayer, String)> {
@@ -9218,7 +9347,8 @@ mod tests {
             &[("place", "city"), ("name", "City of New York")],
         );
         let ring = map.area([40.57, -74.04, 40.74, -73.83], &admin("6", "Kings County"));
-        map.over(&ring, &admin("7", "Brooklyn"));
+        let brooklyn = map.over(&ring, &admin("7", "Brooklyn"));
+        map.keep("brooklyn", brooklyn);
         let parkway = house(map, 40.6712, -73.9636);
         map.keep("parkway", parkway);
     }
@@ -9285,6 +9415,207 @@ mod tests {
             .map(|area| pack.context_record(area).unwrap().expect("area").name)
             .collect::<Vec<_>>();
         assert!(names.contains(&"Kings County".to_string()), "{names:?}");
+    }
+
+    fn forward_context(query: &str) -> (String, Vec<(String, String)>) {
+        let searcher = TextSearcher::open(ADMIN.built.pack()).expect("searcher");
+        let hits = searcher
+            .search(&search_options(query, 1, None))
+            .expect("search");
+        let answer = crate::response::forward_collection(&ADMIN.pack(), query.to_string(), hits)
+            .expect("render forward");
+        let properties = &answer.features[0].properties.common;
+        let context = serde_json::to_value(&properties.context).expect("context json");
+        let mut names = context
+            .as_object()
+            .expect("context object")
+            .iter()
+            .map(|(tier, area)| {
+                (
+                    tier.clone(),
+                    area["name"].as_str().expect("name").to_string(),
+                )
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        (properties.id.clone(), names)
+    }
+
+    fn context_names(tiers: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut names = tiers
+            .iter()
+            .map(|(tier, name)| (tier.to_string(), name.to_string()))
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_borough_area_keeps_the_city_around_it_and_not_its_county() {
+        let brooklyn = format!("osm:way:{}", ADMIN.kept["brooklyn"]);
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), &brooklyn),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "New York"),
+                (PlaceLayer::Locality, "City of New York"),
+            ])
+        );
+        assert_eq!(
+            forward_context("Brooklyn"),
+            (
+                brooklyn,
+                context_names(&[
+                    ("country", "United States"),
+                    ("region", "New York"),
+                    ("locality", "City of New York"),
+                ])
+            )
+        );
+    }
+
+    fn borough_its_addresses_name(map: &mut Map) {
+        map.area(
+            [41.0, -74.6, 41.3, -74.2],
+            &[("place", "city"), ("name", "City of Ashford")],
+        );
+        let ring = map.area([41.05, -74.55, 41.15, -74.4], &admin("6", "Ashford County"));
+        let kingsmere = map.over(&ring, &admin("7", "Kingsmere"));
+        map.keep("kingsmere", kingsmere);
+        for number in ["1", "2", "3", "4", "5"] {
+            map.point(
+                41.1,
+                -74.5,
+                &[
+                    ("addr:housenumber", number),
+                    ("addr:street", "Quay Street"),
+                    ("addr:city", "Kingsmere"),
+                ],
+            );
+        }
+        let unstated = map.point(
+            41.1,
+            -74.5,
+            &[("addr:housenumber", "6"), ("addr:street", "Quay Street")],
+        );
+        map.keep("quay street", unstated);
+    }
+
+    #[test]
+    fn a_borough_that_is_the_town_of_its_houses_names_the_city_around_it() {
+        assert_eq!(
+            ADMIN.tiers("quay street"),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "New York"),
+                (PlaceLayer::SubRegion, "City of Ashford"),
+                (PlaceLayer::District, "Ashford County"),
+                (PlaceLayer::Locality, "Kingsmere"),
+            ])
+        );
+        let kingsmere = format!("osm:way:{}", ADMIN.kept["kingsmere"]);
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), &kingsmere),
+            named(&[
+                (PlaceLayer::Country, "United States"),
+                (PlaceLayer::Region, "New York"),
+                (PlaceLayer::Locality, "City of Ashford"),
+            ])
+        );
+        assert_eq!(
+            forward_context("Kingsmere"),
+            (
+                kingsmere,
+                context_names(&[
+                    ("country", "United States"),
+                    ("region", "New York"),
+                    ("locality", "City of Ashford"),
+                ])
+            )
+        );
+    }
+
+    fn city_state_district(map: &mut Map) {
+        map.relation(62_760, [61.0, 12.0, 61.4, 12.6], &admin("4", "Wien"));
+        map.point(61.205, 12.372, &[("place", "city"), ("name", "Wien")]);
+        map.relation(
+            62_761,
+            [61.19, 12.35, 61.22, 12.4],
+            &admin("9", "Innere Stadt"),
+        );
+        let kärntner = house(map, 61.2, 12.36);
+        map.keep("kärntner straße", kärntner);
+    }
+
+    #[test]
+    fn a_district_of_a_city_that_is_its_own_region_keeps_the_city_as_both() {
+        let wien = named(&[
+            (PlaceLayer::Country, "Österreich"),
+            (PlaceLayer::Region, "Wien"),
+            (PlaceLayer::Locality, "Wien"),
+        ]);
+        assert_eq!(
+            ADMIN.tiers("kärntner straße"),
+            [
+                &wien[..],
+                &named(&[(PlaceLayer::SubLocality, "Innere Stadt")])
+            ]
+            .concat()
+        );
+        assert_eq!(source_tiers(&ADMIN.pack(), "osm:relation:62761"), wien);
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), "osm:relation:62760"),
+            named(&[(PlaceLayer::Country, "Österreich")])
+        );
+        assert_eq!(
+            forward_context("Innere Stadt"),
+            (
+                "osm:relation:62761".to_string(),
+                context_names(&[
+                    ("country", "Österreich"),
+                    ("region", "Wien"),
+                    ("locality", "Wien"),
+                ])
+            )
+        );
+    }
+
+    fn former_city(map: &mut Map) {
+        map.relation(62_762, [61.0, -118.0, 61.3, -117.5], &admin("6", "Toronto"));
+        map.point(61.1, -117.8, &[("place", "city"), ("name", "Toronto")]);
+        map.relation(
+            62_763,
+            [61.15, -117.65, 61.28, -117.52],
+            &admin("8", "Scarborough"),
+        );
+        let kingston = house(map, 61.2, -117.6);
+        map.keep("kingston road", kingston);
+    }
+
+    #[test]
+    fn a_former_city_inside_a_larger_city_keeps_the_larger_city() {
+        assert_eq!(
+            ADMIN.tiers("kingston road"),
+            named(&[
+                (PlaceLayer::Country, "Canada"),
+                (PlaceLayer::Locality, "Toronto"),
+                (PlaceLayer::SubLocality, "Scarborough"),
+            ])
+        );
+        assert_eq!(
+            source_tiers(&ADMIN.pack(), "osm:relation:62763"),
+            named(&[
+                (PlaceLayer::Country, "Canada"),
+                (PlaceLayer::Locality, "Toronto"),
+            ])
+        );
+        assert_eq!(
+            forward_context("Scarborough"),
+            (
+                "osm:relation:62763".to_string(),
+                context_names(&[("country", "Canada"), ("locality", "Toronto")])
+            )
+        );
     }
 
     fn tier_names(kept: &str) -> impl Fn(PlaceLayer) -> Option<String> {

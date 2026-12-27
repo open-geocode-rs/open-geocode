@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{Error, IoPathExt, Result},
     pinned,
+    record::{PlaceLayer, chain::name_chain},
 };
 
 use super::{
@@ -117,19 +118,22 @@ pub fn sample_truth(index_path: &Path, fixture_path: &Path, output: impl Write) 
         }
         let atom = read_atom_block(&compressed, block.decoded_bytes)?;
         for (sample, &[lon, lat]) in matches {
-            for area in atom.containing_areas(lon, lat).into_iter().flatten() {
-                let (name, aliases, tiers) = area.atom_names();
-                for tier in tiers.iter() {
-                    samples[sample]
-                        .truth
-                        .entry(tier.as_str())
-                        .or_default()
-                        .push(NamedArea {
-                            id: area.atom_source_name(),
-                            name: name.to_string(),
-                            aliases: aliases.to_vec(),
-                        });
-                }
+            let areas = atom.containing_areas(lon, lat).unwrap_or_default();
+            let named = name_chain(areas.iter().map(|area| area.chain_area()), None);
+            for (tier, key) in PlaceLayer::ALL.into_iter().zip(named) {
+                let Some(area) = areas.iter().find(|area| Some(area.chain_area().key) == key)
+                else {
+                    continue;
+                };
+                let (name, aliases) = area.atom_names();
+                samples[sample].truth.insert(
+                    tier.as_str(),
+                    vec![NamedArea {
+                        id: area.atom_source_name(),
+                        name: name.to_string(),
+                        aliases: aliases.to_vec(),
+                    }],
+                );
             }
         }
     }

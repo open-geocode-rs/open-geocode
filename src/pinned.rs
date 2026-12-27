@@ -15,11 +15,11 @@ pub(crate) const RANGE_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn admin_areas() -> crate::builder::osm::areas::Pin {
     crate::builder::osm::areas::Pin {
-        release: "admin-areas-2026-10-26-r4".into(),
-        stem: "admin-areas-2026-10-26".into(),
-        index_sha: "e4b7c148031907a1f04ccf01dc9f7e62d3139beccdc790bd4ecc27807838d0cc".into(),
-        index_bytes: 3_704_140,
-        parts: vec![1_073_513_200, 928_418_349],
+        release: "admin-areas-2026-12-21".into(),
+        stem: "admin-areas-2026-12-21".into(),
+        index_sha: "3088a2cae54d855384b753ebc4763c45113e652ee7170995012d677cb79c45f4".into(),
+        index_bytes: 3_702_994,
+        parts: vec![1_073_647_224, 973_601_321],
         release_base: RELEASES.into(),
     }
 }
