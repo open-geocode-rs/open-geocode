@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::error::Result;
 
-use super::geometry::{Bounds, Point, Scalar, corner, integer, midpoint};
+use super::{
+    geometry::{Bounds, Point, average, corner, integer, midpoint},
+    scalar::Scalar,
+};
 
 type Chain = Vec<u32>;
 
@@ -294,10 +297,6 @@ fn extend_vertical(seams: &mut Vec<Seam>, strips: &[Strip], coordinate: i32, pos
     }));
 }
 
-fn average(a: &Scalar, b: &Scalar) -> Scalar {
-    (a + b) / num_bigint::BigInt::from(2)
-}
-
 fn at_x([a, b]: &[Point; 2], x: &Scalar) -> Scalar {
-    &a[1] + (x - &a[0]) * (&b[1] - &a[1]) / (&b[0] - &a[0])
+    &a[1] + (x - &a[0]) * ((&b[1] - &a[1]) / (&b[0] - &a[0]))
 }

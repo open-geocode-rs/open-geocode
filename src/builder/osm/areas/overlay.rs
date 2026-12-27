@@ -7,7 +7,6 @@ use std::{
     },
 };
 
-use num_traits::ToPrimitive;
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
 
@@ -27,7 +26,8 @@ use super::{
     atom_block_key as block_of,
     block::{Atom, AtomBlock, BLOCK_COLUMNS, BLOCK_ROWS, Cell, Edge, Span, quadrants},
     faces::{self, Faces, Seam, Unions},
-    geometry::{Bounds, Point, Scalar, Segment, corner, edge_sides, integer, node},
+    geometry::{Bounds, Point, Segment, corner, edge_sides, integer, node},
+    scalar::Scalar,
 };
 
 const WEST: i32 = -1_800_000_000;
@@ -546,6 +546,7 @@ impl Assembly {
                         .map(|(points, [left, right])| {
                             let id = u32::try_from(self.edges.len())
                                 .map_err(|_| Error::Decode("too many edges in an atom block"))?;
+                            let points = points.map(|point| point.map(|value| value.big()));
                             self.edges
                                 .push(Edge::new(points, resolve(left)?, resolve(right)?)?);
                             Ok(id)

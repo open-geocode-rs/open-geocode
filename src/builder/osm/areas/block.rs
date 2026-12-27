@@ -14,10 +14,9 @@ use crate::{
     util::codec::{get_i64, get_u8, get_u64, put_i64, put_u64},
 };
 
-use super::{
-    super::boundary::BoundaryCandidate,
-    geometry::{Bounds, Point, integer},
-};
+use super::{super::boundary::BoundaryCandidate, geometry::Bounds};
+
+type Point = [BigRational; 2];
 
 pub(super) const BLOCK_ROWS: u32 = 64;
 pub(super) const BLOCK_COLUMNS: u32 = 256;
@@ -152,7 +151,7 @@ impl CoordinateUse {
     fn integer(self, points: [[i32; 2]; 2], extent: Bounds) -> Option<Box<Coordinates>> {
         match self {
             Self::Exact => Some(Box::new(Coordinates::Exact(Box::new(
-                points.map(|point| point.map(integer)),
+                points.map(|point| point.map(whole)),
             )))),
             Self::Crossing => None,
             Self::Distance => Some(Box::new(Coordinates::Distance(DistancePoints {
@@ -1276,6 +1275,10 @@ fn degrees_e7(input: &mut &[u8]) -> Result<i32> {
         .map_err(|_| Error::Decode("atom latitude or longitude is out of range"))
 }
 
+fn whole(value: i32) -> BigRational {
+    BigRational::from_integer(value.into())
+}
+
 fn put_coordinate(out: &mut Vec<u8>, coordinate: &BigRational, previous: i32) -> Result<i32> {
     let floor = coordinate.floor().to_integer();
     let whole = floor
@@ -1349,7 +1352,7 @@ impl EncodedCoordinate {
 
     fn rational(self) -> BigRational {
         let Some((remainder, denominator)) = self.fraction else {
-            return integer(self.whole);
+            return whole(self.whole);
         };
         let denominator = BigInt::from(denominator);
         BigRational::new(

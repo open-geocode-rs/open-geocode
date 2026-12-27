@@ -6,6 +6,8 @@ use crate::{search::structured::cell, test_support::TempDir};
 
 use super::{
     super::{
+        address::collect_clean_tags,
+        boundary::{AssetGeometry, AssetIssues, AssetOutline, BoundaryBuilder, Vertex},
         containment::fixed,
         test_pbf::{TestElement, node, relation, way, write_pbf, write_pbf_with_relation_members},
     },
@@ -86,24 +88,13 @@ fn ring(
     way(id, &refs, tags)
 }
 
-fn build_assembled(
-    output: &std::path::Path,
+pub(super) fn assembled(
     kind: crate::record::ObjectType,
     id: i64,
     tags: &[(&str, &str)],
     outer: &[&[(f64, f64)]],
     inner: &[&[(f64, f64)]],
-    verify_points: u64,
-) {
-    use super::super::{
-        address::collect_clean_tags,
-        boundary::{AssetGeometry, AssetIssues, AssetOutline, BoundaryBuilder, Vertex},
-    };
-
-    fs::create_dir_all(output).expect("output directory");
-    let scratch = Scratch::create(output.join("scratch")).expect("scratch directory");
-    let mut builder = BoundaryBuilder::new(&scratch).expect("boundary builder");
-    let mut issues = AssetIssues::default();
+) -> AssetOutline {
     let rings = |outlines: &[&[(f64, f64)]]| {
         outlines
             .iter()
@@ -118,20 +109,29 @@ fn build_assembled(
             })
             .collect()
     };
+    AssetOutline {
+        kind,
+        id,
+        label: None,
+        tags: collect_clean_tags(tags.iter().copied()),
+        geometry: AssetGeometry::Rings {
+            outer: rings(outer),
+            inner: rings(inner),
+        },
+    }
+}
+
+pub(super) fn write_outlines(
+    output: &std::path::Path,
+    outlines: Vec<AssetOutline>,
+    verify_points: u64,
+) {
+    fs::create_dir_all(output).expect("output directory");
+    let scratch = Scratch::create(output.join("scratch")).expect("scratch directory");
+    let mut builder = BoundaryBuilder::new(&scratch).expect("boundary builder");
+    let mut issues = AssetIssues::default();
     builder
-        .add_asset_outlines(
-            vec![AssetOutline {
-                kind,
-                id,
-                label: None,
-                tags: collect_clean_tags(tags.iter().copied()),
-                geometry: AssetGeometry::Rings {
-                    outer: rings(outer),
-                    inner: rings(inner),
-                },
-            }],
-            &mut issues,
-        )
+        .add_asset_outlines(outlines, &mut issues)
         .expect("repair assembled outlines");
     let (candidates, shapes) = builder.into_parts().expect("area shapes");
     write_asset(
@@ -317,13 +317,15 @@ fn a_covered_hole_does_not_cut_through_a_second_outer_shell() {
     let first = rectangle([-0.010, -0.009, 0.004, 0.009]);
     let second = rectangle([0.0, -0.008, 0.009, 0.008]);
     let hole = rectangle([-0.004, -0.003, 0.003, 0.003]);
-    build_assembled(
+    write_outlines(
         &output,
-        crate::record::ObjectType::Relation,
-        201,
-        TOWN,
-        &[&first, &second],
-        &[&hole],
+        vec![assembled(
+            crate::record::ObjectType::Relation,
+            201,
+            TOWN,
+            &[&first, &second],
+            &[&hole],
+        )],
         2_048,
     );
     let blocks = read_assets(&output);
@@ -414,13 +416,15 @@ fn repaired_ring_is_reported_covers_both_lobes_and_rebuilds_identically() {
         })
         .collect::<Vec<_>>();
     for output in [&first, &second] {
-        build_assembled(
+        write_outlines(
             output,
-            crate::record::ObjectType::Way,
-            101,
-            TOWN,
-            &[&outline],
-            &[],
+            vec![assembled(
+                crate::record::ObjectType::Way,
+                101,
+                TOWN,
+                &[&outline],
+                &[],
+            )],
             0,
         );
     }
@@ -875,13 +879,15 @@ fn a_retraced_segment_is_outside_the_repaired_area() {
         (lon + 0.00001, lat),
         (lon + 0.00002, lat),
     ];
-    build_assembled(
+    write_outlines(
         &output,
-        crate::record::ObjectType::Way,
-        10,
-        tags,
-        &[&ring],
-        &[],
+        vec![assembled(
+            crate::record::ObjectType::Way,
+            10,
+            tags,
+            &[&ring],
+            &[],
+        )],
         1,
     );
     let report: serde_json::Value = serde_json::from_slice(

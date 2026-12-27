@@ -32,6 +32,7 @@ mod reader;
 mod reference;
 pub(crate) mod runtime;
 mod samples;
+mod scalar;
 use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
 #[cfg(test)]
