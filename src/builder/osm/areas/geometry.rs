@@ -1,35 +1,34 @@
 use std::{cmp::Ordering, collections::BTreeMap};
 
 use num_bigint::BigInt;
-use num_rational::BigRational;
-use num_traits::{One, Zero};
+use num_rational::{BigRational, Ratio};
+use num_traits::{CheckedMul, CheckedSub, One};
 use rstar::{AABB, RTree, RTreeObject};
 
-pub(super) type Scalar = BigRational;
+use super::scalar::Scalar;
+
 pub(super) type Point = [Scalar; 2];
 pub(super) type Bounds = [i32; 4];
 
 pub(super) fn integer(value: i32) -> Scalar {
-    Scalar::from_integer(BigInt::from(value))
+    i128::from(value).into()
 }
 
 fn ratio(numerator: i128, denominator: i128) -> Scalar {
-    Scalar::new(numerator.into(), denominator.into())
+    Scalar::from(numerator) / Scalar::from(denominator)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Segment(pub [i32; 2], pub [i32; 2]);
 
 impl Segment {
-    fn delta(self) -> [i128; 2] {
+    pub(super) fn delta(self) -> [i128; 2] {
         difference(self.1, self.0)
     }
 
     pub(super) fn point(self, t: &Scalar) -> Point {
         let delta = self.delta();
-        std::array::from_fn(|axis| {
-            integer(self.0[axis]) + t * Scalar::from_integer(delta[axis].into())
-        })
+        std::array::from_fn(|axis| integer(self.0[axis]) + t * Scalar::from(delta[axis]))
     }
 
     pub(super) fn clip(self, bounds: Bounds) -> Option<[Scalar; 2]> {
@@ -47,10 +46,10 @@ impl Segment {
             self.0[axis].min(self.1[axis]) >= bounds[axis]
                 && self.0[axis].max(self.1[axis]) <= bounds[axis + 2]
         }) {
-            return Some([Scalar::zero(), Scalar::one()]);
+            return Some([integer(0), integer(1)]);
         }
-        let mut start = Scalar::zero();
-        let mut end = Scalar::one();
+        let mut start = integer(0);
+        let mut end = integer(1);
         for (axis, delta) in self.delta().into_iter().enumerate() {
             let low = bounds[axis];
             let high = bounds[axis + 2];
@@ -74,10 +73,33 @@ impl Segment {
     }
 
     pub(super) fn orientation(self, point: &Point) -> Ordering {
-        let [dx, dy] = self.delta().map(|d| Scalar::from_integer(d.into()));
-        let determinant =
-            &dx * (&point[1] - integer(self.0[1])) - &dy * (&point[0] - integer(self.0[0]));
-        determinant.cmp(&Scalar::zero())
+        #[cfg(test)]
+        if super::reference::active() {
+            return super::reference::orientation(self, point);
+        }
+        let [x, y] = point;
+        if let (Scalar::Word(x), Scalar::Word(y)) = (x, y)
+            && let Some(orientation) = self.turn([x, y])
+        {
+            return orientation;
+        }
+        let [x, y] = [x, y].map(Scalar::big);
+        self.turn([&x, &y])
+            .expect("big integers multiply without overflow")
+    }
+
+    fn turn<T: From<i128> + CheckedMul + CheckedSub + Ord>(
+        self,
+        [x, y]: [&Ratio<T>; 2],
+    ) -> Option<Ordering> {
+        let along = |delta: i128, value: &Ratio<T>, origin: i32, other: &Ratio<T>| {
+            let origin = T::from(origin.into()).checked_mul(value.denom())?;
+            T::from(delta)
+                .checked_mul(&value.numer().checked_sub(&origin)?)?
+                .checked_mul(other.denom())
+        };
+        let [dx, dy] = self.delta();
+        Some(along(dx, y, self.0[1], x)?.cmp(&along(dy, x, self.0[0], y)?))
     }
 
     pub(super) fn orientation_near(self, point: &Point, [x, y]: [f64; 2]) -> Ordering {
@@ -99,7 +121,7 @@ fn difference(to: [i32; 2], from: [i32; 2]) -> [i128; 2] {
     std::array::from_fn(|axis| i128::from(to[axis]) - i128::from(from[axis]))
 }
 
-fn cross([ax, ay]: [i128; 2], [bx, by]: [i128; 2]) -> i128 {
+pub(super) fn cross([ax, ay]: [i128; 2], [bx, by]: [i128; 2]) -> i128 {
     ax * by - ay * bx
 }
 
@@ -238,28 +260,18 @@ fn in_cuts(value: &Scalar, cuts: &[Scalar]) -> bool {
     (&cuts[0]..=&cuts[1]).contains(&value)
 }
 
+pub(super) fn average(a: &Scalar, b: &Scalar) -> Scalar {
+    (a + b) / integer(2)
+}
+
 pub(super) fn midpoint(a: &Point, b: &Point) -> Point {
-    std::array::from_fn(|axis| (&a[axis] + &b[axis]) / BigInt::from(2))
+    std::array::from_fn(|axis| average(&a[axis], &b[axis]))
 }
 
 pub(super) fn corner(bounds: Bounds) -> Point {
-    let small = Scalar::new(BigInt::one(), BigInt::one() << 256);
+    let small = Scalar::from(BigRational::new(BigInt::one(), BigInt::one() << 256));
     [
         integer(bounds[0]) + &small,
         integer(bounds[1]) + &small * &small,
-    ]
-}
-
-pub(super) fn edge_sides(piece: &Piece) -> [Point; 2] {
-    let center = midpoint(&piece.points[0], &piece.points[1]);
-    let [dx, dy] = piece.line.delta();
-    let step = BigInt::one() << 256u32;
-    let offset = [
-        Scalar::new(BigInt::from(-dy), step.clone()),
-        Scalar::new(BigInt::from(dx), step),
-    ];
-    [
-        std::array::from_fn(|axis| &center[axis] + &offset[axis]),
-        std::array::from_fn(|axis| &center[axis] - &offset[axis]),
     ]
 }

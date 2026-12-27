@@ -1253,6 +1253,47 @@ The independent oracle matched all 100,000,000 decoded lookups.
 An empty-cache Illinois build fetched 11,959,807 bytes from the published r2 release, including the index.
 Delaware selected 7,476,013 bytes and Monaco selected 6,724,455 bytes from checksummed local copies of r2, including the index.
 
+### The area overlay computes in 128 bits and falls back to big fractions
+
+Where. `src/builder/osm/areas/scalar.rs`, `Segment::orientation` in `src/builder/osm/areas/geometry.rs`, and `chains_beside` in `src/builder/osm/areas/overlay.rs`.
+
+Every overlay coordinate is an exact fraction.
+It is held as a reduced fraction of two 128-bit integers.
+An operation that would overflow runs on unbounded fractions, and its result returns to 128 bits when it fits.
+The side of a line a point lies on is the sign of a determinant, so both products are compared over their shared denominators without reducing anything.
+Floating point only skips a comparison whose sign its error bound already settles.
+
+The areas on the two sides of an edge come from one lookup at the middle of the edge.
+A comparison that is not a tie gives the same answer on both sides.
+A tie takes the sign of a step to the left or to the right.
+This equals sampling at a small distance from the middle.
+The denominators of the middle of an edge are below 2^130, so a comparison that is not a tie differs from zero by more than 2^-130.
+The former sample stood 2^-256 of the edge's length away, which moves a comparison by less than 2^-180.
+
+Rejected.
+
+- **Unbounded fractions throughout.** A profile of the areas build put 73 percent of its CPU in finding greatest common divisors to reduce them.
+- **Fractions reduced only when they grow past 62 bits.** They needed a third less CPU than the reduced fractions of `num-rational` on one row in twenty of the same region, and brought their own addition, multiplication, ordering and divisor code.
+- **Floating point coordinates.** Rounding an intersection changes coverage at nearby input coordinates.
+
+Evidence.
+
+Both builds ran `open-geocode areas build` on the Germany bounding box 5.8,47.2,15.1,55.1 cut from the December 21 2026 planet snapshot of area outlines.
+They used `--date 2026-12-21` and the same `--osmium-work` directory with the osmium output already in it, with `--verify-points`, `--continuity` and `RAYON_NUM_THREADS` absent, on 8 cores shared with other services.
+The asset holds 63,099 areas and 10,970,518 stored edges.
+All four output files were identical byte for byte.
+
+| | Main at af53fce | 128 bits and one lookup |
+| --- | --- | --- |
+| Wall time | 817 s | 220 s |
+| CPU time | 5,252 s | 770 s |
+| Overlay stage, wall time | 722 s | 118 s |
+| Peak memory | 2,249,172 kB | 1,945,472 kB |
+
+Each build was timed once.
+A planet build with this change alone was not run.
+The three changes were not timed separately in the product.
+
 ### Admin levels get layers from tags and gap filling, per country
 
 Where. `assign_layers_by_containment`, `tagged_level_layers`, `conventional_admin_layer` and `compare_boundary` in `src/builder/osm/boundary.rs`.

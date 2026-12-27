@@ -7,7 +7,6 @@ use std::{
     },
 };
 
-use num_traits::ToPrimitive;
 use rayon::prelude::*;
 use rstar::{AABB, RTree, RTreeObject};
 
@@ -21,13 +20,14 @@ use crate::{
 use super::{
     super::{
         boundary::BoundaryCandidate,
-        containment::{EdgeHit, OutlineHit, Shapes, fixed, fixed_edges_between, outline_contains},
+        containment::{EdgeHit, Shapes, fixed, fixed_edges_between, outline_contains},
         locations::degrees,
     },
     atom_block_key as block_of,
     block::{Atom, AtomBlock, BLOCK_COLUMNS, BLOCK_ROWS, Cell, Edge, Span, quadrants},
     faces::{self, Faces, Seam, Unions},
-    geometry::{Bounds, Point, Scalar, Segment, corner, edge_sides, integer, node},
+    geometry::{Bounds, Piece, Point, Segment, corner, cross, integer, midpoint, node},
+    scalar::Scalar,
 };
 
 const WEST: i32 = -1_800_000_000;
@@ -326,9 +326,7 @@ fn partition(index: &RTree<Area<'_>>, bounds: Bounds, segments: &[Segment]) -> R
     }
     let mut edges = Vec::new();
     for piece in node(&selected, bounds) {
-        let [left, right] = edge_sides(&piece);
-        let left = chain_at(index, &left)?;
-        let right = chain_at(index, &right)?;
+        let [left, right] = chains_beside(index, &piece)?;
         if left != right {
             edges.push((piece.points, [left, right]));
         }
@@ -363,61 +361,126 @@ fn partition(index: &RTree<Area<'_>>, bounds: Bounds, segments: &[Segment]) -> R
 }
 
 fn chain_at(index: &RTree<Area<'_>>, point: &Point) -> Result<Vec<u32>> {
-    let convert = |coordinate: &Scalar| {
-        coordinate
-            .to_f64()
-            .filter(|value| value.is_finite())
-            .ok_or(Error::Decode(
-                "atom sample coordinate exceeds floating-point range",
-            ))
-    };
-    let x = convert(&point[0])?;
-    let y = convert(&point[1])?;
-    let lo = degrees(fixed((y - 2.0) / 10_000_000.0));
-    let hi = degrees(fixed((y + 2.0) / 10_000_000.0));
-    let envelope = AABB::from_corners(
-        [(x - 2.0) / 10_000_000.0, lo],
-        [(x + 2.0) / 10_000_000.0, hi],
-    );
-    let mut chain = Vec::new();
-    for area in index.locate_in_envelope_intersecting(envelope) {
-        let hit = covers(area.shape, point, [x, y], lo, hi);
-        if hit.covered != hit.odd {
-            area.coverage_changed.store(true, AtomicOrdering::Relaxed);
-        }
-        if hit.covered {
-            chain.push(area.id);
-        }
-    }
+    let sample = Sample::new(point)?;
+    let mut chain = sample
+        .areas(index)
+        .filter(|area| sample.hit(area, [0, 0]).covered)
+        .map(|area| area.id)
+        .collect::<Vec<_>>();
     chain.sort_unstable();
     Ok(chain)
 }
 
-fn covers(shape: &[u8], point: &Point, approx: [f64; 2], lo: f64, hi: f64) -> OutlineHit {
-    let above = |lat| {
-        let gap = f64::from(lat) - approx[1];
-        if gap.abs() > 2.0 {
-            gap > 0.0
+fn chains_beside(index: &RTree<Area<'_>>, piece: &Piece) -> Result<[Vec<u32>; 2]> {
+    #[cfg(test)]
+    if super::reference::active() {
+        let [left, right] = super::reference::edge_sides(piece);
+        return Ok([chain_at(index, &left)?, chain_at(index, &right)?]);
+    }
+    let center = midpoint(&piece.points[0], &piece.points[1]);
+    let sample = Sample::new(&center)?;
+    let [dx, dy] = piece.line.delta();
+    let mut chains = [Vec::new(), Vec::new()];
+    for area in sample.areas(index) {
+        let left = sample.hit(area, [-dy, dx]);
+        let right = if left.depends_on_step {
+            sample.hit(area, [dy, -dx])
         } else {
-            integer(lat) > point[1]
+            left
+        };
+        for (chain, hit) in chains.iter_mut().zip([left, right]) {
+            if hit.covered {
+                chain.push(area.id);
+            }
         }
-    };
-    outline_contains(shape, lo, hi, |[a, b]| {
-        let above_a = above(a[1]);
-        let above_b = above(b[1]);
-        if above_a != above_b
-            && Segment(a, b).orientation_near(point, approx)
-                == if above_b {
-                    Ordering::Greater
-                } else {
-                    Ordering::Less
+    }
+    for chain in &mut chains {
+        chain.sort_unstable();
+    }
+    Ok(chains)
+}
+
+struct Sample<'a> {
+    point: &'a Point,
+    approx: [f64; 2],
+    latitudes: [f64; 2],
+}
+
+#[derive(Clone, Copy)]
+struct SampleHit {
+    covered: bool,
+    depends_on_step: bool,
+}
+
+impl<'a> Sample<'a> {
+    fn new(point: &'a Point) -> Result<Self> {
+        let convert = |coordinate: &Scalar| {
+            coordinate
+                .to_f64()
+                .filter(|value| value.is_finite())
+                .ok_or(Error::Decode(
+                    "atom sample coordinate exceeds floating-point range",
+                ))
+        };
+        let approx = [convert(&point[0])?, convert(&point[1])?];
+        Ok(Self {
+            point,
+            approx,
+            latitudes: [-2.0, 2.0].map(|margin| degrees(fixed((approx[1] + margin) / 1e7))),
+        })
+    }
+
+    fn areas<'i, 's>(&self, index: &'i RTree<Area<'s>>) -> impl Iterator<Item = &'i Area<'s>> {
+        let [south, north] = self.latitudes;
+        index.locate_in_envelope_intersecting(AABB::from_corners(
+            [(self.approx[0] - 2.0) / 1e7, south],
+            [(self.approx[0] + 2.0) / 1e7, north],
+        ))
+    }
+
+    fn hit(&self, area: &Area<'_>, step: [i128; 2]) -> SampleHit {
+        let depends_on_step = std::cell::Cell::new(false);
+        let above = |latitude| {
+            let gap = f64::from(latitude) - self.approx[1];
+            if gap.abs() > 2.0 {
+                return gap > 0.0;
+            }
+            match integer(latitude).cmp(&self.point[1]) {
+                Ordering::Equal => {
+                    depends_on_step.set(true);
+                    step[1] < 0
                 }
-        {
-            EdgeHit::Cross
-        } else {
-            EdgeHit::Miss
+                order => order.is_gt(),
+            }
+        };
+        let [south, north] = self.latitudes;
+        let hit = outline_contains(area.shape, south, north, |[a, b]| {
+            let above_a = above(a[1]);
+            let above_b = above(b[1]);
+            if above_a == above_b {
+                return EdgeHit::Miss;
+            }
+            let line = Segment(a, b);
+            let side = line
+                .orientation_near(self.point, self.approx)
+                .then_with(|| {
+                    depends_on_step.set(true);
+                    cross(line.delta(), step).cmp(&0)
+                });
+            if side.is_gt() && above_b || side.is_lt() && above_a {
+                EdgeHit::Cross
+            } else {
+                EdgeHit::Miss
+            }
+        });
+        if hit.covered != hit.odd {
+            area.coverage_changed.store(true, AtomicOrdering::Relaxed);
         }
-    })
+        SampleHit {
+            covered: hit.covered,
+            depends_on_step: depends_on_step.get(),
+        }
+    }
 }
 
 fn assemble(
@@ -546,6 +609,7 @@ impl Assembly {
                         .map(|(points, [left, right])| {
                             let id = u32::try_from(self.edges.len())
                                 .map_err(|_| Error::Decode("too many edges in an atom block"))?;
+                            let points = points.map(|point| point.map(|value| value.big()));
                             self.edges
                                 .push(Edge::new(points, resolve(left)?, resolve(right)?)?);
                             Ok(id)
