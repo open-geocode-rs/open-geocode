@@ -1,5 +1,5 @@
 {
-  "asset": "admin-areas-2026-10-26-r4",
+  "asset": "admin-areas-2026-12-21",
   "outlines_sha256": "c120678d87b94fa320933a90d845e27bcf5b8d8994ba2e7d0867b55a9d711aa3",
   "regions": {
     "act": {
@@ -114,7 +114,8 @@
         "AO-BGU",
         "AO-BIE",
         "AO-CAB",
-        "AO-CCU",
+        "AO-CDO",
+        "AO-CGO",
         "AO-CNN",
         "AO-CNO",
         "AO-CUS",
@@ -124,6 +125,7 @@
         "AO-LSU",
         "AO-LUA",
         "AO-MAL",
+        "AO-MLE",
         "AO-MOX",
         "AO-NAM",
         "AO-UIG",
@@ -506,6 +508,7 @@
         "GH-WP",
         "GM",
         "GM-B",
+        "GM-K",
         "GM-L",
         "GM-M",
         "GM-N",
@@ -1318,7 +1321,8 @@
         "AO-BGU",
         "AO-BIE",
         "AO-CAB",
-        "AO-CCU",
+        "AO-CDO",
+        "AO-CGO",
         "AO-CNN",
         "AO-CNO",
         "AO-CUS",
@@ -1328,6 +1332,7 @@
         "AO-LSU",
         "AO-LUA",
         "AO-MAL",
+        "AO-MLE",
         "AO-MOX",
         "AO-NAM",
         "AO-UIG",
@@ -1713,6 +1718,7 @@
         "GH-WP",
         "GM",
         "GM-B",
+        "GM-K",
         "GM-L",
         "GM-M",
         "GM-N",
@@ -3174,8 +3180,7 @@
     "alsace": {
       "points": [
         "FR-67",
-        "FR-68",
-        "FR-6AE"
+        "FR-68"
       ],
       "overlaps": [
         "CH",
@@ -3191,7 +3196,6 @@
         "FR-57",
         "FR-67",
         "FR-68",
-        "FR-6AE",
         "FR-88",
         "FR-90",
         "FR-BFC",
@@ -3285,7 +3289,8 @@
         "AO-BGU",
         "AO-BIE",
         "AO-CAB",
-        "AO-CCU",
+        "AO-CDO",
+        "AO-CGO",
         "AO-CNN",
         "AO-CNO",
         "AO-CUS",
@@ -3295,6 +3300,7 @@
         "AO-LSU",
         "AO-LUA",
         "AO-MAL",
+        "AO-MLE",
         "AO-MOX",
         "AO-NAM",
         "AO-UIG",
@@ -3307,7 +3313,8 @@
         "AO-BGU",
         "AO-BIE",
         "AO-CAB",
-        "AO-CCU",
+        "AO-CDO",
+        "AO-CGO",
         "AO-CNN",
         "AO-CNO",
         "AO-CUS",
@@ -3317,6 +3324,7 @@
         "AO-LSU",
         "AO-LUA",
         "AO-MAL",
+        "AO-MLE",
         "AO-MOX",
         "AO-NAM",
         "AO-UIG",
@@ -6806,7 +6814,6 @@
         "FR",
         "FR-67",
         "FR-68",
-        "FR-6AE",
         "FR-GES"
       ]
     },
@@ -7640,7 +7647,6 @@
         "BR-SP",
         "BR-TO",
         "GY-EB",
-        "MG-BR",
         "PY-1"
       ],
       "overlaps": [
@@ -7691,7 +7697,6 @@
         "GY-EB",
         "GY-PT",
         "GY-UT",
-        "MG-BR",
         "PE",
         "PE-LOR",
         "PE-MDD",
@@ -10650,7 +10655,7 @@
         "AO-LNO",
         "AO-LSU",
         "AO-MAL",
-        "AO-MOX",
+        "AO-MLE",
         "AO-UIG",
         "AO-ZAI",
         "BI",
@@ -11370,7 +11375,6 @@
         "FR-57",
         "FR-67",
         "FR-68",
-        "FR-6AE",
         "FR-74",
         "FR-90",
         "FR-ARA",
@@ -13136,7 +13140,6 @@
         "FR-68",
         "FR-69",
         "FR-69M",
-        "FR-6AE",
         "FR-70",
         "FR-71",
         "FR-72",
@@ -15145,7 +15148,6 @@
         "FR-68",
         "FR-69",
         "FR-69M",
-        "FR-6AE",
         "FR-70",
         "FR-71",
         "FR-72",
@@ -16947,7 +16949,6 @@
         "FR-68",
         "FR-69",
         "FR-69M",
-        "FR-6AE",
         "FR-70",
         "FR-71",
         "FR-72",
@@ -17107,7 +17108,6 @@
         "FR-68",
         "FR-69",
         "FR-69M",
-        "FR-6AE",
         "FR-70",
         "FR-71",
         "FR-72",
@@ -17195,7 +17195,6 @@
         "FR-39",
         "FR-52",
         "FR-68",
-        "FR-6AE",
         "FR-70",
         "FR-71",
         "FR-88",
@@ -17220,7 +17219,6 @@
         "FR",
         "FR-67",
         "FR-68",
-        "FR-6AE",
         "FR-GES"
       ]
     },
@@ -17634,7 +17632,6 @@
         "FR-57",
         "FR-67",
         "FR-68",
-        "FR-6AE",
         "FR-GES",
         "LU",
         "LU-CL",
@@ -21061,7 +21058,6 @@
         "DE-RP",
         "FR",
         "FR-67",
-        "FR-6AE",
         "FR-GES"
       ]
     },
@@ -22338,7 +22334,6 @@
         "FR-57",
         "FR-67",
         "FR-68",
-        "FR-6AE",
         "FR-70",
         "FR-88",
         "FR-90",
@@ -24212,7 +24207,8 @@
       ],
       "overlaps": [
         "AO",
-        "AO-CCU",
+        "AO-CDO",
+        "AO-CGO",
         "AO-CNN",
         "AO-NAM",
         "BW",
@@ -27227,7 +27223,6 @@
         "FR",
         "FR-57",
         "FR-67",
-        "FR-6AE",
         "FR-GES",
         "LU",
         "LU-CL",
@@ -28734,6 +28729,7 @@
       "points": [
         "GM",
         "GM-B",
+        "GM-K",
         "GM-L",
         "GM-M",
         "GM-N",
@@ -28758,6 +28754,7 @@
       "overlaps": [
         "GM",
         "GM-B",
+        "GM-K",
         "GM-L",
         "GM-M",
         "GM-N",
@@ -30092,7 +30089,6 @@
         "GY-PT",
         "GY-UD",
         "GY-UT",
-        "MG-BR",
         "NL",
         "PE",
         "PE-AMA",
@@ -30355,7 +30351,6 @@
         "GY-PT",
         "GY-UD",
         "GY-UT",
-        "MG-BR",
         "NL",
         "NL-AW",
         "NL-CW",
@@ -31181,8 +31176,7 @@
         "BR-ES",
         "BR-MG",
         "BR-RJ",
-        "BR-SP",
-        "MG-BR"
+        "BR-SP"
       ],
       "overlaps": [
         "BR",
@@ -31194,8 +31188,7 @@
         "BR-MS",
         "BR-PR",
         "BR-RJ",
-        "BR-SP",
-        "MG-BR"
+        "BR-SP"
       ]
     },
     "suffolk": {
@@ -31546,7 +31539,6 @@
         "FR-25",
         "FR-39",
         "FR-68",
-        "FR-6AE",
         "FR-74",
         "FR-90",
         "FR-ARA",
@@ -35473,7 +35465,8 @@
       ],
       "overlaps": [
         "AO",
-        "AO-CCU",
+        "AO-CDO",
+        "AO-MLE",
         "AO-MOX",
         "BW",
         "BW-CH",
@@ -35729,7 +35722,8 @@
       "AO-BGU",
       "AO-BIE",
       "AO-CAB",
-      "AO-CCU",
+      "AO-CDO",
+      "AO-CGO",
       "AO-CNN",
       "AO-CNO",
       "AO-CUS",
@@ -35739,6 +35733,7 @@
       "AO-LSU",
       "AO-LUA",
       "AO-MAL",
+      "AO-MLE",
       "AO-MOX",
       "AO-NAM",
       "AO-UIG",
@@ -37137,7 +37132,6 @@
       "FR-68",
       "FR-69",
       "FR-69M",
-      "FR-6AE",
       "FR-70",
       "FR-71",
       "FR-72",
@@ -37475,6 +37469,7 @@
     ],
     "GM": [
       "GM-B",
+      "GM-K",
       "GM-L",
       "GM-M",
       "GM-N",
@@ -38780,7 +38775,6 @@
     ],
     "MG": [
       "MG-A",
-      "MG-BR",
       "MG-D",
       "MG-F",
       "MG-M",
