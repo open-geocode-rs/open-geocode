@@ -54,7 +54,7 @@ impl TypedPlaces<'_> {
             Precision::of(hit, true) <= Precision::Neighbour
                 && !hit.fallback
                 && hit.matched.locality == Some(PartMatch::Matched)
-                && carries_asked_house(plan, &hit.record)
+                && carries_asked_house(plan, None, &hit.record)
         });
         for hit in &mut hits {
             hit.highlights = typed_highlights(&options.query, &hit.record.label);
@@ -1063,28 +1063,48 @@ impl Autocomplete<'_> {
         filters: &Filters<'_>,
     ) -> Result<Vec<TextSearchHit>> {
         let number = &tokens[at];
-        let words = [&tokens[..at], &tokens[at + 1..]].concat();
-        let typing = at + 1 < tokens.len();
-        let numbered =
-            self.autocomplete_reading(options, completion, Some(number), &words, typing, filters)?;
-        let mut hits = match &tokens[at + 1..] {
-            [town] if typing && town.chars().all(char::is_alphabetic) => {
-                self.in_town_starting(options, number, &tokens[..at], town, filters)?
-            }
-            _ => Vec::new(),
-        };
-        for hit in numbered {
-            push_new_record(&mut hits, hit);
-        }
-        let town = match &tokens[at + 1..] {
+        let after = &tokens[at + 1..];
+        let hits =
+            self.houses_numbered(options, completion, number, &tokens[..at], after, filters)?;
+        let town = match after {
             [] => None,
-            [town] if typing && town.chars().all(char::is_alphabetic) => Some(town.as_str()),
+            [town] if town.chars().all(char::is_alphabetic) => Some(town.as_str()),
             _ => return Ok(hits),
         };
         let streets =
             self.streets_for_number(options, completion, number, &tokens[..at], town, filters)?;
         let mut hits = Self::with_streets(hits, streets);
         hits.truncate(effective_autocomplete_limit(options.limit));
+        Ok(hits)
+    }
+
+    pub(super) fn houses_numbered(
+        &self,
+        options: &TextAutocompleteOptions,
+        completion: Completion,
+        number: &str,
+        street: &[String],
+        after: &[String],
+        filters: &Filters<'_>,
+    ) -> Result<Vec<TextSearchHit>> {
+        let words = [street, after].concat();
+        let numbered = self.autocomplete_reading(
+            options,
+            completion,
+            Some(number),
+            &words,
+            !after.is_empty(),
+            filters,
+        )?;
+        let mut hits = match after {
+            [town] if !street.is_empty() && town.chars().all(char::is_alphabetic) => {
+                self.in_town_starting(options, number, street, town, filters)?
+            }
+            _ => Vec::new(),
+        };
+        for hit in numbered {
+            push_new_record(&mut hits, hit);
+        }
         Ok(hits)
     }
 
@@ -1452,7 +1472,8 @@ impl TextSearcher {
         options: &TextAutocompleteOptions,
         typed: &TypedPlaces<'_>,
     ) -> Result<Vec<TextSearchHit>> {
-        let mut hits = self.autocomplete_candidates(options, typed)?;
+        let hits = self.autocomplete_candidates(options, typed)?;
+        let mut hits = self.with_marked_completions(options, hits, &typed.request)?;
         typed.finish(&mut hits)?;
         Ok(hits)
     }

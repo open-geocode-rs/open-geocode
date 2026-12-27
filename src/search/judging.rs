@@ -60,7 +60,15 @@ impl<'a> Judging<'a> {
             {
                 continue;
             }
-            let (edits, dropped) = word_errors(&sought, &label_words(&hit.record));
+            let label = plan
+                .house_number
+                .as_ref()
+                .and_then(|number| number.marker.as_ref())
+                .map_or_else(
+                    || label_words(&hit.record),
+                    |marker| marker.label_without_marker(&hit.record),
+                );
+            let (edits, dropped) = word_errors(&sought, &label);
             let features = &mut hit.features;
             features.pass = if plan.house_number.is_some() && !hit.signals.house_level {
                 attempt.pass()

@@ -11,6 +11,8 @@ pub(super) struct Queries<'a> {
     pub(super) columns: &'a Arc<HashMap<SegmentId, SegmentColumns>>,
     pub(super) blocks: &'a near::Blocks,
     pub(super) near_words: &'a Memo<NearWords, Arc<[String]>>,
+    pub(super) marker_words: &'a MarkerWords,
+    pub(super) marked_numbers: &'a Memo<String, Arc<[String]>>,
     pub(super) area_words: &'a Memo<RowIndex, Arc<[String]>>,
     pub(super) token_totals: &'a HashMap<Field, u64>,
     pub(super) place_table: &'a crate::pack::places::Reader,

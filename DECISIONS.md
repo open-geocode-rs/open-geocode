@@ -467,6 +467,74 @@ Rejected.
 - **Score the unit as ordinary query words.** A flat's number is rarer than the house's, so its own score would rank a street with many flats above the street the query names.
   "Unit 2, 1 Balfour Street" was answered on a Balfour Road with a 2/1.
 
+### A house number stored after a word is the same number, and the word only breaks ties
+
+Where. `TextSearcher::read_marked_numbers`, `Queries::marked_plan`, `NumberMarker` and `MarkerWords` in `src/search/marked_number.rs`, and `AnswerKey::marker` in `src/search/answer.rs`.
+
+A register may store a house number after a word ("бл. 47", "No 20").
+og keeps no list of such words.
+The address number terms of the Pack say which ones it holds, so the rule is one for every country and script.
+
+What og does.
+
+- The query is first answered as if no stored number had a word before it.
+  Those answers stay, and the houses stored with a word join them afterwards.
+- A joined house is judged as its twin without the word would be, by the same reading and the same dropped words.
+  Focus, a box, a named place, the street and the postcode therefore choose between the two as between any two houses.
+- Only a full tie looks at the word.
+  A query that writes the word prefers the house stored with it, and a query that does not prefers the plain number.
+- A written word matches a stored one when either shortens the other ("блок 47" and "бл. 47"), by the rule `number_fit` already uses for "корпус 1" and "к1".
+- Initials written together ("жк.") count as the stored ones ("ж.к.") when a house stored with a word is judged.
+- A word that is part of the house's own street name is no evidence for the house, so "King Street 20" does not prefer a "St 20" there.
+- A word and number written together ("бл47") are read apart when the Pack holds that pair as a house number and no street name holds the joined word.
+- A number read as a postcode ("Jalan Stesen No 143") is a house number too when the Pack holds it after the word written before it.
+- A number read before the word ("Люлин 5 бл. 512") belongs to the street only when the Pack holds a house of that word and number on a street whose name holds both the word before and the first number.
+- `/autocomplete` adds the houses of a written word after the suggestions it already had.
+
+What it may cost.
+
+- Flats are indexed as "bsmt 12" beside their plain number, so in North America nearly every number follows some word.
+  A house stored as "No 20" has no plain "20", and that difference tells the two apart in any language.
+- The words are learned once, when the Pack is opened.
+  og reads up to 32 numbers of each of the 1024 commonest words and keeps the words that stand before a house's own number.
+  Of 11,169 such words in the North America Pack, 145 of two letters or more ever do.
+- A query looks up its number after the 64 commonest of them and after the word it writes, one term each.
+  It never walks the term dictionary.
+- The extra searches run only when a house stored with the word stands on the street the query names, in its countries and its box.
+  That is one look at the postings, with no scoring.
+  Consecutive addresses of a street share one document, so when it holds both "20" and "No 20" the stored numbers decide.
+  og reads at most 64 such documents, and past that it searches.
+- A test counts searches and lookups over a Pack full of flats, so the cost cannot come back unseen.
+
+On the North America Pack these checks brought the median forward search from 21 ms to within 5% of the 9 ms it takes without the rule.
+
+Invariants, each held by a test over generated words in Latin and Cyrillic.
+
+- Every house found without this rule is still found, in the same order.
+- Of two houses on streets of one name, the one that focus, a box or a named town favours leads, whichever way the query writes the number.
+- A house is found by its stored number and by the bare number.
+- A query with no house number is answered as before.
+
+What og does not do.
+
+- A house found this way replaces a street, as any found house does.
+- A number after a single letter ("A 12") is found only when the query writes the letter, because the letter may tell two houses apart.
+- A bare number finds a house only when its word is among the 64 commonest the Pack stores before house numbers.
+  A rarer word is found when the query writes it.
+- A word that is written but stands before no house on that street changes nothing, and the answers are those found without the rule.
+- A number after several words ("Villa Rosa 12") is not split.
+- A word the parser reads as naming a flat ("Unit 5") stays a flat.
+- `/autocomplete` does not look for a word the query leaves out, because it would cost each keystroke another search.
+
+Rejected.
+
+- **Search the word with the number first and stop when it is found.** "No 20 Jalan Stesen" with a focus on Johor Bahru answered the house stored as "No 20" in Kuala Lumpur.
+- **A list of the words by language.** It covers the countries somebody thought of.
+- **Add the word and number as one more spelling in the same text query.** The rarer term scores higher, so the word would outweigh the street and the focus.
+- **Walk the number terms for every word before the number.** It took 7 ms for each number on the North America Pack, and 97% of the searches it led to found nothing.
+- **Leave out words that name flats by a list.** The list would be per language, and the Pack already tells the two apart.
+- **Index the bare number of a value that starts with a word.** It needs a rebuild, and the Pack already holds the word and the number in one term.
+
 ### A Japanese address line and a free text address share the block listing
 
 Where. `search_variants` in `src/search/text_search.rs` and `japanese_listing` in `src/search/japanese.rs`.

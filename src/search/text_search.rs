@@ -217,6 +217,21 @@ impl TextSearcher {
                 )?;
             }
         }
+        self.read_marked_numbers(
+            MarkedRequest {
+                query_text,
+                context,
+                parses,
+                read: 0..parsed,
+                trimmed: looked_up..formed,
+                search: &search,
+                request,
+            },
+            &mut readings,
+            &mut stated,
+            &mut accept,
+            &mut pool,
+        )?;
         pool.weigh(&readings);
         if let Retrieval::Pool(pooled) = retrieval {
             let mut seen = HashSet::new();
@@ -361,6 +376,11 @@ impl TextSearcher {
                 let variants = std::iter::successors(Some(reading.plan.clone()), |plan| {
                     plan.with_base_house_number()
                 });
+                reach.estimate &= reading
+                    .plan
+                    .house_number
+                    .as_ref()
+                    .is_none_or(|number| number.marker.is_none());
                 for (variant, plan) in variants.enumerate() {
                     crate::stop::check()?;
                     if !request.allows_search() {
