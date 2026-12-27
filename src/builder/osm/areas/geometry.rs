@@ -21,7 +21,7 @@ fn ratio(numerator: i128, denominator: i128) -> Scalar {
 pub(super) struct Segment(pub [i32; 2], pub [i32; 2]);
 
 impl Segment {
-    fn delta(self) -> [i128; 2] {
+    pub(super) fn delta(self) -> [i128; 2] {
         difference(self.1, self.0)
     }
 
@@ -73,11 +73,14 @@ impl Segment {
         Some([start, end])
     }
 
-    pub(super) fn orientation(self, point: &Point) -> Ordering {
-        let [dx, dy] = self.delta().map(|d| Scalar::from_integer(d.into()));
-        let determinant =
-            &dx * (&point[1] - integer(self.0[1])) - &dy * (&point[0] - integer(self.0[0]));
-        determinant.cmp(&Scalar::zero())
+    pub(super) fn orientation(self, [x, y]: &Point) -> Ordering {
+        let along = |delta: i128, value: &Scalar, origin: i32, other: &Scalar| {
+            BigInt::from(delta)
+                * (value.numer() - BigInt::from(origin) * value.denom())
+                * other.denom()
+        };
+        let [dx, dy] = self.delta();
+        along(dx, y, self.0[1], x).cmp(&along(dy, x, self.0[0], y))
     }
 
     pub(super) fn orientation_near(self, point: &Point, [x, y]: [f64; 2]) -> Ordering {

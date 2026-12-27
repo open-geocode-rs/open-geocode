@@ -28,10 +28,14 @@ mod geometry;
 mod osmium;
 mod overlay;
 mod reader;
+#[cfg(test)]
+mod reference;
 pub(crate) mod runtime;
 mod samples;
 use reader::CachedBlock;
 pub(super) use reader::{AtomFiles, AtomIndex, CacheOrder};
+#[cfg(test)]
+mod arithmetic_tests;
 #[cfg(test)]
 pub(crate) mod pack_tests;
 #[cfg(test)]
