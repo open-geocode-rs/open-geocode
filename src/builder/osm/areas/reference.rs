@@ -2,10 +2,10 @@ use std::{cell::Cell, cmp::Ordering};
 
 use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::Zero;
+use num_traits::{One, Zero};
 
 use super::{
-    geometry::{Point, Segment},
+    geometry::{Piece, Point, Segment, midpoint},
     scalar::Scalar,
 };
 
@@ -34,4 +34,15 @@ pub(super) fn orientation(line: Segment, point: &Point) -> Ordering {
     let [x, y] = [0, 1]
         .map(|axis| point[axis].big() - BigRational::from_integer(BigInt::from(line.0[axis])));
     (dx * y - dy * x).cmp(&BigRational::zero())
+}
+
+pub(super) fn edge_sides(piece: &Piece) -> [Point; 2] {
+    let center = midpoint(&piece.points[0], &piece.points[1]);
+    let [dx, dy] = piece.line.delta();
+    let step = BigInt::one() << 256u32;
+    let offset = [-dy, dx].map(|d| Scalar::from(BigRational::new(d.into(), step.clone())));
+    [
+        std::array::from_fn(|axis| &center[axis] + &offset[axis]),
+        std::array::from_fn(|axis| &center[axis] - &offset[axis]),
+    ]
 }

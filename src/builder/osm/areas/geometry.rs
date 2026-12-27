@@ -121,7 +121,7 @@ fn difference(to: [i32; 2], from: [i32; 2]) -> [i128; 2] {
     std::array::from_fn(|axis| i128::from(to[axis]) - i128::from(from[axis]))
 }
 
-fn cross([ax, ay]: [i128; 2], [bx, by]: [i128; 2]) -> i128 {
+pub(super) fn cross([ax, ay]: [i128; 2], [bx, by]: [i128; 2]) -> i128 {
     ax * by - ay * bx
 }
 
@@ -273,16 +273,5 @@ pub(super) fn corner(bounds: Bounds) -> Point {
     [
         integer(bounds[0]) + &small,
         integer(bounds[1]) + &small * &small,
-    ]
-}
-
-pub(super) fn edge_sides(piece: &Piece) -> [Point; 2] {
-    let center = midpoint(&piece.points[0], &piece.points[1]);
-    let [dx, dy] = piece.line.delta();
-    let step = BigInt::one() << 256u32;
-    let offset = [-dy, dx].map(|d| Scalar::from(BigRational::new(d.into(), step.clone())));
-    [
-        std::array::from_fn(|axis| &center[axis] + &offset[axis]),
-        std::array::from_fn(|axis| &center[axis] - &offset[axis]),
     ]
 }
