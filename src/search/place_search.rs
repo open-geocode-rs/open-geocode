@@ -2301,4 +2301,29 @@ mod tests {
             }
         });
     }
+
+    #[test]
+    fn a_country_asked_for_under_its_own_code_is_found_by_its_name_a_typo_and_a_prefix() {
+        let searcher = TextSearcher::open(&*SCOPES).expect("searcher");
+        let places = searcher.places();
+        let entries = entry_points(&searcher, &places);
+        for (name, queries) in [
+            ("search", ["Belgium", "Belgum"].as_slice()),
+            ("geocode fields", &["Belgium", "Belgum"]),
+            ("autocomplete", &["Belgium", "Belgum", "Belg"]),
+            ("suggest", &["Belgium", "Belgum", "Belg"]),
+        ] {
+            let (.., answer) = entries
+                .iter()
+                .find(|(entry, ..)| *entry == name)
+                .expect("entry point");
+            for query in queries {
+                let hits = answer(&TextSearchOptions {
+                    countries: vec!["BE".to_owned()],
+                    ..TextSearchOptions::new(*query, SCOPE_LIMIT)
+                });
+                assert_eq!(hit_ids(&hits), ["osm:relation:9102"], "{name} {query}");
+            }
+        }
+    }
 }

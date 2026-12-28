@@ -2728,6 +2728,13 @@ pub(super) static SCOPES: LazyLock<TempDir> = LazyLock::new(|| {
             ("BE", "Belgium", 9102, [4.0, 50.0]),
             ("NL", "Netherlands", 9103, [5.0, 52.0]),
         ];
+        let first = writer.record_count();
+        writer.set_country_codes(
+            (first..)
+                .zip(towns)
+                .map(|(id, (code, ..))| (id, CountryCode::parse(code).expect("country code")))
+                .collect(),
+        );
         let ids = countries(writer, towns);
         for (at, (country, (code, _, object_id, [lon, lat]))) in
             ids.into_iter().zip(towns).enumerate()
