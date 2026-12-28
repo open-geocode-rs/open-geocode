@@ -256,12 +256,13 @@ fn places_and_postcodes(pack: &pack::Reader) -> Result<Vec<Found>> {
     Ok(blocks.into_iter().flatten().collect())
 }
 
-fn membership(pack: &pack::Reader) -> Result<Membership> {
+fn membership(pack: &pack::Reader, check: Check<'_>) -> Result<Membership> {
     let tuples = u32::try_from(pack.manifest().context_tuple_count)
         .map_err(|_| corrupt("needs fewer than 2^32 context tuples"))?;
     let parts = (0..tuples.div_ceil(TUPLES_PER_TASK))
         .into_par_iter()
         .map(|task| {
+            check()?;
             let mut part = Membership::default();
             let first = task * TUPLES_PER_TASK;
             for tuple in first..(first + TUPLES_PER_TASK).min(tuples) {
@@ -468,12 +469,13 @@ struct Written {
     totals: HashMap<u32, u32>,
 }
 
-fn written_towns(pack: &pack::Reader) -> Result<Written> {
+fn written_towns(pack: &pack::Reader, check: Check<'_>) -> Result<Written> {
     let records = pack.records();
     let blocks = records.block_count();
     let parts = (0..blocks.div_ceil(BLOCKS_PER_TASK))
         .into_par_iter()
         .map(|task| {
+            check()?;
             let mut part = Written::default();
             let first = task * BLOCKS_PER_TASK;
             for block in first..(first + BLOCKS_PER_TASK).min(blocks) {
@@ -548,12 +550,21 @@ fn named_entries(written: Written) -> Vec<(String, Entry, Vec<u32>)> {
         .collect()
 }
 
+type Check<'a> = &'a (dyn Fn() -> Result<()> + Sync);
+
 pub fn build(pack: &pack::Reader) -> Result<Builder> {
+    build_while(pack, &|| Ok(()))
+}
+
+pub(crate) fn build_while(pack: &pack::Reader, check: Check<'_>) -> Result<Builder> {
     let found = places_and_postcodes(pack)?;
-    let membership = membership(pack)?;
+    let membership = membership(pack, check)?;
     let made = found
         .par_iter()
-        .map(|found| made(pack, found, &membership))
+        .map(|found| {
+            check()?;
+            made(pack, found, &membership)
+        })
         .collect::<Result<Vec<_>>>()?;
     drop(membership);
     let rows = made
@@ -576,7 +587,7 @@ pub fn build(pack: &pack::Reader) -> Result<Builder> {
             builder.name(key, id);
         }
     }
-    for (key, entry, extent) in named_entries(written_towns(pack)?) {
+    for (key, entry, extent) in named_entries(written_towns(pack, check)?) {
         let id = builder.add(entry, extent);
         builder.name(key, id);
     }

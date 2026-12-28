@@ -27,7 +27,7 @@ use crate::{
         AddressComponents, Brand, Contact, LocationPrecision, PoiDetails, PoiRecord,
         SourceProvenance,
     },
-    util::{fold::search_key, geo::haversine_m},
+    util::{fold::search_key, geo::haversine_m, ordered::map_in_order},
 };
 
 use super::{Identity, Place, normalized_phone, normalized_website};
@@ -44,6 +44,7 @@ const DUCKDB_MIN_MIB: usize = 256;
 const DUCKDB_MAX_MIB: usize = 2_048;
 const DUCKDB_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const VERIFIED_PIN_TOLERANCE_M: f64 = 15.0;
+const ROWS_PER_TASK: usize = 1 << 9;
 
 #[derive(Debug, Clone, Default, serde::Serialize, Deserialize, PartialEq, Eq)]
 pub struct Report {
@@ -65,6 +66,18 @@ pub struct Report {
     #[serde(default)]
     pub cached: bool,
     pub kept: u64,
+}
+
+impl Report {
+    fn count(&mut self, rows: &Self) {
+        self.candidates += rows.candidates;
+        self.unknown_licence += rows.unknown_licence;
+        self.closed_or_low_confidence += rows.closed_or_low_confidence;
+        self.unsupported_category += rows.unsupported_category;
+        self.invalid += rows.invalid;
+        self.uncorroborated += rows.uncorroborated;
+        self.shared_pin += rows.shared_pin;
+    }
 }
 
 #[derive(Deserialize)]
@@ -586,25 +599,14 @@ pub(in crate::builder) fn import(
         ..Report::default()
     };
     let path = footprint.cache_path(cache, release);
-    let mut visit = |row: RawPlace, report: &mut Report| -> Result<()> {
-        if let Some(place) = row.place(&footprint.bounds, verified, report) {
-            emit(place)?;
-            report.admitted += 1;
-        }
-        Ok(())
-    };
+    let place = |row: RawPlace, report: &mut Report| row.place(&footprint.bounds, verified, report);
     if let Some(path) = &path {
         match File::open(path) {
             Ok(file) => {
                 drop(early);
-                replay(
-                    file,
-                    &check,
-                    |row| visit(row, &mut report),
-                    || {
-                        let _ = fs::remove_file(path);
-                    },
-                )?;
+                replay(file, &check, place, &mut report, &mut emit, || {
+                    let _ = fs::remove_file(path);
+                })?;
                 report.cached = true;
                 return Ok(report);
             }
@@ -620,12 +622,8 @@ pub(in crate::builder) fn import(
             fs::create_dir_all(cache)?;
         }
         let pending = if let Some(rows) = captured.rows {
-            replay(
-                rows.file.reopen()?,
-                &check,
-                |row| visit(row, &mut report),
-                || {},
-            )?;
+            let file = rows.file.reopen()?;
+            replay(file, &check, place, &mut report, &mut emit, || {})?;
             path.map(|path| (rows, path))
         } else {
             None
@@ -657,7 +655,10 @@ pub(in crate::builder) fn import(
                     if let Some(encoder) = &mut pending {
                         writeln!(encoder, "{line}")?;
                     }
-                    visit(row, &mut report)?;
+                    if let Some(place) = place(row, &mut report) {
+                        emit(place)?;
+                        report.admitted += 1;
+                    }
                 }
                 Ok(())
             },
@@ -684,8 +685,10 @@ fn publish_cache(file: tempfile::NamedTempFile, path: PathBuf) -> Result<()> {
 fn replay(
     file: File,
     check: &impl Fn() -> Result<()>,
-    mut visit: impl FnMut(RawPlace) -> Result<()>,
-    corrupt: impl Fn(),
+    place: impl Fn(RawPlace, &mut Report) -> Option<Place> + Sync,
+    report: &mut Report,
+    mut emit: impl FnMut(Place) -> Result<()>,
+    corrupt: impl Fn() + Sync,
 ) -> Result<()> {
     let failed = |error: Error| {
         corrupt();
@@ -694,15 +697,43 @@ fn replay(
     let reader = zstd::stream::read::Decoder::new(file)
         .map_err(Error::from)
         .map_err(failed)?;
-    for line in BufReader::new(reader).lines() {
+    let mut lines = BufReader::new(reader);
+    let mut read = || {
         check()?;
-        let row = line
-            .map_err(Error::from)
-            .and_then(|line| serde_json::from_str(&line).map_err(Error::from))
-            .map_err(failed)?;
-        visit(row)?;
-    }
-    Ok(())
+        let mut rows = String::new();
+        for _ in 0..ROWS_PER_TASK {
+            let read = lines.read_line(&mut rows);
+            if read.map_err(Error::from).map_err(failed)? == 0 {
+                break;
+            }
+        }
+        Ok(rows)
+    };
+    let tasks = std::iter::from_fn(|| {
+        let rows: Result<String> = read();
+        (!rows.as_ref().is_ok_and(String::is_empty)).then_some(rows)
+    });
+    map_in_order(
+        tasks,
+        |rows| {
+            let mut counts = Report::default();
+            let mut places = Vec::new();
+            for row in rows?.lines() {
+                let row = serde_json::from_str(row);
+                let row = row.map_err(Error::from).map_err(failed)?;
+                places.extend(place(row, &mut counts));
+            }
+            Ok((places, counts))
+        },
+        |(places, counts)| {
+            report.count(&counts);
+            for place in places {
+                emit(place)?;
+                report.admitted += 1;
+            }
+            Ok(())
+        },
+    )
 }
 
 #[derive(Default)]
@@ -1450,6 +1481,60 @@ mod tests {
     }
 
     #[test]
+    fn cached_rows_are_judged_on_every_core_and_kept_in_order() {
+        let temp = TempDir::new("overture-order");
+        let footprint = Footprint::load(&[(BOUNDS.to_vec(), None)]).unwrap();
+        let release = "2026-11-18.0";
+        let path = footprint.cache_path(&temp, release).unwrap();
+        let rows = 3 * ROWS_PER_TASK + 1;
+        let mut writer = encode_rows(File::create(&path).unwrap()).unwrap();
+        for at in 0..rows {
+            let mut row = feature();
+            row["website"] = json!(format!("site{at}.example"));
+            if at % 3 == 0 {
+                row["confidence"] = json!(0.5);
+            }
+            writeln!(writer, "{row}").unwrap();
+        }
+        writer.finish().unwrap();
+        let mut sites = Vec::new();
+        let report = import(
+            &ImportOptions {
+                release,
+                footprint: &footprint,
+                scratch: &temp,
+                cache: &temp,
+                verified: &reviewed(),
+                memory: &Budget::new(1 << 30),
+            },
+            None,
+            || Ok(()),
+            |place| {
+                sites.extend(place.identity.websites);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let expected = (0..rows)
+            .filter(|at| at % 3 != 0)
+            .map(|at| format!("site{at}.example"))
+            .collect::<Vec<_>>();
+        assert_eq!(sites, expected);
+        let refused = rows.div_ceil(3) as u64;
+        assert_eq!(
+            report,
+            Report {
+                release: release.into(),
+                candidates: rows as u64,
+                admitted: rows as u64 - refused,
+                closed_or_low_confidence: refused,
+                cached: true,
+                ..Report::default()
+            }
+        );
+    }
+
+    #[test]
     fn early_overture_applies_candidates_in_query_order_and_publishes_the_cache() {
         let temp = TempDir::new("overture-early-cache");
         let scratch = crate::extsort::Scratch::create(temp.join("scratch")).unwrap();
@@ -1965,7 +2050,10 @@ mod tests {
             licences::of(&summary.source.dataset)
         );
         let searcher = crate::search::TextSearcher::open(&root).unwrap();
-        assert!(searcher.structured_keys(0).unwrap().streets.is_empty());
+        let reader = Arc::new(crate::pack::Reader::open(&root).unwrap());
+        let index = crate::text_index::open_text_index(reader.container()).unwrap();
+        let source = crate::structured::keys::KeySource::open(reader, &index).unwrap();
+        assert!(source.keys(0).unwrap().streets.is_empty());
         let hits = searcher
             .places()
             .search(&crate::search::TextSearchOptions {

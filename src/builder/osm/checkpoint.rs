@@ -8,7 +8,7 @@ use crate::{
         report::SorterReport,
     },
     error::{Error, Result},
-    extsort::{IndexedState, Ledger, RunState, SorterState, Spill},
+    extsort::{Ledger, RunState, SorterState, Spill},
     pack::{SealedState, SealingState},
     util::codec::{
         Delta, get_delta, get_i64, get_string, get_u8, get_u64, put_delta, put_i64, put_str,
@@ -18,6 +18,7 @@ use crate::{
 
 use super::{
     areas::AtomFiles,
+    book::BookState,
     boundary::{BoundaryMemberRole, BoundaryRelationMember, PolygonRelation, Vertex},
     footprint::Footprint,
     locations::{LocationsState, degrees},
@@ -47,7 +48,7 @@ pub(super) enum Pass {
     Ways,
 }
 
-pub(super) const SEALED_PARTS: u8 = 3;
+pub(super) const SEALED_PARTS: u8 = 2;
 
 impl Step {
     #[cfg(test)]
@@ -143,8 +144,8 @@ pub(super) struct State {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct AddressState {
-    pub book: Option<IndexedState>,
-    pub placed: Option<(IndexedState, IndexedState)>,
+    pub book: Option<BookState>,
+    pub placed: Option<(BookState, BookState)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -269,13 +269,13 @@ pub(super) fn read_slash_numbers<T: SlashRow>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builder::osm::book::Book;
+    use crate::builder::osm::book::BookFile;
     use crate::{
         builder::osm::{
-            ADDRESS_BOOK_BATCH_BYTES, ADDRESS_PAYLOAD_DECODE_GROWTH, write_address_book,
+            ADDRESS_BOOK_PART_BYTES, ADDRESS_PAYLOAD_DECODE_GROWTH, write_address_book,
             write_address_ranges,
         },
-        extsort::{ExternalSorter, RangeMemory, RangedSort, Scratch},
+        extsort::{ExternalSorter, RangeMemory, RangedSort, Scratch, Spill},
         memory::Budget,
         record::{
             AddressComponents, AddressRecord, LocationPrecision, ObjectType, SourceProvenance,
@@ -386,7 +386,7 @@ mod tests {
                 );
                 let RangedSort::Ranges(ranges) = sorter
                     .finish_ranges(RangeMemory {
-                        output_bytes: 3 * ADDRESS_BOOK_BATCH_BYTES,
+                        output_bytes: ADDRESS_BOOK_PART_BYTES,
                         cell_row_bytes: cell_row_bytes::<AddressBookRow>(),
                         raw_multiplier: ADDRESS_PAYLOAD_DECODE_GROWTH,
                     })
@@ -395,25 +395,34 @@ mod tests {
                     panic!("the fixture needs multiple address ranges");
                 };
                 let parts = ranges.len();
-                let mut book = Book::create(&ranged_scratch, "address-book").expect("book");
-                write_address_ranges(
-                    ranges,
-                    &ranged_scratch,
-                    &mut book,
-                    &mut parallel_counts,
-                    &|_| false,
-                )
-                .expect("write ranged book");
-                (book.finish().expect("ranged book"), parts)
+                let book =
+                    write_address_ranges(ranges, &ranged_scratch, &mut parallel_counts, &|_| false)
+                        .expect("write ranged book");
+                (book, parts)
             });
         assert!(parts > 1);
         assert_eq!(serial_counts.unit_first, 64);
         assert_eq!(serial_counts, parallel_counts);
-        let serial_bytes = std::fs::read(&serial.files()[0]).expect("serial bytes");
-        assert_eq!(
-            serial_bytes,
-            std::fs::read(&parallel.files()[0]).expect("parallel bytes")
-        );
+        let rows = |book: &BookFile<PendingAddress>| {
+            let mut rows = Vec::new();
+            book.map_items(
+                |at, address| {
+                    let mut bytes = Vec::new();
+                    address.encode(&mut bytes);
+                    (at, bytes)
+                },
+                |row| {
+                    rows.push(row);
+                    Ok(())
+                },
+            )
+            .expect("rows");
+            rows
+        };
+        let serial_rows = rows(&serial);
+        assert_eq!(serial_rows.len(), 64 * 75);
+        assert_eq!(parallel.files().len(), parts);
+        assert_eq!(rows(&parallel), serial_rows);
         let mut sorter = build_sorter(&resumed_scratch);
         let state = sorter.checkpoint().expect("address checkpoint");
         let files = state.files(&resumed_scratch).collect::<Vec<_>>();
@@ -431,10 +440,7 @@ mod tests {
             write_address_book(restored, &resumed_scratch, &mut resumed_counts, |_| false)
                 .expect("resume address book");
         assert_eq!(serial_counts, resumed_counts);
-        assert_eq!(
-            serial_bytes,
-            std::fs::read(&resumed.files()[0]).expect("resumed bytes")
-        );
+        assert_eq!(rows(&resumed), serial_rows);
         let positions = [0, 63, 64, 65, 1_199, 4_799];
         let expected = serial.lookup(positions.to_vec()).expect("serial positions");
         let actual = parallel

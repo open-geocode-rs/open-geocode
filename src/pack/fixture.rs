@@ -1,10 +1,17 @@
 use std::{
     ops::{Deref, DerefMut},
     path::Path,
+    sync::Arc,
 };
 
-use super::{BuildStats, InGeneration, Manifest, RecordContext, RowIndex, SealedPack, Writer};
-use crate::record::{PlaceLayer, PlaceRecord, Record, context::AdminContextTuple};
+use super::{
+    BuildStats, InGeneration, Manifest, Reader, RecordContext, RowIndex, SealedPack, Writer,
+};
+use crate::{
+    builder::finishing::Work,
+    memory::Budget,
+    record::{PlaceLayer, PlaceRecord, Record, context::AdminContextTuple},
+};
 
 pub(crate) struct PackFixture(Option<InGeneration<Writer>>);
 
@@ -50,6 +57,26 @@ impl PackFixture {
 
     pub(crate) fn seal(self) -> crate::Result<(InGeneration<SealedPack>, BuildStats)> {
         self.0.expect("a fixture has an open Pack writer").seal()
+    }
+
+    pub(crate) fn seal_with_streets_and_ids(self) -> InGeneration<SealedPack> {
+        let scratch = Arc::clone(self.scratch());
+        let (mut sealed, _) = self.seal().expect("seal");
+        let pack = Arc::new(Reader::open(sealed.path()).expect("sealed Pack"));
+        let work = Work {
+            scratch: &scratch,
+            memory: &Budget::unlimited(),
+            sorter_bytes: usize::MAX,
+            check: &|| Ok(()),
+        };
+        let index = crate::text_index::open_text_index(pack.container()).expect("text index");
+        let files = sealed.generation().join("structured");
+        let mut sections =
+            crate::structured::sections(&pack, &index, &files, &work).expect("street index");
+        sections.push(super::ids::section(&pack, &work).expect("ids"));
+        drop((index, pack));
+        sealed.add_sections(sections).expect("sections");
+        sealed
     }
 
     pub(crate) fn finish(self) -> crate::Result<Manifest> {

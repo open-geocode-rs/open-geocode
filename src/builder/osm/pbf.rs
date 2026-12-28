@@ -12,9 +12,11 @@ use std::{
 
 use crate::error::{Error, IoPathExt, Result};
 use osmpbf::{Blob, BlobDecode, BlobReader, ByteOffset, PrimitiveBlock};
-use rayon::prelude::*;
 
-use crate::builder::progress::{BuildStage, InputCounter, Progress};
+use crate::{
+    builder::progress::{BuildStage, InputCounter, Progress},
+    util::ordered::map_in_order,
+};
 
 const READ_BUFFER_BYTES: usize = 4 << 20;
 const BLOBS_PER_THREAD: usize = 4;
@@ -32,7 +34,6 @@ where
     M: Fn(u64, PrimitiveBlock) -> Result<T> + Sync,
     S: FnMut(T) -> Result<()>,
 {
-    let batch_size = rayon::current_num_threads() * BLOBS_PER_THREAD;
     let total = match offsets {
         Some(offsets) => offsets.len() as u64,
         None => input_bytes(input)?,
@@ -54,67 +55,40 @@ where
     };
     let mut blobs = BlobReader::new_seekable(reader)?;
 
-    std::thread::scope(|scope| -> Result<()> {
-        let (sender, receiver) = mpsc::sync_channel::<Result<Vec<Blob>>>(2);
+    std::thread::scope(|scope| {
+        let ahead = rayon::current_num_threads() * BLOBS_PER_THREAD;
+        let (sender, receiver) = mpsc::sync_channel::<osmpbf::Result<Blob>>(ahead);
         let progress_for_reader = progress.clone();
         scope.spawn(move || {
-            let mut batch = Vec::with_capacity(batch_size);
-            let mut next = |index: usize| -> Option<osmpbf::Result<Blob>> {
-                match offsets {
-                    Some(offsets) => {
-                        let offset = *offsets.get(index)?;
-                        progress_for_reader.advance(1);
-                        Some(blobs.blob_from_offset(ByteOffset(offset)))
-                    }
-                    None => blobs.next(),
+            let mut offsets = offsets.map(<[u64]>::iter);
+            let mut next = || match &mut offsets {
+                Some(offsets) => {
+                    let offset = *offsets.next()?;
+                    progress_for_reader.advance(1);
+                    Some(blobs.blob_from_offset(ByteOffset(offset)))
                 }
+                None => blobs.next(),
             };
-            let mut index = 0;
-            loop {
-                let blob = next(index);
-                index += 1;
-                match blob {
-                    Some(Ok(blob)) => {
-                        batch.push(blob);
-                        if batch.len() == batch_size
-                            && sender.send(Ok(std::mem::take(&mut batch))).is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Some(Err(error)) => {
-                        let _ = sender.send(Err(Error::from(error)));
-                        return;
-                    }
-                    None => {
-                        if !batch.is_empty() {
-                            let _ = sender.send(Ok(batch));
-                        }
-                        return;
-                    }
+            while let Some(blob) = next() {
+                let failed = blob.is_err();
+                if sender.send(blob).is_err() || failed {
+                    return;
                 }
             }
         });
-
-        for batch in receiver {
-            progress.check()?;
-            let outputs = batch?
-                .par_iter()
-                .map(|blob| {
-                    let offset = blob.offset().map_or(0, |offset| offset.0);
-                    match blob.decode()? {
-                        BlobDecode::OsmData(block) => map(offset, block).map(Some),
-                        BlobDecode::OsmHeader(_) | BlobDecode::Unknown(_) => Ok(None),
-                    }
-                })
-                .collect::<Vec<Result<Option<T>>>>();
-            for output in outputs {
-                if let Some(output) = output? {
-                    sink(output)?;
+        map_in_order(
+            receiver,
+            |blob| {
+                progress.check()?;
+                let blob = blob?;
+                let offset = blob.offset().map_or(0, |offset| offset.0);
+                match blob.decode()? {
+                    BlobDecode::OsmData(block) => map(offset, block).map(Some),
+                    BlobDecode::OsmHeader(_) | BlobDecode::Unknown(_) => Ok(None),
                 }
-            }
-        }
-        Ok(())
+            },
+            |output| output.map_or(Ok(()), &mut sink),
+        )
     })?;
     progress.finish(stage);
     Ok(read_bytes.load(Ordering::Relaxed))

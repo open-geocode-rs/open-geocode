@@ -293,7 +293,7 @@ selkovo for щёлково, athḗna, toukyou, and kanji read as Mandarin.
 
 ### Lattice parser reads the span as written before other spellings and limits fuzzy matching
 
-Where. `Dictionaries::lookup`, `MIN_FUZZY_CHARS`, `MIN_FUZZY_POI_CHARS`, `SpanKey::dfa` and `is_unspaced` in `src/parse/lattice.rs`.
+Where. `LatticeTagger::lookup`, `MIN_FUZZY_CHARS`, `MIN_FUZZY_POI_CHARS`, `SpanKey::edits` and `is_unspaced` in `src/parse/lattice.rs`.
 
 A span is looked up as written first, and another spelling of it (the name without its type word, an abbreviation in full) is read only when the span names nothing, so "verwaltungsgemeinschaft stockach" is the district it names, not the city "stockach".
 Fuzzy lookup is skipped for spans under 4 characters because one edit turns most two- and three-letter words into many others, and for a one-token POI span under 6 characters because POI names are many and a short word is one edit from many venues.
@@ -305,6 +305,20 @@ Rejected.
 
 - **Try all spellings of a span with equal priority.** "verwaltungsgemeinschaft stockach" would resolve to the city "stockach" instead of the district.
 - **Fuzzy lookup on short spans, POIs of one short word, or unspaced scripts.** One edit reaches many other names or places.
+
+### Fuzzy dictionary lookup carries edit distances down the trie instead of building an automaton
+
+Where. `Dictionaries::fuzzy`, `EditDistance` and `Walk` in `src/parse/lattice/dictionary.rs`.
+
+The parser looks up every misspelt span of a query, and of every training row, in every dictionary that could hold it.
+The walk keeps one band of five edit distances for each letter it has read, so a lookup allocates nothing for the word it looks for.
+It also stops at any branch that can no longer be as near as the nearest name found, which a finished automaton cannot know.
+The answers are the automaton's own, so a Pack trains to the same weights.
+
+Rejected.
+
+- **Build a Levenshtein automaton for each span.** A state is a 1 KiB table, so a two-edit automaton for a street name takes 270 to 880 KB and 70 to 370 µs to build, and is dropped after one use.
+- **Cache the automata, as ranking does.** The cache would hold megabytes for each thread and still build one automaton for each new misspelling.
 
 ### Parser training uses an 85,000-row basis and one epoch
 
@@ -424,6 +438,7 @@ A shared training ceiling leaves a fifth of the build budget above the fixed 512
 Small builds already have the fixed reserve for untracked work, and Delaware at 256 MiB kept 238,866,253 lattice bytes resident without spilling.
 The caches reserve the known number of row slots for each shard and account for fuzzy corrections and free labels before admitting another row.
 A shard that crosses the ceiling goes to the existing indexed scratch file and replays the same shuffle.
+Workers build the lattices 64 rows at a time and the caches take them in shuffled order, so storing one piece never holds up the next.
 The historical planet training peak was 43,620 MiB RSS against 37,807 MiB tracked.
 At its 40,000 MiB budget the ceiling leaves about 7,898 MiB for that difference and transient work.
 A Pack that renders fewer than 1,000 rows skips training and parses with the built-in hand-set weights, because too few rows teach a model less than those weights already know.
@@ -1707,8 +1722,8 @@ Per-item constants come from measurement.
 An address in the sorter is 88 B because New Zealand's spill measured 146 B with a copy of the record beside the key, while the key alone is 87.7 B on a million rows shaped like OpenAddresses and 70.5 B on the test Packs.
 Address book 33 B (32.8 measured), placed address 20 B (19.5), house sorter 50 B (49.6).
 Pack bytes per record is 102 (Germany 2,666,692,193 B for 26,131,991 records).
-Untracked heap is 256 MB base plus workers because Germany held 1.6 GB beyond its tracked peak with 24 workers, which take 1.5 GB of it, and the base doubles the rest.
-Before a scan, needs only warn, and only a count stops the build.
+Untracked heap is 512 MiB plus 64 MiB a worker because Germany held 1.6 GB beyond its tracked peak with 24 workers, which take 1.5 GB of it, and the base covers the rest with room to spare.
+Before a scan a budget too small for the node set only warns, because the count may be lower, while too little memory or disk stops the build.
 
 Rejected.
 
@@ -1991,7 +2006,7 @@ Up to one MiB per reusable read buffer comes from the fixed worker reserve so no
 A larger buffer needs a reservation for the excess before it allocates and releases that charge when the lookup ends.
 If parallel readers compete for that budget, the lookup retries one chunk at a time in book order after freeing their buffers.
 House collection and address placement decode sequential book chunks on several workers and deliver rows in book order.
-They hold four chunks per worker at a time so a consumer that spills never leaves a large stretch of decoded rows waiting in memory.
+They hold 64 chunks per worker at a time so a consumer that spills never leaves a large stretch of decoded rows waiting in memory.
 
 Rejected.
 
@@ -2003,16 +2018,18 @@ Rejected.
 Where. `write_address_book` in `src/builder/osm.rs` and `ExternalSorter::finish_ranges` in `src/extsort/mod.rs`.
 
 Fresh address runs retain the first and last cell in each scratch block so workers can seek to sampled range boundaries without rewriting scratch.
-Each worker folds whole slash-number cells, and one writer consumes their batches in order and groups every 64 entries into a Book chunk.
+Each worker folds whole slash-number cells and writes its range to a part of the Book, a file of its own with 64 entries to a chunk.
+A position in the Book is the number of entries in the parts before plus the place in its own part, so rows have the positions one writer would give them.
 The writer reuses checked scratch payloads for rows whose fields the slash pass leaves alone, while encoding their Book sort keys against the previous row.
-Workers share the sort budget and reserve input buffers, bounded output batches and space for complete slash cells together before any worker starts.
+Workers share the sort budget and reserve input buffers, output buffers and space for complete slash cells together before any worker starts.
 Old checkpoint runs have no in-memory block marks, so their ordered reader still handles them with the existing checked codec and scratch format.
 
 Rejected.
 
 - **Cut at a fixed row count.** A slash number can lose neighboring house numbers that vote on its interpretation.
-- **Write a temporary Book per range.** A global Book chunk can straddle a range boundary, and writing both copies increases scratch traffic.
-- **Let workers reserve memory just before publishing a batch.** A later worker can hold the space the first worker needs while the writer waits for the first worker.
+- **One writer takes the batches of every range in order.** Each later range waits for the writer to finish the ranges before it, so the step ran on 1.3 of 8 cores for a North America build.
+- **Join the parts into one file.** A chunk of 64 would straddle a range boundary, and writing every row twice adds scratch traffic.
+- **Let workers reserve memory just before they need it.** A later worker can hold the space the first worker needs.
 
 Evidence.
 
@@ -2068,6 +2085,21 @@ Evidence.
 
 1.2 million street runs for the Netherlands at a 1 GiB budget.
 
+### Address files are read in blocks of whole rows
+
+Where. `Blocks` in `src/builder/addresses/rows.rs`; `read_rows` and `fold_points` in `src/builder/addresses/mod.rs`.
+
+One thread unpacks a file into blocks of 1 MiB of whole lines and counts their rows, so every row keeps its number.
+Workers parse the blocks and prepare the rows, and one thread stores them in the order of the file.
+A field borrows its text from the block unless it is escaped.
+The build reads the files twice, because choosing the admin areas needs the map cells that hold addresses, and the import needs the admin areas.
+The first pass reads only the point of each row the import can accept, and reads several files at once because it needs no order between them.
+
+Rejected.
+
+- **Read whole records in both passes.** The first pass kept one point in each map block and dropped the rest.
+- **Copy each line out of the file.** The thread that unpacks the file is the slowest part of a big file, and it allocated once a row.
+
 ### Imported address rows repeat, dispute or stand alone by distance
 
 Where. `find_repeated_houses`, `KeptHouses`, `REPEATED_HOUSE_RADIUS_M` and `DISPUTED_HOUSE_RADIUS_M` in `src/builder/osm.rs`.
@@ -2085,6 +2117,7 @@ The chord between two points is no longer than the arc between them, and each co
 The grid checks every cell intersecting the query's coordinate ranges out to the radius divided by the Earth's radius, with a small margin for rounding.
 The distance test still measures the arc, and candidates are tested in insertion order so the first kept house wins a distance tie.
 House keys are partitioned across workers before sorting, so one worker still judges all rows for one key in the same order.
+The rows of 65,536 addresses are grouped by partition and each partition takes its group on its own core.
 Partitioned House runs start at zstd level 3 because smaller runs with the same rows can occupy more disk at level 1.
 They still use a higher level when the scratch ledger has raised it.
 Collection is capped per part, and completed parts release their collection registrations before asking for merge buffers from the shared budget.
@@ -2151,8 +2184,8 @@ The captured street work called for moving geometry preparation into the existin
 
 Where. `Entry` and `merge` in `src/search/structured.rs`.
 
-Both sorts compare a cached big-endian prefix before looking at the rest of the key.
-When the prefix ties, the remaining bytes and any short key length preserve byte order, then the document or cell id breaks ties.
+The sort compares a cached big-endian prefix before looking at the rest of the key.
+When the prefix ties, the remaining bytes and any short key length preserve byte order, then the packed values break ties.
 The complete key remains the input to the FST and the scratch encoding.
 The by-cell file can finish beside the street and gazetteer files after the merge assigns all name ordinals and releases the shared list table.
 The Pack appends the finished files in section order.
@@ -2162,6 +2195,18 @@ Evidence.
 The 28-worker USA build at `84bc155d` spent 7,112 of 26,858 samples in `memcmp` during the first structured-index window.
 The capture sampled both the chunk sort and the external merge.
 The structured key sorter wrote 379,869,711 entries across the stage.
+
+### Structured keys are sorted once a chunk, with all their values
+
+Where. `KeyedValues` and `Entry` in `src/search/structured.rs`.
+
+Documents are in Hilbert order, so the 4,096 documents of a chunk share most of their towns, regions and streets.
+Each chunk gathers the documents or cells of a key in one list and sends the sorter one entry for the key with that list packed.
+The merge joins the lists of a key and sorts them, so the index is byte for byte the one that sorting every pair gives.
+
+Rejected.
+
+- **Sort a key and one value for each pair.** The North America build sorted 442 million such entries, each with its own copy of the key, through 10.4 GB of scratch.
 
 ### Judge each imported row against its source's area
 
@@ -2242,20 +2287,25 @@ A Canada Pack with every level 2 to 11 has ten levels for nine tiers.
 
 Where. `BuildPlan.sorter_bytes` and `derived_budget` in `src/builder/plan.rs`, and `MAX_DERIVED_BUDGET_BYTES` in `src/memory.rs`.
 
-The most one sorter may hold is capped at the derived budget ceiling, and the rest of the budget serves the node store.
+One sorter holds at most 1 GiB, whatever the budget is.
 Sorting and indexing in buffers far larger than the CPU caches cost more than the spill they save.
-Germany with a 6.2 GiB budget scanned, joined and wrote records slower than with 1 GiB.
-The derived memory budget is clamped between MIN_BUDGET_BYTES and 1 GiB, and takes half of the usable memory below that.
-More memory than 1 GiB is not used even on a big machine, because sorting, hashing and indexing in buffers far larger than the CPU caches cost more than the spill they save.
+The derived budget is three quarters of the free memory left after the fixed and per-worker overhead, at least MIN_BUDGET_BYTES and with no upper limit.
+It grows with the machine for what is not a sorter: the planet's node coordinates alone take 13 GB, and Census archives are open side by side.
+The budget is the most a build may hold, not what it aims to use, so most stages hold far less, and what they leave is page cache for the files the build maps.
 A small machine gets less, so the build spills sooner instead of paging.
 
 Rejected.
 
 - **Give each sorter the whole memory budget.** Germany at 6.2 GiB ran slower than at 1 GiB.
-- **Let the budget grow with the machine's memory.** Past 1 GiB a build gets slower, not faster.
-  Buffers far larger than the CPU caches cost more than the spill they save.
+- **Cap the whole budget at 1 GiB.** The planet's node coordinates would be read from a mapped scratch file on machines with room for them.
+- **Raise the budget by hand to use idle memory.** Idle cores wait for a step that runs on one thread, not for memory.
 
 Evidence.
+
+North America on 8 cores, 2026-12-19, with a derived 9,134 MiB and with 15,360 MiB set by hand.
+The stages that read no network took 8,424 s and 9,396 s, on a machine too noisy to call the second slower.
+No stage before the last tracked more than 6,138 and 6,897 MiB.
+In the second build no stage waited on a spill for more than 1.3% of its time.
 
 Germany, 6.2 GiB against 1 GiB.
 Germany with a 6.2 GiB budget took 57, 63 and 278 s to scan, join nodes and write records, against 49, 46 and 194 s with 1 GiB, on either allocator.
@@ -2467,16 +2517,126 @@ Rejected.
 - **Pick one zone where the file names two.** The file draws a few disputed regions under two zones, and there neither zone is a fact.
 - **Test area outlines against zone borders exactly.** An area ending at a border both files draw would seem to reach into the next zone.
 
-### ZIP code areas of a county build come from the county's Census faces
+### The ZIP code area of an address is its census block's
 
-Where. `add_zcta` in `src/builder/osm/tiger.rs`.
+Where. `lent_postcodes` in `src/builder/osm/tiger.rs`.
 
 A TIGER build reads ZCTA codes from the faces files of the counties it covers.
-Those faces carry the ZCTA code beside their other geocodes.
+Those faces carry the ZCTA code beside the 2020 census block they belong to, and the Census Bureau makes ZIP code areas of whole blocks.
+The step that finds the block of every address therefore also gives the ZIP code area of an address without a postcode, from the faces table alone.
+A block whose faces name two areas gives none.
 
 Rejected.
 
 - **Fetch the national ZCTA polygons.** The county faces already carry the code, so a county build need not fetch them.
+- **Look each address up in the outlines of the faces.** It unpacks and searches the outlines of 20.3 million faces to learn what the block already says.
+
+Evidence.
+
+In 120 of the 3,222 counties, 673,139 faces of 304,142 blocks name no block in two ZIP code areas.
+
+### TIGER sections are columns of small chunks
+
+Where. `src/pack/tiger.rs`.
+
+Address ranges, census blocks, side codes and ZIP code areas are each written in chunks of 32 streets or 128 rows, one bit-packed column per field, with a packed directory of first keys to search.
+A lookup decodes one chunk.
+Neighbouring rows repeat most of a value, so ranges hold the change from the row before, the other side of the same line holds only its own numbers, and codes hold how recently the same code was seen.
+Fractions along a street keep all 24 bits, and every value reads back as it was written.
+
+Rejected.
+
+- **Rows of fixed width.** A range took 22 bytes, although most of its line, ZIP code and fractions repeat the row above.
+- **A code for each address as a varint difference.** Two neighbours either share a block or are far apart in the code, and the difference spends the most bytes on the second case.
+- **Bigger chunks.** Reverse geocoding decodes a chunk for every answer, so a bigger chunk makes every answer slower.
+
+### Census tables are read a column at a time
+
+Where. `Table` in `src/builder/osm/tiger/table.rs`.
+
+Each step uses 1 to 16 columns of a TIGER table, and a county's faces table has 42.
+The table stays as the bytes of the file, a step finds its columns by name once, and each value is read from its place in the row when it is needed.
+A missing column fails the build.
+The shapes of an archive are cut into pieces of 256 KB of whole records, and each piece is read by the `shapefile` crate on its own core.
+
+Rejected.
+
+- **The `dbase` crate's records.** It decodes every column of every row into a new map from column name to value, on the one thread that reads the archive.
+
+### The steps after the last record run side by side
+
+Where. `Halt::side_by_side` and `Lookups::read` in `src/builder/finishing.rs`; `Run::finish` in `src/builder/osm.rs`.
+
+Once the records are written nothing changes them, and every later step only reads them.
+Training the address parser, the structured index, the record ids, the prefix lists, the famed list, the place table and the Census sections therefore run at once.
+The parts of the text index are also merged into one meanwhile, and only the structured index waits for them, because it keys documents by their number in the merged index.
+Each step returns its sections, and the Pack appends them in a fixed order, so the file does not depend on which step ends first.
+The files of the text index leave the scratch directory as soon as the Pack holds them.
+A checkpoint taken before these steps keeps the parts of the text index beside the Pack, and a resumed build merges them again.
+The first step to fail stops the others where they next check, and its error is the one the build reports.
+
+Rejected.
+
+- **One step after another.** In a 9,931 s North America build on 8 cores, the text index merge took 460 s on 1.7 cores, then training 83 s, then the structured index and the Census sections 3,089 s on 3.8 cores.
+- **Append each section as its step ends.** Two builds of the same input would differ byte for byte.
+
+Evidence.
+
+The old and the new build ran at the same moment on 4 cores each, and swapped cores every round.
+North Carolina, with Census data, an address file and Overture places, took 743 s and 674 s before and 446 s and 396 s after.
+The Netherlands, with none of them, took 559 s and 656 s before and 451 s and 486 s after.
+The new build also had the Census columns, the block reads of address files and the other changes made with this one, so the gain is not from the overlap alone.
+
+### The place table is written once, when the Pack is whole
+
+Where. `Lookups::add_to` in `src/builder/finishing.rs`.
+
+The table is tied to the fingerprint of its Pack, and each section added changes the fingerprint.
+The build reads the places beside the other last steps and writes the table after the last section.
+
+Rejected.
+
+- **Write it when the text index is sealed.** The sections added later made it stale, so the first server to open the Pack built it again, 117 s for North America.
+
+### Workers take the next piece at once, and results are used in order
+
+Where. `map_in_order` and `map_admitted` in `src/util/ordered.rs`.
+
+PBF blobs, blocks of address files, cached Overture rows, address book chunks, training rows, structured index chunks and TIGER archives are each read on every core, and one thread uses the results in the order of the input.
+A worker takes the next piece as soon as it ends one, and the reader stops only when four pieces a worker wait to be used.
+
+Rejected.
+
+- **Batches.** Every worker waits for the slowest piece of its batch and then for the thread that stores the batch.
+
+### Addresses are placed on a thread of their own
+
+Where. `Placing::place` in `src/builder/osm.rs`.
+
+The step finds the country of each new address group on every core, and one thread then lends street names and postcodes and numbers the records, because both depend on the address before.
+The next batch is read and located while that thread works.
+
+### A TIGER archive starts as soon as another ends
+
+Where. `Gate::run` in `src/builder/osm/tiger.rs`, on `map_admitted` in `src/util/ordered.rs`.
+
+One archive a core is matched at once, each holding a share of the build's memory while it is open.
+The next archive starts when one ends and its memory fits, and results are taken in the order of the input so a build is the same every time.
+An archive too big for the memory left runs alone, as does one whose size cannot be read, and it books up to the whole budget so that none starts beside it.
+An archive books its zipped bytes and twice its expanded shapes and table: once as read and once as decoded areas.
+
+Rejected.
+
+- **Waves of eight.** Counties differ in size by a hundred times, so most workers waited for the biggest county of each wave.
+- **Book 12 bytes per zipped byte or 4 per expanded byte.** Those are guesses that took three to five times what an archive holds, so a state's blocks booked up to 2.7 GiB and ran alone in a 3 GiB budget that now takes three.
+  The parser training and the index sorters share the budget at that moment and lost the room as well.
+
+Evidence.
+
+The archives of the Washington DC build, each measured alone by the heap it added, on 8 threads.
+Six state block archives held 0.83 of the new booking at the median and 0.86 at most, and the old booking was 2.9 to 3.2 times what they held.
+Six counties held 0.41 at the median and 0.44 at most, since only the table of the faces archive is read, against 4.6 to 5.0 times.
+Virginia's 2010 blocks held 817 MiB, booked 2,716 MiB before and 992 MiB now.
 
 ### A TIGER build downloads its archives first, from the Census website or its FTP mirror
 
@@ -2730,6 +2890,19 @@ Rejected.
 - **One global string dictionary for the whole build.** It would keep every distinct string of the input in memory.
 - **SipHash for the string table.** Input is the build's own file, so hash-flooding resistance buys nothing on a hot single-threaded lookup.
 
+### Neighbouring addresses share one search text while they are written
+
+Where. `AddressText`, `AddressGroup` and `Fields::prepare` in `src/pack/text_index.rs`.
+
+A run of addresses on one street becomes one text document, so all but the first text of a run would be built and then dropped.
+Each worker keeps the last address text it built and reuses it when the next address has the same street, areas, postcodes and country.
+House numbers, units and the extent stay with each address and join when the group closes.
+`text_parts` names every address field, so a new field does not compile until someone decides whether it changes the text.
+
+Rejected.
+
+- **Mark an address as "same as the one before" and keep no text.** A group ends after 1,024 addresses, and the next group then has no text to start from.
+
 ### Record writing runs three jobs on their own threads, and the text merge starts early
 
 Where. `Writer::commit_stream`, `Merging` and `Sealing` in `src/pack/mod.rs` and `Writer::add_batch` in `src/pack/text_index.rs`.
@@ -2740,7 +2913,7 @@ It renders on its own thread when the caller is already on a Rayon worker, since
 The last address group of a batch stays open so the next batch can extend it.
 Merging the text index's segments is most of sealing and runs on one thread, so it starts at once beside the parts sealed before it.
 The sealing checkpoint waits for the text parts to commit and release their writers, then syncs those immutable directories while the merge writes its own directory.
-Record sealing goes on while the merge runs, and the Pack still receives the record store, text and spatial sections in order.
+Sealing the records and the map index goes on while the merge runs, and so do the steps after it that do not read the text index.
 A checkpoint includes the merged directory only after it is complete, so a resumed build can reuse committed input parts and replace any partial merge.
 
 Rejected.
@@ -3899,6 +4072,7 @@ Rejected.
 
 - **The system allocator.** The Windows process heap serializes a many-threaded build on its lock once the heap has churned.
 - **mimalloc version 3, the crate's default.** It crashed a Germany build with a null read in its arena bitmap (`mi_bitmap_try_find_and_claim`).
+- **Hold freed pages for longer during a build.** mimalloc returns them after 10 ms. Waiting 100 ms spent less kernel time, but a Netherlands build was no faster.
 
 ### A build runs at full speed but below normal priority
 

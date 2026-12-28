@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, VecDeque},
     fs,
     io::{BufRead, BufReader},
@@ -20,7 +21,7 @@ use crate::{
     container::{self, Container},
     context::TupleWriter,
     enclosing::AreaTags,
-    extsort::{CheckpointDirectory, Scratch},
+    extsort::{CheckpointDirectory, Scratch, ScratchFile},
     feature_properties::ContextArea,
     memory::{Budget, MAX_DERIVED_BUDGET_BYTES},
     parse::lattice::dictionary::{Builder, RecordNames},
@@ -62,7 +63,7 @@ pub const AUDIT_DIR: &str = "audit";
 pub const REJECTIONS_FILE: &str = "rejections.jsonl";
 pub const BUILD_REPORT_FILE: &str = "build-report.json";
 pub const MIN_PACK_SCHEMA_VERSION: u32 = PACK_SCHEMA_VERSION;
-pub const PACK_SCHEMA_VERSION: u32 = 14;
+pub const PACK_SCHEMA_VERSION: u32 = 15;
 
 pub(crate) const OVERTURE_NOTICES_SECTION: &str = "overture/notices";
 const MANIFEST_SECTION: &str = "manifest";
@@ -489,6 +490,7 @@ pub struct SealedPack {
     manifest: Manifest,
     bytes: u64,
     sections: container::State,
+    text: Option<Merging>,
 }
 
 #[derive(Debug)]
@@ -643,11 +645,23 @@ impl InGeneration<Writer> {
             let mut sealing = writer.into_sealing()?;
             while sealing.seal_part()?.is_some() {}
             let (mut sealed, mut sealed_stats) = sealing.finish()?;
-            sealed.add_section(runtime::SECTION, runtime::VERSION, &runtime::EMPTY)?;
-            sealed_stats.sections.insert(
-                runtime::SECTION.to_string(),
-                u64::try_from(runtime::EMPTY.len())?,
-            );
+            let mut sections = vec![NewSection {
+                name: runtime::SECTION.into(),
+                version: runtime::VERSION,
+                content: Content::Bytes(runtime::EMPTY.to_vec()),
+            }];
+            let mut merged = None;
+            if let Some(text) = sealed.take_text() {
+                let text = text.into_merged()?;
+                sections.extend(text.sections);
+                sealed_stats.text_index_bytes = text.bytes;
+                merged = Some(text.files);
+            }
+            sealed.add_sections(sections)?;
+            if let Some(merged) = merged {
+                merged.remove()?;
+            }
+            sealed_stats.sections = sealed.section_bytes();
             sealed_stats.bytes = sealed.bytes();
             stats = sealed_stats;
             Ok(sealed)
@@ -989,7 +1003,7 @@ impl Writer {
             scratch,
             records,
             contexts,
-            text,
+            mut text,
             spatial,
             layer_counts,
             context_names,
@@ -1007,6 +1021,7 @@ impl Writer {
             dictionaries,
             ..
         } = self;
+        let document_count = text.close()?;
         let text = Merging::start(text);
         let mut pack = container::Writer::create(generation.join(PACK_FILE))?;
         let counts = SealCounts {
@@ -1017,7 +1032,7 @@ impl Writer {
                 .iter()
                 .map(|(layer, count)| (layer.as_str().to_string(), *count))
                 .collect(),
-            text: None,
+            document_count,
             spatial: None,
         };
         let tuples = contexts.finish(&mut pack)?;
@@ -1106,7 +1121,7 @@ pub struct Sealing {
 }
 
 #[derive(Debug)]
-struct Merging {
+pub(crate) struct Merging {
     path: PathBuf,
     state: MergeState,
 }
@@ -1142,6 +1157,34 @@ impl Merging {
                 snapshot: None,
             },
         }
+    }
+
+    fn restore(
+        scratch: &Arc<Scratch>,
+        options: &WriterOptions,
+        state: &text_index::WriterState,
+    ) -> Result<Self> {
+        text_index::Writer::restore(
+            scratch,
+            &options.memory,
+            options.text_index_memory_bytes,
+            state,
+        )
+        .map(Self::start)
+    }
+
+    fn checkpoint_directory(
+        &self,
+        state: Option<&text_index::WriterState>,
+    ) -> Option<CheckpointDirectory> {
+        Some(CheckpointDirectory {
+            path: self.path.clone(),
+            durable: state?.durable_directories(&self.path),
+        })
+    }
+
+    pub(crate) fn into_merged(self) -> Result<text_index::Merged> {
+        self.into_writer()?.into_merged()
     }
 
     fn checkpoint(&mut self) -> Result<text_index::WriterState> {
@@ -1239,7 +1282,7 @@ struct SealCounts {
     string_count: u64,
     context_tuple_count: u64,
     layer_counts: BTreeMap<String, u64>,
-    text: Option<text_index::Commit>,
+    document_count: u64,
     spatial: Option<spatial_index::Commit>,
 }
 
@@ -1258,10 +1301,6 @@ impl Sealing {
         if let Some(records) = self.records.take() {
             records.finish(&mut self.pack)?;
             return Ok(Some("records"));
-        }
-        if let Some(text) = self.text.take() {
-            self.counts.text = Some(text.into_writer()?.finish(&mut self.pack)?);
-            return Ok(Some("text index"));
         }
         if let Some(spatial) = self.spatial.take() {
             self.counts.spatial = Some(spatial.finish(&mut self.pack)?);
@@ -1305,11 +1344,9 @@ impl Sealing {
     }
 
     pub(crate) fn checkpoint_directory(&self, state: &SealingState) -> Option<CheckpointDirectory> {
-        let path = &self.text.as_ref()?.path;
-        Some(CheckpointDirectory {
-            path: path.clone(),
-            durable: state.text.as_ref()?.durable_directories(path),
-        })
+        self.text
+            .as_ref()?
+            .checkpoint_directory(state.text.as_ref())
     }
 
     pub fn restore(
@@ -1328,15 +1365,7 @@ impl Sealing {
             text: state
                 .text
                 .as_ref()
-                .map(|text| {
-                    text_index::Writer::restore(
-                        &scratch,
-                        &options.memory,
-                        options.text_index_memory_bytes,
-                        text,
-                    )
-                    .map(Merging::start)
-                })
+                .map(|text| Merging::restore(&scratch, options, text))
                 .transpose()?,
             spatial: state
                 .spatial
@@ -1351,16 +1380,12 @@ impl Sealing {
     }
 
     pub fn finish(mut self) -> Result<(SealedPack, BuildStats)> {
-        if self.records.is_some() || self.text.is_some() || self.spatial.is_some() {
+        if self.records.is_some() || self.spatial.is_some() {
             return Err(Error::Inconsistent(
                 "a Pack was finished before every part was sealed".into(),
             ));
         }
         let counts = &self.counts;
-        let text = counts.text.unwrap_or(text_index::Commit {
-            document_count: 0,
-            bytes: 0,
-        });
         let spatial = counts.spatial.clone().unwrap_or_default();
         let manifest = Manifest {
             schema_version: PACK_SCHEMA_VERSION,
@@ -1373,7 +1398,7 @@ impl Sealing {
             layer_counts: counts.layer_counts.clone(),
             string_count: counts.string_count,
             context_tuple_count: counts.context_tuple_count,
-            text_document_count: text.document_count,
+            text_document_count: counts.document_count,
             spatial: SpatialManifest {
                 point_count: spatial.point_count,
                 line_count: spatial.line_count,
@@ -1395,7 +1420,7 @@ impl Sealing {
                 .iter()
                 .map(|(name, info)| (name.clone(), info.len))
                 .collect(),
-            text_index_bytes: text.bytes,
+            text_index_bytes: 0,
         };
         Ok((
             SealedPack {
@@ -1403,6 +1428,7 @@ impl Sealing {
                 manifest,
                 bytes,
                 sections,
+                text: self.text,
             },
             stats,
         ))
@@ -1414,18 +1440,39 @@ pub struct SealedState {
     manifest: Manifest,
     sections: container::State,
     stats: BuildStats,
+    text: Option<text_index::WriterState>,
 }
 
 impl SealedPack {
-    pub fn state(&self, stats: &BuildStats) -> SealedState {
-        SealedState {
+    pub fn state(&mut self, stats: &BuildStats) -> Result<SealedState> {
+        Ok(SealedState {
             manifest: self.manifest.clone(),
             sections: self.sections.clone(),
             stats: stats.clone(),
-        }
+            text: self.text.as_mut().map(Merging::checkpoint).transpose()?,
+        })
     }
 
-    pub fn restore(generation: &Path, state: &SealedState) -> Result<(Self, BuildStats)> {
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.text.iter().map(|text| text.path.clone()).collect()
+    }
+
+    pub(crate) fn checkpoint_directory(&self, state: &SealedState) -> Option<CheckpointDirectory> {
+        self.text
+            .as_ref()?
+            .checkpoint_directory(state.text.as_ref())
+    }
+
+    pub(crate) fn take_text(&mut self) -> Option<Merging> {
+        self.text.take()
+    }
+
+    pub fn restore(
+        generation: &Path,
+        scratch: &Arc<Scratch>,
+        options: &WriterOptions,
+        state: &SealedState,
+    ) -> Result<(Self, BuildStats)> {
         let pack = container::Writer::resume(generation.join(PACK_FILE), &state.sections)?;
         let bytes = pack.finish()?;
         Ok((
@@ -1434,6 +1481,11 @@ impl SealedPack {
                 manifest: state.manifest.clone(),
                 bytes,
                 sections: state.sections.clone(),
+                text: state
+                    .text
+                    .as_ref()
+                    .map(|text| Merging::restore(scratch, options, text))
+                    .transpose()?,
             },
             state.stats.clone(),
         ))
@@ -1455,23 +1507,58 @@ impl SealedPack {
         self.generation.join(PACK_FILE)
     }
 
-    pub fn add_section(&mut self, name: &str, version: u32, bytes: &[u8]) -> Result<()> {
+    pub fn add_sections(&mut self, sections: impl IntoIterator<Item = NewSection>) -> Result<()> {
         let mut pack = container::Writer::append(self.path())?;
-        pack.add(name, version, bytes)?;
-        self.bytes = pack.finish()?;
-        Ok(())
-    }
-
-    pub fn add_section_files(&mut self, sections: &[(&str, u32, PathBuf)]) -> Result<()> {
-        let mut pack = container::Writer::append(self.path())?;
-        for (name, version, path) in sections {
-            pack.add_file(name, *version, path)?;
+        for NewSection {
+            name,
+            version,
+            content,
+        } in sections
+        {
+            match content {
+                Content::Bytes(bytes) => pack.add(&name, version, &bytes)?,
+                Content::Scratch(file) => pack.add_file(&name, version, file.path())?,
+                Content::File(path) => {
+                    pack.add_file(&name, version, &path)?;
+                    fs::remove_file(&path).at("failed to remove", &path)?;
+                }
+                Content::Kept(path) => pack.add_file(&name, version, &path)?,
+            }
         }
         let state = pack.state()?;
         self.bytes = pack.finish()?;
         self.sections = state;
         Ok(())
     }
+
+    pub fn section_bytes(&self) -> BTreeMap<String, u64> {
+        self.sections
+            .sections
+            .iter()
+            .map(|(name, info)| (name.clone(), info.len))
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+pub struct NewSection {
+    pub name: Cow<'static, str>,
+    pub version: u32,
+    pub content: Content,
+}
+
+impl NewSection {
+    pub fn is_empty(&self) -> bool {
+        matches!(&self.content, Content::Bytes(bytes) if bytes.is_empty())
+    }
+}
+
+#[derive(Debug)]
+pub enum Content {
+    Bytes(Vec<u8>),
+    Scratch(ScratchFile),
+    File(PathBuf),
+    Kept(PathBuf),
 }
 
 pub struct Reader {
@@ -2064,7 +2151,7 @@ impl BatchPreparer {
         let (records, extras): (Vec<_>, Vec<_>) = batch
             .into_par_iter()
             .enumerate()
-            .map(|(offset, item)| {
+            .map_init(Option::default, |last, (offset, item)| {
                 let (record, context, extra) = convert(item)?;
                 let record_id = first + offset as u64;
                 let names = context
@@ -2076,14 +2163,16 @@ impl BatchPreparer {
                     .and_then(|context| context.admin_context.country_record_id())
                     .and_then(|id| self.country_codes.get(&id))
                     .map(CountryCode::as_str);
-                let mut document =
-                    self.fields
-                        .prepare(record_id, &record, &names, &self.postcode_areas, country);
                 let parcel = matches!(&record, Record::Address(address)
                     if self.parcels.contains(&address.source.dataset));
-                if parcel {
-                    document.mark_parcel();
-                }
+                let text = text_index::TextContext {
+                    names: &names,
+                    country,
+                    parcel,
+                };
+                let document =
+                    self.fields
+                        .prepare(last, record_id, &record, &text, &self.postcode_areas);
                 Ok((
                     PreparedRecord {
                         document,
@@ -2577,6 +2666,20 @@ mod tests {
         );
     }
 
+    fn prepared_address(text: &text_index::Writer) -> text_index::Prepared {
+        text.fields().prepare(
+            &mut None,
+            0,
+            &address_record(1, "10", "King Street"),
+            &text_index::TextContext {
+                names: &[],
+                country: None,
+                parcel: false,
+            },
+            &PostcodeAreas::default(),
+        )
+    }
+
     #[test]
     fn a_text_checkpoint_resumes_from_the_parts_during_a_merge() {
         let dir = TempDir::new("text-checkpoint");
@@ -2584,13 +2687,7 @@ mod tests {
         let scratch = Scratch::create(&scratch_path).expect("scratch");
         let budget = Budget::new(32 << 20);
         let mut text = text_index::Writer::create(&scratch, &budget, 16 << 20).expect("text");
-        let document = text.fields().prepare(
-            0,
-            &address_record(1, "10", "King Street"),
-            &[],
-            &PostcodeAreas::default(),
-            None,
-        );
+        let document = prepared_address(&text);
         text.add_batch(vec![document], false).expect("add document");
         let path = text.path().to_path_buf();
         let (parts_ready, ready) = std::sync::mpsc::sync_channel(1);
@@ -2631,11 +2728,9 @@ mod tests {
         let scratch = Scratch::reopen(scratch_path, &files, 0).expect("reopen scratch");
         let restored =
             text_index::Writer::restore(&scratch, &budget, 16 << 20, &state).expect("restore text");
-        let mut pack = container::Writer::create(dir.join("pack.ogp")).expect("pack writer");
-        let commit = restored
-            .finish(&mut pack)
-            .expect("finish text after resume");
-        assert_eq!(commit.document_count, 1);
+        let merged = restored.into_merged().expect("finish text after resume");
+        let searcher = merged.index.reader().expect("reader").searcher();
+        assert_eq!(searcher.num_docs(), 1);
     }
 
     #[test]
@@ -2645,13 +2740,7 @@ mod tests {
         let scratch = Scratch::create(&scratch_path).expect("scratch");
         let budget = Budget::new(32 << 20);
         let mut text = text_index::Writer::create(&scratch, &budget, 16 << 20).expect("text");
-        let document = text.fields().prepare(
-            0,
-            &address_record(1, "10", "King Street"),
-            &[],
-            &PostcodeAreas::default(),
-            None,
-        );
+        let document = prepared_address(&text);
         text.add_batch(vec![document], false).expect("add document");
         let path = text.path().to_path_buf();
         let merged = path.join("merged");
@@ -2697,11 +2786,9 @@ mod tests {
         let state = serde_json::from_slice(&manifest).expect("read checkpoint");
         let restored =
             text_index::Writer::restore(&scratch, &budget, 16 << 20, &state).expect("restore text");
-        let mut pack = container::Writer::create(dir.join("pack.ogp")).expect("pack writer");
-        let commit = restored
-            .finish(&mut pack)
-            .expect("finish text after resume");
-        assert_eq!(commit.document_count, 1);
+        let merged = restored.into_merged().expect("finish text after resume");
+        let searcher = merged.index.reader().expect("reader").searcher();
+        assert_eq!(searcher.num_docs(), 1);
     }
 
     #[test]

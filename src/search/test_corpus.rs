@@ -147,25 +147,13 @@ pub(super) static NUMBERS: LazyLock<TempDir> = LazyLock::new(|| {
 });
 
 fn finish_with_ranges(writer: PackFixture, ranges: Vec<crate::tiger::Range>) {
-    let scratch = std::sync::Arc::clone(writer.scratch());
-    let (mut pack, _) = writer.seal().expect("seal");
-    crate::structured::add_to(
-        &mut pack,
-        &scratch,
-        &crate::memory::Budget::unlimited(),
-        usize::MAX,
-    )
-    .expect("structured index");
-    crate::ids::add_to(
-        &mut pack,
-        &scratch,
-        &crate::memory::Budget::unlimited(),
-        usize::MAX,
-    )
-    .expect("ids");
-    let ranges = crate::tiger::encode(ranges).expect("ranges");
-    pack.add_section(crate::tiger::SECTION, crate::tiger::VERSION, &ranges)
-        .expect("TIGER section");
+    let mut pack = writer.seal_with_streets_and_ids();
+    pack.add_sections([crate::pack::NewSection {
+        name: crate::tiger::SECTION.into(),
+        version: crate::tiger::VERSION,
+        content: crate::pack::Content::Bytes(crate::tiger::encode(ranges)),
+    }])
+    .expect("TIGER section");
     pack.publish().expect("publish");
 }
 

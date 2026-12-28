@@ -1,10 +1,10 @@
 mod by_cell;
+pub(crate) mod keys;
 mod packed;
 mod places;
 
 use std::{
     cmp::Ordering,
-    collections::HashSet,
     fs,
     io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -16,29 +16,32 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use tantivy::DocId;
+use tantivy::{DocId, Index};
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use self::{
     by_cell::{CellStreets, CellStreetsWriter},
-    packed::{List, encode_list},
+    keys::KeySource,
+    packed::{List, decode_ascending, encode_ascending, encode_list},
     places::{PlaceTable, PlaceTableWriter, encode_cells},
 };
 use crate::{
+    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, IoPathExt, Result},
-    extsort::{ExternalSorter, Scratch, Sorted, Spill},
+    extsort::{ExternalSorter, Sorted, Spill},
     memory::{Budget, Reservation},
-    pack,
-    search::TextSearcher,
-    util::codec::{get_bytes, get_u32, put_bytes, put_u64},
+    pack::{self, Content, NewSection},
+    util::{
+        codec::{get_bytes, put_bytes},
+        ordered::map_in_order,
+    },
 };
 
 pub(crate) const SEPARATOR: u8 = 0x1f;
 const CELL_TAG: u8 = b'C';
 const PLACE_TAG: u8 = b'P';
 const STREET_TAG: u8 = b'Z';
-const CHUNKS_PER_THREAD: u32 = 2;
 const CHUNK_DOCUMENTS: u32 = 4096;
 const META_FILE: &str = "meta.json";
 const STREET_FILE: &str = "streets.fst";
@@ -439,40 +442,73 @@ struct Chunk {
     second_keys: u64,
 }
 
-fn key_chunk(
-    searcher: &TextSearcher,
-    areas: &AreaNames,
-    begin: DocId,
-    end: DocId,
-) -> Result<Chunk> {
-    let mut chunk = Chunk {
-        cells: Vec::with_capacity((end - begin) as usize),
-        entries: Vec::new(),
-        keyed: 0,
-        second_keys: 0,
-    };
-    let mut area_cells = HashSet::<(u32, u32, usize)>::new();
-    let mut place_cells = FxHashMap::<(usize, String), Vec<u32>>::default();
+#[derive(Default)]
+struct KeyedValues {
+    key: Vec<u8>,
+    values: FxHashMap<Vec<u8>, Vec<u32>>,
+}
+
+impl KeyedValues {
+    fn add(&mut self, tag: u8, [first, second]: [&str; 2], values: &[u32]) {
+        self.key.clear();
+        self.key.push(tag);
+        self.key.extend_from_slice(first.as_bytes());
+        self.key.push(SEPARATOR);
+        self.key.extend_from_slice(second.as_bytes());
+        if let Some(held) = self.values.get_mut(&self.key) {
+            add_values(held, values);
+        } else {
+            self.values.insert(self.key.clone(), values.to_vec());
+        }
+    }
+
+    fn into_entries(self) -> Vec<Entry> {
+        self.values
+            .into_iter()
+            .map(|(key, mut values)| {
+                sort_unique(&mut values);
+                Entry::new(&key, &values)
+            })
+            .collect()
+    }
+}
+
+fn add_values(held: &mut Vec<u32>, values: &[u32]) {
+    if !held.ends_with(values) {
+        held.extend_from_slice(values);
+    }
+}
+
+fn sort_unique(values: &mut Vec<u32>) {
+    values.sort_unstable();
+    values.dedup();
+}
+
+fn key_chunk(source: &KeySource, areas: &AreaNames, begin: DocId, end: DocId) -> Result<Chunk> {
+    let mut cells = Vec::with_capacity((end - begin) as usize);
+    let (mut keyed_documents, mut second_keys) = (0, 0);
+    let mut keyed_values = KeyedValues::default();
+    let mut area_cells = FxHashMap::<(u32, usize), Vec<u32>>::default();
     let mut countries = Vec::<String>::new();
     for doc in begin..end {
-        let keyed = searcher.structured_keys(doc)?;
-        chunk.cells.push(keyed.cell);
-        chunk.keyed += u64::from(!keyed.streets.is_empty());
-        chunk.second_keys += keyed.second_keys;
+        let keyed = source.keys(doc)?;
+        cells.push(keyed.cell);
+        keyed_documents += u64::from(!keyed.streets.is_empty());
+        second_keys += keyed.second_keys;
         let country = keyed.country.as_str();
         for street in &keyed.streets {
-            chunk
-                .entries
-                .push(Entry::tagged(STREET_TAG, street, country, doc));
+            keyed_values.add(STREET_TAG, [street, country], &[doc]);
+        }
+        if keyed.cells.is_empty() {
+            continue;
         }
         for street in &keyed.canonical {
-            for cell in &keyed.cells {
-                chunk
-                    .entries
-                    .push(Entry::tagged(CELL_TAG, country, street, *cell));
-            }
+            keyed_values.add(CELL_TAG, [country, street], &keyed.cells);
         }
-        if keyed.cells.is_empty() || (keyed.areas.is_empty() && keyed.names.is_empty()) {
+        for name in &keyed.names {
+            keyed_values.add(PLACE_TAG, [name, country], &keyed.cells);
+        }
+        if keyed.areas.is_empty() {
             continue;
         }
         let index = if let Some(index) = countries.iter().position(|held| held == country) {
@@ -481,153 +517,142 @@ fn key_chunk(
             countries.push(keyed.country);
             countries.len() - 1
         };
-        for name in keyed.names {
-            place_cells
-                .entry((index, name))
-                .or_default()
-                .extend(&keyed.cells);
-        }
-        for area in &keyed.areas {
-            for cell in &keyed.cells {
-                area_cells.insert((*area, *cell, index));
-            }
+        for area in keyed.areas {
+            add_values(area_cells.entry((area, index)).or_default(), &keyed.cells);
         }
     }
-    for ((index, name), mut cells) in place_cells {
-        cells.sort_unstable();
-        cells.dedup();
-        chunk.entries.extend(
-            cells
-                .into_iter()
-                .map(|cell| Entry::tagged(PLACE_TAG, &name, &countries[index], cell)),
-        );
-    }
-    for (area, cell, index) in area_cells {
+    for ((area, index), mut cells) in area_cells {
+        sort_unique(&mut cells);
         for name in areas.of(area) {
-            chunk
-                .entries
-                .push(Entry::tagged(PLACE_TAG, name, &countries[index], cell));
+            keyed_values.add(PLACE_TAG, [name, &countries[index]], &cells);
         }
     }
-    chunk.entries.sort_unstable();
-    chunk.entries.dedup();
-    Ok(chunk)
+    Ok(Chunk {
+        cells,
+        entries: keyed_values.into_entries(),
+        keyed: keyed_documents,
+        second_keys,
+    })
 }
 
-pub fn add_to(
-    sealed: &mut pack::SealedPack,
-    scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
-    share_bytes: usize,
-) -> Result<()> {
-    let out = sealed.generation().join("structured.tmp");
-    if out.exists() {
-        fs::remove_dir_all(&out)?;
-    }
-    let keys = ExternalSorter::new(scratch, "structured-keys", memory, share_bytes);
-    let cells = ExternalSorter::new(scratch, "structured-cells", memory, share_bytes);
-    build(&sealed.path(), &out, keys, cells, memory)?;
-    let sections = SECTIONS
-        .iter()
-        .map(|(section, file)| (*section, SECTION_VERSION, out.join(file)))
-        .collect::<Vec<_>>();
-    sealed.add_section_files(&sections)?;
-    fs::remove_dir_all(&out)?;
-    Ok(())
-}
-
-fn build(
-    pack_path: &Path,
+pub(crate) fn sections(
+    pack: &Arc<pack::Reader>,
+    index: &Index,
     out: &Path,
-    mut keys: ExternalSorter<Entry>,
-    cells: ExternalSorter<(u64, u64)>,
-    memory: &Arc<Budget>,
-) -> Result<()> {
-    let pack = Arc::new(pack::Reader::open(pack_path)?);
-    let searcher = TextSearcher::from_pack(Arc::clone(&pack))?;
-    let segments = searcher.documents().structured_segments();
+    work: &Work<'_>,
+) -> Result<Vec<NewSection>> {
+    fs::create_dir_all(out).at("failed to create", out)?;
+    build(KeySource::open(Arc::clone(pack), index)?, out, work)?;
+    Ok(SECTIONS
+        .iter()
+        .map(|(name, file)| NewSection {
+            name: (*name).into(),
+            version: SECTION_VERSION,
+            content: Content::File(out.join(file)),
+        })
+        .collect())
+}
+
+fn build(source: KeySource, out: &Path, work: &Work<'_>) -> Result<()> {
+    let segments = source.segments();
     let max_doc = segments
         .iter()
         .try_fold(0u32, |total, (_, count)| total.checked_add(*count))
         .ok_or_else(|| Error::Inconsistent("more documents than a u32 holds".into()))?;
-    let areas = AreaNames::new(searcher.area_names());
-    fs::create_dir_all(out)?;
+    let areas = AreaNames::new(source.area_names());
     let mut meta = Meta {
         segments,
         max_doc,
         ..Meta::default()
     };
+    let mut keys = work.sorter("structured-keys");
     let mut doc_cells =
         BufWriter::with_capacity(1 << 20, fs::File::create(out.join(DOC_CELLS_FILE))?);
-    let round = CHUNK_DOCUMENTS * CHUNKS_PER_THREAD * rayon::current_num_threads() as u32;
-    let mut begin = 0u32;
-    while begin < max_doc {
-        let end = begin.saturating_add(round).min(max_doc);
-        let chunks = (begin..end)
-            .step_by(CHUNK_DOCUMENTS as usize)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|first| key_chunk(&searcher, &areas, first, (first + CHUNK_DOCUMENTS).min(end)))
-            .collect::<Result<Vec<_>>>()?;
-        for chunk in chunks {
+    map_in_order(
+        (0..max_doc).step_by(CHUNK_DOCUMENTS as usize),
+        |first| {
+            work.check()?;
+            key_chunk(
+                &source,
+                &areas,
+                first,
+                first.saturating_add(CHUNK_DOCUMENTS).min(max_doc),
+            )
+        },
+        |chunk| {
             for cell in &chunk.cells {
                 doc_cells.write_all(&cell.to_le_bytes())?;
             }
             meta.keyed_documents += chunk.keyed;
             meta.second_street_keys += chunk.second_keys;
-            for entry in chunk.entries {
-                keys.push(entry)?;
-            }
-        }
-        begin = end;
-    }
+            chunk
+                .entries
+                .into_iter()
+                .try_for_each(|entry| keys.push(entry))
+        },
+    )?;
     doc_cells.flush()?;
-    drop(doc_cells);
-    merge(keys.finish()?, cells, memory, out, &mut meta)?;
+    drop((doc_cells, source, areas));
+    merge(
+        keys.finish()?,
+        work.sorter("structured-cells"),
+        work.memory,
+        out,
+        &mut meta,
+    )?;
     fs::write(out.join(META_FILE), serde_json::to_vec_pretty(&meta)?)?;
+    fs::remove_file(out.join(DOC_CELLS_FILE))?;
     Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
     prefix: u64,
-    value: u32,
-    key: Box<[u8]>,
+    key_len: usize,
+    bytes: Box<[u8]>,
 }
 
 impl Entry {
     const PREFIX_BYTES: usize = size_of::<u64>();
 
-    fn new(key: Box<[u8]>, value: u32) -> Self {
-        let prefix = key.first_chunk().copied().unwrap_or_else(|| {
-            let mut prefix = [0; Self::PREFIX_BYTES];
-            prefix[..key.len()].copy_from_slice(&key);
-            prefix
-        });
+    fn new(key: &[u8], values: &[u32]) -> Self {
+        let mut packed = Vec::new();
+        encode_ascending(&mut packed, values);
+        Self::of(key, &packed)
+    }
+
+    fn of(key: &[u8], packed: &[u8]) -> Self {
+        let mut prefix = [0; Self::PREFIX_BYTES];
+        let cached = key.len().min(Self::PREFIX_BYTES);
+        prefix[..cached].copy_from_slice(&key[..cached]);
         Self {
             prefix: u64::from_be_bytes(prefix),
-            value,
-            key,
+            key_len: key.len(),
+            bytes: [key, packed].concat().into_boxed_slice(),
         }
     }
 
-    fn tagged(tag: u8, first: &str, second: &str, value: u32) -> Self {
-        let mut key = Vec::with_capacity(first.len() + second.len() + 2);
-        key.push(tag);
-        key.extend_from_slice(first.as_bytes());
-        key.push(SEPARATOR);
-        key.extend_from_slice(second.as_bytes());
-        Self::new(key.into_boxed_slice(), value)
+    fn key(&self) -> &[u8] {
+        &self.bytes[..self.key_len]
+    }
+
+    fn packed(&self) -> &[u8] {
+        &self.bytes[self.key_len..]
+    }
+
+    fn read_values(&self, out: &mut Vec<u32>) -> Result<()> {
+        decode_ascending(self.packed(), usize::MAX, out)
+            .ok_or(Error::Decode("a structured key's values are corrupt"))
     }
 
     fn cmp_key(&self, other: &Self) -> Ordering {
         self.prefix.cmp(&other.prefix).then_with(|| {
             match (
-                self.key.get(Self::PREFIX_BYTES..),
-                other.key.get(Self::PREFIX_BYTES..),
+                self.key().get(Self::PREFIX_BYTES..),
+                other.key().get(Self::PREFIX_BYTES..),
             ) {
                 (Some(left), Some(right)) => left.cmp(right),
-                _ => self.key.len().cmp(&other.key.len()),
+                _ => self.key_len.cmp(&other.key_len),
             }
         })
     }
@@ -635,7 +660,8 @@ impl Entry {
 
 impl Ord for Entry {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.cmp_key(other).then(self.value.cmp(&other.value))
+        self.cmp_key(other)
+            .then_with(|| self.packed().cmp(other.packed()))
     }
 }
 
@@ -647,16 +673,16 @@ impl PartialOrd for Entry {
 
 impl Spill for Entry {
     fn encode(&self, out: &mut Vec<u8>) {
-        put_bytes(out, &self.key);
-        put_u64(out, u64::from(self.value));
+        put_bytes(out, self.key());
+        put_bytes(out, self.packed());
     }
 
     fn decode(input: &mut &[u8]) -> Result<Self> {
-        Ok(Self::new(get_bytes(input)?.into(), get_u32(input)?))
+        Ok(Self::of(get_bytes(input)?, get_bytes(input)?))
     }
 
     fn resident_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + self.key.len()
+        std::mem::size_of::<Self>() + self.bytes.len()
     }
 }
 
@@ -757,7 +783,8 @@ impl Writers {
     }
 
     fn flush(&mut self, key: &[u8], docs: &mut Vec<DocId>, meta: &mut Meta) -> Result<()> {
-        docs.dedup();
+        sort_unique(docs);
+        meta.entries += docs.len() as u64;
         let rest = &key[1..];
         match key[0] {
             STREET_TAG => {
@@ -852,22 +879,14 @@ fn merge(
     let mut docs = Vec::<DocId>::new();
     for entry in entries {
         let entry = entry?;
-        let doc = entry.value;
-        if current
-            .as_ref()
-            .is_none_or(|held| held.cmp_key(&entry) != Ordering::Equal)
-        {
-            if let Some(held) = current.replace(entry) {
-                writers.flush(&held.key, &mut docs, meta)?;
-            }
-        } else if docs.last() == Some(&doc) {
-            continue;
+        if let Some(held) = current.take_if(|held| held.cmp_key(&entry) != Ordering::Equal) {
+            writers.flush(held.key(), &mut docs, meta)?;
         }
-        meta.entries += 1;
-        docs.push(doc);
+        entry.read_values(&mut docs)?;
+        current.get_or_insert(entry);
     }
     if let Some(held) = current {
-        writers.flush(&held.key, &mut docs, meta)?;
+        writers.flush(held.key(), &mut docs, meta)?;
     }
     let Writers {
         streets,
@@ -974,6 +993,8 @@ fn direction_spellings(street: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -1003,21 +1024,21 @@ mod tests {
     }
 
     #[test]
-    fn structured_keys_keep_byte_order_and_value_ties_through_scratch() {
-        let mut expected: Vec<(&[u8], u32)> = vec![
-            (b"Zstra\xc3\x9fe\x1fde", 7),
-            (b"Cus\x1fElm Street", 9),
-            (b"Cus\x1fElm Place", 3),
-            (b"Cus\x1fElm Place", 2),
-            (b"Cus\x1fElm\0\0", 1),
-            (b"Cus\x1fElm\0", 4),
-            (b"Cus\x1fElm", 5),
-            (b"Cus\x1fElm\0\x01", 1),
-            (b"Pa\x1fus", 6),
+    fn structured_keys_keep_byte_order_and_their_values_through_scratch() {
+        let long = (0..300).map(|at| 5 + at * at).collect::<Vec<_>>();
+        let mut expected: Vec<(&[u8], Vec<u32>)> = vec![
+            (b"Zstra\xc3\x9fe\x1fde", vec![7]),
+            (b"Cus\x1fElm Street", long),
+            (b"Cus\x1fElm Place", vec![3, u32::MAX]),
+            (b"Cus\x1fElm\0\0", vec![1]),
+            (b"Cus\x1fElm\0", vec![4]),
+            (b"Cus\x1fElm", vec![5]),
+            (b"Cus\x1fElm\0\x01", vec![1]),
+            (b"Pa\x1fus", vec![6]),
         ];
         let mut entries = expected
             .iter()
-            .map(|&(key, value)| Entry::new(key.into(), value))
+            .map(|(key, values)| Entry::new(key, values))
             .collect::<Vec<_>>();
         let mut encoded = Vec::new();
         for entry in &entries {
@@ -1032,10 +1053,36 @@ mod tests {
         restored.sort_unstable();
         let actual = entries
             .iter()
-            .map(|entry| (entry.key.as_ref(), entry.value))
+            .map(|entry| {
+                let mut values = Vec::new();
+                entry.read_values(&mut values).expect("values");
+                (entry.key(), values)
+            })
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
         assert_eq!(restored, entries);
+    }
+
+    #[test]
+    fn a_chunk_has_one_entry_a_key_with_each_value_once() {
+        let mut keyed = KeyedValues::default();
+        for (cells, name) in [
+            ([9, 4], "elm"),
+            ([9, 4], "elm"),
+            ([4, 7], "elm"),
+            ([1, 1], "oak"),
+        ] {
+            keyed.add(PLACE_TAG, [name, "us"], &cells);
+        }
+        let mut entries = keyed.into_entries();
+        entries.sort_unstable();
+        assert_eq!(
+            entries,
+            [
+                Entry::new(b"Pelm\x1fus", &[4, 7, 9]),
+                Entry::new(b"Poak\x1fus", &[1]),
+            ]
+        );
     }
 
     #[test]
@@ -1074,7 +1121,7 @@ mod tests {
                     let row = other >> 16;
                     row < ROWS && (other & 0xFFFF) < columns(row)
                 }));
-                assert_eq!(near.iter().collect::<HashSet<_>>().len(), near.len());
+                assert_eq!(near.iter().collect::<BTreeSet<_>>().len(), near.len());
             }
         }
     }

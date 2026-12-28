@@ -214,32 +214,32 @@ impl Estimator<'_> {
         if !same_street {
             return Ok(None);
         }
-        let mut ranges = self
-            .pack
-            .tiger_ranges
-            .for_street(street.record_id)
-            .filter_map(|range| {
-                let fraction = range.fraction(number)?;
-                let postcode = range.postcode().or_else(|| {
-                    self.pack
-                        .tiger_side_zips
-                        .postcode(range.side_key(range.side))
-                });
-                if !ranking.postcode.exact.is_empty()
-                    && postcode
-                        .as_ref()
-                        .is_some_and(|zip| zip != &ranking.postcode.exact)
-                {
-                    return None;
-                }
-                Some((range, fraction, postcode))
-            });
-        let Some((range, fraction, postcode)) = ranges.next() else {
+        let mut found = None;
+        for range in self.pack.tiger_ranges.for_street(street.record_id)? {
+            let Some(fraction) = range.fraction(number) else {
+                continue;
+            };
+            let postcode = match range.postcode() {
+                Some(postcode) => Some(postcode),
+                None => self
+                    .pack
+                    .tiger_side_zips
+                    .postcode(range.side_key(range.side))?,
+            };
+            let elsewhere = !ranking.postcode.exact.is_empty()
+                && postcode
+                    .as_ref()
+                    .is_some_and(|zip| zip != &ranking.postcode.exact);
+            if elsewhere {
+                continue;
+            }
+            if found.replace((range, fraction, postcode)).is_some() {
+                return Ok(None);
+            }
+        }
+        let Some((range, fraction, postcode)) = found else {
             return Ok(None);
         };
-        if ranges.next().is_some() {
-            return Ok(None);
-        }
         let Some([lon, lat]) = self.spatial.point_along_line(street.record_id, fraction)? else {
             return Ok(None);
         };

@@ -27,12 +27,12 @@ use tantivy::{
 };
 
 use crate::{
-    container::{self, Bytes, Container},
+    container::{Bytes, Container},
     context_postings,
     extsort::Scratch,
     geo::quantize,
     memory::{Budget, Reservation},
-    pack::RowIndex,
+    pack::{Content, NewSection, RowIndex},
     record::{
         AddressComponents, AddressRecord, InterpolationAddressComponents, InterpolationRecord,
         Layer, PlaceRecord, PoiRecord, PostcodeRecord, Record, StreetRecord, place_rank,
@@ -142,14 +142,40 @@ pub struct Writer {
     chunk_documents: u64,
     document_count: u64,
     committed: u64,
-    group: Option<(Box<Document>, Numbers)>,
+    group: Option<AddressGroup>,
     merged: bool,
 }
 
 #[derive(Debug)]
 pub enum Prepared {
     Document(TantivyDocument),
-    Address(Box<Document>, Numbers),
+    Address(AddressGroup),
+}
+
+#[derive(Debug)]
+pub struct AddressGroup {
+    text: Arc<Document>,
+    record_id: RowIndex,
+    record_count: u64,
+    extent: Option<Extent>,
+    numbers: Numbers,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TextContext<'a> {
+    pub names: &'a [&'a str],
+    pub country: Option<&'a str>,
+    pub parcel: bool,
+}
+
+#[derive(Debug)]
+pub struct AddressText {
+    address: AddressComponents,
+    street_postcodes: Vec<String>,
+    names: Vec<String>,
+    country: Option<String>,
+    parcel: bool,
+    document: Arc<Document>,
 }
 
 pub const PARCEL_LAYER: &str = "parcel";
@@ -157,21 +183,72 @@ const PARCEL_STREET_FIELD: &str = "parcel_street";
 const PARCEL_NUMBER_FIELD: &str = "parcel_number";
 
 impl Prepared {
-    pub fn mark_parcel(&mut self) {
-        if let Prepared::Address(document, _) = self {
-            document.layers.push(PARCEL_LAYER.to_string());
-        }
-    }
-
     fn into_document(self, fields: &Fields) -> TantivyDocument {
         match self {
             Self::Document(document) => document,
-            Self::Address(document, numbers) => fields.to_tantivy_document(&document, numbers),
+            Self::Address(group) => {
+                let mut document = Arc::unwrap_or_clone(group.text);
+                document.record_id = group.record_id;
+                document.record_count = group.record_count;
+                document.extent = group.extent;
+                fields.to_tantivy_document(&document, group.numbers)
+            }
         }
     }
 }
 
-#[derive(Debug, Default)]
+impl AddressGroup {
+    fn takes(&self, next: &Self) -> bool {
+        self.record_id + self.record_count == next.record_id
+            && self.record_count < MAX_GROUP_RECORDS
+            && (Arc::ptr_eq(&self.text, &next.text) || self.text.same_group(&next.text))
+    }
+
+    fn join(&mut self, next: Self) {
+        self.record_count += next.record_count;
+        self.extent = match (self.extent, next.extent) {
+            (Some(group), Some(address)) => Some(group.union(address)),
+            (group, address) => group.or(address),
+        };
+        self.numbers.join(next.numbers);
+    }
+}
+
+impl AddressText {
+    fn describes(
+        &self,
+        record: &Record,
+        address: &AddressRecord,
+        context: &TextContext<'_>,
+        postcode_areas: &PostcodeAreas,
+    ) -> bool {
+        text_parts(&self.address) == text_parts(&address.address)
+            && self.street_postcodes == address.street_postcodes
+            && self.names == context.names
+            && self.country.as_deref() == context.country
+            && self.parcel == context.parcel
+            && (!self.document.rank_postcodes.is_empty()
+                || self.document.area_postcode.as_deref() == postcode_areas.around(record))
+    }
+}
+
+fn text_parts(address: &AddressComponents) -> (&[String], [&Option<String>; 6]) {
+    let AddressComponents {
+        number: _,
+        block_number_len: _,
+        unit: _,
+        street,
+        place,
+        locality,
+        areas,
+        region,
+        postcode,
+        country,
+    } = address;
+    (areas, [street, place, locality, region, postcode, country])
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Numbers {
     units: Vec<String>,
     terms: Vec<String>,
@@ -179,10 +256,20 @@ pub struct Numbers {
 }
 
 impl Numbers {
-    fn of(projected: &Document) -> Self {
+    fn of_address(address: &AddressComponents) -> Self {
+        let mut numbers = Self::of(collapse_whitespace(&address.number).as_slice());
+        let unit = address.unit.as_deref();
+        numbers
+            .terms
+            .extend(flat_number_term(&address.number, unit));
+        numbers.units.extend(unit.and_then(search_text));
+        numbers
+    }
+
+    fn of(numbers: &[String]) -> Self {
         let mut terms = Vec::new();
         let mut lowest: Option<u32> = None;
-        for number in &projected.address_numbers {
+        for number in numbers {
             for term in address_number_terms(number) {
                 if let Some((house, _)) = term.split_once(' ')
                     && house.starts_with(|first: char| first.is_ascii_digit())
@@ -195,13 +282,8 @@ impl Numbers {
                 lowest = Some(lowest.map_or(base, |lowest| lowest.min(base)));
             }
         }
-        terms.extend(projected.flat_numbers.iter().cloned());
         Self {
-            units: projected
-                .units
-                .iter()
-                .filter_map(|unit| search_text(unit))
-                .collect(),
+            units: Vec::new(),
             terms,
             lowest,
         }
@@ -298,10 +380,22 @@ impl Extent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Commit {
-    pub document_count: u64,
-    pub bytes: u64,
+pub(crate) struct Merged {
+    pub(crate) index: Index,
+    pub(crate) sections: Vec<NewSection>,
+    pub(crate) bytes: u64,
+    pub(crate) files: MergedFiles,
+}
+
+pub(crate) struct MergedFiles {
+    scratch: Arc<Scratch>,
+    path: PathBuf,
+}
+
+impl MergedFiles {
+    pub(crate) fn remove(self) -> Result<()> {
+        self.scratch.remove_dir(&self.path)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -314,8 +408,6 @@ pub struct Document {
     pub name: Option<String>,
     pub streets: Vec<String>,
     pub address_numbers: Vec<String>,
-    pub flat_numbers: Vec<String>,
-    pub units: Vec<String>,
     pub postcode: Option<String>,
     pub autocomplete_subject_text: String,
     pub interpolation_range: Option<(u32, u32)>,
@@ -458,27 +550,13 @@ impl Writer {
         for document in documents {
             match document {
                 Prepared::Document(document) => {
-                    if let Some((closed, numbers)) = group.take() {
-                        ready.push(Prepared::Address(closed, numbers));
-                    }
+                    ready.extend(group.take().map(Prepared::Address));
                     ready.push(Prepared::Document(document));
                 }
-                Prepared::Address(document, numbers) => {
-                    if let Some((open, group_numbers)) = &mut group
-                        && open.record_id + open.record_count == document.record_id
-                        && open.record_count < MAX_GROUP_RECORDS
-                        && open.same_group(&document)
-                    {
-                        open.record_count += 1;
-                        open.extent = match (open.extent, document.extent) {
-                            (Some(group), Some(address)) => Some(group.union(address)),
-                            (group, address) => group.or(address),
-                        };
-                        group_numbers.join(numbers);
-                    } else if let Some((closed, numbers)) = group.replace((document, numbers)) {
-                        ready.push(Prepared::Address(closed, numbers));
-                    }
-                }
+                Prepared::Address(address) => match &mut group {
+                    Some(open) if open.takes(&address) => open.join(address),
+                    _ => ready.extend(group.replace(address).map(Prepared::Address)),
+                },
             }
         }
         let fields = &self.fields;
@@ -504,14 +582,19 @@ impl Writer {
     }
 
     fn close_group(&mut self) -> Result<()> {
-        if let Some((group, numbers)) = self.group.take() {
-            let document = Prepared::Address(group, numbers).into_document(&self.fields);
+        if let Some(group) = self.group.take() {
+            let document = Prepared::Address(group).into_document(&self.fields);
             self.add_document(document)?;
         }
         Ok(())
     }
 
-    pub fn finish(mut self, pack: &mut container::Writer) -> Result<Commit> {
+    pub(super) fn close(&mut self) -> Result<u64> {
+        self.close_group()?;
+        Ok(self.document_count)
+    }
+
+    pub(super) fn into_merged(mut self) -> Result<Merged> {
         if !self.merged {
             self.merge()?;
         }
@@ -527,6 +610,7 @@ impl Writer {
             .collect::<io::Result<Vec<_>>>()?;
         files.sort();
         let mut bytes = 0;
+        let mut sections = Vec::with_capacity(files.len() + 2);
         for file in files {
             let name = file
                 .file_name()
@@ -535,38 +619,46 @@ impl Writer {
             if name.ends_with(".lock") {
                 continue;
             }
-            let section = format!("{TEXT_SECTION_PREFIX}{name}");
-            if name.ends_with(STORE_EXTENSION) {
+            let content = if name.ends_with(STORE_EXTENSION) {
                 let store = empty_store()?;
                 bytes += store.len() as u64;
-                pack.add(&section, TEXT_INDEX_SCHEMA_VERSION, &store)?;
-                continue;
-            }
-            let compacted = compact.join(name);
-            let file = if compacted.exists() { compacted } else { file };
-            bytes += fs::metadata(&file)?.len();
-            pack.add_file(&section, TEXT_INDEX_SCHEMA_VERSION, &file)?;
+                Content::Bytes(store)
+            } else {
+                let compacted = compact.join(name);
+                let file = if compacted.exists() {
+                    compacted
+                } else {
+                    file.clone()
+                };
+                bytes += fs::metadata(&file)?.len();
+                Content::Kept(file)
+            };
+            sections.push(NewSection {
+                name: format!("{TEXT_SECTION_PREFIX}{name}").into(),
+                version: TEXT_INDEX_SCHEMA_VERSION,
+                content,
+            });
         }
-        for (section, data) in [
-            (context_postings::TERMS_SECTION, &context.terms),
-            (context_postings::POSTINGS_SECTION, &context.postings),
+        for (name, data) in [
+            (context_postings::TERMS_SECTION, context.terms),
+            (context_postings::POSTINGS_SECTION, context.postings),
         ] {
             bytes += u64::try_from(data.len())?;
-            pack.add(section, context_postings::CONTEXT_POSTINGS_VERSION, data)?;
+            sections.push(NewSection {
+                name: name.into(),
+                version: context_postings::CONTEXT_POSTINGS_VERSION,
+                content: Content::Bytes(data),
+            });
         }
-        let Self {
-            parts,
-            path,
-            scratch,
-            document_count,
-            ..
-        } = self;
-        drop(parts);
-        scratch.measure();
-        scratch.remove_dir(&path)?;
-        Ok(Commit {
-            document_count,
+        self.scratch.measure();
+        Ok(Merged {
+            index: Index::open_in_dir(&merged)?,
+            sections,
             bytes,
+            files: MergedFiles {
+                scratch: Arc::clone(&self.scratch),
+                path: self.path.clone(),
+            },
         })
     }
 
@@ -717,24 +809,54 @@ impl Fields {
 
     pub fn prepare(
         self,
+        last: &mut Option<AddressText>,
         record_id: RowIndex,
         record: &Record,
-        context_names: &[&str],
+        context: &TextContext<'_>,
         postcode_areas: &PostcodeAreas,
-        country_code: Option<&str>,
     ) -> Prepared {
-        let document = Document::from_record(
+        let project = || {
+            Document::from_record(
+                record_id,
+                record,
+                context.names,
+                postcode_areas,
+                context.country,
+            )
+        };
+        let Record::Address(address) = record else {
+            let document = project();
+            let numbers = Numbers::of(&document.address_numbers);
+            return Prepared::Document(self.to_tantivy_document(&document, numbers));
+        };
+        let text = match last {
+            Some(held) if held.describes(record, address, context, postcode_areas) => {
+                Arc::clone(&held.document)
+            }
+            _ => {
+                let mut document = project();
+                if context.parcel {
+                    document.layers.push(PARCEL_LAYER.to_string());
+                }
+                let document = Arc::new(document);
+                *last = Some(AddressText {
+                    address: address.address.clone(),
+                    street_postcodes: address.street_postcodes.clone(),
+                    names: context.names.iter().map(ToString::to_string).collect(),
+                    country: context.country.map(str::to_string),
+                    parcel: context.parcel,
+                    document: Arc::clone(&document),
+                });
+                document
+            }
+        };
+        Prepared::Address(AddressGroup {
+            text,
             record_id,
-            record,
-            context_names,
-            postcode_areas,
-            country_code,
-        );
-        let numbers = Numbers::of(&document);
-        match record {
-            Record::Address(_) => Prepared::Address(Box::new(document), numbers),
-            _ => Prepared::Document(self.to_tantivy_document(&document, numbers)),
-        }
+            record_count: 1,
+            extent: Extent::of(record),
+            numbers: Numbers::of_address(&address.address),
+        })
     }
 
     pub fn grams_of(&self, field: Field) -> Option<Field> {
@@ -943,10 +1065,7 @@ impl Document {
                 (None, _) => Vec::new(),
             };
             if document.rank_postcodes.is_empty() {
-                document.area_postcode = record
-                    .display_point()
-                    .and_then(|point| postcode_areas.nearest(point))
-                    .map(str::to_string);
+                document.area_postcode = postcode_areas.around(record).map(str::to_string);
             }
         }
         match record {
@@ -971,11 +1090,6 @@ impl Document {
             }
         }
         builder.address_parts(&address.address);
-        builder.projected.units.extend(address.address.unit.clone());
-        builder.projected.flat_numbers.extend(flat_number_term(
-            &address.address.number,
-            address.address.unit.as_deref(),
-        ));
         builder
     }
 
@@ -1554,6 +1668,10 @@ impl PostcodeAreas {
         }
     }
 
+    fn around(&self, record: &Record) -> Option<&str> {
+        self.nearest(record.display_point()?)
+    }
+
     pub fn nearest(&self, [lon, lat]: [f64; 2]) -> Option<&str> {
         let mut neighbors = self
             .centroids
@@ -1655,6 +1773,134 @@ mod tests {
 
     use super::*;
     use crate::test_support::TempDir;
+
+    fn house(number: &str, change: impl FnOnce(&mut AddressRecord)) -> Record {
+        let mut address = AddressRecord {
+            address: AddressComponents {
+                number: number.to_string(),
+                block_number_len: None,
+                street: Some("Elm Street".to_string()),
+                place: None,
+                unit: None,
+                locality: Some("Toronto".to_string()),
+                areas: Vec::new(),
+                region: Some("Ontario".to_string()),
+                postcode: None,
+                country: Some("Canada".to_string()),
+            },
+            building: None,
+            street_postcodes: Vec::new(),
+            geometry: point_geometry(-79.4, 43.6),
+            location_precision: LocationPrecision::Point,
+            source: SourceProvenance::osm(ObjectType::Node, 1),
+            disputed: false,
+            access: Vec::new(),
+        };
+        change(&mut address);
+        address.into()
+    }
+
+    #[test]
+    fn neighbours_share_a_search_text_only_when_each_would_get_the_same_one() {
+        let fields = build_schema().1;
+        let areas = PostcodeAreas::new([
+            ("M4B".to_string(), [-79.4, 43.6]),
+            ("H2X".to_string(), [-73.6, 45.5]),
+        ]);
+        let toronto = TextContext {
+            names: &["Toronto"],
+            country: Some("ca"),
+            parcel: false,
+        };
+        let montreal = TextContext {
+            names: &["Montreal"],
+            ..toronto
+        };
+        let abroad = TextContext {
+            country: Some("us"),
+            ..toronto
+        };
+        let parcel = TextContext {
+            parcel: true,
+            ..toronto
+        };
+        let set = |value: &str| Some(value.to_string());
+        let rows = [
+            (house("1", |_| ()), &toronto, false),
+            (house("3", |_| ()), &toronto, true),
+            (
+                house("5", |row| row.address.unit = set("2b")),
+                &toronto,
+                true,
+            ),
+            (
+                house("7", |row| row.address.street = set("Oak")),
+                &toronto,
+                false,
+            ),
+            (
+                house("7", |row| row.address.place = set("Oak")),
+                &toronto,
+                false,
+            ),
+            (
+                house("7", |row| row.address.locality = None),
+                &toronto,
+                false,
+            ),
+            (
+                house("7", |row| row.address.areas = vec!["East".into()]),
+                &toronto,
+                false,
+            ),
+            (house("7", |row| row.address.region = None), &toronto, false),
+            (
+                house("7", |row| row.address.country = None),
+                &toronto,
+                false,
+            ),
+            (
+                house("7", |row| row.address.postcode = set("M4B 1A1")),
+                &toronto,
+                false,
+            ),
+            (
+                house("7", |row| row.street_postcodes = vec!["M4B".into()]),
+                &toronto,
+                false,
+            ),
+            (
+                house("7", |row| row.geometry = point_geometry(-73.6, 45.5)),
+                &toronto,
+                false,
+            ),
+            (house("7", |_| ()), &toronto, false),
+            (house("7", |_| ()), &montreal, false),
+            (house("7", |_| ()), &abroad, false),
+            (house("7", |_| ()), &parcel, false),
+        ];
+        let mut last = None;
+        let mut held: Option<Arc<Document>> = None;
+        for (id, (record, context, shared)) in rows.iter().enumerate() {
+            let prepare = |last: &mut _| match fields.prepare(
+                last,
+                id as RowIndex,
+                record,
+                context,
+                &areas,
+            ) {
+                Prepared::Address(group) => group,
+                Prepared::Document(_) => panic!("row {id} is an address"),
+            };
+            let [beside, alone] = [prepare(&mut last), prepare(&mut None)];
+            assert!(beside.text.same_group(&alone.text), "row {id}");
+            assert_eq!(beside.extent, alone.extent, "row {id}");
+            assert_eq!(beside.numbers, alone.numbers, "row {id}");
+            let same = held.is_some_and(|held| Arc::ptr_eq(&held, &beside.text));
+            assert_eq!(same, *shared, "row {id}");
+            held = Some(beside.text);
+        }
+    }
 
     #[test]
     fn tantivy_refuses_less_than_15_mb_per_indexing_thread() {

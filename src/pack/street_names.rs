@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{LanguageNames, RowIndex, tiger::index_end};
+use super::{LanguageNames, RowIndex};
 use crate::{
     container::{self, Bytes, Container},
     error::{Error, Result},
@@ -88,6 +88,12 @@ fn truncated() -> Error {
     Error::Decode("street names are truncated")
 }
 
+fn index_end(bytes: &[u8]) -> Option<usize> {
+    read_u64_le(bytes, 0)
+        .and_then(|end| usize::try_from(end).ok())
+        .filter(|&end| end >= 8 && end <= bytes.len() && (end - 8).is_multiple_of(INDEX_WIDTH))
+}
+
 impl Reader {
     pub(super) fn open(container: &Container) -> Result<Self> {
         container
@@ -96,7 +102,7 @@ impl Reader {
     }
 
     fn from_bytes(bytes: &Bytes) -> Result<Self> {
-        let end = index_end(bytes, INDEX_WIDTH).ok_or_else(truncated)?;
+        let end = index_end(bytes).ok_or_else(truncated)?;
         let index = bytes.slice(8..end);
         let rows = index.as_chunks::<INDEX_WIDTH>().0;
         if !rows.is_sorted_by(|left, right| super::leading_id(left) < super::leading_id(right)) {
