@@ -1,0 +1,456 @@
+hotel tourism/hotel
+resort tourism/hotel
+lodge tourism/hotel
+lodging tourism/hotel tourism/guest_house
+motel tourism/motel
+hostel tourism/hostel
+bed_and_breakfast tourism/guest_house
+holiday_rental_home tourism/apartment tourism/chalet
+campground tourism/camp_site
+rv_park tourism/caravan_site
+grocery_store shop/supermarket shop/convenience
+supermarket shop/supermarket
+convenience_store shop/convenience
+warehouse_club_store shop/wholesale shop/supermarket
+specialty_foods_store shop/deli
+health_food_store shop/health_food
+delicatessen shop/deli
+butcher_shop shop/butcher
+farmers_market amenity/marketplace
+liquor_store shop/alcohol
+candy_store shop/confectionery
+gym leisure/fitness_centre
+sport_or_fitness_facility leisure/sports_centre leisure/fitness_centre
+pilates_studio leisure/fitness_centre/yoga leisure/fitness_centre
+yoga_studio leisure/fitness_centre/yoga
+rock_climbing_spot leisure/sports_centre/climbing
+martial_arts_club leisure/sports_centre
+swimming_pool leisure/sports_centre/swimming leisure/swimming_pool
+golf_course leisure/golf_course
+tennis_court leisure/pitch/tennis
+bowling_alley leisure/bowling_alley
+dance_studio leisure/dance amenity/dancing_school
+stadium_arena leisure/stadium
+escape_room leisure/escape_game
+arcade leisure/amusement_arcade
+casino amenity/casino
+park leisure/park
+state_park leisure/park
+national_park leisure/nature_reserve
+beach natural/beach
+lake natural/water/lake
+mountain natural/peak
+restaurant amenity/restaurant
+italian_restaurant amenity/restaurant/italian
+pizza_restaurant amenity/restaurant/pizza amenity/fast_food/pizza
+mexican_restaurant amenity/restaurant/mexican amenity/fast_food/mexican
+japanese_restaurant amenity/restaurant/japanese
+sushi_restaurant amenity/restaurant/sushi amenity/fast_food/sushi
+ramen_restaurant amenity/restaurant/noodle amenity/restaurant/japanese
+chinese_restaurant amenity/restaurant/chinese amenity/fast_food/chinese
+indian_restaurant amenity/restaurant/indian amenity/fast_food/indian
+thai_restaurant amenity/restaurant/thai
+vietnamese_restaurant amenity/restaurant/vietnamese
+korean_restaurant amenity/restaurant/korean
+asian_restaurant amenity/restaurant/asian
+french_restaurant amenity/restaurant/french
+greek_restaurant amenity/restaurant/greek
+german_restaurant amenity/restaurant/german
+turkish_restaurant amenity/restaurant/turkish
+spanish_restaurant amenity/restaurant/spanish
+tapas_bar amenity/restaurant/spanish amenity/bar
+american_restaurant amenity/restaurant/american
+seafood_restaurant amenity/restaurant/seafood
+steakhouse amenity/restaurant/steakhouse
+barbecue_restaurant amenity/restaurant/barbecue
+burger_restaurant amenity/fast_food/burger amenity/restaurant/american
+chicken_restaurant amenity/fast_food/chicken
+sandwich_shop amenity/fast_food/sandwich
+doner_kebab_restaurant amenity/fast_food/kebab
+fish_and_chips_restaurant amenity/fast_food/fish_and_chips
+vegetarian_restaurant amenity/restaurant
+vegan_restaurant amenity/restaurant
+halal_restaurant amenity/restaurant
+buffet_restaurant amenity/restaurant
+mediterranean_restaurant amenity/restaurant
+middle_eastern_restaurant amenity/restaurant
+european_restaurant amenity/restaurant
+british_restaurant amenity/restaurant
+brazilian_restaurant amenity/restaurant
+breakfast_and_brunch_restaurant amenity/cafe amenity/restaurant
+diner amenity/restaurant/american
+bar_and_grill_restaurant amenity/bar amenity/restaurant
+gastropub amenity/pub
+pub amenity/pub
+bar amenity/bar
+cocktail_bar amenity/bar
+wine_bar amenity/bar
+sports_bar amenity/bar amenity/pub
+dance_club amenity/nightclub
+coffee_shop amenity/cafe/coffee_shop amenity/cafe
+cafe amenity/cafe
+tea_room amenity/cafe/teahouse amenity/cafe
+bubble_tea_shop amenity/cafe/bubble_tea
+smoothie_juice_bar amenity/fast_food/juice
+ice_cream_shop amenity/ice_cream
+donut_shop amenity/fast_food/donut
+dessert_shop shop/pastry amenity/ice_cream
+bakery shop/bakery
+patisserie_cake_shop shop/pastry shop/bakery
+fast_food_restaurant amenity/fast_food
+brewery craft/brewery
+winery craft/winery
+college_university amenity/university amenity/college
+school amenity/school
+elementary_school amenity/school
+high_school amenity/school
+private_school amenity/school
+preschool amenity/kindergarten
+driving_school amenity/driving_school
+language_school amenity/language_school
+library amenity/library
+hospital amenity/hospital
+outpatient_care_facility amenity/clinic
+doctors_office amenity/doctors
+dental_clinic amenity/dentist
+general_dentistry amenity/dentist
+laboratory_testing healthcare/laboratory
+physical_therapy healthcare/physiotherapist
+veterinarian amenity/veterinary
+pharmacy amenity/pharmacy
+eyewear_store shop/optician
+optometry shop/optician healthcare/optometrist
+christian_place_of_worship amenity/place_of_worship/christian
+roman_catholic_place_of_worship amenity/place_of_worship/christian
+muslim_place_of_worship amenity/place_of_worship/muslim
+jewish_place_of_worship amenity/place_of_worship/jewish
+buddhist_place_of_worship amenity/place_of_worship/buddhist
+hindu_place_of_worship amenity/place_of_worship/hindu
+museum tourism/museum
+history_museum tourism/museum
+art_museum tourism/museum
+art_gallery tourism/gallery
+historic_site historic tourism/attraction
+amusement_park tourism/theme_park
+zoo tourism/zoo
+aquarium tourism/aquarium
+movie_theater amenity/cinema
+theatre_venue amenity/theatre
+music_venue amenity/events_venue
+government_office office/government
+town_hall amenity/townhall
+police_station amenity/police
+embassy office/diplomatic/embassy
+post_office amenity/post_office
+bank_or_credit_union amenity/bank
+bank amenity/bank
+credit_union amenity/bank
+travel_service shop/travel_agency
+airport aeroway/aerodrome
+train_station railway/station public_transport/station_train
+metro_station public_transport/station_subway
+bus_station amenity/bus_station
+parking amenity/parking
+gas_station amenity/fuel
+ev_charging_station amenity/charging_station
+car_wash amenity/car_wash
+auto_detailing amenity/car_wash
+automotive_repair shop/car_repair
+auto_body_shop shop/car_repair
+auto_glass_service shop/car_repair
+tire_dealer_and_repair shop/tyres
+auto_parts_store shop/car_parts
+auto_dealer shop/car
+used_auto_dealer shop/car
+motorcycle_dealer shop/motorcycle
+car_rental_service amenity/car_rental
+bike_store shop/bicycle
+clothing_store shop/clothes
+womens_clothing_store shop/clothes
+mens_clothing_store shop/clothes
+childrens_clothing_store shop/clothes
+second_hand_store shop/second_hand shop/charity
+second_hand_clothing_store shop/second_hand shop/clothes
+shoe_store shop/shoes
+jewelry_store shop/jewelry
+furniture_store shop/furniture
+home_goods_store shop/houseware shop/interior_decoration
+carpet_store shop/carpet shop/flooring
+hardware_store shop/hardware shop/doityourself
+building_supply_store shop/doityourself shop/trade
+home_improvement_store shop/doityourself
+nursery_and_gardening_store shop/garden_centre
+flowers_and_gifts_store shop/florist shop/gift
+florist shop/florist
+gift_shop shop/gift
+toy_store shop/toys
+bookstore shop/books
+comic_books_store shop/books
+electronics_store shop/electronics
+computer_store shop/computer
+mobile_phone_store shop/mobile_phone
+mobile_phone_repair craft/electronics_repair shop/mobile_phone
+it_service_and_computer_repair shop/computer craft/electronics_repair
+appliance_store shop/appliance
+camera_and_photography_store shop/camera
+video_game_store shop/video_games
+music_and_dvd_store shop/music
+musical_instrument_store shop/musical_instrument
+sporting_goods_store shop/sports
+outdoor_store shop/outdoor
+arts_crafts_and_hobby_store shop/craft
+fabric_store shop/fabric
+hobby_shop shop/hobby
+antique_store shop/antiques
+tobacco_shop shop/tobacco
+pet_store shop/pet
+pet_groomer shop/pet_grooming
+beauty_supply_store shop/cosmetics shop/beauty
+department_store shop/department_store
+discount_store shop/variety_store
+shopping_mall shop/mall
+hair_salon shop/hairdresser
+barber shop/hairdresser/barber shop/hairdresser
+beauty_salon shop/beauty
+nail_salon shop/beauty/nails
+spa shop/massage leisure/sauna
+massage_therapy shop/massage
+tattoo_and_piercing shop/tattoo
+dry_cleaning shop/dry_cleaning
+laundromat shop/laundry
+sewing_and_alterations craft/tailor
+shoe_repair craft/shoemaker shop/shoe_repair
+key_and_locksmith craft/key_cutter craft/locksmith shop/locksmith
+printing_service shop/copyshop
+shipping_or_delivery_service amenity/post_office
+self_storage_facility shop/storage_rental
+plumbing craft/plumber
+electrician craft/electrician
+hvac_service craft/hvac
+attorney_or_law_firm office/lawyer
+real_estate_agent office/estate_agent
+real_estate_service office/estate_agent
+caterer craft/caterer
+recycling_center amenity/recycling_centre
+playground leisure/playground
+taco_restaurant amenity/fast_food/mexican amenity/restaurant/mexican
+texmex_restaurant amenity/restaurant/mexican
+ski_resort landuse/winter_sports leisure/resort
+chocolatier shop/chocolate shop/confectionery
+insurance_agency office/insurance
+retirement_home amenity/social_facility/nursing_home amenity/social_facility
+notary_public office/notary
+office_supply_store shop/stationery
+dermatology amenity/doctors/dermatology amenity/doctors
+water_park leisure/water_park
+race_track leisure/track leisure/track/horse_racing
+employment_agency office/employment_agency
+shipping_center amenity/post_office
+rental_service shop/rental shop/tool_hire
+castle historic/castle
+accountant office/accountant office/tax_advisor
+bagel_shop amenity/fast_food/bagel shop/bakery
+smoke_and_vape_store shop/e-cigarette shop/tobacco
+music_school amenity/music_school
+community_center amenity/community_centre
+mattress_store shop/bed
+courthouse amenity/courthouse
+party_supply_store shop/party
+roofing craft/roofer
+family_practice amenity/doctors/general amenity/doctors
+sportswear_store shop/sports shop/clothes
+bridal_shop shop/clothes/wedding shop/clothes
+bike_rental amenity/bicycle_rental
+animal_shelter amenity/animal_shelter
+funeral_service shop/funeral_directors
+naturopathic_medicine healthcare/alternative
+skate_park leisure/pitch/skateboard
+monument historic/monument historic/memorial
+art_school amenity/prep_school amenity/school
+produce_store shop/greengrocer
+cheese_shop shop/cheese
+lighting_store shop/lighting
+fashion_boutique shop/clothes shop/boutique
+beer_bar amenity/bar amenity/pub
+miniature_golf_course leisure/miniature_golf
+medical_spa shop/beauty
+counseling healthcare/psychotherapist healthcare/counselling
+psychology healthcare/psychotherapist
+irish_pub amenity/pub/irish amenity/pub
+botanical_garden leisure/garden/botanical leisure/garden
+parking_garage amenity/parking/multi-storey amenity/parking
+shooting_range leisure/sports_centre/shooting leisure/pitch/shooting
+nature_reserve leisure/nature_reserve
+apartment tourism/apartment building/apartments
+service_apartment tourism/apartment
+lingerie_store shop/clothes/underwear shop/clothes
+day_spa shop/beauty
+atm amenity/atm
+carpenter craft/carpenter
+fishmonger shop/seafood
+vision_or_eye_care_clinic healthcare/optometrist shop/optician
+storage_facility shop/storage_rental
+bridge man_made/bridge
+chiropractic healthcare/alternative/chiropractic healthcare/alternative
+tire_shop shop/tyres
+go_kart_club leisure/sports_centre/karting
+currency_exchange amenity/bureau_de_change
+motorcycle_repair shop/motorcycle_repair
+cultural_center amenity/arts_centre amenity/community_centre
+gelato_shop amenity/ice_cream
+ice_skating_rink leisure/ice_rink
+podiatry healthcare/podiatrist
+pool_billiards leisure/amusement_arcade amenity/bar
+charity_organization office/charity office/ngo
+landscaping craft/gardener shop/garden_centre
+flea_market amenity/marketplace
+karaoke_venue amenity/karaoke_box
+pawn_shop shop/pawnbroker
+orthopedics amenity/doctors/orthopaedics amenity/doctors
+cannabis_dispensary shop/cannabis
+cannabis_clinic shop/cannabis
+fire_station amenity/fire_station
+fashion_accessories_store shop/fashion_accessories
+adult_entertainment_venue amenity/nightclub
+canoe_and_kayak_hire_service amenity/boat_rental
+boat_rental_and_training amenity/boat_rental
+middle_school amenity/school
+public_school amenity/school
+hunting_and_fishing_store shop/fishing shop/hunting
+marina leisure/marina
+vitamin_and_supplement_store shop/nutrition_supplements
+gun_and_ammo_store shop/weapons
+bike_repair_maintenance shop/bicycle
+beach_resort leisure/resort leisure/beach_resort
+lumber_store shop/trade shop/doityourself
+laser_hair_removal shop/beauty
+event_venue amenity/events_venue
+ear_nose_and_throat amenity/doctors/otolaryngology amenity/doctors
+lounge amenity/bar
+coworking_space amenity/coworking_space office/coworking
+medical_supply_store shop/medical_supply
+orthodontics amenity/dentist
+pet_boarding amenity/animal_boarding
+inn tourism/guest_house tourism/hotel
+obstetrics_and_gynecology amenity/doctors/gynaecology amenity/doctors
+kitchen_supply_store shop/houseware shop/kitchen
+luggage_store shop/bag
+science_museum tourism/museum
+legal_service office/lawyer
+equestrian_facility leisure/horse_riding
+soccer_field leisure/pitch/soccer
+linen_store shop/household_linen shop/curtain
+cosmetics_and_fragrance_store shop/cosmetics shop/perfumery
+organic_grocery_store shop/supermarket/organic shop/health_food
+gay_bar amenity/bar/lgbtq amenity/bar
+dim_sum_restaurant amenity/restaurant/chinese
+outlet_store shop/mall
+recreational_vehicle_dealer shop/caravan
+dive_bar amenity/bar amenity/pub
+dog_park leisure/dog_park
+taxi_service amenity/taxi
+distillery craft/distillery
+asian_fusion_restaurant amenity/restaurant/asian
+cajun_and_creole_restaurant amenity/restaurant/american
+canadian_restaurant amenity/restaurant
+comfort_food_restaurant amenity/restaurant
+health_food_restaurant amenity/restaurant
+appliance_repair_service craft/electronics_repair shop/appliance
+glass_and_mirror_sales_service craft/glaziery
+boxing_class leisure/sports_centre leisure/fitness_centre
+gymnastics_center leisure/sports_centre
+fitness_trainer leisure/fitness_centre
+food_truck_stand amenity/fast_food
+afghani_restaurant amenity/restaurant
+african_restaurant amenity/restaurant
+arabian_restaurant amenity/restaurant
+argentine_restaurant amenity/restaurant
+australian_restaurant amenity/restaurant
+austrian_restaurant amenity/restaurant
+bangladeshi_restaurant amenity/restaurant
+basque_restaurant amenity/restaurant
+belgian_restaurant amenity/restaurant
+caribbean_restaurant amenity/restaurant
+catalan_restaurant amenity/restaurant
+chicken_wings_restaurant amenity/restaurant
+colombian_restaurant amenity/restaurant
+cuban_restaurant amenity/restaurant
+eastern_european_restaurant amenity/restaurant
+egyptian_restaurant amenity/restaurant
+ethiopian_restaurant amenity/restaurant
+filipino_restaurant amenity/restaurant
+gluten_free_restaurant amenity/restaurant
+hawaiian_restaurant amenity/restaurant
+hot_dog_restaurant amenity/restaurant
+irish_restaurant amenity/restaurant
+jamaican_restaurant amenity/restaurant
+kosher_restaurant amenity/restaurant
+latin_american_restaurant amenity/restaurant
+lebanese_restaurant amenity/restaurant
+malaysian_restaurant amenity/restaurant
+moroccan_restaurant amenity/restaurant
+nepalese_restaurant amenity/restaurant
+pakistani_restaurant amenity/restaurant
+pan_asian_restaurant amenity/restaurant
+persian_restaurant amenity/restaurant
+peruvian_restaurant amenity/restaurant
+poke_restaurant amenity/restaurant
+portuguese_restaurant amenity/restaurant
+puerto_rican_restaurant amenity/restaurant
+salvadoran_restaurant amenity/restaurant
+soup_restaurant amenity/restaurant
+southern_american_restaurant amenity/restaurant
+sri_lankan_restaurant amenity/restaurant
+syrian_restaurant amenity/restaurant
+taiwanese_restaurant amenity/restaurant
+theme_restaurant amenity/restaurant
+venezuelan_restaurant amenity/restaurant
+hot_springs amenity/public_bath
+passport_and_visa_service shop/photo amenity/photo_booth
+swimming_instructor leisure/sports_centre/swimming leisure/swimming_pool
+day_care_preschool amenity/childcare amenity/kindergarten
+child_care_and_day_care amenity/childcare amenity/kindergarten
+ophthalmology amenity/doctors/ophthalmology amenity/doctors
+pediatric_clinic amenity/doctors/paediatrics amenity/doctors
+laser_tag leisure/pitch/paintball leisure/amusement_arcade
+hookah_bar amenity/hookah_lounge
+costume_store shop/party shop/clothes
+emissions_inspection amenity/vehicle_inspection
+paintball leisure/pitch/paintball
+lottery_vendor shop/lottery
+home_cleaning craft/cleaning
+cleaning_service craft/cleaning
+food_court amenity/food_court
+comedy_club amenity/theatre amenity/nightclub
+photo_booth_rental amenity/photo_booth shop/photo
+framing_store shop/frame
+mover office/moving_company
+tax_service office/tax_advisor office/accountant
+scuba_diving_center amenity/dive_centre shop/scuba_diving
+farm shop/farm
+tailor shop/tailor
+tutoring_service amenity/prep_school
+ferry_boat_company amenity/ferry_terminal
+audiology shop/hearing_aids healthcare/audiologist
+hearing_aid_store shop/hearing_aids
+newspaper_and_magazines_store shop/newsagent
+surf_store shop/water_sports
+cave natural/cave_entrance
+jazz_and_blues_venue amenity/events_venue
+archery_range leisure/sports_centre/shooting leisure/pitch/archery
+vocational_and_technical_school amenity/school amenity/college
+uniform_store shop/clothes
+psychotherapy healthcare/psychotherapist
+photography_service craft/photographer shop/photo
+photographer craft/photographer shop/photo
+tile_store shop/tiles
+cabin tourism/chalet tourism/apartment
+frozen_yogurt_shop amenity/ice_cream
+football_stadium leisure/pitch/american_football leisure/stadium
+paint_store shop/paint
+internet_cafe amenity/internet_cafe
+beer_wine_spirits_store shop/alcohol shop/wine
+lighthouse man_made/lighthouse
+visitor_center tourism/information/office
+towing_service shop/car_repair
+kids_recreation_and_party leisure/indoor_play

@@ -1,0 +1,535 @@
+SLICES OF THE TRAINING SET
+5467 lines with an answer, 464 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere           852  15.6%      924  16.9%    |  0.49                 669  12.2%   199   3.6%  4599  84.1%    22   4.7%
+things, whole text            1985  36.3%     2129  38.9%    |  0.50                1985  36.3%   255   4.7%  3227  59.0%     5   1.1%
+things, anywhere              3058  55.9%     3424  62.6%    |  0.67                2196  40.2%   292   5.3%  2979  54.5%    20   4.3%
+things and kinds, anywhere    3145  57.5%     3518  64.3%    |  0.67                2254  41.2%   304   5.6%  2909  53.2%    22   4.7%
+nearest by trigrams           3391  62.0%     4056  74.2%    |  0.77                2180  39.9%   321   5.9%  2966  54.3%    23   5.0%
+fastText, all places          2928  53.6%     3689  67.5%    |  0.86                1238  22.6%   302   5.5%  3927  71.8%    23   5.0%
+fastText, best place          3027  55.4%     3538  64.7%    |  0.86                1205  22.0%   169   3.1%  4093  74.9%    23   5.0%
+list, then fastText           3344  61.2%     3898  71.3%    |  0.67                2631  48.1%   425   7.8%  2411  44.1%    39   8.4%
+first answer is the best place: kind words, anywhere 14.3%, things, whole text 33.3%, things, anywhere 51.1%, things and kinds, anywhere 52.5%, nearest by trigrams 56.8%, fastText, all places 48.0%, fastText, best place 50.9%, list, then fastText 55.7%
+
+FROZEN TEST SET (78 s with training)
+845 lines with an answer, 162 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            86  10.2%       90  10.7%    |  0.49                  64   7.6%    20   2.4%   761  90.1%    14   8.6%
+things, whole text             345  40.8%      367  43.4%    |  0.50                 345  40.8%    40   4.7%   460  54.4%    11   6.8%
+things, anywhere               514  60.8%      565  66.9%    |  0.67                 378  44.7%    45   5.3%   422  49.9%    21  13.0%
+things and kinds, anywhere     521  61.7%      572  67.7%    |  0.67                 382  45.2%    46   5.4%   417  49.3%    25  15.4%
+nearest by trigrams            589  69.7%      680  80.5%    |  0.77                 331  39.2%    56   6.6%   458  54.2%    15   9.3%
+fastText, all places           538  63.7%      647  76.6%    |  0.86                 271  32.1%    41   4.9%   533  63.1%     9   5.6%
+fastText, best place           539  63.8%      624  73.8%    |  0.86                 236  27.9%    25   3.0%   584  69.1%     3   1.9%
+list, then fastText            596  70.5%      672  79.5%    |  0.67                 482  57.0%    65   7.7%   298  35.3%    30  18.5%
+first answer is the best place: kind words, anywhere 8.0%, things, whole text 34.2%, things, anywhere 50.8%, things and kinds, anywhere 51.5%, nearest by trigrams 60.0%, fastText, all places 53.4%, fastText, best place 55.1%, list, then fastText 58.6%
+
+whole lines
+190 lines with an answer, 48 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere             5   2.6%        5   2.6%    |  0.49                   5   2.6%     3   1.6%   182  95.8%     4   8.3%
+things, whole text              89  46.8%       93  48.9%    |  0.50                  89  46.8%    10   5.3%    91  47.9%     6  12.5%
+things, anywhere                99  52.1%      105  55.3%    |  0.67                  90  47.4%    10   5.3%    90  47.4%     7  14.6%
+things and kinds, anywhere     100  52.6%      106  55.8%    |  0.67                  91  47.9%    10   5.3%    89  46.8%    10  20.8%
+nearest by trigrams            118  62.1%      140  73.7%    |  0.77                  96  50.5%    14   7.4%    80  42.1%     3   6.2%
+fastText, all places           114  60.0%      137  72.1%    |  0.86                  72  37.9%    12   6.3%   106  55.8%     3   6.2%
+fastText, best place           120  63.2%      133  70.0%    |  0.86                  73  38.4%     7   3.7%   110  57.9%     1   2.1%
+list, then fastText            123  64.7%      136  71.6%    |  0.67                 105  55.3%    16   8.4%    69  36.3%    11  22.9%
+first answer is the best place: kind words, anywhere 1.6%, things, whole text 40.0%, things, anywhere 44.2%, things and kinds, anywhere 44.2%, nearest by trigrams 53.7%, fastText, all places 50.5%, fastText, best place 54.2%, list, then fastText 54.2%
+
+cut lines
+655 lines with an answer, 114 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            81  12.4%       85  13.0%    |  0.49                  59   9.0%    17   2.6%   579  88.4%    10   8.8%
+things, whole text             256  39.1%      274  41.8%    |  0.50                 256  39.1%    30   4.6%   369  56.3%     5   4.4%
+things, anywhere               415  63.4%      460  70.2%    |  0.67                 288  44.0%    35   5.3%   332  50.7%    14  12.3%
+things and kinds, anywhere     421  64.3%      466  71.1%    |  0.67                 291  44.4%    36   5.5%   328  50.1%    15  13.2%
+nearest by trigrams            471  71.9%      540  82.4%    |  0.77                 235  35.9%    42   6.4%   378  57.7%    12  10.5%
+fastText, all places           424  64.7%      510  77.9%    |  0.86                 199  30.4%    29   4.4%   427  65.2%     6   5.3%
+fastText, best place           419  64.0%      491  75.0%    |  0.86                 163  24.9%    18   2.7%   474  72.4%     2   1.8%
+list, then fastText            473  72.2%      536  81.8%    |  0.67                 377  57.6%    49   7.5%   229  35.0%    19  16.7%
+first answer is the best place: kind words, anywhere 9.9%, things, whole text 32.5%, things, anywhere 52.7%, things and kinds, anywhere 53.6%, nearest by trigrams 61.8%, fastText, all places 54.2%, fastText, best place 55.4%, list, then fastText 59.8%
+
+the wanted text is a listed word
+384 lines with an answer, 0 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            39  10.2%       42  10.9%    |  0.49                  30   7.8%    14   3.6%   340  88.5%     0   0.0%
+things, whole text             332  86.5%      354  92.2%    |  0.50                 332  86.5%    38   9.9%    14   3.6%     0   0.0%
+things, anywhere               334  87.0%      358  93.2%    |  0.67                 332  86.5%    38   9.9%    14   3.6%     0   0.0%
+things and kinds, anywhere     334  87.0%      359  93.5%    |  0.67                 332  86.5%    38   9.9%    14   3.6%     0   0.0%
+nearest by trigrams            340  88.5%      374  97.4%    |  0.77                 267  69.5%    36   9.4%    81  21.1%     0   0.0%
+fastText, all places           284  74.0%      342  89.1%    |  0.86                 148  38.5%    20   5.2%   216  56.2%     0   0.0%
+fastText, best place           295  76.8%      333  86.7%    |  0.86                 139  36.2%    14   3.6%   231  60.2%     0   0.0%
+list, then fastText            337  87.8%      364  94.8%    |  0.67                 335  87.2%    40  10.4%     9   2.3%     0   0.0%
+first answer is the best place: kind words, anywhere 7.8%, things, whole text 72.4%, things, anywhere 73.2%, things and kinds, anywhere 73.4%, nearest by trigrams 76.0%, fastText, all places 63.8%, fastText, best place 66.7%, list, then fastText 74.2%
+
+the wanted text is not a listed word
+461 lines with an answer, 0 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            47  10.2%       48  10.4%    |  0.49                  34   7.4%     6   1.3%   421  91.3%     0   0.0%
+things, whole text              13   2.8%       13   2.8%    |  0.50                  13   2.8%     2   0.4%   446  96.7%     0   0.0%
+things, anywhere               180  39.0%      207  44.9%    |  0.67                  46  10.0%     7   1.5%   408  88.5%     0   0.0%
+things and kinds, anywhere     187  40.6%      213  46.2%    |  0.67                  50  10.8%     8   1.7%   403  87.4%     0   0.0%
+nearest by trigrams            249  54.0%      306  66.4%    |  0.77                  64  13.9%    20   4.3%   377  81.8%     0   0.0%
+fastText, all places           254  55.1%      305  66.2%    |  0.86                 123  26.7%    21   4.6%   317  68.8%     0   0.0%
+fastText, best place           244  52.9%      291  63.1%    |  0.86                  97  21.0%    11   2.4%   353  76.6%     0   0.0%
+list, then fastText            259  56.2%      308  66.8%    |  0.67                 147  31.9%    25   5.4%   289  62.7%     0   0.0%
+first answer is the best place: kind words, anywhere 8.2%, things, whole text 2.4%, things, anywhere 32.1%, things and kinds, anywhere 33.2%, nearest by trigrams 46.6%, fastText, all places 44.7%, fastText, best place 45.6%, list, then fastText 45.6%
+
+false alarms on lines that want no place, and lines only one of the two gets right
+  BOTH- US en       crumbl                             cookies: shop/bakery  list None  fastText amenity/cafe 0.00
+  FASTT US en       gluten free pizza bro              gluten free pizza: amenity/restaurant/pizza|amenity/fast_food/pizza  list amenity/restaurant  fastText amenity/restaurant/pizza 0.12
+  BOTH- US en       breakfast burr                     breakfast burrito: amenity/fast_food/mexican|amenity/restaurant/mexican  list amenity/cafe  fastText amenity/cafe 0.15
+  BOTH- US en       chips and sal                      tortilla chips: amenity/restaurant/mexican|amenity/fast_food/mexican|shop/supermarket  list amenity/restaurant  fastText amenity/fast_food/fish_and_chips 0.83
+  BOTH- US en       crab legs all you can              crab legs: amenity/restaurant/seafood  list amenity/restaurant  fastText amenity/restaurant/french 0.00
+  LIST  US en       hot wings                          chicken wings: amenity/fast_food/wings|amenity/bar  list amenity/fast_food/wings  fastText amenity/fast_food 0.82
+  LIST  US en       philly cheeses                     cheesesteak: amenity/fast_food/sandwich|amenity/restaurant/american  list amenity/fast_food/sandwich  fastText None 0.00
+  BOTH- US en       cold bre                           cold brew coffee: amenity/cafe/coffee_shop  list amenity/cafe  fastText amenity/cafe 0.02
+  BOTH- US en       expresso mach                      espresso machine: shop/appliance|shop/kitchen  list amenity/cafe  fastText amenity/cafe/coffee_shop 0.77
+  FASTT US en       cupcak                             cupcakes: shop/bakery|shop/pastry  list None  fastText shop/bakery 0.00
+  BOTH- US en       froz yog                           frozen yogurt: amenity/ice_cream/frozen_yogurt|amenity/ice_cream  list leisure/fitness_centre/yoga  fastText leisure/fitness_centre/yoga 0.77
+  FASTT US en       paleta                             ice pop: amenity/ice_cream  list None  fastText amenity/ice_cream 0.92
+  LIST  US en       tamales by the doz                 tamales: amenity/restaurant/mexican|amenity/fast_food/mexican  list amenity/restaurant/mexican  fastText amenity/fast_food 0.03
+  FASTT US en       kosher del                         kosher food: shop/deli  list amenity/restaurant  fastText shop/deli 0.27
+  BOTH- US en       halal cart                         halal food: amenity/fast_food/kebab|amenity/fast_food  list amenity/restaurant  fastText amenity/hookah_lounge 0.00
+  FASTT US en       bottomless mim                     brunch: amenity/restaurant|amenity/bar  list None  fastText amenity/restaurant 0.75
+  LIST  US en       oil chan                           oil change: shop/car_repair  list shop/car_repair  fastText amenity/restaurant 0.26
+  FASTT US en       tire rotat                         tire rotation: shop/tyres|shop/car_repair  list None  fastText shop/tyres 1.00
+  BOTH- US en       fingerprint                        fingerprinting: amenity/police|shop/outpost  list None  fastText shop/copyshop 0.12
+  LIST  US en       baby formul                        baby formula: shop/supermarket|amenity/pharmacy  list amenity/pharmacy  fastText shop/baby_goods 1.00
+  BOTH- US en       fishing lic                        fishing licence: shop/fishing|shop/sports  list leisure/fishing  fastText leisure/fishing 0.87
+  BOTH- US en       crossbow                           crossbow: shop/hunting|shop/weapons|shop/sports  list None  fastText amenity/restaurant/seafood 0.01
+  LIST  US en       prom dres                          prom dress: shop/clothes|shop/boutique  list shop/clothes  fastText shop/fuel 0.00
+  LIST  US en       quinceañera dress                  quinceañera dress: shop/clothes/wedding|shop/clothes  list shop/clothes  fastText amenity/restaurant 0.16
+  LIST  US en       drop in dayc                       daycare: amenity/childcare|amenity/kindergarten  list amenity/kindergarten  fastText shop/toys 0.06
+  BOTH- US en       axe throw                          axe throwing: leisure/sports_centre|amenity/bar  list None  fastText amenity/cafe 0.00
+  LIST  US en       dry clean                          dry cleaning: shop/dry_cleaning  list shop/dry_cleaning  fastText amenity/restaurant 0.78
+  FASTT US en       wester union                       money transfer: amenity/money_transfer  list None  fastText amenity/money_transfer 0.15
+  NONE  US en       buffalo                            list amenity/fast_food/wings  fastText None  (=)
+  NONE  US en       sandwich ma                        list amenity/fast_food/sandwich  fastText None  (sandwich massachusetts)
+  NONE  US en       Pie To                             list None  fastText shop/bakery  (Pie Town nm)
+  NONE  US en       Coffee Coun                        list None  fastText amenity/cafe  (Coffee County)
+  NONE  US en       apple st                           list amenity/cafe  fastText None  (apple street)
+  NONE  US en       Noodle tx                          list None  fastText amenity/restaurant/noodle  (=)
+  BOTH- US es       tortas                             torta: amenity/fast_food/mexican|amenity/restaurant/mexican  list None  fastText shop/pastry 0.79
+  BOTH- US ko       순두부                                soft tofu stew: amenity/restaurant/korean  list None  fastText shop/butcher 0.08
+  LIST  CA en       beaver tai                         beavertail pastry: amenity/fast_food|shop/pastry  list amenity/fast_food  fastText shop/car_repair 0.01
+  BOTH- CA en       timbits                            donut holes: amenity/cafe/coffee_shop|amenity/fast_food/donut  list None  fastText shop/trade 0.03
+  FASTT CA en       butter tar                         butter tart: shop/bakery  list None  fastText shop/bakery 0.49
+  FASTT CA en       maple syr                          maple syrup: shop/supermarket|shop/gift  list amenity/restaurant  fastText shop/supermarket 0.32
+  BOTH- CA en       double doub                        coffee: amenity/cafe/coffee_shop  list amenity/fast_food  fastText amenity/fast_food 0.99
+  BOTH- CA en       nanaimo b                          nanaimo bar: shop/bakery|amenity/cafe  list None  fastText shop/beauty/nails 0.01
+  LIST  CA en       beer st                            beer: shop/alcohol  list shop/alcohol  fastText amenity/bar 0.80
+  BOTH- CA en       skate sharpen                      skate sharpening: shop/sports  list None  fastText shop/shoes 0.10
+  NONE  CA en       Medicine H                         list amenity/pharmacy  fastText None  (Medicine Hat)
+  BOTH- CA fr       queue de cast                      beavertail pastry: amenity/fast_food|shop/pastry  list historic/castle  fastText None 0.00
+  BOTH- CA fr       tire sur la nei                    maple taffy: amenity/restaurant|shop/farm  list None  fastText shop/tyres 0.99
+  LIST  MX es       tacos al past                      tacos al pastor: amenity/restaurant/mexican|amenity/fast_food/mexican  list amenity/restaurant/mexican  fastText amenity/fast_food 0.90
+  FASTT MX es       tacos de canas                     basket tacos: amenity/fast_food/mexican|amenity/marketplace  list amenity/restaurant/mexican  fastText amenity/fast_food/mexican 0.78
+  LIST  MX es       birria                             birria: amenity/restaurant/mexican|amenity/fast_food/mexican  list amenity/restaurant/mexican  fastText amenity/bar 0.87
+  LIST  MX es       pozole los jue                     pozole: amenity/restaurant/mexican  list amenity/restaurant/mexican  fastText amenity/fast_food/juice 0.03
+  BOTH- MX es       barbacoa dom                       barbacoa: amenity/restaurant/mexican|amenity/marketplace  list amenity/restaurant/barbecue  fastText amenity/restaurant/barbecue 0.06
+  BOTH- MX es       esquites                           street corn: amenity/fast_food/mexican|amenity/marketplace  list None  fastText landuse/winter_sports 0.16
+  FASTT MX es       michelada                          michelada: amenity/bar  list amenity/pub  fastText amenity/bar 0.99
+  LIST  MX es       cambio de ace                      oil change: shop/car_repair  list shop/car_repair  fastText amenity/bureau_de_change 0.55
+  BOTH- MX es       chile                              chilli pepper: shop/greengrocer|shop/spices|amenity/marketplace  list None  fastText amenity/restaurant/mexican 0.01
+  FASTT GT es       chuchitos                          chuchitos: amenity/fast_food|amenity/marketplace  list None  fastText amenity/fast_food 0.19
+  BOTH- GT es       shucos                             hot dog: amenity/fast_food/hot_dog  list None  fastText amenity/prep_school 0.05
+  BOTH- GT es       pepian                             pepián: amenity/restaurant  list None  fastText shop/bed 0.00
+  FASTT GT es       pollo campero                      fried chicken: amenity/fast_food/chicken  list None  fastText amenity/fast_food/chicken 0.38
+  NONE  GT es       Chocolá                            list shop/chocolate  fastText shop/chocolate  (=)
+  FASTT SV es       pupusa revue                       pupusas: amenity/restaurant|amenity/fast_food  list None  fastText amenity/restaurant 0.93
+  FASTT SV es       yuca fri                           fried cassava: amenity/restaurant|amenity/fast_food  list amenity/restaurant/chinese  fastText amenity/restaurant 0.14
+  FASTT HN es       baleada senc                       baleadas: amenity/fast_food|amenity/restaurant  list None  fastText amenity/restaurant 0.38
+  BOTH- NI es       quesill                            quesillo: amenity/fast_food|shop/dairy  list None  fastText None 0.00
+  BOTH- NI es       nacatamal                          nacatamal: amenity/restaurant|amenity/marketplace  list amenity/restaurant/mexican  fastText amenity/restaurant/mexican 0.51
+  BOTH- PA es       patacones                          fried plantain: amenity/restaurant|amenity/restaurant/seafood  list None  fastText amenity/fast_food 0.20
+  FASTT BZ en       fry jac                            fry jacks: amenity/restaurant|amenity/fast_food  list None  fastText amenity/fast_food 0.02
+  LIST  CU es       ropa viej                          ropa vieja: amenity/restaurant  list amenity/restaurant  fastText shop/clothes 0.06
+  BOTH- CU es       habanos                            cigars: shop/tobacco  list None  fastText shop/clothes 0.03
+  BOTH- CU es       frita cubana                       cuban burger: amenity/fast_food/burger|amenity/fast_food  list None  fastText amenity/restaurant 0.93
+  BOTH- DO es       chimi                              chimi burger: amenity/fast_food/burger|amenity/fast_food  list None  fastText amenity/restaurant/chinese 0.02
+  BOTH- PR es       quesitos                           quesito: shop/bakery  list None  fastText amenity/fast_food 0.40
+  LIST  JM en       beef pat                           beef patty: amenity/fast_food|shop/bakery  list shop/bakery  fastText shop/butcher 0.70
+  FASTT JM en       bammy and fis                      fried fish: amenity/restaurant/seafood|amenity/restaurant  list amenity/fast_food/fish_and_chips  fastText amenity/restaurant/seafood 0.05
+  BOTH- JM en       ackee                              ackee and saltfish: amenity/restaurant  list None  fastText amenity/cafe 0.00
+  FASTT BB en       flying fish cut                    flying fish sandwich: amenity/fast_food/sandwich|amenity/restaurant/seafood  list None  fastText amenity/restaurant/seafood 0.03
+  BOTH- GP fr       bokit                              bokit: amenity/fast_food/sandwich|amenity/fast_food  list None  fastText shop/kiosk 0.00
+  LIST  MQ fr       accras de mor                      cod fritters: amenity/restaurant/seafood|amenity/restaurant  list amenity/restaurant  fastText amenity/cafe 0.02
+  FASTT CW nl       batido                             fruit shake: amenity/fast_food/juice|amenity/fast_food  list None  fastText amenity/fast_food/juice 0.28
+  LIST  BR pt       açai na tig                        açaí bowl: amenity/fast_food|amenity/fast_food/juice  list amenity/fast_food/juice  fastText amenity/ice_cream 1.00
+  BOTH- BR pt       rodizio de sus                     sushi: amenity/restaurant/sushi|amenity/restaurant/japanese  list amenity/restaurant  fastText shop/bakery 0.01
+  LIST  BR pt       caldo de can                       sugarcane juice: amenity/fast_food/juice|amenity/marketplace  list amenity/fast_food/juice  fastText amenity/restaurant 0.64
+  FASTT BR pt       marmitex                           packed lunch: amenity/restaurant|amenity/fast_food  list None  fastText amenity/fast_food 0.63
+  LIST  BR pt       botijao de g                       gas cylinder: shop/gas  list shop/gas  fastText None 0.00
+  LIST  BR pt       troca de ol                        oil change: shop/car_repair  list shop/car_repair  fastText shop/appliance 0.09
+  NONE  BR pt       Feijó                              list amenity/restaurant  fastText None  (=)
+  LIST  BR pt       Queijo Mina                        minas cheese: shop/cheese|shop/supermarket  list shop/cheese  fastText None 0.00
+  FASTT AR es       facturas                           pastries: shop/bakery  list None  fastText shop/bakery 1.00
+  BOTH- AR es       birra artes                        craft beer: amenity/pub|amenity/bar  list amenity/pub/microbrewery  fastText amenity/pub/microbrewery 0.96
+  LIST  AR es       sin tacc                           gluten free food: shop/health_food|shop/bakery|amenity/restaurant  list amenity/restaurant  fastText shop/tyres 0.52
+  FASTT UY es       torta frita                        fried dough: amenity/fast_food|shop/bakery  list amenity/fast_food/mexican  fastText amenity/fast_food 0.99
+  BOTH- CL es       pastel de choc                     corn pie: amenity/restaurant  list shop/chocolate  fastText shop/bakery 0.92
+  FASTT CL es       empanada de pin                    empanadas: shop/bakery|amenity/fast_food  list amenity/restaurant  fastText shop/bakery 0.84
+  BOTH- CL es       once                               afternoon tea: amenity/cafe  list amenity/cafe/teahouse  fastText amenity/cafe/teahouse 0.84
+  BOTH- CL es       mote con hue                       mote con huesillo: amenity/fast_food  list shop/farm  fastText shop/motorcycle 0.02
+  BOTH- PE es       anticucho                          anticuchos: amenity/restaurant/barbecue|amenity/fast_food  list amenity/restaurant  fastText amenity/restaurant 0.25
+  BOTH- PE es       picaron                            picarones: amenity/fast_food  list None  fastText shop/travel_agency 0.01
+  LIST  PE es       lomo salt                          lomo saltado: amenity/restaurant  list amenity/restaurant  fastText shop/confectionery 0.18
+  FASTT PE es       pisco sou                          pisco sour: amenity/bar|amenity/restaurant  list shop/gift  fastText amenity/bar 0.96
+  FASTT BO es       api con past                       api drink: amenity/fast_food|amenity/marketplace  list shop/bakery  fastText amenity/fast_food 0.28
+  BOTH- EC es       bolon de ver                       bolón: amenity/restaurant  list shop/greengrocer  fastText shop/gas 0.02
+  FASTT CO es       arepa de hue                       egg arepa: amenity/fast_food  list amenity/restaurant  fastText amenity/fast_food 0.48
+  LIST  CO es       bandeja pai                        bandeja paisa: amenity/restaurant  list amenity/restaurant  fastText shop/tyres 0.54
+  FASTT CO es       buñuelo                            buñuelos: shop/bakery  list None  fastText shop/bakery 0.53
+  BOTH- VE es       tequeñ                             tequeños: amenity/fast_food|shop/bakery  list amenity/restaurant  fastText amenity/restaurant 0.00
+  BOTH- PY es       sopa paragu                        sopa paraguaya: amenity/restaurant|shop/bakery  list None  fastText amenity/restaurant/seafood 0.42
+  BOTH- PY es       terere                             tereré: shop/convenience  list shop/supermarket  fastText shop/supermarket 1.00
+  FASTT SR nl       moksi mei                          moksi meti: amenity/restaurant/chinese|amenity/restaurant  list None  fastText amenity/restaurant 0.01
+  BOTH- GY en       pepperp                            pepperpot: amenity/restaurant  list None  fastText None 0.00
+  LIST  GB en       bacon but                          bacon sandwich: amenity/cafe|amenity/fast_food/sandwich  list amenity/fast_food/sandwich  fastText None 0.00
+  LIST  GB en       chips and cur                      chips and curry sauce: amenity/fast_food/fish_and_chips|amenity/fast_food/chinese  list amenity/fast_food/fish_and_chips  fastText amenity/fast_food 0.98
+  BOTH- GB en       crisps                             potato crisps: shop/convenience|shop/supermarket  list None  fastText amenity/restaurant 0.00
+  LIST  GB en       biscuits                           biscuits: shop/supermarket|shop/convenience  list shop/supermarket  fastText shop/bakery 0.99
+  BOTH- GB en       cheeky nand                        peri peri chicken: amenity/fast_food/chicken  list None  fastText amenity/restaurant/turkish 0.01
+  BOTH- GB en       sausage rol                        sausage roll: shop/bakery  list None  fastText shop/butcher 0.30
+  BOTH- GB en       jacket pot                         jacket potato: amenity/cafe|amenity/fast_food  list amenity/restaurant/chinese  fastText shop/hardware 0.23
+  BOTH- GB en       real al                            real ale: amenity/pub  list amenity/pub/microbrewery  fastText shop/farm 0.78
+  FASTT GB en       school shoe                        school shoes: shop/shoes  list amenity/school  fastText shop/shoes 1.00
+  BOTH- GB en       calor g                            gas cylinder: shop/gas|shop/hardware  list None  fastText shop/farm 0.00
+  BOTH- GB en       screwfix                           tools and fixings: shop/hardware|shop/trade  list None  fastText shop/doityourself 0.23
+  BOTH- GB en       bouncy cast                        bouncy castle hire: shop/party|amenity/events_venue  list historic/castle  fastText amenity/restaurant 0.09
+  FASTT GB en       covid jab                          covid vaccination: amenity/pharmacy|amenity/clinic  list None  fastText amenity/pharmacy 1.00
+  LIST  GB en       vets open sun                      vet: amenity/veterinary  list amenity/veterinary  fastText shop/variety_store 0.01
+  NONE  GB en       Sandwich ken                       list amenity/fast_food/sandwich  fastText None  (Sandwich kent)
+  NONE  GB en       Sandwich bay                       list amenity/fast_food/sandwich  fastText None  (=)
+  BOTH- GB en       Bath bun                           bath bun: shop/bakery|amenity/cafe/teahouse  list amenity/restaurant/vietnamese  fastText amenity/public_bath 0.98
+  NONE  GB en       Bread St                           list shop/bakery  fastText None  (Bread Street)
+  NONE  GB en       Pudding La                         list None  fastText shop/butcher  (Pudding Lane)
+  BOTH- GB cy       cacen gri                          welsh cakes: shop/bakery|amenity/cafe  list amenity/restaurant/japanese  fastText craft/distillery 0.00
+  BOTH- IE en       spice ba                           spice bag: amenity/fast_food/chinese  list None  fastText shop/spices 0.16
+  LIST  IE en       pint of gui                        pint of guinness: amenity/pub|amenity/pub/irish  list amenity/pub  fastText amenity/bar 0.96
+  LIST  IE en       soda bre                           soda bread: shop/bakery  list shop/bakery  fastText amenity/restaurant 0.72
+  BOTH- IE en       hurley                             hurling stick: shop/sports  list None  fastText amenity/restaurant/german 0.04
+  LIST  FR fr       croissan                           croissant: shop/bakery  list shop/bakery  fastText amenity/fast_food/fish_and_chips 0.00
+  FASTT FR fr       patisserie orien                   middle eastern pastries: shop/pastry  list shop/confectionery  fastText shop/pastry 0.57
+  BOTH- FR fr       kouign                             kouign-amann: shop/bakery  list None  fastText amenity/marketplace 0.01
+  LIST  FR fr       resto chin                         chinese food: amenity/restaurant/chinese  list amenity/restaurant/chinese  fastText amenity/restaurant 0.99
+  FASTT FR fr       manger thaï                        thai food: amenity/restaurant/thai  list amenity/restaurant  fastText amenity/restaurant/thai 0.96
+  LIST  FR fr       bo bun                             bo bun: amenity/restaurant/vietnamese  list amenity/restaurant/vietnamese  fastText amenity/restaurant/noodle 0.58
+  BOTH- FR fr       raclette                           raclette: amenity/restaurant/french|shop/cheese  list amenity/restaurant  fastText amenity/restaurant 0.98
+  LIST  FR fr       apéro                              aperitif drinks: amenity/bar  list amenity/bar  fastText amenity/restaurant 0.00
+  LIST  FR fr       couches bé                         nappies: shop/supermarket|amenity/pharmacy  list shop/supermarket  fastText shop/baby_goods 0.99
+  FASTT FR fr       photo identit                      passport photo: amenity/photo_booth|shop/photo  list None  fastText shop/photo 0.97
+  BOTH- FR fr       Camembert                          camembert cheese: shop/cheese|shop/supermarket  list None  fastText shop/trade 0.00
+  LIST  DE de       kaffee und kuch                    coffee and cake: amenity/cafe|shop/pastry  list amenity/cafe  fastText amenity/cafe/coffee_shop 0.87
+  LIST  DE de       frühstück am so                    breakfast: amenity/cafe|shop/bakery  list amenity/cafe  fastText amenity/restaurant 0.84
+  LIST  DE de       berliner back                      berliner doughnut: shop/bakery  list shop/bakery  fastText None 0.00
+  BOTH- DE de       veganes ei                         vegan ice cream: amenity/ice_cream  list None  fastText amenity/restaurant 0.98
+  FASTT DE de       angelsch                           fishing licence: amenity/townhall|shop/fishing  list None  fastText shop/fishing 0.59
+  FASTT DE de       paketsch                           parcel: amenity/parcel_locker|amenity/post_office  list None  fastText amenity/parcel_locker 0.89
+  BOTH- DE de       frankfurter                        frankfurter sausage: amenity/fast_food/hot_dog|shop/butcher  list None  fastText None 0.00
+  NONE  DE de       Hamburg                            list amenity/fast_food/burger  fastText None  (=)
+  NONE  DE de       Essen                              list amenity/restaurant  fastText amenity/restaurant  (=)
+  BOTH- DE tr       türk kasab                         turkish butcher: shop/butcher  list None  fastText amenity/restaurant/turkish 0.12
+  BOTH- AT de       wiener schn                        wiener schnitzel: amenity/restaurant  list amenity/restaurant/german  fastText None 0.00
+  FASTT AT de       kaiserschm                         kaiserschmarrn: amenity/restaurant|amenity/cafe  list None  fastText amenity/restaurant 0.03
+  FASTT AT de       kebap 24                           kebab: amenity/fast_food/kebab  list None  fastText amenity/fast_food/kebab 0.99
+  LIST  CH de       gipfeli                            croissant: shop/bakery  list shop/bakery  fastText amenity/fast_food 0.04
+  BOTH- CH de       znüni                              morning snack: shop/bakery|amenity/cafe  list None  fastText tourism/viewpoint 0.01
+  BOTH- CH de       Aarau brat                         sausage: amenity/fast_food/hot_dog|shop/butcher  list amenity/fast_food/chicken  fastText shop/jewelry 0.02
+  FASTT CH fr       malakoff                           malakoff cheese fritter: amenity/restaurant  list None  fastText amenity/restaurant 0.36
+  BOTH- BE nl       trappist                           trappist beer: amenity/pub|shop/beverages  list None  fastText shop/e-cigarette 0.00
+  BOTH- BE nl       speculoo                           speculoos: shop/bakery|shop/supermarket  list None  fastText amenity/fast_food 0.01
+  BOTH- BE fr       pistolet amér                      filled roll: amenity/fast_food/sandwich  list None  fastText shop/car_repair 0.00
+  BOTH- NL nl       kapsal                             kapsalon fries: amenity/fast_food/kebab|amenity/fast_food  list shop/hairdresser  fastText shop/hairdresser 0.38
+  LIST  NL nl       stroopw                            stroopwafel: shop/bakery|amenity/marketplace  list shop/bakery  fastText shop/bag 0.00
+  FASTT NL nl       poffertj                           poffertjes: amenity/restaurant|amenity/fast_food  list amenity/cafe  fastText amenity/restaurant 0.85
+  FASTT NL nl       rijsttafel                         rijsttafel: amenity/restaurant/asian|amenity/restaurant  list None  fastText amenity/restaurant 0.04
+  LIST  NL nl       surinaamse broodj                  surinamese sandwich: amenity/fast_food/sandwich|amenity/restaurant  list amenity/fast_food/sandwich  fastText shop/garden_centre 0.00
+  BOTH- NL nl       vegan burg                         vegan burger: amenity/fast_food/burger  list amenity/restaurant  fastText amenity/restaurant 0.98
+  FASTT NL nl       bitterbal                          bitterballen: amenity/bar|amenity/cafe  list None  fastText amenity/bar 0.02
+  BOTH- NL nl       sinterklaas pak                    sinterklaas costume: shop/party  list amenity/post_office  fastText amenity/parcel_locker 0.01
+  FASTT LU fr       bouneschl                          bouneschlupp: amenity/restaurant  list None  fastText amenity/restaurant 0.38
+  LIST  ES es       tortilla de pat                    spanish omelette: amenity/bar|amenity/restaurant/spanish  list amenity/restaurant/spanish  fastText amenity/parcel_locker 0.06
+  FASTT ES es       pintxos                            pintxos: amenity/bar  list amenity/restaurant/spanish  fastText amenity/bar 1.00
+  BOTH- ES es       jamon iber                         iberian ham: shop/deli|shop/supermarket  list None  fastText amenity/cafe 0.48
+  BOTH- ES es       sidra natur                        cider: amenity/bar|amenity/restaurant  list shop/wine  fastText leisure/swimming_pool 0.03
+  BOTH- ES ca       pa amb tom                         bread with tomato: amenity/restaurant/spanish|amenity/restaurant  list amenity/restaurant/thai  fastText amenity/restaurant/thai 0.84
+  BOTH- ES ca       calçots                            calçots: amenity/restaurant|shop/greengrocer  list None  fastText shop/shoes 0.06
+  LIST  PT pt       pastel de na                       pastel de nata: shop/pastry|shop/bakery  list shop/bakery  fastText amenity/fast_food 0.98
+  BOTH- PT pt       pasteis de belem                   pastel de nata: shop/pastry  list None  fastText shop/bakery 0.85
+  BOTH- PT pt       ginjinha                           cherry liqueur: amenity/bar  list None  fastText amenity/restaurant 0.47
+  NONE  PT pt       Porto                              list amenity/ferry_terminal  fastText None  (=)
+  BOTH- IT it       pasticceria mign                   small pastries: shop/pastry  list shop/bakery  fastText shop/bakery 0.16
+  BOTH- IT it       paste per dom                      pastries: shop/pastry|shop/bakery  list aeroway/aerodrome  fastText amenity/fast_food 0.84
+  BOTH- IT it       pasta fresc                        fresh pasta: shop/pasta  list amenity/restaurant/italian  fastText amenity/restaurant/italian 0.01
+  BOTH- IT it       arancini                           arancini: amenity/fast_food  list amenity/restaurant/italian  fastText amenity/restaurant/italian 0.72
+  BOTH- IT it       cornetto e capp                    breakfast: amenity/cafe|shop/pastry  list shop/bakery  fastText leisure/fishing 0.01
+  LIST  IT it       tiramis                            tiramisu: shop/pastry|amenity/restaurant  list shop/pastry  fastText leisure/sports_centre/shooting 0.09
+  BOTH- IT it       giropizza                          all you can eat pizza: amenity/restaurant/pizza  list None  fastText amenity/fast_food/kebab 0.15
+  LIST  IT it       senza glut                         gluten free food: shop/health_food|amenity/restaurant  list amenity/restaurant  fastText shop/bakery 1.00
+  FASTT IT it       torta di comp                      birthday cake: shop/pastry  list shop/bakery  fastText shop/pastry 0.13
+  LIST  IT it       ricarica tele                      phone top-up: shop/tobacco|shop/mobile_phone  list shop/tobacco  fastText shop/convenience 0.72
+  BOTH- IT it       marca da boll                      revenue stamp: shop/tobacco  list None  fastText shop/bakery 0.04
+  LIST  IT it       bombola g                          gas cylinder: shop/gas|shop/hardware  list shop/gas  fastText shop/bakery 0.06
+  FASTT MT en       pastizz                            pastizzi: amenity/fast_food  list None  fastText amenity/fast_food 0.88
+  FASTT MT en       rabbit stew                        rabbit stew: amenity/restaurant  list None  fastText amenity/restaurant 0.08
+  FASTT GR el       γύρος πίτ                          gyros: amenity/fast_food/kebab|amenity/fast_food  list amenity/restaurant/greek  fastText amenity/fast_food/kebab 0.98
+  FASTT GR el       μπουγάτ                            bougatsa: shop/bakery|shop/pastry  list None  fastText shop/bakery 0.01
+  BOTH- GR el       λουκουμά                           loukoumades: shop/pastry|amenity/cafe  list amenity/fast_food/donut  fastText shop/confectionery 0.55
+  BOTH- GR el       καφές φρέντ                        freddo coffee: amenity/cafe/coffee_shop  list amenity/cafe  fastText amenity/cafe 1.00
+  BOTH- GR en       vegan gyr                          vegan gyros: amenity/fast_food/kebab|amenity/fast_food  list amenity/restaurant  fastText amenity/restaurant 0.52
+  BOTH- CY en       halloumi pi                        halloumi pitta: amenity/fast_food|amenity/fast_food/kebab  list None  fastText shop/bakery 0.07
+  BOTH- CY en       sheftal                            sheftalia: amenity/restaurant/greek|amenity/fast_food/kebab  list None  fastText amenity/events_venue 0.00
+  BOTH- CY el       σιεφταλι                           sheftalia: amenity/restaurant/greek|amenity/fast_food/kebab  list None  fastText shop/bag 0.00
+  BOTH- TR tr       balık ekm                          fish sandwich: amenity/fast_food/sandwich|amenity/restaurant/seafood  list shop/seafood  fastText amenity/post_office 0.07
+  BOTH- TR tr       midye dol                          stuffed mussels: amenity/fast_food|amenity/restaurant/seafood  list amenity/restaurant  fastText amenity/restaurant 0.84
+  BOTH- TR tr       çiğ köft                           çiğ köfte: amenity/fast_food  list amenity/restaurant/turkish  fastText amenity/marketplace 0.47
+  BOTH- TR tr       yaş past                           birthday cake: shop/pastry  list shop/bakery  fastText shop/bakery 0.16
+  FASTT TR tr       gözlem                             gözleme: amenity/restaurant|amenity/fast_food  list None  fastText amenity/restaurant 0.03
+  BOTH- TR tr       halı yık                           carpet cleaning: shop/laundry  list shop/carpet  fastText amenity/driving_school 0.07
+  LIST  TR tr       Simit Sar                          simit: shop/bakery  list shop/bakery  fastText shop/medical_supply 0.00
+  LIST  PL pl       pączk                              pączki: shop/bakery|shop/pastry  list shop/bakery  fastText amenity/parcel_locker 1.00
+  FASTT PL pl       tort urodz                         birthday cake: shop/pastry  list shop/bakery  fastText shop/pastry 1.00
+  BOTH- PL pl       żurek w chl                        sour rye soup: amenity/restaurant  list shop/bakery  fastText amenity/fast_food 0.21
+  FASTT PL pl       piwo kraf                          craft beer: amenity/pub|amenity/bar  list amenity/pub/microbrewery  fastText amenity/bar 0.99
+  BOTH- PL pl       odśnież                            snow shovel: shop/hardware|shop/doityourself  list None  fastText shop/clothes 0.01
+  NONE  PL pl       ul. Piekar                         list shop/bakery  fastText None  (ul. Piekarska)
+  NONE  PL pl       ul. Chleb                          list shop/bakery  fastText None  (ul. Chlebowa)
+  BOTH- CZ cs       svíčkov                            svíčková: amenity/restaurant  list None  fastText amenity/restaurant/vietnamese 0.00
+  BOTH- CZ cs       Budvar                             beer: amenity/pub|craft/brewery  list None  fastText shop/fuel 0.03
+  NONE  CZ cs       Pekařsk                            list None  fastText shop/bakery  (Pekařská)
+  BOTH- SK sk       bryndz                             bryndzové halušky: amenity/restaurant  list None  fastText shop/supermarket 0.96
+  BOTH- SK sk       zákuskyy                           cakes: shop/pastry  list None  fastText shop/bakery 0.61
+  BOTH- HU hu       szülinapi tor                      birthday cake: shop/pastry  list shop/bakery  fastText None 0.00
+  BOTH- RO ro       papanaș                            papanași: amenity/restaurant  list None  fastText amenity/restaurant/japanese 0.00
+  FASTT RO ro       tort anivers                       birthday cake: shop/pastry  list shop/bakery  fastText shop/pastry 0.95
+  FASTT RS sr-Latn  ćevapi sa kaj                      ćevapi: amenity/restaurant/barbecue|amenity/fast_food  list amenity/restaurant  fastText amenity/restaurant/barbecue 0.95
+  BOTH- RS sr-Latn  pljeskav                           pljeskavica: amenity/restaurant/barbecue|amenity/fast_food/burger  list amenity/restaurant  fastText amenity/restaurant 0.97
+  FASTT RS sr-Latn  torta za rođ                       birthday cake: shop/pastry  list shop/bakery  fastText shop/pastry 0.85
+  FASTT HR hr       janjetina s raž                    spit-roast lamb: amenity/restaurant|amenity/restaurant/barbecue  list None  fastText amenity/restaurant 0.99
+  BOTH- HR hr       crni riž                           black risotto: amenity/restaurant/seafood  list None  fastText amenity/restaurant 0.28
+  BOTH- SI sl       kremna rez                         cream slice: shop/pastry|amenity/cafe  list None  fastText office/estate_agent 0.00
+  BOTH- MK mk       тавче гравч                        tavče gravče: amenity/restaurant  list None  fastText shop/confectionery 0.03
+  BOTH- SE sv       fredagsmys                         friday snacks: shop/supermarket  list None  fastText amenity/fast_food 0.00
+  LIST  SE sv       semla                              semla bun: shop/bakery|amenity/cafe  list shop/bakery  fastText shop/bed 0.01
+  LIST  DK da       wienerbr                           danish pastry: shop/bakery  list shop/bakery  fastText None 0.00
+  BOTH- DK da       rød pøl                            red hot dog: amenity/fast_food/hot_dog  list amenity/police  fastText amenity/fast_food/chicken 0.20
+  LIST  DK da       lagkag                             layer cake: shop/bakery  list shop/bakery  fastText None 0.00
+  BOTH- NO nb       brunost                            brown cheese: shop/supermarket  list None  fastText amenity/cafe 0.07
+  BOTH- NO nb       lefse                              lefse: shop/bakery|shop/supermarket  list None  fastText shop/toys 0.00
+  LIST  NO nb       taco fred                          taco dinner: amenity/restaurant/mexican|shop/supermarket  list amenity/restaurant/mexican  fastText amenity/fast_food/mexican 0.17
+  FASTT NO nb       skismør                            ski waxing: shop/sports  list None  fastText shop/sports 0.23
+  LIST  FI fi       korvapuus                          cinnamon buns: shop/bakery|amenity/cafe  list shop/bakery  fastText shop/shoes 0.01
+  FASTT FI fi       lounasbuf                          lunch buffet: amenity/restaurant  list None  fastText amenity/restaurant 0.75
+  BOTH- FI fi       avantouint                         ice swimming: leisure/swimming_area|leisure/sauna  list None  fastText amenity/restaurant 0.22
+  FASTT IS is       kjötsúp                            lamb soup: amenity/restaurant  list None  fastText amenity/restaurant 0.03
+  LIST  IS is       pylsa með öl                       hot dog: amenity/fast_food/hot_dog  list amenity/fast_food/hot_dog  fastText shop/pet 0.32
+  BOTH- EE et       kohuke                             curd snack: shop/supermarket|shop/convenience  list None  fastText amenity/coworking_space 0.04
+  LIST  EE et       sünnipäevat                        birthday cake: shop/pastry|shop/bakery  list shop/bakery  fastText shop/shoes 0.01
+  BOTH- LV lv       kliņģer                            kringle pastry: shop/bakery  list None  fastText None 0.00
+  BOTH- LT lt       šakot                              šakotis: shop/bakery|shop/pastry  list None  fastText amenity/restaurant 0.37
+  FASTT RU ru       торт на зак                        custom cake: shop/pastry  list shop/bakery  fastText shop/pastry 1.00
+  BOTH- RU ru       доставка сущ                       sushi: amenity/fast_food/sushi|amenity/restaurant/sushi  list None  fastText amenity/fast_food 0.16
+  BOTH- RU ru       чебурек                            chebureki: amenity/fast_food  list None  fastText shop/bakery 0.97
+  BOTH- RU ru       вкусно и                           burgers: amenity/fast_food/burger  list None  fastText shop/wine 0.00
+  LIST  RU ru       подгузник                          nappies: shop/baby_goods|shop/supermarket|amenity/pharmacy  list shop/supermarket  fastText shop/clothes 0.29
+  NONE  RU ru       Гамбур                             list amenity/fast_food/burger  fastText None  (Гамбург)
+  FASTT UA uk       торт київськ                       kyiv cake: shop/pastry|shop/supermarket  list shop/bakery  fastText shop/pastry 0.93
+  LIST  UA uk       львівські кру                      croissants: shop/bakery|amenity/cafe  list shop/bakery  fastText amenity/restaurant/vietnamese 0.02
+  FASTT MD ro       plăcinte cu br                     pies: amenity/restaurant|shop/bakery  list None  fastText shop/bakery 0.99
+  LIST  GE ka       ხინკ                               khinkali: amenity/restaurant/georgian|amenity/restaurant  list amenity/restaurant/georgian  fastText shop/outdoor 0.01
+  FASTT GE en       kinkali tbil                       khinkali: amenity/restaurant/georgian  list None  fastText amenity/restaurant/georgian 0.04
+  LIST  AZ az       qutab                              qutab: amenity/restaurant|amenity/fast_food  list amenity/fast_food  fastText amenity/restaurant/french 0.00
+  BOTH- IE en       chicken fillet ro                  chicken fillet roll: shop/deli|shop/convenience  list None  fastText amenity/fast_food/chicken 0.85
+  BOTH- CZ cs       smažený sýr                        fried cheese: amenity/restaurant|amenity/fast_food  list shop/cheese  fastText shop/cheese 0.11
+  LIST  VN vi       ăn chay                            vegetarian food: amenity/restaurant  list amenity/restaurant  fastText amenity/cafe 0.62
+  LIST  VN vi       đổi bình g                         gas cylinder: shop/gas  list shop/gas  fastText shop/jewelry 0.41
+  LIST  VN vi       làm chìa kh                        keys cut: craft/key_cutter  list craft/key_cutter  fastText None 0.00
+  BOTH- VN en       ao dai tai                         ao dai tailor: shop/tailor|shop/clothes  list amenity/fast_food  fastText amenity/restaurant/thai 0.45
+  BOTH- TH th       ข้าวมันไก่                         chicken rice: amenity/restaurant/thai|amenity/fast_food/chicken  list amenity/restaurant/chinese  fastText amenity/restaurant/chinese 0.50
+  BOTH- TH th       อาหารอีส                           isan food: amenity/restaurant/thai  list amenity/restaurant  fastText amenity/restaurant 0.07
+  FASTT TH en       pad tai                            pad thai: amenity/restaurant/thai  list amenity/fast_food  fastText amenity/restaurant/thai 1.00
+  BOTH- TH en       muay thai cla                      muay thai class: amenity/dojo|leisure/fitness_centre  list amenity/restaurant/thai  fastText shop/mobile_phone 0.44
+  BOTH- LA en       khao soi luang                     khao soi: amenity/restaurant/noodle|amenity/restaurant  list amenity/restaurant/thai  fastText amenity/restaurant/thai 0.03
+  LIST  LA en       baguette sand                      filled baguette: amenity/fast_food/sandwich  list amenity/fast_food/sandwich  fastText shop/bakery 0.95
+  BOTH- KH km       នំប៉័ង                             bread: shop/bakery  list None  fastText shop/bag 0.06
+  LIST  MM en       tea leaf sal                       tea leaf salad: amenity/restaurant  list amenity/restaurant  fastText shop/greengrocer 0.01
+  FASTT MY ms       char kuey te                       char kway teow: amenity/restaurant/noodle|amenity/restaurant/chinese  list None  fastText amenity/restaurant/chinese 0.16
+  BOTH- MY ms       teh tar                            teh tarik: amenity/cafe|amenity/restaurant  list amenity/cafe/teahouse  fastText amenity/cafe/teahouse 0.07
+  LIST  MY ms       tukar minyak hit                   oil change: shop/car_repair|shop/motorcycle_repair  list shop/car_repair  fastText None 0.00
+  BOTH- MY ms       bekam                              cupping therapy: shop/massage  list None  fastText shop/clothes/second_hand 0.01
+  LIST  SG en       chilli cra                         chilli crab: amenity/restaurant/seafood|amenity/restaurant/chinese  list amenity/restaurant/seafood  fastText None 0.00
+  BOTH- SG en       chicken ri                         chicken rice: amenity/food_court|amenity/fast_food/chicken  list amenity/restaurant/chinese  fastText shop/butcher 0.41
+  FASTT SG en       kaya toa                           kaya toast: amenity/cafe  list amenity/fast_food/sandwich  fastText amenity/cafe 0.13
+  BOTH- SG en       bak kut t                          bak kut teh: amenity/restaurant/chinese  list None  fastText shop/kiosk 0.00
+  FASTT SG en       halal japan                        halal japanese food: amenity/restaurant/japanese  list amenity/restaurant  fastText amenity/restaurant/japanese 0.71
+  FASTT ID id       soto                               soto soup: amenity/restaurant  list None  fastText amenity/restaurant 1.00
+  LIST  ID id       martabak man                       sweet martabak: amenity/fast_food  list amenity/fast_food  fastText amenity/marketplace 0.87
+  BOTH- ID id       es teh jumb                        iced tea: amenity/fast_food  list amenity/cafe/teahouse  fastText shop/fabric 0.00
+  LIST  ID id       isi pul                            phone top-up: shop/mobile_phone|shop/convenience  list shop/convenience  fastText amenity/restaurant 0.29
+  LIST  ID id       tukang kun                         keys cut: craft/key_cutter  list craft/key_cutter  fastText shop/hairdresser/barber 0.07
+  FASTT ID en       surf board ren                     surfboard hire: shop/water_sports  list amenity/restaurant  fastText shop/water_sports 1.00
+  FASTT BN ms       ambuy                              ambuyat: amenity/restaurant  list None  fastText amenity/restaurant 0.00
+  BOTH- PH en       lechon manok                       roast chicken: amenity/fast_food/chicken  list amenity/restaurant  fastText amenity/restaurant 0.40
+  LIST  PH en       halo hal                           halo-halo: amenity/fast_food|amenity/ice_cream  list amenity/ice_cream  fastText shop/seafood 0.62
+  BOTH- PH en       milkt                              bubble tea: amenity/cafe/bubble_tea  list None  fastText shop/dairy 0.45
+  BOTH- PH en       lugaw                              rice porridge: amenity/fast_food|amenity/restaurant  list None  fastText amenity/fast_food/juice 0.01
+  FASTT PH en       load gca                           phone top-up: shop/convenience|shop/mobile_phone  list None  fastText shop/convenience 0.80
+  BOTH- CN zh       配钥                                 keys cut: craft/key_cutter|shop/locksmith  list None  fastText amenity/cafe 0.00
+  FASTT CN zh       剪头                                 haircut: shop/hairdresser|shop/hairdresser/barber  list None  fastText shop/hairdresser 0.00
+  NONE  CN zh       土耳其                                list amenity/fast_food/kebab  fastText None  (=)
+  BOTH- HK zh       車仔                                 cart noodles: amenity/restaurant/noodle  list None  fastText amenity/cafe 0.00
+  LIST  HK en       egg tar                            egg tart: shop/bakery|shop/pastry  list shop/bakery  fastText shop/supermarket 0.01
+  BOTH- MO en       pork chop bu                       pork chop bun: amenity/fast_food/sandwich|amenity/cafe  list None  fastText amenity/restaurant 0.97
+  BOTH- TW zh       臭豆                                 stinky tofu: amenity/fast_food|amenity/marketplace  list None  fastText amenity/cafe 0.00
+  BOTH- TW zh       滷肉                                 braised pork rice: amenity/restaurant|amenity/fast_food  list None  fastText shop/butcher 0.00
+  FASTT TW zh       洗衣                                 laundry: shop/laundry/self_service|shop/laundry  list None  fastText shop/laundry/self_service 0.17
+  LIST  JP ja       回転寿                                conveyor belt sushi: amenity/restaurant/sushi  list amenity/restaurant/sushi  fastText shop/bag 0.01
+  FASTT JP ja       たいや                                taiyaki: amenity/fast_food|shop/confectionery  list None  fastText amenity/fast_food 0.94
+  LIST  JP ja       証明写                                passport photo: amenity/photo_booth|shop/photo  list shop/photo  fastText shop/pet 0.00
+  BOTH- JP ja       つけ麺                                tsukemen ramen: amenity/restaurant/ramen  list amenity/restaurant/noodle  fastText office/moving_company 0.00
+  FASTT JP en       vegetarian ramen                   vegetarian ramen: amenity/restaurant/ramen  list amenity/restaurant  fastText amenity/restaurant/ramen 0.09
+  BOTH- JP en       wagyu kob                          wagyu beef: amenity/restaurant/steakhouse|amenity/restaurant/japanese  list None  fastText amenity/marketplace 0.02
+  BOTH- JP en       yukata rent                        yukata hire: shop/clothes  list amenity/bicycle_rental  fastText shop/clothes/suits 0.04
+  LIST  KR ko       비빔                                 bibimbap: amenity/restaurant/korean  list amenity/restaurant/korean  fastText amenity/restaurant 0.04
+  FASTT KR ko       치맥                                 fried chicken and beer: amenity/fast_food/chicken|amenity/pub  list amenity/restaurant/korean  fastText amenity/fast_food/chicken 0.99
+  LIST  KR ko       열쇠                                 keys cut: craft/key_cutter  list craft/key_cutter  fastText shop/locksmith 0.99
+  LIST  KR ko       생일케                                birthday cake: shop/bakery  list shop/bakery  fastText shop/outdoor 0.00
+  BOTH- KR en       kimchi jjig                        kimchi stew: amenity/restaurant/korean  list None  fastText shop/supermarket 0.02
+  BOTH- KP en       naengmy                            cold noodles: amenity/restaurant/korean|amenity/restaurant/noodle  list None  fastText shop/beauty/nails 0.00
+  LIST  IN en       masala dos                         masala dosa: amenity/restaurant/indian  list amenity/restaurant/indian  fastText amenity/fast_food/pizza 0.01
+  BOTH- IN en       veg momo                           momos: amenity/fast_food|amenity/restaurant/chinese  list amenity/restaurant  fastText amenity/restaurant 0.92
+  BOTH- IN en       chowmin                            chow mein: amenity/restaurant/chinese|amenity/fast_food/chinese  list None  fastText amenity/restaurant 0.00
+  BOTH- IN en       paan                               paan: shop/kiosk|shop/tobacco  list None  fastText amenity/cafe 0.00
+  LIST  IN en       school unif                        school uniform: shop/clothes  list shop/clothes  fastText shop/shoes 0.04
+  LIST  IN en       key maker                          keys cut: craft/key_cutter  list craft/key_cutter  fastText shop/locksmith 0.98
+  BOTH- IN en       bike servic                        motorcycle service: shop/motorcycle_repair  list shop/bicycle  fastText shop/bicycle 0.41
+  FASTT IN en       covid tes                          covid test: healthcare/laboratory|amenity/hospital  list amenity/pharmacy  fastText healthcare/laboratory 1.00
+  LIST  IN en       ladies tail                        tailor: shop/tailor|craft/dressmaker  list shop/tailor  fastText amenity/restaurant/thai 0.02
+  BOTH- IN hi       समोस                               samosa: amenity/fast_food/indian|shop/confectionery  list amenity/restaurant/indian  fastText leisure/sports_centre/swimming 0.00
+  LIST  IN hi       दर्ज                               tailor: shop/tailor  list shop/tailor  fastText shop/travel_agency 0.00
+  LIST  IN hi       गैस सिलें                          gas cylinder: shop/gas  list shop/gas  fastText amenity/fuel 0.09
+  BOTH- IN hi-Latn  shaadi ka jod                      wedding outfit: shop/clothes/wedding|shop/clothes  list None  fastText amenity/marketplace 0.03
+  LIST  PK en       chapli keb                         chapli kebab: amenity/fast_food/kebab|amenity/restaurant  list amenity/fast_food/kebab  fastText amenity/fast_food 0.39
+  BOTH- PK en       karahi lah                         karahi: amenity/restaurant|amenity/restaurant/indian  list amenity/restaurant/turkish  fastText shop/pastry 0.07
+  BOTH- BD en       sari dhanm                         saree: shop/clothes|shop/fashion  list None  fastText shop/mobile_phone_accessories 0.02
+  BOTH- LK en       ceylon te                          ceylon tea: shop/tea  list None  fastText amenity/cafe/teahouse 0.11
+  LIST  NP en       momo tham                          momos: amenity/restaurant|amenity/fast_food  list amenity/restaurant  fastText amenity/restaurant/thai 0.04
+  LIST  NP en       dal bha                            dal bhat: amenity/restaurant  list amenity/restaurant  fastText amenity/fast_food/indian 0.12
+  FASTT NP en       trekking boo                       hiking boots: shop/outdoor  list shop/books  fastText shop/outdoor 0.91
+  FASTT BT en       ema dat                            ema datshi: amenity/restaurant  list shop/confectionery  fastText amenity/restaurant 0.09
+  BOTH- MV en       mas hun                            mas huni: amenity/restaurant|amenity/cafe  list None  fastText shop/pet_grooming 0.01
+  LIST  AF fa       منت                                mantu: amenity/restaurant  list amenity/restaurant  fastText shop/trade 0.00
+  FASTT IR fa       قورمه س                            ghormeh sabzi: amenity/restaurant  list None  fastText amenity/restaurant 0.00
+  FASTT IR fa       کیک تول                            birthday cake: shop/pastry  list shop/bakery  fastText shop/pastry 1.00
+  LIST  IR fa       کلید ساز                           keys cut: craft/key_cutter|shop/locksmith  list craft/key_cutter  fastText amenity/events_venue 0.03
+  FASTT IQ ar       مسكوف                              masgouf: amenity/restaurant/seafood|amenity/restaurant  list None  fastText amenity/restaurant/seafood 0.51
+  LIST  LB ar       مناقي                              manakish: shop/bakery|amenity/fast_food  list shop/bakery  fastText amenity/events_venue 0.00
+  BOTH- IL he       פלאפל כש                           falafel: amenity/fast_food|amenity/fast_food/kebab  list amenity/restaurant  fastText amenity/restaurant 0.97
+  BOTH- IL en       kosher sush                        kosher sushi: amenity/restaurant/sushi  list amenity/restaurant  fastText shop/deli 0.08
+  FASTT SA ar       تايلند                             thai food: amenity/restaurant/thai  list None  fastText amenity/restaurant/thai 0.99
+  FASTT SA ar       عباي                               abaya: shop/clothes  list None  fastText shop/clothes 0.01
+  LIST  SA ar       اسطوانة غا                         gas cylinder: shop/gas  list shop/gas  fastText amenity/fuel 0.13
+  BOTH- SA en       albaik jed                         fried chicken: amenity/fast_food/chicken  list None  fastText amenity/ice_cream 0.01
+  BOTH- BH en       halwa showai                       bahraini sweets: shop/confectionery  list None  fastText amenity/restaurant 0.04
+  FASTT OM en       shuwa                              shuwa: amenity/restaurant  list None  fastText amenity/restaurant 0.93
+  BOTH- YE ar       سلت                                saltah: amenity/restaurant  list None  fastText amenity/cafe 0.00
+  FASTT EG ar       كشري الت                           koshary: amenity/fast_food  list amenity/restaurant  fastText amenity/fast_food 0.02
+  BOTH- EG ar       فول وطعم                           ful and falafel: amenity/fast_food  list amenity/restaurant  fastText amenity/restaurant 0.99
+  BOTH- EG ar       حواوش                              hawawshi: amenity/fast_food|shop/bakery  list None  fastText amenity/money_transfer 0.02
+  BOTH- MA fr       pastilla                           pastilla: amenity/restaurant|shop/pastry  list None  fastText shop/bakery 0.14
+  FASTT MA ar       مسمن                               msemen: shop/bakery  list None  fastText shop/bakery 0.71
+  BOTH- TN fr       bambal                             bambalouni: amenity/fast_food|shop/bakery  list None  fastText amenity/restaurant 0.00
+  FASTT DZ fr       garantit                           garantita: amenity/fast_food  list None  fastText amenity/fast_food 0.01
+  BOTH- LY ar       بازين                              bazin: amenity/restaurant  list None  fastText amenity/fuel 0.06
+  LIST  NG en       pepper sou                         pepper soup: amenity/restaurant|amenity/bar  list amenity/restaurant  fastText None 0.00
+  BOTH- NG en       small ch                           small chops: craft/caterer|amenity/fast_food  list None  fastText shop/pastry 0.09
+  LIST  NG en       asoebi mater                       aso ebi fabric: shop/fabric  list shop/fabric  fastText shop/bed 0.02
+  BOTH- GH en       kelewel                            kelewele: amenity/fast_food  list None  fastText None 0.00
+  FASTT GH en       kente clo                          kente cloth: shop/fabric  list shop/clothes  fastText shop/fabric 0.03
+  BOTH- SN fr       dibi agn                           grilled lamb: amenity/restaurant/barbecue  list None  fastText shop/travel_agency 0.01
+  FASTT CD fr       poulet mayo                        chicken with mayonnaise: amenity/fast_food|amenity/restaurant  list None  fastText amenity/restaurant 0.85
+  FASTT BJ fr       amiwo                              amiwo: amenity/restaurant  list None  fastText amenity/restaurant 0.38
+  FASTT SL en       cassava lea                        cassava leaves stew: amenity/restaurant  list amenity/driving_school  fastText amenity/restaurant 0.88
+  BOTH- ET en       buna ceremon                       ethiopian coffee: amenity/cafe  list None  fastText shop/supermarket 0.01
+  BOTH- ER en       zign                               zigni stew: amenity/restaurant  list None  fastText shop/tobacco 0.16
+  BOTH- KE sw       mandaz                             mandazi: amenity/fast_food|shop/bakery  list None  fastText amenity/cafe 0.42
+  LIST  TZ sw       chipsi may                         chips and eggs: amenity/fast_food  list amenity/fast_food  fastText amenity/fast_food/fish_and_chips 0.07
+  BOTH- TZ sw       urojo                              urojo soup: amenity/fast_food  list None  fastText shop/pet 0.01
+  FASTT RW en       brochett                           goat brochettes: amenity/restaurant/barbecue|amenity/bar  list None  fastText amenity/restaurant/barbecue 1.00
+  BOTH- SO so       canjeer                            canjeero: amenity/restaurant  list None  fastText amenity/pub 0.01
+  FASTT MG fr       romazav                            romazava: amenity/restaurant  list None  fastText amenity/restaurant 0.02
+  FASTT MU en       dholl pur                          dholl puri: amenity/fast_food|amenity/fast_food/indian  list None  fastText amenity/fast_food/indian 0.07
+  BOTH- MU en       gato pim                           gateau piment: amenity/fast_food  list None  fastText shop/jewelry 0.01
+  BOTH- RE fr       rougail sauc                       rougail saucisse: amenity/restaurant  list None  fastText shop/butcher 0.03
+  LIST  ZA en       bunny ch                           bunny chow: amenity/fast_food/indian|amenity/fast_food  list amenity/fast_food/indian  fastText shop/bakery 0.65
+  FASTT ZA en       braai mea                          barbecue meat: shop/butcher  list amenity/restaurant/barbecue  fastText shop/butcher 1.00
+  FASTT ZA en       gatsb                              gatsby sandwich: amenity/fast_food/sandwich|amenity/fast_food  list None  fastText amenity/fast_food 0.07
+  FASTT ZA en       biltong                            biltong: shop/butcher|shop/deli  list None  fastText shop/butcher 0.98
+  BOTH- ZA af       koeksis                            koeksisters: shop/bakery  list None  fastText shop/pastry 0.69
+  BOTH- ZA af       vetkoe                             vetkoek: amenity/fast_food|shop/bakery  list None  fastText shop/clothes/workwear 0.01
+  FASTT NA en       kapana                             kapana grilled beef: amenity/marketplace|amenity/restaurant/barbecue  list None  fastText amenity/marketplace 0.03
+  FASTT NA de       apfelkuchen swak                   apple cake: amenity/cafe|shop/bakery  list None  fastText amenity/cafe 0.05
+  FASTT MZ pt       frango à zamb                      piri-piri chicken: amenity/fast_food/chicken|amenity/restaurant  list None  fastText amenity/fast_food/chicken 0.79
+  FASTT AO pt       muamb                              muamba chicken: amenity/restaurant  list None  fastText amenity/restaurant 0.94
+  FASTT CV pt       cachup                             cachupa: amenity/restaurant  list None  fastText amenity/restaurant 1.00
+  BOTH- AU en       snag                               sausage: shop/butcher|amenity/restaurant/barbecue  list None  fastText shop/optician 0.00
+  FASTT AU en       yiros adel                         gyros: amenity/fast_food/kebab  list amenity/restaurant/greek  fastText amenity/fast_food/kebab 0.08
+  BOTH- AU en       chicken parm                       chicken parmigiana: amenity/pub  list None  fastText amenity/fast_food/chicken 0.27
+  BOTH- AU en       halal snack p                      halal snack pack: amenity/fast_food/kebab  list amenity/restaurant  fastText office/estate_agent 0.02
+  BOTH- AU en       lamingt                            lamingtons: shop/bakery  list None  fastText shop/lighting 0.06
+  BOTH- AU en       swap and go                        gas cylinder: shop/gas|amenity/fuel|shop/hardware  list None  fastText amenity/restaurant 0.97
+  LIST  NZ en       mince and che                      mince and cheese pie: shop/bakery  list shop/bakery  fastText None 0.00
+  BOTH- NZ en       hokey pok                          hokey pokey ice cream: amenity/ice_cream  list amenity/restaurant  fastText amenity/restaurant 0.53
+  LIST  FJ en       kokod                              kokoda fish: amenity/restaurant/seafood|amenity/restaurant  list amenity/restaurant  fastText amenity/marketplace 0.83
+  FASTT NC fr       bougna                             bougna: amenity/restaurant  list None  fastText amenity/restaurant 1.00
+  BOTH- PG en       buai                               betel nut: amenity/marketplace  list None  fastText amenity/fast_food/juice 0.00
+  BOTH- GU en       chamorro bb                        chamorro barbecue: amenity/restaurant/barbecue  list None  fastText amenity/cafe/bubble_tea 0.00
+  BOTH- KZ kk       бауырс                             baursak: shop/bakery  list None  fastText amenity/fuel 0.01
+  BOTH- TJ ru       курутоб                            qurutob: amenity/restaurant  list None  fastText shop/bakery 0.02
+  NONE  US en       Oyster B                           list amenity/restaurant/seafood  fastText None  (Oyster Bay)
+  NONE  ID id       Pasar Ikan                         list shop/seafood  fastText None  (=)
+  NONE  DE de       Fischmarkt                         list shop/seafood  fastText None  (=)
+  NONE  ZA en       Coffee Ba                          list amenity/cafe  fastText amenity/cafe  (Coffee Bay)
+  NONE  JM en       Coffee gr                          list amenity/cafe  fastText amenity/cafe  (Coffee grove)
+  BOTH- KY en       turtle ste                         turtle stew: amenity/restaurant  list amenity/restaurant/steakhouse  fastText None 0.00
+  LIST  BM en       fish sandw                         fish sandwich: amenity/fast_food/sandwich  list amenity/fast_food/sandwich  fastText amenity/restaurant/barbecue 0.12
+  FASTT BM en       rum swiz                           rum swizzle: amenity/bar|amenity/pub  list craft/distillery  fastText amenity/bar 0.06
+  FASTT AG en       fungee and pep                     fungie and pepperpot: amenity/restaurant  list None  fastText amenity/restaurant 1.00
+  BOTH- DM en       bush t                             herbal tea: shop/tea|amenity/marketplace  list None  fastText shop/copyshop 0.01
+  LIST  LC en       green fig and salt                 green fig and saltfish: amenity/restaurant  list amenity/restaurant  fastText shop/confectionery 0.03
+  BOTH- FO fo       skerpikj                           fermented mutton: shop/butcher|amenity/restaurant  list None  fastText landuse/winter_sports 0.01
+  BOTH- GL da       kaffemi                            coffee and cake: amenity/cafe  list None  fastText amenity/cafe/coffee_shop 0.99
+  BOTH- AD ca       trinxat                            trinxat: amenity/restaurant  list None  fastText shop/bed 0.00
+  BOTH- LI de       käsknöp                            cheese spaetzle: amenity/restaurant  list None  fastText shop/bag 0.02
+  BOTH- MC fr       barbajuan                          barbajuan: amenity/fast_food|amenity/restaurant  list None  fastText shop/hairdresser/barber 0.01
+  BOTH- XK sq       flija                              flia: amenity/restaurant|shop/bakery  list None  fastText shop/confectionery 0.01
+  BOTH- ME sr-Latn  priganice                          fritters: amenity/fast_food|amenity/restaurant  list None  fastText healthcare/laboratory 0.01
+  BOTH- ML fr       tigadèg                            peanut stew: amenity/restaurant  list None  fastText shop/tobacco 0.01
+  FASTT BF fr       riz gr                             fried rice with stew: amenity/restaurant  list None  fastText amenity/restaurant 0.94
+  FASTT GA fr       nyembw                             nyembwe chicken: amenity/restaurant  list None  fastText amenity/restaurant 1.00
+  BOTH- SC en       ladob                              ladob: amenity/restaurant  list None  fastText shop/electronics 0.64
+  FASTT KM fr       langouste vanil                    lobster in vanilla sauce: amenity/restaurant/seafood  list None  fastText amenity/restaurant/seafood 0.04
+  FASTT MW en       chambo and ch                      chambo fish: amenity/restaurant/seafood|amenity/restaurant  list None  fastText amenity/restaurant 1.00
+  FASTT BW en       seswa                              seswaa: amenity/restaurant  list None  fastText amenity/restaurant 1.00
+  FASTT LS en       papa and mor                       pap and greens: amenity/restaurant  list None  fastText amenity/restaurant 0.98
+  BOTH- DJ fr       skoudehk                           skoudehkaris: amenity/restaurant  list None  fastText shop/shoes 0.00
+  FASTT TO en       lu sip                             lu sipi: amenity/restaurant  list None  fastText amenity/restaurant 0.01
+  BOTH- VU en       laplap                             lap lap: amenity/marketplace|amenity/restaurant  list None  fastText leisure/pitch/soccer 0.02
+  FASTT US en       fuh noodle soup                    pho: amenity/restaurant/vietnamese|amenity/restaurant/noodle  list amenity/restaurant/chinese  fastText amenity/restaurant/noodle 0.83
+  BOTH- US en       taco bell cant                     tacos: amenity/fast_food/mexican  list amenity/restaurant/mexican  fastText amenity/restaurant/mexican 0.34
+  BOTH- US en       chips                              potato chips: shop/supermarket|shop/convenience  list None  fastText amenity/fast_food/fish_and_chips 0.92
+  BOTH- DE de       chips                              potato chips: shop/supermarket|shop/convenience  list None  fastText amenity/fast_food/fish_and_chips 0.92
+  LIST  DE de       hambur                             hamburger: amenity/fast_food/burger  list amenity/fast_food/burger  fastText None 0.00
+  NONE  NL nl       Turk                               list amenity/restaurant/turkish  fastText None  (Turkije)
+  NONE  IT it       Bar                                list amenity/bar  fastText None  (Bari)
+  FASTT IT it       torta                              cake: shop/pastry|shop/bakery  list amenity/fast_food/mexican  fastText shop/pastry 0.86
+  BOTH- ES es       jamon                              ham: shop/deli|shop/supermarket|shop/butcher  list None  fastText amenity/cafe 0.99
+  LIST  ES es       tortilla                           spanish omelette: amenity/bar|amenity/restaurant/spanish  list amenity/restaurant/spanish  fastText shop/convenience 0.59
+  FASTT BR pt       torta de fran                      chicken pie: shop/bakery  list amenity/fast_food/mexican  fastText shop/bakery 0.96
+  FASTT TL tet      ikan sab                           grilled fish: amenity/restaurant/seafood  list amenity/fast_food  fastText amenity/restaurant/seafood 0.06
+  NONE  NZ en       Mt Cheese                          list shop/cheese  fastText None  (Mt Cheeseman)
+  NONE  NA en       Sandwich har                       list amenity/fast_food/sandwich  fastText None  (Sandwich harbour)
+  FASTT SE sv       vinterdäk                          winter tyres: shop/tyres|shop/car_repair  list None  fastText shop/tyres 0.10

@@ -1,0 +1,589 @@
+# Words that may stand beside what a search is for, to be looked for in real searches by asides.py. `how` says how the place should be or what is asked about it, `here` that it is near the person.
+how	en	best
+how	en	the best
+how	en	cheap
+how	en	cheapest
+how	en	good
+how	en	great
+how	en	top
+how	en	top rated
+how	en	top 10
+how	en	best rated
+how	en	highly rated
+how	en	affordable
+how	en	budget
+how	en	inexpensive
+how	en	expensive
+how	en	fancy
+how	en	nice
+how	en	nicest
+how	en	upscale
+how	en	luxury
+how	en	cool
+how	en	cute
+how	en	cozy
+how	en	romantic
+how	en	quiet
+how	en	popular
+how	en	famous
+how	en	local
+how	en	authentic
+how	en	traditional
+how	en	big
+how	en	bigger
+how	en	biggest
+how	en	large
+how	en	largest
+how	en	small
+how	en	smallest
+how	en	old
+how	en	oldest
+how	en	newest
+how	en	clean
+how	en	free
+how	en	open
+how	en	open now
+how	en	open late
+how	en	open today
+how	en	open sunday
+how	en	open on sundays
+how	en	open 24 hours
+how	en	24 hour
+how	en	24/7
+how	en	24h
+how	en	late night
+how	en	all night
+how	en	early morning
+how	en	kid friendly
+how	en	for kids
+how	en	family friendly
+how	en	dog friendly
+how	en	pet friendly
+how	en	wheelchair accessible
+how	en	with parking
+how	en	with outdoor seating
+how	en	outdoor
+how	en	indoor
+how	en	with a view
+how	en	with wifi
+how	en	closest
+how	en	nearest
+how	en	walking distance
+how	en	tonight
+how	en	today
+how	en	tomorrow
+how	en	this weekend
+how	en	on sunday
+how	en	on christmas day
+how	en	delivery
+how	en	takeaway
+how	en	take out
+how	en	to go
+how	en	drive thru
+how	en	walk in
+how	en	same day
+how	en	emergency
+how	en	where can i get
+how	en	where can i find
+how	en	where to buy
+how	en	place to buy
+how	en	buy a
+how	en	buy an
+how	en	buy some
+how	en	places to
+how	en	somewhere to
+how	en	i need
+how	en	looking for
+how	en	find
+how	en	show me
+how	en	for two
+how	en	for groups
+how	en	reservations
+how	en	with kids
+how	en	with children
+how	en	with free wifi
+how	en	where can i
+how	en	where do i
+how	en	where is
+how	en	where are
+how	en	where to
+how	en	where to get
+how	en	where to find
+how	en	i want
+how	en	i want to
+how	en	i want some
+how	en	can i get
+how	en	a place to
+how	en	place to
+how	en	places for
+how	en	somewhere for
+how	en	somewhere with
+how	en	some
+how	en	any
+how	en	good place to
+how	en	best place to
+how	en	in the area
+how	en	near my location
+how	en	that is open
+how	en	that are open
+how	en	thats open
+how	en	open right now
+how	en	right now
+how	en	on a budget
+how	en	for free
+how	en	for dogs
+how	en	for cats
+how	en	with dogs
+how	en	for adults
+how	en	for teens
+how	en	for babies
+how	en	for beginners
+how	en	for one
+how	en	location
+how	en	locations
+how	en	branch
+how	en	hours
+how	en	opening hours
+how	en	opening times
+how	en	operating hours
+how	en	store hours
+how	en	business hours
+how	en	opening hours of
+how	en	hours of
+how	en	menu
+how	en	menu for
+how	en	menu of
+how	en	food menu
+how	en	restaurant menu
+how	en	reviews
+how	en	reviews for
+how	en	reviews of
+how	en	customer reviews
+how	en	ratings
+how	en	booking
+how	en	tickets
+how	en	tickets for
+how	en	contact number
+how	en	phone number
+how	en	phone number for
+how	en	phone
+how	en	address
+how	en	address of
+how	en	address for
+how	en	directions to
+how	en	website
+how	en	prices
+how	en	options
+how	de	beste
+how	de	das beste
+how	de	günstig
+how	de	günstige
+how	de	billig
+how	de	billige
+how	de	gut
+how	de	gute
+how	de	schön
+how	de	schöne
+how	de	offen
+how	de	jetzt geöffnet
+how	de	geöffnet
+how	de	sonntags geöffnet
+how	de	sonntag offen
+how	de	heute
+how	de	heute offen
+how	de	24 stunden
+how	de	nachts
+how	de	spät
+how	de	rund um die uhr
+how	de	nächste
+how	de	nächster
+how	de	romantisch
+how	de	gemütlich
+how	de	kinderfreundlich
+how	de	für kinder
+how	de	mit kindern
+how	de	hundefreundlich
+how	de	mit parkplatz
+how	de	mit aussicht
+how	de	mit garten
+how	de	barrierefrei
+how	de	zum mitnehmen
+how	de	mit lieferung
+how	de	notdienst
+how	de	wo kann ich
+how	de	wo gibt es
+how	de	ich suche
+how	de	empfehlung
+how	de	bewertung
+how	de	öffnungszeiten
+how	de	traditionell
+how	de	echt
+how	de	gehoben
+how	de	preiswert
+how	de	wo ist
+how	de	wo finde ich
+how	de	wo bekomme ich
+how	de	ich möchte
+how	de	ich brauche
+how	de	am sonntag
+how	de	jetzt
+how	de	hier
+how	de	kostenlos
+how	de	bewertungen
+how	de	speisekarte
+how	de	adresse
+how	de	telefonnummer
+how	de	preise
+how	de	geöffnete
+how	fr	meilleur
+how	fr	meilleure
+how	fr	meilleurs
+how	fr	le meilleur
+how	fr	pas cher
+how	fr	pas chère
+how	fr	bon
+how	fr	bonne
+how	fr	bon marché
+how	fr	ouvert
+how	fr	ouvert maintenant
+how	fr	ouvert dimanche
+how	fr	ouvert le dimanche
+how	fr	ouvert aujourd'hui
+how	fr	24h/24
+how	fr	de nuit
+how	fr	tard le soir
+how	fr	proche
+how	fr	le plus proche
+how	fr	romantique
+how	fr	chic
+how	fr	haut de gamme
+how	fr	avec terrasse
+how	fr	en terrasse
+how	fr	avec vue
+how	fr	avec parking
+how	fr	pour enfants
+how	fr	pour les enfants
+how	fr	avec enfants
+how	fr	en famille
+how	fr	chiens acceptés
+how	fr	accessible
+how	fr	à emporter
+how	fr	livraison
+how	fr	sur place
+how	fr	d'urgence
+how	fr	où trouver
+how	fr	où acheter
+how	fr	je cherche
+how	fr	avis
+how	fr	horaires
+how	fr	traditionnel
+how	fr	authentique
+how	fr	insolite
+how	fr	sympa
+how	fr	original
+how	fr	gratuit
+how	fr	où est
+how	fr	où puis-je trouver
+how	fr	je veux
+how	fr	j'ai besoin de
+how	fr	maintenant
+how	fr	ici
+how	fr	dimanche
+how	fr	horaires d'ouverture
+how	fr	adresse
+how	fr	téléphone
+how	fr	carte
+how	fr	menu
+how	es	mejor
+how	es	mejores
+how	es	los mejores
+how	es	el mejor
+how	es	barato
+how	es	barata
+how	es	baratos
+how	es	baratas
+how	es	económico
+how	es	económicos
+how	es	bueno
+how	es	buenos
+how	es	bonito
+how	es	bonitos
+how	es	abierto
+how	es	abierto ahora
+how	es	abiertos ahora
+how	es	abierto hoy
+how	es	abierto domingo
+how	es	24 horas
+how	es	de noche
+how	es	nocturno
+how	es	cercano
+how	es	más cercano
+how	es	romántico
+how	es	elegante
+how	es	de lujo
+how	es	con terraza
+how	es	con vista
+how	es	con estacionamiento
+how	es	para niños
+how	es	con niños
+how	es	familiar
+how	es	que acepten perros
+how	es	a domicilio
+how	es	para llevar
+how	es	de urgencia
+how	es	dónde comprar
+how	es	donde puedo encontrar
+how	es	busco
+how	es	opiniones
+how	es	horario
+how	es	típico
+how	es	tradicional
+how	es	auténtico
+how	es	gratis
+how	es	tranquilo
+how	es	dónde hay
+how	es	donde hay
+how	es	dónde está
+how	es	quiero
+how	es	necesito
+how	es	ahora
+how	es	aquí
+how	es	más barato
+how	es	sucursal
+how	es	cerca
+how	es	cercana
+how	es	cercanos
+how	es	cercanas
+how	es	horarios
+how	es	horario de
+how	es	horarios de
+how	es	reseñas
+how	es	opiniones de
+how	es	dirección
+how	es	dirección de
+how	es	teléfono
+how	es	número de teléfono
+how	es	precios
+how	pt	melhor
+how	pt	melhores
+how	pt	o melhor
+how	pt	barato
+how	pt	barata
+how	pt	baratos
+how	pt	bom
+how	pt	boa
+how	pt	bons
+how	pt	bonito
+how	pt	aberto
+how	pt	aberto agora
+how	pt	aberta agora
+how	pt	aberto hoje
+how	pt	aberto domingo
+how	pt	24 horas
+how	pt	24h
+how	pt	de madrugada
+how	pt	à noite
+how	pt	próximo
+how	pt	mais próximo
+how	pt	romântico
+how	pt	chique
+how	pt	de luxo
+how	pt	com vista
+how	pt	com estacionamento
+how	pt	com piscina
+how	pt	para crianças
+how	pt	com crianças
+how	pt	espaço kids
+how	pt	pet friendly
+how	pt	aceita cachorro
+how	pt	para viagem
+how	pt	delivery
+how	pt	entrega
+how	pt	de plantão
+how	pt	onde comprar
+how	pt	onde encontrar
+how	pt	onde tem
+how	pt	procuro
+how	pt	avaliações
+how	pt	horário
+how	pt	típico
+how	pt	tradicional
+how	pt	gratuito
+how	pt	tranquilo
+how	pt	onde fica
+how	pt	quero
+how	pt	preciso de
+how	pt	agora
+how	pt	aqui
+how	pt	endereço
+how	pt	telefone
+how	pt	horário de funcionamento
+how	pt	horário de
+how	pt	cardápio
+how	pt	próxima
+how	pt	próximas
+how	pt	próximos
+how	pt	perto
+how	pt	funcionando agora
+how	it	migliore
+how	it	migliori
+how	it	il migliore
+how	it	economico
+how	it	economici
+how	it	buono
+how	it	buoni
+how	it	aperto
+how	it	aperto ora
+how	it	aperti ora
+how	it	aperto oggi
+how	it	aperto domenica
+how	it	24 ore
+how	it	notturno
+how	it	di notte
+how	it	più vicino
+how	it	romantico
+how	it	elegante
+how	it	di lusso
+how	it	con vista
+how	it	con giardino
+how	it	con terrazza
+how	it	con parcheggio
+how	it	per bambini
+how	it	con bambini
+how	it	per famiglie
+how	it	cani ammessi
+how	it	da asporto
+how	it	a domicilio
+how	it	di turno
+how	it	dove comprare
+how	it	dove trovare
+how	it	cerco
+how	it	recensioni
+how	it	orari
+how	it	tipico
+how	it	tradizionale
+how	it	autentico
+how	it	gratis
+how	it	tranquillo
+how	it	nuovo
+how	it	particolare
+how	it	dove trovo
+how	it	voglio
+how	it	ho bisogno di
+how	it	adesso
+how	it	opinioni
+how	it	aperti adesso
+how	it	vicino
+how	it	indirizzo
+how	it	telefono
+how	it	menù
+how	nl	beste
+how	nl	de beste
+how	nl	goedkoop
+how	nl	goedkope
+how	nl	goed
+how	nl	goede
+how	nl	leuk
+how	nl	leuke
+how	nl	mooi
+how	nl	mooie
+how	nl	open
+how	nl	nu open
+how	nl	vandaag open
+how	nl	zondag open
+how	nl	open op zondag
+how	nl	24 uur
+how	nl	's nachts
+how	nl	laat open
+how	nl	dichtstbijzijnde
+how	nl	romantisch
+how	nl	gezellig
+how	nl	gezellige
+how	nl	luxe
+how	nl	met terras
+how	nl	met uitzicht
+how	nl	met parkeren
+how	nl	voor kinderen
+how	nl	kindvriendelijk
+how	nl	met hond
+how	nl	afhalen
+how	nl	bezorgen
+how	nl	waar kan ik
+how	nl	waar koop ik
+how	nl	ik zoek
+how	nl	openingstijden
+how	nl	gratis
+how	nl	rustig
+how	nl	waar is
+how	nl	waar vind ik
+how	nl	beoordelingen
+how	nl	adres
+how	nl	telefoonnummer
+how	nl	menukaart
+here	en	near me
+here	en	nearby
+here	en	nearby me
+here	en	close by
+here	en	close to me
+here	en	around here
+here	en	around me
+here	en	near here
+here	en	in my area
+here	en	nearest to me
+here	en	closest to me
+here	en	near by
+here	en	nearest me
+here	de	in der nähe
+here	de	in meiner nähe
+here	de	hier in der nähe
+here	de	um die ecke
+here	de	in der umgebung
+here	fr	près de moi
+here	fr	autour de moi
+here	fr	à proximité
+here	fr	près d'ici
+here	fr	dans le coin
+here	fr	proche de moi
+here	es	cerca de mí
+here	es	cerca de aquí
+here	es	cerca mio
+here	es	por aquí
+here	pt	perto de mim
+here	pt	perto daqui
+here	pt	próximo a mim
+here	pt	por aqui
+here	it	vicino a me
+here	it	qui vicino
+here	it	nelle vicinanze
+here	it	nei dintorni
+here	nl	in de buurt
+here	nl	bij mij in de buurt
+here	nl	hier in de buurt
+here	nl	dichtbij
+how	en	for men
+how	en	for women
+how	en	for children
+how	de	für männer
+how	de	für frauen
+how	de	für erwachsene
+how	fr	pour homme
+how	fr	pour hommes
+how	fr	pour femme
+how	fr	pour femmes
+how	fr	pour adultes
+how	es	para hombres
+how	es	para hombre
+how	es	para mujeres
+how	es	para mujer
+how	es	para adultos
+how	pt	para homens
+how	pt	para mulheres
+how	pt	para adultos
+how	it	per uomo
+how	it	per uomini
+how	it	per donna
+how	it	per donne
+how	it	per adulti
+how	nl	voor mannen
+how	nl	voor vrouwen
+how	nl	voor volwassenen

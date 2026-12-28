@@ -1,0 +1,381 @@
+slices of the training set, each line judged by models that never saw it
+8559 lines with a kind, 1584 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent   false kinds
+word list, whole words        4068  47.5%     4208  49.2%    |  0.67                1681  19.6%   126   1.5%  6752  78.9%   57   3.6%
+word list, also beginnings    5450  63.7%     5793  67.7%    |  0.67                2649  30.9%   167   2.0%  5743  67.1%   74   4.7%
+nearest by trigrams           5579  65.2%     6524  76.2%    |  0.78                2460  28.7%   178   2.1%  5921  69.2%   79   5.0%
+fastText                      5816  68.0%     6603  77.1%    |  0.96                2936  34.3%   145   1.7%  5478  64.0%   79   5.0%
+list first, then fastText     5914  69.1%     6613  77.3%    |  0.75                3406  39.8%   183   2.1%  4970  58.1%   71   4.5%
+
+the same, given only the words that are no town, street or number (right labels from the hand-written file)
+8559 lines with a kind, 1584 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent   false kinds
+word list, whole words        4061  47.4%     4197  49.0%    |  0.00                4061  47.4%   782   9.1%  3716  43.4%   72   4.5%
+word list, also beginnings    5488  64.1%     5827  68.1%    |  0.35                5161  60.3%   876  10.2%  2522  29.5%   79   5.0%
+nearest by trigrams           5721  66.8%     6604  77.2%    |  0.53                5224  61.0%  1066  12.5%  2269  26.5%   79   5.0%
+fastText                      5925  69.2%     6663  77.8%    |  0.07                5448  63.7%   891  10.4%  2220  25.9%   79   5.0%
+list first, then fastText     6011  70.2%     6629  77.5%    |  0.50                5578  65.2%   912  10.7%  2069  24.2%   77   4.9%
+
+the frozen test set
+1263 lines with a kind, 311 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent   false kinds
+word list, whole words         848  67.1%      869  68.8%    |  0.67                 207  16.4%     6   0.5%  1050  83.1%   12   3.9%
+word list, also beginnings    1007  79.7%     1047  82.9%    |  0.67                 232  18.4%     6   0.5%  1025  81.2%   14   4.5%
+nearest by trigrams            984  77.9%     1124  89.0%    |  0.78                 301  23.8%     9   0.7%   953  75.5%   13   4.2%
+fastText                      1042  82.5%     1146  90.7%    |  0.96                 408  32.3%     5   0.4%   850  67.3%   17   5.5%
+fastText, quantised           1036  82.0%     1146  90.7%    |  0.96                 601  47.6%    15   1.2%   647  51.2%   29   9.3%
+list first, then fastText     1045  82.7%     1146  90.7%    |  0.75                 338  26.8%     6   0.5%   919  72.8%   12   3.9%
+
+the frozen test set, given only the words that are no town, street or number
+1263 lines with a kind, 311 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent   false kinds
+word list, whole words         845  66.9%      866  68.6%    |  0.00                 845  66.9%   117   9.3%   301  23.8%   10   3.2%
+word list, also beginnings    1017  80.5%     1060  83.9%    |  0.35                 977  77.4%    97   7.7%   189  15.0%   10   3.2%
+nearest by trigrams           1052  83.3%     1161  91.9%    |  0.53                 999  79.1%   110   8.7%   154  12.2%   11   3.5%
+fastText                      1078  85.4%     1166  92.3%    |  0.07                1044  82.7%    90   7.1%   129  10.2%   10   3.2%
+list first, then fastText     1076  85.2%     1151  91.1%    |  0.50                1035  81.9%    98   7.8%   130  10.3%   10   3.2%
+
+right at 1 (and right above the threshold), by how much was typed
+                           lines    word list, whole words  word list, also beginnin       nearest by trigrams                  fastText       fastText, quantised  list first, then fastTex
+partial                      881      543  62% ( 112  13%)      702  80% ( 137  16%)      672  76% ( 184  21%)      730  83% ( 275  31%)      721  82% ( 415  47%)      734  83% ( 229  26%)
+whole                        382      305  80% (  95  25%)      305  80% (  95  25%)      312  82% ( 117  31%)      312  82% ( 133  35%)      315  82% ( 186  49%)      311  81% ( 109  29%)
+
+right at 1 (and right above the threshold), by script
+                           lines    word list, whole words  word list, also beginnin       nearest by trigrams                  fastText       fastText, quantised  list first, then fastTex
+Latin                       1049      660  63% ( 149  14%)      816  78% ( 171  16%)      784  75% ( 189  18%)      844  80% ( 309  29%)      839  80% ( 454  43%)      847  81% ( 260  25%)
+Cyrillic                      61       54  89% (  11  18%)       57  93% (  14  23%)       60  98% (  21  34%)       57  93% (  29  48%)       55  90% (  43  70%)       57  93% (  19  31%)
+Arabic                        58       49  84% (   9  16%)       49  84% (   9  16%)       53  91% (  19  33%)       54  93% (  22  38%)       54  93% (  34  59%)       54  93% (  20  34%)
+Chinese/Japanese              37       32  86% (  16  43%)       32  86% (  16  43%)       30  81% (  23  62%)       31  84% (  23  62%)       33  89% (  28  76%)       31  84% (  19  51%)
+Greek                          9        8  89% (   1  11%)        8  89% (   1  11%)        9 100% (   5  56%)        9 100% (   2  22%)        9 100% (   4  44%)        9 100% (   2  22%)
+Korean                         8        6  75% (   4  50%)        6  75% (   4  50%)        8 100% (   6  75%)        8 100% (   5  62%)        7  88% (   6  75%)        8 100% (   4  50%)
+Thai                           7        6  86% (   4  57%)        6  86% (   4  57%)        7 100% (   6  86%)        6  86% (   3  43%)        7 100% (   6  86%)        6  86% (   3  43%)
+Devanagari                     6        6 100% (   4  67%)        6 100% (   4  67%)        6 100% (   5  83%)        6 100% (   3  50%)        6 100% (   5  83%)        6 100% (   3  50%)
+Hebrew                         5        5 100% (   1  20%)        5 100% (   1  20%)        5 100% (   5 100%)        5 100% (   2  40%)        5 100% (   3  60%)        5 100% (   1  20%)
+Bengali                        3        3 100% (   1  33%)        3 100% (   1  33%)        3 100% (   3 100%)        3 100% (   2  67%)        2  67% (   2  67%)        3 100% (   2  67%)
+Ethiopic                       3        3 100% (   2  67%)        3 100% (   2  67%)        3 100% (   3 100%)        3 100% (   2  67%)        3 100% (   3 100%)        3 100% (   1  33%)
+Georgian                       2        2 100% (   1  50%)        2 100% (   1  50%)        2 100% (   2 100%)        2 100% (   0   0%)        2 100% (   1  50%)        2 100% (   1  50%)
+Armenian                       2        2 100% (   0   0%)        2 100% (   0   0%)        2 100% (   2 100%)        2 100% (   0   0%)        2 100% (   2 100%)        2 100% (   0   0%)
+Tamil                          2        2 100% (   1  50%)        2 100% (   1  50%)        2 100% (   2 100%)        2 100% (   0   0%)        2 100% (   2 100%)        2 100% (   1  50%)
+Telugu                         1        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)
+Kannada                        1        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   0   0%)
+Malayalam                      1        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   0   0%)
+Gujarati                       1        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   0   0%)
+Gurmukhi                       1        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   0   0%)        1 100% (   0   0%)
+Oriya                          1        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)
+Sinhala                        1        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   0   0%)
+Thaana                         1        0   0% (   0   0%)        0   0% (   0   0%)        0   0% (   0   0%)        0   0% (   0   0%)        0   0% (   0   0%)        0   0% (   0   0%)
+Lao                            1        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   1 100%)        1 100% (   0   0%)
+Khmer                          1        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   0   0%)
+Myanmar                        1        1 100% (   0   0%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   0   0%)        1 100% (   1 100%)        1 100% (   0   0%)
+
+right at 1 (and right above the threshold), by training queries in the line's language
+                           lines    word list, whole words  word list, also beginnin       nearest by trigrams                  fastText       fastText, quantised  list first, then fastTex
+100 or more                  955      597  63% ( 135  14%)      744  78% ( 157  16%)      704  74% ( 184  19%)      768  80% ( 325  34%)      760  80% ( 454  48%)      772  81% ( 271  28%)
+20 to 99                     199      157  79% (  55  28%)      166  83% (  58  29%)      181  91% (  80  40%)      176  88% (  61  31%)      179  90% (  96  48%)      175  88% (  53  27%)
+1 to 19                      106       91  86% (  17  16%)       94  89% (  17  16%)       96  91% (  36  34%)       95  90% (  21  20%)       94  89% (  50  47%)       95  90% (  13  12%)
+none                           3        3 100% (   0   0%)        3 100% (   0   0%)        3 100% (   1  33%)        3 100% (   1  33%)        3 100% (   1  33%)        3 100% (   1  33%)
+
+right at 1 (and right above the threshold), by whether the word list holds the query itself
+                           lines    word list, whole words  word list, also beginnin       nearest by trigrams                  fastText       fastText, quantised  list first, then fastTex
+it is not                   1205      794  66% ( 153  13%)      953  79% ( 178  15%)      929  77% ( 246  20%)      987  82% ( 358  30%)      981  81% ( 547  45%)      991  82% ( 284  24%)
+the query is a listed word    58       54  93% (  54  93%)       54  93% (  54  93%)       55  95% (  55  95%)       55  95% (  50  86%)       55  95% (  54  93%)       54  93% (  54  93%)
+
+right at 1 (and right above the threshold), by whether its writer was sure
+                           lines    word list, whole words  word list, also beginnin       nearest by trigrams                  fastText       fastText, quantised  list first, then fastTex
+sure                        1243      833  67% ( 204  16%)      992  80% ( 229  18%)      969  78% ( 297  24%)     1026  83% ( 406  33%)     1021  82% ( 596  48%)     1029  83% ( 335  27%)
+unsure                        20       15  75% (   3  15%)       15  75% (   3  15%)       15  75% (   4  20%)       16  80% (   2  10%)       15  75% (   5  25%)       16  80% (   3  15%)
+
+false kinds on the lines without one
+  address        81  word list, whole words 0  word list, also beginnin 0  nearest by trigrams 1  fastText 0  fastText, quantised 0  list first, then fastTex 0
+  town           77  word list, whole words 1  word list, also beginnin 3  nearest by trigrams 1  fastText 5  fastText, quantised 13  list first, then fastTex 5
+  none           13  word list, whole words 0  word list, also beginnin 0  nearest by trigrams 0  fastText 0  fastText, quantised 0  list first, then fastTex 0
+  street        105  word list, whole words 10  word list, also beginnin 10  nearest by trigrams 8  fastText 10  fastText, quantised 12  list first, then fastTex 5
+  named_place    15  word list, whole words 0  word list, also beginnin 0  nearest by trigrams 1  fastText 2  fastText, quantised 2  list first, then fastTex 2
+  junction       11  word list, whole words 1  word list, also beginnin 1  nearest by trigrams 1  fastText 0  fastText, quantised 2  list first, then fastTex 0
+  directions      9  word list, whole words 0  word list, also beginnin 0  nearest by trigrams 1  fastText 0  fastText, quantised 0  list first, then fastTex 0
+
+fastText right, word list not: 262
+    SA ar      صيدلية النهدي أبه                is pharmacy       list pharmacy       0.38  fastText pharmacy       1.00
+    KE sw      hospitali garis                  is hospital       list hospital       0.64  fastText hospital       0.99
+    VA it      farmacia vati                    is pharmacy       list pharmacy       0.67  fastText pharmacy       1.00
+    GB en      public loo                       is toilets        list toilets        0.33  fastText toilets        1.00
+    IN en      petrol pump nashik high          is fuel           list fuel           0.50  fastText fuel           0.99
+    DE de      burg eltz                        is castle         list castle         0.50  fastText castle         0.99
+    ZA en      gautrain hatf                    is train_station  list None           0.00  fastText train_station  1.00
+    EE et      tartu bussijaa                   is bus_station    list bus_station    0.61  fastText bus_station    0.96
+    MT en      mater dei emerg                  is hospital       list hospital       0.62  fastText hospital       1.00
+    US en      walmart supercenter boz          is supermarket    list supermarket    0.33  fastText supermarket    0.99
+    MP en      saipan airp                      is airport        list airport        0.39  fastText airport        1.00
+    NO nb      hurtigbåt tromsø kai             is ferry          list ferry          0.50  fastText ferry          0.96
+    MG mg      hopitaly toli                    is hospital       list hospital       0.67  fastText hospital       0.99
+    BL fr      aeroport saint barth             is airport        list airport        0.44  fastText airport        1.00
+    SD ar      مستشفى الأبي                     is hospital       list hospital       0.50  fastText hospital       1.00
+    TW zh      全家便利                             is convenience    list convenience    0.50  fastText convenience    0.99
+    MK mk      аптека охри                      is pharmacy       list pharmacy       0.60  fastText pharmacy       1.00
+    JP ja      カフェ 吉祥                           is cafe           list cafe           0.60  fastText cafe           0.99
+    MT en      gozo ferry cirk                  is ferry          list ferry          0.38  fastText ferry          1.00
+    MQ fr      pharmacie le lament              is pharmacy       list pharmacy       0.53  fastText pharmacy       1.00
+    TD fr      hôpital abéch                    is hospital       list hospital       0.58  fastText hospital       1.00
+    IT it      ospedale sant'anna co            is hospital       list hospital       0.44  fastText hospital       0.99
+    NZ en      picton ferry term                is ferry          list ferry          0.59  fastText ferry          1.00
+    SB en      gizo hosp                        is hospital       list hospital       0.48  fastText hospital       1.00
+    LK en      ella train sta                   is train_station  list train_station  0.66  fastText train_station  1.00
+
+word list right, fastText not: 86
+    NL nl      huisartsenpost zwolle            is clinic         list clinic         0.70  fastText clinic         0.86
+    GE ka      რკინიგზის სადგური ქუთა           is train_station  list train_station  0.80  fastText train_station  0.93
+    ES es      ayuntamiento de jaé              is government     list government     0.71  fastText government     0.96
+    ES en      ronda train statio               is train_station  list train_station  0.68  fastText train_station  0.90
+    ZA af      polisiestasie upingt             is police         list police         0.68  fastText police         0.86
+    MY ms      klinik kesihatan muar            is clinic         list clinic         0.79  fastText clinic         0.64
+    IE en      garda station ennis              is police         list police         0.71  fastText police         0.62
+    BE nl      begraafplaats lier               is cemetery       list cemetery       0.76  fastText cemetery       0.85
+    AX sv      färjeterminal marieh             is ferry          list ferry          0.68  fastText ferry          0.92
+    SE sv      systembolaget umeå               is shop           list shop           0.76  fastText shop           0.80
+    PY es      terminal de omnibus encarnac     is bus_station    list bus_station    0.68  fastText bus_station    0.86
+    PT pt      multibanco vise                  is atm            list atm            0.71  fastText atm            0.93
+    ES gl      praza de abastos pontev          is market         list market         0.70  fastText market         0.43
+    CR es      pulpería lib                     is convenience    list convenience    0.73  fastText convenience    0.36
+    LV lv      dzelzceļa stacija daugavp        is train_station  list train_station  0.70  fastText train_station  0.46
+    SI sl      bencinska črpalka kranj          is fuel           list fuel           0.76  fastText fuel           0.63
+    TH th      ร้านกาแฟ น่า                     is cafe           list cafe           0.73  fastText cafe           0.86
+    IS is      heilsugæsla húsav                is clinic         list clinic         0.71  fastText clinic         0.59
+    CN ug      دوختۇرخانا قەشق                  is hospital       list hospital       0.71  fastText hospital       0.79
+    ID id      taman kanak                      is kindergarten   list kindergarten   0.99  fastText park           0.76
+    KE sw      kituo cha polisi lam             is police         list police         0.82  fastText police         0.88
+    ZW en      kombi rank gwer                  is bus_station    list bus_station    0.69  fastText bus_station    0.90
+    KE en      nyama ch                         is restaurant     list restaurant     0.94  fastText restaurant     0.62
+    FI fi      r-kioski ou                      is convenience    list convenience    0.78  fastText convenience    0.33
+    GB en      council offi                     is government     list government     0.99  fastText government     0.95
+
+neither: 769
+    RO ro      gara timis                       is train_station  list train_station  0.44  fastText car_repair     0.13
+    MX es      cajero banamex zacatec           is atm            list atm            0.30  fastText atm            0.75
+    LI de      post vaduz lie                   is post_office    list post_office    0.33  fastText bus_stop       0.79
+    NO nb      stavanger s                      is train_station  list None           0.00  fastText church         0.00
+    MT mt      il-bajja tal-mel                 is beach          list beach          0.38  fastText beach          0.03
+    FI fi      tampereen rautatieas             is train_station  list train_station  0.52  fastText train_station  0.19
+    DK da      færge til samsø                  is ferry          list ferry          0.43  fastText ferry          0.49
+    US en      smithsonian metro st             is metro_station  list metro_station  0.38  fastText metro_station  0.87
+    AX en      bike rental ålan                 is shop           list None           0.00  fastText car_rental     0.96
+    KH en      koh rong samloem fer             is ferry          list train_station  0.24  fastText train_station  0.14
+    US en      georgetown safeway               is supermarket    list None           0.00  fastText town           0.00
+    TH th      วัดถ้ำเสือ                       is temple         list mountain       0.36  fastText mountain       0.02
+    LC en      massy vieux for                  is supermarket    list castle         0.21  fastText supermarket    0.43
+    GL da      brugseni sisim                   is supermarket    list None           0.00  fastText supermarket    0.13
+    MY en      kk mart miri                     is convenience    list convenience    0.60  fastText convenience    0.14
+    XK sq      pompa peje                       is fuel           list None           0.00  fastText fuel           0.03
+    CM fr      agence de voyage bafouss         is bus_station    list None           0.00  fastText bank           0.04
+    DO es      parada caribe tours puerto plat  is bus_station    list bus_stop       0.22  fastText bus_station    0.35
+    TJ en      khorog bazaa                     is market         list market         0.44  fastText market         0.16
+    IQ en      duhok bazaa                      is market         list market         0.49  fastText market         0.25
+    IN hi-Latn bareilly bus add                 is bus_station    list bus_station    0.42  fastText bus_station    0.07
+    UA uk      автостанція черкас               is bus_station    list bus_station    0.65  fastText bus_station    0.54
+    LK en      food city negom                  is supermarket    list None           0.00  fastText supermarket    0.38
+    CA fr      dépanneur sherbroo               is convenience    list convenience    0.53  fastText convenience    0.09
+    BE nl      bibliotheek sint-nik             is library        list library        0.61  fastText library        0.79
+
+fastText false kinds: 17
+    PL pl      ul. Szpitalna                    is street         list None           0.00  fastText hospital       0.99
+    IT it      Via Ospedale                     is street         list hospital       0.73  fastText hospital       0.98
+    AU en      hospital st                      is street         list hospital       0.80  fastText hospital       0.99
+    VN vi      đường bệnh viện                  is street         list hospital       0.62  fastText hospital       0.97
+    CO es      barrio hospital                  is town           list hospital       0.57  fastText hospital       0.97
+    SJ en      pyramiden                        is town           list None           0.00  fastText attraction     1.00
+    PN en      bounty bay                       is named_place    list beach          0.33  fastText ferry          1.00
+    ID id      pasar minggu                     is town           list market         0.45  fastText market         1.00
+    DE de      Am Friedhof                      is street         list cemetery       0.80  fastText cemetery       1.00
+    US en      bank st                          is street         list bank           0.67  fastText bank           1.00
+    GB en      Hospital Lane                    is street         list hospital       0.67  fastText hospital       0.97
+    ES es      Iglesia                          is town           list church         1.00  fastText church         0.97
+    US en      Zoo York                         is named_place    list attraction     0.43  fastText attraction     1.00
+    BB en      hospital gap                     is street         list hospital       0.73  fastText hospital       0.97
+    ZA en      Hospital View                    is town           list hospital       0.67  fastText hospital       0.98
+    VN vi      đường nhà thờ                    is street         list church         0.55  fastText church         0.99
+    RO ro      piata sfatului                   is street         list market         0.38  fastText market         0.98
+
+similar words: 236 pairs, 197 mean the same kind
+chance that a true pair scores above a false one (0.5 is guessing); then: kind given to the candidate is the anchor's
+  shared trigrams, no training                               0.22
+  fastText word vectors, having seen the words               0.35
+  fastText classifier, having seen the words                 0.76   194 of 197 true pairs,  7 of 39 false ones, 226 of 236 right
+  fastText word vectors, never having seen them              0.31
+  fastText classifier, never having seen them                0.59   154 of 197 true pairs,  9 of 39 false ones, 184 of 236 right
+  word list with the words                                   0.92   181 of 197 true pairs,  3 of 39 false ones, 217 of 236 right
+  nearest listed word by trigrams, with the words            0.87   181 of 197 true pairs,  7 of 39 false ones, 213 of 236 right
+  word list without them                                     0.55    66 of 197 true pairs,  9 of 39 false ones, 96 of 236 right
+  nearest listed word by trigrams, without them              0.68   116 of 197 true pairs,  9 of 39 false ones, 146 of 236 right
+
+nearest listed words (language), by word vectors | by classifier vectors
+  central station  vectors                centraal station (nl, train_station) 1.00, centralstation (sv, train_station) 0.99, sentralstasjon (nb, train_station) 0.96, estación central (es, train_station) 0.96, stationnement incitatif (fr, parking) 0.95, stationnement (fr, parking) 0.94, stathmos trenou (el-Latn, train_station) 0.93, tren istasyonu (tr, train_station) 0.93
+  central station  classifier             centralstation (sv, train_station) 0.98, centraal station (nl, train_station) 0.98, stazione centrale (it, train_station) 0.95, togstasjon (nb, train_station) 0.95, gare centrale (fr, train_station) 0.95, gara centrală (ro, train_station) 0.95, treinstation (nl, train_station) 0.95, centrālā stacija (lv, train_station) 0.95
+  central station  vectors, never seen    centraal station (nl, train_station) 1.00, centralstation (sv, train_station) 0.98, estación central (es, train_station) 0.97, sentralstasjon (nb, train_station) 0.97, stationnement incitatif (fr, parking) 0.94, alimentation (fr, convenience) 0.94, stationnement (fr, parking) 0.94, tren istasyonu (tr, train_station) 0.93
+  central station  classifier, never seen centralstation (sv, train_station) 0.98, centraal station (nl, train_station) 0.98, stazione centrale (it, train_station) 0.95, gare centrale (fr, train_station) 0.94, centrālā stacija (lv, train_station) 0.94, station (en, train_station) 0.93, stasiun (id, train_station) 0.93, lorry station (en, bus_station) 0.93
+  hauptbahnhof     vectors                bahnhalt (de, train_station) 0.96, ubahn (de, metro_station) 0.92, bahnhof (de, train_station) 0.92, straßenbahn (de, tram_stop) 0.90, sbahn (de, metro_station) 0.90, busbahnhof (de, bus_station) 0.90, hbf (de, train_station) 0.89, lystbådehavn (da, ferry) 0.87
+  hauptbahnhof     classifier             기차역 (ko, train_station) 0.97, gaotiezhan (zh-Latn, train_station) 0.97, stasiun kereta api (id, train_station) 0.97, ರೈಲ್ವೆ ಸ್ಟೇಷನ್ (kn, train_station) 0.97, 火车东站 (zh, train_station) 0.96, երկաթուղային կայարան (hy, train_station) 0.96, ktx역 (ko, train_station) 0.96, දුම්රිය ස්ථානය (si, train_station) 0.96
+  hauptbahnhof     vectors, never seen    bahnhalt (de, train_station) 0.94, sbahn (de, metro_station) 0.89, busbahnhof (de, bus_station) 0.89, bahnhof (de, train_station) 0.88, gebetsraum (de, mosque) 0.88, lystbådehavn (da, ferry) 0.88, ubahn (de, metro_station) 0.88, straßenbahn (de, tram_stop) 0.86
+  hauptbahnhof     classifier, never seen bahnhof (de, train_station) 0.96, 기차역 (ko, train_station) 0.96, 火车东站 (zh, train_station) 0.95, 火车南站 (zh, train_station) 0.95, 火车站 (zh, train_station) 0.95, երկաթուղային կայարան (hy, train_station) 0.94, ktx역 (ko, train_station) 0.94, రైల్వే స్టేషన్ (te, train_station) 0.94
+  gare centrale    vectors                arène (fr, stadium) 0.95, garden centre (en, shop) 0.94, gare adjamé (fr, bus_station) 0.92, stație de încărcare (ro, charging) 0.92, central de autobuses (es, bus_station) 0.92, central de camionagem (pt, bus_station) 0.91, arrêt de tram (fr, tram_stop) 0.91, araç muayene (tr, car_repair) 0.91
+  gare centrale    classifier             stazione centrale (it, train_station) 0.97, estação central (pt, train_station) 0.97, gara centrală (ro, train_station) 0.97, centraal (nl, train_station) 0.96, centrālā stacija (lv, train_station) 0.96, ရထားဘူတာ (my, train_station) 0.96, محطة القطار (ar, train_station) 0.96, centralstation (sv, train_station) 0.95
+  gare centrale    vectors, never seen    arène (fr, stadium) 0.95, aadhar centre (en, government) 0.94, garden centre (en, shop) 0.94, araç muayene (tr, car_repair) 0.93, gare adjamé (fr, bus_station) 0.93, central de autobuses (es, bus_station) 0.92, central de camionagem (pt, bus_station) 0.91, rengasliike (fi, car_repair) 0.91
+  gare centrale    classifier, never seen estação central (pt, train_station) 0.97, stazione centrale (it, train_station) 0.97, centralstation (sv, train_station) 0.95, centraal (nl, train_station) 0.94, gare ferroviaire (fr, train_station) 0.94, central station (en, train_station) 0.94, estación central (es, train_station) 0.94, centrālā stacija (lv, train_station) 0.94
+  estação central  vectors                estación central (es, train_station) 0.98, central camionera (es, bus_station) 0.95, stazione centrale (it, train_station) 0.94, centrālā stacija (lv, train_station) 0.94, estacionamento (pt, parking) 0.94, sentralstasjon (nb, train_station) 0.92, estacionamiento (es, parking) 0.91, îstasyona trênê (ku, train_station) 0.91
+  estação central  classifier             gare centrale (fr, train_station) 0.97, estación central (es, train_station) 0.97, centrālā stacija (lv, train_station) 0.96, centraal (nl, train_station) 0.95, gara centrală (ro, train_station) 0.95, estação de trem (pt, train_station) 0.95, stazione centrale (it, train_station) 0.95, estação (pt, train_station) 0.95
+  estação central  vectors, never seen    estación central (es, train_station) 0.98, stazione centrale (it, train_station) 0.94, central camionera (es, bus_station) 0.94, îstasyona trênê (ku, train_station) 0.93, estacionamento (pt, parking) 0.93, centrālā stacija (lv, train_station) 0.93, sentralstasjon (nb, train_station) 0.93, central station (en, train_station) 0.93
+  estação central  classifier, never seen estación central (es, train_station) 0.97, gare centrale (fr, train_station) 0.97, centrālā stacija (lv, train_station) 0.95, estação (pt, train_station) 0.95, stazione centrale (it, train_station) 0.95, centraal (nl, train_station) 0.94, centralen (sv, train_station) 0.93, estação de trem (pt, train_station) 0.93
+  вокзал           vectors                вакзал (be, train_station) 0.99, железнодорожный вокзал (ru, train_station) 0.97, аўтавакзал (be, bus_station) 0.97, центральный вокзал (ru, train_station) 0.97, центральний вокзал (uk, train_station) 0.97, залізничний вокзал (uk, train_station) 0.97, жд вокзал (ru, train_station) 0.96, автовокзал (ru, bus_station) 0.96
+  вокзал           classifier             жд вокзал (ru, train_station) 1.00, вокзали роҳи оҳан (tg, train_station) 0.98, залізничний вокзал (uk, train_station) 0.98, темір жол вокзалы (kk, train_station) 0.98, темир жол вокзалы (ky, train_station) 0.98, теміржол вокзалы (kk, train_station) 0.98, центральний вокзал (uk, train_station) 0.98, железнодорожный вокзал (ru, train_station) 0.98
+  駅                vectors                最寄り駅 (ja, train_station) 0.99, ဘူတာ (my, train_station) 0.99, 中央駅 (ja, train_station) 0.99, ရထားဘူတာ (my, train_station) 0.99, ರೈಲು ನಿಲ್ದಾಣ (kn, train_station) 0.98, రైలు స్టేషన్ (te, train_station) 0.98, ვაგზალი (ka, train_station) 0.98, երկաթուղային կայարան (hy, train_station) 0.98
+  駅                classifier             中央駅 (ja, train_station) 0.98, 最寄り駅 (ja, train_station) 0.98, 新幹線 (ja, train_station) 0.97, 高鐵 (zh-Hant, train_station) 0.97, ဘူတာ (my, train_station) 0.97, ဘူတာကြီး (my, train_station) 0.96, վագզալ (hy, train_station) 0.96, vokzal (ru-Latn, train_station) 0.96
+  pharmacy         vectors                pharmacity (vi, pharmacy) 0.99, farmaci (sq, pharmacy) 0.98, pharmacie (fr, pharmacy) 0.97, farmacie (ro, pharmacy) 0.96, farmacorp (es, pharmacy) 0.96, pharma (fr, pharmacy) 0.96, farmacias (es, pharmacy) 0.95, farmasi (ms, pharmacy) 0.94
+  pharmacy         classifier             boots pharmacy (en, pharmacy) 0.99, apollo pharmacy (en, pharmacy) 0.98, pharma (fr, pharmacy) 0.98, pharmacie (fr, pharmacy) 0.98, parapharmacie (fr, pharmacy) 0.98, pharmacie ouverte (fr, pharmacy) 0.98, pharmacity (vi, pharmacy) 0.98, аптека низьких цін (uk, pharmacy) 0.97
+  eczane           vectors                douane (fr, border) 0.97, qehwexane (ku, cafe) 0.96, nexweşxane (ku, hospital) 0.96, misafirhane (tr, guest_house) 0.93, bureau de change (en, exchange) 0.93, meyhane (tr, restaurant) 0.92, çayxane (ku, cafe) 0.92, dove mangiare (it, restaurant) 0.92
+  eczane           classifier             nöbetçi eczane (tr, pharmacy) 0.98, మందుల షాపు (te, pharmacy) 0.96, ຮ້ານຂາຍຢາ (lo, pharmacy) 0.96, ಔಷಧಿ ಅಂಗಡಿ (kn, pharmacy) 0.96, صيدلية (ar, pharmacy) 0.96, औषधांचे दुकान (mr, pharmacy) 0.96, 약국 (ko, pharmacy) 0.96, даруханә (tt, pharmacy) 0.96
+  eczane           vectors, never seen    douane (fr, border) 0.98, nexweşxane (ku, hospital) 0.97, qehwexane (ku, cafe) 0.96, misafirhane (tr, guest_house) 0.95, bureau de change (en, exchange) 0.95, lanche (pt, fast_food) 0.94, çayxane (ku, cafe) 0.93, meyhane (tr, restaurant) 0.93
+  eczane           classifier, never seen మందుల షాపు (te, pharmacy) 0.95, nöbetçi eczane (tr, pharmacy) 0.95, ຮ້ານຂາຍຢາ (lo, pharmacy) 0.95, даруханә (tt, pharmacy) 0.94, ਦਵਾਈਆਂ ਦੀ ਦੁਕਾਨ (pa, pharmacy) 0.94, درملتون (ps, pharmacy) 0.94, ಔಷಧಿ ಅಂಗಡಿ (kn, pharmacy) 0.94, botika (eu, pharmacy) 0.94
+  bensinstasjon    vectors                benzin istasyonu (tr, fuel) 0.99, bensinsstatioun (lb, fuel) 0.97, benzinestation (nl, fuel) 0.96, bensinstation (sv, fuel) 0.94, bensínstöð (is, fuel) 0.93, bensinstøð (fo, fuel) 0.93, grensestasjon (nb, border) 0.93, stesen petrol (ms, fuel) 0.91
+  bensinstasjon    classifier             bensinsstatioun (lb, fuel) 0.98, bensinstation (sv, fuel) 0.97, bensínstöð (is, fuel) 0.97, bensinstøð (fo, fuel) 0.97, sitasiyo ya lisansi (rw, fuel) 0.96, gasolinahan (fil, fuel) 0.96, bensiinijaam (et, fuel) 0.96, benzinestation (nl, fuel) 0.96
+  вокзл            vectors                вакзал (be, train_station) 0.98, железнодорожный вокзал (ru, train_station) 0.98, жд вокзал (ru, train_station) 0.98, центральний вокзал (uk, train_station) 0.98, центральный вокзал (ru, train_station) 0.98, залізничний вокзал (uk, train_station) 0.98, вокзал (ru, train_station) 0.98, теміржол вокзалы (kk, train_station) 0.97
+  вокзл            classifier             вокзал (ru, train_station) 0.98, воз (sr, train_station) 0.97, вокзали роҳи оҳан (tg, train_station) 0.97, жд вокзал (ru, train_station) 0.97, железнодорожный вокзал (ru, train_station) 0.96, темир жол вокзалы (ky, train_station) 0.96, dəmiryol vağzalı (az, train_station) 0.96, теміржол вокзалы (kk, train_station) 0.96
+
+independent test: 1315 preset titles in og's catalog that stand nowhere in my files
+  language in my files     word list, also beginnings   right at 1  385 of 1246 (31%); above the threshold 45 right, 19 wrong
+  language in my files     nearest by trigrams          right at 1  681 of 1246 (55%); above the threshold 129 right, 25 wrong
+  language in my files     fastText                     right at 1  686 of 1246 (55%); above the threshold 201 right, 19 wrong
+  language I never wrote   word list, also beginnings   right at 1   34 of 69 (49%); above the threshold 4 right, 0 wrong
+  language I never wrote   nearest by trigrams          right at 1   44 of 69 (64%); above the threshold 8 right, 0 wrong
+  language I never wrote   fastText                     right at 1   49 of 69 (71%); above the threshold 16 right, 0 wrong
+    ast  Ximnasiu / Centru de fitness   is gym            fastText says gym 0.56
+    ast  Tienda d'ultramarinos          is convenience    fastText says convenience 0.95
+    yue  健身室 / 健身中心                     is gym            fastText says gym 1.00
+    gan  修車行                            is car_repair     fastText says car_repair 1.00
+    ast  Estadiu                        is stadium        fastText says stadium 1.00
+    gan  速食店                            is fast_food      fastText says fast_food 0.01
+    ast  Alquiler d'automóviles         is car_rental     fastText says car_rental 0.96
+    ast  Supermercáu                    is supermarket    fastText says supermarket 1.00
+    yue  幼稚園地                           is kindergarten   fastText says kindergarten 0.89
+    yue  飛機場                            is airport        fastText says airport 0.07
+    yue  校地                             is school         fastText says hospital 0.00
+    yue  電影戲院                           is cinema         fastText says cinema 0.98
+    ast  Atracción turística            is attraction     fastText says attraction 0.10
+    gan  公車站牌                           is bus_stop       fastText says bus_stop 0.60
+
+size and speed
+  word list in Python 24 us a query
+  word list as text 0.32 MB, deflated 0.09 MB
+  trigrams in Python 5143 us a query
+  kinds.bin 54.71 MB, load 0.11 s, 30.8 us a query on one thread
+  kinds.ftz 1.32 MB, load 0.04 s, 57.4 us a query on one thread
+
+og's own answers, /autocomplete with the caller standing in the Pack's biggest town
+  nl station amersf               train_station  og fast_food: Subway                            list -              fastText -
+  nl huisartsenpost zwolle        clinic         og nothing                                      list clinic         fastText -
+  nl stationsweg 3 ede            address        og address: 3 Stationsweg                       list -              fastText -
+  nl p+r breda                    parking        og street: P+R Station Breda                    list -              fastText -
+  nl pinautomaat in de bu         atm            og nothing                                      list -              fastText atm
+  nl ah to go eindho              convenience    og convenience: Albert Heijn to go              list -              fastText -
+  nl bushalte de uit              bus_stop       og bus_stop: Kanaalkade                         list -              fastText bus_stop
+  nl Parklaan                     street         og street: Plantage Parklaan                    list -              fastText -
+  nl kerkplein 2 gouda            address        og nothing                                      list -              fastText -
+  nl jumbo deventer               supermarket    og supermarket: Jumbo                           list -              fastText -
+  nl zwembad tilb                 gym            og gym: Zwembad Reeshof                         list -              fastText -
+  nl ziekenhuis dordr             hospital       og street: Parkeerterrein Ziekenhuis            list -              fastText -
+  nl maastricht train st          train_station  og neighbourhood: Statenkwartier                list -              fastText -
+  nl coffeeshop haarlem           shop           og shop: Barney's Coffeeshop                    list -              fastText -
+  nl sikehûs ljouw                hospital       og amenity:community_centre: It Skiphûs         list -              fastText -
+  nl سوبر ماركت عربي روتر         supermarket    og nothing                                      list -              fastText -
+  nl kapper                       hairdresser    og hairdresser: Yessika                         list hairdresser    fastText hairdresser
+  nl laadpaal bij                 charging       og charging: Equans                             list charging       fastText charging
+  nl Marktstraat 5                address        og address: 5 Marktstraat                       list -              fastText -
+  nl Bankastraat                  street         og street: Bankastraat                          list -              fastText -
+  nl kringloop heerl              shop           og nothing                                      list -              fastText -
+  nl tramhalte lijn               tram_stop      og tram_stop: Leidseplein                       list tram_stop      fastText tram_stop
+  nl Schoolmeesterlaan            street         og street: Gilles Schoolmeesterlaan             list -              fastText -
+  nl begraafpl                    cemetery       og amenity:grave_yard: Begraafplaats Nieuwendam list cemetery       fastText -
+   nl {'kind lines': 18, 'og right at 1': 8, 'og right at 3': 12, 'fastText right': 5, 'list right': 5, 'other lines': 6, 'og gives a place of a kind': 0}
+  lu gare esch uel                train_station  og locality: Leudelange-Gare                    list -              fastText -
+  lu dudeleng schw                gym            og street: Schwaarze Wee                        list -              fastText -
+  lu apdikt ettelbr               pharmacy       og bus_stop: Ettelbruck, Apdikt Petry           list -              fastText -
+  lu rue de la gare 14 diekirch   address        og address: 14 Rue de la Gare                   list -              fastText -
+  lu station essence wasserbil    fuel           og nothing                                      list -              fastText fuel
+  lu centre commercial belle eto  mall           og mall: Centre Commercial Belle-Étoile         list -              fastText -
+  lu krankenhaus kirchbe          hospital       og nothing                                      list -              fastText hospital
+  lu bahnhof wiltz                train_station  og nothing                                      list -              fastText -
+  lu pharmacy open now differd    pharmacy       og nothing                                      list -              fastText -
+  lu vianden castl                castle         og castle: Château de Vianden                   list -              fastText -
+  lu rue de l'hopital             street         og street: Rue de l'Hôpital                     list -              fastText -
+   lu {'kind lines': 9, 'og right at 1': 2, 'og right at 3': 2, 'fastText right': 2, 'list right': 0, 'other lines': 2, 'og gives a place of a kind': 0}
+  dc gas station open 24 h        fuel           og nothing                                      list -              fastText fuel
+  dc hospital dr nw               street         og street: Hospital Center Drive Northwest      list -              fastText -
+  dc park ave apt 4b              address        og street: 3rd Street Northwest                 list -              fastText -
+  dc dmv near me appoin           government     og nothing                                      list -              fastText -
+  dc bank st                      street         og bank: Truist                                 list -              fastText bank
+  dc trailhead parking half do    parking        og nothing                                      list -              fastText -
+  dc taco truck                   fast_food      og nothing                                      list -              fastText fast_food
+  dc 1010 s university ave        address        og nothing                                      list -              fastText -
+  dc union station lockers dc     train_station  og nothing                                      list -              fastText -
+  dc smithsonian metro st         metro_station  og nothing                                      list -              fastText -
+  dc hospital center irving st nw hospital       og hospital: Medstar Washington Hospital Center list -              fastText -
+  dc 2000 pennsylvania ave nw suite 3 address        og address: 2000 Pennsylvania Avenue Northwest  list -              fastText -
+  dc 法拉盛图书馆                       library        og nothing                                      list -              fastText -
+  dc nail salon walk in           hairdresser    og hairdresser: T Nails Salon                   list -              fastText -
+  dc Church St                    street         og street: Church Street Northwest              list church         fastText -
+  dc Market St                    street         og street: Market Street Northeast              list supermarket    fastText -
+  dc Zoo York                     named_place    og nothing                                      list -              fastText attraction
+  dc elementary scho              school         og school: Thomson Elementary School            list school         fastText school
+  dc tesla superch                charging       og charging: Tesla Supercharger                 list -              fastText -
+  dc self serve car wash          none           og nothing                                      list -              fastText -
+  dc enterprise rent              car_rental     og car_rental: Enterprise                       list -              fastText -
+  dc storage units                none           og shop: Museum store                           list -              fastText -
+  dc who won the game last night  none           og nothing                                      list -              fastText -
+  dc Dr Smith                     named_place    og building:civic: Smithsonian Institution Building list -              fastText -
+  dc airbnb                       guest_house    og nothing                                      list -              fastText guest_house
+  dc wa state capitol             government     og nothing                                      list -              fastText -
+  dc burgers                      fast_food      og fast_food: Five Guys                         list -              fastText -
+   dc {'kind lines': 15, 'og right at 1': 6, 'og right at 3': 6, 'fastText right': 4, 'list right': 1, 'other lines': 12, 'og gives a place of a kind': 3}
+  vt gas station open 24 h        fuel           og nothing                                      list -              fastText fuel
+  vt hospital dr nw               street         og nothing                                      list -              fastText -
+  vt park ave apt 4b              address        og street: Central Avenue                       list -              fastText -
+  vt dmv near me appoin           government     og nothing                                      list -              fastText -
+  vt bank st                      street         og street: Bank Street                          list -              fastText bank
+  vt trailhead parking half do    parking        og nothing                                      list -              fastText -
+  vt taco truck                   fast_food      og nothing                                      list -              fastText fast_food
+  vt 1010 s university ave        address        og nothing                                      list -              fastText -
+  vt burlington vt church st market market         og attraction: Church Street Marketplace        list -              fastText -
+  vt union station lockers dc     train_station  og nothing                                      list -              fastText -
+  vt smithsonian metro st         metro_station  og nothing                                      list -              fastText -
+  vt hospital center irving st nw hospital       og nothing                                      list -              fastText -
+  vt 2000 pennsylvania ave nw suite 3 address        og nothing                                      list -              fastText -
+  vt church street burlingt       street         og street: Church Street                        list -              fastText -
+  vt 法拉盛图书馆                       library        og nothing                                      list -              fastText -
+  vt nail salon walk in           hairdresser    og hairdresser: TerraLuna Salon                 list -              fastText -
+  vt Church St                    street         og street: Church Street                        list church         fastText -
+  vt Market St                    street         og street: Market Street                        list supermarket    fastText -
+  vt Zoo York                     named_place    og nothing                                      list -              fastText attraction
+  vt elementary scho              school         og school: Edmunds Elementary School            list school         fastText school
+  vt tesla superch                charging       og charging: Tesla Supercharger                 list -              fastText -
+  vt self serve car wash          none           og nothing                                      list -              fastText -
+  vt enterprise rent              car_rental     og car_rental: Enterprise                       list -              fastText -
+  vt storage units                none           og street: Old Stage Lane                       list -              fastText -
+  vt who won the game last night  none           og nothing                                      list -              fastText -
+  vt Dr Smith                     named_place    og street: Smith Drive                          list -              fastText -
+  vt airbnb                       guest_house    og nothing                                      list -              fastText guest_house
+  vt wa state capitol             government     og nothing                                      list -              fastText -
+  vt burgers                      fast_food      og fast_food: Five Guys                         list -              fastText -
+   vt {'kind lines': 16, 'og right at 1': 5, 'og right at 3': 5, 'fastText right': 4, 'list right': 1, 'other lines': 13, 'og gives a place of a kind': 0}
+  dk odense banegårds             train_station  og street: Banegårdspladsen                     list -              fastText -
+  dk apotek vagt esbj             pharmacy       og nothing                                      list -              fastText pharmacy
+  dk stationsvej 4 roskilde       address        og address: 4 Stationsvej                       list -              fastText -
+  dk netto rand                   supermarket    og beach: Christiania Beach                     list -              fastText -
+  dk kirkegade 11 ribe            address        og nothing                                      list -              fastText -
+  dk skadestuen kold              hospital       og nothing                                      list -              fastText -
+  dk genbrugsplads vejle          none           og amenity:recycling: Børkop Genbrugsplads      list -              fastText -
+  dk tankstation horsens          fuel           og fuel: F24                                    list -              fastText -
+  dk færge til samsø              ferry          og nothing                                      list -              fastText -
+  dk Præstevænget                 street         og street: Præstevænget                         list -              fastText -
+  dk legoland billu               attraction     og bus_stop: Åstvej v Hotel Legoland (Billund)  list -              fastText -
+  dk billund airport car hir      car_rental     og nothing                                      list -              fastText -
+  dk børnehave                    kindergarten   og kindergarten: Børnehaven Humlebien           list kindergarten   fastText kindergarten
+  dk Skolegade 12                 address        og address: 12 Skolegade                        list -              fastText -
+  dk Hospitalsvej                 street         og street: Hospitalsvej                         list -              fastText -
+   dk {'kind lines': 9, 'og right at 1': 2, 'og right at 3': 2, 'fastText right': 2, 'list right': 1, 'other lines': 6, 'og gives a place of a kind': 1}

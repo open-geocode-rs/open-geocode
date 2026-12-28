@@ -1,0 +1,52 @@
+word	language	country	steps
+coffeehouse	en		cuisine=coffee_shop > amenity/cafe
+coffee house	en		cuisine=coffee_shop > amenity/cafe
+cafetaria	pt		cuisine=coffee_shop > amenity/cafe
+cafetaría	gl		cuisine=coffee_shop > amenity/cafe
+cafetería	es		cuisine=coffee_shop > amenity/cafe
+cafeteria	ca		cuisine=coffee_shop > amenity/cafe
+caffetteria	it		cuisine=coffee_shop > amenity/cafe
+kaffebar	da		cuisine=coffee_shop > amenity/cafe
+kaffebar	no		cuisine=coffee_shop > amenity/cafe
+kaffehus	da		cuisine=coffee_shop > amenity/cafe
+kaffehus	sv		cuisine=coffee_shop > amenity/cafe
+kafijas nams	lv		cuisine=coffee_shop > amenity/cafe
+kahve evi	tr		cuisine=coffee_shop > amenity/cafe
+kahvila	fi		cuisine=coffee_shop > amenity/cafe
+kavana	hr		cuisine=coffee_shop > amenity/cafe
+kavarna	sl		cuisine=coffee_shop > amenity/cafe
+kavárna	cs		cuisine=coffee_shop > amenity/cafe
+kaviareň	sk		cuisine=coffee_shop > amenity/cafe
+kawiarnia	pl		cuisine=coffee_shop > amenity/cafe
+kedai kopi	id		cuisine=coffee_shop > amenity/cafe
+kedai kopi	ms		cuisine=coffee_shop > amenity/cafe
+koffiehuis	nl		cuisine=coffee_shop > amenity/cafe
+kohvibaar	et		cuisine=coffee_shop > amenity/cafe
+kávéház	hu		cuisine=coffee_shop > amenity/cafe
+quán cà phê	vi		cuisine=coffee_shop > amenity/cafe
+ti-kafe	br		cuisine=coffee_shop > amenity/cafe
+tŷ coffi	cy		cuisine=coffee_shop > amenity/cafe
+καφετέρια	el		cuisine=coffee_shop > amenity/cafe
+кав'ярня	uk		cuisine=coffee_shop > amenity/cafe
+кавярня	be		cuisine=coffee_shop > amenity/cafe
+кафеџилница	mk		cuisine=coffee_shop > amenity/cafe
+кафеџиница	sr		cuisine=coffee_shop > amenity/cafe
+кофейня	ru		cuisine=coffee_shop > amenity/cafe
+кофехана	kk		cuisine=coffee_shop > amenity/cafe
+בית קפה	he		cuisine=coffee_shop > amenity/cafe
+قهوه خانه	fa		cuisine=coffee_shop > amenity/cafe
+مقهى	ar		cuisine=coffee_shop > amenity/cafe
+ร้านกาแฟ	th		cuisine=coffee_shop > amenity/cafe
+コーヒー専門店	ja		cuisine=coffee_shop > amenity/cafe
+咖啡館	zh		cuisine=coffee_shop > amenity/cafe
+咖啡馆	zh		cuisine=coffee_shop > amenity/cafe
+커피숍	ko		cuisine=coffee_shop > amenity/cafe
+toilets	en		amenity/toilets
+public toilets	en		amenity/toilets
+public restroom	en		amenity/toilets
+toiletten	de		amenity/toilets
+toiletten	nl		amenity/toilets
+post box	en		amenity/post_box > amenity/post_office
+air pump	en		amenity/compressed_air > amenity/fuel
+tyre pump	en		amenity/compressed_air > amenity/fuel
+water tap	en		amenity/drinking_water > amenity/water_point

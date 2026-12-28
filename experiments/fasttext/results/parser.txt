@@ -1,0 +1,45 @@
+LUXEMBOURG PACK (its countries for og: LU and the neighbours BE, DE, FR)
+base # held out 9952 rows Accuracy { tokens: 0.9458769256116649, rows: 0.8195337620578779, by_label: {"country": 0.9658076039806073, "house_number": 0.983303730017762, "locality": 0.9172010349870626, "other": 0.9105362776025236, "postcode": 0.9491587417702999, "region": 0.9533980582524272, "street": 0.9679750048818591, "unit": 0.8658777120315582} }
+own # held out 10005 rows Accuracy { tokens: 0.9437061003829378, rows: 0.8113943028485757, by_label: {"country": 0.9669295344696006, "house_number": 0.9836382828993666, "locality": 0.9114211182942044, "other": 0.9127533677451845, "postcode": 0.9456754824874911, "region": 0.9504437869822485, "street": 0.9667356976443179, "unit": 0.8324468085106383} }
+all # held out 9932 rows Accuracy { tokens: 0.9428818693206404, rows: 0.8059806685461136, by_label: {"country": 0.9613476103421259, "house_number": 0.9817447779533087, "locality": 0.9033778476040848, "other": 0.912666499120382, "postcode": 0.9514316781442551, "region": 0.9505733491498616, "street": 0.9682446912137151, "unit": 0.8509316770186336} }
+
+BE, DE, FR, LU: 90 test lines
+  base         words 200/267 74.9%  whole queries 52/90 57.8% | other 110/147, locality 45/67, street 35/43, house_number 10/10
+  own          words 214/267 80.1%  whole queries 56/90 62.2% | other 122/147, locality 47/67, street 35/43, house_number 10/10
+  all          words 221/267 82.8%  whole queries 58/90 64.4% | other 134/147, locality 43/67, street 34/43, house_number 10/10
+    changed  'kassel wilhelmshöhe bah': other other locality -> other other other; right is locality other other
+    changed  'tanke a7 fulda': locality other other -> other other other; right is other other locality
+    changed  'burg eltz': locality locality -> other locality; right is other other
+    better   'vianden castl': locality locality -> locality other; right is locality other
+    changed  'gare routière anne': street street locality -> other locality locality; right is other other locality
+    better   'tabac ouvert dim': locality other locality -> other other other; right is other other other
+    worse    'chez marcel': other other -> other locality; right is other other
+    better   'friseur ohne term': other locality locality -> other other other; right is other other other
+    better   'Müller Schmidt GmbH': street street locality -> other other other; right is other other other
+    changed  'ladesäule raststät': locality locality -> locality other; right is other other
+    better   'Villefranche-sur-Mer': other other locality -> locality locality locality; right is locality locality locality
+
+all other territories: 1473 test lines
+  base         words 2226/3824 58.2%  whole queries 401/1473 27.2% | other 1583/2101, locality 433/1236, street 144/360, house_number 62/69, region 0/16, postcode 2/4, country 0/36, unit 2/2
+  own          words 2267/3824 59.3%  whole queries 410/1473 27.8% | other 1681/2101, locality 376/1236, street 144/360, house_number 62/69, region 0/16, postcode 2/4, country 0/36, unit 2/2
+  all          words 2407/3824 62.9%  whole queries 405/1473 27.5% | other 1978/2101, locality 182/1236, street 180/360, house_number 63/69, region 0/16, postcode 2/4, country 0/36, unit 2/2
+
+WASHINGTON DC PACK
+base # held out 3590 rows Accuracy { tokens: 0.9600334168755221, rows: 0.815041782729805, by_label: {"country": 0.9790809327846365, "house_number": 0.9714402284781721, "locality": 0.9558227682655862, "other": 0.9426330994634751, "postcode": 0.9685746352413019, "region": 0.966455460305628, "street": 0.9752066115702479, "unit": 0.8661844484629295} }
+own # held out 3590 rows Accuracy { tokens: 0.9591431838052323, rows: 0.8089136490250697, by_label: {"country": 0.9724957555178269, "house_number": 0.9748784440842788, "locality": 0.9517794077696278, "other": 0.9511840465309513, "postcode": 0.9698025551684089, "region": 0.9650057055914797, "street": 0.9733510992671552, "unit": 0.8578856152512998} }
+all # held out 3617 rows Accuracy { tokens: 0.961246022441802, rows: 0.8092341719657175, by_label: {"country": 0.9722972972972973, "house_number": 0.9746938775510204, "locality": 0.956977682172627, "other": 0.9542238868081565, "postcode": 0.9660633484162896, "region": 0.9706206390011017, "street": 0.9721624529316837, "unit": 0.8652849740932642} }
+
+US: 60 test lines
+  base         words 120/186 64.5%  whole queries 21/60 35.0% | other 89/97, locality 8/41, street 15/33, house_number 4/4, region 2/9, unit 2/2
+  own          words 119/186 64.0%  whole queries 22/60 36.7% | other 93/97, locality 7/41, street 11/33, house_number 4/4, region 2/9, unit 2/2
+  all          words 120/186 64.5%  whole queries 22/60 36.7% | other 93/97, locality 6/41, street 13/33, house_number 4/4, region 2/9, unit 2/2
+    changed  'park ave apt 4b': street street unit unit -> other other unit unit; right is street street other unit
+    worse    'airport blvd mobile': street street locality -> other other other; right is street street locality
+    better   'urgent care reno': street street locality -> other other locality; right is other other locality
+    better   'elementary scho': other locality -> other other; right is other other
+    changed  'wa state capitol': locality locality locality -> locality locality other; right is region other other
+
+all other territories: 1503 test lines
+  base         words 2150/3905 55.1%  whole queries 288/1503 19.2% | other 1935/2151, locality 112/1262, street 79/370, house_number 23/75, region 0/7, postcode 1/4, country 0/36
+  own          words 2166/3905 55.5%  whole queries 301/1503 20.0% | other 1982/2151, locality 91/1262, street 73/370, house_number 19/75, region 0/7, postcode 1/4, country 0/36
+  all          words 2386/3905 61.1%  whole queries 361/1503 24.0% | other 2104/2151, locality 77/1262, street 159/370, house_number 45/75, region 0/7, postcode 1/4, country 0/36

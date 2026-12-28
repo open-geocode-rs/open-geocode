@@ -1,0 +1,105 @@
+--- a/src/builder/training.rs
++++ b/src/builder/training.rs
+@@ -404,6 +404,39 @@
+         drawn_rows += 1;
+         Ok(())
+     })?;
++    let hand_start = drawn_rows;
++    // EXPERIMENT ONLY: rows from a hand-written file, lines of country, labels, repeat, query.
++    if let Ok(path) = std::env::var("OG_HAND_ROWS") {
++        let (mut read, mut left) = (0, 0);
++        for line in std::fs::read_to_string(&path)?.lines() {
++            let columns = line.split('\t').collect::<Vec<_>>();
++            let country = CountryCode::parse(columns[0]);
++            if std::env::var("OG_HAND_ALL").is_err()
++                && !country.is_some_and(|code| countries.codes.contains(&code))
++            {
++                continue;
++            }
++            let Some((tokens, gold)) = hand_labels(columns[3], columns[1]) else {
++                left += 1;
++                continue;
++            };
++            read += 1;
++            for _ in 0..columns[2].parse::<usize>().unwrap_or(1) {
++                let row = Row {
++                    tokens: tokens.clone(),
++                    gold: gold.clone(),
++                    free: vec![0; gold.len()],
++                    country,
++                    suppression: crate::parse::lattice::Suppression::default(),
++                    block_address: false,
++                };
++                shuffled.push(Shuffled { key: random.next(), seq: drawn_rows, row })?;
++                drawn_rows += 1;
++            }
++        }
++        eprintln!("hand rows: {read} lines read, {left} split otherwise by og");
++    }
++    let hand_end = drawn_rows;
+     let hard_start = drawn_rows;
+     report.hard_rows = readings.hard_rows(&tagger, &countries.codes, drawn_rows, |row| {
+         shuffled.push(Shuffled {
+@@ -428,7 +461,7 @@
+         report.house_number_rows += usize::from(row.gold.contains(&Label::HouseNumber));
+         report.block_address_rows += usize::from(row.block_address);
+         let sampled = random.chance(HELD_OUT_SHARE);
+-        let reserve = if seq >= hard_start {
++        let reserve = if seq >= hard_start || (hand_start..hand_end).contains(&seq) {
+             false
+         } else if seq >= typed_start {
+             let mut key = xxhash_rust::xxh3::Xxh3::new();
+@@ -531,12 +564,53 @@
+     report.accuracy = evaluate_file(&tagger, &weights, &held_out)?;
+     report.countries = weights.countries().map(|code| code.to_string()).collect();
+     tagger.set_weights(weights);
++    if let (Ok(ask), Ok(out)) = (std::env::var("OG_HAND_ASK"), std::env::var("OG_HAND_OUT")) {
++        use std::fmt::Write as _;
++        let mut text = format!("# held out {} rows {:?}\n", report.held_out_rows, report.accuracy);
++        for line in std::fs::read_to_string(&ask)?.lines() {
++            let (labels, query) = line.split_once('\t').expect("labels and query");
++            let gold = hand_labels(query, labels).map(|(_, gold)| gold);
++            let parses = tagger.parse(query);
++            let read = parses.first().map(|best| best.tokens.iter().map(|word| word.label).collect::<Vec<_>>());
++            let names = |labels: Option<Vec<Label>>| {
++                labels.map_or("-".to_string(), |labels| labels.iter().map(|label| label.name()).collect::<Vec<_>>().join(" "))
++            };
++            writeln!(text, "{query}\t{}\t{}", names(gold), names(read)).expect("writing to a String");
++        }
++        std::fs::write(out, text)?;
++    }
+     report.golden_queries = readings.check_golden(&tagger, &countries.codes)?;
+     report.trained = true;
+     report.seconds = started.elapsed().as_secs_f64();
+     Ok((Some(tagger.into_weights()), report))
+ }
+ 
++/// One letter a typed word, spread over the words og cuts it into.
++fn hand_labels(query: &str, letters: &str) -> Option<(crate::parse::lattice::Tokens, Vec<Label>)> {
++    use crate::parse::lattice::Tokens;
++    let words = query.split(' ').collect::<Vec<_>>();
++    if words.len() != letters.len() {
++        return None;
++    }
++    let mut gold = Vec::new();
++    for (word, letter) in words.iter().zip(letters.chars()) {
++        let label = Label::from_name(match letter {
++            'H' => "house_number",
++            'U' => "unit",
++            'S' => "street",
++            'L' => "locality",
++            'R' => "region",
++            'P' => "postcode",
++            'C' => "country",
++            'O' => "other",
++            _ => return None,
++        })?;
++        gold.extend(std::iter::repeat_n(label, Tokens::new(word).len()));
++    }
++    let tokens = Tokens::new(query);
++    (tokens.len() == gold.len()).then_some((tokens, gold))
++}
++
+ fn shuffled_order(len: usize, random: &mut SplitMix64) -> Vec<u32> {
+     let mut order = Vec::with_capacity(len);
+     let mut window = Vec::with_capacity(SHUFFLE_WINDOW.min(len));

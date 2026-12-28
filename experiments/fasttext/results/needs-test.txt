@@ -1,0 +1,390 @@
+SLICES OF THE TRAINING SET
+5459 lines with an answer, 464 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere           851  15.6%      922  16.9%    |  0.49                 668  12.2%   200   3.7%  4591  84.1%    22   4.7%
+things, whole text            2051  37.6%     2188  40.1%    |  0.50                2051  37.6%   256   4.7%  3152  57.7%     5   1.1%
+things, anywhere              3110  57.0%     3471  63.6%    |  0.67                2260  41.4%   295   5.4%  2904  53.2%    20   4.3%
+things and kinds, anywhere    3185  58.3%     3552  65.1%    |  0.67                2313  42.4%   304   5.6%  2842  52.1%    22   4.7%
+without needs.tsv, whole text  1979  36.3%     2108  38.6%    |  0.50                1979  36.3%   239   4.4%  3241  59.4%     5   1.1%
+without needs.tsv, anywhere   3049  55.9%     3406  62.4%    |  0.67                2189  40.1%   276   5.1%  2994  54.8%    20   4.3%
+nearest by trigrams           3443  63.1%     4064  74.4%    |  0.78                2140  39.2%   302   5.5%  3017  55.3%    23   5.0%
+fastText, all places          2707  49.6%     3481  63.8%    |  0.88                1150  21.1%   324   5.9%  3985  73.0%    23   5.0%
+fastText, best place          2839  52.0%     3412  62.5%    |  0.83                1207  22.1%   185   3.4%  4067  74.5%    23   5.0%
+list, then fastText           3273  60.0%     3787  69.4%    |  0.67                2635  48.3%   431   7.9%  2393  43.8%    40   8.6%
+first answer is the best place: kind words, anywhere 14.3%, things, whole text 34.5%, things, anywhere 52.0%, things and kinds, anywhere 53.2%, without needs.tsv, whole text 33.3%, without needs.tsv, anywhere 51.0%, nearest by trigrams 57.7%, fastText, all places 44.4%, fastText, best place 47.5%, list, then fastText 54.5%
+
+FROZEN TEST SET (200 s with training)
+437 lines with an answer, 65 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            46  10.5%       49  11.2%    |  0.49                  17   3.9%     5   1.1%   415  95.0%     6   9.2%
+things, whole text             170  38.9%      178  40.7%    |  0.50                 170  38.9%     8   1.8%   259  59.3%     1   1.5%
+things, anywhere               252  57.7%      283  64.8%    |  0.67                 184  42.1%    12   2.7%   241  55.1%     3   4.6%
+things and kinds, anywhere     263  60.2%      297  68.0%    |  0.67                 186  42.6%    12   2.7%   239  54.7%     5   7.7%
+without needs.tsv, whole text    18   4.1%       18   4.1%    |  0.50                  18   4.1%     0   0.0%   419  95.9%     1   1.5%
+without needs.tsv, anywhere     81  18.5%       85  19.5%    |  0.67                  26   5.9%     2   0.5%   409  93.6%     3   4.6%
+nearest by trigrams            324  74.1%      380  87.0%    |  0.78                 187  42.8%    13   3.0%   237  54.2%     4   6.2%
+fastText, all places           236  54.0%      308  70.5%    |  0.88                  70  16.0%    14   3.2%   353  80.8%     7  10.8%
+fastText, best place           228  52.2%      301  68.9%    |  0.83                  61  14.0%     4   0.9%   372  85.1%     5   7.7%
+list, then fastText            296  67.7%      348  79.6%    |  0.67                 214  49.0%    20   4.6%   203  46.5%    10  15.4%
+first answer is the best place: kind words, anywhere 9.6%, things, whole text 35.7%, things, anywhere 51.7%, things and kinds, anywhere 54.2%, without needs.tsv, whole text 3.9%, without needs.tsv, anywhere 16.7%, nearest by trigrams 65.7%, fastText, all places 40.3%, fastText, best place 47.1%, list, then fastText 57.4%
+
+whole lines
+198 lines with an answer, 29 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            17   8.6%       17   8.6%    |  0.49                   3   1.5%     3   1.5%   192  97.0%     5  17.2%
+things, whole text              81  40.9%       85  42.9%    |  0.50                  81  40.9%     4   2.0%   113  57.1%     1   3.4%
+things, anywhere               116  58.6%      127  64.1%    |  0.67                  89  44.9%     6   3.0%   103  52.0%     2   6.9%
+things and kinds, anywhere     121  61.1%      134  67.7%    |  0.67                  90  45.5%     6   3.0%   102  51.5%     3  10.3%
+without needs.tsv, whole text    10   5.1%       10   5.1%    |  0.50                  10   5.1%     0   0.0%   188  94.9%     1   3.4%
+without needs.tsv, anywhere     35  17.7%       36  18.2%    |  0.67                  14   7.1%     1   0.5%   183  92.4%     2   6.9%
+nearest by trigrams            154  77.8%      175  88.4%    |  0.78                  99  50.0%     5   2.5%    94  47.5%     3  10.3%
+fastText, all places           118  59.6%      153  77.3%    |  0.88                  36  18.2%     7   3.5%   155  78.3%     1   3.4%
+fastText, best place           125  63.1%      153  77.3%    |  0.83                  38  19.2%     2   1.0%   158  79.8%     0   0.0%
+list, then fastText            141  71.2%      166  83.8%    |  0.67                 105  53.0%    10   5.1%    83  41.9%     4  13.8%
+first answer is the best place: kind words, anywhere 7.1%, things, whole text 38.9%, things, anywhere 53.5%, things and kinds, anywhere 55.6%, without needs.tsv, whole text 5.1%, without needs.tsv, anywhere 16.2%, nearest by trigrams 69.7%, fastText, all places 44.9%, fastText, best place 59.1%, list, then fastText 61.1%
+
+cut lines
+239 lines with an answer, 36 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            29  12.1%       32  13.4%    |  0.49                  14   5.9%     2   0.8%   223  93.3%     1   2.8%
+things, whole text              89  37.2%       93  38.9%    |  0.50                  89  37.2%     4   1.7%   146  61.1%     0   0.0%
+things, anywhere               136  56.9%      156  65.3%    |  0.67                  95  39.7%     6   2.5%   138  57.7%     1   2.8%
+things and kinds, anywhere     142  59.4%      163  68.2%    |  0.67                  96  40.2%     6   2.5%   137  57.3%     2   5.6%
+without needs.tsv, whole text     8   3.3%        8   3.3%    |  0.50                   8   3.3%     0   0.0%   231  96.7%     0   0.0%
+without needs.tsv, anywhere     46  19.2%       49  20.5%    |  0.67                  12   5.0%     1   0.4%   226  94.6%     1   2.8%
+nearest by trigrams            170  71.1%      205  85.8%    |  0.78                  88  36.8%     8   3.3%   143  59.8%     1   2.8%
+fastText, all places           118  49.4%      155  64.9%    |  0.88                  34  14.2%     7   2.9%   198  82.8%     6  16.7%
+fastText, best place           103  43.1%      148  61.9%    |  0.83                  23   9.6%     2   0.8%   214  89.5%     5  13.9%
+list, then fastText            155  64.9%      182  76.2%    |  0.67                 109  45.6%    10   4.2%   120  50.2%     6  16.7%
+first answer is the best place: kind words, anywhere 11.7%, things, whole text 33.1%, things, anywhere 50.2%, things and kinds, anywhere 53.1%, without needs.tsv, whole text 2.9%, without needs.tsv, anywhere 17.2%, nearest by trigrams 62.3%, fastText, all places 36.4%, fastText, best place 37.2%, list, then fastText 54.4%
+
+the wanted text is a listed word
+164 lines with an answer, 0 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            16   9.8%       17  10.4%    |  0.49                  11   6.7%     3   1.8%   150  91.5%     0   0.0%
+things, whole text             154  93.9%      158  96.3%    |  0.50                 154  93.9%     4   2.4%     6   3.7%     0   0.0%
+things, anywhere               155  94.5%      160  97.6%    |  0.67                 155  94.5%     4   2.4%     5   3.0%     0   0.0%
+things and kinds, anywhere     155  94.5%      160  97.6%    |  0.67                 155  94.5%     4   2.4%     5   3.0%     0   0.0%
+without needs.tsv, whole text    16   9.8%       16   9.8%    |  0.50                  16   9.8%     0   0.0%   148  90.2%     0   0.0%
+without needs.tsv, anywhere     32  19.5%       33  20.1%    |  0.67                  19  11.6%     0   0.0%   145  88.4%     0   0.0%
+nearest by trigrams            158  96.3%      162  98.8%    |  0.78                 145  88.4%     5   3.0%    14   8.5%     0   0.0%
+fastText, all places           101  61.6%      127  77.4%    |  0.88                  30  18.3%     5   3.0%   129  78.7%     0   0.0%
+fastText, best place           104  63.4%      127  77.4%    |  0.83                  28  17.1%     1   0.6%   135  82.3%     0   0.0%
+list, then fastText            158  96.3%      162  98.8%    |  0.67                 156  95.1%     4   2.4%     4   2.4%     0   0.0%
+first answer is the best place: kind words, anywhere 9.8%, things, whole text 87.2%, things, anywhere 87.8%, things and kinds, anywhere 88.4%, without needs.tsv, whole text 9.8%, without needs.tsv, anywhere 18.3%, nearest by trigrams 89.6%, fastText, all places 48.8%, fastText, best place 57.9%, list, then fastText 90.2%
+
+the wanted text is not a listed word
+273 lines with an answer, 0 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+kind words, anywhere            30  11.0%       32  11.7%    |  0.49                   6   2.2%     2   0.7%   265  97.1%     0   0.0%
+things, whole text              16   5.9%       20   7.3%    |  0.50                  16   5.9%     4   1.5%   253  92.7%     0   0.0%
+things, anywhere                97  35.5%      123  45.1%    |  0.67                  29  10.6%     8   2.9%   236  86.4%     0   0.0%
+things and kinds, anywhere     108  39.6%      137  50.2%    |  0.67                  31  11.4%     8   2.9%   234  85.7%     0   0.0%
+without needs.tsv, whole text     2   0.7%        2   0.7%    |  0.50                   2   0.7%     0   0.0%   271  99.3%     0   0.0%
+without needs.tsv, anywhere     49  17.9%       52  19.0%    |  0.67                   7   2.6%     2   0.7%   264  96.7%     0   0.0%
+nearest by trigrams            166  60.8%      218  79.9%    |  0.78                  42  15.4%     8   2.9%   223  81.7%     0   0.0%
+fastText, all places           135  49.5%      181  66.3%    |  0.88                  40  14.7%     9   3.3%   224  82.1%     0   0.0%
+fastText, best place           124  45.4%      174  63.7%    |  0.83                  33  12.1%     3   1.1%   237  86.8%     0   0.0%
+list, then fastText            138  50.5%      186  68.1%    |  0.67                  58  21.2%    16   5.9%   199  72.9%     0   0.0%
+first answer is the best place: kind words, anywhere 9.5%, things, whole text 4.8%, things, anywhere 30.0%, things and kinds, anywhere 33.7%, without needs.tsv, whole text 0.4%, without needs.tsv, anywhere 15.8%, nearest by trigrams 51.3%, fastText, all places 35.2%, fastText, best place 40.7%, list, then fastText 37.7%
+
+false alarms on lines that want no place, and lines only one of the two gets right
+  LIST  US en       car wont start                     car breakdown: shop/car_repair  list shop/car_repair  fastText leisure/fitness_station 0.00
+  LIST  US en       tow truck near me                  towing: shop/car_repair  list shop/car_repair  fastText tourism/museum 0.01
+  BOTH- US en       tooth pain emerg                   toothache: amenity/dentist  list amenity/hospital  fastText None 0.00
+  BOTH- US en       rainy day with toddlers            rainy day with kids: leisure/indoor_play|tourism/museum|amenity/library  list None  fastText amenity/cinema 0.33
+  BOTH- US en       fun stuff for kids thi             things to do with kids: leisure/playground|tourism/zoo|tourism/theme_park|tourism/museum  list tourism/attraction  fastText amenity/social_facility/food_bank 0.22
+  BOTH- US en       quiet place to rea                 quiet place to work or study: amenity/library|amenity/cafe  list leisure/park  fastText leisure/park 0.45
+  BOTH- US en       where to get a passport            get a passport: amenity/post_office|office/government  list shop/photo  fastText amenity/police 0.06
+  FASTT US en       place to donate furniture          donate things: shop/charity|shop/second_hand  list amenity/give_box  fastText shop/second_hand 0.55
+  LIST  US en       cheap motel tonig                  cheap place to sleep: tourism/motel|tourism/hostel  list tourism/motel  fastText craft/electronics_repair 0.26
+  LIST  US en       dmv written te                     get a driving licence: office/government  list office/government  fastText shop/carpet 0.06
+  BOTH- US en       marriage license                   get married at the office: office/government|amenity/townhall  list office/government/register_office  fastText office/government/register_office 0.12
+  BOTH- US en       food for the needy                 help with food: amenity/social_facility/food_bank|amenity/social_facility  list amenity/restaurant  fastText amenity/fast_food 0.13
+  FASTT US en       place to watch the game            watch the match: amenity/bar|amenity/pub  list shop/video_games  fastText amenity/pub 0.06
+  FASTT CA en       winter tire chang                  winter tyres: shop/tyres|shop/car_repair  list amenity/toilets  fastText shop/car_repair 0.32
+  BOTH- CA en       u-haul rental                      moving house: shop/rental|office/moving_company  list None  fastText amenity/car_rental 0.92
+  LIST  CA fr       remorquage                         towing: shop/car_repair  list shop/car_repair  fastText amenity/restaurant 0.00
+  FASTT CA fr       quoi faire avec les enf            things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list amenity/doctors/paediatrics  fastText tourism/theme_park 0.04
+  LIST  MX es       grúa 24 hor                        towing: shop/car_repair  list shop/car_repair  fastText amenity/restaurant/thai 0.01
+  BOTH- MX es       dónde ver el parti                 watch the match: amenity/bar  list amenity/pub  fastText amenity/pub 0.01
+  FASTT MX es       empeñar mi cel                     need money quickly: shop/pawnbroker  list shop/money_lender  fastText shop/pawnbroker 0.99
+  BOTH- GT es       sacar licencia de cond             get a driving licence: office/government  list amenity/pharmacy  fastText amenity/driving_school 0.14
+  BOTH- CU es       dónde conectarme a in              get online: amenity/internet_cafe|leisure/park  list None  fastText amenity/hospital 0.00
+  BOTH- CO es       plan para hoy en la noch           going out tonight: amenity/restaurant|amenity/bar|amenity/cinema  list None  fastText amenity/fast_food 0.90
+  BOTH- CO es       dónde pagar el recibo              pay a bill: amenity/payment_centre  list None  fastText shop/convenience 0.54
+  FASTT CO es       sacar el pasap                     get a passport: office/government  list None  fastText office/government 0.16
+  BOTH- PE es       dónde dejar a mi per               leave the dog with someone: amenity/animal_boarding  list amenity/restaurant  fastText amenity/restaurant 0.05
+  BOTH- PE es       regalo para mi mamá                present for someone: shop/gift|shop/florist  list amenity/restaurant  fastText amenity/restaurant 0.90
+  BOTH- EC es       trámite de cédula                  get an identity card: office/government/register_office|office/government  list None  fastText amenity/townhall 0.12
+  BOTH- CL es       panne auto                         car breakdown: shop/car_repair  list shop/car_parts  fastText amenity/restaurant 0.33
+  BOTH- CL es       dónde botar escomb                 get rid of rubbish: amenity/recycling_centre  list None  fastText amenity/community_centre 0.00
+  BOTH- AR es       dónde llevar pilas usad            get rid of rubbish: amenity/recycling_centre|amenity/recycling_container  list shop/electronics  fastText leisure/nature_reserve 0.01
+  FASTT AR es       mate con vista al r                place with a view: tourism/viewpoint|leisure/park  list shop/supermarket  fastText tourism/viewpoint 0.01
+  LIST  UY es       adoptar un perr                    adopt a pet: amenity/animal_shelter  list amenity/animal_shelter  fastText shop/supermarket 0.04
+  LIST  BR pt       guinch                             towing: shop/car_repair  list shop/car_repair  fastText amenity/pub 0.00
+  BOTH- BR pt       carro não pega                     car breakdown: shop/car_repair  list None  fastText amenity/restaurant 0.03
+  FASTT BR pt       passeio em dia de chuv             rainy day: tourism/museum|amenity/cinema|shop/mall  list amenity/shower  fastText tourism/museum 0.40
+  BOTH- BR pt       segunda via do rg                  get an identity card: office/government|office/government/register_office  list None  fastText None 0.00
+  LIST  BR pt       estou com dor de ouvid             earache: amenity/doctors/otolaryngology|amenity/pharmacy|amenity/clinic  list amenity/doctors/otolaryngology  fastText amenity/restaurant 0.11
+  BOTH- BR pt       lugar para assistir o jogo         watch the match: amenity/bar|amenity/pub  list shop/video_games  fastText amenity/restaurant 0.08
+  LIST  PT pt       reboqu                             towing: shop/car_repair  list shop/car_repair  fastText amenity/restaurant 0.01
+  BOTH- PT pt       perdi o cartão de cid              get an identity card: office/government/register_office|office/government  list None  fastText shop/pastry 0.07
+  FASTT PT pt       sítio para estudar                 quiet place to work or study: amenity/library|amenity/cafe  list None  fastText amenity/cafe 1.00
+  FASTT PT pt       prenda de aniver                   present for someone: shop/gift  list None  fastText shop/gift 0.05
+  BOTH- AO pt       onde carregar o telef              charge my phone: amenity/device_charging_station|shop/mobile_phone  list None  fastText railway/station 0.12
+  LIST  GB en       car broke down on motorway         car breakdown: shop/car_repair  list shop/car_repair  fastText shop/motorcycle_repair 0.00
+  LIST  GB en       jump start flat batt               flat car battery: shop/car_repair|shop/car_parts  list shop/car_repair  fastText amenity/recycling_centre 0.16
+  LIST  GB en       soft play rainy d                  rainy day with kids: leisure/indoor_play  list leisure/indoor_play  fastText amenity/cinema 1.00
+  FASTT GB en       where to watch the rugby           watch the match: amenity/pub|amenity/bar  list None  fastText amenity/bar 0.09
+  FASTT GB en       charity shop donat                 donate things: shop/charity  list shop/clothes/second_hand  fastText shop/charity 1.00
+  LIST  GB en       tip opening tim                    get rid of rubbish: amenity/recycling_centre  list amenity/recycling_centre  fastText railway/station 0.19
+  BOTH- GB en       romantic weekend away              weekend away: tourism/hotel|tourism/guest_house  list None  fastText amenity/restaurant 1.00
+  LIST  GB en       repeat prescrip                    medicine: amenity/pharmacy  list amenity/pharmacy  fastText craft/electronics_repair 0.03
+  LIST  GB en       pub quiz tonig                     going out tonight: amenity/pub  list amenity/pub  fastText shop/travel_agency 0.01
+  BOTH- GB en       register with a g                  see a doctor: amenity/doctors/general  list None  fastText office/government/register_office 0.45
+  BOTH- IE en       rainy day dublin with k            rainy day with kids: leisure/indoor_play|tourism/museum  list None  fastText amenity/cinema 0.03
+  LIST  AU en       roadworthy certif                  car inspection: amenity/vehicle_inspection|shop/car_repair  list amenity/vehicle_inspection  fastText amenity/police 0.68
+  BOTH- AU en       sunset drink                       drink with a view: amenity/bar  list tourism/viewpoint  fastText tourism/viewpoint 0.01
+  FASTT AU en       free bbq area                      barbecue outside: tourism/picnic_site|leisure/park  list amenity/bbq  fastText leisure/park 0.19
+  FASTT ZA en       certify copies of id               get papers certified: amenity/police|amenity/post_office  list shop/copyshop  fastText amenity/post_office 0.16
+  LIST  ZA en       load shedding cafe wif             get online: amenity/cafe|amenity/coworking_space  list amenity/cafe  fastText amenity/hospital 0.03
+  BOTH- NG en       place to chill this even           going out tonight: amenity/bar|amenity/restaurant  list amenity/events_venue  fastText None 0.00
+  FASTT GH en       passport picture quic              passport photo: shop/photo|amenity/photo_booth  list shop/money_lender  fastText shop/photo 0.48
+  LIST  KE sw       gari limeharibika                  car breakdown: shop/car_repair  list shop/car_repair  fastText amenity/restaurant 0.02
+  BOTH- TZ sw       meno linaum                        toothache: amenity/dentist  list None  fastText amenity/restaurant 0.05
+  FASTT UG en       boda boda serv                     motorcycle repair: shop/motorcycle_repair  list amenity/taxi  fastText shop/motorcycle_repair 1.00
+  BOTH- ET am       የጥርስ ሕመም                           toothache: amenity/dentist  list None  fastText amenity/toilets 0.01
+  BOTH- IN en       bike puncher shop                  flat tyre: shop/tyres  list shop  fastText shop/bicycle 0.05
+  BOTH- IN en       aadhaar card corr                  get an identity card: office/government|amenity/post_office  list None  fastText amenity/townhall 0.88
+  FASTT IN en       places for couple                  date night: amenity/restaurant|leisure/park|amenity/cinema  list healthcare/psychotherapist  fastText amenity/restaurant 0.20
+  BOTH- IN en       pg for girls near metr             room to rent: tourism/hostel|tourism/guest_house  list public_transport/station_subway  fastText shop/bakery 0.01
+  BOTH- IN en       return gift for birthd             present for someone: shop/gift  list shop/bakery  fastText shop/supermarket 0.38
+  LIST  IN hi-Latn  pet dard ki dawa                   stomach ache: amenity/pharmacy  list amenity/pharmacy  fastText amenity/cafe 0.02
+  BOTH- IN hi-Latn  sasta kamr                         cheap place to sleep: tourism/guest_house|tourism/hotel  list None  fastText amenity/cafe 0.01
+  LIST  PK ur       پاسپورٹ بنوا                       get a passport: office/government  list office/government  fastText amenity/townhall 0.95
+  FASTT BD bn       বাচ্চাদের খেলার জা                 things to do with kids: leisure/playground  list None  fastText leisure/playground 0.10
+  LIST  LK en       vehicle breakdown servi            car breakdown: shop/car_repair  list shop/car_repair  fastText amenity/restaurant 0.13
+  LIST  FR fr       batterie à pla                     flat car battery: shop/car_repair|shop/car_parts  list shop/car_repair  fastText shop/supermarket 0.04
+  FASTT FR fr       rage de dents                      toothache: amenity/dentist  list None  fastText amenity/dentist 0.96
+  LIST  FR fr       sortie en famil                    things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText amenity/fast_food 0.79
+  LIST  FR fr       où dormir pas cher                 cheap place to sleep: tourism/hostel|tourism/hotel  list tourism/hostel  fastText tourism/guest_house 0.96
+  BOTH- FR fr       faire garder mon chat              leave the cat with someone: amenity/animal_boarding  list amenity/veterinary  fastText amenity/social_facility/day_care 0.02
+  LIST  FR fr       médecin de gard                    see a doctor now: amenity/doctors|amenity/clinic  list amenity/doctors  fastText amenity/hospital 0.99
+  BOTH- FR fr       renouveler carte d'ident           get an identity card: amenity/townhall  list office/government/register_office  fastText office/government 0.03
+  FASTT FR fr       borne pour recharger la voiture    charge the car: amenity/charging_station  list shop/car_repair  fastText amenity/charging_station 0.05
+  BOTH- FR fr       déposer vêtem                      donate things: amenity/recycling_container|shop/charity  list shop/clothes  fastText leisure/resort 0.01
+  BOTH- BE fr       certificat de bonne vie et moeur   government papers: amenity/townhall  list None  fastText amenity/police 0.00
+  LIST  NL nl       pakketje terugstur                 return a parcel: shop/outpost|amenity/post_office  list amenity/post_office  fastText amenity/parcel_locker 0.09
+  FASTT NL nl       rustige plek om te studeren        quiet place to work or study: amenity/library|amenity/cafe  list leisure/park  fastText amenity/cafe 0.41
+  FASTT NL nl       uitje bij regen                    rainy day: tourism/museum|amenity/cinema|leisure/indoor_play  list None  fastText amenity/cinema 1.00
+  LIST  DE de       panne                              car breakdown: shop/car_repair  list shop/car_repair  fastText amenity/restaurant 0.27
+  LIST  DE de       abschleppd                         towing: shop/car_repair  list shop/car_repair  fastText office/government 0.00
+  LIST  DE de       zahnschmerzen                      toothache: amenity/dentist  list amenity/dentist  fastText None 0.00
+  LIST  DE de       was tun bei regen mit kind         rainy day with kids: leisure/indoor_play|tourism/museum  list tourism/museum  fastText amenity/cinema 0.97
+  BOTH- DE de       geschenk für freundin              present for someone: shop/gift  list None  fastText amenity/restaurant 0.01
+  BOTH- DE de       perso verlor                       get an identity card: office/government/register_office|amenity/townhall  list None  fastText leisure/fitness_centre 0.06
+  FASTT DE de       ruhiger ort zum lern               quiet place to work or study: amenity/library|amenity/cafe  list leisure/park  fastText amenity/cafe 0.55
+  FASTT DE de       günstig übernachten                cheap place to sleep: tourism/hostel|tourism/guest_house|tourism/motel  list None  fastText tourism/guest_house 0.88
+  LIST  DE de       wo läuft das spiel heute           watch the match: amenity/pub|amenity/bar  list amenity/pub  fastText amenity/veterinary 0.01
+  BOTH- DE de       wohnsitz anmelden                  register my address: office/government/register_office|amenity/townhall  list None  fastText amenity/police 0.02
+  LIST  DE de       katze entlauf                      lost my pet: amenity/animal_shelter  list amenity/animal_shelter  fastText amenity/veterinary 0.96
+  BOTH- DE de       grillen erlaubt                    barbecue outside: tourism/picnic_site|leisure/park  list None  fastText amenity/restaurant/barbecue 0.01
+  BOTH- AT de       rezept einlös                      medicine: amenity/pharmacy  list None  fastText amenity/townhall 0.01
+  FASTT CH de       velo platt                         flat bicycle tyre: shop/bicycle  list shop/tyres  fastText shop/bicycle 0.99
+  LIST  CH de       umzug mit lieferwag                moving house: amenity/car_rental|office/moving_company  list office/moving_company  fastText amenity/fast_food 0.04
+  FASTT LU lb       wou parken                         park the car: amenity/parking  list None  fastText amenity/parking 0.15
+  BOTH- ES es       me he quedado sin bate             flat car battery: shop/car_repair|shop/car_parts  list amenity/device_charging_station  fastText shop/supermarket 0.09
+  LIST  ES es       planes con niños                   things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText amenity/fast_food 0.93
+  LIST  ES es       dolor de espalda                   back pain: healthcare/physiotherapist|amenity/doctors  list healthcare/physiotherapist  fastText amenity/doctors/orthopaedics 0.76
+  BOTH- ES es       renovar el dn                      get an identity card: amenity/police  list None  fastText None 0.00
+  FASTT ES es       regalo de última hor               present for someone: shop/gift  list leisure/horse_riding  fastText shop/gift 0.01
+  BOTH- ES ca       què fer amb nen                    things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list None  fastText amenity/restaurant 0.08
+  BOTH- ES eu       hagineko mi                        toothache: amenity/dentist  list None  fastText shop/butcher 0.04
+  LIST  IT it       carro attrez                       towing: shop/car_repair  list shop/car_repair  fastText None 0.00
+  LIST  IT it       dove portare i bamb                things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText leisure/park 0.29
+  LIST  IT it       rinnovo patent                     get a driving licence: office/government|amenity/driving_school  list amenity/driving_school  fastText amenity/restaurant 0.14
+  BOTH- IT it       cambio casa furgon                 moving house: amenity/car_rental|office/moving_company  list amenity/bureau_de_change  fastText shop/car_repair 0.01
+  BOTH- MT en       karozzin rid                       fun ride for tourists: tourism/attraction  list leisure/horse_riding  fastText leisure/horse_riding 0.03
+  BOTH- GR el       πού να πάω με παιδιά               things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list amenity/doctors/paediatrics  fastText shop/bakery 0.70
+  LIST  TR tr       oto çeki                           towing: shop/car_repair  list shop/car_repair  fastText amenity/car_wash 0.01
+  FASTT TR tr       çocukla gidilecek yerler           things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list None  fastText tourism/museum 0.04
+  FASTT TR tr       ders çalışmalık kaf                quiet place to work or study: amenity/cafe|amenity/library  list leisure/park  fastText amenity/cafe 0.45
+  BOTH- TR tr       nikah işlem                        get married at the office: office/government/register_office|amenity/townhall  list None  fastText amenity/police 0.09
+  LIST  TR tr       anneme hedi                        present for someone: shop/gift|shop/florist  list shop/gift  fastText amenity/restaurant 0.01
+  BOTH- TR tr       manzaralı mek                      place with a view: tourism/viewpoint|amenity/restaurant|amenity/cafe  list amenity/restaurant/mexican  fastText None 0.00
+  LIST  TR tr       araba çalışmıyor                   car breakdown: shop/car_repair  list shop/car_repair  fastText amenity/car_rental 0.04
+  FASTT SE sv       punka på cykel                     flat bicycle tyre: shop/bicycle  list amenity/bicycle_repair_station  fastText shop/bicycle 0.97
+  FASTT SE sv       tips regnig da                     rainy day: tourism/museum|amenity/cinema  list leisure/indoor_play  fastText tourism/museum 0.97
+  LIST  DK da       vejhjæl                            car breakdown: shop/car_repair  list shop/car_repair  fastText amenity/social_facility/day_care 0.00
+  FASTT DK da       vagtlæ                             see a doctor now: amenity/doctors|amenity/clinic  list None  fastText amenity/clinic 0.00
+  LIST  NO nb       tannverk vakt                      toothache: amenity/dentist  list amenity/dentist  fastText amenity/taxi 0.02
+  LIST  NO nb       bilberg                            towing: shop/car_repair  list shop/car_repair  fastText None 0.00
+  BOTH- NO nb       levere brukte klær                 donate things: shop/charity|amenity/recycling_container  list shop/clothes  fastText amenity/clinic 0.04
+  BOTH- FI fi       rengas puhki                       flat tyre: shop/tyres  list None  fastText shop/bicycle 0.04
+  LIST  FI fi       hinaus                             towing: shop/car_repair  list shop/car_repair  fastText leisure/horse_riding 0.00
+  FASTT FI fi       tekemistä lapsi                    things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list tourism/attraction  fastText tourism/museum 0.68
+  FASTT FI fi       passin uusim                       get a passport: amenity/police  list None  fastText amenity/police 0.20
+  LIST  EE et       hambavalu                          toothache: amenity/dentist  list amenity/dentist  fastText amenity/doctors/ophthalmology 0.02
+  LIST  EE et       autoabi                            car breakdown: shop/car_repair  list shop/car_repair  fastText shop/car/second_hand 0.07
+  LIST  LV lv       zobu sāp                           toothache: amenity/dentist  list amenity/dentist  fastText amenity/fast_food/juice 0.18
+  LIST  LT lt       prakiuro padang                    flat tyre: shop/tyres  list shop/tyres  fastText craft/electronics_repair 0.01
+  FASTT PL pl       złapałem gumę                      flat tyre: shop/tyres  list None  fastText shop/tyres 0.39
+  LIST  PL pl       pomoc drogow                       car breakdown: shop/car_repair  list shop/car_repair  fastText leisure/pitch/soccer 0.00
+  FASTT PL pl       wyrobić dow                        get an identity card: amenity/townhall|office/government  list office/government/register_office  fastText office/government 0.01
+  BOTH- PL pl       nocleg tan                         cheap place to sleep: tourism/hostel|tourism/guest_house  list tourism/hotel  fastText shop/pastry 0.75
+  FASTT PL pl       na deszczowy dzień                 rainy day: tourism/museum|amenity/cinema|shop/mall  list None  fastText tourism/museum 0.03
+  BOTH- CZ cs       píchl jsem gum                     flat tyre: shop/tyres  list amenity/restaurant  fastText amenity/doctors 0.01
+  LIST  CZ cs       kam s dětmi                        things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText amenity/fast_food 0.88
+  LIST  CZ cs       odtahovka                          towing: shop/car_repair  list shop/car_repair  fastText amenity/cafe 0.05
+  BOTH- CZ cs       ověření podpis                     get papers signed by a notary: amenity/post_office|amenity/townhall  list None  fastText office/notary 0.31
+  LIST  HU hu       autóment                           towing: shop/car_repair  list shop/car_repair  fastText amenity/car_rental 0.00
+  BOTH- HU hu       defektes a ker                     flat tyre: shop/tyres  list shop/garden_centre  fastText amenity/doctors 0.00
+  LIST  RO ro       tractăr                            towing: shop/car_repair  list shop/car_repair  fastText amenity/police 0.00
+  BOTH- RO ro       durere de măs                      toothache: amenity/dentist  list shop/massage  fastText None 0.00
+  LIST  RO ro       unde mergem cu copi                things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText amenity/restaurant 0.03
+  LIST  MD ro       schimbare pașap                    get a passport: office/government  list office/government  fastText shop/tailor 0.00
+  LIST  BG bg       пътна помо                         car breakdown: shop/car_repair  list shop/car_repair  fastText amenity/restaurant 0.10
+  BOTH- RS sr       шлеп служб                         towing: shop/car_repair  list None  fastText amenity/restaurant/sushi 0.02
+  LIST  RS sr-Latn  boli me zu                         toothache: amenity/dentist  list amenity/dentist  fastText tourism/museum 0.51
+  FASTT HR hr       pukla gum                          flat tyre: shop/tyres  list amenity/restaurant  fastText shop/tyres 0.02
+  LIST  UA uk       куди піти з діть                   things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText leisure/park 0.83
+  FASTT UA uk       подарунок мам                      present for someone: shop/gift|shop/florist  list None  fastText shop/gift 0.71
+  BOTH- RU ru       пробил колесо                      flat tyre: shop/tyres  list None  fastText shop/car_repair 0.93
+  LIST  RU ru       вызвать эвакуат                    towing: shop/car_repair  list shop/car_repair  fastText amenity/clinic 0.02
+  LIST  RU ru       болит зу                           toothache: amenity/dentist  list amenity/dentist  fastText amenity/toilets 0.02
+  LIST  RU ru       куда сходить с ребенком            things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText tourism/aquarium 0.77
+  FASTT RU ru       тихое место поработать             quiet place to work or study: amenity/cafe|amenity/library|amenity/coworking_space  list leisure/park  fastText amenity/cafe 0.97
+  FASTT RU ru       куда деть старую меб               get rid of rubbish: amenity/recycling_centre  list shop/furniture  fastText amenity/recycling_centre 0.33
+  FASTT RU ru       что подарить жене                  present for someone: shop/gift|shop/florist  list None  fastText shop/gift 0.21
+  LIST  KZ ru       сделать ксер                       print or copy papers: shop/copyshop  list shop/copyshop  fastText amenity/restaurant/japanese 0.01
+  FASTT KZ kk       тіс ауыр                           toothache: amenity/dentist  list None  fastText amenity/dentist 0.01
+  BOTH- UZ uz       tish og'rig'i                      toothache: amenity/dentist  list None  fastText leisure/park 0.30
+  BOTH- EG ar       العربية عطلانة                     car breakdown: shop/car_repair  list None  fastText shop/computer 0.03
+  LIST  EG ar       ونش انقا                           towing: shop/car_repair  list shop/car_repair  fastText amenity/cafe 0.01
+  BOTH- EG ar       سنتي بتوجع                         toothache: amenity/dentist  list None  fastText shop/fabric 0.00
+  FASTT EG ar       استخراج بطا                        get an identity card: office/government  list office/government/register_office  fastText office/government 0.93
+  LIST  SA ar       اماكن للاطفال                      things to do with kids: leisure/playground|tourism/zoo|tourism/theme_park  list leisure/playground  fastText tourism/aquarium 0.76
+  LIST  SA ar       كفر مبنش                           flat tyre: shop/tyres  list shop/tyres  fastText amenity/restaurant 0.62
+  FASTT SA ar       هدية تخر                           present for someone: shop/gift|shop/florist  list None  fastText shop/gift 0.34
+  FASTT SA ar       مكان هادئ للمذاكرة                 quiet place to work or study: amenity/cafe|amenity/library  list leisure/park  fastText amenity/cafe 0.98
+  FASTT AE en       ejari typing cent                  government papers: shop/copyshop|office/government  list railway/station  fastText shop/copyshop 0.10
+  BOTH- AE en       family friendly places this weekend things to do with kids: leisure/playground|tourism/zoo|tourism/theme_park|tourism/museum  list tourism/hotel  fastText amenity/restaurant 0.46
+  BOTH- MA ar       كنقلب على فين نب                   cheap place to sleep: tourism/hotel|tourism/hostel  list None  fastText amenity/cafe 0.08
+  BOTH- MA fr       légaliser un papi                  get papers certified: amenity/townhall|office/government  list None  fastText amenity/doctors/cardiology 0.02
+  LIST  DZ fr       panne de voitu                     car breakdown: shop/car_repair  list shop/car_repair  fastText None 0.00
+  LIST  TN fr       dépanneu                           towing: shop/car_repair  list shop/car_repair  fastText craft/electronics_repair 0.31
+  FASTT IL he       מה לעשות עם ילדים                  things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/indoor_play  fastText tourism/museum 0.96
+  FASTT IL he       מקום שקט ללמו                      quiet place to work or study: amenity/library|amenity/cafe  list leisure/park  fastText amenity/cafe 0.48
+  LIST  IL he       גרר                                towing: shop/car_repair  list shop/car_repair  fastText amenity/cafe 0.00
+  FASTT IR fa       دندان درد                          toothache: amenity/dentist  list amenity/hospital  fastText amenity/dentist 0.47
+  LIST  IR fa       کجا بریم با بچ                     things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText tourism/attraction 0.31
+  FASTT CN zh       爆胎                                 flat tyre: shop/tyres  list None  fastText shop/tyres 1.00
+  LIST  CN zh       遛娃好去处                              things to do with kids: leisure/playground|leisure/indoor_play|tourism/zoo|tourism/museum  list leisure/playground  fastText tourism/aquarium 0.60
+  FASTT CN zh       安静自习                               quiet place to work or study: amenity/library|amenity/cafe|amenity/coworking_space  list None  fastText amenity/cafe 0.42
+  LIST  CN zh       送女朋友礼                              present for someone: shop/gift|shop/florist  list shop/gift  fastText shop/bakery 0.10
+  FASTT CN zh       手机屏碎了                              broken phone: craft/electronics_repair|shop/mobile_phone  list None  fastText shop/mobile_phone 0.34
+  BOTH- CN zh       寄快                                 send a parcel: amenity/post_office|amenity/parcel_locker  list None  fastText amenity/cafe 0.00
+  FASTT CN zh       约会地点                               date night: amenity/restaurant|amenity/cinema|leisure/park  list None  fastText amenity/cinema 0.01
+  FASTT TW zh       汽車拋                                car breakdown: shop/car_repair  list None  fastText shop/car_repair 0.00
+  LIST  TW zh       親子景                                things to do with kids: leisure/playground|tourism/museum|tourism/zoo|tourism/theme_park  list leisure/playground  fastText tourism/aquarium 0.16
+  FASTT HK zh       牙                                  toothache: amenity/dentist  list None  fastText amenity/dentist 0.00
+  BOTH- HK zh       補領身份                               get an identity card: office/government  list None  fastText amenity/public_bath 0.04
+  LIST  JP ja       子供と遊べる場所                           things to do with kids: leisure/playground|tourism/zoo|tourism/museum|leisure/indoor_play  list leisure/playground  fastText tourism/aquarium 0.70
+  FASTT JP ja       雨の日 デー                             rainy day: tourism/museum|tourism/aquarium|amenity/cinema  list amenity/restaurant  fastText amenity/cinema 0.82
+  FASTT JP ja       財布 落とした                            lost my things: amenity/police  list None  fastText amenity/police 0.04
+  BOTH- JP ja       コンセントある                            charge my phone: amenity/cafe  list None  fastText amenity/compressed_air 0.00
+  FASTT JP ja       住民票                                government papers: amenity/townhall  list office/government/register_office  fastText amenity/townhall 0.92
+  LIST  KR ko       견인                                 towing: shop/car_repair  list shop/car_repair  fastText amenity/car_rental 0.00
+  FASTT KR ko       비오는날 데이                            rainy day: tourism/museum|amenity/cafe|amenity/cinema  list amenity/restaurant  fastText amenity/cinema 0.95
+  BOTH- KR ko       공부하기 좋은 카                          quiet place to work or study: amenity/cafe|amenity/library  list None  fastText leisure/park 0.11
+  FASTT KR ko       여권 재발급                             get a passport: amenity/townhall|office/government  list None  fastText amenity/townhall 0.90
+  LIST  KR ko       부모님 선                              present for someone: shop/gift|shop/department_store  list shop/gift  fastText craft/hvac 0.01
+  LIST  VN vi       đau răng                           toothache: amenity/dentist  list amenity/dentist  fastText shop/alcohol 0.00
+  LIST  VN vi       xe chết má                         car breakdown: shop/car_repair|shop/motorcycle_repair  list shop/car_repair  fastText amenity/restaurant/barbecue 0.01
+  LIST  VN vi       thủng lố                           flat tyre: shop/tyres|shop/motorcycle_repair  list shop/tyres  fastText amenity/pharmacy 0.04
+  BOTH- VN vi       chỗ chơi cho bé                    things to do with kids: leisure/playground|tourism/zoo|tourism/theme_park  list tourism/attraction  fastText leisure/park 0.67
+  LIST  VN vi       làm hộ chi                         get a passport: office/government  list office/government  fastText amenity/fast_food 0.12
+  FASTT VN vi       quán cà phê yên tĩnh học b         quiet place to work or study: amenity/cafe  list amenity/library  fastText amenity/cafe 0.62
+  LIST  TH th       พาลูกเที่ยว                        things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list leisure/playground  fastText tourism/aquarium 0.72
+  FASTT TH th       ที่นั่งทำงา                        quiet place to work or study: amenity/cafe|amenity/coworking_space  list None  fastText amenity/cafe 0.90
+  FASTT TH th       ทำพาสปอร์                          get a passport: office/government  list amenity/police  fastText office/government 0.29
+  BOTH- KH km       ឈឺធ្មេញ                            toothache: amenity/dentist  list None  fastText amenity/fast_food/donut 0.04
+  BOTH- MM my       သွားကိုက်                          toothache: amenity/dentist  list None  fastText amenity/pharmacy 0.02
+  LIST  ID id       ban boco                           flat tyre: shop/tyres  list shop/tyres  fastText amenity/restaurant/korean 0.02
+  LIST  ID id       mobil mogok                        car breakdown: shop/car_repair  list shop/car_repair  fastText craft/electronics_repair 0.01
+  LIST  ID id       tempat main ana                    things to do with kids: leisure/playground|leisure/indoor_play|tourism/zoo  list leisure/playground  fastText leisure/park 0.11
+  BOTH- ID id       tempat nugas                       quiet place to work or study: amenity/cafe  list None  fastText amenity/restaurant 0.31
+  LIST  ID id       bikin pasp                         get a passport: office/government  list office/government  fastText amenity/police 0.22
+  LIST  ID id       perpanjang si                      get a driving licence: amenity/police|office/government  list amenity/police  fastText None 0.00
+  BOTH- SG en       jb trip with ki                    things to do with kids: leisure/playground|tourism/zoo|tourism/museum|tourism/theme_park  list None  fastText amenity/bus_station 0.09
+  FASTT SG en       study spots at nig                 quiet place to work or study: amenity/cafe|amenity/library  list amenity/bar  fastText amenity/cafe 0.99
+  BOTH- SG en       bulky item dispos                  get rid of rubbish: amenity/recycling_centre  list None  fastText amenity/clinic 0.02
+  LIST  PH en       psa birth certif                   government papers: office/government/register_office|office/government  list office/government  fastText amenity/townhall 0.13
+  BOTH- PH en       places to go with barkad           going out tonight: amenity/restaurant|amenity/bar  list None  fastText amenity/public_bookcase 0.02
+  LIST  PH tl       murang matutuluyan                 cheap place to sleep: tourism/hostel|tourism/guest_house  list tourism/hostel  fastText amenity/fast_food 0.46
+  BOTH- PH tl       nasiraan ng sasak                  car breakdown: shop/car_repair  list None  fastText amenity/restaurant 0.62
+  FASTT FJ en       cyclone shelt                      safe place in a storm: amenity/community_centre|amenity/school  list None  fastText amenity/school 0.12
+  BOTH- TT en       river lime sp                      eat outside: leisure/park|tourism/picnic_site  list natural/water/river  fastText None 0.00
+  BOTH- HT ht       dan fè m                           toothache: amenity/dentist  list None  fastText office/estate_agent 0.00
+  BOTH- CI fr       où garer la voitu                  park the car: amenity/parking  list shop/car_repair  fastText None 0.00
+  BOTH- MG fr       où passer la nui                   cheap place to sleep: tourism/hotel|tourism/guest_house  list None  fastText amenity/police 0.73
+  BOTH- RW en       irembo age                         government papers: office/government|amenity/payment_centre  list None  fastText amenity/restaurant 0.01
+  BOTH- AL sq       dhemb dhëm                         toothache: amenity/dentist  list None  fastText tourism/museum 0.04
+  BOTH- MN mn       шүд өвдө                           toothache: amenity/dentist  list None  fastText amenity/fast_food/kebab 0.10
+  BOTH- US en       place to scatter ashes             say goodbye to the dead: shop/funeral_directors|leisure/park  list None  fastText amenity/cafe 0.04
+  LIST  US en       learn to swim as an adult          learn to swim: leisure/sports_centre/swimming  list leisure/sports_centre/swimming  fastText amenity/restaurant 0.13
+  BOTH- US en       my phone is dead                   charge my phone: amenity/device_charging_station|amenity/cafe  list shop/car_repair  fastText shop/mobile_phone 0.72
+  BOTH- US en       where to watch fireworks           place with a view: tourism/viewpoint|leisure/park  list shop/pyrotechnics  fastText shop/jewelry 0.61
+  LIST  GB en       blue badge parking                 parking for disabled people: amenity/parking  list amenity/parking  fastText tourism/caravan_site 0.07
+  BOTH- GB en       baby changing facilities           change the baby: shop/mall  list amenity/toilets  fastText amenity/police 0.01
+  BOTH- GB en       men's shed                         meet people: amenity/community_centre  list None  fastText shop/locksmith 0.02
+  BOTH- DE de       schlüsseldienst notfall            locked out: shop/locksmith  list craft/key_cutter  fastText craft/key_cutter 0.69
+  BOTH- DE de       trauerfeier raum                   say goodbye to the dead: amenity/funeral_hall  list amenity/events_venue  fastText amenity/animal_shelter 0.04
+  BOTH- DE de       führerschein umtauschen            get a driving licence: office/government  list amenity/driving_school  fastText amenity/driving_school 0.03
+  BOTH- AT de       ausflug mit hund                   go out with the dog: leisure/park|leisure/nature_reserve  list shop/pet_grooming  fastText amenity/fast_food 0.54
+  BOTH- FR fr       déclarer un vol                    report a crime: amenity/police  list office/charity  fastText office/government/tax 0.05
+  LIST  ES es       aprender a bailar                  learn to dance: amenity/dancing_school  list amenity/dancing_school  fastText amenity/language_school 0.02
+  FASTT ES es       me han robado la cartera           report a crime: amenity/police  list shop/bag  fastText amenity/police 0.04
+  BOTH- MX es       misa de hoy                        go to mass: amenity/place_of_worship/christian  list None  fastText amenity/police 0.22
+  FASTT AR es       sacar turno dni                    get an identity card: office/government/register_office|office/government  list None  fastText office/government 0.50
+  FASTT BR pt       missa de domingo                   go to mass: amenity/place_of_worship/christian  list None  fastText amenity/place_of_worship/christian 0.13
+  BOTH- NL nl       fiets kwijt                        lost my things: amenity/police  list None  fastText shop/bicycle 0.43
+  FASTT PL pl       msza święta dzisiaj                go to mass: amenity/place_of_worship/christian  list None  fastText amenity/place_of_worship/christian 0.01
+  LIST  TR tr       cuma namazı                        friday prayer: amenity/place_of_worship/muslim  list amenity/place_of_worship/muslim  fastText office/government 0.02
+  LIST  SA ar       مصلى نساء                          place to pray: amenity/place_of_worship/muslim  list amenity/place_of_worship/muslim  fastText amenity/doctors/gynaecology 0.42
+  LIST  MY ms       tempat solat                       place to pray: amenity/place_of_worship/muslim  list amenity/place_of_worship/muslim  fastText amenity/restaurant 0.08
+  LIST  IN en       temple darshan timing              go to the temple: amenity/place_of_worship/hindu  list amenity/place_of_worship/hindu  fastText tourism/attraction 0.01
+  BOTH- KR ko       혼자 밥먹기 좋은 곳                        eat alone: amenity/restaurant  list None  fastText leisure/park 0.09
+  BOTH- JP ja       一人飲み                               drink alone: amenity/bar|amenity/pub  list None  fastText amenity/toilets 0.00
+  BOTH- JP ja       お祓い                                blessing at a shrine: amenity/place_of_worship/shinto  list None  fastText amenity/cafe 0.00
+  BOTH- RU ru       отпевание                          say goodbye to the dead: amenity/place_of_worship/christian  list None  fastText amenity/restaurant 0.00
+  LIST  UA uk       де переночувати                    cheap place to sleep: tourism/hostel|tourism/hotel  list tourism/hostel  fastText tourism/guest_house 0.94
+  FASTT EG ar       مكان تصليح موبايلات                broken phone: craft/electronics_repair|shop/mobile_phone  list None  fastText shop/mobile_phone 0.25
+  FASTT PH en       civil wedding                      get married at the office: amenity/townhall  list office/government/register_office  fastText amenity/townhall 0.71
+  NONE  US en       Hot Springs ar                     list amenity/public_bath  fastText None  (=)
+  NONE  US en       Sunset Bl                          list tourism/viewpoint  fastText tourism/viewpoint  (Sunset Blvd)
+  NONE  US en       Dateland a                         list None  fastText amenity/restaurant  (Dateland az)
+  NONE  GB en       Cheapsi                            list None  fastText amenity/fast_food  (Cheapside)
+  NONE  GB en       Rest and be thankf                 list None  fastText amenity/restaurant  (Rest and be thankful)
+  NONE  GB en       Doctor Wh                          list amenity/doctors  fastText amenity/clinic  (Doctor Who)
+  NONE  GB en       Casualty bbc                       list amenity/hospital  fastText None  (=)
+  NONE  BE fr       La Panne                           list None  fastText amenity/restaurant  (=)
+  NONE  DE de       Passa                              list None  fastText amenity/police  (Passau)
+  NONE  EC es       Baños                              list amenity/toilets  fastText None  (=)
+
+AFTER THE LAST LIST CORRECTIONS (no retraining; the thresholds are the ones above)
+test_needs.tsv
+437 lines with an answer, 65 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+things, whole text             170  38.9%      178  40.7%    |  0.50                 170  38.9%     8   1.8%   259  59.3%     1   1.5%
+things, anywhere               252  57.7%      283  64.8%    |  0.67                 184  42.1%    12   2.7%   241  55.1%     3   4.6%
+nearest by trigrams            324  74.1%      380  87.0%    |  0.78                 187  42.8%    12   2.7%   238  54.5%     4   6.2%
+nearest by trigrams, lists only   324  74.1%      375  85.8%    |  0.78                 184  42.1%    12   2.7%   241  55.1%     4   6.2%
+test_things.tsv
+845 lines with an answer, 162 without one
+                                   right at 1             at 3 | above the threshold:         right        wrong       silent  false alarms
+things, whole text             349  41.3%      372  44.0%    |  0.50                 349  41.3%    41   4.9%   455  53.8%    11   6.8%
+things, anywhere               514  60.8%      568  67.2%    |  0.67                 382  45.2%    46   5.4%   417  49.3%    21  13.0%
+nearest by trigrams            588  69.6%      675  79.9%    |  0.78                 313  37.0%    52   6.2%   480  56.8%    13   8.0%
+nearest by trigrams, lists only   545  64.5%      620  73.4%    |  0.78                 319  37.8%    53   6.3%   473  56.0%    15   9.3%

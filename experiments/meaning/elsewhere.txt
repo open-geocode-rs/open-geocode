@@ -1,0 +1,169 @@
+# Searches of the test of typed.py that name a town, a quarter, a street, a region or a sight, marked by hand from the texts alone.
+Aachen Cafe
+Allgäu familienhotel
+Angelgeschäft Worms
+Autowerkstatt Güstrow
+Bad Hersfeld Café
+Bad Lobenstein Döner
+Baden Schwimmbad
+Beuel Hotel
+Biesdorf autowerkstatt
+Buchholz Österreich Supermarkt
+Burgstädt Elektriker
+Camping Kalletal
+Campingplätze an der Ostsee
+Charlottenburg Parkhaus
+Darmstadt Augenarzt
+Darmstadt Restaurant
+Ehrenfeld Döner
+Eimsbüttel werkstatt
+Festplatte Datenrettung Düren
+Friedrichstraße bar
+Friseur Boghorst Steinfurt
+Friseur Schmalkalden
+Friseur Siegburg
+Frühstück Pfungstadt
+Füssen Restaurants
+Garmisch Campingplatz
+Gössendorf apotheke
+Halle Freibad
+Havetoft Restaurants
+Hohenmölsen autoglas
+Hotel Seilwinder Straße
+Hotels Elbsandsteingebirge
+Kaarst Restaurant
+Kamp Badeplätze
+Kempten Reifenservice
+Kino Altona
+Klützer Winkel unterkunft
+Kopierladen LMU
+Leopoldstraße Dachterrasse
+Lichtenberg Restaurants
+Lurup autowerkstatt
+Lübben Geschäfte
+Lübben bio laden
+Lübben vegan Restaurant
+Moosach Physiotherapie
+Möhringen hausarzt
+Münchner Freiheit Copyshop
+Neugraben Fischbek autoglas
+Norderstedt auto verkaufen
+Paderborn Massage
+Paketshop Zusmarshausen
+Parkplatz Potsdamer Platz
+Physiotherapie Blaichach
+Pizzeria Kusterdingen
+Potsdamer Platz hot dog
+Rastatt Apotheke
+Reifen Schleswig
+Restaurant Weilheim
+Restaurants Aventinstraße
+Restaurants Werksviertel
+Reutlingen Hotel
+Rüdesheim Rhein Campingplatz
+Saarburg Campingplatz
+Sandersleben Anhalt hotels
+Schallplatten Darmstadt
+Schule Coesfeld
+Schwimmbad Langen
+Schwäbisch Gmünd Restaurant
+Senden asiatisches Restaurant
+Siegburg Restaurants
+Siegburg Ringstraße Bäckerei
+Speyer Anwalt
+Steakhaus Neumünster
+Sternschanze frühstück
+Suhl Restaurant
+Surfschule Wasserburg Bodensee
+Sushi Restaurant Karlsfeld
+Tankstelle Kulmbach
+Tuttlingen Bank
+Tübingen Schneiderei
+Unna Second Hand Shop
+Waldachtal Lebensmittelgeschäft
+Weißkirchen Restaurant
+Wellnesshotel Viechtach
+Wildpark Dessau
+Wismar Autoglas
+Wittenberg pension
+Xanten Campingplatz
+allgemeinmediziner bernburg
+ancienne lorette boucherie
+aéroport en corse
+boulogne billancourt garage
+brignai boucherie
+chinesisches Restaurant Steglitz
+clivhy salles de sport
+crèche danton
+elektroauto ladestation Oberweid
+freibad nähe maissau
+hotel Pinkafeld
+la defense escape game
+la garenne colombes piscine
+lichterfelde ost kneipe
+mitte sportsbar
+notre dame doé chauffagiste
+parkhaus Immermannstraße
+pharmacie saint etienne
+pizzeria bockum hövel
+poke saint mandé
+rödleheim apotheke
+stationnement campus longueuil
+sushi plaza côtedesNeiges
+unterkunft FlohSeligenthal
+Österreich Campingplatz
+agence immobilière les minime
+aitkin mn restaurants
+ajax halal food
+balham tennis coaching
+bethnal green pharmacy
+borehamwood cafe
+brentwood restaurants
+brunch coit tower
+byward flower shops open now
+canary wharf pubs
+carbon county gas stations
+charming restaurants hoxton
+chinatown passport photo service
+chinatown restaurants
+coffee shops main street
+cowley restaurants
+crown cigarette carton nh
+dartmouth ns hotels
+flatiron bars
+forest hill parks
+guildford beauty salons
+hatch end restaurants
+hedge end auto repair
+indian clothing stores alperton
+indian food byward market
+kensington market attractions
+killaby drive high schools
+kings cross pub food
+malmesbury pub accommodation
+merivale cafes
+midtown strength training gym
+monkland avenue restaurants
+nj child care centers
+nubuck jacket cleaning uk
+parking for whyte lake trail
+pico union taekwondo classes
+restaurants st claire
+santa monica hotels
+seton fish japanese food
+sf best vibes
+sheepshead bay gourmet market
+slc piercing shops
+soho date bars
+st albans gyms
+st jerome orthopedics
+st louis yoga studios
+tooting pubs
+top restaurants oyster bay ny
+top restaurants wycombe
+tunbridge wells live music pubs
+uk national parks map
+wallingford pubs
+whatcom coffee shops
+wnc rooftop bars
+xray richter street
