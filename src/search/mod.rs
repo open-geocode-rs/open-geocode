@@ -5,7 +5,7 @@ use std::{
     ops::{Bound, Range},
     path::Path,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use crate::error::{Error, Result};
@@ -40,7 +40,7 @@ use crate::util::street_words::is_street_type;
 use crate::{
     confidence::{Agreement, Features},
     context_postings::ContextPostings,
-    pack::{self, Point, PointPrecision, RowIndex, Summary},
+    pack::{self, Point, PointPrecision, RowIndex, Summary, record_store::ReadMemo},
     parse::{
         lattice::{
             self, Explanation, LabelSet, LatticeTagger, PlaceNesting, Tokens, automaton_builder,
@@ -63,6 +63,7 @@ use crate::{
     },
     util::fold::{exact_key, replaced_characters, search_key},
     util::geo::haversine_m,
+    util::memo::Memo,
 };
 
 pub mod confidence;
@@ -94,40 +95,14 @@ pub struct TextSearcher {
     near_words: Arc<Memo<NearWords, Arc<[String]>>>,
     marker_words: Arc<MarkerWords>,
     marked_numbers: Arc<Memo<String, Arc<[String]>>>,
-    area_words: Arc<Memo<RowIndex, Arc<[String]>>>,
+    area_words: Arc<ReadMemo<RowIndex, Arc<[String]>>>,
+    own_names: Arc<ReadMemo<RowIndex, Arc<[String]>>>,
+    postcode_weights: Arc<ReadMemo<String, Arc<CountryWeights>>>,
+    rank_names: Arc<ReadMemo<RowIndex, Arc<reach::RankNames>>>,
     place_table: Arc<pack::places::Reader>,
 }
 
-const MEMO_ENTRIES: usize = 1 << 16;
-
-struct Memo<K, V>(std::sync::Mutex<HashMap<K, V>>);
-
-impl<K, V> Default for Memo<K, V> {
-    fn default() -> Self {
-        Self(std::sync::Mutex::default())
-    }
-}
-
-impl<K: Eq + std::hash::Hash, V: Clone> Memo<K, V> {
-    fn get_or(&self, key: K, make: impl FnOnce() -> Result<V>) -> Result<V> {
-        if let Some(held) = self.held().get(&key) {
-            return Ok(held.clone());
-        }
-        let made = make()?;
-        let mut held = self.held();
-        if held.len() >= MEMO_ENTRIES {
-            held.clear();
-        }
-        held.insert(key, made.clone());
-        Ok(made)
-    }
-
-    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<K, V>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
+type CountryWeights = [(Option<CountryCode>, Score)];
 
 type NearWords = (Field, Box<str>, Option<Box<str>>, Edits);
 
@@ -481,6 +456,9 @@ impl TextSearcher {
             marker_words: Arc::new(marker_words),
             marked_numbers: Arc::default(),
             area_words: Arc::default(),
+            own_names: Arc::default(),
+            postcode_weights: Arc::default(),
+            rank_names: Arc::default(),
             token_totals: Arc::new(token_totals),
             place_table,
         })
@@ -544,16 +522,20 @@ impl TextSearcher {
         self.confidence.as_ref()
     }
 
-    pub fn search(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
-        self.search_within(options, &Request::new(self.budget))
+    pub fn request(&self) -> Request {
+        Request::new(self.budget)
     }
 
-    fn search_within(
+    pub fn search(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
+        self.search_within(options, &self.request())
+    }
+
+    pub(crate) fn search_within(
         &self,
         options: &TextSearchOptions,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
-        let mut hits = self.search_at(options, Depth::Query, request)?;
+        let mut hits = self.search_at(options, request)?;
         if !self.places {
             stated_country(&options.countries, &mut hits);
         }
@@ -563,7 +545,6 @@ impl TextSearcher {
     fn search_at(
         &self,
         options: &TextSearchOptions,
-        depth: Depth,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let asked = effective_limit(options.limit);
@@ -577,7 +558,7 @@ impl TextSearcher {
         } else {
             options
         };
-        let mut hits = self.search_at_with(options, depth, request)?;
+        let mut hits = self.search_at_with(options, request)?;
         rate(self.confidence.as_ref(), &mut hits);
         hits.truncate(asked);
         Ok(hits)
@@ -587,10 +568,11 @@ impl TextSearcher {
         &self,
         options: &TextSearchOptions,
         typing: bool,
+        request: &Request,
     ) -> Result<Option<(Vec<TextSearchHit>, bool)>> {
         let limit = effective_limit(options.limit);
-        let Some((mut places, bare, plan)) =
-            self.place_only_within(options, typing, &Request::new(self.budget))?
+        let lookup = request.for_a_lookup();
+        let Some((mut places, bare, plan)) = self.place_only_within(options, typing, &lookup)?
         else {
             return Ok(None);
         };
@@ -634,7 +616,6 @@ impl TextSearcher {
     fn search_at_with(
         &self,
         options: &TextSearchOptions,
-        depth: Depth,
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let limit = effective_limit(options.limit);
@@ -651,10 +632,7 @@ impl TextSearcher {
 
         let filters = Filters::of(options);
         let mut lead = Vec::new();
-        if depth == Depth::Query
-            && let Some((mut places, bare, plan)) =
-                self.place_only_within(options, false, request)?
-        {
+        if let Some((mut places, bare, plan)) = self.place_only_within(options, false, request)? {
             let below_town = places.first().is_some_and(|place| {
                 matches!(
                     Layer::parse(&place.record.layer),
@@ -678,7 +656,7 @@ impl TextSearcher {
             &filters,
             options.focus,
             limit.saturating_add(1),
-            Retrieval::Query(depth),
+            Retrieval::Query,
             request,
         )?;
         let mut hits = self.order(
@@ -687,12 +665,10 @@ impl TextSearcher {
             variants.order.as_ref(),
             &variants.plans,
             options,
-            depth,
             variants
                 .plans
                 .iter()
                 .any(|plan| plan.house_number.is_some()),
-            request,
         )?;
         hits = self.with_fallback(
             hits,
@@ -769,6 +745,7 @@ impl TextSearcher {
         limit: usize,
         countries: &[String],
         bbox: Option<BoundingBox>,
+        request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         let field = self.fields.content_text;
         let clauses = categories
@@ -796,12 +773,11 @@ impl TextSearcher {
             ..Ranking::default()
         };
         let records = self.pack.records();
-        let request = Request::new(self.budget);
         self.documents().ranked_hits(
             &BooleanQuery::new(query),
             &ranking,
             limit,
-            &request,
+            request,
             &mut |hit| {
                 Ok(hit.record.layer == Layer::Poi.as_str()
                     && filters.admit(hit)
@@ -1112,12 +1088,6 @@ impl Numbered {
             Self::No
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Depth {
-    Query,
-    Bare,
 }
 
 struct Variants {
@@ -1578,7 +1548,7 @@ struct AreaWords {
 
 #[derive(Debug, Default)]
 struct PostcodeWeights {
-    terms: HashMap<String, Vec<(Option<CountryCode>, Score)>>,
+    terms: HashMap<String, Arc<CountryWeights>>,
 }
 
 impl PostcodeWeights {
@@ -1674,25 +1644,32 @@ struct QueryPostcode {
     explicit: bool,
     forms: Vec<String>,
     exact: String,
-    areas: Vec<PostcodeArea>,
+    areas: Option<Arc<OnceLock<Vec<PostcodeArea>>>>,
 }
 
 #[derive(Debug, Clone)]
 struct PostcodeArea {
     points: Vec<[f64; 2]>,
-    reach_m: f64,
+    members: Vec<RowIndex>,
+    spread_m: f64,
+    reach_m: OnceLock<f64>,
 }
 
 impl PostcodeArea {
-    fn new(points: Vec<[f64; 2]>, neighbour_m: f64) -> Self {
+    fn new(points: Vec<[f64; 2]>, members: Vec<RowIndex>) -> Self {
         let count = points.len() as f64;
         let lon = points.iter().map(|[lon, _]| lon).sum::<f64>() / count;
         let lat = points.iter().map(|[_, lat]| lat).sum::<f64>() / count;
-        let reach_m = points
+        let spread_m = points
             .iter()
             .map(|[point_lon, point_lat]| haversine_m(lon, lat, *point_lon, *point_lat))
-            .fold(neighbour_m.max(POSTCODE_AREA_REACH_FLOOR_M), f64::max);
-        Self { points, reach_m }
+            .fold(POSTCODE_AREA_REACH_FLOOR_M, f64::max);
+        Self {
+            points,
+            members,
+            spread_m,
+            reach_m: OnceLock::new(),
+        }
     }
 
     fn distance_m(&self, lon: f64, lat: f64) -> f64 {
@@ -1715,9 +1692,23 @@ impl QueryPostcode {
         Self {
             forms: unique_strings(vec![words.concat(), words[first_digit..].concat()]),
             exact: words.join(" "),
-            areas: Vec::new(),
+            areas: None,
             explicit: false,
         }
+    }
+
+    fn placed(self) -> Self {
+        Self {
+            areas: (!self.forms.is_empty()).then(Arc::default),
+            ..self
+        }
+    }
+
+    fn known_areas(&self) -> &[PostcodeArea] {
+        self.areas
+            .as_ref()
+            .and_then(|areas| areas.get())
+            .map_or(&[], Vec::as_slice)
     }
 
     fn holds(&self, postcode: &str) -> bool {
@@ -1754,25 +1745,10 @@ impl QueryPostcode {
     }
 
     fn distance_m(&self, lon: f64, lat: f64) -> Option<f64> {
-        self.areas
+        self.known_areas()
             .iter()
             .map(|area| area.distance_m(lon, lat))
             .min_by(f64::total_cmp)
-    }
-
-    fn placement(&self, lon: f64, lat: f64) -> Option<bool> {
-        let reaches = self
-            .areas
-            .iter()
-            .map(|area| area.distance_m(lon, lat) / area.reach_m)
-            .min_by(f64::total_cmp)?;
-        if reaches <= 1.0 {
-            Some(true)
-        } else if reaches > POSTCODE_CONTRADICTING_REACHES {
-            Some(false)
-        } else {
-            None
-        }
     }
 
     fn agreement(&self, postcode: &str) -> u8 {
@@ -1893,15 +1869,16 @@ pub fn rank_places(
     hits: Vec<TextSearchHit>,
     caller: &Caller,
     read: bool,
+    request: &Request,
 ) -> Result<Vec<TextSearchHit>> {
     if !reach::ranks(options) {
         return Ok(hits);
     }
-    let request = Request::new(searcher.budget);
-    let famous = match searcher.completion(&request).listed_places(options)? {
+    let lookup = request.for_a_lookup();
+    let famous = match searcher.completion(&lookup).listed_places(options)? {
         Some(listed) => listed,
         None => match &searcher.famed {
-            Some(famed) => searcher.famed_places(famed, options, !read, &request)?,
+            Some(famed) => searcher.famed_places(famed, options, !read, &lookup)?,
             None => Vec::new(),
         },
     };
@@ -1940,7 +1917,7 @@ fn suggest_expanded(
             query,
             ..options.clone()
         };
-        let typed = addresses.typed_places(&full.query, &full.countries)?;
+        let typed = addresses.typed_places(&full.query, &full.countries, typed.request())?;
         let found = suggest_written(addresses, places, &full, &typed)?;
         if !found.is_empty() {
             return Ok(found);
@@ -1962,7 +1939,7 @@ fn suggest_written(
     let Some((before, last)) = options.query.trim_end().rsplit_once(char::is_whitespace) else {
         return Ok(hits);
     };
-    let Some(typed) = search_key(last).filter(|typed| typed.chars().count() <= SHORT_LAST_WORD)
+    let Some(begun) = search_key(last).filter(|begun| begun.chars().count() <= SHORT_LAST_WORD)
     else {
         return Ok(hits);
     };
@@ -1973,12 +1950,13 @@ fn suggest_written(
         query: before.trim_end_matches([',', ' ']).to_owned(),
         ..options.clone()
     };
-    let shorter_places = addresses.typed_places(&shorter.query, &shorter.countries)?;
+    let shorter_places =
+        addresses.typed_places(&shorter.query, &shorter.countries, typed.request())?;
     let mut found = suggest_typed(addresses, places, &shorter, &shorter_places)?;
     found.retain(|hit| {
         label_words(&hit.record)
             .iter()
-            .any(|word| word.starts_with(typed.as_str()))
+            .any(|word| word.starts_with(begun.as_str()))
     });
     for hit in &mut found {
         hit.highlights = typed_highlights(&options.query, &hit.record.label);
@@ -1992,7 +1970,8 @@ pub(crate) fn suggest_text(
     places: &TextSearcher,
     options: &TextAutocompleteOptions,
 ) -> Result<Vec<TextSearchHit>> {
-    let typed = addresses.typed_places(&options.query, &options.countries)?;
+    let request = addresses.request();
+    let typed = addresses.typed_places(&options.query, &options.countries, &request)?;
     suggest(addresses, places, options, &typed)
 }
 
@@ -2120,7 +2099,7 @@ fn suggest_typed(
         return Ok(mixed);
     }
     if let Some(normalized) = autocomplete_country_alias(options) {
-        let typed = addresses.typed_places(&normalized.query, &normalized.countries)?;
+        let typed = addresses.typed_places(&normalized.query, &normalized.countries, request)?;
         return suggest(addresses, places, &normalized, &typed);
     }
     let addressed = typed.addressed(options)?;
@@ -2299,9 +2278,10 @@ pub(crate) fn name_words(name: &str) -> Option<String> {
 }
 
 pub(crate) fn name_starts_as(name: &str, words: &[String], typos: bool) -> bool {
-    let Some(name) = name_words(name) else {
-        return false;
-    };
+    name_words(name).is_some_and(|name| words_start_as(&name, words, typos))
+}
+
+fn words_start_as(name: &str, words: &[String], typos: bool) -> bool {
     let name = name.split_whitespace().collect::<Vec<_>>();
     !words.is_empty()
         && words.len() <= name.len()
@@ -2568,7 +2548,7 @@ use bounded::{Bounded, Extent};
 use estimate::{NEIGHBOUR_STREET_RADIUS_M, Neighbour};
 use phrase_prefix::PhrasePrefix;
 use rank_window::{
-    FOCUS_BANDS_M, FameKeys, RankKey, document_country, document_records, focus_band,
+    FOCUS_BANDS_M, FameKeys, RankKey, Renown, document_country, document_records, focus_band,
     focus_band_of, segment_columns,
 };
 use union::Union;
@@ -2880,11 +2860,18 @@ mod tests {
             focus,
             bbox: None,
         };
-        rank_places(&searcher, &options, Vec::new(), &Caller::default(), false)
-            .expect("ranked")
-            .into_iter()
-            .map(|hit| hit.record.id)
-            .collect()
+        rank_places(
+            &searcher,
+            &options,
+            Vec::new(),
+            &Caller::default(),
+            false,
+            &searcher.request(),
+        )
+        .expect("ranked")
+        .into_iter()
+        .map(|hit| hit.record.id)
+        .collect()
     }
 
     #[test]
@@ -2982,10 +2969,17 @@ mod tests {
                 bbox: None,
             };
             let hits = suggest_text(&searcher, &searcher.places(), &options).expect("suggest");
-            rank_places(&searcher, &options, hits, &Caller::default(), false)
-                .expect("ranked")
-                .first()
-                .map(|hit| hit.record.id.clone())
+            rank_places(
+                &searcher,
+                &options,
+                hits,
+                &Caller::default(),
+                false,
+                &searcher.request(),
+            )
+            .expect("ranked")
+            .first()
+            .map(|hit| hit.record.id.clone())
         };
         assert_eq!(first("scha").as_deref(), Some("osm:way:31"));
         assert_eq!(first("schip").as_deref(), Some("osm:node:2"));
@@ -3002,10 +2996,17 @@ mod tests {
             bbox: None,
         };
         let hits = suggest_text(&searcher, &searcher.places(), &options).expect("suggest");
-        rank_places(&searcher, &options, hits, &Caller::default(), false)
-            .expect("ranked")
-            .first()
-            .map(|hit| hit.record.id.clone())
+        rank_places(
+            &searcher,
+            &options,
+            hits,
+            &Caller::default(),
+            false,
+            &searcher.request(),
+        )
+        .expect("ranked")
+        .first()
+        .map(|hit| hit.record.id.clone())
     }
 
     #[test]
@@ -3813,6 +3814,8 @@ impl TextSearcher {
             marker_words: &self.marker_words,
             marked_numbers: &self.marked_numbers,
             area_words: &self.area_words,
+            own_names: &self.own_names,
+            postcode_weights: &self.postcode_weights,
             token_totals: &self.token_totals,
             place_table: &self.place_table,
         }
@@ -4080,15 +4083,22 @@ mod completion;
 pub use completion::TypedPlaces;
 
 impl TextSearcher {
-    pub fn place_in_area(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
-        let request = Request::new(self.budget);
-        self.completion(&request)
+    pub fn place_in_area(
+        &self,
+        options: &TextAutocompleteOptions,
+        request: &Request,
+    ) -> Result<Vec<TextSearchHit>> {
+        self.completion(&request.for_a_lookup())
             .place_in_area(options, &self.judging())
     }
 
-    pub fn short_named(&self, options: &TextAutocompleteOptions) -> Result<Vec<TextSearchHit>> {
-        let request = Request::new(self.budget);
-        self.completion(&request).short_named(options)
+    pub fn short_named(
+        &self,
+        options: &TextAutocompleteOptions,
+        request: &Request,
+    ) -> Result<Vec<TextSearchHit>> {
+        self.completion(&request.for_a_lookup())
+            .short_named(options)
     }
 
     pub(crate) fn in_scope(
@@ -4163,14 +4173,23 @@ impl TextSearcher {
             .place_point(words, focus, prefix, typed)
     }
 
-    pub(crate) fn qualified_pois(&self, options: &TextSearchOptions) -> Result<Vec<TextSearchHit>> {
-        let request = Request::new(self.budget);
-        self.place_search(&request).qualified_pois(options)
+    pub(crate) fn qualified_pois(
+        &self,
+        options: &TextSearchOptions,
+        request: &Request,
+    ) -> Result<Vec<TextSearchHit>> {
+        self.place_search(&request.for_a_lookup())
+            .qualified_pois(options)
     }
 
-    pub(crate) fn matches_poi_name(&self, hit: &TextSearchHit, query: &str) -> Result<bool> {
-        let request = Request::new(self.budget);
-        self.place_search(&request).matches_poi_name(hit, query)
+    pub(crate) fn matches_poi_name(
+        &self,
+        hit: &TextSearchHit,
+        query: &str,
+        request: &Request,
+    ) -> Result<bool> {
+        self.place_search(&request.for_a_lookup())
+            .matches_poi_name(hit, query)
     }
 
     fn place_search<'a>(&'a self, request: &'a Request) -> place_search::PlaceSearch<'a> {
@@ -4198,8 +4217,7 @@ use answer::Precision;
 use pool::{Attempt, Candidate, Offered, PlacedOutside, Pool, Pooled};
 
 mod request;
-use request::Request;
-pub use request::{Budget, MAX_READS, MAX_SEARCHES, MAX_WALKED};
+pub use request::{Budget, MAX_READS, MAX_SEARCHES, MAX_WALKED, Request};
 
 mod fallback;
 

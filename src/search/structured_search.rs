@@ -614,15 +614,28 @@ impl StructuredSearch<'_> {
             return;
         }
         let mut ranges = Vec::<(usize, usize)>::new();
-        let mut cells = here
+        let celled = |places: &&Vec<&Place>| places.iter().all(|place| !place.capped());
+        let widest = here
             .iter()
-            .filter(|places| places.iter().all(|place| !place.capped()))
-            .flat_map(|places| places.iter().flat_map(|place| structured.place_ring(place)))
-            .collect::<Vec<_>>();
+            .filter(celled)
+            .flat_map(|places| places.iter().map(|place| place.cell_count()))
+            .max()
+            .unwrap_or_default();
+        let whole = widest >= list.len();
+        let mut cells = if whole {
+            Vec::new()
+        } else {
+            here.iter()
+                .filter(celled)
+                .flat_map(|places| places.iter().flat_map(|place| structured.place_ring(place)))
+                .collect::<Vec<_>>()
+        };
         let mut range = structured::cell_ranges(list.len(), |at| {
             self.documents.doc_cell(structured.list_doc(list, at))
         });
-        if cells.is_empty() {
+        if whole {
+            ranges.push((0, list.len()));
+        } else if cells.is_empty() {
             let extent = |places: &Vec<&Place>| {
                 places
                     .iter()
@@ -659,6 +672,8 @@ impl StructuredSearch<'_> {
                 _ => merged.push((from, to)),
             }
         }
+        let mut last = None::<(u32, usize)>;
+        let every_celled = here.iter().all(|places| celled(&places));
         for (from, to) in merged {
             for at in from..to {
                 let doc = structured.list_doc(list, at);
@@ -666,14 +681,18 @@ impl StructuredSearch<'_> {
                     continue;
                 };
                 let cell = structured::cell(lon, lat);
-                let support = here
-                    .iter()
-                    .filter(|places| {
-                        places
-                            .iter()
-                            .any(|place| structured.place_holds(place, cell, lon, lat))
-                    })
-                    .count();
+                let support = match last {
+                    Some((held, support)) if every_celled && held == cell => support,
+                    _ => here
+                        .iter()
+                        .filter(|places| {
+                            places
+                                .iter()
+                                .any(|place| structured.place_holds(place, cell, lon, lat))
+                        })
+                        .count(),
+                };
+                last = Some((cell, support));
                 if support > 0 {
                     supported.push((doc, support));
                 }

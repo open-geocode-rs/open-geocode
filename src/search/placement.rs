@@ -477,6 +477,16 @@ impl Placer<'_, '_> {
             stated.push(self.resolve_after(reading, &best, first, requested)?);
         }
         stated.insert(0, best);
+        for at in 1..stated.len() {
+            let (before, rest) = stated.split_at_mut(at);
+            let postcode = &mut rest[0].postcode;
+            if let Some(held) = before
+                .iter()
+                .find(|held| held.postcode.exact == postcode.exact)
+            {
+                postcode.areas.clone_from(&held.postcode.areas);
+            }
+        }
         Ok(stated)
     }
 
@@ -1150,7 +1160,7 @@ impl Placer<'_, '_> {
 
     pub(super) fn home_areas(&self, town: &Stated, session: &Request) -> Result<Rc<[RowIndex]>> {
         let key = format!("{:?}{:?}", town.names, town.ids);
-        if let Some(homes) = session.homes.borrow().get(&key) {
+        if let Some(homes) = session.known.homes.borrow().get(&key) {
             return Ok(Rc::clone(homes));
         }
         let mut places = town.ids.iter().map(|area| area.id).collect::<Vec<_>>();
@@ -1184,7 +1194,11 @@ impl Placer<'_, '_> {
         homes.sort_unstable();
         homes.dedup();
         let homes: Rc<[RowIndex]> = homes.into();
-        session.homes.borrow_mut().insert(key, Rc::clone(&homes));
+        session
+            .known
+            .homes
+            .borrow_mut()
+            .insert(key, Rc::clone(&homes));
         Ok(homes)
     }
 
@@ -1490,7 +1504,7 @@ impl Placer<'_, '_> {
         let Some(reference) = pack.records().header(hit.record_id)?.context else {
             return Ok(Rc::default());
         };
-        if let Some(chain) = session.chains.borrow().get(&reference.tuple_id) {
+        if let Some(chain) = session.known.chains.borrow().get(&reference.tuple_id) {
             return Ok(Rc::clone(chain));
         }
         let mut chain = Chain::default();
@@ -1549,6 +1563,7 @@ impl Placer<'_, '_> {
         }
         let chain = Rc::new(chain);
         session
+            .known
             .chains
             .borrow_mut()
             .insert(reference.tuple_id, Rc::clone(&chain));
@@ -1814,7 +1829,7 @@ impl Placer<'_, '_> {
             .map(|area| area.id)
             .chain([RowIndex::try_from(detail.ids.len()).unwrap_or(RowIndex::MAX)])
             .collect::<Vec<_>>();
-        if let Some(placed) = session.details.borrow().get(&key) {
+        if let Some(placed) = session.known.details.borrow().get(&key) {
             return Ok(*placed);
         }
         let table = self.table();
@@ -1828,7 +1843,7 @@ impl Placer<'_, '_> {
                 break;
             }
         }
-        session.details.borrow_mut().insert(key, placed);
+        session.known.details.borrow_mut().insert(key, placed);
         Ok(placed)
     }
 
@@ -3475,7 +3490,8 @@ pub(super) mod tests {
             "one address label is one answer: {placed:?}"
         );
         let options = TextAutocompleteOptions::new(query, 5);
-        let typed = searcher.typed_places(query, &[]).expect("typed");
+        let request = searcher.request();
+        let typed = searcher.typed_places(query, &[], &request).expect("typed");
         let mut suggestions =
             suggest(&searcher, &searcher.places(), &options, &typed).expect("suggest");
         typed.place(&mut suggestions).expect("place");
@@ -3747,11 +3763,23 @@ pub(super) mod tests {
             ("Indianapolis IN", Label::Region),
             ("Mumbai IN", Label::Country),
         ] {
-            let read = readings(&searcher.queries(), query, &[], Parses::All)?;
+            let read = readings(
+                &searcher.queries(),
+                query,
+                &[],
+                Parses::All,
+                &searcher.request(),
+            )?;
             assert_eq!(read.pieces[0][1].label, expected, "{query}");
             assert_eq!(read.nestings[0], PlaceNesting::Nested, "{query}");
         }
-        let read = readings(&searcher.queries(), "Riverton IN", &[], Parses::All)?;
+        let read = readings(
+            &searcher.queries(),
+            "Riverton IN",
+            &[],
+            Parses::All,
+            &searcher.request(),
+        )?;
         for role in [Label::Country, Label::Region] {
             assert!(
                 read.pieces[..read.text_count]
@@ -3767,7 +3795,13 @@ pub(super) mod tests {
             );
         }
         for typing in [true, false] {
-            let read = readings(&searcher.queries(), "Riverton IN", &[], Parses::All)?;
+            let read = readings(
+                &searcher.queries(),
+                "Riverton IN",
+                &[],
+                Parses::All,
+                &searcher.request(),
+            )?;
             let (hits, _, _) = searcher
                 .place_search(&Request::new(Budget::DEFAULT))
                 .coarse_read("Riverton IN", read, &Filters::default(), None, 5, typing)?
@@ -4175,8 +4209,9 @@ pub(super) mod tests {
     fn a_town_still_being_typed_never_picks_a_single_address() {
         let searcher = placement_text();
         let typed = TextSearchOptions::new("100 Main Street, Colu", 5);
+        let request = searcher.request();
         let places = searcher
-            .typed_places(&typed.query, &typed.countries)
+            .typed_places(&typed.query, &typed.countries, &request)
             .expect("typed places");
         let completed = searcher
             .complete_address(&typed, &places)

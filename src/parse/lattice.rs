@@ -37,6 +37,7 @@ use crate::{
     pack::places,
     record::PlaceLayer,
     util::fold::{Piece, search_key, search_pieces, search_spans},
+    util::memo::Memo,
 };
 
 pub const MAX_SPAN_TOKENS: usize = 5;
@@ -511,6 +512,7 @@ pub struct LatticeTagger {
     places: Option<Arc<places::Reader>>,
     postcodes: &'static Table,
     weights: Weights,
+    near_names: Memo<(Field, u8, String), Option<(String, Match)>>,
 }
 
 pub(crate) fn automaton_builder(edits: u8) -> &'static LevenshteinAutomatonBuilder {
@@ -651,6 +653,7 @@ impl LatticeTagger {
             places: None,
             postcodes: Table::global(),
             weights,
+            near_names: Memo::default(),
         }
     }
 
@@ -1186,8 +1189,16 @@ impl LatticeTagger {
             return None;
         }
         let edits = if field == Field::Poi { 1 } else { key.edits() };
-        let (name, hit) = self.dictionaries.fuzzy(field, &key.expanded, edits)?;
-        Some((hit, Some(name)))
+        let Ok(near) = self
+            .near_names
+            .get_or((field, edits, key.expanded.clone()), || {
+                Ok::<_, std::convert::Infallible>(self.dictionaries.fuzzy(
+                    field,
+                    &key.expanded,
+                    edits,
+                ))
+            });
+        near.map(|(name, hit)| (hit, Some(name)))
     }
 
     fn postcode_matches(

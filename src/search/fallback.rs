@@ -45,7 +45,7 @@ impl TextSearcher {
         request: &Request,
     ) -> Result<Vec<TextSearchHit>> {
         request.begin_pipeline();
-        let parsed = readings(&self.queries(), query_text, context, Parses::All)?;
+        let parsed = readings(&self.queries(), query_text, context, Parses::All, request)?;
         let count = parsed.text_count;
         let readings = parsed.into_readings();
         let query_words = QueryWords::new(query_text);

@@ -899,11 +899,15 @@ The link distance is ROAD_LINK_M = 1_000.0.
 
 ### One budget per request, counted in work
 
-Where. `Request` and `Budget` in `src/search/request.rs`, and `walk` in `src/search/top.rs`.
+Where. `Request` and `Budget` in `src/search/request.rs`, `readings` in `src/search/readings.rs`, `TextSearcher::request` in `src/search/mod.rs`, and `walk` in `src/search/top.rs`.
 
-Each API call makes one `Request` and passes it to every stage and nested call, so they share one count of walked documents and one memo.
-A request walks at most `MAX_WALKED` (350,000) documents, about what 300 ms walked on the measured hardware.
-A walk adds what it read to the request every 4,096 documents and stops once the budget is spent, answering from the documents it read, so no request walks more than `MAX_WALKED` plus 4,096.
+Each API call makes one `Request` and passes it to every stage and nested call, so they share one memo and one reading of the text.
+The handler makes it with `TextSearcher::request`, and no stage makes its own.
+A question passes through up to a dozen lookups, such as the place typed alone, the places in an area and the addresses, and `Request::for_a_lookup` gives each the whole budget.
+So what a lookup finds never depends on what an earlier one spent, and a lookup shares its count with the stages and calls inside it.
+Each text is read once for addresses and once for places, since the two read it with different dictionaries.
+A lookup walks at most `MAX_WALKED` (350,000) documents, about what 300 ms walked on the measured hardware.
+A walk adds what it read to the lookup's count every 4,096 documents and stops once the budget is spent, answering from the documents it read, so no lookup walks more than `MAX_WALKED` plus 4,096.
 The search stops starting new walks after 65,536 record block reads on its worker.
 The meter counts block accesses, including cache hits, so it measures work independently of disk latency.
 The last batch and the records needed to present the results can take the count past the threshold.
@@ -915,10 +919,13 @@ The distance test checks that selecting the window reads no record blocks.
 A pipeline run (the search, the stand-in search and each retry of the same request) runs at most `MAX_SEARCHES` (16) searches, best reading first, so the count cuts the readings least likely to answer.
 The first search of a run always runs, and once the documents are spent it walks nothing.
 The wall clock only times the whole lookup out with a 503, so an answer never depends on how loaded the machine is.
+A record remembered from an earlier request counts the blocks its first read took, so an answer never depends on what was asked before either.
 
 Rejected.
 
 - **A 300 ms budget per call.** A loaded machine cut readings an idle one searched, so answers changed with load (7 known-issues verdicts and 12 of 7,983 register tops), and nested calls each started a fresh budget.
+- **One count for all lookups of a question.** Four texts in the Netherlands, such as "kerk ma n", spent it on looking for a place of that name alone, and the search for places after it read nothing and answered nothing.
+- **Remember the last texts read across requests.** It hid that one question read its text again in each stage, needed a lock, and did nothing for the first stage of a new question.
 - **One search count shared by the retries.** The main search spends its 16 searches on a query that only a retry reading answers, so the row retry of a number written with its block was lost; it is shared once the retries become readings.
 
 ### Search keys use the Latin-ASCII table, and exact keys keep accents
@@ -1168,6 +1175,23 @@ Evidence.
 
 The cases in `fixtures/ranking/` (`local_town.tsv`, `namesake.tsv`, `city_prefix.tsv`, `landmark_town.tsv`) and the tests in `src/search/reach.rs` and `src/http/server.rs` record each rule.
 
+### Lookups remember names and records, never answers
+
+Where. `Memo` in `src/util/memo.rs`, `ReadMemo` in `src/pack/record_store.rs`, and `Hydrated` in `src/pack/mod.rs`.
+
+One lookup reads the same records and folds the same names in several stages, and the next lookup in the same country reads many of them again.
+The Pack never changes while it is served, so what is read from it is kept: decoded records, folded names, postcode weights and dictionary corrections.
+Each memo is split into shards so lookups do not wait for each other, and holds a fixed number of entries in two generations.
+A full recent generation becomes the older one and what is not asked again falls out, so a scan of the whole Pack cannot grow memory.
+Everything remembered is a pure function of the Pack and its key.
+
+Rejected.
+
+- **Remember whole answers.** It makes a benchmark that repeats its questions look fast and does nothing for a new question.
+- **Remember what a stage's own search found, by name.** The key had to list every option the search reads, so a new option left out of it would give one caller another caller's answer.
+  A stage that costs too much runs less often or reads less instead.
+- **Clear a memo when it is full.** A busy server would drop its commonest names at the moment it needs them most.
+
 ### Typo automata cache is bounded in states
 
 Where. `MAX_CACHED_AUTOMATON_STATES` and `TypoAutomata` in `src/search/mod.rs`.
@@ -1258,7 +1282,7 @@ A test records that a stated number in the wrong postcode used to win the strict
 
 ### Name-only answers use ordered keys, partial names never place
 
-Where. `order_by_names`, `Keys`, `finer_namesake_within`, `postcode_places`, `records_named` and `PlacedBy` in `src/search/names.rs`.
+Where. `order_by_names`, `Keys`, `finer_namesake_within`, `postcode_places`, `records_named` and `PlacedBy` in `src/search/names.rs`, and `Renown` in `src/search/rank_window.rs`.
 
 A query with no house number is split into parts at commas (except where the comma is part of a recorded locality name).
 Each part names a record (whole, or whole bar a type word, then misspelt, then in part) or places it (by an area that holds it, or a longer area name).
@@ -1269,6 +1293,7 @@ A name written only in part says nothing of where.
 Answers are ordered by keys compared in turn and never summed.
 How the other parts place a record counts first, then whether a stated postcode contradicts it, then whether only another road type names it, then what the postcode says of it, then how the sought part names it.
 A record the sought part does not name comes after every one it does.
+Records that every key leaves equal stand by the same `Renown` that orders the records found by a whole name (the nearer band to the caller, the tier of fame, the record's own name before another name of it, the fame), then the larger kind of place, all read from the tied records themselves.
 A record held only by a coarser area of a stated name comes after one held by a finer area of that name, when the finer area lies inside the coarser one and holds a record the query found.
 A street's own numbered addresses that state the postcode, within 100 m of its line, place it in the postcode.
 When none of them do and some state another postcode, the postcode contradicts the street.
@@ -1282,6 +1307,8 @@ A part that cannot tell whether an area holds the record (a village past an extr
 Rejected.
 
 - **Sum the keys into one score.** Each key is compared in turn and none is summed with another, so a strong placing cannot outvote a weak naming.
+- **Search the name again on its own to break a tie.** It read every record of that name in the Pack to order two of them, a fifth of the time of a street and town query.
+  Most ties stayed ties, since neither record was among the first it found.
 - **Let a partial name say where.** Washington would make Kirkland where for holding Lake Washington Boulevard.
 - **Compare with the finest area of the name anywhere.** A neighbourhood named Lille elsewhere on the planet put every street in Lille behind the namesakes in the arrondissement of Lille, and the place node of Cambridge, which holds no street, put Station Road behind a street in Cambridge, Massachusetts.
 - **Credit a postcode to every street of the name in the town.** A second street of that name elsewhere in the town took the credit of numbers it does not carry.
@@ -4145,6 +4172,7 @@ areas it reaches.
 Both endpoints move by the same longitude rotation, so a circle spanning a polar row measures the original edge.
 Runtime decompression checks both declared sizes and grows the output buffer from bytes produced by the decoder.
 The circle can also reach a named area in a tier absent at the exact center, including across a retained frame edge.
+An edge whose latitude and longitude range alone puts it farther than the margins already held is passed over without measuring it, as it cannot change them.
 The first feature carries the alternatives without a margin.
 A native same-Pack replay matched all 1,144 Dutch center-only bodies and 55 of 58 accuracy bodies.
 The other three added Amsterdam place evidence for absent center tiers and preserved the existing selections and evidence.

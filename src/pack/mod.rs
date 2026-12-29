@@ -28,7 +28,8 @@ use crate::{
     record::chain::{ChainTown, Covering, name_chain},
     record::labels,
     record::{
-        InterpolationRecord, Layer, PlaceLayer, Record, RejectedRecord, StreetRecord, place_rank,
+        InterpolationRecord, Layer, PlaceLayer, Prominence, Record, RejectedRecord, StreetRecord,
+        place_rank,
     },
     records,
     text_index::PostcodeAreas,
@@ -1561,6 +1562,8 @@ pub enum Content {
     Kept(PathBuf),
 }
 
+const HYDRATED_RECORDS: usize = 1 << 14;
+
 pub struct Reader {
     path: PathBuf,
     container: Container,
@@ -1586,6 +1589,16 @@ pub struct Reader {
     pub(crate) tiger_side_blocks: tiger::Blocks,
     pub(crate) tiger_side_zips: tiger::Blocks,
     pub(crate) tiger_zcta: tiger::Blocks,
+    hydrated: record_store::ReadMemo<RowIndex, Arc<Hydrated>>,
+    context_records: record_store::ReadMemo<RowIndex, Option<ContextRecord>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Hydrated {
+    pub(crate) summary: Summary,
+    pub(crate) disputed: bool,
+    pub(crate) place_rank: Option<u8>,
+    pub(crate) prominence: Option<Prominence>,
 }
 
 impl std::fmt::Debug for Reader {
@@ -1692,6 +1705,8 @@ impl Reader {
             tiger_side_blocks,
             tiger_side_zips,
             tiger_zcta,
+            hydrated: record_store::ReadMemo::holding(HYDRATED_RECORDS),
+            context_records: record_store::ReadMemo::holding(HYDRATED_RECORDS),
         })
     }
 
@@ -1902,12 +1917,32 @@ impl Reader {
     }
 
     pub fn record_summary(&self, record_id: RowIndex) -> Result<Summary> {
+        Ok(self.hydrated(record_id)?.summary.clone())
+    }
+
+    pub(crate) fn hydrated(&self, record_id: RowIndex) -> Result<Arc<Hydrated>> {
+        self.hydrated.get_or(record_id, || {
+            let records = &self.records;
+            Ok(Arc::new(Hydrated {
+                summary: self.read_summary(record_id)?,
+                disputed: records.header(record_id)?.disputed,
+                place_rank: records
+                    .place_type(record_id)?
+                    .as_deref()
+                    .and_then(place_rank),
+                prominence: records.prominence(record_id)?,
+            }))
+        })
+    }
+
+    fn read_summary(&self, record_id: RowIndex) -> Result<Summary> {
         let mut summary = self.records.summary(record_id)?;
         if summary.bbox.is_none() {
             summary.bbox = self.extents.get(record_id).map(records::bbox);
         }
         summary.timezone = self.timezone(record_id)?.map(str::to_string);
         if summary.layer == Layer::Poi.as_str()
+            && summary.address.locality.is_none()
             && let Record::Poi(poi) = self.records.record(record_id)?
             && poi
                 .address
@@ -1985,7 +2020,8 @@ impl Reader {
     }
 
     pub fn context_record(&self, record_id: RowIndex) -> Result<Option<ContextRecord>> {
-        self.records.context_record(record_id)
+        self.context_records
+            .get_or(record_id, || self.records.context_record(record_id))
     }
 
     pub fn boundary_context(&self, record_id: RowIndex) -> Result<Option<RecordContext>> {

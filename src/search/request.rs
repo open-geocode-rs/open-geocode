@@ -31,18 +31,34 @@ impl Default for Budget {
     }
 }
 
-pub(super) struct Request {
+pub struct Request {
     #[cfg(test)]
     pub(super) judge_delay: Cell<Option<std::time::Duration>>,
     budget: Budget,
     searches: Cell<usize>,
     walked: Cell<u64>,
     reads_from: u64,
+    pub(super) known: Rc<Known>,
+}
+
+#[derive(Default)]
+pub(super) struct Known {
     pub(super) areas: RefCell<HashMap<RowIndex, Rc<RecordAreas>>>,
     pub(super) regions: RefCell<HashMap<RowIndex, Rc<[RowIndex]>>>,
     pub(super) chains: RefCell<HashMap<u32, Rc<Chain>>>,
     pub(super) homes: RefCell<HashMap<String, Rc<[RowIndex]>>>,
     pub(super) details: RefCell<HashMap<Vec<RowIndex>, bool>>,
+    pub(super) readings: RefCell<HashMap<(bool, String), Rc<Readings>>>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Request")
+            .field("budget", &self.budget)
+            .field("walked", &self.walked)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Request {
@@ -54,11 +70,16 @@ impl Request {
             searches: Cell::new(0),
             walked: Cell::new(0),
             reads_from: crate::pack::record_store::reads(),
-            areas: RefCell::default(),
-            regions: RefCell::default(),
-            chains: RefCell::default(),
-            homes: RefCell::default(),
-            details: RefCell::default(),
+            known: Rc::default(),
+        }
+    }
+
+    pub(crate) fn for_a_lookup(&self) -> Self {
+        Self {
+            #[cfg(test)]
+            judge_delay: self.judge_delay.clone(),
+            known: Rc::clone(&self.known),
+            ..Self::new(self.budget)
         }
     }
 
@@ -88,7 +109,7 @@ impl Request {
         self.reads_from.saturating_add(self.budget.reads)
     }
 
-    pub(super) fn read(&self) -> u64 {
+    pub(crate) fn read(&self) -> u64 {
         crate::pack::record_store::reads().wrapping_sub(self.reads_from)
     }
 
@@ -320,15 +341,135 @@ mod tests {
     }
 
     #[test]
+    fn a_lookup_finds_as_much_after_a_costly_one_as_it_finds_alone() {
+        use crate::record::{AddressComponents, PlaceLayer, PoiRecord};
+        use crate::search::test_corpus::{SCOPES, poi};
+
+        let dir = corpus("search-request-lookups", |writer| {
+            for (at, town) in ["Springfield", "Shelbyville"].into_iter().enumerate() {
+                let lon = at as f64;
+                let id = 100 * i64::try_from(at + 1).expect("id");
+                let city = ObjectType::Relation;
+                place(
+                    writer,
+                    PlaceLayer::Locality,
+                    town,
+                    city,
+                    id,
+                    [lon, 0.0],
+                    None,
+                );
+                for (step, name) in ["Harbor Tower", "Tower Books", "Ox"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let step = i64::try_from(step + 1).expect("id");
+                    let shop = PoiRecord {
+                        address: Some(AddressComponents {
+                            locality: Some(town.to_string()),
+                            ..crate::http::test_records::address("10", "Elm Street")
+                        }),
+                        ..poi(id + step, name, "shop:books", [lon, 0.001 * step as f64])
+                    };
+                    writer.add(&shop.into(), None).expect("shop");
+                }
+                let house = address_record(
+                    &format!("osm:node:{}", id + 9),
+                    "10",
+                    "Elm Street",
+                    Some(town),
+                    None,
+                );
+                writer
+                    .add(&located(house, [lon, 0.0]).into(), None)
+                    .expect("house");
+            }
+        });
+        let mut found = std::collections::BTreeMap::<_, usize>::new();
+        let (own, areas) = (&*dir, &**SCOPES);
+        for (path, text) in [
+            (own, "ox"),
+            (own, "tow"),
+            (own, "harbor tower"),
+            (own, "tower books springfield"),
+            (own, "tower books, shelbyville"),
+            (own, "10 elm street spring"),
+            (areas, "lindon"),
+            (areas, "lindon belgium"),
+            (areas, "belgium"),
+        ] {
+            let addresses = TextSearcher::open(path)
+                .expect("searcher")
+                .without_structured();
+            let places = addresses.places();
+            for (kind, searcher) in [("addresses", &addresses), ("places", &places)] {
+                let options = TextSearchOptions {
+                    focus: Some([0.0, 0.0]),
+                    ..TextSearchOptions::new(text, 5)
+                };
+                let answers = |request: &Request| {
+                    let typed = searcher
+                        .typed_places(text, &[], request)
+                        .expect("typed places");
+                    let listed = searcher
+                        .place_only(&options, true, request)
+                        .expect("listed");
+                    let own = searcher.search(&options).expect("search");
+                    let named = own
+                        .iter()
+                        .filter(|hit| {
+                            searcher
+                                .matches_poi_name(hit, text, request)
+                                .expect("a name")
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let ranked = crate::search::rank_places(
+                        searcher,
+                        &options,
+                        own,
+                        &crate::search::Caller::default(),
+                        true,
+                        request,
+                    );
+                    [
+                        ("completed", searcher.autocomplete(&options, &typed)),
+                        (
+                            "places alone",
+                            Ok(listed.map_or_else(Vec::new, |found| found.0)),
+                        ),
+                        ("in the area", searcher.place_in_area(&options, request)),
+                        ("short names", searcher.short_named(&options, request)),
+                        ("with a town", searcher.qualified_pois(&options, request)),
+                        ("by name", Ok(named)),
+                        ("ranked", ranked),
+                    ]
+                    .map(|(lookup, hits)| (lookup, ids(&hits.expect(lookup)).join(" ")))
+                };
+                let spent = Request::new(Budget::DEFAULT);
+                spent.walk(usize::MAX);
+                spent.begin_pipeline();
+                assert!(spent.spent());
+                for ((lookup, alone), (_, after)) in answers(&Request::new(Budget::DEFAULT))
+                    .into_iter()
+                    .zip(answers(&spent))
+                {
+                    assert_eq!(after, alone, "{lookup} of {text:?} among {kind}");
+                    *found.entry(lookup).or_default() += usize::from(!alone.is_empty());
+                }
+            }
+        }
+        assert!(found.values().all(|&count| count > 0), "{found:?}");
+    }
+
+    #[test]
     fn the_same_query_answers_alike_idle_and_under_load() {
         let searcher = searcher();
         let options = TextSearchOptions::new("12B Elm Street", 3);
         let run = |delay| {
             let request = Request::new(Budget::DEFAULT);
             request.judge_delay.set(delay);
-            let hits = searcher
-                .search_at_with(&options, Depth::Query, &request)
-                .expect("search");
+            let hits = searcher.search_at_with(&options, &request).expect("search");
             assert!(request.judge_delay.get().is_none());
             hits
         };

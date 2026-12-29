@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet, hash_map::Entry},
     io,
     ops::Range,
@@ -15,11 +16,12 @@ use tantivy::{
 };
 
 use super::{
-    BIAS_BANDS, ExtentColumns, NEAR_MARGIN_DEGREES, POSTCODE_NEARNESS_BANDS_M, QueryPostcode,
-    Ranking, Request, SegmentColumns, TextSearchHit, bias_bounds,
+    BIAS_BANDS, ExtentColumns, FAME_TIER, NEAR_MARGIN_DEGREES, POSTCODE_NEARNESS_BANDS_M,
+    QueryPostcode, Ranking, Request, SegmentColumns, TextSearchHit, bias_bounds,
     estimate::{Estimator, NEIGHBOUR_STREET_RADIUS_M},
-    known_abroad, near, number_runs, quantized_bounds, street_or_place, top, typo_distance,
-    unit_of_number, unit_rank,
+    known_abroad, near, number_runs, quantized_bounds,
+    queries::Queries,
+    street_or_place, top, typo_distance, unit_of_number, unit_rank,
 };
 use crate::country::CountryCode;
 use crate::{
@@ -29,7 +31,7 @@ use crate::{
     pack::{Point, PointPrecision, RowIndex, Summary},
     parse::lattice,
     rank::Signals,
-    record::{Layer, ObjectType, Prominence, place_rank},
+    record::{Layer, ObjectType, Prominence},
     text_index::{address_number_terms, flat_number_term, street_search_text},
     util::{
         fold::{exact_key, search_key},
@@ -245,7 +247,8 @@ impl RankWindow<'_> {
             let (first, count) = document_records(self.estimator.columns, self.searcher, doc)?;
             let country = document_country(self.estimator.columns, self.searcher, doc)?;
             for (record_id, abbreviated, under) in self.hit_records(first, count)? {
-                let mut record = self.estimator.pack.record_summary(record_id)?;
+                let held = self.estimator.pack.hydrated(record_id)?;
+                let mut record = held.summary.clone();
                 if let Some(number) = self.ranking.house_number
                     && record.layer == Layer::Interpolation.as_str()
                     && !self
@@ -258,8 +261,7 @@ impl RankWindow<'_> {
                     self.estimator
                         .place_on_street_line(record_id, &mut record)?;
                 }
-                let records = self.estimator.pack.records();
-                let disputed = records.header(record_id)?.disputed;
+                let disputed = held.disputed;
                 let hit = TextSearchHit {
                     score: key.text_score,
                     features: Features {
@@ -272,11 +274,6 @@ impl RankWindow<'_> {
                 if !accept(&hit)? {
                     continue;
                 }
-                let rank = records
-                    .place_type(record_id)?
-                    .as_deref()
-                    .and_then(place_rank);
-                let prominence = records.prominence(record_id)?;
                 if hit.record.layer != Layer::Poi.as_str() || self.ranking.sought.is_empty() {
                     placed += 1;
                 }
@@ -288,8 +285,8 @@ impl RankWindow<'_> {
                     TieBreak::new(
                         &hit.record,
                         Prior {
-                            place_rank: rank,
-                            prominence,
+                            place_rank: held.place_rank,
+                            prominence: held.prominence,
                             disputed,
                         },
                         &query_words,
@@ -652,6 +649,38 @@ pub(super) fn focus_band(distance_m: f64) -> u8 {
         .unwrap_or(FOCUS_BANDS_M.len()) as u8
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Renown {
+    band: u8,
+    fame_tier: Reverse<u8>,
+    own_name: Reverse<bool>,
+    fame: Reverse<Prominence>,
+}
+
+impl Queries<'_> {
+    pub(super) fn renown(
+        &self,
+        hit: &TextSearchHit,
+        key: &str,
+        focus: Option<[f64; 2]>,
+    ) -> Result<Renown> {
+        let names = self.own_names(hit.record_id)?;
+        let own = names.first().is_some_and(|name| name == key)
+            && search_key(&hit.record.name).as_deref() == Some(key);
+        let fame = self
+            .pack
+            .hydrated(hit.record_id)?
+            .prominence
+            .unwrap_or_default();
+        Ok(Renown {
+            band: focus_band_of(focus, hit.record.point),
+            fame_tier: Reverse(fame.importance / FAME_TIER),
+            own_name: Reverse(own),
+            fame: Reverse(fame),
+        })
+    }
+}
+
 pub(super) fn focus_band_of(focus: Option<[f64; 2]>, point: Option<Point>) -> u8 {
     match (focus, point) {
         (None, _) => 0,
@@ -898,7 +927,7 @@ impl RankKeys<'_> {
             Some(SegmentPostcodes {
                 own: column(&columns.rank_postcode)?,
                 area: column(&columns.area_postcode)?,
-                nearness: (!named.areas.is_empty()).then(|| PostcodeNearness {
+                nearness: (!named.known_areas().is_empty()).then(|| PostcodeNearness {
                     extent: columns.extent.clone(),
                     postcode: named.clone(),
                 }),
@@ -1136,7 +1165,7 @@ mod tests {
     use super::*;
     use crate::search::{AddressGeocodeOptions, Budget, TextSearcher, test_corpus::*};
     use crate::test_support::TempDir;
-    use std::sync::LazyLock;
+    use std::sync::{Arc, LazyLock};
     use tantivy::collector::TopDocs;
 
     fn ranked_before(
@@ -1527,10 +1556,13 @@ mod tests {
             postcode: crate::search::QueryPostcode {
                 forms: vec!["3902".to_owned()],
                 exact: "3902".to_owned(),
-                areas: vec![crate::search::PostcodeArea::new(
-                    vec![[145.0, -38.0]],
-                    1000.0,
-                )],
+                areas: Some(Arc::new(
+                    vec![crate::search::PostcodeArea::new(
+                        vec![[145.0, -38.0]],
+                        Vec::new(),
+                    )]
+                    .into(),
+                )),
                 explicit: true,
             },
             ..Ranking::default()

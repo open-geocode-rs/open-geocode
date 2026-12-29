@@ -4,6 +4,7 @@ pub(crate) mod fold;
 pub mod geo;
 pub(crate) mod hilbert;
 pub(crate) mod iso;
+pub(crate) mod memo;
 pub(crate) mod ordered;
 pub(crate) mod random;
 pub(crate) mod street_words;

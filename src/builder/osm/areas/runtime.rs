@@ -669,6 +669,7 @@ impl Reader {
             cells
         });
         let cells = widened.as_deref().map_or(nearby.as_slice(), |cells| cells);
+        let lat_cosine = lat.to_radians().cos();
         let mut adjacent = BTreeMap::new();
         for &cell in cells {
             crate::stop::check()?;
@@ -703,6 +704,22 @@ impl Reader {
                 let Some(points) = edge.distance_in_leaf(bounds) else {
                     return;
                 };
+                if accuracy.is_none() {
+                    let least = least_distance(lon, lat, lat_cosine, points[0], points[1]);
+                    if left
+                        .iter()
+                        .zip(right)
+                        .zip(hits.iter())
+                        .all(|((&a, &b), hit)| {
+                            a == b
+                                || hit.row.is_none()
+                                || a != hit.row && b != hit.row
+                                || hit.margin_m.is_some_and(|held| held <= least)
+                        })
+                    {
+                        return;
+                    }
+                }
                 let distance = edge_distance(lon, lat, points[0], points[1]);
                 for ((&a, &b), hit) in left.iter().zip(right).zip(hits.iter_mut()) {
                     if a == b {
@@ -766,6 +783,22 @@ fn accuracy_cells(lon: f64, lat: f64, radius: f64) -> Vec<u32> {
     }
 }
 
+fn least_distance(lon: f64, lat: f64, lat_cosine: f64, start: [f64; 2], end: [f64; 2]) -> f64 {
+    const ROUNDING: f64 = 1.0 - 1e-6;
+    let middle = start[0].midpoint(end[0]);
+    let shift = ((lon - middle) / 360.0).round() * 360.0;
+    let beyond = |at: f64, one: f64, other: f64| {
+        (one.min(other) - at)
+            .max(at - one.max(other))
+            .max(0.0)
+            .to_radians()
+    };
+    let north_south = beyond(lat, start[1], end[1]);
+    let east_west = beyond(lon, start[0] + shift, end[0] + shift).min(std::f64::consts::FRAC_PI_2);
+    let east_west = lat_cosine * (east_west - east_west.powi(3) / 6.0);
+    EARTH_RADIUS_M * ROUNDING * north_south.max(east_west)
+}
+
 fn edge_distance(lon: f64, lat: f64, start: [f64; 2], end: [f64; 2]) -> f64 {
     let middle = start[0].midpoint(end[0]);
     let shift = ((lon - middle) / 360.0).round() * 360.0;
@@ -805,4 +838,39 @@ fn edge_distance(lon: f64, lat: f64, start: [f64; 2], end: [f64; 2]) -> f64 {
         )
     };
     distance(t).min(distance(0.0)).min(distance(1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::random::SplitMix64;
+
+    #[test]
+    fn the_least_distance_never_exceeds_the_distance_to_an_edge() {
+        let mut random = SplitMix64(7);
+        let steps = 1 << 30;
+        let mut within = |least: f64, most: f64| {
+            least + (most - least) * random.below(steps + 1) as f64 / steps as f64
+        };
+        let mut close = 0;
+        for _ in 0..200_000 {
+            let (lon, lat) = (within(-180.0, 180.0), within(-90.0, 90.0));
+            let reach = 10_f64.powf(within(-6.0, 2.2));
+            let mut end = || {
+                [
+                    lon + within(-reach, reach),
+                    (lat + within(-reach, reach)).clamp(-90.0, 90.0),
+                ]
+            };
+            let (start, end) = (end(), end());
+            let least = least_distance(lon, lat, lat.to_radians().cos(), start, end);
+            let distance = edge_distance(lon, lat, start, end);
+            assert!(
+                least <= distance,
+                "{least} > {distance} from {lon},{lat} to {start:?} {end:?}"
+            );
+            close += usize::from(least > 0.5 * distance);
+        }
+        assert!(close > 50_000, "a useful bound {close} times");
+    }
 }

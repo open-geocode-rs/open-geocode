@@ -17,8 +17,48 @@ thread_local! {
 pub(crate) fn reads() -> u64 {
     READS.get()
 }
+
+fn count_reads(more: u64) {
+    READS.set(READS.get().wrapping_add(more));
+}
+
+pub(crate) struct ReadMemo<K, V>(Memo<K, (V, u64)>);
+
+impl<K, V> Default for ReadMemo<K, V> {
+    fn default() -> Self {
+        Self(Memo::default())
+    }
+}
+
+impl<K, V> ReadMemo<K, V> {
+    pub(crate) fn holding(entries: usize) -> Self {
+        Self(Memo::holding(entries))
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V: Clone> ReadMemo<K, V> {
+    pub(crate) fn get_or<E>(
+        &self,
+        key: K,
+        make: impl FnOnce() -> std::result::Result<V, E>,
+    ) -> std::result::Result<V, E> {
+        let before = reads();
+        let mut made = false;
+        let (value, cost) = self.0.get_or(key, || {
+            made = true;
+            let value = make()?;
+            Ok((value, reads().wrapping_sub(before)))
+        })?;
+        if !made {
+            count_reads(cost);
+        }
+        Ok(value)
+    }
+}
+
 use crate::geo::{dequantize, quantize};
 use crate::licences::OVERTURE_PREFIX;
+use crate::util::memo::Memo;
 use geojson::{Geometry, GeometryValue};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -2001,7 +2041,7 @@ impl Reader {
     }
 
     fn block(&self, block: u64) -> Result<Block<'_>> {
-        READS.set(READS.get().wrapping_add(1));
+        count_reads(1);
         let offset = |entry: u64| {
             entry
                 .checked_mul(8)

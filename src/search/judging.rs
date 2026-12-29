@@ -245,7 +245,7 @@ impl<'a> Judging<'a> {
         record_id: RowIndex,
         request: &Request,
     ) -> Result<Rc<RecordAreas>> {
-        memo(&request.areas, record_id, || {
+        memo(&request.known.areas, record_id, || {
             Ok(Rc::new(self.read_areas(record_id)?))
         })
     }
@@ -294,7 +294,7 @@ impl<'a> Judging<'a> {
         record_id: RowIndex,
         request: &Request,
     ) -> Result<Rc<[RowIndex]>> {
-        memo(&request.regions, record_id, || {
+        memo(&request.known.regions, record_id, || {
             Ok(Rc::from(
                 self.postcodes
                     .queries
