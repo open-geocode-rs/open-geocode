@@ -765,6 +765,16 @@ enum Answer {
     Reverse(ReverseCollection),
 }
 
+impl Answer {
+    fn into_stated(mut self) -> Self {
+        match &mut self {
+            Self::Forward(collection) => native::only_what_is_stated(collection),
+            Self::Reverse(collection) => native::only_what_is_stated_around(collection),
+        }
+        self
+    }
+}
+
 pub(super) async fn batch(
     State(state): State<AppState>,
     body: Result<Bytes, BytesRejection>,
@@ -803,7 +813,7 @@ pub(super) async fn batch(
         let _permit = permit;
         worker.batch_pool().install(|| {
             map_in_order(&checked, place, &cancel, |_, query| {
-                Ok(look_up(&worker, query, &cancel))
+                Ok(look_up(&worker, query, &cancel).map(Answer::into_stated))
             })
         })
     })

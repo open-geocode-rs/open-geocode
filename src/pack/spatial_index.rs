@@ -1065,6 +1065,24 @@ impl Reader {
         self.address_candidates_where(lon, lat, radius_m, limit, |_| Ok(true))
     }
 
+    pub(crate) fn house_candidates(
+        &self,
+        lon: f64,
+        lat: f64,
+        radius_m: f64,
+        limit: usize,
+    ) -> Result<Vec<PointCandidate>> {
+        if self.records.holds_parcels() {
+            let houses = self.address_candidates_where(lon, lat, radius_m, limit, |id| {
+                Ok(!self.records.is_parcel(id)?)
+            })?;
+            if !houses.is_empty() {
+                return Ok(houses);
+            }
+        }
+        self.address_candidates(lon, lat, radius_m, limit)
+    }
+
     pub(crate) fn address_candidates_where(
         &self,
         lon: f64,

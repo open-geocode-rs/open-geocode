@@ -413,7 +413,7 @@ impl TextSearcher {
         let reader = index.reader()?;
         let context = Arc::new(ContextPostings::open(pack.container())?);
         context.check(&reader.searcher())?;
-        let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
+        let spatial = pack.spatial().clone();
         let place_table = Arc::new(pack::places::load(&pack)?);
         let tagger = Arc::new(
             LatticeTagger::from_container(pack.container())?.with_places(Arc::clone(&place_table)),

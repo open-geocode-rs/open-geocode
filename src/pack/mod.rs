@@ -1620,6 +1620,7 @@ pub struct Reader {
     container: Container,
     manifest: Manifest,
     records: records::Reader,
+    spatial: spatial_index::Reader,
     context: context::Reader,
     enclosing: Option<enclosing::Reader>,
     atoms: areas::runtime::Reader,
@@ -1680,6 +1681,7 @@ impl Reader {
         if records.record_count() != manifest.record_count {
             return Err(Error::ManifestMismatch);
         }
+        let spatial = spatial_index::Reader::open(&container, records.clone())?;
         let context = context::Reader::open(&container)?;
         let enclosing = enclosing::Reader::open(
             &container,
@@ -1742,6 +1744,7 @@ impl Reader {
             container,
             manifest,
             records,
+            spatial,
             context,
             enclosing,
             atoms,
@@ -1976,6 +1979,10 @@ impl Reader {
             .iter()
             .map(|(name, info)| (name.clone(), info.len))
             .collect()
+    }
+
+    pub(crate) fn spatial(&self) -> &spatial_index::Reader {
+        &self.spatial
     }
 
     pub fn record_summary(&self, record_id: RowIndex) -> Result<Summary> {

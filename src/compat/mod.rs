@@ -436,7 +436,21 @@ pub(crate) mod native {
         for feature in &mut found.features {
             as_vendors_write(state, asked, &mut feature.properties.common);
         }
+        only_what_is_stated(&mut found);
         found
+    }
+
+    pub(crate) fn only_what_is_stated(found: &mut ForwardCollection) {
+        for feature in &mut found.features {
+            let properties = &mut feature.properties;
+            crate::api::leave_out_what_is_near(&mut properties.common, &mut properties.highlights);
+        }
+    }
+
+    pub(crate) fn only_what_is_stated_around(found: &mut ReverseCollection) {
+        for feature in &mut found.features {
+            crate::api::leave_out_what_is_near(&mut feature.properties.common, &mut []);
+        }
     }
 
     fn as_vendors_write(state: &AppState, asked: bool, common: &mut crate::api::Common) {
@@ -664,6 +678,7 @@ pub(crate) mod native {
             for feature in &mut found.features {
                 as_vendors_write(state, args_lang, &mut feature.properties.common);
             }
+            only_what_is_stated_around(&mut found);
             found
         })
     }
@@ -1146,6 +1161,79 @@ mod tests {
             german["items"][0]["address"]["countryName"], "Schweiz",
             "{german}"
         );
+    }
+
+    #[tokio::test]
+    async fn no_vendor_answer_gives_a_place_the_street_it_only_stands_near() {
+        use crate::http::server::router_tests::state_for;
+        use crate::http::test_records::{address, house, poi};
+        use axum::http::Request;
+
+        let dir = TempDir::new("compat-near");
+        let pack = dir.join("pack");
+        let mut writer = PackFixture::create(&pack).expect("writer");
+        let cafe = poi(1, "Quillby", "amenity:cafe", [0.0, 0.0]);
+        writer.add(&cafe.into(), None).expect("cafe");
+        let beside = house(2, [0.0001, 0.0], address("12", "Kestrelstraat"));
+        writer.add(&beside.into(), None).expect("house");
+        writer.finish().expect("finish");
+        let router = crate::runtime::build_router(state_for(&pack, true), None, None);
+        let own = get_json(&router, "/places?q=quillby").await;
+        assert_eq!(
+            own["features"][0]["properties"]["label"],
+            "Quillby, Kestrelstraat"
+        );
+        let (here, boxed) = ("/compat/here/v1", "/compat/mapbox/search/searchbox/v1");
+        let mut asked = [
+            format!("{here}/discover?q=quillby&at=0,0"),
+            format!("{here}/browse?categories=100&at=0,0"),
+            format!("{here}/autosuggest?q=quillby&at=0,0"),
+            format!("{boxed}/forward?q=quillby&proximity=0,0"),
+            format!("{boxed}/suggest?q=quillby&proximity=0,0&session_token=1"),
+            format!("{boxed}/category/cafe?proximity=0,0"),
+            format!("{boxed}/reverse?longitude=0&latitude=0&types=poi"),
+        ]
+        .map(get)
+        .into_iter()
+        .collect::<Vec<_>>();
+        let circle = serde_json::json!({
+            "circle": {"center": {"latitude": 0.0, "longitude": 0.0}, "radius": 500.0}
+        });
+        let precisely = serde_json::json!({
+            "address": {"addressLines": ["quillby"]},
+            "preferences": {"includePOI": true}
+        });
+        for (uri, body) in [
+            (
+                "google/v1/places:searchText",
+                serde_json::json!({"textQuery": "quillby"}),
+            ),
+            (
+                "google/v1/places:autocomplete",
+                serde_json::json!({"input": "quillby"}),
+            ),
+            (
+                "google/v1/places:searchNearby",
+                serde_json::json!({"locationRestriction": circle}),
+            ),
+            ("precisely/v1/autocomplete", precisely),
+        ] {
+            let request = Request::post(format!("/compat/{uri}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request");
+            asked.push(request);
+        }
+        let mut named = 0;
+        for request in asked {
+            let uri = request.uri().to_string();
+            let reply = send(&router, request).await;
+            assert_eq!(reply.status, StatusCode::OK, "{uri}: {}", reply.text());
+            let answer = reply.text();
+            assert!(!answer.contains("Kestrelstraat"), "{uri}: {answer}");
+            named += usize::from(answer.contains("Quillby"));
+        }
+        assert!(named >= 9, "{named} answers hold the place");
     }
 
     #[tokio::test]
