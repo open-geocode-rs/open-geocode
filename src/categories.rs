@@ -212,6 +212,7 @@ pub fn named_by(query: &str) -> Vec<&'static str> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Request {
+    pub kind: String,
     pub categories: Vec<&'static str>,
     pub place: Option<String>,
     pub whole: bool,
@@ -228,6 +229,7 @@ pub fn of_request_with(
     let key = search_key(query)?;
     if let Some(categories) = kind(&key) {
         return Some(Request {
+            kind: key,
             categories,
             place: None,
             whole: true,
@@ -252,6 +254,7 @@ pub fn of_request_with(
             };
             let place = without_connectors(rest);
             return Some(Request {
+                kind: words,
                 categories,
                 place: (!place.is_empty()).then(|| place.join(" ")),
                 whole: false,

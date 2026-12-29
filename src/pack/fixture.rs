@@ -55,6 +55,11 @@ impl PackFixture {
         Ok(row)
     }
 
+    pub(crate) fn name_area(&mut self, row: RowIndex, area: &PlaceRecord) {
+        let names = std::iter::once(&area.name).chain(&area.alt_names);
+        Arc::make_mut(&mut self.context_names).insert(row, names.cloned().collect());
+    }
+
     pub(crate) fn seal(self) -> crate::Result<(InGeneration<SealedPack>, BuildStats)> {
         self.0.expect("a fixture has an open Pack writer").seal()
     }

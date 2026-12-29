@@ -59,6 +59,7 @@ impl Limits {
 
     #[cfg(test)]
     pub(crate) const PATIENT: Self = Self {
+        lookup_timeout_ms: NonZeroU64::new(10_000).unwrap(),
         queue_caps: QueueCaps::PATIENT,
         ..Self::DEFAULT
     };

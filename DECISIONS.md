@@ -905,6 +905,7 @@ Each API call makes one `Request` and passes it to every stage and nested call, 
 The handler makes it with `TextSearcher::request`, and no stage makes its own.
 A question passes through up to a dozen lookups, such as the place typed alone, the places in an area and the addresses, and `Request::for_a_lookup` gives each the whole budget.
 So what a lookup finds never depends on what an earlier one spent, and a lookup shares its count with the stages and calls inside it.
+A respelling asks them all again, at most four times and only while nothing was found.
 Each text is read once for addresses and once for places, since the two read it with different dictionaries.
 A lookup walks at most `MAX_WALKED` (350,000) documents, about what 300 ms walked on the measured hardware.
 A walk adds what it read to the lookup's count every 4,096 documents and stops once the budget is spent, answering from the documents it read, so no lookup walks more than `MAX_WALKED` plus 4,096.
@@ -1139,11 +1140,59 @@ Autocomplete orders by the query because scores over different fields do not com
 A leading house number puts addresses first.
 Otherwise a place whose name starts as the query comes first, then addresses, then other places.
 A part typed in part ranks what lies within the caller's reach before what lies beyond, so "rest" by a Baltimore restaurant is the restaurant, not a rest area a state away.
-An incomplete address does not trigger a geocoding retry on each keystroke.
+With a caller, the candidates other than whole names are taken nearest group first (within 5 km, within reach, beyond) before the list is cut, so thirty bus stops named after a street across the region do not push out the street around the corner.
+Being within 5 km does not lift a point of interest that only holds the typed word further in while something within reach is called what was typed, so "Miranda" across Buenos Aires is the street and not the community centre Miguel Miranda nearby.
+An area counts from its first letters, so "Kreuzb" across Berlin is the district and not the shop Liebling Kreuzberg Zeiten nearby.
+Where nothing within reach is called so, the nearby one leads.
+A town stated in full comes before one whose longer name only contains it, so a street in Groningen precedes its namesake in Midden-Groningen.
+That is read where the town ends the text, so "Groningen Parklaan" may list the street in Midden-Groningen first.
+An incomplete address goes to the full search only when the list would be empty, not on each keystroke.
 
 Rejected.
 
 - **Compare scores across fields.** Scores over different fields do not compare.
+
+### A street that is typed has its row in the search box
+
+Where. `seat_typed_street` in `src/search/reach/typed_street.rs`, called by `suggestions` in `src/http/server.rs`.
+
+The order above can leave a street out.
+A list holds five or eight rows, and what lies within 5 km comes first, so eight pharmacies nearby took every row of "pharm" and Pharmacy Avenue, 11 km away, had none.
+A famous place is listed before all that is not known, so "church street" gave Jarvis Street Baptist Church, whose name has both words somewhere, before Church Street.
+
+One rule now runs after the list is ordered.
+A street within reach whose own name is what was typed, each word written out or shortened, comes before every place that only holds those words in its name, however well known that place is.
+Only what is called so itself stays before it: a town, a station or a shop of that name.
+The short forms are those of the street type lists of every language, read both ways, so "church st" finds Church Street and "king st w" King Street West, and the other way round.
+A street that lacks only its direction counts as typed too, so "queen st" gives Queen Street West before a hospital on that street.
+The directions are those of every language in libpostal's lists, before or after the name, and at least a name and one more word must be left without them, so "avenue" is not Avenue D.
+A street whose name only begins with what is typed keeps one row, after the places that are called so or whose names begin so, and not before the third.
+When the list has no such street, the street index is asked for one, with the same words and near the same point.
+The row it takes is that of the last address, street or place listed, never a town's, and where only towns are listed the street has no row.
+
+A text that is itself the word for a kind of place, such as hospital in the language spoken there, keeps the places whose names begin so before a street of that name, which keeps its row.
+Without a location only a street typed in full is moved, since a street somewhere in the world that begins with some letters says nothing.
+A text with a house number at its start is left as it is, because its houses and streets come first already.
+
+Rejected.
+
+- **Put every street and house that begins with the text before nearby places that hold it.** Some street in a city begins with almost any four letters, so those places would never be listed.
+- **Put a street of one plain word, such as Colón, after a famous place that holds the word.** Tried on the names of 19 cities, it kept 2 half-typed places first, and took the first row from 12 streets and 4 towns typed in full.
+- **Leave the order and only list more rows.** The box shows few rows, and the street stood 15th.
+
+Evidence.
+
+The names of places, streets and towns in 19 cities were typed from the middle of each city, whole and as half their letters: Berlin, Buenos Aires, Delhi, Istanbul, Jakarta, Kyiv, London, Madrid, Mexico City, Moscow, New York, Paris, Rio de Janeiro, Stockholm, Tehran, Tokyo, Toronto, Turin and Warsaw.
+Against the order above alone, 1,900 streets typed in full came first 97.4 times in 100, up from 93.2, with 81 better and none worse.
+By half their letters they were among the first five 59.2 times in 100, up from 54.5, with 91 better and 2 worse.
+The row is taken from what stood fifth: 17 of 5,700 places and 4 of 926 towns typed by half their letters left the first five.
+2,629 real searches for a named place kept their first answer, whole and cut short.
+A half-typed text without such a street in its list asks the street index once more.
+With the rules above it too, a suggestion for a text cut short took 4.7 ms instead of 3.9 at the median in Luxembourg and 5.1 instead of 4.8 in the Netherlands.
+
+Tests in `src/http/server.rs` give made-up streets in Latin, Cyrillic, Greek, Arabic, Devanagari and Chinese script nearer places that hold their words, known and unknown.
+They type each street in full, in every short form the lists have, without its direction in a sample of every language's directions, and by its first letters.
+One more checks that a town never loses its row to a street.
 
 ### A typed name finds the town or famous place before a nearby namesake
 
@@ -1174,6 +1223,21 @@ Rejected.
 Evidence.
 
 The cases in `fixtures/ranking/` (`local_town.tsv`, `namesake.tsv`, `city_prefix.tsv`, `landmark_town.tsv`) and the tests in `src/search/reach.rs` and `src/http/server.rs` record each rule.
+
+### A settlement typed in full leads what only begins with its name
+
+Where. `rank`, `settlements_named` and `size` in `src/search/reach.rs`.
+
+Without read counts for places a Pack knows no fame, and a village came after the bus stops, streets and schools named after it.
+A country, region, district or locality whose own whole name is the typed text goes before every record of no known fame that lies as far from the caller, a larger settlement first.
+Any of its names counts, so Athens finds Αθήνα, but a settlement whose own name is the typed text precedes one that only has it as another name.
+Settlements are looked up by their whole name, so one is in the list even when a full window of longer names begins with the same letters.
+Records near the caller and better known ones keep their place ahead of it.
+A neighbourhood, a farm or a street is no settlement and gains nothing.
+
+Rejected.
+
+- **Give an unread settlement a fixed fame.** Fame also decides how far a place reaches, so every hamlet would reach callers far away.
 
 ### Lookups remember names and records, never answers
 
@@ -1224,6 +1288,40 @@ Rejected.
 - **Let each fuzzy neighbour score by its own BM25.** Tantivy's fuzzy query scores every term it matches the same, and a term's own BM25 would rank a rare neighbour of a word over the common word itself.
 - **Keep two leading characters as written.** A swap of the second and third letters ("Mcihael") is the commonest slip, one edit with transpositions counted as one, and two fixed characters would rule it out.
   One fixed character still keeps the dictionary walk to one branch.
+
+### A stage forgives only what the list leaves unexplained
+
+Where. `explained` and `rank_places` in `src/search/mod.rs`, `Lookup` in `src/search/famed.rs`, and `nearest_of_category` and `prefer_poi_names` in `src/http/server.rs`.
+
+The search box asks several stages in turn, and the later ones find famous places, kinds of place and shops in a town by forgiving typos or by matching a name in part.
+A text of two or more words is explained when one record in the list that is no marked fallback has every typed word in its label, the last one perhaps only begun.
+A typo of a famous place, a typo of a kind and a partial name of a shop are then not looked for, because a reading that changes the text cannot beat one that does not.
+For a kind only a record whose whole name, or whose street's for an address, stands in the text counts, since "Docteur Kehlen" asks for a doctor in Kehlen even though a street there is called Rue Docteur Elvire Engel.
+For a shop in a town the last word must be there exactly, not begun and not shortened, since "Wedo Mode Harde" is a shop in Harderwijk as much as one on Harderwijkerweg, and "Simon Levelt Br" one in Breda as much as one on Breed.
+Whole names are still looked up in every stage, so a famous namesake or a shop called exactly so keeps its place.
+One word alone is never explained, since a small street often has the spelling of a mistyped famous city.
+
+Rejected.
+
+- **Run every stage and let the ranking choose.** Half of the work on a question already answered went to readings that the ranking then dropped, and a forgiven one sometimes won.
+- **A condition of its own in each stage.** The kinds and the shops each had one, they differed, and the famous places had none.
+
+### One wrong first letter is forgiven only when the list would be empty
+
+Where. `TextSearcher::respelled` in `src/search/respelling.rs` and `autocomplete_answer` in `src/http/server.rs`.
+
+Typo handling keeps the first character as written, so a slip on that character found nothing.
+When autocomplete finds nothing at all, each long enough word that no record holds is respelt by replacing, dropping, adding or swapping its first letter, and the list is read again.
+At most four respellings are tried, the one most records hold first, and each changes one word.
+A word the Pack holds is never respelt, so a rare name is not turned into a common one.
+The dictionary walk stays narrow because every letter after the first is fixed.
+When no respelling answers, the full search answers with the stated town, marked as a fallback, as `/geocode` does.
+
+Rejected.
+
+- **Let every typo change the first letter.** Every search would walk the whole dictionary, and a short word would match unrelated names.
+- **Respell the query of `/geocode`.** It returns one answer that a program may act on, and a street missing from the map would become a real street of another name.
+  Its town, marked as a fallback, says more truly what is known.
 
 ## Ranking
 
@@ -3179,6 +3277,12 @@ Where. `nearest_of_category` in `src/http/server.rs`.
 A query that only names a kind of place, such as pharmacy or apotheek, returns the nearest of that kind whatever their names.
 A place near the caller named as typed, such as Subway, still answers, so a brand that is also a category word keeps its meaning.
 What else matched fills the rest.
+A stated place may narrow the kind, as in "restaurant vlissingen", and the kind named comes before the wider group it belongs to, so a hotel precedes a camp site.
+Among places of one name equally important and equally known abroad, the kind is looked for around the largest, as `/geocode` ranks them, so a city leads a hamlet that shares its name.
+Being known abroad comes before size, because a mistyped kind is only read in a town that is known abroad or near the caller.
+A kind is read by forgiving a typo only when no record in the list has the text as its whole name and place, in either order, so "Parklaan, Haarlem" and "Haarlem Parklaan" are the street and not a car park.
+A place of interest that only contains the typed name yields to a street or town whose whole name leads the typed text.
+When such a street or town already leads the list, or the list explains the text, only places whose whole name is typed are looked up.
 In the town lookup order, a nearby town comes first, then one known abroad such as new york, then a nearby POI, since pike place is the market here and not a street in Auckland.
 
 Rejected.
