@@ -6,14 +6,13 @@ use std::{
 
 use memmap2::{Mmap, MmapMut};
 use ph::fmph::{GOBuildConf, GOFunction};
-use rayon::prelude::*;
 
 use crate::{
+    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, Result},
-    extsort::{ExternalSorter, Scratch, ScratchFile, Spill, flushed},
-    memory::Budget,
-    pack::{self, RowIndex},
+    extsort::{ScratchFile, Spill, flushed},
+    pack::{self, Content, NewSection, RowIndex},
     record::ObjectType,
     records,
     util::{
@@ -133,22 +132,16 @@ pub fn parse(id: &str) -> Result<Option<RecordId<'_>>> {
     }))
 }
 
-pub fn add_to(
-    sealed: &mut pack::SealedPack,
-    scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
-    share_bytes: usize,
-) -> Result<()> {
-    let section = {
-        let pack = pack::Reader::open(sealed.path())?;
-        let ids = ExternalSorter::new(scratch, LABEL, memory, share_bytes);
-        build(pack.records(), scratch, ids)?
-    };
-    sealed.add_section_files(&[(SECTION, VERSION, section.path().to_path_buf())])
+pub(crate) fn section(pack: &pack::Reader, work: &Work<'_>) -> Result<NewSection> {
+    let section = build(pack.records(), work)?;
+    Ok(NewSection {
+        name: SECTION.into(),
+        version: VERSION,
+        content: Content::Scratch(section),
+    })
 }
 
 const LABEL: &str = "places-ids";
-const BLOCKS_PER_THREAD: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Catalogued {
@@ -179,34 +172,24 @@ impl Spill for Catalogued {
     }
 }
 
-fn build(
-    records: &records::Reader,
-    scratch: &Arc<Scratch>,
-    mut ids: ExternalSorter<Catalogued>,
-) -> Result<ScratchFile> {
+fn build(records: &records::Reader, work: &Work<'_>) -> Result<ScratchFile> {
+    let scratch = work.scratch;
     let blocks = records.block_count();
-    let round = rayon::current_num_threads() as u64 * BLOCKS_PER_THREAD;
-    for first in (0..blocks).step_by(round.max(1) as usize) {
-        let read = (first..(first + round).min(blocks))
-            .into_par_iter()
-            .map(|block| {
-                Ok(records
-                    .block_ids(block)?
-                    .into_iter()
-                    .filter_map(|id| {
-                        Some(Catalogued {
-                            key: key(id.object_type, id.object_id)?,
-                            street: id.street,
-                            block,
-                        })
-                    })
-                    .collect::<Vec<_>>())
-            })
-            .collect::<Result<Vec<_>>>()?;
-        for catalogued in read.into_iter().flatten() {
-            ids.push(catalogued)?;
-        }
-    }
+    let mut ids = work.sorter(LABEL);
+    work.over_blocks(
+        records,
+        |block, out| {
+            out.extend(records.block_ids(block)?.into_iter().filter_map(|id| {
+                Some(Catalogued {
+                    key: key(id.object_type, id.object_id)?,
+                    street: id.street,
+                    block,
+                })
+            }));
+            Ok(())
+        },
+        |found| found.into_iter().try_for_each(|id| ids.push(id)),
+    )?;
     let width = width(blocks).div_ceil(8).max(1) as usize;
     let mut keys = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.keys")?);
     let mut firsts = BufWriter::new(ScratchFile::create(scratch, LABEL, "places-ids.firsts")?);

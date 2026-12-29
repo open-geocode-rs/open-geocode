@@ -1786,21 +1786,20 @@ fn common(
         ))
     })?;
     let tiger_estimate = summary.source.dataset == crate::tiger::DATASET;
-    let tiger_range = if tiger_estimate {
-        summary
-            .address
-            .housenumber
-            .as_deref()
-            .and_then(|number| number.parse().ok())
-            .and_then(|number| {
-                contexts
-                    .pack
-                    .tiger_ranges
-                    .for_street(record_id)
-                    .find(|range| range.id(number) == summary.id)
-            })
-    } else {
-        None
+    let tiger_number = summary
+        .address
+        .housenumber
+        .as_deref()
+        .filter(|_| tiger_estimate)
+        .and_then(|number| number.parse().ok());
+    let tiger_range = match tiger_number {
+        Some(number) => contexts
+            .pack
+            .tiger_ranges
+            .for_street(record_id)?
+            .into_iter()
+            .find(|range| range.id(number) == summary.id),
+        None => None,
     };
     let address = summary.address.with_parts();
     let context = contexts.named(covering)?;
@@ -1810,9 +1809,10 @@ fn common(
     let zcta_postcode =
         (stored_address && address.postcode.is_none() && summary.street_postcode.is_none())
             .then(|| contexts.pack.tiger_zcta.postcode(record_id))
+            .transpose()?
             .flatten();
     let side = |direction| {
-        tiger_range.and_then(|range| {
+        tiger_range.map_or(Ok(None), |range| {
             contexts
                 .pack
                 .tiger_side_blocks
@@ -1820,20 +1820,21 @@ fn common(
         })
     };
     let tiger_block = if stored_address {
-        contexts.pack.tiger_blocks.code(record_id)
+        contexts.pack.tiger_blocks.code(record_id)?
     } else {
-        tiger_range.and_then(|range| side(range.side))
+        tiger_range.map_or(Ok(None), |range| side(range.side))?
     };
     let tiger_block_2010 = stored_address
         .then(|| contexts.pack.tiger_historical.code(record_id))
+        .transpose()?
         .flatten();
-    let street_names = match (layer, tiger_range) {
+    let street_names = match (layer, &tiger_range) {
         (Layer::Street, _) => contexts.pack.street_names(record_id)?,
         (_, Some(range)) => contexts.pack.street_names(range.street)?,
         _ => LanguageNames::new(),
     };
-    let tiger_block_left = side(b'L');
-    let tiger_block_right = side(b'R');
+    let tiger_block_left = side(b'L')?;
+    let tiger_block_right = side(b'R')?;
     Ok(Common {
         tiger_range,
         tiger_block,

@@ -17,7 +17,6 @@ use fst::{
     Map, MapBuilder, Streamer,
     raw::{Fst, Node, Output},
 };
-use levenshtein_automata::{DFA, Distance, SINK_STATE};
 use rustc_hash::FxHashMap;
 
 use unicode_script::{Script, UnicodeScript};
@@ -396,24 +395,29 @@ impl Dictionaries {
         keys
     }
 
-    pub fn fuzzy(&self, field: Field, dfa: &DFA, prefix: &str) -> Option<(String, Match)> {
+    pub fn fuzzy(&self, field: Field, word: &str, edits: u8) -> Option<(String, Match)> {
         let fst = self.map(field).as_fst();
+        let letters = word.chars().collect::<Vec<_>>();
+        let first = *letters.first()?;
+        let mut key = Vec::with_capacity(2 * word.len());
+        key.extend(first.encode_utf8(&mut [0; 4]).as_bytes());
         let mut node = fst.root();
-        let mut state = dfa.initial_state();
         let mut out = Output::zero();
-        for &byte in prefix.as_bytes() {
+        for &byte in &key {
             let transition = node.transition(node.find_input(byte)?);
-            state = dfa.transition(state, byte);
             out = out.cat(transition.out);
             node = fst.node(transition.addr);
         }
         let mut walk = Walk {
             fst,
-            dfa,
-            key: prefix.as_bytes().to_vec(),
+            state: EditDistance::default().after(&letters, first),
+            letters: &letters,
+            letter_start: key.len(),
+            key,
+            most: edits,
             best: None,
         };
-        walk.visit(node, state, out);
+        walk.visit(node, out);
         walk.best
             .map(|(key, hit)| (String::from_utf8_lossy(&key).into_owned(), hit))
     }
@@ -494,40 +498,120 @@ impl Dictionaries {
     }
 }
 
+const MAX_EDITS: usize = 2;
+const EDIT_BAND: usize = 2 * MAX_EDITS + 1;
+const TOO_FAR: u8 = MAX_EDITS as u8 + 1;
+
+#[derive(Clone, Copy)]
+struct EditDistance {
+    read: usize,
+    last: char,
+    row: [u8; EDIT_BAND],
+    row_above: [u8; EDIT_BAND],
+}
+
+impl Default for EditDistance {
+    fn default() -> Self {
+        Self {
+            read: 0,
+            last: char::MIN,
+            row: std::array::from_fn(|slot| {
+                slot.checked_sub(MAX_EDITS)
+                    .map_or(TOO_FAR, |letters| letters as u8)
+            }),
+            row_above: [TOO_FAR; EDIT_BAND],
+        }
+    }
+}
+
+impl EditDistance {
+    fn after(self, letters: &[char], next: char) -> Self {
+        let read = self.read + 1;
+        let mut row = [TOO_FAR; EDIT_BAND];
+        for slot in 0..EDIT_BAND {
+            let Some(at) = (read + slot).checked_sub(MAX_EDITS) else {
+                continue;
+            };
+            if at > letters.len() {
+                break;
+            }
+            let mut least = TOO_FAR;
+            if let Some(added) = self.row.get(slot + 1) {
+                least = least.min(added + 1);
+            }
+            if at > 0 {
+                least = least.min(self.row[slot] + u8::from(letters[at - 1] != next));
+                if slot > 0 {
+                    least = least.min(row[slot - 1] + 1);
+                }
+            }
+            if at > 1 && letters[at - 2] == next && letters[at - 1] == self.last {
+                least = least.min(self.row_above[slot] + 1);
+            }
+            row[slot] = least;
+        }
+        Self {
+            read,
+            last: next,
+            row,
+            row_above: self.row,
+        }
+    }
+
+    fn least(&self) -> u8 {
+        self.row.into_iter().min().unwrap_or(TOO_FAR)
+    }
+
+    fn whole(&self, letters: &[char]) -> u8 {
+        (letters.len() + MAX_EDITS)
+            .checked_sub(self.read)
+            .and_then(|slot| self.row.get(slot))
+            .copied()
+            .unwrap_or(TOO_FAR)
+    }
+}
+
 struct Walk<'a> {
     fst: &'a Fst<Bytes>,
-    dfa: &'a DFA,
+    letters: &'a [char],
+    state: EditDistance,
+    letter_start: usize,
     key: Vec<u8>,
+    most: u8,
     best: Option<(Vec<u8>, Match)>,
 }
 
 impl Walk<'_> {
-    fn visit(&mut self, node: Node<'_>, state: u32, out: Output) {
-        if node.is_final()
-            && let Distance::Exact(distance) = self.dfa.distance(state)
-        {
-            let found = Match {
-                entry: Entry::decode(out.cat(node.final_output()).value()),
-                distance,
-            };
-            if self.best.as_ref().is_none_or(|(_, best)| {
-                (found.distance, std::cmp::Reverse(found.entry.count))
-                    < (best.distance, std::cmp::Reverse(best.entry.count))
-            }) {
-                self.best = Some((self.key.clone(), found));
+    fn visit(&mut self, node: Node<'_>, out: Output) {
+        if node.is_final() {
+            let distance = self.state.whole(self.letters);
+            if distance <= self.most {
+                let entry = Entry::decode(out.cat(node.final_output()).value());
+                if self.best.as_ref().is_none_or(|(_, best)| {
+                    distance < best.distance || entry.count > best.entry.count
+                }) {
+                    self.best = Some((self.key.clone(), Match { entry, distance }));
+                    self.most = distance;
+                }
             }
         }
         for transition in node.transitions() {
-            let next = self.dfa.transition(state, transition.inp);
-            if next == SINK_STATE {
-                continue;
-            }
             self.key.push(transition.inp);
-            self.visit(
-                self.fst.node(transition.addr),
-                next,
-                out.cat(transition.out),
-            );
+            let held = (self.state, self.letter_start);
+            let within = match std::str::from_utf8(&self.key[self.letter_start..]) {
+                Ok(letter) => {
+                    self.state = letter
+                        .chars()
+                        .fold(self.state, |state, next| state.after(self.letters, next));
+                    self.letter_start = self.key.len();
+                    self.state.least() <= self.most
+                }
+                Err(cut) => cut.error_len().is_none(),
+            };
+            if within {
+                self.visit(self.fst.node(transition.addr), out.cat(transition.out));
+            }
+            (self.state, self.letter_start) = held;
             self.key.pop();
         }
     }
@@ -1588,16 +1672,60 @@ mod tests {
     }
 
     #[test]
+    fn edit_distances_agree_with_the_levenshtein_automaton() {
+        use levenshtein_automata::{Distance, LevenshteinAutomatonBuilder};
+
+        let mut names = vec![String::new()];
+        let mut longest = names.clone();
+        for _ in 0..6 {
+            longest = longest
+                .iter()
+                .flat_map(|name| ['a', 'b', 'é'].map(|next| format!("{name}{next}")))
+                .collect();
+            names.extend(longest.iter().cloned());
+        }
+        for edits in [1, 2] {
+            let automata = LevenshteinAutomatonBuilder::new(edits, true);
+            for word in ["abéa", "aabb", "babéb", "é"] {
+                let automaton = automata.build_dfa(word);
+                let letters = word.chars().collect::<Vec<_>>();
+                for name in &names {
+                    let state = name.chars().fold(EditDistance::default(), |state, next| {
+                        state.after(&letters, next)
+                    });
+                    let expected = match automaton.eval(name) {
+                        Distance::Exact(distance) => Some(distance),
+                        Distance::AtLeast(_) => None,
+                    };
+                    let found = Some(state.whole(&letters)).filter(|found| *found <= edits);
+                    assert_eq!(found, expected, "{word} {name} {edits}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fuzzy_match_outside_ascii_counts_letters_not_bytes() {
+        let dictionaries = Dictionaries::from_entries([
+            (Field::Locality, "łódźka", entry(9, None)),
+            (Field::Locality, "łodzie", entry(700, None)),
+        ]);
+        let (name, hit) = dictionaries
+            .fuzzy(Field::Locality, "łóдźka", 1)
+            .expect("one letter");
+        assert_eq!((name.as_str(), hit.distance), ("łódźka", 1));
+        assert!(dictionaries.fuzzy(Field::Locality, "lódźka", 2).is_none());
+    }
+
+    #[test]
     fn fuzzy_lookup_finds_the_nearest_most_used_name() {
         let dictionaries = Dictionaries::from_entries([
             (Field::Locality, "toronto", entry(900, Some("CA"))),
             (Field::Locality, "torino", entry(50, Some("IT"))),
             (Field::Locality, "trenton", entry(20, Some("CA"))),
         ]);
-        let one = levenshtein_automata::LevenshteinAutomatonBuilder::new(1, true);
-        let two = levenshtein_automata::LevenshteinAutomatonBuilder::new(2, true);
         let (name, hit) = dictionaries
-            .fuzzy(Field::Locality, &one.build_dfa("torontoo"), "t")
+            .fuzzy(Field::Locality, "torontoo", 1)
             .expect("one edit");
         assert_eq!(name, "toronto");
         assert_eq!(
@@ -1608,38 +1736,28 @@ mod tests {
             }
         );
         let (_, hit) = dictionaries
-            .fuzzy(Field::Locality, &one.build_dfa("tornoto"), "t")
+            .fuzzy(Field::Locality, "tornoto", 1)
             .expect("transposed");
         assert_eq!(hit.distance, 1);
-        assert!(
-            dictionaries
-                .fuzzy(Field::Locality, &one.build_dfa("toront0x"), "t")
-                .is_none()
-        );
+        assert!(dictionaries.fuzzy(Field::Locality, "toront0x", 1).is_none());
         let (name, hit) = dictionaries
-            .fuzzy(Field::Locality, &two.build_dfa("toroino"), "t")
+            .fuzzy(Field::Locality, "toroino", 2)
             .expect("nearer");
         assert_eq!((name.as_str(), hit.distance), ("torino", 1));
         let (name, hit) = dictionaries
-            .fuzzy(Field::Locality, &two.build_dfa("toranio"), "t")
+            .fuzzy(Field::Locality, "toranio", 2)
             .expect("tie");
         assert_eq!((name.as_str(), hit.distance), ("toronto", 2));
         let (_, hit) = dictionaries
-            .fuzzy(Field::Locality, &two.build_dfa("torino"), "t")
+            .fuzzy(Field::Locality, "torino", 2)
             .expect("exact");
         assert_eq!(hit.distance, 0);
-        assert!(
-            dictionaries
-                .fuzzy(Field::Street, &two.build_dfa("toronto"), "t")
-                .is_none()
-        );
+        assert!(dictionaries.fuzzy(Field::Street, "toronto", 2).is_none());
         let tied = Dictionaries::from_entries([
             (Field::Locality, "berm", entry(5, None)),
             (Field::Locality, "bern", entry(5, None)),
         ]);
-        let (name, _) = tied
-            .fuzzy(Field::Locality, &one.build_dfa("berx"), "b")
-            .expect("one edit");
+        let (name, _) = tied.fuzzy(Field::Locality, "berx", 1).expect("one edit");
         assert_eq!(name, "berm");
         assert_eq!(
             dictionaries.country_weight(CountryCode::parse("CA").unwrap()),

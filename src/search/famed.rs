@@ -10,7 +10,6 @@ use std::{
 use fst::{Automaton, IntoStreamer, Map, MapBuilder, Streamer};
 use levenshtein_automata::{DFA, Distance, SINK_STATE};
 use memmap2::Mmap;
-use rayon::prelude::*;
 
 use super::{
     Completion, FAME_WINDOW, MIN_AUTOCOMPLETE_QUERY_CHARS, PLACE_SHORT_FORMS,
@@ -19,11 +18,11 @@ use super::{
     without_words_of_kind,
 };
 use crate::{
+    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, Result},
     extsort::{ExternalSorter, Scratch, ScratchFile, Spill, Spool},
-    memory::Budget,
-    pack::{self, RowIndex},
+    pack::{self, Content, NewSection, RowIndex},
     parse::lattice::{automaton_builder, other_forms},
     util::{
         codec::{get_str, get_u64, put_str, put_u64, read_u64_le},
@@ -34,7 +33,6 @@ use crate::{
 pub(crate) const SECTION: &str = "places/famed";
 const VERSION: u32 = 1;
 const LABEL: &str = "famed";
-const BLOCKS_PER_THREAD: u64 = 64;
 const PARTS: usize = 8;
 const NEAR_WORDS: usize = 32;
 
@@ -149,33 +147,30 @@ impl Spill for Posting {
     }
 }
 
-pub fn add_to(
-    sealed: &mut pack::SealedPack,
-    scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
-    share_bytes: usize,
-) -> Result<()> {
-    let section = {
-        let pack = pack::Reader::open(sealed.path())?;
-        let mut subjects = ExternalSorter::new(scratch, LABEL, memory, share_bytes);
-        let blocks = pack.records().block_count();
-        let round = rayon::current_num_threads() as u64 * BLOCKS_PER_THREAD;
-        for first in (0..blocks).step_by(round.max(1) as usize) {
-            let read = (first..(first + round).min(blocks))
-                .into_par_iter()
-                .map(|block| block_subjects(&pack, block))
-                .collect::<Result<Vec<_>>>()?;
-            for subject in read.into_iter().flatten() {
-                subjects.push(subject)?;
-            }
-        }
-        let postings = ExternalSorter::new(scratch, "famed-postings", memory, share_bytes);
-        write(scratch, subjects.finish()?, postings)?
-    };
-    sealed.add_section_files(&[(SECTION, VERSION, section.path().to_path_buf())])
+pub(crate) fn section(pack: &pack::Reader, work: &Work<'_>) -> Result<NewSection> {
+    let mut subjects = work.sorter(LABEL);
+    work.over_blocks(
+        pack.records(),
+        |block, out| block_subjects(pack, block, out),
+        |found| {
+            found
+                .into_iter()
+                .try_for_each(|subject| subjects.push(subject))
+        },
+    )?;
+    let section = write(
+        work.scratch,
+        subjects.finish()?,
+        work.sorter("famed-postings"),
+    )?;
+    Ok(NewSection {
+        name: SECTION.into(),
+        version: VERSION,
+        content: Content::Scratch(section),
+    })
 }
 
-fn block_subjects(pack: &pack::Reader, block: u64) -> Result<Vec<Subject>> {
+fn block_subjects(pack: &pack::Reader, block: u64, subjects: &mut Vec<Subject>) -> Result<()> {
     let records = pack.records();
     let mut famed = Vec::new();
     records.block_points(block, |id, layer, _, _, _| {
@@ -184,7 +179,6 @@ fn block_subjects(pack: &pack::Reader, block: u64) -> Result<Vec<Subject>> {
         }
         Ok(())
     })?;
-    let mut subjects = Vec::new();
     for id in famed {
         let importance = records
             .prominence(id)?
@@ -202,7 +196,7 @@ fn block_subjects(pack: &pack::Reader, block: u64) -> Result<Vec<Subject>> {
         let other = names.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
         subjects.extend(Subject::of(importance, id, &own, &other));
     }
-    Ok(subjects)
+    Ok(())
 }
 
 fn finished(writer: BufWriter<ScratchFile>) -> Result<ScratchFile> {
@@ -989,7 +983,7 @@ impl TextSearcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{container::Writer, test_support::TempDir};
+    use crate::{container::Writer, memory::Budget, test_support::TempDir};
 
     fn open(subjects: Vec<Subject>, records: u64) -> Famed {
         let dir = TempDir::new("famed");

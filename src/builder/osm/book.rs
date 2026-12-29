@@ -2,16 +2,20 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{Error, Result},
     extsort::{IndexedSpool, IndexedSpoolFile, IndexedSpoolReader, IndexedState, Scratch, Spill},
     memory::Budget,
-    util::codec::{get_u64, put_u64},
+    util::{
+        codec::{get_u64, put_u64},
+        ordered::map_in_order,
+    },
 };
 
 const CHUNK_ITEMS: usize = 64;
-const MAP_BATCH_CHUNKS_PER_WORKER: usize = 4;
+const CHUNKS_PER_TASK: usize = 16;
 
 pub(crate) trait Entry: Spill {
     fn encode_following(&self, previous: Option<&Self>, out: &mut Vec<u8>) {
@@ -106,36 +110,107 @@ impl<T: Entry> Book<T> {
             self.flush_chunk(remaining)?;
         }
         Ok(BookFile {
-            file: self.spool.finish()?,
+            parts: vec![Part {
+                start: 0,
+                items: self.len,
+                file: self.spool.finish()?,
+            }],
         })
     }
 }
 
 pub(crate) struct BookFile<T> {
+    parts: Vec<Part<T>>,
+}
+
+struct Part<T> {
+    start: u64,
+    items: u64,
     file: IndexedSpoolFile<Chunk<T>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BookState {
+    parts: Vec<PartState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PartState {
+    items: u64,
+    file: IndexedState,
+}
+
 impl<T> BookFile<T> {
+    pub(crate) fn join(books: impl IntoIterator<Item = Self>) -> Self {
+        Self::of(
+            books
+                .into_iter()
+                .flat_map(|book| book.parts)
+                .map(|part| (part.items, part.file)),
+        )
+    }
+
+    fn of(files: impl IntoIterator<Item = (u64, IndexedSpoolFile<Chunk<T>>)>) -> Self {
+        let mut start = 0;
+        Self {
+            parts: files
+                .into_iter()
+                .map(|(items, file)| {
+                    let part = Part { start, items, file };
+                    start += items;
+                    part
+                })
+                .collect(),
+        }
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
-        self.file.bytes()
+        self.parts.iter().map(|part| part.file.bytes()).sum()
     }
 
     pub(crate) fn use_positioned_reads(&mut self, memory: &Arc<Budget>) {
-        self.file.use_positioned_reads(memory);
+        for part in &mut self.parts {
+            part.file.use_positioned_reads(memory);
+        }
     }
 
-    pub(crate) fn state(&mut self, scratch: &Arc<Scratch>) -> Result<IndexedState> {
-        self.file.state(scratch)
+    pub(crate) fn state(&mut self, scratch: &Arc<Scratch>) -> Result<BookState> {
+        let parts = self
+            .parts
+            .iter_mut()
+            .map(|part| {
+                Ok(PartState {
+                    items: part.items,
+                    file: part.file.state(scratch)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(BookState { parts })
     }
 
     pub(crate) fn files(&self) -> Vec<std::path::PathBuf> {
-        self.file.files()
+        self.parts
+            .iter()
+            .flat_map(|part| part.file.files())
+            .collect()
     }
 
-    pub(crate) fn restore(scratch: &Arc<Scratch>, state: &IndexedState) -> Result<Self> {
-        Ok(Self {
-            file: IndexedSpoolFile::restore(scratch, state)?,
-        })
+    pub(crate) fn restore(scratch: &Arc<Scratch>, state: &BookState) -> Result<Self> {
+        let files = state
+            .parts
+            .iter()
+            .map(|part| Ok((part.items, IndexedSpoolFile::restore(scratch, &part.file)?)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::of(files))
+    }
+
+    fn chunk_of(&self, at: u64) -> (usize, u64) {
+        let part = self
+            .parts
+            .partition_point(|part| part.start <= at)
+            .saturating_sub(1);
+        let start = self.parts.get(part).map_or(0, |part| part.start);
+        (part, (at - start) / CHUNK_ITEMS as u64)
     }
 }
 
@@ -149,44 +224,50 @@ impl<T> Lookup<T> {
     }
 }
 
-fn chunk_of(at: u64) -> u64 {
-    at / CHUNK_ITEMS as u64
-}
-
 impl<T: Entry + Send + Sync> BookFile<T> {
     pub(crate) fn lookup(&self, mut positions: Vec<u64>) -> Result<Lookup<T>> {
         positions.sort_unstable();
         positions.dedup();
-        let same_chunk = |left: &u64, right: &u64| chunk_of(*left) == chunk_of(*right);
+        let same_chunk = |left: &u64, right: &u64| self.chunk_of(*left) == self.chunk_of(*right);
         let rows = positions
             .par_chunk_by(same_chunk)
             .map_init(
-                || self.file.reader(),
+                || None,
                 |reader, requested| self.lookup_chunk(reader, requested),
             )
             .collect::<Result<Vec<_>>>();
         let rows = match rows {
             Err(Error::OutOfResources(_)) => positions
                 .chunk_by(same_chunk)
-                .map(|requested| self.lookup_chunk(&mut self.file.reader(), requested))
+                .map(|requested| self.lookup_chunk(&mut None, requested))
                 .collect::<Result<Vec<_>>>()?,
             rows => rows?,
         };
         Ok(Lookup(rows.into_iter().flatten().collect()))
     }
 
-    fn lookup_chunk(
-        &self,
-        reader: &mut IndexedSpoolReader<'_, Chunk<T>>,
+    fn lookup_chunk<'a>(
+        &'a self,
+        reader: &mut Option<(usize, IndexedSpoolReader<'a, Chunk<T>>)>,
         requested: &[u64],
     ) -> Result<Vec<(u64, T)>> {
-        let index = chunk_of(requested[0]);
-        let chunk = usize::try_from(index)
+        let (at_part, index) = self.chunk_of(requested[0]);
+        let past_end = Error::Decode("book position is past its end");
+        let Some(part) = self.parts.get(at_part) else {
+            return Err(past_end);
+        };
+        let Some(chunk) = usize::try_from(index)
             .ok()
-            .filter(|&chunk| chunk < self.file.len())
-            .ok_or(Error::Decode("book position is past its end"))?;
+            .filter(|&chunk| chunk < part.file.len())
+        else {
+            return Err(past_end);
+        };
+        if reader.as_ref().is_some_and(|(open, _)| *open != at_part) {
+            *reader = None;
+        }
+        let (_, reader) = reader.get_or_insert_with(|| (at_part, part.file.reader()));
         let items = reader.get(chunk)?.0;
-        let start = index * CHUNK_ITEMS as u64;
+        let start = part.start + index * CHUNK_ITEMS as u64;
         let mut requested = requested.iter().copied().peekable();
         Ok(items
             .into_iter()
@@ -200,44 +281,36 @@ impl<T: Entry + Send + Sync> BookFile<T> {
         map: impl Fn(u64, T) -> R + Sync,
         mut take: impl FnMut(R) -> Result<()>,
     ) -> Result<()> {
-        let batch = rayon::current_num_threads().saturating_mul(MAP_BATCH_CHUNKS_PER_WORKER);
-        let chunks = self.file.len();
-        let mut position = 0_u64;
-        for first in (0..chunks).step_by(batch) {
-            let decoded = (first..first.saturating_add(batch).min(chunks))
-                .into_par_iter()
-                .map(|index| self.file.get(index).map(|chunk| chunk.0))
-                .collect::<Vec<_>>();
-            let positioned = decoded
-                .into_iter()
-                .map(|chunk| {
-                    let chunk = chunk?;
-                    let start = position;
-                    position = position
-                        .checked_add(u64::try_from(chunk.len())?)
-                        .ok_or(Error::Decode("book position is out of range"))?;
-                    Ok((start, chunk))
-                })
-                .collect::<Vec<_>>();
-            let mapped = positioned
-                .into_par_iter()
-                .map(|chunk: Result<(u64, Vec<T>)>| {
-                    chunk.map(|(start, items)| {
-                        items
-                            .into_iter()
-                            .zip(start..)
-                            .map(|(item, at)| map(at, item))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect::<Vec<_>>();
-            for chunk in mapped {
-                for item in chunk? {
-                    take(item)?;
-                }
+        map_in_order(
+            self.parts.iter().flat_map(|part| {
+                (0..part.file.len())
+                    .step_by(CHUNKS_PER_TASK)
+                    .map(move |first| (part, first))
+            }),
+            |(part, first)| part.map_chunks(first, &map),
+            |mapped| mapped.into_iter().try_for_each(&mut take),
+        )
+    }
+}
+
+impl<T: Entry> Part<T> {
+    fn map_chunks<R>(&self, first: usize, map: &impl Fn(u64, T) -> R) -> Result<Vec<R>> {
+        let mut reader = self.file.reader();
+        let mut mapped = Vec::with_capacity(CHUNKS_PER_TASK * CHUNK_ITEMS);
+        for index in first..(first + CHUNKS_PER_TASK).min(self.file.len()) {
+            let items = reader.get(index)?.0;
+            let offset = u64::try_from(index * CHUNK_ITEMS)?;
+            if items.len() as u64 != self.items.saturating_sub(offset).min(CHUNK_ITEMS as u64) {
+                return Err(Error::Decode("a book chunk holds the wrong count of items"));
             }
+            mapped.extend(
+                items
+                    .into_iter()
+                    .zip(self.start + offset..)
+                    .map(|(item, at)| map(at, item)),
+            );
         }
-        Ok(())
+        Ok(mapped)
     }
 }
 
@@ -326,6 +399,52 @@ mod tests {
     }
 
     #[test]
+    fn joined_books_number_their_items_as_one() {
+        let dir = TempDir::new("book-joined");
+        let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
+        let chunk = CHUNK_ITEMS as u64;
+        let counts = [chunk + 6, 0, 1, 20 * chunk, 3];
+        let total = counts.iter().sum::<u64>();
+        let mut value = 0;
+        let mut joined = BookFile::join(counts.map(|count| {
+            let mut book = Book::create(&scratch, "book").expect("book");
+            for _ in 0..count {
+                book.push(Number(value * 7)).expect("push");
+                value += 1;
+            }
+            book.finish().expect("finish")
+        }));
+        let state = joined.state(&scratch).expect("state");
+        let restored = BookFile::restore(&scratch, &state).expect("restore");
+        let mut positioned = BookFile::restore(&scratch, &state).expect("restore");
+        positioned.use_positioned_reads(&Budget::unlimited());
+        for book in [&joined, &restored, &positioned] {
+            let mut read = Vec::new();
+            book.map_items(
+                |at, Number(value)| (at, value),
+                |row| {
+                    read.push(row);
+                    Ok(())
+                },
+            )
+            .expect("items");
+            assert_eq!(read, (0..total).map(|at| (at, at * 7)).collect::<Vec<_>>());
+            let lookup = book.lookup((0..total).rev().collect()).expect("lookup");
+            for at in 0..total {
+                assert_eq!(lookup.get(at).expect("item"), &Number(at * 7));
+            }
+            assert!(matches!(
+                book.lookup(vec![total + chunk]),
+                Err(Error::Decode("book position is past its end"))
+            ));
+        }
+        assert!(matches!(
+            BookFile::<Number>::join([]).lookup(vec![0]),
+            Err(Error::Decode("book position is past its end"))
+        ));
+    }
+
+    #[test]
     fn positioned_lookup_reads_the_requested_rows_across_chunks() {
         let dir = TempDir::new("book-positioned");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
@@ -382,8 +501,8 @@ mod tests {
         let budget = Budget::new(1_600_000);
         book.use_positioned_reads(&budget);
 
-        let mut held = book.file.reader();
-        let mut waiting = book.file.reader();
+        let mut held = book.parts[0].file.reader();
+        let mut waiting = book.parts[0].file.reader();
         assert_eq!(held.get(0).expect("first chunk").0[0].0, 0);
         assert!(matches!(waiting.get(1), Err(Error::OutOfResources(_))));
         drop(held);
@@ -417,17 +536,19 @@ mod tests {
     fn traversal_reports_a_later_bad_chunk_after_earlier_rows() {
         let dir = TempDir::new("book-traversal");
         let scratch = Scratch::create(dir.join("scratch")).expect("scratch");
-        let mut spool = IndexedSpool::create(&scratch, "book").expect("book");
-        for items in [
-            vec![Number(3), Number(8)],
-            vec![Number(13)],
-            vec![Number(21); CHUNK_ITEMS + 1],
-        ] {
-            spool.write(&Chunk(items)).expect("chunk");
-        }
-        let book = BookFile {
-            file: spool.finish().expect("book"),
-        };
+        let book = BookFile::of(
+            [
+                vec![Number(3), Number(8)],
+                vec![Number(13)],
+                vec![Number(21); CHUNK_ITEMS + 1],
+            ]
+            .map(|items| {
+                let count = items.len() as u64;
+                let mut spool = IndexedSpool::create(&scratch, "book").expect("book");
+                spool.write(&Chunk(items)).expect("chunk");
+                (count, spool.finish().expect("part"))
+            }),
+        );
         let mut rows = Vec::new();
         let error = book
             .map_items(

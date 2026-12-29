@@ -1911,6 +1911,20 @@ impl Reader {
         }
     }
 
+    pub(crate) fn has_postcode(&self, id: RowIndex) -> Result<bool> {
+        let Entry {
+            header, mut fields, ..
+        } = self.body(id)?;
+        if header.layer != Layer::Address {
+            return Ok(self.postcode(id)?.is_some());
+        }
+        let address = self.address_fields(&mut fields)?.0;
+        Ok(
+            address.postcode.is_some()
+                || agreed_postcode(&self.string_list(&mut fields)?).is_some(),
+        )
+    }
+
     pub fn address_locality(&self, id: RowIndex) -> Result<Option<String>> {
         let Entry {
             header, mut fields, ..

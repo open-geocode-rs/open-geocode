@@ -320,83 +320,7 @@ impl<'a> Judging<'a> {
 
     pub(super) fn read_areas(&self, record_id: RowIndex) -> Result<RecordAreas> {
         let record = self.postcodes.queries.pack.records().record(record_id)?;
-        self.record_areas(record_id, &record)
-    }
-
-    pub(super) fn record_areas(&self, record_id: RowIndex, record: &Record) -> Result<RecordAreas> {
-        let mut areas = RecordAreas::default();
-        match record {
-            Record::Address(AddressRecord { address, .. })
-            | Record::Poi(PoiRecord {
-                address: Some(address),
-                ..
-            }) => {
-                areas.add_region(address.region.as_deref());
-                for name in [&address.locality, &address.place]
-                    .into_iter()
-                    .flatten()
-                    .chain(&address.areas)
-                {
-                    areas.add_locality(name);
-                }
-            }
-            Record::Interpolation(record) => {
-                areas.add_region(record.address.region.as_deref());
-                for name in [&record.address.locality, &record.address.place]
-                    .into_iter()
-                    .flatten()
-                {
-                    areas.add_locality(name);
-                }
-            }
-            _ => {}
-        }
-        let Some(context) = self.postcodes.queries.pack.boundary_context(record_id)? else {
-            return Ok(areas);
-        };
-        let mut districts = Vec::new();
-        for entry in context.admin_context.entries() {
-            let region = entry
-                .tiers
-                .iter()
-                .any(|tier| matches!(tier, PlaceLayer::Region | PlaceLayer::SubRegion));
-            let town = entry
-                .tiers
-                .iter()
-                .any(|tier| tier > PlaceLayer::SubDistrict);
-            let district = entry
-                .tiers
-                .iter()
-                .any(|tier| matches!(tier, PlaceLayer::District | PlaceLayer::SubDistrict));
-            if !(region || town || district) {
-                continue;
-            }
-            areas.chain.push(entry.record_id);
-            let Some(record) = self
-                .postcodes
-                .queries
-                .pack
-                .context_record(entry.record_id)?
-            else {
-                continue;
-            };
-            for name in [&record.label, &record.name] {
-                if region {
-                    areas.add_region(Some(name));
-                }
-                if town {
-                    areas.add_locality(name);
-                } else if district {
-                    districts.push(name.clone());
-                }
-            }
-        }
-        if areas.localities.is_empty() {
-            for name in &districts {
-                areas.add_locality(name);
-            }
-        }
-        Ok(areas)
+        RecordAreas::of(self.postcodes.queries.pack, record_id, &record)
     }
 }
 
@@ -425,6 +349,77 @@ pub(super) struct RecordAreas {
 }
 
 impl RecordAreas {
+    pub(super) fn of(pack: &pack::Reader, record_id: RowIndex, record: &Record) -> Result<Self> {
+        let mut areas = Self::default();
+        match record {
+            Record::Address(AddressRecord { address, .. })
+            | Record::Poi(PoiRecord {
+                address: Some(address),
+                ..
+            }) => {
+                areas.add_region(address.region.as_deref());
+                for name in [&address.locality, &address.place]
+                    .into_iter()
+                    .flatten()
+                    .chain(&address.areas)
+                {
+                    areas.add_locality(name);
+                }
+            }
+            Record::Interpolation(record) => {
+                areas.add_region(record.address.region.as_deref());
+                for name in [&record.address.locality, &record.address.place]
+                    .into_iter()
+                    .flatten()
+                {
+                    areas.add_locality(name);
+                }
+            }
+            _ => {}
+        }
+        let Some(context) = pack.boundary_context(record_id)? else {
+            return Ok(areas);
+        };
+        let mut districts = Vec::new();
+        for entry in context.admin_context.entries() {
+            let region = entry
+                .tiers
+                .iter()
+                .any(|tier| matches!(tier, PlaceLayer::Region | PlaceLayer::SubRegion));
+            let town = entry
+                .tiers
+                .iter()
+                .any(|tier| tier > PlaceLayer::SubDistrict);
+            let district = entry
+                .tiers
+                .iter()
+                .any(|tier| matches!(tier, PlaceLayer::District | PlaceLayer::SubDistrict));
+            if !(region || town || district) {
+                continue;
+            }
+            areas.chain.push(entry.record_id);
+            let Some(record) = pack.context_record(entry.record_id)? else {
+                continue;
+            };
+            for name in [&record.label, &record.name] {
+                if region {
+                    areas.add_region(Some(name));
+                }
+                if town {
+                    areas.add_locality(name);
+                } else if district {
+                    districts.push(name.clone());
+                }
+            }
+        }
+        if areas.localities.is_empty() {
+            for name in &districts {
+                areas.add_locality(name);
+            }
+        }
+        Ok(areas)
+    }
+
     pub(super) fn add_region(&mut self, name: Option<&str>) {
         if let Some(name) = normalized_for_match(name) {
             self.regions.push(name);

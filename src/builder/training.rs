@@ -24,8 +24,11 @@ use crate::parse::lattice::{
 use crate::util::random::SplitMix64;
 use crate::{
     address_template::{self, Piece},
-    builder::plan::BASE_UNTRACKED_BYTES,
-    extsort::{ExternalSorter, IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
+    builder::{
+        finishing::{Check, Work},
+        plan::BASE_UNTRACKED_BYTES,
+    },
+    extsort::{IndexedSpool, IndexedSpoolFile, Scratch, Spill, Spool, SpoolFile},
     memory::{Budget, Reservation, Spillable},
     pack::{Reader, RowIndex},
     parse::types::Label,
@@ -38,6 +41,7 @@ use crate::{
             put_str, put_u64,
         },
         fold::search_key,
+        ordered::map_in_order,
     },
 };
 
@@ -61,6 +65,7 @@ const OVERSAMPLE: f64 = 1.25;
 const SHUFFLE_WINDOW: usize = 1 << 16;
 const READ_AHEAD_BATCH: usize = 8;
 const LATTICE_BATCH: usize = 1 << 10;
+const LATTICE_TASK: usize = 1 << 6;
 const LATTICE_HEADROOM_PERCENT: usize = 20;
 const MAX_LATTICE_HEADROOM_BYTES: u64 = 8 << 30;
 const EVALUATE_BATCH: usize = 1 << 12;
@@ -308,9 +313,12 @@ pub fn train(
         sample,
         &typed_queries,
         &Readings::checked_in()?,
-        scratch,
-        memory,
-        sort_budget_bytes,
+        &Work {
+            scratch,
+            memory,
+            sorter_bytes: sort_budget_bytes,
+            check: &|| scratch.check_cancelled(),
+        },
     )
 }
 
@@ -319,10 +327,11 @@ pub(crate) fn train_with(
     sample: Sampler,
     typed_queries: &TypedQueriesCorpus,
     readings: &Readings,
-    scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
-    sort_budget_bytes: usize,
+    work: &Work<'_>,
 ) -> Result<(Option<Weights>, Report)> {
+    let Work {
+        scratch, memory, ..
+    } = *work;
     let started = Instant::now();
     let mut report = Report {
         rows_per_country: ROWS_PER_COUNTRY,
@@ -337,8 +346,7 @@ pub(crate) fn train_with(
     let mut tagger = LatticeTagger::new(Dictionaries::open(dictionaries)?, Weights::zero());
     let mut random = SplitMix64(SEED);
 
-    let mut shuffled =
-        ExternalSorter::<Shuffled>::new(scratch, "parse-rows", memory, sort_budget_bytes);
+    let mut shuffled = work.sorter::<Shuffled>("parse-rows");
     let mut renderer = Renderer::new(&pack, &tagger);
     let candidates = sample.candidates(&mut random);
     let in_countries = candidates.keys().any(Option::is_some);
@@ -346,7 +354,7 @@ pub(crate) fn train_with(
     let mut countries = typed::Countries::default();
     let mut read_in = BTreeMap::<Option<CountryCode>, usize>::new();
     for (country, candidates) in candidates {
-        scratch.check_cancelled()?;
+        work.check()?;
         if country.is_none() && in_countries {
             continue;
         }
@@ -479,28 +487,25 @@ pub(crate) fn train_with(
         .collect::<Result<Vec<_>>>()?;
     for (part, cache) in parts.iter().zip(&mut caches) {
         let mut rows = part.reader()?;
-        loop {
-            scratch.check_cancelled()?;
-            let batch = rows
-                .by_ref()
-                .take(LATTICE_BATCH)
-                .collect::<Result<Vec<_>>>()?;
-            if batch.is_empty() {
-                break;
-            }
-            let built = batch
-                .into_par_iter()
-                .map(|row| Learned {
+        let tasks = std::iter::from_fn(|| {
+            let rows = rows.by_ref().take(LATTICE_TASK);
+            let task = rows.collect::<Result<Vec<_>>>();
+            (!task.as_ref().is_ok_and(Vec::is_empty)).then_some(task)
+        });
+        map_in_order(
+            tasks,
+            |task| {
+                work.check()?;
+                let built = task?.into_iter().map(|row| Learned {
                     lattice: TrainingLattice::for_training(&tagger, &row.tokens, &row.suppression),
                     gold: row.gold,
                     free: row.free,
                     country: row.country,
-                })
-                .collect::<Vec<_>>();
-            for row in built {
-                cache.push(row)?;
-            }
-        }
+                });
+                Ok(built.collect::<Vec<_>>())
+            },
+            |built| built.into_iter().try_for_each(|row| cache.push(row)),
+        )?;
     }
     drop(parts);
     let caches = caches
@@ -523,7 +528,7 @@ pub(crate) fn train_with(
     let results = caches
         .par_iter()
         .enumerate()
-        .map(|(shard, cache)| cache.learn(shard, scratch))
+        .map(|(shard, cache)| cache.learn(shard, work.check))
         .collect::<Result<Vec<_>>>()?;
     drop(caches);
     report.learn_seconds = results.iter().map(|(_, seconds)| seconds).sum::<f64>() / shards as f64;
@@ -716,7 +721,7 @@ impl Lattices {
         Ok(())
     }
 
-    fn learn(&self, shard: usize, scratch: &Scratch) -> Result<(Weights, f64)> {
+    fn learn(&self, shard: usize, check: Check<'_>) -> Result<(Weights, f64)> {
         let mut order = SplitMix64(SEED ^ shard as u64);
         let mut model = Model::from_weights(Weights::zero());
         let at = Instant::now();
@@ -725,7 +730,7 @@ impl Lattices {
             .enumerate()
         {
             if seen % LATTICE_BATCH == 0 {
-                scratch.check_cancelled()?;
+                check()?;
             }
             self.visit(index as usize, |row| {
                 model.learn(&row.lattice, &row.gold, &row.free, row.country);
@@ -2723,7 +2728,7 @@ mod tests {
                     .visit(index, |row| assert_eq!(row, &rows[index]))
                     .expect("visit");
             }
-            let (weights, _) = cache.learn(0, &scratch).expect("learn shard");
+            let (weights, _) = cache.learn(0, &|| Ok(())).expect("learn shard");
             let bytes = weights.to_bytes();
             if let Some(expected) = &resident_weights {
                 assert_eq!(&bytes, expected);

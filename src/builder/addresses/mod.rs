@@ -1,5 +1,6 @@
 pub mod japan_chiban;
 pub mod openaddresses;
+mod rows;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,7 +17,10 @@ use crate::geo::point_geometry;
 use crate::{
     error::{Error, IoPathExt, Result},
     record::{AddressComponents, AddressRecord, DatasetMeta, LocationPrecision, SourceProvenance},
-    util::text::collapse_whitespace,
+    util::{
+        ordered::{Limits, map_admitted, map_in_order},
+        text::collapse_whitespace,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,37 +325,6 @@ pub struct ImportReport {
     pub parcels: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct Feature {
-    geometry: Option<FeatureGeometry>,
-    #[serde(default)]
-    properties: Properties,
-}
-
-#[derive(Debug, Deserialize)]
-struct FeatureGeometry {
-    coordinates: Vec<f64>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct Properties {
-    number: Option<String>,
-    street: Option<String>,
-    unit: Option<String>,
-    city: Option<String>,
-    district: Option<String>,
-    region: Option<String>,
-    postcode: Option<String>,
-    area: Option<String>,
-}
-
-#[derive(Debug, Default)]
-struct Row {
-    lon: Option<f64>,
-    lat: Option<f64>,
-    properties: Properties,
-}
-
 pub fn read_file(
     file: &AddressFile,
     accept: impl FnMut(AddressRecord) -> Result<Option<&'static str>>,
@@ -367,12 +340,7 @@ pub fn read_file_prepared<P: Send>(
     read_rows(file, prepare, accept)
 }
 
-const ROW_BATCH: usize = 1 << 14;
-
-enum Unparsed {
-    Line(Vec<u8>),
-    Row(Box<std::result::Result<Row, &'static str>>),
-}
+const BLOCKS_AHEAD: usize = 4;
 
 fn read_rows<P: Send>(
     file: &AddressFile,
@@ -386,134 +354,98 @@ fn read_rows<P: Send>(
         parcels: file.meta.as_ref().is_some_and(|meta| meta.parcels),
         ..ImportReport::default()
     };
-    let (input, named) = match &file.entry {
-        Some(entry) => (open_entry(&file.path, entry)?, Path::new(entry.as_str())),
-        None => (open(&file.path)?, file.path.as_path()),
-    };
-    let describe = file.describe();
-    let rows: Box<dyn Iterator<Item = Result<Unparsed>> + Send> = match layout(named)? {
-        Layout::GeoJson => Box::new(input.split(b'\n').filter_map(move |line| match line {
-            Ok(line) if line.trim_ascii().is_empty() => None,
-            Ok(line) => Some(Ok(Unparsed::Line(line))),
-            Err(source) => Some(Err(Error::io_path("failed to read", &describe, source))),
-        })),
-        Layout::Csv => {
-            let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(input);
-            let headers = reader
-                .headers()
-                .map_err(|error| Error::BadInput(format!("{}: {error}", file.path.display())))?
-                .iter()
-                .map(str::to_ascii_lowercase)
-                .collect::<Vec<_>>();
-            let column = |name: &str| headers.iter().position(|header| header == name);
-            let [lon, lat, number, street] = ["lon", "lat", "number", "street"].map(column);
-            let (Some(lon), Some(lat), Some(number), Some(street)) = (lon, lat, number, street)
-            else {
-                return Err(Error::BadInput(format!(
-                    "{} needs the columns LON, LAT, NUMBER and STREET",
-                    file.path.display()
-                )));
-            };
-            let [unit, city, district, region, postcode, area] =
-                ["unit", "city", "district", "region", "postcode", "area"].map(column);
-            Box::new(reader.into_records().map(move |record| {
-                let record = match record {
-                    Ok(record) => record,
-                    Err(error) => {
-                        return Ok(Unparsed::Row(Box::new(Err(match error.kind() {
-                            csv::ErrorKind::Utf8 { .. } => "invalid_utf8",
-                            _ => "malformed_row",
-                        }))));
-                    }
-                };
-                let text = |index: Option<usize>| {
-                    index
-                        .and_then(|index| record.get(index))
-                        .map(str::to_string)
-                };
-                Ok(Unparsed::Row(Box::new(Ok(Row {
-                    lon: record.get(lon).and_then(|value| value.trim().parse().ok()),
-                    lat: record.get(lat).and_then(|value| value.trim().parse().ok()),
-                    properties: Properties {
-                        number: text(Some(number)),
-                        street: text(Some(street)),
-                        unit: text(unit),
-                        city: text(city),
-                        district: text(district),
-                        region: text(region),
-                        postcode: text(postcode),
-                        area: text(area),
-                    },
-                }))))
-            }))
-        }
-    };
+    let blocks = rows::Blocks::open(file)?;
     let dataset = file.dataset.as_str();
-    let prepare = &prepare;
     std::thread::scope(|scope| {
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let reader = scope.spawn(move || -> Result<()> {
-            let mut rows = rows;
-            loop {
-                let batch = rows.by_ref().take(ROW_BATCH).collect::<Result<Vec<_>>>()?;
-                if batch.is_empty() || sender.send(batch).is_err() {
-                    return Ok(());
+        let (sender, receiver) = std::sync::mpsc::sync_channel(BLOCKS_AHEAD);
+        scope.spawn(move || {
+            for block in blocks {
+                if sender.send(block).is_err() {
+                    break;
                 }
             }
         });
-        let mut row_number = 0i64;
-        for batch in receiver {
-            let first = row_number + 1;
-            row_number += i64::try_from(batch.len())?;
-            let ready = batch
-                .into_par_iter()
-                .enumerate()
-                .map(|(at, unparsed)| {
-                    let number = first + i64::try_from(at)?;
-                    let row = match unparsed {
-                        Unparsed::Line(line) => parse_feature(&line),
-                        Unparsed::Row(row) => *row,
+        map_in_order(
+            receiver,
+            |block| {
+                let mut ready = Vec::new();
+                block?.for_each(|number, row| {
+                    ready.push(match row.and_then(|row| address(&row, dataset, number)) {
+                        Ok(record) => prepare(record)?,
+                        Err(reason) => Err(reason),
+                    });
+                    Ok(())
+                })?;
+                Ok(ready)
+            },
+            |ready| {
+                for row in ready {
+                    report.rows += 1;
+                    let rejected = match row {
+                        Ok(prepared) => accept(prepared)?,
+                        Err(reason) => Some(reason),
                     };
-                    match row.and_then(|row| address(row, dataset, number)) {
-                        Ok(record) => prepare(record),
-                        Err(reason) => Ok(Err(reason)),
+                    match rejected {
+                        None => report.accepted += 1,
+                        Some(reason) => {
+                            *report.rejected.entry(reason.to_string()).or_default() += 1;
+                        }
                     }
-                })
-                .collect::<Result<Vec<_>>>()?;
-            for row in ready {
-                report.rows += 1;
-                let rejected = match row {
-                    Ok(prepared) => accept(prepared)?,
-                    Err(reason) => Some(reason),
-                };
-                match rejected {
-                    None => report.accepted += 1,
-                    Some(reason) => *report.rejected.entry(reason.to_string()).or_default() += 1,
                 }
-            }
-        }
-        reader
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                Ok(())
+            },
+        )
     })?;
     Ok(report)
 }
 
-fn parse_feature(line: &[u8]) -> std::result::Result<Row, &'static str> {
-    std::str::from_utf8(line)
-        .map_err(|_| "invalid_utf8")
-        .and_then(|line| serde_json::from_str::<Feature>(line).map_err(|_| "malformed_row"))
-        .map(|feature| Row {
-            lon: feature
-                .geometry
-                .as_ref()
-                .and_then(|g| g.coordinates.first().copied()),
-            lat: feature
-                .geometry
-                .as_ref()
-                .and_then(|g| g.coordinates.get(1).copied()),
-            properties: feature.properties,
-        })
+pub(crate) fn fold_points<C: Default + Send>(
+    files: &[AddressFile],
+    visit: impl Fn(&mut C, [f64; 2]) -> Result<()> + Sync,
+    merge: impl Fn(&mut C, C) + Sync,
+) -> Result<C> {
+    let read = |file: &AddressFile| -> Result<C> {
+        let mut blocks = rows::Blocks::open(file)?;
+        let mut all = C::default();
+        loop {
+            let batch = blocks
+                .by_ref()
+                .take(BLOCKS_AHEAD)
+                .collect::<Result<Vec<_>>>()?;
+            if batch.is_empty() {
+                return Ok(all);
+            }
+            let found = batch
+                .par_iter()
+                .map(|block| {
+                    let mut found = C::default();
+                    block.for_each(|_, row| match row.and_then(|row| row.point()) {
+                        Ok(point) => visit(&mut found, point),
+                        Err(_) => Ok(()),
+                    })?;
+                    Ok(found)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for part in found {
+                merge(&mut all, part);
+            }
+        }
+    };
+    let mut all = C::default();
+    map_admitted(
+        Limits {
+            running: rayon::current_num_threads(),
+            waiting: usize::MAX,
+        },
+        files,
+        |_, _| Some(()),
+        read,
+        |found| {
+            merge(&mut all, found);
+            Ok(())
+        },
+    )?;
+    Ok(all)
 }
 
 enum Layout {
@@ -582,24 +514,19 @@ fn open(path: &Path) -> Result<Box<dyn BufRead + Send>> {
 }
 
 fn address(
-    row: Row,
+    row: &rows::Row<'_>,
     dataset: &str,
     row_number: i64,
 ) -> std::result::Result<AddressRecord, &'static str> {
-    let text = |value: Option<String>| value.as_deref().and_then(collapse_whitespace);
-    let properties = row.properties;
-    let number = text(properties.number).ok_or("missing_number")?;
-    let street = text(properties.street).ok_or("missing_street")?;
-    let (Some(lon), Some(lat)) = (row.lon, row.lat) else {
-        return Err("bad_coordinates");
+    let text = |value: &Option<rows::Text<'_>>| {
+        value
+            .as_ref()
+            .and_then(|value| collapse_whitespace(value.as_str()))
     };
-    if !(lon.is_finite() && lat.is_finite())
-        || lon.abs() > 180.0
-        || lat.abs() > 90.0
-        || (lon == 0.0 && lat == 0.0)
-    {
-        return Err("bad_coordinates");
-    }
+    let [lon, lat] = row.point()?;
+    let properties = &row.properties;
+    let number = text(&properties.number).ok_or("missing_number")?;
+    let street = text(&properties.street).ok_or("missing_street")?;
     Ok(AddressRecord {
         building: None,
         access: Vec::new(),
@@ -610,11 +537,11 @@ fn address(
             number,
             street: Some(street),
             place: None,
-            unit: text(properties.unit),
-            locality: text(properties.city).or_else(|| text(properties.district)),
-            areas: text(properties.area).into_iter().collect(),
-            region: text(properties.region),
-            postcode: text(properties.postcode),
+            unit: text(&properties.unit),
+            locality: text(&properties.city).or_else(|| text(&properties.district)),
+            areas: text(&properties.area).into_iter().collect(),
+            region: text(&properties.region),
+            postcode: text(&properties.postcode),
             country: None,
         },
         geometry: point_geometry(lon, lat),
@@ -653,6 +580,71 @@ mod tests {
         )
         .expect("read");
         (records, report)
+    }
+
+    #[test]
+    fn rows_keep_their_numbers_and_order_across_blocks() {
+        let dir = TempDir::new("address-blocks");
+        let mut lines = Vec::new();
+        let mut expected = Vec::new();
+        let mut row = 0_u32;
+        while lines.len() < 5 << 20 {
+            row += 1;
+            if row.is_multiple_of(1_000) {
+                lines.extend_from_slice(b"not a row\n");
+                continue;
+            }
+            if row.is_multiple_of(777) {
+                lines.extend_from_slice(b"\n \r\n");
+            }
+            let lon = f64::from(row) / 1_024.0 - 170.0;
+            lines.extend_from_slice(
+                format!(
+                    r#"{{"properties": {{"number": "{row}", "street": "Long Street"}}, "geometry": {{"coordinates": [{lon}, 5.0]}}}}"#
+                )
+                .as_bytes(),
+            );
+            lines.push(b'\n');
+            expected.push((i64::from(row), lon));
+        }
+        lines.pop();
+        let path = temp_file(&dir, "long.geojson", &lines);
+        let file = AddressFile {
+            dataset: "openaddresses:test".into(),
+            path,
+            entry: None,
+            area: None,
+            excluded: Vec::new(),
+            outlines: Vec::new(),
+            meta: None,
+        };
+        let mut read = Vec::new();
+        let report = read_file(&file, |record| {
+            let geojson::GeometryValue::Point { coordinates } = &record.geometry.value else {
+                panic!("an address is a point");
+            };
+            read.push((record.source.object_id, coordinates[0]));
+            Ok(None)
+        })
+        .expect("read");
+        assert_eq!(read, expected);
+        assert_eq!(report.rows, u64::from(row));
+        assert_eq!(report.accepted, expected.len() as u64);
+        assert_eq!(
+            report.rejected,
+            BTreeMap::from([("malformed_row".to_string(), u64::from(row / 1_000))])
+        );
+        let points = fold_points(
+            &[file.clone(), file],
+            |found: &mut Vec<f64>, [lon, _]| {
+                found.push(lon);
+                Ok(())
+            },
+            |all, mut part| all.append(&mut part),
+        )
+        .expect("points");
+        let lons = expected.iter().map(|(_, lon)| *lon).collect::<Vec<_>>();
+        assert_eq!(points, [lons.clone(), lons].concat());
     }
 
     #[test]
@@ -780,7 +772,7 @@ mod tests {
     #[test]
     fn rows_prepared_on_the_pool_are_taken_in_file_order() {
         let dir = TempDir::new("addresses");
-        let rows = 2 * ROW_BATCH + 3;
+        let rows = 32_771_usize;
         let mut csv = String::from("lon,lat,number,street\n");
         for row in 1..=rows {
             let lat = if row % 7 == 0 { "oops" } else { "43.6" };

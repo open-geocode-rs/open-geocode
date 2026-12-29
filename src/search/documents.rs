@@ -109,11 +109,4 @@ impl<'a> Documents<'a> {
         };
         (first(&columns.rank_postcode), first(&columns.area_postcode))
     }
-
-    pub(super) fn structured_segments(&self) -> Vec<(String, u32)> {
-        self.segments
-            .iter()
-            .map(|(segment, base, end)| (segment.uuid_string(), end - base))
-            .collect()
-    }
 }

@@ -19,7 +19,7 @@ use std::{
 };
 
 use crate::error::Result;
-use levenshtein_automata::{DFA, LevenshteinAutomatonBuilder};
+use levenshtein_automata::LevenshteinAutomatonBuilder;
 use unicode_script::{Script, UnicodeScript};
 
 use self::{
@@ -981,7 +981,7 @@ impl LatticeTagger {
                     evidence = true;
                     set.glued_phrase(field);
                 }
-                let mut key = SpanKey::new(phrases.take_key(start, end), &infos[start..end]);
+                let key = SpanKey::new(phrases.take_key(start, end), &infos[start..end]);
                 let glued = end - start > 1 && units.unspaced(start, end);
                 if (end - start == 1 && !infos[start].unspaced) || glued {
                     set.affixes(&key.key);
@@ -997,7 +997,7 @@ impl LatticeTagger {
                     if suppression.hides(field, start, end) {
                         continue;
                     }
-                    if let Some((hit, name)) = self.lookup(field, &mut key) {
+                    if let Some((hit, name)) = self.lookup(field, &key) {
                         evidence = true;
                         uses.push((field, hit.entry.count, hit.distance));
                         street |= field == Field::Street;
@@ -1167,7 +1167,7 @@ impl LatticeTagger {
         .or_else(|| dictionary::is_admin_type(phrase).then_some(Glued::AdminType))
     }
 
-    fn lookup(&self, field: Field, key: &mut SpanKey) -> Option<(Match, Option<String>)> {
+    fn lookup(&self, field: Field, key: &SpanKey) -> Option<(Match, Option<String>)> {
         let best = |keys: &mut dyn Iterator<Item = &String>| {
             keys.filter_map(|key| self.dictionaries.get(field, key))
                 .max_by_key(|entry| entry.count)
@@ -1181,15 +1181,12 @@ impl LatticeTagger {
         if let Some(entry) = exact {
             return Some((Match { entry, distance: 0 }, None));
         }
-        if field == Field::Poi && key.tokens < 2 && key.chars < MIN_FUZZY_POI_CHARS {
+        if !key.fuzzy || (field == Field::Poi && key.tokens < 2 && key.chars < MIN_FUZZY_POI_CHARS)
+        {
             return None;
         }
         let edits = if field == Field::Poi { 1 } else { key.edits() };
-        let dfa = key.dfa(edits)?;
-        let first = key.expanded.chars().next().map_or(0, char::len_utf8);
-        let (name, hit) = self
-            .dictionaries
-            .fuzzy(field, &dfa, &key.expanded[..first])?;
+        let (name, hit) = self.dictionaries.fuzzy(field, &key.expanded, edits)?;
         Some((hit, Some(name)))
     }
 
@@ -1477,7 +1474,6 @@ struct SpanKey {
     fuzzy: bool,
     tokens: usize,
     chars: usize,
-    dfas: [Option<Rc<DFA>>; 2],
 }
 
 impl SpanKey {
@@ -1495,7 +1491,6 @@ impl SpanKey {
             expanded,
             fuzzy,
             chars,
-            dfas: [None, None],
         }
     }
 
@@ -1505,16 +1500,6 @@ impl SpanKey {
         } else {
             1
         }
-    }
-
-    fn dfa(&mut self, edits: u8) -> Option<Rc<DFA>> {
-        if !self.fuzzy {
-            return None;
-        }
-        let expanded = &self.expanded;
-        let dfa = self.dfas[usize::from(edits - 1)]
-            .get_or_insert_with(|| Rc::new(automaton_builder(edits).build_dfa(expanded)));
-        Some(Rc::clone(dfa))
     }
 }
 

@@ -1,4 +1,5 @@
 pub mod addresses;
+pub(crate) mod finishing;
 pub mod osm;
 mod places;
 
@@ -30,11 +31,18 @@ impl crate::pack::InGeneration<crate::pack::Writer> {
         let scratch = std::sync::Arc::clone(self.scratch());
         let memory = std::sync::Arc::clone(&self.memory);
         let sorter_bytes = self.sorter_bytes;
-        let (mut sealed, _) = self.seal()?;
-        crate::structured::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        crate::ids::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        crate::search::prefix_lists::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
-        crate::search::famed::add_to(&mut sealed, &scratch, &memory, sorter_bytes)?;
+        let (mut sealed, mut stats) = self.seal()?;
+        let lookups = finishing::Lookups::read(
+            &sealed.path(),
+            None,
+            &finishing::Work {
+                scratch: &scratch,
+                memory: &memory,
+                sorter_bytes,
+                check: &|| scratch.check_cancelled(),
+            },
+        )?;
+        lookups.add_to(&mut sealed, &mut stats, Vec::new(), Vec::new())?;
         sealed.publish()
     }
 }

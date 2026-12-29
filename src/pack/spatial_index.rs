@@ -893,6 +893,27 @@ pub struct Reader {
     records: records::Reader,
 }
 
+pub(crate) struct BlocksInBox<'a> {
+    records: &'a records::Reader,
+    bbox: BoundingBox,
+    pub(crate) blocks: Vec<u64>,
+}
+
+impl BlocksInBox<'_> {
+    pub(crate) fn visit_addresses(
+        &self,
+        block: u64,
+        mut visit: impl FnMut(RowIndex, [f64; 2]),
+    ) -> Result<()> {
+        self.records.block_points(block, |id, layer, lon, lat, _| {
+            if layer == Layer::Address && overlaps([lon, lat, lon, lat], self.bbox) {
+                visit(id, [dequantize(lon), dequantize(lat)]);
+            }
+            Ok(())
+        })
+    }
+}
+
 impl std::fmt::Debug for Reader {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -977,11 +998,7 @@ impl Reader {
         })
     }
 
-    pub(crate) fn address_points_in_box(
-        &self,
-        bounds: [f64; 4],
-        mut visit: impl FnMut(RowIndex, [f64; 2]) -> Result<()>,
-    ) -> Result<()> {
+    pub(crate) fn address_blocks_in_box(&self, bounds: [f64; 4]) -> Result<BlocksInBox<'_>> {
         let [west, south, east, north] = bounds;
         let bbox = [
             quantize(west)?,
@@ -989,35 +1006,39 @@ impl Reader {
             quantize(east)?,
             quantize(north)?,
         ];
-        let Some(root) = self.blocks.levels.len().checked_sub(1) else {
-            return Ok(());
-        };
-        let mut pending = vec![(root, 0)];
+        let mut blocks = Vec::new();
+        let mut pending = Vec::new();
+        pending.extend(
+            self.blocks
+                .levels
+                .len()
+                .checked_sub(1)
+                .map(|root| (root, 0)),
+        );
         while let Some((level, node)) = pending.pop() {
             let (start, _) = self.blocks.levels[level];
             if !overlaps(self.blocks.bbox(start + node)?, bbox) {
                 continue;
             }
             if level == 1 {
-                for (_, (block_box, block)) in self.blocks.leaves(node)?.iter() {
-                    if !overlaps(*block_box, bbox) {
-                        continue;
-                    }
-                    self.records
-                        .block_points(*block, |id, layer, lon, lat, _| {
-                            if layer == Layer::Address && overlaps([lon, lat, lon, lat], bbox) {
-                                visit(id, [dequantize(lon), dequantize(lat)])?;
-                            }
-                            Ok(())
-                        })?;
-                }
+                blocks.extend(
+                    self.blocks
+                        .leaves(node)?
+                        .iter()
+                        .filter(|(_, (block_box, _))| overlaps(*block_box, bbox))
+                        .map(|(_, (_, block))| *block),
+                );
             } else {
                 let (_, count) = self.blocks.levels[level - 1];
                 let children = node * NODE_SIZE..((node + 1) * NODE_SIZE).min(count);
                 pending.extend(children.rev().map(|child| (level - 1, child)));
             }
         }
-        Ok(())
+        Ok(BlocksInBox {
+            records: &self.records,
+            bbox,
+            blocks,
+        })
     }
 
     pub fn point_candidates(
@@ -1204,6 +1225,7 @@ impl Reader {
         radius_m: f64,
         limit: usize,
     ) -> Result<Vec<SegmentCandidate>> {
+        let origin = LocalFrame::new(lon, lat);
         let mut candidates = Vec::<SegmentCandidate>::new();
         let mut closest = Closest::new(limit);
         for found in self.lines.nearest(lon, lat, radius_m)? {
@@ -1214,16 +1236,20 @@ impl Reader {
             if self.records.header(record_id)?.layer != layer {
                 continue;
             }
-            let Some(line) = self.records.line(record_id)?.map(line_cache) else {
+            let Some(parts) = self.records.line(record_id)? else {
                 continue;
             };
+            if !origin.reaches(&parts, radius_m) {
+                continue;
+            }
+            let line = line_cache(parts);
             let total = line.total();
             let mut nearest: Option<SegmentCandidate> = None;
             for segment in &line.segments {
                 if segment.end_length - segment.start_length <= f64::EPSILON {
                     continue;
                 }
-                let projection = project_to_segment_m(lon, lat, segment.start, segment.end);
+                let projection = origin.project(segment.start, segment.end);
                 if projection.distance_m <= radius_m
                     && nearest
                         .as_ref()
@@ -1275,11 +1301,11 @@ impl Reader {
             points
                 .iter()
                 .map(|&[lon, lat]| {
+                    let origin = LocalFrame::new(lon, lat);
                     line.segments
                         .iter()
                         .map(|segment| {
-                            let projected =
-                                project_to_segment_m(lon, lat, segment.start, segment.end);
+                            let projected = origin.project(segment.start, segment.end);
                             let along = segment.start_length
                                 + projected.t * (segment.end_length - segment.start_length);
                             (along / total, projected.distance_m)
@@ -1424,14 +1450,15 @@ impl DegreeWindow {
     }
 }
 
+fn degrees([lon, lat]: [i32; 2]) -> [f64; 2] {
+    [dequantize(lon), dequantize(lat)]
+}
+
 fn line_cache(parts: Vec<Vec<[i32; 2]>>) -> LineCache {
     let mut segments = Vec::new();
     let mut total = 0.0;
     for part in parts {
-        let points = part
-            .into_iter()
-            .map(|[lon, lat]| [dequantize(lon), dequantize(lat)])
-            .collect::<Vec<_>>();
+        let points = part.into_iter().map(degrees).collect::<Vec<_>>();
         for pair in points.windows(2) {
             let start_length = total;
             total += haversine_m(pair[0][0], pair[0][1], pair[1][0], pair[1][1]);
@@ -1459,30 +1486,57 @@ pub(crate) fn project_to_segment_m(
     start: [f64; 2],
     end: [f64; 2],
 ) -> SegmentProjection {
-    let (sx, sy) = local_xy_m(start[0], start[1], lon, lat);
-    let (ex, ey) = local_xy_m(end[0], end[1], lon, lat);
-    let vx = ex - sx;
-    let vy = ey - sy;
-    let length_2 = vx * vx + vy * vy;
-    let t = if length_2 <= f64::EPSILON {
-        0.0
-    } else {
-        (-(sx * vx + sy * vy) / length_2).clamp(0.0, 1.0)
-    };
-    let x = sx + t * vx;
-    let y = sy + t * vy;
-    SegmentProjection {
-        lon: start[0] + t * (end[0] - start[0]),
-        lat: start[1] + t * (end[1] - start[1]),
-        distance_m: (x * x + y * y).sqrt(),
-        t,
-    }
+    LocalFrame::new(lon, lat).project(start, end)
 }
 
-fn local_xy_m(lon: f64, lat: f64, origin_lon: f64, origin_lat: f64) -> (f64, f64) {
-    let x = (lon - origin_lon).to_radians() * EARTH_RADIUS_M * origin_lat.to_radians().cos();
-    let y = (lat - origin_lat).to_radians() * EARTH_RADIUS_M;
-    (x, y)
+struct LocalFrame {
+    lon: f64,
+    lat: f64,
+    cos_lat: f64,
+}
+
+impl LocalFrame {
+    fn new(lon: f64, lat: f64) -> Self {
+        Self {
+            lon,
+            lat,
+            cos_lat: lat.to_radians().cos(),
+        }
+    }
+
+    fn xy_m(&self, [lon, lat]: [f64; 2]) -> (f64, f64) {
+        let x = (lon - self.lon).to_radians() * EARTH_RADIUS_M * self.cos_lat;
+        let y = (lat - self.lat).to_radians() * EARTH_RADIUS_M;
+        (x, y)
+    }
+
+    fn project(&self, start: [f64; 2], end: [f64; 2]) -> SegmentProjection {
+        let (sx, sy) = self.xy_m(start);
+        let (ex, ey) = self.xy_m(end);
+        let vx = ex - sx;
+        let vy = ey - sy;
+        let length_2 = vx * vx + vy * vy;
+        let t = if length_2 <= f64::EPSILON {
+            0.0
+        } else {
+            (-(sx * vx + sy * vy) / length_2).clamp(0.0, 1.0)
+        };
+        let x = sx + t * vx;
+        let y = sy + t * vy;
+        SegmentProjection {
+            lon: start[0] + t * (end[0] - start[0]),
+            lat: start[1] + t * (end[1] - start[1]),
+            distance_m: (x * x + y * y).sqrt(),
+            t,
+        }
+    }
+
+    fn reaches(&self, parts: &[Vec<[i32; 2]>], radius_m: f64) -> bool {
+        parts
+            .iter()
+            .flat_map(|part| part.windows(2))
+            .any(|pair| self.project(degrees(pair[0]), degrees(pair[1])).distance_m <= radius_m)
+    }
 }
 
 trait CandidateDistance {

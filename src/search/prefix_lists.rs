@@ -8,7 +8,6 @@ use std::{
 };
 
 use fst::{Map, MapBuilder};
-use rayon::prelude::*;
 
 use super::{
     autocomplete_query_tokens,
@@ -16,12 +15,12 @@ use super::{
     search_key,
 };
 use crate::{
+    builder::finishing::Work,
     container::{Bytes, Container},
     error::{Error, Result},
-    extsort::{ExternalSorter, Scratch, ScratchFile, Spill},
+    extsort::{Scratch, ScratchFile, Spill},
     geo::dequantize,
-    memory::Budget,
-    pack::{self, RowIndex},
+    pack::{self, Content, NewSection, RowIndex},
     util::{
         codec::{get_u64, put_u64, read_u64_le},
         geo::EARTH_RADIUS_M,
@@ -31,7 +30,6 @@ use crate::{
 pub(crate) const SECTION: &str = "places/prefix_lists";
 const VERSION: u32 = 1;
 const LABEL: &str = "prefix-lists";
-const BLOCKS_PER_THREAD: u64 = 64;
 
 pub(crate) const PREFIX_CHARS: usize = 4;
 const LIST_LEN: usize = 32;
@@ -221,45 +219,26 @@ fn list_under(
     }
 }
 
-pub fn add_to(
-    sealed: &mut pack::SealedPack,
-    scratch: &Arc<Scratch>,
-    memory: &Arc<Budget>,
-    share_bytes: usize,
-) -> Result<()> {
-    let section = {
-        let pack = pack::Reader::open(sealed.path())?;
-        let blocks = pack.records().block_count();
-        let round = (rayon::current_num_threads() as u64 * BLOCKS_PER_THREAD).max(1) as usize;
-        let rounds = || {
-            (0..blocks)
-                .step_by(round)
-                .map(|first| first..(first + round as u64).min(blocks))
-        };
-        let mut items = ExternalSorter::new(scratch, "prefix-lists-items", memory, share_bytes);
-        for blocks in rounds() {
-            let read = blocks
-                .into_par_iter()
-                .map(|block| block_items(&pack, block))
-                .collect::<Result<Vec<_>>>()?;
-            for item in read.into_iter().flatten() {
-                items.push(item)?;
-            }
-        }
-        let twins = twins(items.finish()?)?;
-        let mut listed = ExternalSorter::new(scratch, LABEL, memory, share_bytes);
-        for blocks in rounds() {
-            let read = blocks
-                .into_par_iter()
-                .map(|block| block_entries(&pack, &twins, block))
-                .collect::<Result<Vec<_>>>()?;
-            for entry in read.into_iter().flatten() {
-                listed.push(entry)?;
-            }
-        }
-        write(scratch, listed.finish()?)?
-    };
-    sealed.add_section_files(&[(SECTION, VERSION, section.path().to_path_buf())])
+pub(crate) fn section(pack: &pack::Reader, work: &Work<'_>) -> Result<NewSection> {
+    let mut items = work.sorter("prefix-lists-items");
+    work.over_blocks(
+        pack.records(),
+        |block, out| block_items(pack, block, out),
+        |found| found.into_iter().try_for_each(|item| items.push(item)),
+    )?;
+    let twins = twins(items.finish()?)?;
+    let mut listed = work.sorter(LABEL);
+    work.over_blocks(
+        pack.records(),
+        |block, out| block_entries(pack, &twins, block, out),
+        |found| found.into_iter().try_for_each(|entry| listed.push(entry)),
+    )?;
+    let section = write(work.scratch, listed.finish()?)?;
+    Ok(NewSection {
+        name: SECTION.into(),
+        version: VERSION,
+        content: Content::Scratch(section),
+    })
 }
 
 type Twins = HashMap<RowIndex, Vec<RowIndex>>;
@@ -285,8 +264,7 @@ fn subjects(pack: &pack::Reader, block: u64) -> Result<Vec<(RowIndex, [f64; 2], 
     Ok(subjects)
 }
 
-fn block_items(pack: &pack::Reader, block: u64) -> Result<Vec<(u64, u64)>> {
-    let mut items = Vec::new();
+fn block_items(pack: &pack::Reader, block: u64, items: &mut Vec<(u64, u64)>) -> Result<()> {
     for (id, _, _) in subjects(pack, block)? {
         items.extend(
             pack.records()
@@ -294,7 +272,7 @@ fn block_items(pack: &pack::Reader, block: u64) -> Result<Vec<(u64, u64)>> {
                 .map(|item| (u64::from(item), id)),
         );
     }
-    Ok(items)
+    Ok(())
 }
 
 fn twins(items: impl Iterator<Item = Result<(u64, u64)>>) -> Result<Twins> {
@@ -336,8 +314,12 @@ fn record_parts(pack: &pack::Reader, id: RowIndex) -> Result<BTreeMap<String, Pa
     ))
 }
 
-fn block_entries(pack: &pack::Reader, twins: &Twins, block: u64) -> Result<Vec<Listed>> {
-    let mut entries = Vec::new();
+fn block_entries(
+    pack: &pack::Reader,
+    twins: &Twins,
+    block: u64,
+    entries: &mut Vec<Listed>,
+) -> Result<()> {
     for (id, point, importance) in subjects(pack, block)? {
         let mut parts = record_parts(pack, id)?;
         for twin in twins.get(&id).into_iter().flatten() {
@@ -346,9 +328,9 @@ fn block_entries(pack: &pack::Reader, twins: &Twins, block: u64) -> Result<Vec<L
                 *held = part.min(*held);
             }
         }
-        list_under(parts, importance, id, point, &mut entries);
+        list_under(parts, importance, id, point, entries);
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn write(
@@ -510,7 +492,10 @@ impl PrefixLists {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{container::Writer, test_support::TempDir, util::geo::haversine_m};
+    use crate::{
+        container::Writer, extsort::ExternalSorter, memory::Budget, test_support::TempDir,
+        util::geo::haversine_m,
+    };
 
     fn listed(importance: u8, record: RowIndex, names: &[&str], point: [f64; 2]) -> Vec<Listed> {
         let mut out = Vec::new();

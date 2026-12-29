@@ -610,7 +610,8 @@ impl PackReverseGeocoder {
         let mut ranges = self
             .pack
             .tiger_ranges
-            .for_street(candidate.record_id)
+            .for_street(candidate.record_id)?
+            .into_iter()
             .filter_map(|range| {
                 let is_left = left == (range.start < range.end);
                 if is_left != (range.side == b'L') {
@@ -640,11 +641,13 @@ impl PackReverseGeocoder {
         }
         self.complete_from_record(candidate.record_id, located)?;
         located.context.street = Some(street.name.clone());
-        located.context.postcode = range.postcode().or_else(|| {
-            self.pack
+        located.context.postcode = match range.postcode() {
+            Some(postcode) => Some(postcode),
+            None => self
+                .pack
                 .tiger_side_zips
-                .postcode(range.side_key(range.side))
-        });
+                .postcode(range.side_key(range.side))?,
+        };
         self.fill_postcode(options, located)?;
         Ok(Some(GeocodeResult {
             match_kind: MatchKind::EstimatedAddress,
