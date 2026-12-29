@@ -16,7 +16,7 @@ use crate::{
     record::labels,
     record::{
         AccessPoint, AddressComponents, Brand, Contact, InterpolationAddressComponents, Layer,
-        ObjectType, PlaceLayer, RoadClass,
+        ObjectType, PlaceLayer, Record, RoadClass,
     },
     records, reverse,
     reverse::{GeocodeResponse, MatchKind},
@@ -320,6 +320,14 @@ pub struct Common {
     /// where the Pack has that name.
     #[serde(skip_serializing_if = "Address::is_empty")]
     pub address: Address,
+    /// What stands closest to a place whose source states no address: an
+    /// address, or a street where no address is close. Its street follows
+    /// the place's name in `label`. It says where to look and is not the
+    /// place's address, which `address` gives when a source states it.
+    /// Absent on a place that states its street, on one with nothing close,
+    /// and on every other layer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near: Option<Near>,
     /// Areas around the result, and for an address found by `/reverse` the
     /// areas around the point asked about. The fields run from the larger
     /// area to the smaller. An area `context` has no field for is in
@@ -350,6 +358,28 @@ pub struct Common {
     pub(crate) street_names: LanguageNames,
     #[serde(skip)]
     pub(crate) street_language: Option<String>,
+}
+
+/// The address or the street closest to a place that states no address.
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+pub struct Near {
+    #[schema(example = "osm:node:13832440777")]
+    pub id: String,
+    /// `address`, or `street` where no address is close.
+    pub layer: Layer,
+    /// The address's number and street, or the street's name. With `lang`,
+    /// the street is named in the language asked.
+    #[schema(example = "150 Simcoe Street")]
+    pub name: String,
+    /// Distance from the place in meters.
+    #[schema(example = 1.8)]
+    pub distance_m: f64,
+    #[serde(skip)]
+    pub(crate) housenumber: Option<String>,
+    #[serde(skip)]
+    pub(crate) street: String,
+    #[serde(skip)]
+    pub(crate) in_label: bool,
 }
 
 /// Properties of a forward geocoding result.
@@ -451,6 +481,10 @@ impl Accuracy {
 }
 
 impl Address {
+    fn names_a_street(&self) -> bool {
+        self.street.is_some() || self.place.is_some() || !self.areas.is_empty()
+    }
+
     fn area_names_mut(&mut self) -> impl Iterator<Item = &mut String> {
         [
             &mut self.locality,
@@ -960,10 +994,12 @@ fn read_street_names(
     if common.layer == Layer::Street || !common.street_names.is_empty() || pack.names_no_street() {
         return Ok(());
     }
+    let street = common.near.as_ref().map(|near| near.street.as_str());
     let Some(stated) = common
         .address
         .street
         .as_deref()
+        .or(street)
         .and_then(street_search_text)
     else {
         return Ok(());
@@ -986,6 +1022,7 @@ fn localize_street(common: &mut Common, languages: &Languages) -> Option<Renamed
         layer,
         name,
         address,
+        near,
         local_name,
         translations,
         street_names,
@@ -993,6 +1030,12 @@ fn localize_street(common: &mut Common, languages: &Languages) -> Option<Renamed
         ..
     } = common;
     let (first, others) = languages.codes().split_first()?;
+    if let Some(near) = near {
+        let named = name_as(street_names, first)?.1.to_string();
+        near.name = labels::numbered_street(near.housenumber.as_deref(), Some(&named));
+        let local = std::mem::replace(&mut near.street, named.clone());
+        return (local != named).then_some((local, named));
+    }
     let street = match layer {
         Layer::Street => name.clone(),
         _ => address.street.clone()?,
@@ -1443,16 +1486,8 @@ pub(crate) fn place_labels(collection: &mut ForwardCollection) {
         else {
             continue;
         };
-        if clashes && let Some(rest) = common.label.strip_prefix(common.name.as_str()) {
-            let added = format!(" ({kind})").chars().count();
-            let at = common.name.chars().count();
-            common.label = format!("{} ({kind}){rest}", common.name);
-            for highlight in highlights.iter_mut() {
-                if highlight.start >= at {
-                    highlight.start += added;
-                    highlight.end += added;
-                }
-            }
+        if clashes {
+            add_after_name(common, highlights, &format!(" ({kind})"));
         }
     }
 }
@@ -1612,6 +1647,7 @@ pub fn forward_feature(contexts: &mut Contexts, hit: TextSearchHit) -> Result<Fo
     if !moved.is_empty() {
         move_highlights(&mut highlights, &moved);
     }
+    label_with_the_street(&mut common, &mut highlights);
     let properties = ForwardProperties {
         common,
         confidence: hit.confidence,
@@ -1718,6 +1754,7 @@ pub fn reverse_collection(pack: &Reader, response: &GeocodeResponse) -> Result<R
         let covering = &result.evidence.covering;
         let mut common = common(&mut contexts, record_id, summary, accuracy, covering)?;
         name_stated_parts(&mut contexts, &mut common)?;
+        label_with_the_street(&mut common, &mut []);
         let properties = ReverseProperties {
             common,
             distance_m: result.distance_m,
@@ -1797,6 +1834,109 @@ fn breadth(layer: &str) -> usize {
         .unwrap_or(ORDER.len())
 }
 
+const NEAR_ADDRESS_M: f64 = 50.0;
+const NEAR_STREET_M: f64 = 100.0;
+const NEAR_ADDRESSES_READ: usize = 6;
+
+fn near(pack: &Reader, record_id: RowIndex, [lon, lat]: [f64; 2]) -> Result<Option<Near>> {
+    let spatial = pack.spatial();
+    for found in spatial.house_candidates(lon, lat, NEAR_ADDRESS_M, NEAR_ADDRESSES_READ)? {
+        if found.record_id == record_id {
+            continue;
+        }
+        let Record::Address(record) = pack.records().record(found.record_id)? else {
+            continue;
+        };
+        let is_a_number = record.address.number.chars().any(char::is_numeric);
+        if let Some(street) = record.address.subject().filter(|_| is_a_number) {
+            return Ok(Some(Near {
+                id: record.id(),
+                layer: Layer::Address,
+                name: labels::address_name(&record.address),
+                distance_m: found.distance_m,
+                housenumber: stated(Some(&record.address.number)),
+                street: street.to_string(),
+                in_label: false,
+            }));
+        }
+    }
+    for found in spatial.segment_candidates(lon, lat, Layer::Street, NEAR_STREET_M, 1)? {
+        if let Some(street) = pack.street(found.record_id)? {
+            return Ok(Some(Near {
+                id: street.id(),
+                layer: Layer::Street,
+                name: street.name.clone(),
+                distance_m: found.distance_m,
+                housenumber: None,
+                street: street.name,
+                in_label: false,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+fn label_with_the_street(common: &mut Common, highlights: &mut [Highlight]) {
+    let Some(street) = common
+        .near
+        .as_ref()
+        .map(|near| near.street.trim().to_string())
+    else {
+        return;
+    };
+    let words = |text: &str| {
+        crate::util::fold::search_key(text).map_or_else(String::new, |key| format!(" {key} "))
+    };
+    if street.is_empty() || words(&common.label).contains(&words(&street)) {
+        return;
+    }
+    let label = common.label.len();
+    add_after_name(common, highlights, &format!("{LABEL_SEPARATOR}{street}"));
+    if let Some(near) = &mut common.near {
+        near.in_label = common.label.len() > label;
+    }
+}
+
+pub(crate) fn leave_out_what_is_near(common: &mut Common, highlights: &mut [Highlight]) {
+    let Some(near) = common.near.take().filter(|near| near.in_label) else {
+        return;
+    };
+    let added = format!("{LABEL_SEPARATOR}{}", near.street.trim());
+    let from = if common.label.starts_with(&common.name) {
+        common.name.len()
+    } else {
+        0
+    };
+    let Some(at) = common.label[from..].find(&added).map(|at| from + at) else {
+        return;
+    };
+    let end = common.label[..at + added.len()].chars().count();
+    common.label.replace_range(at..at + added.len(), "");
+    let added = added.chars().count();
+    for highlight in highlights
+        .iter_mut()
+        .filter(|highlight| highlight.start >= end)
+    {
+        highlight.start -= added;
+        highlight.end -= added;
+    }
+}
+
+fn add_after_name(common: &mut Common, highlights: &mut [Highlight], added: &str) {
+    let Some(rest) = common.label.strip_prefix(common.name.as_str()) else {
+        return;
+    };
+    common.label = format!("{}{added}{rest}", common.name);
+    let (at, added) = (common.name.chars().count(), added.chars().count());
+    for highlight in highlights
+        .iter_mut()
+        .filter(|highlight| highlight.start >= at)
+    {
+        highlight.start += added;
+        highlight.end += added;
+    }
+}
+
 fn common(
     contexts: &mut Contexts,
     record_id: RowIndex,
@@ -1827,6 +1967,12 @@ fn common(
         None => None,
     };
     let address = summary.address.with_parts();
+    let near = match summary.point {
+        Some(point) if layer == Layer::Poi && !address.names_a_street() => {
+            near(contexts.pack, record_id, [point.lon, point.lat])?
+        }
+        _ => None,
+    };
     let context = contexts.named(covering)?;
     let stored_address = layer == Layer::Address
         && !summary.id.starts_with("derived:")
@@ -1893,6 +2039,7 @@ fn common(
         access: summary.access,
         address_lines: crate::address_lines::address_lines(layer, &address, &context),
         address,
+        near,
         context,
         hierarchy: Vec::new(),
         covering: covering.clone(),
@@ -2059,9 +2206,276 @@ mod tests {
     use super::*;
     use crate::{
         http::{server::router_tests::state_for, test_reply::get_ok},
+        pack::fixture::PackFixture,
+        record::StreetRecord,
         search::test_corpus::{KINDS, NAMED_STREETS},
+        test_support::TempDir,
         util::random::SplitMix64,
     };
+
+    const WRITTEN: [&str; 6] = ["Vosk", "Орла", "Ζερμ", "نبرو", "קלומ", "झरीप"];
+
+    fn made_up(random: &mut SplitMix64, words: usize) -> String {
+        let script = WRITTEN[random.below(WRITTEN.len())]
+            .chars()
+            .collect::<Vec<_>>();
+        let word = |random: &mut SplitMix64| {
+            (0..5 + random.below(4))
+                .map(|_| script[random.below(script.len())])
+                .collect::<String>()
+        };
+        (0..words)
+            .map(|_| word(random))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    struct Spot {
+        shop: RowIndex,
+        name: String,
+        stated: Option<String>,
+        houses: Vec<(f64, String, String)>,
+        road: Option<(f64, String)>,
+    }
+
+    fn spots(dir: &TempDir) -> (Reader, Vec<Spot>) {
+        use crate::http::test_records::{address, house, poi};
+
+        const M: f64 = 1.0 / 111_195.0;
+        const DIGITS: [&str; 4] = ["0123456789", "٠١٢٣٤٥٦٧٨٩", "۰۱۲۳۴۵۶۷۸۹", "०१२३४५६७८९"];
+        const NO_NUMBERS: [&str; 6] = ["Branch", "s/n", "Planta Baja", "ساختمان", "ब्लॉक", "南口"];
+        let mut random = SplitMix64(1507);
+        let mut writer = PackFixture::create(dir).expect("writer");
+        let mut spots = Vec::new();
+        for at in 0..300_i64 {
+            let (lon, id) = (-20.0 + at as f64 * 0.05, 100 * at);
+            let mut houses = Vec::new();
+            for nth in 0..random.below(4) as i64 {
+                let away = 1.5 + random.below(120) as f64;
+                let (number, street) = (1 + random.below(300), made_up(&mut random, 2));
+                let digits = DIGITS[random.below(DIGITS.len())]
+                    .chars()
+                    .collect::<Vec<_>>();
+                let number = (number.to_string().bytes())
+                    .map(|digit| digits[usize::from(digit - b'0')])
+                    .collect::<String>();
+                let record = house(id + 10 + nth, [lon, away * M], address(&number, &street));
+                writer.add(&record.into(), None).expect("house");
+                houses.push((away, format!("{number} {street}"), street));
+            }
+            if random.chance(0.4) {
+                let word = NO_NUMBERS[random.below(NO_NUMBERS.len())];
+                let stated = address(word, &made_up(&mut random, 2));
+                let record = house(id + 20, [lon, 0.5 * M], stated);
+                writer
+                    .add(&record.into(), None)
+                    .expect("a house without a number");
+            }
+            let road = random.chance(0.8).then(|| {
+                let (away, name) = (1.5 + random.below(180) as f64, made_up(&mut random, 2));
+                let lat = -away * M;
+                let record = StreetRecord {
+                    name: name.clone(),
+                    road_class: RoadClass::Residential,
+                    alt_names: Vec::new(),
+                    locality: None,
+                    geometry: geojson::Geometry::new(geojson::GeometryValue::LineString {
+                        coordinates: vec![
+                            vec![lon - 0.001, lat].into(),
+                            vec![lon + 0.001, lat].into(),
+                        ],
+                    }),
+                    representative_point: [lon, lat],
+                    source: crate::record::SourceProvenance::osm(ObjectType::Way, id + 2),
+                    other_ways: Default::default(),
+                    language_names: LanguageNames::new(),
+                };
+                writer.add(&record.into(), None).expect("road");
+                (away, name)
+            });
+            let mut name = made_up(&mut random, 1);
+            if let Some((_, _, street)) = houses.first()
+                && random.chance(0.2)
+            {
+                name = format!("{name} {street}");
+            }
+            let mut record = poi(id + 1, &name, "amenity:cafe", [lon, 0.0]);
+            let stated = random.chance(0.3).then(|| made_up(&mut random, 2));
+            record.address = stated.as_deref().map(|street| address("7", street));
+            let shop = writer.add(&record.into(), None).expect("shop");
+            spots.push(Spot {
+                shop,
+                name,
+                stated,
+                houses,
+                road,
+            });
+        }
+        writer.finish().expect("Pack");
+        (Reader::open(dir).expect("open"), spots)
+    }
+
+    #[test]
+    fn a_place_that_states_no_address_says_what_stands_closest() {
+        let dir = TempDir::new("near");
+        let (pack, spots) = spots(&dir);
+        let mut seen = BTreeMap::<&str, usize>::new();
+        for spot in &spots {
+            let summary = pack.record_summary(spot.shop).expect("summary");
+            let mut hit = TextSearchHit::of_record(spot.shop, summary);
+            let letters = spot.name.chars().count();
+            hit.highlights = vec![Highlight {
+                start: 0,
+                end: letters,
+            }];
+            let answer = forward_feature(&mut Contexts::new(&pack), hit).expect("answer");
+            let common = &answer.properties.common;
+            let house = (spot.houses.iter())
+                .filter(|(away, ..)| *away < NEAR_ADDRESS_M)
+                .min_by(|one, other| one.0.total_cmp(&other.0));
+            let road = (spot.road.as_ref()).filter(|(away, _)| *away < NEAR_STREET_M);
+            let expected = match (&spot.stated, house, road) {
+                (None, Some((away, line, street)), _) => {
+                    Some((Layer::Address, line, street, *away))
+                }
+                (None, None, Some((away, street))) => Some((Layer::Street, street, street, *away)),
+                (Some(_), ..) | (None, None, None) => None,
+            };
+            let case = match (&spot.stated, &expected) {
+                (Some(_), _) => "stated",
+                (None, Some((Layer::Address, ..))) => "address",
+                (None, Some(_)) => "street",
+                (None, None) => "nothing",
+            };
+            *seen.entry(case).or_default() += 1;
+            assert_eq!(common.near.is_some(), expected.is_some(), "{common:?}");
+            assert_eq!(
+                common.address.street, spot.stated,
+                "what stands close is never given as the place's own address"
+            );
+            let Some((near, (layer, line, street, away))) = common.near.as_ref().zip(expected)
+            else {
+                let stated = (spot.stated.iter()).map(|street| format!(", 7 {street}"));
+                let label = std::iter::once(spot.name.clone()).chain(stated);
+                assert_eq!(common.label, label.collect::<String>());
+                continue;
+            };
+            assert_eq!((near.layer, &near.name), (layer, line), "{common:?}");
+            assert!((near.distance_m - away).abs() < 0.5, "{near:?} at {away}");
+            let label = if spot.name.ends_with(street.as_str()) {
+                *seen.entry("named after it").or_default() += 1;
+                spot.name.clone()
+            } else {
+                format!("{}, {street}", spot.name)
+            };
+            assert_eq!(common.label, label, "the street is said once");
+        }
+        for case in ["stated", "address", "street", "nothing", "named after it"] {
+            assert!(seen.get(case).is_some_and(|count| *count > 8), "{seen:?}");
+        }
+    }
+
+    #[test]
+    fn a_street_put_into_a_label_moves_what_is_marked_after_it() {
+        let dir = TempDir::new("near-marks");
+        let (pack, spots) = spots(&dir);
+        let mut moved = 0;
+        for spot in &spots {
+            let mut summary = pack.record_summary(spot.shop).expect("summary");
+            summary.label += ", Ünterwald";
+            let marked = |label: &str, marks: &[Highlight]| {
+                let letters = label.chars().collect::<Vec<_>>();
+                (marks.iter())
+                    .map(|mark| letters[mark.start..mark.end].iter().collect::<String>())
+                    .collect::<Vec<_>>()
+            };
+            let (first, all) = (spot.name.chars().count(), summary.label.chars().count());
+            let marks = vec![
+                Highlight { start: 0, end: 2 },
+                Highlight {
+                    start: 1,
+                    end: first,
+                },
+                Highlight {
+                    start: all - 9,
+                    end: all,
+                },
+            ];
+            let before = (summary.label.clone(), marked(&summary.label, &marks));
+            let given = marks.clone();
+            let mut hit = TextSearchHit::of_record(spot.shop, summary);
+            hit.highlights = marks;
+            let mut answer = forward_feature(&mut Contexts::new(&pack), hit).expect("answer");
+            let properties = &mut answer.properties;
+            let label = &properties.common.label;
+            assert_eq!(marked(label, &properties.highlights), before.1);
+            moved += usize::from(*label != before.0);
+            if moved % 2 == 0 {
+                let kind = " (cafe)";
+                add_after_name(&mut properties.common, &mut properties.highlights, kind);
+                leave_out_what_is_near(&mut properties.common, &mut properties.highlights);
+                let label = &mut properties.common.label;
+                *label = label.replacen(kind, "", 1);
+            } else {
+                let marks = &mut properties.highlights;
+                leave_out_what_is_near(&mut properties.common, marks);
+                assert_eq!(*marks, given);
+            }
+            assert_eq!(properties.common.label, before.0);
+            assert_eq!(properties.common.near, None);
+        }
+        assert!(moved > 50, "{moved} labels gained a street");
+    }
+
+    #[test]
+    fn the_street_close_to_a_place_is_named_in_the_language_asked() {
+        let (dir, streets) = &*NAMED_STREETS;
+        let pack = Reader::open(dir).expect("open");
+        let mut renamed = 0;
+        for street in streets {
+            for (code, named) in &street.names {
+                let summary = Summary {
+                    label: format!("Vosmaer, {}, Ünterwald", street.name),
+                    name: "Vosmaer".into(),
+                    ..pack
+                        .record_summary(0)
+                        .expect("any record gives the other fields")
+                };
+                let mut common = common(
+                    &mut Contexts::new(&pack),
+                    0,
+                    summary,
+                    Accuracy::Rooftop,
+                    &Covering::default(),
+                )
+                .expect("common");
+                common.layer = Layer::Poi;
+                common.record_id = None;
+                common.address = Address::default();
+                common.near = Some(Near {
+                    id: "osm:node:1".into(),
+                    layer: Layer::Address,
+                    name: format!("12 {}", street.name),
+                    distance_m: 3.0,
+                    housenumber: Some("12".into()),
+                    street: street.name.clone(),
+                    in_label: true,
+                });
+                common.street_names.clone_from(&street.names);
+                let languages = Languages::parse(code).expect("a code");
+                localize_common(&pack, &mut common, &languages, false);
+                let near = common.near.as_ref().expect("near");
+                assert_eq!(near.name, format!("12 {named}"));
+                assert_eq!(common.label, format!("Vosmaer, {named}, Ünterwald"));
+                assert_eq!(common.name, "Vosmaer");
+                assert!(common.address.is_empty());
+                leave_out_what_is_near(&mut common, &mut []);
+                assert_eq!(common.label, "Vosmaer, Ünterwald");
+                renamed += usize::from(*named != street.name);
+            }
+        }
+        assert!(renamed > 10, "{renamed} streets have another name");
+    }
 
     #[test]
     fn a_label_names_its_parts_as_lang_does_and_its_highlights_follow() {

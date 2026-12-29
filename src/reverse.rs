@@ -183,7 +183,7 @@ impl PackReverseGeocoder {
     }
 
     pub fn from_pack(pack: Arc<pack::Reader>) -> Result<Self> {
-        let spatial = spatial_index::Reader::open(pack.container(), pack.records().clone())?;
+        let spatial = pack.spatial().clone();
         Ok(Self { pack, spatial })
     }
 
@@ -304,6 +304,7 @@ impl PackReverseGeocoder {
         let mut seeded = self.atom_context(options, accuracy_m)?;
         let found = match layer {
             Layer::Address => self
+                .spatial
                 .house_candidates(lon, lat, options.radius_m, limit)?
                 .iter()
                 .map(|candidate| self.address_at(options, candidate, &mut seeded.clone()))
@@ -403,7 +404,7 @@ impl PackReverseGeocoder {
         options: GeocodeOptions,
         located: &mut AtomContext,
     ) -> Result<Option<GeocodeResult>> {
-        let candidates = self.house_candidates(
+        let candidates = self.spatial.house_candidates(
             options.lon,
             options.lat,
             options.radius_m,
@@ -416,27 +417,6 @@ impl PackReverseGeocoder {
             .corroborated_zip(first, &candidates[1..])?
             .unwrap_or(first);
         self.address_at(options, candidate, located)
-    }
-
-    fn house_candidates(
-        &self,
-        lon: f64,
-        lat: f64,
-        radius_m: f64,
-        limit: usize,
-    ) -> Result<Vec<spatial_index::PointCandidate>> {
-        let records = self.pack.records();
-        if records.holds_parcels() {
-            let houses =
-                self.spatial
-                    .address_candidates_where(lon, lat, radius_m, limit, |id| {
-                        Ok(!records.is_parcel(id)?)
-                    })?;
-            if !houses.is_empty() {
-                return Ok(houses);
-            }
-        }
-        self.spatial.address_candidates(lon, lat, radius_m, limit)
     }
 
     fn corroborated_zip<'a>(

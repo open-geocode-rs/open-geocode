@@ -2832,6 +2832,38 @@ Evidence.
 
 Germany has nine admin levels, three state_district and two city_district.
 
+### A place without an address says what stands closest
+
+Where. `near` and `label_with_the_street` in `src/response.rs`, and `house_candidates` in `src/pack/spatial_index.rs`.
+
+Most places state no address, so a list of one chain's shops was the same line over and over.
+A place that states no street now carries `near`, the closest address within 50 m or else the closest street within 100 m, and that street follows its name in `label`.
+It is a field of its own because it says where to look and not what the address is.
+`address` keeps its meaning, the parts a source states, so nobody posts a letter to a number og guessed.
+An answer in another vendor's format puts the label where that vendor puts an address, so there `leave_out_what_is_near` takes the street and `near` out again, and a place is written as its source states it.
+An address counts only when its number holds a digit, in any script, because mappers also write a word there: Branch in Toronto, s/n in Mexico City, همکف in Tehran.
+In seven cities 424 of 1.03 million addresses had no digit, and near Branch Front Street East sends nobody anywhere.
+The closest address names the street before the closest road does, because a shop on a corner is numbered in the street its door faces.
+A name that already holds the street does not get it twice.
+It is read when an answer is written, from the index `/reverse` uses, so it works for every place of every source, costs a Pack nothing and needs no rebuild.
+Nominatim does the same when it imports, where a place without `addr:street` belongs to the closest street.
+That og also gives the closest number, marked as close and not as the place's own, is og's own choice.
+
+Rejected.
+
+- **Give the closest address as the place's address.** The street is right but the number is right only about half the time, even within 10 m.
+- **Take the street of the closest road only.** Where the two differ within 10 m of a house, the house's street is right 77% of the time and the road's 16%.
+- **Store the street with each place in the Pack.** It makes the Pack larger and a build longer for something two index reads give.
+
+Evidence.
+
+Up to 500 places in each of 19 cities in Europe, Asia and the Americas, 8,501 that state an address, had it hidden, and this rule was asked where they stand.
+The street was the right one for 77%, from 45% in Tehran to 93% in Warsaw, and where a number was given it was the right one too for 42%.
+Within 10 m the street was right for 91% and the number for 54%.
+Tokyo adds none, because its places state no street.
+Of 9,500 places in those cities that state no address, 59% get a close address, 37% a close street and 5% nothing.
+Jakarta, Delhi and Tehran have few addresses in OpenStreetMap, so most places there get a street.
+
 ### Closed-for-good objects are not POIs, and POIs also emit address records
 
 Where. `emit_poi` and `is_poi` in `src/builder/osm/poi.rs`.

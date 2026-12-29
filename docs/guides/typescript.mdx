@@ -180,6 +180,12 @@ For a result that crosses the antimeridian, `west` is greater than `east`.
 
 The address as the lines of a postal address, top to bottom, the way the result's country writes one.
 
+### `near`
+
+The closest address to a place whose source states none, or the closest street where no address is close.
+Show it as "near 150 Simcoe Street", because it isn't the place's own address.
+`label` already holds its street.
+
 ### `access`
 
 The points to route to when going to the result, which are the entrances OpenStreetMap maps for it.

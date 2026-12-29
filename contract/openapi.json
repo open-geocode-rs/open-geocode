@@ -281,6 +281,10 @@
             "description": "House number and street for an address (`12 King Street West`), or\nthe name of a street, area or POI.",
             "type": "string"
           },
+          "near": {
+            "$ref": "#/components/schemas/Near",
+            "description": "What stands closest to a place whose source states no address: an\naddress, or a street where no address is close. Its street follows\nthe place's name in `label`. It says where to look and is not the\nplace's address, which `address` gives when a source states it.\nAbsent on a place that states its street, on one with nothing close,\nand on every other layer."
+          },
           "opening_hours": {
             "description": "When a place is open, in OpenStreetMap's `opening_hours` syntax as\nits source writes it. og does not parse it, so it never says whether\nthe place is open now. Present only on POIs that state it.",
             "example": "Mo-Fr 08:00-18:00; Sa 09:00-13:00",
@@ -879,6 +883,37 @@
         "required": [
           "lon",
           "lat"
+        ],
+        "type": "object"
+      },
+      "Near": {
+        "description": "The address or the street closest to a place that states no address.",
+        "properties": {
+          "distance_m": {
+            "description": "Distance from the place in meters.",
+            "example": 1.8,
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "example": "osm:node:13832440777",
+            "type": "string"
+          },
+          "layer": {
+            "$ref": "#/components/schemas/Layer",
+            "description": "`address`, or `street` where no address is close."
+          },
+          "name": {
+            "description": "The address's number and street, or the street's name. With `lang`,\nthe street is named in the language asked.",
+            "example": "150 Simcoe Street",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "layer",
+          "name",
+          "distance_m"
         ],
         "type": "object"
       },
